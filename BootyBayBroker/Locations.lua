@@ -204,7 +204,7 @@ end
 
 -- ── The container read surface ──────────────────────────────────────────────
 -- Resolved at CALL time rather than captured at file load: this module loads after
--- Containers.lua in every TOC that carries it, but the client globals themselves
+-- Containers.lua in every TOC, but the client globals themselves
 -- are replaced between test setups and can be replaced by another addon in game.
 local function containerNumSlots(bag)
     local modern = _G.C_Container

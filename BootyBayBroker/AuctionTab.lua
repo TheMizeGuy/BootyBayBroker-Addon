@@ -62,8 +62,8 @@
 -- would mean consulting price state, which this surface may not do; that clock lives
 -- on /bbb status and in the item tooltip.
 --
--- Listed ONLY in the Vanilla / TBC / Mists TOCs, the three Classic manifests that
--- carry Scanner.lua. Wrath and Mainline never load this file at all: absence,
+-- Listed ONLY in the Vanilla / TBC / Mists TOCs, the three Classic manifests, each of
+-- which carries Scanner.lua. Mainline never loads this file at all: absence,
 -- not a runtime gate. (Mainline does load Scanner.lua, for WoW Forever only, under
 -- `[AllowLoadGameType camelot]`; this panel is not part of that.)
 
@@ -102,7 +102,7 @@ end
 
 -- ── The in-game shell's widget catalog ──────────────────────────────────────
 --
--- UI/Widgets.lua is listed by all five TOCs and this file by three of them, so the
+-- UI/Widgets.lua is listed by every TOC and this file by three of the four, so the
 -- catalog is normally there — but it is asked for at CALL time and never assumed,
 -- for the same reason the locale table is: the namespace is a field another file
 -- fills, and a load-time capture would freeze whatever it held at position 12.
@@ -2789,7 +2789,7 @@ end
 -- UI/AHDock.lua: it publishes nothing else, and the panel's build order, its
 -- stand-down paths and its counters-only contract are untouched by it.
 --
--- nil is an ordinary answer, not a fault: two of the five flavors do not carry this
+-- nil is an ordinary answer, not a fault: Retail and WoW Forever do not load this
 -- file at all, and on the other three a player who has not visited an auction house
 -- has no panel yet.
 function BBB:AuctionPanelDock()

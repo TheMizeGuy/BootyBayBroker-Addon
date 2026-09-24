@@ -74,7 +74,7 @@ BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
 -- Captured as a FUNCTION at load and resolved to a string at CALL time: every
--- `UI/*.lua` file loads before `Locales\enUS.lua` in all five TOCs, so a label
+-- `UI/*.lua` file loads before `Locales\enUS.lua` in every TOC, so a label
 -- captured here would be nil for the whole session.
 local label = BBB.LocaleLabel
 

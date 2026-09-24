@@ -30,13 +30,11 @@
 -- costs one redraw and re-arms, while waking late leaves a closed source's figure on
 -- screen.
 --
--- SELF-CONTAINED BY NECESSITY, and that is why the container shim below is a COPY of
--- Inventory.lua's rather than a call into it. The Wrath TOC ships no
--- Inventory.lua at all (it has no upload lane, so the upload-only collectors never
--- load) while this file ships on all five flavors — a client can therefore reach this
--- code with none of Inventory.lua's symbols in memory. Sharing the shim would make
--- the bag line's existence depend on a collector that flavor deliberately
--- excludes.
+-- SELF-CONTAINED, and that is why the container shim below is a COPY of
+-- Inventory.lua's rather than a call into it. Every TOC ships Inventory.lua, but it
+-- is an upload collector, and a build whose copy did not load reaches this code with
+-- none of its symbols in memory. Sharing the shim would make the bag line's
+-- existence depend on a collector having loaded.
 --
 -- ONE LINE, and only while the bag UI is actually on screen. NO IDLE TICKER: the
 -- total is recomputed when a bag frame is shown or hidden, when the client says the
@@ -367,7 +365,7 @@ function BBB:BagValueText()
     --
     -- It also stands in front of every cross-file call this function makes, which is
     -- what lets the rest of them be read bare: the flag lives in Constants.lua, the
-    -- first file in all five TOCs, so an addon whose Constants.lua did not load reads
+    -- first file in every TOC, so an addon whose Constants.lua did not load reads
     -- nil here and returns before anything else is asked for.
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
     -- The player's own switch, resolved whole inside one containment. Every refusal
@@ -607,7 +605,7 @@ local function buildLine()
     -- correctness requirement rather than a style choice: AceEvent stores exactly one
     -- callback per (addon, event), and Inventory.lua already holds this one with a
     -- bare RegisterEvent. A second addon-level registration would REPLACE it — the
-    -- inventory capture would silently stop on the four flavors that ship that file,
+    -- inventory capture would silently stop on every flavor,
     -- or this line would, depending only on which Init ran last. A frame carries its
     -- own event registry, so the two subscriptions cannot collide.
     --
@@ -846,9 +844,12 @@ function BBB:RefreshBagValue()
     if refresh then refresh(true) end
 end
 
--- Which frames this session has already hooked. HookScript CHAINS rather than
--- replaces, so a second pass over the same frame would run the refresh twice per
--- show; keyed by the frame itself so the guard survives the pool reallocating ids.
+-- Which hooks this session has landed, per frame and per script. HookScript CHAINS
+-- rather than replaces, so a second pass over the same frame would run the refresh
+-- twice per show; keyed by the frame itself so the guard survives the pool
+-- reallocating ids. A script is recorded only once its hook is in place, so a
+-- HookScript that raised is retried by the next sweep instead of being skipped for
+-- the rest of the session (#360 item 4).
 local hooked = {}
 
 -- Forward-declared as LOCALS. `function onBagFrameShown()` would publish a global —
@@ -856,11 +857,18 @@ local hooked = {}
 local onBagFrameShown, onBagFrameHidden
 
 local function hookAnchor(frame)
-    if type(frame) ~= "table" or hooked[frame] then return end
-    if type(frame.HookScript) ~= "function" then return end
-    hooked[frame] = true
-    pcall(frame.HookScript, frame, "OnShow", onBagFrameShown)
-    pcall(frame.HookScript, frame, "OnHide", onBagFrameHidden)
+    if type(frame) ~= "table" or type(frame.HookScript) ~= "function" then return end
+    local landed = hooked[frame]
+    if not landed then
+        landed = {}
+        hooked[frame] = landed
+    end
+    if not landed.OnShow then
+        landed.OnShow = pcall(frame.HookScript, frame, "OnShow", onBagFrameShown) or nil
+    end
+    if not landed.OnHide then
+        landed.OnHide = pcall(frame.HookScript, frame, "OnHide", onBagFrameHidden) or nil
+    end
 end
 
 local function hookBagFrames()

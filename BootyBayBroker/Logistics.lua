@@ -48,7 +48,7 @@
 --      turn one bad row into an empty section.
 --
 --   4. EVERY CLIENT AND SIBLING CALL IS FEATURE-DETECTED AND CONTAINED. This
---      file loads on all five flavors, ahead of four adapters that may not be in
+--      file loads on every flavor, ahead of four adapters that may not be in
 --      this build at all and beside a shell that may be a build older than the
 --      seam. Every call out is `type(f) == "function"` then `pcall`.
 --
@@ -829,9 +829,9 @@ end
 
 -- ── Reading the plan's rows ─────────────────────────────────────────────────
 
---- Whether this client has a character sync lane at all. Wrath has
---- no ingest endpoint, so no server-solved plan can be compiled FOR it
---- (spec 07 section 9.1, L3) — the adapters still load and still work, and the
+--- Whether this client has a character sync lane at all. Plain Era and Hardcore
+--- have no character ingest endpoint, so no server-solved plan can be compiled FOR
+--- them (spec 07 section 9.1, L3) — the adapters still load and still work, and the
 --- section says so in one honest sentence rather than rendering an empty list.
 ---
 --- Asked through the shipped predicate rather than through a flavor table, which
@@ -960,7 +960,7 @@ end
 ---
 --- ORDER IS THE CONTRACT. A client with no sync lane is answered before a plan is
 --- looked for, because "no plan could be compiled for this client" and "no plan
---- has arrived" are different sentences and only one of them is true on Wrath. A
+--- has arrived" are different sentences and only one of them is true on plain Era. A
 --- switched-off family is answered before the rows are read, because a player who
 --- switched it off is owed that sentence rather than a list they cannot act on.
 ---

@@ -3,17 +3,14 @@
 -- arms that turn a listing plus a market into a verdict.
 --
 -- WHY THIS LANE OWNS ITS OWN OWNED READ (AUC-D2). `OwnedAuctions.lua` is the
--- collector, and it is absent from `_Wrath.toc` because that flavor has no ingest
--- endpoint — so depending on it would leave that flavor with
--- no cancel scan at all. Worse on the flavors that DO carry it: the collector
--- queries in exactly ONE place (`BBB:OnOwnedAuctionsShow`), once per visit at
--- AUCTION_HOUSE_SHOW, and its only re-query path is file-local, publishes no entry
--- point and is modern-only by construction. A cancel needs a live owned re-read no
--- older than `AH_OWNED_REVALIDATE_MAX_AGE`, and on a legacy realm the freshest data
--- before a first cancel would otherwise be from the start of the visit — so the 2 s
--- guard could never pass and the whole revalidation would be theatre. This file
--- therefore calls the generation's own query itself, feature-detected and pcall'd,
--- and EDITS THAT COLLECTOR NOT AT ALL: its manifest-separation posture and its
+-- collector, and it queries in exactly ONE place (`BBB:OnOwnedAuctionsShow`), once
+-- per visit at AUCTION_HOUSE_SHOW, and its only re-query path is file-local,
+-- publishes no entry point and is modern-only by construction. A cancel needs a live
+-- owned re-read no older than `AH_OWNED_REVALIDATE_MAX_AGE`, and on a legacy realm
+-- the freshest data before a first cancel would otherwise be from the start of the
+-- visit — so the 2 s guard could never pass and the whole revalidation would be
+-- theatre. This file therefore calls the generation's own query itself,
+-- feature-detected and pcall'd, and EDITS THAT COLLECTOR NOT AT ALL: its
 -- single-owner event registrations stay exactly as they are.
 --
 -- TWO COSTS OF THAT CHOICE, stated rather than hidden. (i) The completion event our
@@ -28,16 +25,17 @@
 -- EVENT ROUTING IS PER EVENT, NOT PER POLICY, because AceEvent binds ONE callback
 -- per (addon, event) and a second bare `RegisterEvent` for an event another module
 -- owns silently REPLACES it. Which module holds what is flavor-dependent:
--- `Scanner.lua` loads on four clients (not Retail or Wrath), `OwnedAuctions.lua` on
--- every flavor but Wrath, and the collector's own close registration sits inside
--- its MODERN branch. So:
+-- `Scanner.lua` loads on four clients (not Retail), `OwnedAuctions.lua` on every
+-- flavor, and the collector's own close registration sits inside its MODERN branch.
+-- So:
 --
 --   AUCTION_OWNED_LIST_UPDATE / OWNED_AUCTIONS_UPDATED — a PRIVATE unnamed frame,
 --     the shape `Scanner.lua` already uses for its own list updates. Registered per
 --     GENERATION, so only the chosen path's completion event is ever live.
 --   AUCTION_HOUSE_CLOSED — never bare-registered. Where a module already owns it
---     the lane reads that module's answer; where NOBODY owns it (Wrath) the
---     lane takes it on its own private frame inside a pcall.
+--     the lane reads that module's answer; where NOBODY owns it (a build where
+--     neither module loaded) the lane takes it on its own private frame inside a
+--     pcall.
 --   AUCTION_HOUSE_SHOW — the `Collectors` fan-out at priority 35, behind scanner 0,
 --     owned auctions 10, AuctionTab 20, coordinator 25 and the modern cue 30.
 --
@@ -286,10 +284,9 @@ end
 --
 -- FOUR CASES, in order, each feature-detected and contained, because the one
 -- predicate a naive reading would reach for does not exist on every flavor:
--- `BBB:IsAuctionHouseOpen()` is defined in `Scanner.lua`, which Retail and
--- `_Wrath.toc` do not load — including the flavor this lane
--- exists to serve — and the collector's own frame probe is file-local and equally
--- absent there.
+-- `BBB:IsAuctionHouseOpen()` is defined in `Scanner.lua`, which Retail does not
+-- load, and the collector's own frame probe is file-local and equally absent
+-- there.
 --
 --   1. the scanner's published three-state read, taken VERBATIM (its `nil` means
 --      "no auction house seen yet", never "closed");
@@ -1232,9 +1229,9 @@ function BBB:InitAHCancel()
         pcall(self.AddEventListener, self, "AUCTION_HOUSE_CLOSED",
             "OnAHCancelVisitClosed", 35)
     else
-        -- Wrath: no `Scanner.lua`, no `OwnedAuctions.lua`, and
-        -- therefore nobody holding the event at all. Ours, on our own frame, inside
-        -- a pcall.
+        -- A build where neither `Scanner.lua` nor `OwnedAuctions.lua` loaded (every
+        -- TOC carries the second), and therefore nobody holding the event at all.
+        -- Ours, on our own frame, inside a pcall.
         visitSource = "own"
         local frame = eventFrame
         ownsCloseEvent = frame ~= nil and callable(frame.RegisterEvent)

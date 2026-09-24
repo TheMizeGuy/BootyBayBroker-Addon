@@ -10,7 +10,7 @@
 -- NEVER A SCAN. Every result this file produces is bounded to ONE task's item, is
 -- never banked in the scan store, never exported, never uploaded and never a
 -- collector refresh signal (SHARED CONTEXT invariant 6). That is the whole reason
--- this file is in all five TOCs while `Scanner.lua` is in four, and
+-- this file loads on all five clients while `Scanner.lua` loads on four, and
 -- `addon/tests/test_ah_search.lua`'s zero-scan-store / zero-upload assertions are
 -- the enforcing artifact `.coderabbit.yaml`'s `classic-only-scan-path` carve-out
 -- names.

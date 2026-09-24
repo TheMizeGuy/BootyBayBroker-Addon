@@ -35,8 +35,8 @@
 --    the property the virtualized list's zero-allocation budget rests on, and it
 --    has to hold in the WIDGETS or the list can only measure its own half.
 --
--- 4. NO STRING IS CAPTURED AT LOAD. UI/*.lua load BEFORE Locales\enUS.lua in all
---    five TOCs, deliberately (the louder side of the hazard AuctionTab.lua's
+-- 4. NO STRING IS CAPTURED AT LOAD. UI/*.lua load BEFORE Locales\enUS.lua in every
+--    TOC, deliberately (the louder side of the hazard AuctionTab.lua's
 --    locale-label note describes), so every label resolves at CALL time through
 --    BBB.LocaleLabel and every widget carrying one publishes a Refresh that
 --    re-resolves it.
@@ -475,7 +475,7 @@ end
 -- TWO OPTIONS, and they are separate on purpose.
 --
 --   opts.templates   an ORDERED ladder of candidates, because no template name is
---                    guaranteed: the six clients this addon ships to publish
+--                    guaranteed: the five clients this addon ships to publish
 --                    different sets, and a name is never chosen from the flavor
 --                    (UI/AHDock.lua rule 1). Each is tried through the pcall'd
 --                    `createFrame` — the real one RAISES "Couldn't find inherited

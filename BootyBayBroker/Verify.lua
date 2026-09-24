@@ -34,14 +34,10 @@
 --      house open, over fourteen families; a readout that quietly spent the
 --      player's query budget would be a bug the readout itself hides.
 --
--- WHY IT SHIPS IN ALL FIVE TOCs, INCLUDING THE ONE THAT DROPS THE COLLECTORS. Wrath
--- omits the uploading collectors because it has no ingest endpoint,
--- and the manifest separation is the point. This is not a collector: it uploads
--- nothing, joins no consent lane and issues no request. Workflow plans deliver on
--- all five flavors and action families load on all five, so the evidence readout is
--- needed on all five — and Wrath is precisely the flavor whose families are
--- enabled against HARNESS evidence rather than a live client, which is the
--- distinction this readout exists to keep visible.
+-- WHY IT SHIPS IN EVERY TOC. This is not a collector: it uploads nothing, joins no
+-- consent lane and issues no request. Workflow plans deliver on every flavor and
+-- action families load on every flavor, so the evidence readout is needed on every
+-- one.
 --
 -- NOT IN THE HELP LIST, deliberately, for the reason the probe states:
 -- every row of `/bbb`'s command block is a command a player has a reason to type,
@@ -488,9 +484,8 @@ local function buildRecord(self)
     -- idempotent entry point for exactly this caller. Knocked on ONCE here, at the top
     -- of the pass, so the readout answers for the client rather than for the windows
     -- this session happened to open: without it a fresh login reported buy, move,
-    -- vendor_sell and destroy as `not_loaded` on a client that supports all four, and
-    -- for Wrath — the flavor with no client anyone here can run — that readout IS
-    -- the evidence file. The resolver lives in `Actions.lua` beside the family table so
+    -- vendor_sell and destroy as `not_loaded` on a client that supports all four.
+    -- The resolver lives in `Actions.lua` beside the family table so
     -- this surface and `/bbb probe` cannot come to know a different set.
     if callable(self.EnsureActionAdapters) then pcall(self.EnsureActionAdapters, self) end
 

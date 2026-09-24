@@ -6,12 +6,10 @@
 --
 -- 1. THE CONTAINER MAP. `containerIndex`, `bagSlotCount`, `hasReagentBag` and
 --    `bankContainersToScan` shipped as `local function` upvalues inside
---    Inventory.lua, which only four of the five TOCs load. Every consumer this
---    program adds — per-location capture, container moves — loads on ALL FIVE, so
---    leaving the map there meant each of them re-deriving the bank layout on
---    Wrath, the client where the reference implementation does not
---    exist and no test can compare a copy against it. Moved here VERBATIM, and
---    Inventory.lua now calls these instead of holding its own.
+--    Inventory.lua, out of reach of every other file. Every consumer this program
+--    adds — per-location capture, container moves — needs the same map, so leaving
+--    it there meant each of them re-deriving the bank layout. Moved here VERBATIM,
+--    and Inventory.lua now calls these instead of holding its own.
 --
 --    WHICH BANK MODEL a client has is read off the layout it PUBLISHES, never off
 --    the flavor alone. A tab member by itself is not enough: shared client binaries
@@ -35,7 +33,7 @@
 --    dressed up as an exact one, and the caller reports the key as ambiguous
 --    instead of planning against it.
 --
--- LOAD ORDER: in all five TOCs, immediately before Inventory.lua where it loads, pinned in
+-- LOAD ORDER: in every TOC, immediately before Inventory.lua, pinned in
 -- scripts/tests/verify-toc-manifests.test.mjs's LOAD_ORDER and asserted from the
 -- TOCs themselves in addon/tests/test_containers.lua. The pin matters because the
 -- natural way to consume an extracted helper is a file-scope capture, and a module
@@ -221,7 +219,7 @@ end
 
 -- CONTAINED, and the containment is what makes the header's totality claim true
 -- rather than aspirational. This is the file's one walk over client globals, and its
--- four consumers across all five flavors read it from paths that swallow a raise —
+-- four consumers on every flavor read it from paths that swallow a raise —
 -- Inventory's OnBagUpdate timer and its OnBankOpened safecall, per-location capture,
 -- container moves — so an unguarded read inside it costs the caller rather than the
 -- read, and takes the whole inventory lane down for the session. The empty list is

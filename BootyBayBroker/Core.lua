@@ -361,7 +361,7 @@ function BBB:OnInitialize()
     self:RegisterChatCommand("bootybay", "OnSlashCommand")
     step(self, "tooltip", self.InitTooltip)      -- Tooltip.lua
     -- Bags.lua, beside the tooltip and for the same reason: both are price SURFACES
-    -- rather than collectors, both ship on all five flavors, and both read their gates
+    -- rather than collectors, both ship on every flavor, and both read their gates
     -- at call time — so neither belongs behind OnEnable's consent branches. The wiring
     -- creates no frame; the bag line builds its own only when a bag window opens.
     step(self, "bags", self.InitBags)            -- Bags.lua
@@ -487,8 +487,8 @@ function BBB:WireVersionGatedCollectors()
         -- fan-out, and those two register with a BARE RegisterEvent — AceEvent binds
         -- one callback per (addon, event), so an adoption made before their own
         -- registration would be overwritten by it and the fan-out would lose every
-        -- location listener silently. Absent on Wrath, where the TOC
-        -- carries no Locations.lua and wireOnce's step() is a no-op.
+        -- location listener silently. Every TOC carries Locations.lua, so wireOnce's
+        -- step() is a no-op only on a build whose copy did not load.
         wireOnce(self, "locations", "locations", self.InitLocations)     -- Locations.lua
     elseif self:LocalGoldCaptureAllowed() then
         wireOnce(self, "gold", "gold", self.InitGold)                    -- Gold.lua
@@ -722,7 +722,7 @@ function BBB:OnEnable()
     -- the session: the single state this latch exists to prevent.
     step(self, "collectors", self.WireVersionGatedCollectors)
     -- AuctionTab.lua is listed only in the scan-capable Classic TOCs, so absence —
-    -- not a runtime gate — is what keeps it off Wrath and Mainline, and step()
+    -- not a runtime gate — is what keeps it off Mainline, and step()
     -- returns immediately when the function is nil. Deliberately NOT behind
     -- ScanCollectionAllowed: the panel's whole job is to say WHICH axis is closed
     -- (consent, capability, region), and a tab that appears only once everything is
@@ -771,9 +771,9 @@ function BBB:OnEnable()
     -- seam is — the function is absent on a build whose coordinator failed to load,
     -- and a raise here would abandon the identity latch and the deferred heal below.
     step(self, "ah coordinator", self.InitAHCoordinator)  -- AHCoordinator.lua
-    -- The learned-recipe capture (Professions.lua, ES-WIRE-24), on the four flavors
-    -- whose TOC carries it — step() returns immediately where the function is nil,
-    -- which is exactly what Wrath is. Deliberately NOT behind the
+    -- The learned-recipe capture (Professions.lua, ES-WIRE-24), on every flavor —
+    -- step() returns immediately where the function is nil, which only a build whose
+    -- Professions.lua did not load reaches. Deliberately NOT behind the
     -- lane's consent, and not in WireVersionGatedCollectors with the four
     -- character-tier collectors: the listener's other job is to SAY that the lane is
     -- closed when a player opens a profession window, and a wiring gated on the
@@ -1163,8 +1163,8 @@ function BBB:CollectionStatusText()
     -- entirely healthy. Same sentence /bbb scan and /bbb bmah print.
     --
     -- Checked BEFORE capability, which is the correction: capability only ever
-    -- describes the UPLOAD lanes, and the flavors it closes — Wrath, plain
-    -- Era, Hardcore — are exactly the ones whose operative lane is the
+    -- describes the UPLOAD lanes, and the flavors it closes — plain Era,
+    -- Hardcore — are exactly the ones whose operative lane is the
     -- flavor-agnostic local gold capture (Bridge:LocalGoldCaptureAllowed needs only
     -- a resolvable region, checked above). So "no lane at all" was never true
     -- there, and blaming the game version pointed a player at the one thing they
@@ -1186,18 +1186,16 @@ function BBB:CollectionStatusText()
             "uploads: WoW Forever hardcore realms have no market yet")
     end
     if not (self:IsScanUploadSupported() or self:IsCharacterUploadSupported()) then
-        -- Blame the right axis: a CN Retail client is version-capable and
-        -- region-excluded, while Wrath has no lane for any region. Probe the
-        -- same predicates with regions the matrix does serve, so this branch can
-        -- never drift from the allowlists in Constants.lua.
-        local versionCapable = self:IsScanUploadSupported("US")
-            or self:IsScanUploadSupported("SoD-US")
-            or self:IsCharacterUploadSupported("US")
-        return versionCapable
-            and BBB.LocaleLabel("STATUS_COLLECTION_REGION_UNSUPPORTED",
-                "uploads: not supported for this realm's region")
-            or BBB.LocaleLabel("STATUS_COLLECTION_VERSION_UNSUPPORTED",
-                "uploads: not supported on this game version")
+        -- Blame the right axis, and on every client a shipped manifest loads that
+        -- axis is the REGION: each of their game versions uploads in some region
+        -- (plain Era and Hardcore through Season of Discovery's `SoD-` key), so a CN
+        -- Retail client or a plain-Era realm is closed by where it plays, never by
+        -- what it runs. The game-version wording this rung also carried answered only
+        -- a 3.x or 4.x build, and it went with those two manifests (Cataclysm's
+        -- retired on 2026-09-23, #177; Wrath's on 2026-09-24, owner: China only, not
+        -- supported).
+        return BBB.LocaleLabel("STATUS_COLLECTION_REGION_UNSUPPORTED",
+            "uploads: not supported for this realm's region")
     end
     return nil
 end
@@ -1279,8 +1277,8 @@ function BBB:CharacterSummaryText()
             return line
         end
         if not self:IsCharacterUploadSupported(region) then
-            -- No character upload on this version or region (Wrath, plain Era,
-            -- a CN realm): the lane that runs here is local gold capture, so that is
+            -- No character upload on this version or region (plain Era, a CN
+            -- realm): the lane that runs here is local gold capture, so that is
             -- the switch to name — never an upload consent that opens nothing.
             return line .. BBB.LocaleLabel("STATUS_CHARACTERS_LOCAL_GOLD_OFF",
                 " — local gold capture is off in the desktop app")
@@ -1341,7 +1339,7 @@ end
 --   1. No auction house to read. This addon version speaks only the legacy API, so
 --      on a modern-auction-house realm nothing below matters: naming a consent or a
 --      preference there points the player at something they can change to no effect.
---      Feature-detected, because Scanner.lua does not load on Retail or Wrath and
+--      Feature-detected, because Scanner.lua does not load on Retail and
 --      this method answers on every flavor.
 --   2. No lane for this game version or region. The refusal /bbb scan already
 --      prints, now sayable by a surface with no button on it.
@@ -1919,7 +1917,7 @@ local function savedDataSegments(self)
     -- RETENTION'S OWN RECORD (Scanner.lua's PruneExports, published by
     -- GetLastScanEviction): the aggregate budget dropping a whole sweep to make room for
     -- a newer one, which until this line left no trace any surface rendered.
-    -- Feature-detected: it ships with Scanner.lua, which Retail and Wrath do not load.
+    -- Feature-detected: it ships with Scanner.lua, which Retail does not load.
     if self.GetLastScanEviction then
         local ok, eviction = pcall(self.GetLastScanEviction, self)
         if ok and type(eviction) == "table" and type(eviction.key) == "string" then
@@ -2406,13 +2404,14 @@ local function closedSubcommandText(self, input, paceArg, readable)
                 .. " bags command is unavailable.")
         end
     end
-    -- `locations`, whose file is absent from the Wrath manifest alone.
-    -- Without a rung the token fell through the whole ladder to CMD_UNKNOWN, i.e. this
-    -- addon telling a player that an arm it owns and documents "isn't a BootyBayBroker
-    -- command" — while every sibling feature absent for the identical reason names the
-    -- reason instead (`/bbb scan` on Retail, `/bbb bmah` off Mainline and Mists). The
-    -- arm's own guard at the handler stays where it is: falling through to the command
-    -- list is the ladder's rule, and this only changes the LEAD line.
+    -- `locations`, whose file is in every TOC, so this rung answers only a build whose
+    -- Locations.lua did not load. Without a rung the token fell through the whole
+    -- ladder to CMD_UNKNOWN, i.e. this addon telling a player that an arm it owns and
+    -- documents "isn't a BootyBayBroker command" — while every sibling feature whose
+    -- file is absent names the reason instead (`/bbb scan` on Retail, `/bbb bmah` off
+    -- Mainline and Mists). The arm's own guard at the handler stays where it is:
+    -- falling through to the command list is the ladder's rule, and this only changes
+    -- the LEAD line.
     if input == "locations" and not self.LocationsState then
         return BBB.LocaleLabel("CMD_CLOSED_NO_LOCATIONS",
             "this game version does not track item locations.")
@@ -2922,12 +2921,12 @@ local function dashboardLines(self)
     end
 
     -- FOUR absences, and they are different facts (spec 06 section 9.8 block 2).
-    -- OwnedAuctions.lua is not in the Wrath TOC; on the four that
-    -- carry it, a realm whose game version and region have no character lane can
-    -- never write the field whatever the player consents to, and where the lane does
-    -- exist the consent decides whether it is written; and a client that has not
-    -- opened its auction house has read nothing yet. None of them is a `0`, which
-    -- would be this addon claiming the player has no listings.
+    -- Every TOC carries OwnedAuctions.lua, so the first answers only a build whose
+    -- collector did not load; a realm whose game version and region have no
+    -- character lane can never write the field whatever the player consents to, and
+    -- where the lane does exist the consent decides whether it is written; and a
+    -- client that has not opened its auction house has read nothing yet. None of them
+    -- is a `0`, which would be this addon claiming the player has no listings.
     if auctions.state == "client" then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_AUCTIONS_CLIENT",
             "your auctions: not tracked here.")
@@ -3235,7 +3234,7 @@ function BBB:OnSlashCommand(input)
     elseif input == "bmah" and self.PrintBmahStatus then
         self:PrintBmahStatus()
     -- The Wave 1 read-only task list (workflow-plans design §3.7). Offered on
-    -- all five flavors — plans are not a price feature and are not gated on a
+    -- every flavor — plans are not a price feature and are not gated on a
     -- price pool, a scan lane, or any collection consent (delivery and
     -- collection are separate axes; the display gates itself at read time
     -- through the plan family's own choke point in Bridge.lua). The printer is
@@ -3281,8 +3280,8 @@ function BBB:OnSlashCommand(input)
         self:PrintWorkflowSupport()
     elseif input == "taskssearch" and self.PrintWorkflowSearchBudget then
         self:PrintWorkflowSearchBudget()
-    -- The read-only capability probe (Probe.lua, story ECW-B1). Offered on all five
-    -- flavors, and gated on nothing but the method: the probe reads THIS CLIENT's
+    -- The read-only capability probe (Probe.lua, story ECW-B1). Offered on every
+    -- flavor, and gated on nothing but the method: the probe reads THIS CLIENT's
     -- API surface, so no consent axis, price pool or upload lane has anything to
     -- say about it, and a build without the file falls through to the command list
     -- like every other unusable subcommand. Deliberately NOT in the help block
@@ -3302,9 +3301,9 @@ function BBB:OnSlashCommand(input)
     -- in-client verification checklist.
     elseif input == "verify" and self.RunActionVerify then
         self:RunActionVerify()
-    -- Guided buying's surface (UI/Shopping.lua, spec 04 section 9.8). Offered on all
-    -- five flavors, because a plan's buy tasks deliver everywhere, and Wrath, with no
-    -- auction panel, reaches the surface through the dock's companion frame and the
+    -- Guided buying's surface (UI/Shopping.lua, spec 04 section 9.8). Offered on
+    -- every flavor, because a plan's buy tasks deliver everywhere, and a client with
+    -- no auction panel reaches the surface through the dock's companion frame and the
     -- standalone window.
     --
     -- ITS OWN `elseif`, ITS OWN GUARD, ITS OWN SUB-TABLE, which is the ladder's rule
@@ -3333,9 +3332,9 @@ function BBB:OnSlashCommand(input)
         if type(frame) == "table" and type(frame.Select) == "function" then
             pcall(frame.Select, frame, "shopping", true)
         end
-    -- The post queue (UI/Auctioning.lua, spec 03 §9.5). Offered on all five flavors,
-    -- because a plan's `post` tasks deliver everywhere, and Wrath, with no auction
-    -- panel, reaches the section through the dock's companion frame and the
+    -- The post queue (UI/Auctioning.lua, spec 03 §9.5). Offered on every flavor,
+    -- because a plan's `post` tasks deliver everywhere, and a client with no auction
+    -- panel reaches the section through the dock's companion frame and the
     -- standalone window.
     --
     -- GATED ON THE METHOD ALONE, which is what §9.5 asks for and what makes this arm
@@ -3643,9 +3642,9 @@ function BBB:OnSlashCommand(input)
     -- read from and when — the nine blocks, their verdicts, their row counts and the
     -- ambiguity the Retail bonus-id hole leaves behind (spec 07 section 11.6 step 2
     -- and step 11 both paste this). Gated on ONE named predicate,
-    -- `BBB:LocationsState` — `Locations.lua`'s own published accessor, and that file
-    -- is absent from the Wrath manifest, so that build falls through
-    -- to the command list like every other unusable subcommand.
+    -- `BBB:LocationsState` — `Locations.lua`'s own published accessor. Every TOC
+    -- carries that file, so only a build whose copy did not load falls through to
+    -- the command list like every other unusable subcommand.
     --
     -- READ-ONLY, and deliberately: it issues no request, takes no reading and
     -- changes nothing. Its own pcall per call, for the reason this file states five
@@ -3721,7 +3720,7 @@ function BBB:OnSlashCommand(input)
     -- scanning. Those were one question while every window came from a scan; the
     -- hourly no-scan Retail lane is where they part, and the upload-shaped gate
     -- closed the preference hardest on the flavor with the largest served pool.
-    -- Wrath, plain Era and Hardcore are unmoved: they have no pool in either
+    -- Plain Era and Hardcore are unmoved: they have no pool in either
     -- direction, so this preference would govern a line with no route to draw and
     -- flipping it would confirm a change that cannot happen.
     --
@@ -4002,11 +4001,7 @@ function BBB:OnSlashCommand(input)
         -- "Classic"` collapsed five flavors into one token, so a pasted bug report
         -- from a Cata client read exactly like a TBC one — and GetGameVersion has
         -- always answered the finer question, in the very slug the upload matrix,
-        -- the desktop and the wire contract all key on. It also makes this line
-        -- SELF-DIAGNOSING across a progression rollover: the day an Anniversary
-        -- client patches from 2.x to 3.x it starts selecting _Wrath.toc, the scan
-        -- surface disappears with the files that TOC omits, and this is the only
-        -- line that can say which game version the player is now on.
+        -- the desktop and the wire contract all key on.
         --
         -- The key is `self:GetDataKey()`, never `BBB:` — Constants.lua moved that
         -- method and GetRealmKey onto their own receiver precisely so a scoped copy of
@@ -4032,7 +4027,7 @@ function BBB:OnSlashCommand(input)
         -- something the player can change to no effect. Two arms asking the same
         -- predicate twice is also how the report came to print one dead end twice.
         --
-        -- Feature-detected, because Scanner.lua does not load on Retail or Wrath
+        -- Feature-detected, because Scanner.lua does not load on Retail
         -- and this command answers on every flavor. pcall'd like the ladder's
         -- own read and Collectors' cue: this is the unwrapped handler, and a raise
         -- here took the WHOLE report with it — every segment above it had already
@@ -4065,7 +4060,7 @@ function BBB:OnSlashCommand(input)
         -- WHERE A SCAN LANE PHYSICALLY EXISTS, and nowhere else — the same gate the
         -- autoscan segment below carries, and the mirror shipped without it. Only the
         -- first probe was feature-detected off Scanner.lua; ScanCollectionAllowed
-        -- lives in Bridge.lua, which all five TOCs load, and on Retail
+        -- lives in Bridge.lua, which every TOC loads, and on Retail
         -- IsScanUploadSupported is false BY DESIGN — so the mirror set laneShut for
         -- ANY consent state and replaced a healthy Retail install's green verdict
         -- with an orange refusal about a lane Retail is never meant to have. Nothing
@@ -4099,8 +4094,7 @@ function BBB:OnSlashCommand(input)
         -- which ships no Scanner.lua AND no AuctionTab.lua — a healthy install
         -- printed its identity, a permanent negative, and not one word about the
         -- four lanes Retail actually runs. That client had no in-game evidence the
-        -- addon does anything at all. Wrath is the same case one lane
-        -- down.
+        -- addon does anything at all.
         --
         -- The COUNT alone, through the promoted cell's own two keys rather than a
         -- second spelling of it. BBB:CharacterSummaryText builds the panel's cell
@@ -4175,7 +4169,7 @@ function BBB:OnSlashCommand(input)
         end
         -- Gated on InitBlackMarket — a symbol from BlackMarket.lua, which only the
         -- _Mainline and _Mists TOCs list — and never on PrintBmahStatus, which lives
-        -- in Collectors.lua and ships in all five. That is the same mistake the bmah
+        -- in Collectors.lua and ships in every TOC. That is the same mistake the bmah
         -- help row already documents avoiding.
         if self.InitBlackMarket then
             -- pcall'd for the reason the characters read above is: same cell, same
@@ -4295,7 +4289,7 @@ function BBB:OnSlashCommand(input)
         -- so when it is refused; this is the same fact for a player who asks why nothing
         -- is scanning, beside the autoscan state it would otherwise seem to contradict.
         -- Only on a POSITIVE reading at an open house, which is all the predicate answers
-        -- true for. Feature-detected and pcall'd: Scanner.lua ships in four TOCs.
+        -- true for. Feature-detected and pcall'd: Scanner.lua does not load on Retail.
         if self.IsNeutralAuctionHouse then
             local okNeutral, neutral = pcall(self.IsNeutralAuctionHouse, self)
             if okNeutral and neutral == true then
@@ -4776,16 +4770,15 @@ function BBB:OnSlashCommand(input)
         -- Unconditional, for the reason the handler arm above is: every flavor
         -- collects something, so every flavor has something to flush. Gating it on
         -- scan support would hide it on exactly the local-gold-only clients
-        -- (Wrath, plain Era, Hardcore) whose only route to disk it is.
+        -- (plain Era, Hardcore) whose only route to disk it is.
         commands[#commands + 1] = { "sync", BBB.LocaleLabel("CMD_HELP_MEANING_SYNC",
             "write your collected data to disk now; the UI reloads") }
         if self.PrintCharacterStatus then
             -- COMPOSED from the lanes this client actually wires, never from a fixed
             -- sentence. `PrintCharacterStatus` lives in Collectors.lua, which ships
-            -- in all five TOCs, so the guard above proves the COMMAND exists and
-            -- nothing whatever about the collectors — and Wrath ships no
-            -- Inventory.lua and no OwnedAuctions.lua at all, while any flavor under
-            -- the local-gold-only tier has both files and neither lane. Both were
+            -- in every TOC, so the guard above proves the COMMAND exists and
+            -- nothing whatever about the collectors — and any flavor under the
+            -- local-gold-only tier has both files and neither lane, and was
             -- promised "gold, inventory and auctions" regardless. This is the exact
             -- mistake the bmah row one branch below documents avoiding, and the
             -- argument was simply not carried up here.
@@ -4876,8 +4869,8 @@ function BBB:OnSlashCommand(input)
         -- task's unverified-recipient refusal names `/bbb logistics allow <name>`,
         -- and no help row named the command before. Gated on the section opener's
         -- own arm (the shell, as /bbb shop is) and on MailAdapter's two published
-        -- methods; Logistics.lua and MailAdapter.lua ship together on all five
-        -- manifests.
+        -- methods; Logistics.lua and MailAdapter.lua ship together on every
+        -- manifest.
         if logisticsReadable and self.RefreshLogisticsSection and shellOffered
             and self.AllowMailRecipient and self.MailRecipientAllowlist then
             commands[#commands + 1] = { "logistics",
@@ -5016,8 +5009,8 @@ function BBB:OnSlashCommand(input)
                 command[1], command[2]))
             typed[i] = "/bbb " .. command[1]
         end
-        -- The funnel, in the addon's only voice on two of five flavors. On Mainline
-        -- and Wrath there is no AuctionTab.lua, so the panel's closing sentence
+        -- The funnel, in the addon's only voice on Retail and WoW Forever. The
+        -- Mainline TOC carries no AuctionTab.lua, so the panel's closing sentence
         -- — the one place this addon says where market data is actually read — never
         -- renders at all, and the slash surface pointed nowhere. The panel's OWN key,
         -- so the two cannot drift; deliberately NOT on /bbb status, which is a line a

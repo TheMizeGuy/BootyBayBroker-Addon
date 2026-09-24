@@ -54,10 +54,12 @@
 -- running on; the write semantics a read-only probe cannot settle are verified by
 -- the first player-confirmed attempt, which fails VISIBLY if the assumption was
 -- wrong. `BBB.ACTION_EVIDENCE` therefore reports which KIND of evidence stands
--- behind a family here — and ruling B.6's third verdict `harness_only` is what lets
--- Wrath, the flavor with no client anyone here can run, ship every family
--- enabled while the diagnostic still says so out loud. A product that waited for a
--- docs commit would ship every money-moving family switched off on release day.
+-- behind a family here and switches nothing off: a product that waited for a docs
+-- commit would ship every money-moving family switched off on release day. Ruling
+-- B.6's third verdict `harness_only` was written for Wrath, the flavor with no
+-- client anyone here could run; its manifest was retired on 2026-09-24 (owner: China
+-- only, not supported), and the verdict stays in the closed set with no flavor that
+-- produces it.
 --
 -- CLIENT SURFACE: this file calls `InCombatLockdown` (feature-detected, pcall'd,
 -- an ABSENT one read as in-combat) and nothing else. Every other client fact comes
@@ -297,8 +299,8 @@ BBB.ACTION_FAMILY_ENABLED = FAMILY_ENABLED
 
 -- ── The evidence table (§9.6, ruling B.6) ───────────────────────────────────
 --
--- Eight WRITE families by the five TOC flavors and WoW Forever, plus `search` on the
--- three flavors where a legacy call can raise `AUCTION_HOUSE_SCRIPT_DEPRECATED` and
+-- Eight WRITE families by the four TOC flavors and WoW Forever, plus `search` on the
+-- two flavors where a legacy call can raise `AUCTION_HOUSE_SCRIPT_DEPRECATED` and
 -- put a modal in front of the player on every auction-house visit. `gather` is a
 -- checklist and sits outside with the read-only surfaces, which is C-10's
 -- reconciliation: the write families are 8, never 9.
@@ -318,13 +320,13 @@ local EVIDENCE_WRITE_FAMILIES = {
     "buy", "post", "cancel", "craft", "mail", "vendor", "move", "destroy",
 }
 local EVIDENCE_FLAVORS = {
-    "Vanilla", "TBC", "Wrath", "Mists", "Mainline", "Forever",
+    "Vanilla", "TBC", "Mists", "Mainline", "Forever",
 }
 
 -- Vanilla is outside the search gate for a stated reason: no build of Blizzard's
 -- `Blizzard_AuctionHouseUI_Classic.toc` read so far lets the modern house load on
 -- the Era game type, so Era is the one Classic client where a legacy call cannot be
--- wrong for the realm. The other three are gated WHATEVER a given build says, because
+-- wrong for the realm. The other two are gated WHATEVER a given build says, because
 -- that line is not a constant: the 2026-09-22 exports read `## AllowLoadGameType:
 -- tbc, wrath, cata, mists` on MoP 5.5.4.69934 and `cata, mists` on Era 1.15.9.69722,
 -- Anniversary 2.5.6.69795 and Titan 3.80.2.69874, and the runtime API dumps show no
@@ -333,7 +335,7 @@ local EVIDENCE_FLAVORS = {
 -- names where a deprecation modal is POSSIBLE, and `IsUsingLegacyAuctionClient`
 -- (read through `BBB:AuctionGeneration`) stays the discriminator for which house a
 -- realm actually runs. Retail and WoW Forever have no legacy call to deprecate.
-local SEARCH_GATED_FLAVORS = { "TBC", "Wrath", "Mists" }
+local SEARCH_GATED_FLAVORS = { "TBC", "Mists" }
 
 local EVIDENCE = {}
 for _, family in ipairs(EVIDENCE_WRITE_FAMILIES) do
@@ -348,13 +350,15 @@ do
 end
 BBB.ACTION_EVIDENCE = EVIDENCE
 
--- Which KIND of evidence a flavor can ever produce. This is a fact about which
--- clients exist to be run rather than a property of any code: Wrath has no client
--- anyone here can run, and that — not a capability — is the entire reason ruling
--- B.6 needed a third verdict instead of shipping it with every money-moving
--- family switched off. Cataclysm has no row because it has no manifest (#177).
+-- Which KIND of evidence a flavor can ever produce: a fact about which clients
+-- exist to be run, not a property of any code. Every flavor that ships a manifest
+-- has a client an owner can run, so every row is `live`. The `harness` kind, and
+-- ruling B.6's `harness_only` verdict it maps to, were written for Wrath, the one
+-- flavor whose client nobody here could run; its manifest was retired on 2026-09-24
+-- (owner: China only, not supported), so it has no row, and neither has Cataclysm,
+-- whose manifest went on 2026-09-23 (#177).
 BBB.ACTION_EVIDENCE_KIND = {
-    Vanilla = "live", TBC = "live", Wrath = "harness",
+    Vanilla = "live", TBC = "live",
     Mists = "live", Mainline = "live", Forever = "live",
 }
 
@@ -371,14 +375,15 @@ BBB.ACTION_EVIDENCE_VERDICTS = { "available", "unverified_client", "harness_only
 -- persisted mechanism records, the mail lane's guided mode, the search shape
 -- proofs — then lands under `Forever` instead of an `unplaced` bucket.
 --
--- `cata` is deliberately NOT here. The version map still answers it for major 4,
--- because the wire enum keeps the slug, but no client carries a 4.x build and no
--- manifest ships for one (#177), so a slug with no evidence column takes the
--- unplaced answer rather than a key nothing reads.
+-- `wrath` and `cata` are deliberately NOT here. The version map still answers them
+-- for majors 3 and 4, because the wire enum keeps both slugs, but no manifest ships
+-- for either: Wrath's was retired on 2026-09-24 (owner: China only, not supported)
+-- and no client carries a 4.x build (#177). A slug with no evidence column takes the
+-- unplaced answer rather than a key nothing reads, so a 3.x or 4.x build reports
+-- `unverified_client` for every gated family.
 local FLAVOR_KEY_BY_VERSION = {
     ["classic-era"] = "Vanilla",
     tbc = "TBC",
-    wrath = "Wrath",
     mists = "Mists",
     retail = "Mainline",
     forever = "Forever",
@@ -616,6 +621,9 @@ function BBB:ActionEvidenceVerdict(family, flavorKey, cell)
     if row[flavorKey] == nil then return "available" end
     if cell ~= true then return "unverified_client" end
     local kind = BBB.ACTION_EVIDENCE_KIND[flavorKey]
+    -- No shipped row is `harness` since Wrath's retirement. The arm stays because
+    -- `harness_only` stays in the closed verdict set the wire and the site share,
+    -- and a verdict with no mapping would be a token nothing could ever explain.
     if kind == "harness" then return "harness_only" end
     if kind == "live" then return "available" end
     return "unverified_client"
@@ -1041,7 +1049,7 @@ local REASON_TEXT = {
     end,
     -- NOT "this game version does not ship that action", which was the sentence for
     -- as long as one code carried both absences: every declared family's adapter file
-    -- is in all five TOCs, so there was no client and no family for which it was true.
+    -- is in every TOC, so there was no client and no family for which it was true.
     not_loaded = function()
         return label("ACTION_REASON_NOT_LOADED",
             "the addon has not loaded this action")

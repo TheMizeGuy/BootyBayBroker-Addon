@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction House companion for bootybaybroker.com. Browse prices on the website; supported realms also get tooltip prices in game. On WoW Forever, prices come from player scans made with this addon and the desktop helper.
 ## Author: mize
-## Version: 0.33.0
+## Version: 0.33.1
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -16,7 +16,7 @@
 # list and this file carries the only `[AllowLoadGameType]` lines in the addon.
 #
 # Forever resolves the `_Mainline` suffix out of THIS package, because the package
-# ships no `_Camelot.toc`: five manifests by decision, and Forever takes its own files
+# ships no `_Camelot.toc`: four manifests by decision, and Forever takes its own files
 # out of this one through the `[AllowLoadGameType camelot]` annotations below. That is
 # not a claim the client ignores `_Camelot`. The 2026-09-19 diagnostic restart
 # established the opposite — the client PREFERS a `_Camelot.toc` where one is present,
@@ -49,7 +49,7 @@ Collectors.lua
 # The logout safety net (SavedVarsBudget.lua): at PLAYER_LOGOUT, after every flush,
 # it counts the account-wide file's distinct literals the way the compiler does and,
 # past 85 % of PUC 5.1's constant-table ceiling, drops re-creatable entries off a fixed
-# ladder so the file still loads. ALL FIVE flavors: every one writes this file, and the
+# ladder so the file still loads. ALL FOUR flavors: every one writes this file, and the
 # net uploads nothing, joins no consent lane and issues no request. AFTER
 # Collectors.lua, whose logout fan-out it joins — at CALL time, so the order states
 # ownership rather than a load-time dependency.
@@ -58,11 +58,9 @@ WorkflowReceipts.lua
 Ledger.lua
 Names.lua
 # The per-character gold series (GoldSeries.lua): the hourly and daily balance
-# buckets behind the Dashboard's graph. ALL FIVE flavors — it is the player's own
-# money observed locally, exactly like the gold view Wrath already
-# keeps, and it uploads nothing, joins no consent lane and issues no server request,
-# so listing it there reintroduces none of the collection authority that TOC keeps
-# absent.
+# buckets behind the Dashboard's graph. ALL FOUR flavors — it is the player's own
+# money observed locally, and it uploads nothing, joins no consent lane and issues no
+# server request.
 #
 # AFTER Collectors.lua and BEFORE Gold.lua and Mail.lua, and that is a correctness
 # property rather than a grouping: the series hangs off the character entry
@@ -72,17 +70,16 @@ GoldSeries.lua
 Gold.lua
 Mail.lua
 # The one container map (the hazardous bank layout) and the one item-link parser.
-# ALL FIVE flavors, immediately before Inventory.lua: the logistics consumers load on
-# Wrath too, where no Inventory.lua exists to re-derive the map from.
+# ALL FOUR flavors, immediately before Inventory.lua, which consumes the map: a module
+# loading after its own consumer would hand a file-scope capture a nil, in silence.
 Containers.lua
 Inventory.lua
 OwnedAuctions.lua
 # The learned-recipe capture (Professions.lua, ES-WIRE-24): what this character
-# knows how to make, for the `professions` upload lane. FOUR flavors only, beside
+# knows how to make, for the `professions` upload lane. ALL FOUR flavors, beside
 # Inventory.lua and OwnedAuctions.lua and for the same reason: it is an UPLOADING
-# collector, and Wrath has no ingest endpoint, so listing it there
-# would reintroduce exactly the collection authority its manifest keeps
-# structurally absent.
+# collector, and every manifest serves a client with an ingest endpoint since the one
+# that served none, Wrath's, was retired on 2026-09-24.
 #
 # AFTER OwnedAuctions.lua and BEFORE Actions.lua, which is a statement of ownership
 # rather than a load-time dependency: every accessor it calls resolves at CALL time,
@@ -90,10 +87,10 @@ OwnedAuctions.lua
 Professions.lua
 # Per-location capture and coverage verdicts (Locations.lua): where this
 # character's stock IS, as nine blocks with their own clocks and coverage words.
-# The SAME FOUR flavors as Inventory.lua and OwnedAuctions.lua and for the same
-# reason: it is a character-upload collector, and Wrath carries no
-# character-upload lane at all, so the manifest separation keeps that collection
-# authority absent at load time rather than runtime-gated.
+# ALL FOUR flavors, like Inventory.lua and OwnedAuctions.lua and for the same
+# reason: it is a character-upload collector, and every manifest serves a client
+# with a character-upload lane since the one that served none, Wrath's, was retired
+# on 2026-09-24.
 #
 # AFTER OwnedAuctions.lua, and that is a correctness property rather than a
 # grouping: the `auctions` block re-reads the ledger that file banks — no new
@@ -103,9 +100,8 @@ Professions.lua
 Locations.lua
 # The action-adapter registry (Actions.lua): the declared family set, the
 # five-level lifecycle, the per-family kill switches and the evidence table every
-# action surface reads. ALL FIVE flavors — it is not a collector (no upload, no
-# consent lane, no server request), so listing it on Wrath
-# reintroduces none of the collection authority that TOC keeps absent.
+# action surface reads. ALL FOUR flavors — it is not a collector (no upload, no
+# consent lane, no server request).
 #
 # BEFORE every file that registers an adapter, and BEFORE Locales\enUS.lua with the
 # UI block: a module loading ahead of its own registry finds no
@@ -117,10 +113,8 @@ Tooltip.lua
 # The crafting client reader (CraftSchematics.lua): which client API family
 # actually answers on this client, the per-row resolution of one profession row
 # into a recipe key plus its bill of materials, and the bounded account-wide store
-# of observed schematics. ALL FIVE flavors — it is not a collector (no upload, no
-# consent lane, no server request), so listing it on Wrath
-# reintroduces none of the collection authority that TOC keeps absent, and on
-# exactly that one the local bill-of-materials view IS the crafting section.
+# of observed schematics. ALL FOUR flavors — it is not a collector (no upload, no
+# consent lane, no server request).
 #
 # AFTER Containers.lua, whose single item-link parser resolves every reagent and
 # result id this file reads, and BEFORE Locales\enUS.lua with the rest of the
@@ -131,10 +125,8 @@ Tooltip.lua
 CraftSchematics.lua
 Bags.lua
 # The in-game design system (UI/Theme.lua): palette, state register, typography,
-# spacing, row metrics, borders and icons. ALL FIVE flavors — it is a presentation
-# layer with no collector in it (no upload, no consent lane, no server request), so
-# listing it on Wrath reintroduces none of the collection authority
-# that TOC keeps structurally absent.
+# spacing, row metrics, borders and icons. ALL FOUR flavors — it is a presentation
+# layer with no collector in it (no upload, no consent lane, no server request).
 #
 # BEFORE Locales\enUS.lua deliberately, which is the louder side of this addon's
 # oldest label hazard: a string captured at module load here is nil for the whole
@@ -148,24 +140,24 @@ Bags.lua
 UI\Theme.lua
 # The presentation widget catalog (UI/Widgets.lua): nineteen factories over the
 # design system above, plus the sanitization contract every off-disk string passes
-# through before it reaches a FontString. ALL FIVE flavors, for the same reason
-# UI\Theme.lua is on all five: it is a presentation layer with no collector in it.
+# through before it reaches a FontString. ALL FOUR flavors, for the same reason
+# UI\Theme.lua is on all four: it is a presentation layer with no collector in it.
 #
 # AFTER UI\Theme.lua and BEFORE Locales\enUS.lua, in the block every UI file
 # shares: the widgets read the theme's tokens, and every label they carry resolves
 # at CALL time precisely because the locale table does not exist yet here.
 UI\Widgets.lua
 # The virtualized list (UI/List.lua): a fixed row pool, a provider that owns the
-# data, and a per-frame bind budget. ALL FIVE flavors, for the same reason the theme
-# and the widget catalog are on all five — it is presentation, not collection.
+# data, and a per-frame bind budget. ALL FOUR flavors, for the same reason the theme
+# and the widget catalog are on all four — it is presentation, not collection.
 #
 # AFTER UI\Widgets.lua, and that is a correctness property rather than a grouping:
 # every cell a row carries is a widget from that catalog, so a list loading ahead of
 # it would build its rows out of nothing.
 UI\List.lua
 # The shell (UI/Window.lua): one window, its chrome, its sidebar nav, its geometry
-# and the four ways a player opens it. ALL FIVE flavors, for the same reason the
-# theme, the widget catalog and the list are on all five — it is presentation, not
+# and the four ways a player opens it. ALL FOUR flavors, for the same reason the
+# theme, the widget catalog and the list are on all four — it is presentation, not
 # collection.
 #
 # AFTER UI\List.lua, and that is a correctness property rather than a grouping: the
@@ -173,8 +165,8 @@ UI\List.lua
 # ahead of them would build its chrome out of nothing.
 UI\Window.lua
 # The dock (UI/AHDock.lua): our surfaces beside a Blizzard window, and the auction
-# house is the first of four. ALL FIVE flavors, for the same reason the theme, the
-# widget catalog, the list and the shell are on all five — it is presentation, not
+# house is the first of four. ALL FOUR flavors, for the same reason the theme, the
+# widget catalog, the list and the shell are on all four — it is presentation, not
 # collection. The mount it chooses is decided at runtime by
 # BBB:AuctionGeneration(), never by which flavor this is.
 #
@@ -184,7 +176,7 @@ UI\Window.lua
 UI\AHDock.lua
 # The two record sections (UI/ViewDashboard.lua, UI/ViewLedger.lua): the Dashboard
 # with its gold graph, and the Ledger over the player's own recorded transactions.
-# ALL FIVE flavors, for the same reason the rest of the UI block is on all five — it
+# ALL FOUR flavors, for the same reason the rest of the UI block is on all four — it
 # is presentation, not collection — and because both read LOCAL rows this client
 # wrote, whatever its upload lane is allowed to do.
 #
@@ -196,17 +188,15 @@ UI\AHDock.lua
 UI\ViewDashboard.lua
 UI\ViewLedger.lua
 # The Tasks section (UI/ViewTasks.lua): the plan's own task list, every family in
-# one table, with a press that opens the section working each task. ALL FIVE
-# flavors, because a plan delivers on all five; after UI\Window.lua for the reason
+# one table, with a press that opens the section working each task. ALL FOUR
+# flavors, because a plan delivers on all four; after UI\Window.lua for the reason
 # the two record sections above give, and inside the UI block for theirs too.
 UI\ViewTasks.lua
 # Guided buying's surface (UI/Shopping.lua): the buy-task list, the four render
-# states of the selected task and the player-confirmed Buy affordance. ALL FIVE
-# flavors, for the same reason the rest of the UI block is on all five — it is
+# states of the selected task and the player-confirmed Buy affordance. ALL FOUR
+# flavors, for the same reason the rest of the UI block is on all four — it is
 # presentation, not collection: it uploads nothing, joins no consent lane and issues
-# no server request, and a plan's buy tasks deliver on every flavor. On Wrath
-# there is no AuctionTab.lua, so the dock mounts there as a companion frame and
-# the surface is reached through it and the standalone window.
+# no server request, and a plan's buy tasks deliver on every flavor.
 #
 # AFTER UI\Window.lua, whose section and dock registries it registers into, and
 # BEFORE Locales\enUS.lua with the rest of the block, so a label captured at module
@@ -216,11 +206,10 @@ UI\ViewTasks.lua
 UI\Shopping.lua
 # The two auction-house execution surfaces (UI/Auctioning.lua and UI/CancelScan.lua):
 # the player's own listings beside the post queue, and the undercut sweep's cancel
-# proposals. ALL FIVE flavors, for the same reason the rest of the UI block is on all
-# five — they are presentation, not collection: they upload nothing, join no consent
+# proposals. ALL FOUR flavors, for the same reason the rest of the UI block is on all
+# four — they are presentation, not collection: they upload nothing, join no consent
 # lane and issue no server request, and a plan's post and cancel_scan tasks deliver
-# on every flavor. On Wrath there is no AuctionTab.lua, so the dock mounts there
-# as a companion frame and both are reached through it and the standalone window.
+# on every flavor.
 #
 # AFTER UI\Window.lua, whose section and dock registries they register into, and
 # BEFORE Locales\enUS.lua with the rest of the block, so a label captured at module
@@ -230,7 +219,7 @@ UI\Shopping.lua
 UI\Auctioning.lua
 UI\CancelScan.lua
 Locales\enUS.lua
-# The seven translated locales (owner decision 2026-09-23, #164). ALL FIVE flavors:
+# The seven translated locales (owner decision 2026-09-23, #164). ALL FOUR flavors:
 # every client loads every one, and each is inert everywhere but on a client of its
 # own locale, where it overwrites the English values it translates.
 #
@@ -249,11 +238,10 @@ Locales\ruRU.lua
 # The auction-house coordinator (AHCoordinator.lua): the single arbitration layer
 # over the client's ONE query slot and ONE listing frame — readiness, generation,
 # priority bands, pacing, response correlation, and the bounded D-F.2 seam with the
-# scanner's crawl. ALL FIVE flavors: plans and their action tasks deliver on all five
+# scanner's crawl. ALL FOUR flavors: plans and their action tasks deliver on all four
 # and Retail needs this file for the modern lane. It is not a collector — no upload,
-# no consent lane, no server request — so listing it on Wrath
-# reintroduces none of the collection authority that TOC keeps absent, which is the
-# same argument Probe.lua's own comment already makes.
+# no consent lane, no server request — which is the same argument Probe.lua's own
+# comment makes.
 #
 # AFTER Locales\enUS.lua and BEFORE Scanner.lua, which is a statement of OWNERSHIP
 # rather than a load-time dependency: this file declares BBB.AH_SELF_QUERY_DEPTH and
@@ -263,11 +251,10 @@ AHCoordinator.lua
 # The two targeted search adapters (AHSearch.lua): one item, one client call per page,
 # behind the runtime generation discriminator, with the client-side id filter, the
 # 63-byte query budget and the coverage gates that decide what a surface may claim
-# about a market it only partly read. ALL FIVE flavors, for the same reason the
-# coordinator above is on all five: it is not a collector — no upload, no consent lane,
+# about a market it only partly read. ALL FOUR flavors, for the same reason the
+# coordinator above is on all four: it is not a collector — no upload, no consent lane,
 # no server request — and a targeted per-item search is never banked in the scan store,
-# never exported and never a refresh signal, so listing it on Wrath
-# reintroduces none of the collection authority that TOC keeps absent.
+# never exported and never a refresh signal.
 #
 # AFTER AHCoordinator.lua, which is a statement of OWNERSHIP rather than a load-time
 # dependency: every arbitration call this file makes is resolved at CALL time, and
@@ -276,12 +263,10 @@ AHCoordinator.lua
 AHSearch.lua
 # The post family's write half (AHPost.lua): the two post adapters behind the runtime
 # generation discriminator, the legacy staging protocol, the duration ordinal, the
-# deposit, and the unit each money argument is in. ALL FIVE flavors, for the same
-# reason the coordinator and the search adapters above are on all five: it is not a
+# deposit, and the unit each money argument is in. ALL FOUR flavors, for the same
+# reason the coordinator and the search adapters above are on all four: it is not a
 # collector — no upload, no consent lane, no server request — and plans deliver their
-# post tasks on every flavor. Wrath has no client anyone here can run, so its
-# evidence cells report harness evidence rather than switching the family off
-# (ruling B.6); the file still loads, so the surface can say so.
+# post tasks on every flavor.
 #
 # AFTER AHSearch.lua, which is a statement of OWNERSHIP rather than a load-time
 # dependency: every search this lane consumes is issued through that file at CALL
@@ -289,12 +274,9 @@ AHSearch.lua
 AHPost.lua
 # The cancel-scan lane (AHCancel.lua): this character's own live
 # listings, the lane's own owned query, its three-state visit predicate and the four
-# rule arms that turn a listing plus a market into a verdict. ALL FIVE flavors, and
-# the upload-free manifest is the deliberate part: OwnedAuctions.lua is absent
-# from it because Wrath has no ingest endpoint, so this lane is the only thing on
-# that client that can read the player's own auctions at all. It is not a collector
-# — it uploads nothing, joins no consent lane and issues no server request — so
-# listing it reintroduces none of the collection authority that TOC keeps absent.
+# rule arms that turn a listing plus a market into a verdict. ALL FOUR flavors — it
+# is not a collector: it uploads nothing, joins no consent lane and issues no server
+# request.
 #
 # AFTER AHSearch.lua, which is a statement of OWNERSHIP rather than a load-time
 # dependency: every targeted search this lane makes goes through that adapter and
@@ -309,8 +291,8 @@ AHPost.lua
 AHCancel.lua
 # The guided-buying core (AHBuy.lua): the final live revalidation, the legacy
 # PlaceAuctionBid commit and the observation window that decides what actually
-# happened. ALL FIVE flavors, for the same reason the two files above are on all
-# five: it is not a collector — no upload, no consent lane, no server request — and
+# happened. ALL FOUR flavors, for the same reason the two files above are on all
+# four: it is not a collector — no upload, no consent lane, no server request — and
 # a plan's buy tasks deliver on every flavor, Retail's modern lane included.
 #
 # AFTER AHSearch.lua, which is a statement of OWNERSHIP rather than a load-time
@@ -361,23 +343,21 @@ ReplicateScan.lua [AllowLoadGameType camelot]
 # (`Blizzard_UIPanels_Game.toc`: `Mainline\PaperDollFrameStats.lua [AllowLoadGameType
 # standard]`), so a `mainline` annotation here loaded the collector on Forever too.
 BlackMarket.lua [AllowLoadGameType standard]
-# The read-only capability probe (/bbb probe, ECW-B1). ALL FIVE flavors — it is not a
-# collector (no upload, no consent lane, no server request), so listing it on
-# Wrath reintroduces none of the collection authority that TOC keeps absent.
+# The read-only capability probe (/bbb probe, ECW-B1). ALL FOUR flavors — it is not a
+# collector (no upload, no consent lane, no server request).
 Probe.lua
-# The read-only action-capability readout (/bbb verify, ES-HVR-13). ALL FIVE flavors,
-# for the same reason Probe.lua is on all five: it is not a collector (no upload, no
+# The read-only action-capability readout (/bbb verify, ES-HVR-13). ALL FOUR flavors,
+# for the same reason Probe.lua is on all four: it is not a collector (no upload, no
 # consent lane, no server request), and action families load everywhere. AFTER
 # Probe.lua because it asks BBB:CapabilityIdentity for the identity block the two
 # surfaces must not disagree about — a call-time read, so the order is a statement of
 # ownership rather than a load-time dependency.
 Verify.lua
 
-# The in-client evidence recorder (/bbb record, story ES-HVR-14). ALL FIVE flavors,
-# for the same reason the probe above is on all five: it is not a collector — it
+# The in-client evidence recorder (/bbb record, story ES-HVR-14). ALL FOUR flavors,
+# for the same reason the probe above is on all four: it is not a collector — it
 # uploads nothing, joins no consent lane and issues no server request — and the
-# owner's in-client checklist has to produce an evidence line on every flavor,
-# Wrath included.
+# owner's in-client checklist has to produce an evidence line on every flavor.
 #
 # AFTER Probe.lua, and that is a correctness property rather than a grouping: the
 # recorder arms the session's ONE protection listener, which Probe.lua publishes.
@@ -386,12 +366,9 @@ Verify.lua
 Recorder.lua
 # The logistics plan core (Logistics.lua): the four action kinds read through the
 # plan choke point, the four window sections they render into, and the local tick
-# store. ALL FIVE flavors — it is a surface, not a collector (no upload, no consent
+# store. ALL FOUR flavors — it is a surface, not a collector (no upload, no consent
 # lane, no server request), and D-F puts mail, vendor, warehouse and destroy on
-# every flavor. The upload-free manifest carries it for the same reason it
-# carries the UI block: a client with no character sync lane can still move an item
-# between its own bags, and the section says in one sentence why no plan can be
-# compiled for it.
+# every flavor.
 #
 # AFTER the shell, the registries and the plan choke, and AHEAD of the six files
 # that now load between it and the desktop's artifact. That is a statement of
@@ -408,12 +385,9 @@ Recorder.lua
 Logistics.lua
 # The crafting section (Crafting.lua): the shell's `crafting` section, its three
 # tabs, and the queue that renders a plan's `craft` tasks with the one confirm
-# pane a figure may appear on. ALL FIVE flavors — it is a surface, not a collector
+# pane a figure may appear on. ALL FOUR flavors — it is a surface, not a collector
 # (no upload, no consent lane, no server request), and plans deliver their craft
-# tasks on every flavor. The upload-free manifest carries it for the same
-# reason it carries the UI block and Logistics.lua: on exactly that one the
-# local, plan-free half of this section is the whole crafting surface, and the
-# section says in one sentence why no plan is compiled for it.
+# tasks on every flavor.
 #
 # AFTER Logistics.lua and ahead of the desktop's artifact, and that is a
 # statement of OWNERSHIP rather than a load-time dependency: this file reads the
@@ -427,7 +401,7 @@ Logistics.lua
 Crafting.lua
 # The warehouse family's write half (MoveAdapter.lua): the six revalidation inputs,
 # one player-confirmed container move, and the settle wait that stands between one
-# confirmation and the next. ALL FIVE flavors — it is not a collector (no upload, no
+# confirmation and the next. ALL FOUR flavors — it is not a collector (no upload, no
 # consent lane, no server request), and D-F puts warehousing on every client: a
 # character with no sync lane can still move its own stock between its own bags and
 # its own bank.
@@ -442,10 +416,9 @@ Crafting.lua
 MoveAdapter.lua
 # The mail family's adapter (MailAdapter.lua, story ES-LOG-16): the recipient rule,
 # the COD clear, the attachment staging protocol and the one SendMail attempt. ALL
-# FIVE flavors -- like Logistics.lua above it, this is an execution surface rather
+# FOUR flavors -- like Logistics.lua above it, this is an execution surface rather
 # than a collector (it uploads nothing and joins no consent lane), and D-F puts
-# mailing on every flavor. A player on Wrath can still mail their own
-# alt; what that client cannot have is a server-solved plan.
+# mailing on every flavor.
 #
 # AFTER Logistics.lua, which is ownership rather than a load-time dependency: the
 # section that renders a mail row loads first and this file answers it, and every
@@ -456,10 +429,9 @@ MoveAdapter.lua
 MailAdapter.lua
 # The vendor family's two arms (VendorAdapter.lua, story ES-LOG-18): the sell
 # CHECKLIST the player executes at the merchant, and the one player-confirmed
-# purchase. ALL FIVE flavors -- like MailAdapter.lua above it this is an execution
+# purchase. ALL FOUR flavors -- like MailAdapter.lua above it this is an execution
 # surface rather than a collector (it uploads nothing and joins no consent lane),
-# and D-F puts vendoring on every client: a player on Wrath can still
-# sell their own surplus; what that client cannot have is a server-solved plan.
+# and D-F puts vendoring on every client.
 #
 # AFTER Logistics.lua, which is OWNERSHIP rather than a load-time dependency: that
 # file renders the vendor section and this one answers it, and every call it makes
@@ -470,7 +442,7 @@ MailAdapter.lua
 VendorAdapter.lua
 # The craft family's write half (CraftAdapter.lua, story ES-CRAFT-19): the fourteen
 # revalidation stop conditions, the one player-confirmed craft call, and the
-# observation window that decides what the client actually made. ALL FIVE flavors --
+# observation window that decides what the client actually made. ALL FOUR flavors --
 # like Crafting.lua above it this is an execution surface rather than a collector (it
 # uploads nothing and joins no consent lane), and D-F puts crafting on every client:
 # a character with no sync lane can still craft from its own bill of materials.
@@ -485,7 +457,7 @@ CraftAdapter.lua
 # The destroy family's write half (DestroyAdapter.lua, story ES-LOG-19): the two
 # candidate mechanics selected by callability, the pending-cast precondition that
 # stands between a container use and a soulbound green, and the bag diff that is the
-# only evidence a cast happened. ALL FIVE flavors -- like Logistics.lua above it this
+# only evidence a cast happened. ALL FOUR flavors -- like Logistics.lua above it this
 # is an execution surface rather than a collector (it uploads nothing and joins no
 # consent lane), and D-F puts destroying on every client: a character with no sync
 # lane can still mill its own herbs.

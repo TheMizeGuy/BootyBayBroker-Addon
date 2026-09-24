@@ -4230,8 +4230,8 @@ local function selfQuery(...)
     -- SAME protected span. The latch is this file's own "not the player"; the depth
     -- is the ADDON-WIDE one, read by AHCoordinator.lua's mirror hook so a crawl page
     -- never parks the coordinator and a coordinator search is never charged to this
-    -- file's player bucket. Declared in AHCoordinator.lua, which ships on all five
-    -- flavors; read defensively here so this file still works on a build whose
+    -- file's player bucket. Declared in AHCoordinator.lua, which ships on every
+    -- flavor; read defensively here so this file still works on a build whose
     -- coordinator failed to load.
     BBB.AH_SELF_QUERY_DEPTH = (tonumber(BBB.AH_SELF_QUERY_DEPTH) or 0) + 1
     local issued = pcall(QueryAuctionItems, ...)
@@ -4441,7 +4441,7 @@ function BBB:InitScanner()
     -- off a file that no longer holds it.
     --
     -- It rides InitScanner rather than Core's own step list because this source is
-    -- Scanner.lua's, whole: the file does not load on Retail or Wrath, which cannot
+    -- Scanner.lua's, whole: the file does not load on Retail, which cannot
     -- scan, and Core reaches InitScanner only under ScanCollectionAllowed — which
     -- is the consent a revocation withdraws, and which clears db.global.exports
     -- with it. So the source and the data it describes open and close together

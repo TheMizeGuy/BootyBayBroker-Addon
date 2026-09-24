@@ -37,7 +37,7 @@
 --    closes — never on a timer.
 --
 -- LOAD POSITION. Inside the UI block, after UI\ViewLedger.lua and before
--- Locales\enUS.lua in all five TOCs: it registers into the shell's section seam, which
+-- Locales\enUS.lua in every TOC: it registers into the shell's section seam, which
 -- loads before it, and every string below resolves at CALL time.
 
 local ADDON_NAME, BBB = ...

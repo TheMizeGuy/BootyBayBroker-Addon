@@ -207,9 +207,10 @@ local PLAN_REJECTED_REASONS = {
 
 -- Spec 02 §5.7c's twenty-three, then spec 05's crafting three, spec 07's
 -- logistics sets, and the two program tokens: `harness_only` (ruling B.6 —
--- a family enabled on Wrath against harness rather than live-client
--- evidence receipts that third state rather than claiming a verification
--- nobody performed) and `price_entitlement_required` (ESC-02's reserved
+-- a family enabled against harness rather than live-client evidence
+-- receipts that third state rather than claiming a verification nobody
+-- performed; no shipped flavor produces it any more, which `Actions.lua`
+-- explains) and `price_entitlement_required` (ESC-02's reserved
 -- fallback arm, which the compiler does not emit today but the addon needs a
 -- word for the day it does).
 local TASK_BLOCKED_REASONS = {

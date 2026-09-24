@@ -325,7 +325,7 @@ end
 -- C_GameRules.IsHardcoreActive, C_Seasons.GetActiveSeason), and the blast radius is
 -- why it cannot be the one exception: those run from an accessor, so a raise costs
 -- ONE lane, while this runs at FILE SCOPE in the first of the addon's OWN files in
--- all five TOCs (the Libs block precedes it, which is why Core.lua still passes its
+-- every TOC (the Libs block precedes it, which is why Core.lua still passes its
 -- LibStub guard in this state). A raise here stops the file — every accessor,
 -- capability flag, locale resolver and the addon-compartment global below it are
 -- never created, and Core.lua then boots against a namespace missing the helpers it
@@ -432,7 +432,7 @@ BBB.IS_CLASSIC = not BBB.IS_RETAIL
 -- there); this file states the edge and nothing about what hangs off it.
 --
 -- Late-bound through the field rather than a required upvalue: Constants.lua is the
--- FIRST entry in all five TOCs and depends on nothing, which is the property that
+-- FIRST entry in every TOC and depends on nothing, which is the property that
 -- keeps a raise here from costing the namespace. A file set that never loaded
 -- Core.lua simply has no hook, and the call is pcall'd because the announcement
 -- must never be able to cost the reading it is announcing.
@@ -562,7 +562,7 @@ BBB.UI_SHELL_ENABLED = true
 
 -- Which auction house is this realm actually running? THE SOLE generation
 -- discriminator every UI consumer inherits, published from here because it has to
--- be reachable from all five TOCs and from files that load before the scanner.
+-- be reachable from every TOC and from files that load before the scanner.
 --
 -- Three rungs, each type-checked then pcall'd, and NOT ONE OF THEM ASKS WHICH
 -- FLAVOR THIS IS. There is no flavor->generation table anywhere in this addon and a
@@ -687,7 +687,7 @@ BBB.SCAN_SV_SCHEMA_PACKED = 3
 -- believes it wired a hook. `~= nil` and not truthiness: Item is 0.
 --
 -- EVERY NAMESPACE THROUGH ITS TYPE, at every depth, because this runs at FILE SCOPE
--- in the first file of all five TOCs. `_G.Enum ~= nil and Enum.TooltipDataType`
+-- in the first file of every TOC. `_G.Enum ~= nil and Enum.TooltipDataType`
 -- short-circuits on nil and false ALONE, so any other value another addon left in
 -- that ordinary global reached the index — and the raise does not cost a capability
 -- flag, it stops Constants.lua, so every accessor, flag, locale resolver and the
@@ -1380,8 +1380,8 @@ end
 -- the rule Collectors states over GetRealmDisplayName is that two accessors with one
 -- job and different hardening is how the unguarded one regenerates. DOT functions
 -- off the module table, read bare by their callers exactly as LocaleLabel,
--- FormatLabel and SafeEcho are: Constants.lua is the first addon file in all five
--- TOCs, so a caller that could not see these could not see those either. Nothing
+-- FormatLabel and SafeEcho are: Constants.lua is the first addon file in every
+-- TOC, so a caller that could not see these could not see those either. Nothing
 -- outside this addon can reach them — BBB is the private namespace WoW hands each
 -- file, never a global — so publishing adds no surface for the very accident the
 -- shape exists to survive.
@@ -2060,9 +2060,9 @@ end
 -- refusals with it — so a caller can obtain `true` on a client this predicate would
 -- otherwise close. And it would still answer the wrong question for a realm-registry
 -- row: the game version always comes from `GetGameVersion()`, i.e. the RUNNING
--- client, so `CanReceivePriceDelivery("US")` on a Wrath client answers about Wrath
--- however retail the row being asked about. It is kept for signature parity with the
--- three upload predicates and pinned so the bypass cannot change unnoticed; do not
+-- client, so `CanReceivePriceDelivery("US")` on a Classic Era client answers about
+-- Era however retail the row being asked about. It is kept for signature parity with
+-- the three upload predicates and pinned so the bypass cannot change unnoticed; do not
 -- use it to ask about a row. A row-based caller needs a `(gameVersion, region)`
 -- signature, which is a widening nothing has asked for.
 function BBB:CanReceivePriceDelivery(region)
@@ -2094,8 +2094,8 @@ BBB.LIBS_MISSING_MESSAGE = "|cffff5555BootyBayBroker:|r embedded libraries missi
 -- PUBLISHED FROM HERE, not from Core.lua, and the difference is a shipped
 -- configuration rather than a hypothetical. `## AddonCompartmentFunc:` takes the
 -- NAME of a global function and the compartment calls `_G[name]` on click, so a
--- declared name whose global does not exist errors in the player's face — all five
--- TOCs declare this one.
+-- declared name whose global does not exist errors in the player's face — every
+-- TOC declares this one.
 --
 -- Core.lua published it, and Core.lua does not always REACH its own publication:
 -- its first statements are `LibStub("AceAddon-3.0", true)` and a fail-loud early
@@ -2130,12 +2130,10 @@ end
 -- ── Workflow constants and the four `/bbb tasks` read-outs (ES-WIRE-24) ─────
 --
 -- WHY THIS BLOCK IS HERE AND NOT IN THE SUBSYSTEM THAT OWNS EACH FACT. Everything
--- below has to answer on ALL FIVE flavors: the plan family delivers everywhere
--- (docs/workflow-plans-design.md section 5), so its diagnostics do too, and the
--- SavedVariables budget block in Collectors.lua reads the professions caps on
--- Wrath, which carries no professions collector at all. This file is the only one
--- in every TOC that is nobody else's single-owner file, and it already holds the
--- cross-cutting readers every flavor needs and no subsystem owns
+-- below has to answer on EVERY flavor: the plan family delivers everywhere
+-- (docs/workflow-plans-design.md section 5), so its diagnostics do too. This file
+-- is the only one in every TOC that is nobody else's single-owner file, and it
+-- already holds the cross-cutting readers every flavor needs and no subsystem owns
 -- (BBB:AuctionGeneration, BBB:GameVersionToken, BBB:HasPricePool). The read-outs are
 -- thin: each reads accessors OTHER files publish, feature-detects every one of them,
 -- and reports the absence rather than a fabricated zero.
@@ -2143,7 +2141,7 @@ end
 -- ── The professions lane's caps ─────────────────────────────────────────────
 --
 -- All three on BBB and on every flavor, because Collectors.lua's aggregate budget
--- bills the professions store from them and that file is in all five TOCs.
+-- bills the professions store from them and that file is in every TOC.
 --
 -- 2 500 rather than 1 000: a maxed character carries two professions across a dozen
 -- expansion child skill lines plus cooking and fishing, and truncating a real
@@ -2176,8 +2174,8 @@ BBB.PROFESSIONS_MAX_RECIPE_CHARS = BBB.PROFESSIONS_MAX_RECIPES_PER_CHARACTER * 8
 -- PROFESSIONS_MAX_COOLDOWNS_PER_LINE. Generous by construction: a profession has
 -- a handful of daily transmutes, not a table of them. It lives beside the caps
 -- above rather than in the collector for the reason they do — read at CALL time,
--- so an `AppData.lua` override is a value change, and published on all five
--- flavors so the budget block can bill it where no collector loads.
+-- so an `AppData.lua` override is a value change, and published on every flavor
+-- so the budget block can bill it whether or not the collector loaded.
 BBB.PROFESSIONS_MAX_COOLDOWNS_PER_LINE = 8
 
 -- The lane's kill switch (D-H). Off severs capture, storage and — because there is
@@ -2243,8 +2241,8 @@ BBB.PROFESSIONS_MAX_SWEEP_RESTARTS = 3
 --
 -- AND NEITHER DOES `legacy`, since 2026-09-08. The row read 2/8/24 — the ORIGINAL
 -- WoW auction durations, which patch 3.3.3 replaced with 12/24/48 — so every legacy
--- house this addon ships to from Wrath forward (Wrath 3.4.x, Cataclysm 4.4.x, MoP
--- 5.5.x) ran 12/24/48 while this fallback answered the 2005 set. That is not a
+-- house from Wrath forward (Wrath 3.4.x, Cataclysm 4.4.x, MoP 5.5.x; the addon ships
+-- to MoP alone of the three now) ran 12/24/48 while this fallback answered the 2005 set. That is not a
 -- diagnostic: `AHPost.lua` stores it as `durationHours`, the confirm bar renders it,
 -- and `UI/Auctioning.lua` matches it back to an ordinal to read the deposit — so the
 -- player confirmed a post against a label from the wrong expansion. Classic Era is
@@ -2857,10 +2855,6 @@ BBB.CRAFT_CASTS_PER_CONFIRM_BY_FLAVOR = BBB.CRAFT_CASTS_PER_CONFIRM_BY_FLAVOR or
     Vanilla = 1,
     -- TBC Anniversary — raised by TBC-IC24, in-client, on a live client.
     TBC = 1,
-    -- No client anyone here can run: its evidence is harness-only
-    -- (BBB.ACTION_EVIDENCE_KIND), so the cell has no checklist row that could
-    -- raise it and stays at the answer that cannot be wrong.
-    Wrath = 1,
     -- MoP Classic — raised by MOP-IC24, in-client, on a live client.
     Mists = 1,
     -- Retail — raised by RET-IC24, in-client, on a live client.

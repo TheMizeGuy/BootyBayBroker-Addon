@@ -3179,8 +3179,8 @@ end
 
 -- The capture suppression, raised for the WALK rather than for a take: twelve takes
 -- inside one walk cost one raise and one lower, and the lower is what re-runs the
--- capture (Locations.lua's own contract). Feature-detected, because `Locations.lua`
--- is absent from the Wrath TOC.
+-- capture (Locations.lua's own contract). Feature-detected: `Locations.lua` is in
+-- every TOC, but a build whose copy did not load publishes no batch to raise.
 local function raiseBatch()
     if collectBatch then return end
     if not callable(BBB.SetLocationCaptureBatch) then return end

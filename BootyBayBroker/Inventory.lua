@@ -263,16 +263,15 @@ end
 
 -- The container-index scrub, the slot-count ceiling, the reagent-bag predicate and
 -- the bank container map used to live here as four local functions. They now live
--- in Containers.lua, which loads immediately before this file wherever it loads and
--- in all five TOCs — the Wrath TOC included, which carries no inventory collector at
--- all. The move is what stops the hazardous bank layout being re-derived by the
--- logistics consumers that DO load on that flavor; the hazard itself, and every ceiling
--- that bounds it, is documented at its new home.
+-- in Containers.lua, which loads immediately before this file in every TOC. The move
+-- is what stops the hazardous bank layout being re-derived by the logistics
+-- consumers; the hazard itself, and every ceiling that bounds it, is documented at
+-- its new home.
 --
 -- Resolved at CALL time, never captured into a file-scope local. A capture would
--- read nil if the TOC order ever regressed, and the failure would be SILENT on the
--- four flavors this file loads on: the bank capture stops while includesBank keeps
--- claiming coverage, and neither the desktop nor the server can detect it. The order
+-- read nil if the TOC order ever regressed, and the failure would be SILENT on
+-- every flavor: the bank capture stops while includesBank keeps claiming coverage,
+-- and neither the desktop nor the server can detect it. The order
 -- is pinned in verify-toc-manifests.test.mjs and asserted in test_containers.lua as
 -- well, so nothing rests on one guard.
 

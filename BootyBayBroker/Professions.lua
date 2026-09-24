@@ -8,13 +8,9 @@
 -- helper drains it under the lane's own consent. It computes nothing, prices
 -- nothing, and never decides what to craft.
 --
--- FOUR TOCs, NOT FIVE, and the omission is the point. This is an UPLOADING
--- collector, and Wrath has no ingest endpoint — its manifest drops
--- `Inventory.lua`, `OwnedAuctions.lua` and `BlackMarket.lua` for exactly that
--- reason. Listing this file there would reintroduce the collection authority the
--- manifest separation keeps STRUCTURALLY absent: a runtime bug cannot reach a path
--- the TOC never loaded. The site renders those characters as "not observed" rather
--- than as characters with no recipes, which is what `linesKnown` is for.
+-- IN EVERY TOC, and gated at runtime: this is an UPLOADING collector, and what
+-- keeps it from collecting is the lane's own consent (`ProfessionsSyncAllowed`,
+-- below), never the manifest.
 --
 -- THREE CLIENT APIs DO ONE JOB, and which one this client has is a runtime answer
 -- from the symbols it publishes — never from which flavor this is, and never from
@@ -74,21 +70,20 @@ local ADDON_NAME, BBB = ...
 
 -- ── The per-character SavedVariables file ───────────────────────────────────
 
--- The global the `## SavedVariablesPerCharacter:` line in all five TOCs names. Only
--- four of those TOCs load THIS file, which is why the store is created lazily here
--- rather than asserted: the one that does not still carries the file for the ledger
--- and the gold series.
+-- The global the `## SavedVariablesPerCharacter:` line in every TOC names, published
+-- with the same `or {}` as Ledger.lua and GoldSeries.lua, so whichever of the three
+-- loads first creates it.
 local PROFESSIONS_SV_GLOBAL = "BootyBayBrokerCharDB"
 
 _G[PROFESSIONS_SV_GLOBAL] = _G[PROFESSIONS_SV_GLOBAL] or {}
 
 -- ── Bounds, read at CALL time ───────────────────────────────────────────────
 --
--- Every cap lives on BBB in Constants.lua (which is in all five TOCs, because the
--- aggregate SavedVariables budget bills this table from them even where this file
--- is absent) and is read at USE rather than captured here: `AppData.lua` loads
--- after this file and may carry a deliberate override, and an unreadable override
--- falls back to the shipped value rather than unbounding anything.
+-- Every cap lives on BBB in Constants.lua (in every TOC, and the aggregate
+-- SavedVariables budget bills this table from the same values) and is read at USE
+-- rather than captured here: `AppData.lua` loads after this file and may carry a
+-- deliberate override, and an unreadable override falls back to the shipped value
+-- rather than unbounding anything.
 local SHIPPED_MAX_RECIPES = 2500
 local SHIPPED_MAX_LINES = 24
 -- The per-line byte bound is the per-CHARACTER id cap in bytes, not a division of

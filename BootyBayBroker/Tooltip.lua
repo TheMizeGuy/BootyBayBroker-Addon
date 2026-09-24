@@ -82,8 +82,8 @@ local WINDOW_SOON_SECONDS = 30 * 60
 -- for those, and "updated unknown" reads as a fault on a passive row rather than as
 -- information. Feature-detected because the formatter lives in Core.lua: the calls
 -- this file does NOT type-guard (ServerNow and the Bridge accessors) are covered by
--- TOC order instead — Constants loads first and Bridge precedes this file in all five
--- flavors, an order test_toc pins — and Core.lua already fails loudly when a sibling
+-- TOC order instead — Constants loads first and Bridge precedes this file in every
+-- TOC, an order test_toc pins — and Core.lua already fails loudly when a sibling
 -- is missing. Guarding those too would defend a state the addon cannot reach; losing
 -- the age costs the row half a sentence rather than costing the player the row.
 --
@@ -572,7 +572,7 @@ local windowSeen = false
 -- player scan their way back?": `StartScan` is whether this client ships a scanner
 -- at all (the Retail discriminator, since the file is simply absent there), and
 -- IsScanUploadSupported is whether there is a lane to upload the scan on (which is
--- what separates Wrath/plain Era from TBC/MoP/SoD). Read as fields/methods at
+-- what separates plain Era from TBC/MoP/SoD). Read as fields/methods at
 -- CALL time like everything else in this file.
 --
 -- MarketCollectionConsented is deliberately NOT a third term, though `/bbb status`'s
@@ -820,7 +820,7 @@ local function onTooltipItem_Modern(tooltip, data)
     addPriceLine(tooltip, itemId)
 end
 
--- Legacy (every Classic flavor: Era/TBC/Wrath/Mists)
+-- Legacy (every Classic flavor: Era/TBC/Mists)
 local function onTooltipItem_Legacy(self)
     local itemId = tooltipItemId(self)
     if not itemId then return end

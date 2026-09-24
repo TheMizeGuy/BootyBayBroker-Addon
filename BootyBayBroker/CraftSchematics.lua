@@ -1,17 +1,13 @@
--- CraftSchematics.lua — the client READER for crafting, on all five flavors.
+-- CraftSchematics.lua — the client READER for crafting, on every flavor.
 --
 -- Three jobs, and nothing else: decide which client API family actually answers on
 -- this client, resolve one profession row into a recipe key plus its bill of
 -- materials, and keep the bounded account-wide store of observed schematics that
 -- the in-game materials view and the profession upload arm both read.
 --
--- WHY IT SITS IN ALL FIVE TOCS. It uploads nothing, joins no lane and issues no
--- server request — the justification scripts/tests/verify-toc-manifests.test.mjs
--- already writes for Probe.lua, applied unchanged. Wrath carries none
--- of the upload-only collectors because no ingest endpoint exists for it, and on
--- exactly that flavor the local bill-of-materials view IS the crafting
--- section: a reader that lived in the four uploading TOCs would leave the
--- client that needs it most with a blank panel. addon/tests/test_craft_schematics
+-- WHY IT SITS IN EVERY TOC. It uploads nothing, joins no lane and issues no server
+-- request — the justification scripts/tests/verify-toc-manifests.test.mjs already
+-- writes for Probe.lua, applied unchanged. addon/tests/test_craft_schematics
 -- mechanises that claim over this source rather than restating it, so a route to a
 -- lane acquired here fails the suite in the commit that adds it.
 --
@@ -74,7 +70,7 @@ local function readSpellId(value) return readBounded(value, MAX_SPELL_ID) end
 -- tiers, which can only under-count what the player carries, never invent it.
 local MAX_SLOT_ALTERNATIVES = 7
 
--- The two caps live in Constants.lua, the first file in all five TOCs, and are read
+-- The two caps live in Constants.lua, the first file in every TOC, and are read
 -- at CALL time: the schematic cap is the designated give if the constant-table
 -- re-measurement says the store does not fit, so a value latched at load would
 -- make lowering it a code change. An unreadable cap answers zero and the store

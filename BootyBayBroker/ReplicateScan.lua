@@ -196,9 +196,9 @@ local eventFrame = nil
 --            still on the legacy house is the crawl's, and the generation read is what
 --            tells the two apart.
 --
--- Vanilla, TBC, Wrath and Retail are absent for three different reasons and one
--- shared one: the first three have only the legacy house, Retail is never crowdsourced,
--- and none of them loads this file.
+-- Vanilla, TBC and Retail are absent for two different reasons and one shared one:
+-- the first two have only the legacy house, Retail is never crowdsourced, and none
+-- of them loads this file.
 local LANE_VERSIONS = { forever = true, mists = true }
 
 -- WHETHER THIS CLIENT HAS THIS LANE, and the ONE place that is decided: every entry

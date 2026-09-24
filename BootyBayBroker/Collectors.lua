@@ -1,7 +1,7 @@
 -- Collectors.lua — shared helpers for the character-data collectors.
 --
--- Loaded on EVERY flavor, all five TOCs. The upload-only collectors are what a TOC
--- drops (Wrath ships no OwnedAuctions/BlackMarket), while Gold rides the
+-- Loaded on EVERY flavor, in every TOC. The upload-only collectors are what a TOC
+-- drops (BlackMarket.lua loads on MoP and Retail alone), while Gold rides the
 -- flavor-agnostic local-only tier and the /bbb printers below have to answer on a
 -- client that collects nothing — so this file's own load is unconditional and the
 -- gating lives in the predicates it calls, not in the TOC. Provides:
@@ -83,18 +83,17 @@ local ADDON_NAME, BBB = ...
 --
 -- THE TWO FILES. `BootyBayBrokerDB` is the account-wide file every collector writes.
 -- `BootyBayBrokerCharDB` is the second file ruling ESC-01 created
--- (`## SavedVariablesPerCharacter:` in all five TOCs) for the economy suite's
+-- (`## SavedVariablesPerCharacter:` in every TOC) for the economy suite's
 -- per-character data — the ledger rows, the professions store and the gold series.
 -- Each is its own Lua chunk with its own constant table and each is parsed under its
 -- own node budget, so every figure below names which file it is about. And each
--- FLAVOR has its own WTF tree and therefore its own pair of files: Wrath
--- ships no uploading collectors, the Black Market loads on two flavors,
--- Retail carries no scan export and WoW Forever keeps three times the loading
--- clients' export rows. So the worst-case account-wide file depends on the ceiling
--- AND on the helper: under an OLD helper WoW Forever's, on ceilings 1 and 2 alike (its
--- 120,000 flat rows); under a NEW helper MoP Classic's — the only build that loads
--- every collector, the Black Market included — on both. Each block below names the
--- file it measures.
+-- FLAVOR has its own WTF tree and therefore its own pair of files: the Black
+-- Market loads on two flavors, Retail carries no scan export and WoW Forever keeps
+-- three times the loading clients' export rows. So the worst-case account-wide file
+-- depends on the ceiling AND on the helper: under an OLD helper WoW Forever's, on
+-- ceilings 1 and 2 alike (its 120,000 flat rows); under a NEW helper MoP Classic's —
+-- the only build that loads every collector, the Black Market included — on both.
+-- Each block below names the file it measures.
 --
 -- Node arithmetic for ceiling 2. luaval counts TWO things and they do not move
 -- together: a VALUE per value — every scalar and every table — plus one per bracketed
@@ -969,13 +968,13 @@ function BBB:AddEventListener(event, method, priority)
         -- Riding the list fixes that. Whichever lane creates this list, every such call
         -- re-asserts the registration through the line at the bottom of this function,
         -- and one creates it on every flavor: the post lane, the dock, the coordinator
-        -- and the cancel lane all listen for AUCTION_HOUSE_SHOW on all five.
+        -- and the cancel lane all listen for AUCTION_HOUSE_SHOW on all of them.
         --
-        -- WHERE THE CUE SAYS NOTHING. On Retail and on Wrath the list IS created, this
-        -- cue IS seeded and the event IS dispatched, and the cue stays inert one line
-        -- down in OnAuctionHouseModernCue: the predicate it opens on,
-        -- IsAuctionHouseScannable, ships with Scanner.lua, which neither client loads,
-        -- so the cue returns before it says anything.
+        -- WHERE THE CUE SAYS NOTHING. On Retail the list IS created, this cue IS
+        -- seeded and the event IS dispatched, and the cue stays inert one line down in
+        -- OnAuctionHouseModernCue: the predicate it opens on, IsAuctionHouseScannable,
+        -- ships with Scanner.lua, which that client does not load, so the cue returns
+        -- before it says anything.
         --
         -- Priority 30 puts it behind AuctionTab's 20, so the panel has had its chance
         -- to build before anything is said about its absence.
@@ -1182,24 +1181,23 @@ end
 --
 -- The populated branch of PrintCharacterStatus used to render both cells as a bare
 -- "—" whenever they were missing, and then RETURN before the ladder that would have
--- explained it. Two routes make them permanently missing: a TOC that ships neither
--- collector (Wrath), and the local-gold-only tier, which actively nils both
--- payloads on every upsert. Either way the player read `inventory — · auctions —`
--- for the life of the install with no rung of the addon's careful "name the axis
--- that is actually closed" ladder ever reached.
+-- explained it. The local-gold-only tier makes them permanently missing — it
+-- actively nils both payloads on every upsert — so the player read
+-- `inventory — · auctions —` for the life of the install with no rung of the
+-- addon's careful "name the axis that is actually closed" ladder ever reached.
 --
 -- CONSENT first, capability as the qualifier — the same order and the same wording
 -- the no-record ladder below uses, because it is the same question asked about a
 -- client that happens to have a row. Blaming the game version outright is what the
--- no-record path deliberately stopped doing: it sends a Wrath player to change the
--- one thing they cannot while the switch that would open their lane sits in the
+-- no-record path deliberately stopped doing: it sends a plain-Era player to change
+-- the one thing they cannot while the switch that would open their lane sits in the
 -- desktop app.
 local function payloadLanesClosedText(self)
     if self:CharacterCollectionAllowed() then
         -- Consent and capability are both open, so anything still missing is the
-        -- FILE — a TOC that ships no collector. Not reachable today (the flavors
-        -- without the files have no character upload lane either), which is exactly
-        -- why it is a rung rather than an assumption.
+        -- FILE. Every TOC ships both collectors, so only a build where neither
+        -- loaded reaches this, which is exactly why it is a rung rather than an
+        -- assumption.
         if self.InitInventory or self.InitOwnedAuctions then return nil end
         return BBB.LocaleLabel("CMD_CHAR_NO_PAYLOAD_COLLECTORS",
             "only gold is collected on this game version.")
@@ -1210,7 +1208,11 @@ local function payloadLanesClosedText(self)
         -- The identical probe the no-record ladder makes, for the identical reason:
         -- IsCharacterUploadSupported is a version x REGION predicate, and blaming
         -- the version alone told a Retail CN or MoP CN player to change the one
-        -- thing that is not the reason.
+        -- thing that is not the reason. Every game version a shipped manifest loads
+        -- uploads in some region (plain Era and Hardcore through `SoD-`), so the
+        -- REGION is the axis to name; the game-version twins of both sentences
+        -- answered only a 3.x or 4.x build, and they went with those two retired
+        -- manifests (Wrath's on 2026-09-24, owner: China only, not supported).
         --
         -- BOTH ARMS USED TO CLAIM LOCAL CAPTURE OUTRIGHT — "keeps gold locally and
         -- uploads nothing" — while asking nothing of `LocalGoldCaptureAllowed`, the
@@ -1219,26 +1221,15 @@ local function payloadLanesClosedText(self)
         -- which is the shape every helper written before it emits, so on plain Era and
         -- Hardcore the addon told the player their gold was being kept a command
         -- before /bbb dashboard said nothing had ever been recorded. The closed local
-        -- lane is itself a switch in the desktop app, so the third and fourth arms
-        -- name it rather than going quiet.
-        local versionCapable = self:IsCharacterUploadSupported("US")
-            or self:IsCharacterUploadSupported("SoD-US")
+        -- lane is itself a switch in the desktop app, so the second arm names it
+        -- rather than going quiet.
         local localOpen = self:LocalGoldCaptureAllowed(region)
-        if versionCapable then
-            localOnly = localOpen
-                and BBB.LocaleLabel("CMD_CHAR_LOCAL_ONLY_REGION",
-                    " This realm's region keeps gold locally and uploads nothing.")
-                or BBB.LocaleLabel("CMD_CHAR_LOCAL_SHUT_REGION",
-                    " This realm's region uploads nothing, and local gold capture is"
-                    .. " off in the desktop app.")
-        else
-            localOnly = localOpen
-                and BBB.LocaleLabel("CMD_CHAR_LOCAL_ONLY_VERSION",
-                    " This game version keeps gold locally and uploads nothing.")
-                or BBB.LocaleLabel("CMD_CHAR_LOCAL_SHUT_VERSION",
-                    " This game version uploads nothing, and local gold capture is"
-                    .. " off in the desktop app.")
-        end
+        localOnly = localOpen
+            and BBB.LocaleLabel("CMD_CHAR_LOCAL_ONLY_REGION",
+                " This realm's region keeps gold locally and uploads nothing.")
+            or BBB.LocaleLabel("CMD_CHAR_LOCAL_SHUT_REGION",
+                " This realm's region uploads nothing, and local gold capture is"
+                .. " off in the desktop app.")
     end
     -- RUNG 1 — the lane closed by CAPABILITY over a consent the player GRANTED, which
     -- is the shape the dashboard's auction cell already ships three rungs for

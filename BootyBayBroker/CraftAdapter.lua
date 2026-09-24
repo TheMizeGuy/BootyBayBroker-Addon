@@ -1,4 +1,4 @@
--- CraftAdapter.lua — the craft family's write half, on all five flavors.
+-- CraftAdapter.lua — the craft family's write half, on every flavor.
 --
 -- ── WHAT THIS FILE IS, AND WHAT IT REFUSES TO BE ────────────────────────────
 --
@@ -1105,9 +1105,7 @@ end
 --
 -- No plan is read here, and that is the point rather than an omission: this lane
 -- exists so crafting works with the website unreachable, the helper never
--- installed, no `/reload` since the last sync and every consent lane off — and on
--- Wrath, where no ingest endpoint exists at all, it is the whole
--- crafting section.
+-- installed, no `/reload` since the last sync and every consent lane off.
 --
 -- The request is the SURFACE's reading of a row the client published, so it is held
 -- to a shape rather than trusted: a bounded material list of `i:` keys with

@@ -30,8 +30,8 @@
 --    table. What actually degraded is readable through Theme.diagnostics(), so the
 --    Settings section can say so instead of the player guessing.
 --
--- LOAD POSITION. This file sits after Bags.lua and BEFORE Locales\enUS.lua in all
--- five TOCs, which is deliberate: it is the louder side of the hazard
+-- LOAD POSITION. This file sits after Bags.lua and BEFORE Locales\enUS.lua in every
+-- TOC, which is deliberate: it is the louder side of the hazard
 -- AuctionTab.lua's locale-label note describes. A label captured at module load here
 -- would be nil for the whole session and fail a test, rather than freezing English
 -- silently on every translated client. So every string is resolved at CALL time
@@ -591,8 +591,8 @@ end
 -- turns a wrong path into a report rather than into a green square nobody notices.
 --
 -- Two families, both as old as the UI: GossipFrame's per-service icons and
--- Minimap\Tracking's. INV_Misc_Coin_02 is the addon's OWN `## IconTexture:` in all
--- five TOCs, and UI-GoldIcon is already drawn by Bridge.lua's `coin` in every money
+-- Minimap\Tracking's. INV_Misc_Coin_02 is the addon's OWN `## IconTexture:` in every
+-- TOC, and UI-GoldIcon is already drawn by Bridge.lua's `coin` in every money
 -- text, so those two are proven to resolve on every flavor this addon runs on.
 local ICONS = {
     dashboard  = "Interface\\Icons\\INV_Misc_Coin_02",

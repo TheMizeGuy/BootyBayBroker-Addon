@@ -53,7 +53,7 @@
 --    destroyed — and a section nobody has registered is not an error: its host
 --    renders `unsupported`, muted, and badges nothing.
 --
--- LOAD POSITION. After UI\List.lua and BEFORE Locales\enUS.lua in all five TOCs,
+-- LOAD POSITION. After UI\List.lua and BEFORE Locales\enUS.lua in every TOC,
 -- which is the block every UI file shares: a label captured at module load here
 -- would be nil for the whole session and fail a test, rather than freezing English
 -- silently on every translated client. Every string below resolves at CALL time.

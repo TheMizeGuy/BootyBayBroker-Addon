@@ -837,7 +837,7 @@ end
 -- machinery to the price family, deliberately not shared: a plan is one
 -- account-scoped chunk where prices are per-realm, its validity is
 -- sequence/expiry-shaped rather than delivery-window-shaped, and it is NOT
--- gated by HasPricePool — plans deliver on all five flavors, including the ones
+-- gated by HasPricePool — plans deliver on every flavor, including the clients
 -- with no canonical price pool. It neither reads nor widens the price gate:
 -- BBB.IN_GAME_PRICE_DELIVERY_ENABLED and currentBucket are never consulted.
 --
@@ -1346,7 +1346,7 @@ end
 -- reach through the eligibility choke and is memoized there.
 --
 -- The split is a budget, not a preference: the plan decodes EAGERLY at login on
--- six clients, one of them running PUC-Lua 5.1, so accept-time work has to stay
+-- five clients, one of them running PUC-Lua 5.1, so accept-time work has to stay
 -- O(tasks + entries). §11.3 asserts the shape of that claim in interpreter-
 -- independent quantities — nodes visited and fields validated over a
 -- ceiling-sized chunk — rather than in a wall clock that measures this laptop.
@@ -2391,7 +2391,7 @@ end
 -- AuctionTab write `X.ProfileTable and X:ProfileTable(…)` because that is the idiom
 -- those files already use for every cross-file read, while Scanner's six sites call
 -- it bare, as they call every other Bridge method. Neither guard is exercised by any
--- test — this file is in all five TOCs, so there is no state a suite can build where
+-- test — this file is in every TOC, so there is no state a suite can build where
 -- the method is missing. They describe the one state that could: a Bridge.lua that
 -- failed to load, where the guarded three degrade to "preference unreadable" and
 -- Scanner's six raise instead (two of them inside scheduleGuarded's pcall). That is
@@ -2477,7 +2477,7 @@ end
 -- it opens no other lane.
 --
 -- Deliberately FLAVOR-AGNOSTIC, like LocalGoldCaptureAllowed minus even the
--- region requirement: plans deliver on all five flavors (design §5), receipts are
+-- region requirement: plans deliver on every flavor (design §5), receipts are
 -- evidence about those plans, and upload eligibility is the helper's decision at
 -- drain time, not this predicate's.
 function BBB:TaskSyncAllowed()
@@ -2679,7 +2679,7 @@ local MAX_COPPER = 10 ^ 12
 -- contradicting itself on one screen.
 --
 -- FEATURE-DETECTED AT CALL TIME. This file loads on every client and Scanner.lua on
--- four (Vanilla, TBC, Mists and WoW Forever); on Retail and Wrath these
+-- four (Vanilla, TBC, Mists and WoW Forever); on Retail these
 -- accessors are simply absent, which is the same structural discriminator
 -- `StartScan`'s absence already provides.
 
@@ -2879,9 +2879,9 @@ local function currentBucket(self)
     -- login.
     if not priceDeliveryEnabled(self) then return nil end
     -- A tracked AppData.lua is local input, not proof that this flavor/region has a
-    -- canonical serving lane. All five TOCs load the shared renderer, so without this
-    -- gate a stale or injected current-key chunk could price Wrath, plain Era,
-    -- or Hardcore even while every command truthfully said no delivery can arrive.
+    -- canonical serving lane. Every TOC loads the shared renderer, so without this
+    -- gate a stale or injected current-key chunk could price plain Era or Hardcore
+    -- even while every command truthfully said no delivery can arrive.
     -- Cache only success: a temporarily unresolved region may become readable later;
     -- a real served session then pays the capability check once, not once per bag
     -- stack or Retail tooltip refresh.
@@ -3135,8 +3135,8 @@ end
 -- one so the two arms of that segment cannot describe a window differently.
 --
 -- Published from here rather than from Scanner.lua so the caller need not
--- feature-detect: it answers nil on the two clients that load no scanner (Retail
--- and Wrath), which is the same answer they give for "no scan window is open".
+-- feature-detect: it answers nil on Retail, the one client that loads no scanner,
+-- which is the same answer it gives for "no scan window is open".
 function BBB:ScanPriceWindowText()
     local open, endsAt, continuous = scanSourceState(self)
     if not open then return nil end
@@ -3290,7 +3290,7 @@ end
 -- and trailing zeros, not merely leading ones, and a whole-silver price came out
 -- "1g 18s". That rule lives in the client, where no test in this repo can reach it;
 -- owning the renderer is what makes the behaviour statable, testable, and identical
--- on all five flavors.
+-- on every flavor.
 --
 -- THE RULE, uniform and deliberately not clever:
 --   * leading zero denominations are DROPPED, which is the client convention a
@@ -3414,7 +3414,7 @@ function BBB:RecordRealm()
     -- through commands.rs `read_addon_realms`, deliberately neither entitlement- nor
     -- consent-gated, so it can answer "which markets does this device play?" for a
     -- player the price-served sources cannot describe. The flavors a pool gate removes
-    -- — Wrath, plain Classic Era, Hardcore, and TBC/MoP on KR/TW/CN — are
+    -- — plain Classic Era, Hardcore, and TBC/MoP on KR/TW/CN — are
     -- EXACTLY the ones that reader exists to name, so gating here would make the
     -- answer wrong for them. (The Prices page that consumed it was removed in
     -- 2026-08; the reader and its rationale are unaffected, and re-gating the write
@@ -3549,7 +3549,7 @@ end
 -- validity is sequence/expiry-shaped where a bucket's is delivery-window-shaped,
 -- the price bucket's accessor enumeration is kept exhaustive for the price
 -- family on purpose, and the plan is NOT gated by HasPricePool — it must render
--- on Wrath, plain Era and Hardcore, the flavors with no price pool at all.
+-- on plain Era and Hardcore, the flavors with no price pool at all.
 --
 -- FAIL CLOSED on every unknown, the full windowIsOpen contract restated rather
 -- than inherited: the stamp must pass validExpiry (a number, > 0, < 2^53,
@@ -4970,8 +4970,8 @@ local function workflowSearchSpend(self)
 end
 
 -- Is the contribution sweep holding the slot right now? `Scanner.lua` ships on four
--- clients (Vanilla, TBC, Mists, WoW Forever), so on the other two (Retail and
--- Wrath) this is a read of a nil field and nothing else -- and "no scanner" is not "a
+-- clients (Vanilla, TBC, Mists, WoW Forever), so on the fifth (Retail) this is
+-- a read of a nil field and nothing else -- and "no scanner" is not "a
 -- scanner that is idle", which is why the absence answers false rather than raising.
 local function workflowScanInFlight(self)
     if type(self.GetScanProgress) ~= "function" then return false end
@@ -5223,8 +5223,8 @@ end
 -- sole discriminator (three rungs, each answering both ways, which is the six
 -- client shapes there are), and `AHCoordinator.lua` adds the session latch --
 -- the client's own `AUCTION_HOUSE_SCRIPT_DEPRECATED`, which is final over every
--- rung and is the only source of that fact on the two clients that load no
--- `Scanner.lua` (Retail and Wrath). So the coordinator's view is preferred where that file ships and
+-- rung and is the only source of that fact on Retail, the one client that loads
+-- no `Scanner.lua`. So the coordinator's view is preferred where that file ships and
 -- the ladder answers where it does not. A third reading here would be a third
 -- answer to the one question every auction family routes on, and there is no
 -- flavor-to-generation table anywhere -- a source guard keeps it that way.

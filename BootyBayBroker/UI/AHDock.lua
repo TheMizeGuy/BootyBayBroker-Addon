@@ -55,8 +55,8 @@
 --    `test_ui_ahdock`'s fence walks the dock AND the whole window tree under an
 --    OPEN delivery window and classifies every numeric token it finds.
 --
--- LOAD POSITION. After `UI\Window.lua` and before `Locales\enUS.lua` in all five
--- TOCs — the block every UI file shares, so a label captured at module load would be
+-- LOAD POSITION. After `UI\Window.lua` and before `Locales\enUS.lua` in every
+-- TOC — the block every UI file shares, so a label captured at module load would be
 -- nil for the whole session and loud in a test rather than frozen English on a
 -- translated client. Every string below resolves at CALL time.
 
@@ -302,7 +302,7 @@ end
 --
 -- `BBB:AuctionPanelDock()` is AuctionTab.lua's ONE new public function and the only
 -- thing this file asks of that surface. It answers the panel's reserved child frame
--- or nil, and nil is an ordinary answer: two of the five flavors do not carry
+-- or nil, and nil is an ordinary answer: Retail and WoW Forever do not load
 -- AuctionTab.lua at all, and on the other three the panel may not have built.
 local function panelRegion()
     if type(BBB.AuctionPanelDock) ~= "function" then return nil end
@@ -427,7 +427,7 @@ local function ahSections()
 end
 
 -- One guarded read off the addon table. Every fact this section renders comes through
--- here: the accessors live in `Scanner.lua` and `ReplicateScan.lua`, three of the five
+-- here: the accessors live in `Scanner.lua` and `ReplicateScan.lua`, two of the four
 -- TOCs do not list the second of them at all, and a surface may never be the thing
 -- that raises out of a paint pass.
 local function ask(name, arg)
@@ -1370,7 +1370,7 @@ local function buildContent(dock)
     -- Parented to UIParent at first and re-parented by the mount. A frame has to be
     -- born somewhere, and UIParent is the parent the companion mount keeps — so the
     -- embedded mount is the one that moves it, which is the rarer of the two across
-    -- the five flavors.
+    -- the five clients.
     local content = UI.Frame(_G.UIParent, {})
     if content == nil then return nil end
     call(content, "Hide")
@@ -2731,12 +2731,12 @@ end
 -- Called once from Core:OnEnable, on every flavor.
 --
 -- ONE SIDE EFFECT IS WORTH STATING, because Collectors.lua treats listener counts as
--- a maintained fact: this file ships in all five TOCs and joins the
+-- a maintained fact: this file ships in every TOC and joins the
 -- AUCTION_HOUSE_SHOW fan-out at priority 40 on every one of them, behind the post
--- lane. On Wrath the post lane creates that list first and so seeds
--- `OnAuctionHouseModernCue` there; the cue is behaviourally inert (it returns early
--- where `IsAuctionHouseScannable` is absent, and Scanner.lua is not in that TOC),
--- and the suite pins the list's five entries explicitly.
+-- lane. On Retail, where no scanner loads, whichever lane registers first creates
+-- that list and so seeds `OnAuctionHouseModernCue` there; the cue is behaviourally
+-- inert (it returns early where `IsAuctionHouseScannable` is absent, and Scanner.lua
+-- does not load on that client), and the suite pins the list's order explicitly.
 function BBB:InitAHDock()
     local dock = UI.AHDock()
     if dock == nil then return false end

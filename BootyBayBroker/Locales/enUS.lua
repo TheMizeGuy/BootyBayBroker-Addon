@@ -238,8 +238,9 @@ L["AH_TAB_TOOLTIP_CMD"] = " (/bbb tooltip)"
 -- THREE conversions: the data key, the GAME version and the addon version, in that
 -- order. The middle one is GameVersionToken — the same pool slug /bbb status carries
 -- ("tbc", "mists", "retail", ...) and never the word "Classic", which cannot tell
--- five flavors apart. Only the addon version takes the `v` prefix: the game version
--- is a slug rather than a number, and prefixing it would read as a second release.
+-- the Classic flavors apart. Only the addon version takes the `v` prefix: the game
+-- version is a slug rather than a number, and prefixing it would read as a second
+-- release.
 L["AH_TAB_IDENTITY"] = "%s · %s · v%s"
 
 -- Button hover tooltips. First line is the caption above, second is the sentence
@@ -399,9 +400,9 @@ L["MONEY_COPPER_SYMBOL"] = "c"
 -- the same state; a translation may reword around it but severing it makes the two
 -- surfaces say different things about one axis.
 L["STATUS_CHARACTERS_CLOSED"] = " — character sync is off in the desktop app"
--- The same cell where this version or region has NO character upload (Wrath,
--- plain Era, a CN realm): the lane that runs there is local gold capture, so that is
--- the switch it names — the wording CMD_CHAR_LOCAL_SHUT_VERSION uses for it.
+-- The same cell where this version or region has NO character upload (plain Era,
+-- a CN realm): the lane that runs there is local gold capture, so that is
+-- the switch it names — the wording CMD_CHAR_LOCAL_SHUT_REGION uses for it.
 L["STATUS_CHARACTERS_LOCAL_GOLD_OFF"] = " — local gold capture is off in the desktop app"
 
 -- The scan lane's own closed axes (BBB:ScanStatusText). Rung 1 is
@@ -493,7 +494,6 @@ L["STATUS_COLLECTION_TEST_CLIENT"] = "test client — no capture"
 L["STATUS_COLLECTION_NO_REGION"] = "region unresolved — no capture"
 L["STATUS_COLLECTION_SHARING_OFF"] = "sharing is off — enable it in the BootyBayBroker desktop app, then /reload"
 L["STATUS_COLLECTION_REGION_UNSUPPORTED"] = "uploads: not supported for this realm's region"
-L["STATUS_COLLECTION_VERSION_UNSUPPORTED"] = "uploads: not supported on this game version"
 -- A WoW Forever hardcore character: the version and the region both upload, and the
 -- Hardcore ruleset is the axis with no market on the wire.
 L["STATUS_COLLECTION_FOREVER_HARDCORE"] = "uploads: WoW Forever hardcore realms have no market yet"
@@ -560,7 +560,7 @@ L["OUTCOME_STOPPED"] = "scan stopped early — %s captured"
 -- refusals that want a period add it at the call site, which is why
 -- STATUS_NOT_SCANNABLE and its two neighbours carry none.
 --
--- Scanner.lua is listed AFTER Locales\enUS.lua in every TOC that has it, so a
+-- Scanner.lua is listed AFTER Locales\enUS.lua in every TOC, so a
 -- module-load capture would resolve here rather than staying nil — but it would
 -- still shadow a translation installed later, so these resolve at CALL time like
 -- every other string in this addon.
@@ -799,9 +799,8 @@ L["AH_TAB_APP_VERSION"] = "desktop app v%s"
 -- translator, so a translated build would have shipped a localized panel beside an
 -- entirely English /bbb.
 --
--- EVERY read is at CALL time, and that is not a style note here: all five TOCs load
--- Core.lua second and this file well after it, behind the whole UI block — on the
--- four that carry Inventory and OwnedAuctions and on Wrath, which ships neither —
+-- EVERY read is at CALL time, and that is not a style note here: every TOC loads
+-- Core.lua second and this file well after it, behind the whole UI block,
 -- so a label captured during Core's module load is nil forever rather than merely
 -- untranslated. The ORDER is the invariant and the numbers are not: test_toc.lua's
 -- every_toc_loads_core_before_the_default_locale pins the half that matters, which
@@ -930,7 +929,7 @@ L["CMD_STATUS_REPLICATE_ROWS_OF"] = "%s of %s listings"
 -- so it cannot read as a promise about the realm the player is standing on.
 --
 -- WHO ACTUALLY READS IT is wider than the flavor list suggests, and the qualifier
--- carries the difference. Wrath, plain Era and Hardcore reach it because their
+-- carries the difference. Plain Era and Hardcore reach it because their
 -- VERSION has no pool at all. But so does anyone whose REGION does not resolve into
 -- one: a Retail client on a PTR or beta realm, a Retail client in CN, TBC or MoP
 -- Classic in KR or TW, and any client whose GetCurrentRegion is missing, throws, or
@@ -1146,9 +1145,11 @@ L["CMD_UNKNOWN"] = "'%s' isn't a BootyBayBroker command."
 L["CMD_CLOSED_RETAIL"] = "auction scanning is Classic-only — Retail's prices come from"
     .. " Blizzard's own game data API."
 L["CMD_CLOSED_NO_SCANNER"] = "this game version ships no auction scanner."
--- Its twin for `Locations.lua`, which the Wrath manifest alone omits.
--- Without it the token fell through to CMD_UNKNOWN, and this addon denied that an arm
--- it owns and documents exists at all.
+-- Its twin for `Locations.lua`. Both answer only a build whose file did not load:
+-- every TOC carries Locations.lua, and every client but Retail, which
+-- CMD_CLOSED_RETAIL answers first, loads Scanner.lua. Without it the token fell
+-- through to CMD_UNKNOWN, and this addon denied that an arm it owns and documents
+-- exists at all.
 L["CMD_CLOSED_NO_LOCATIONS"] = "this game version does not track item locations."
 L["CMD_CLOSED_SCANNER_UNREADABLE"] = "this installation's scanner preference is unreadable,"
     .. " so the scan commands are unavailable."
@@ -1193,7 +1194,7 @@ L["CMD_HELP_TYPED"] = "commands: %s"
 --
 -- The `characters` row is not here. It is COMPOSED from the lanes a client actually
 -- wires (CMD_HELP_CHARACTERS above), because a fixed sentence there promises two
--- collectors Wrath never loads.
+-- collectors the local-gold-only tier never wires.
 --
 -- The wordings carry their arguments: "without waiting for" describes what the player
 -- is asking for rather than claiming a background crawl exists, "off or on" is what
@@ -1215,7 +1216,7 @@ L["CMD_HELP_MEANING_TOOLTIP"] = "show or hide the price line on item tooltips"
 L["CMD_HELP_MEANING_BAGS"] = "show or hide the total value of your bags on the bag window"
 -- The one action the Wave 1 list carries is the acknowledgement (ECW-W1-10),
 -- so the row names it: the list renders, explains, and marks — nothing else
--- acts. The row is offered on all five flavors because plans are not a price
+-- acts. The row is offered on every flavor because plans are not a price
 -- feature (workflow-plans design §5).
 L["CMD_HELP_MEANING_TASKS"] = "your task list from bootybaybroker.com;"
     .. " /bbb tasks ack <number> marks one done"
@@ -1496,10 +1497,10 @@ L["CMD_PACE_MEANING_BALANCED"] = "half of fast's frame time"
 L["CMD_PACE_MEANING_FAST"] = "most frame time, quickest to finish"
 
 -- The `characters` row is COMPOSED from the lanes this client actually wires, so a
--- Wrath player — whose TOC ships neither Inventory.lua nor OwnedAuctions.lua
--- — is not promised two collectors that will never run. Gold is unconditional: that
--- lane is flavor-agnostic. The joiners are separate keys because a translation may
--- need a different list punctuation, or none.
+-- player under the local-gold-only tier, which wires neither Inventory.lua nor
+-- OwnedAuctions.lua, is not promised two collectors that will never run. Gold is
+-- unconditional: that lane is flavor-agnostic. The joiners are separate keys because
+-- a translation may need a different list punctuation, or none.
 L["CMD_HELP_LANE_GOLD"] = "gold"
 L["CMD_HELP_LANE_INVENTORY"] = "inventory"
 L["CMD_HELP_LANE_AUCTIONS"] = "auctions"
@@ -1524,23 +1525,23 @@ L["CMD_CHAR_THIS_CHARACTER"] = "this character: inventory %s · auctions %s · u
 -- qualifier — the same order and the same bytes the no-record ladder uses, because it
 -- is the same question asked about a client that happens to have a row. Blaming the
 -- game version outright is what this ladder deliberately stopped doing: it sends a
--- Wrath player to change the one thing they cannot.
+-- plain-Era player to change the one thing they cannot.
 L["CMD_CHAR_SYNC_OFF"] = "character sync is off — enable it in the BootyBayBroker desktop app, then /reload."
 -- The character lane's twin of STATUS_POLICY_UNWRITTEN, which carries the whole
 -- argument for both. Same sentence, with the trailing period this lane's rungs use.
 L["CMD_CHAR_POLICY_UNWRITTEN"] = "the desktop app has not written its settings to this install yet (an addon"
     .. " manager may have replaced AppData.lua) — /reload after the app's next sync."
--- The capability qualifier, in four arms: which axis is closed (this realm's REGION
--- or this game VERSION) crossed with whether the local gold lane is open. The two
--- positive claims are made only where `LocalGoldCaptureAllowed` is true, because a
--- missing `localGoldCaptureEnabled` is OFF by design and the addon was telling Era and
--- Hardcore players their gold was kept on a client recording nothing. The leading
+-- The capability qualifier, in two arms: the closed axis is this realm's REGION, and
+-- the arms split on whether the local gold lane is open. The positive claim is made
+-- only where `LocalGoldCaptureAllowed` is true, because a missing
+-- `localGoldCaptureEnabled` is OFF by design and the addon was telling Era and
+-- Hardcore players their gold was kept on a client recording nothing. The game-version
+-- twins of both arms answered only a 3.x or 4.x build and went with those retired
+-- manifests (Wrath's on 2026-09-24, owner: China only, not supported). The leading
 -- space is deliberate: these ride a consent sentence. Where the consent is GRANTED and
 -- only capability is shut, the qualifier is the whole answer and the caller trims it.
 L["CMD_CHAR_LOCAL_ONLY_REGION"] = " This realm's region keeps gold locally and uploads nothing."
-L["CMD_CHAR_LOCAL_ONLY_VERSION"] = " This game version keeps gold locally and uploads nothing."
 L["CMD_CHAR_LOCAL_SHUT_REGION"] = " This realm's region uploads nothing, and local gold capture is off in the desktop app."
-L["CMD_CHAR_LOCAL_SHUT_VERSION"] = " This game version uploads nothing, and local gold capture is off in the desktop app."
 L["CMD_CHAR_NO_PAYLOAD_COLLECTORS"] = "only gold is collected on this game version."
 L["CMD_CHAR_NO_REGION"] = "region unresolved — no character data can be collected."
 L["CMD_CHAR_NO_REALM"] = "realm unresolved — no character data can be collected."
@@ -1997,8 +1998,8 @@ L["ACTION_REASON_PLAN_STALE"] = "this plan is out of date; sync again"
 -- The family still runs; nobody has yet confirmed it on this game version, and the
 -- line says which of those two facts the player is looking at.
 L["ACTION_REASON_UNVERIFIED_CLIENT"] = "nobody has confirmed this action on this game version yet"
--- The two halves of one absence. Every declared family's adapter file is in all five
--- TOCs, so the old single sentence ("this game version does not ship that action")
+-- The two halves of one absence. Every declared family's adapter file is in every
+-- TOC, so the old single sentence ("this game version does not ship that action")
 -- was true on no client and for no family; a Cataclysm player read it about buy,
 -- move, mail, vendor and destroy. `not_registered` is the lazily-registering family
 -- nobody has asked yet, and its next move is opening the surface.
@@ -3423,15 +3424,14 @@ L["UI_LEDGER_EMPTY_NEXT"] = "sales, purchases and posts appear here as the game"
 L["UI_DASH_GOLD_TITLE"] = "Your gold"
 L["UI_DASH_SCOPE"] = "this character's own balance, kept on this computer. The"
     .. " account-wide history across every game version lives on bootybaybroker.com."
--- Its siblings for the two closed shapes. This character's gold never leaves the
--- machine on either, so the site has no history to show and naming it points the
--- player at a page that cannot answer — but the two name different axes: the first
--- is the flavor with no character ingest endpoint on any realm (Wrath),
--- the second a realm whose REGION has none on a game version that otherwise uploads
--- (a Retail client outside US/EU/KR/TW). Blaming the game version on the second
--- sends the player looking at the wrong thing.
-L["UI_DASH_SCOPE_LOCAL"] = "this character's own balance, kept on this computer. This"
-    .. " game version uploads nothing."
+-- Its sibling for the closed shape. This character's gold never leaves the machine
+-- there, so the site has no history to show and naming it points the player at a
+-- page that cannot answer. The closed axis is the REGION on every client a shipped
+-- manifest loads (a Retail client outside US/EU/KR/TW, a plain-Era realm): its game
+-- version uploads somewhere, so blaming the game version sends the player looking at
+-- the wrong thing. The game-version twin this line had answered only a 3.x or 4.x
+-- build and went with those retired manifests (Wrath's on 2026-09-24, owner: China
+-- only, not supported).
 L["UI_DASH_SCOPE_LOCAL_REGION"] = "this character's own balance, kept on this computer. This"
     .. " realm's region uploads nothing."
 L["UI_DASH_SCALE_48H"] = "48 hours"
@@ -3651,7 +3651,7 @@ L["UI_DASH_LANE_TASKS"] = "Task receipts"
 L["UI_DASH_LANE_LEDGER"] = "Transactions"
 L["UI_DASH_LANE_PROFESSIONS"] = "Professions"
 -- Feature F2's local gold tier, which uploads nothing and is the lane that actually
--- records on Wrath, plain Era and Hardcore. It had no row on a block titled
+-- records on plain Era and Hardcore. It had no row on a block titled
 -- "Sync and consent", so that block could not describe those clients at all.
 L["UI_DASH_LANE_LOCAL_GOLD"] = "Gold on this computer"
 L["UI_DASH_LANE_ON"] = "on"

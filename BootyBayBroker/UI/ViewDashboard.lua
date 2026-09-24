@@ -75,7 +75,7 @@ BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
 -- Captured as a FUNCTION at load and resolved to a string at CALL time: every
--- `UI/*.lua` file loads before `Locales\enUS.lua` in all five TOCs, so a label
+-- `UI/*.lua` file loads before `Locales\enUS.lua` in every TOC, so a label
 -- captured here would be nil for the whole session.
 local label = BBB.LocaleLabel
 
@@ -142,34 +142,29 @@ local function goldTitleText()
     return label("UI_DASH_GOLD_TITLE", "Your gold")
 end
 
--- The gold block's scope line, in three versions over one capability. The second
+-- The gold block's scope line, in two versions over one capability. The second
 -- clause names bootybaybroker.com as the home of this character's account-wide
 -- history, and on a client with no character ingest endpoint that balance never
 -- leaves the machine — so the site has no history of it and the player is pointed
 -- at a page that cannot answer. That is the same anti-pattern the no-record ladder
 -- in `Collectors.lua` records having stopped. The capability predicate folds the
--- GAME VERSION and the REGION into one answer, and the two closed shapes name
--- different things: a Wrath client has no lane on any realm, while a Retail client
--- on a realm whose region has no lane is closed by the region alone — telling that
--- player their game version uploads nothing sends them looking at the wrong axis.
--- `Collectors.lua`'s `payloadLanesClosedText` splits the same two shapes the same
--- way. The uploading flavors' sentence is byte-identical to what it always was.
+-- GAME VERSION and the REGION into one answer, and on every client a shipped
+-- manifest loads the closed shape is the REGION: each of their game versions has a
+-- lane in some region (plain Era and Hardcore through `SoD-`), so a Retail client on a
+-- realm whose region has no lane, or a plain-Era realm, is closed by the region alone.
+-- The third line this block carried, for a game version with no lane on any realm,
+-- answered only a 3.x or 4.x build and went with those retired manifests (Wrath's on
+-- 2026-09-24, owner: China only, not supported). `Collectors.lua`'s
+-- `payloadLanesClosedText` names the same axis the same way. The uploading flavors'
+-- sentence is byte-identical to what it always was.
 local function scopeText()
     local fn = BBB.IsCharacterUploadSupported
     if type(fn) == "function" then
         local ok, supported = pcall(fn, BBB)
         if ok and supported ~= true then
-            local okVersion, versionCapable = pcall(function()
-                return fn(BBB, "US") or fn(BBB, "SoD-US")
-            end)
-            if okVersion and versionCapable then
-                return label("UI_DASH_SCOPE_LOCAL_REGION",
-                    "this character's own balance, kept on this computer. This"
-                    .. " realm's region uploads nothing.")
-            end
-            return label("UI_DASH_SCOPE_LOCAL",
-                "this character's own balance, kept on this computer. This game"
-                .. " version uploads nothing.")
+            return label("UI_DASH_SCOPE_LOCAL_REGION",
+                "this character's own balance, kept on this computer. This"
+                .. " realm's region uploads nothing.")
         end
     end
     return label("UI_DASH_SCOPE",
@@ -262,10 +257,11 @@ local function auctionsAskedText()
 end
 
 -- The two absences, and they are DIFFERENT facts (spec 06 §9.8 block 2, review
--- finding R24). `OwnedAuctions.lua` is not in the Wrath TOC at all, so on
--- that client nothing could have been captured; on the four that carry it, the
--- characters lane's consent decides whether the field is ever written. Neither is
--- ever a `0`, which would be this addon claiming the player has no listings.
+-- finding R24). `OwnedAuctions.lua` is in every TOC, so the first answers only a
+-- build whose collector did not load, where nothing could have been captured;
+-- everywhere else the characters lane's consent decides whether the field is ever
+-- written. Neither is ever a `0`, which would be this addon claiming the player has
+-- no listings.
 local function auctionsNoClientText()
     return label("UI_DASH_AUCTIONS_NO_CLIENT",
         "auctions are not tracked in this version of WoW.")
@@ -687,7 +683,7 @@ end
 
 --- The roll-up for the scale on screen, or nil on a client whose store holds
 --- nothing this generation. Feature-detected and pcall'd like every other read this
---- file makes: `GoldSeries.lua` loads in all five TOCs, but a build whose series
+--- file makes: `GoldSeries.lua` loads in every TOC, but a build whose series
 --- predates the roll-up must degrade rather than raise.
 local function goldTotals(scaleId)
     if type(BBB.GoldSeriesTotals) ~= "function" then return nil end
@@ -1355,10 +1351,10 @@ end
 --      which. `0 listings` under any of them would be this addon claiming a fact
 --      about the player's account that it does not have (§9.8 block 2, R24).
 --
---   3. A BLOCK THE BUILD CANNOT CARRY IS ABSENT, NOT EMPTY. `Scanner.lua` loads on
---      neither Retail nor Wrath, so the last-scan block is not built at all on
---      those two — derived from the collector's own published symbol, never from
---      a flavour table (CONTEXT invariant 9's rule applied to a file list).
+--   3. A BLOCK THE BUILD CANNOT CARRY IS ABSENT, NOT EMPTY. `Scanner.lua` does not
+--      load on Retail, so the last-scan block is not built at all there — derived
+--      from the collector's own published symbol, never from a flavour table
+--      (CONTEXT invariant 9's rule applied to a file list).
 
 -- The eight ids, in spec 06 §9.8's own order.
 local BLOCK_IDS = {
@@ -1398,9 +1394,9 @@ local LANES = {
     { id = "scan", accessor = "ScanCollectionAllowed",
         text = function() return label("UI_DASH_LANE_SCAN", "Auction scans") end },
     -- The one row where the folding was wrong, and it was wrong because something DOES
-    -- record here: on Wrath the local gold tier below writes the roster
-    -- this very page renders, so the consent half is read raw and capability carries
-    -- its own token.
+    -- record here: on plain Era and Hardcore the local gold tier below writes the
+    -- roster this very page renders, so the consent half is read raw and capability
+    -- carries its own token.
     { id = "characters", accessor = "CharacterCollectionConsented",
         capability = "IsCharacterUploadSupported",
         text = function() return label("UI_DASH_LANE_CHARACTERS", "Characters") end },
@@ -1413,8 +1409,8 @@ local LANES = {
     { id = "professions", accessor = "ProfessionsSyncAllowed",
         text = function() return label("UI_DASH_LANE_PROFESSIONS", "Professions") end },
     -- THE SEVENTH ROW, and the reason the block could not describe this client before:
-    -- feature F2's local gold tier is the lane that actually records on Wrath,
-    -- plain Era and Hardcore, and it had no row here at all. It uploads
+    -- feature F2's local gold tier is the lane that actually records on plain Era
+    -- and Hardcore, and it had no row here at all. It uploads
     -- nothing and is deliberately flavor-agnostic, so it carries no capability half.
     { id = "localGold", accessor = "LocalGoldCaptureAllowed",
         text = function() return label("UI_DASH_LANE_LOCAL_GOLD", "Gold on this computer") end },
@@ -1532,9 +1528,9 @@ end
 --- tracked them, then a client whose realm has no lane to track them on, then a lane
 --- the player closed, then the capture itself.
 local function ownAuctions()
-    -- The collector's own published writer. `OwnedAuctions.lua` is absent from the
-    -- Wrath TOC, so this is how the build asks whether this client tracks
-    -- auctions at all — never a flavour-to-capability table.
+    -- The collector's own published writer. `OwnedAuctions.lua` is in every TOC, so
+    -- a missing writer is a build whose collector did not load — asked of the symbol,
+    -- never of a flavour-to-capability table.
     if type(BBB.StoreOwnedAuctions) ~= "function" then return "client", nil end
     if type(BBB.CharacterCollectionAllowed) == "function" then
         local ok, allowed = pcall(BBB.CharacterCollectionAllowed, BBB)
@@ -2824,7 +2820,7 @@ local function buildBlocks(container)
     stack("sync", { titleText = syncTitleText, rows = #LANES })
     -- Spec 06 §9.8 block 8: "present only where `Scanner.lua` is loaded". Derived
     -- from the collector's own published accessor, so the block is absent on
-    -- Retail and Wrath without this file naming a single flavour.
+    -- Retail without this file naming a single flavour.
     if type(BBB.GetLastScanAt) == "function" then
         stack("scan", { titleText = scanTitleText, rows = 0 })
     end

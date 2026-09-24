@@ -53,15 +53,12 @@
 -- 4. NEVER A SCAN. Results reached through this file are never banked in the scan
 --    store, never exported, never uploaded and never a collector refresh signal.
 --    A targeted per-item search bounded to one task's item is not a scan
---    (SHARED CONTEXT invariant 6), which is the whole reason this file is in all
---    five TOCs while `Scanner.lua` is in four.
+--    (SHARED CONTEXT invariant 6), which is the whole reason this file loads on
+--    all five clients while `Scanner.lua` loads on four.
 --
--- ALL FIVE FLAVORS. Plans and their action tasks deliver on all five
+-- EVERY FLAVOR. Plans and their action tasks deliver on every flavor
 -- (docs/workflow-plans-design.md §5) and Retail needs this file for the modern
--- lane. It is not a collector — no upload, no consent lane, no server request —
--- so listing it on Wrath reintroduces none of the collection
--- authority that TOC keeps structurally absent, the same argument `Probe.lua`'s
--- TOC comment already makes.
+-- lane. It is not a collector — no upload, no consent lane, no server request.
 --
 -- EVERY CLIENT CALL IS FEATURE-DETECTED AND pcall'd. `hooksecurefunc` RAISES when
 -- its target is absent, and on Retail `hooksecurefunc` is present while
@@ -147,9 +144,9 @@ BBB.AHC_WORK_BUDGET_MS = BBB.AHC_WORK_BUDGET_MS or 2
 -- ── The self-query marker (D-F.2) ───────────────────────────────────────────
 --
 -- An integer on BBB, incremented around any BBB-issued `QueryAuctionItems` and
--- decremented in the same protected span. Declared HERE, in the file that ships on
--- all five flavors, because `Scanner.lua` — which reads it — ships on four; a
--- declaration that lived in the reader would be absent on the flavors that raise
+-- decremented in the same protected span. Declared HERE, in the file that loads on
+-- all five clients, because `Scanner.lua` — which reads it — loads on four; a
+-- declaration that lived in the reader would be absent on Retail, which raises
 -- it. Read at call time everywhere, so load order between the two files is not a
 -- correctness property.
 --
@@ -303,8 +300,8 @@ end
 -- Whether an auction house is open in front of the player. The scanner's published
 -- three-state read wins where that file ships AND was wired, because it owns
 -- `AUCTION_HOUSE_CLOSED` on those flavors and is therefore the copy that has
--- actually seen the close; our own view answers everywhere else — the two clients
--- that load no scanner (Retail and Wrath), and a crawl flavor whose scanner was
+-- actually seen the close; our own view answers everywhere else — Retail, the one
+-- client that loads no scanner, and a crawl flavor whose scanner was
 -- never wired (no market consent, or a realm with no upload lane), where the
 -- private close listener keeps it honest. `nil` from the scanner means "we have not
 -- seen an auction house yet", which is not the same claim as "you are not at one" —
@@ -844,7 +841,7 @@ end
 -- ── The crawl hand-off (D-F.2's second entry point) ─────────────────────────
 
 -- Ask the scanner's crawl to stand aside for a player action. Feature-detected:
--- `Scanner.lua` loads on four clients, so on the other two (Retail and Wrath) this
+-- `Scanner.lua` loads on four clients, so on the fifth (Retail) this
 -- is a read of a nil field and nothing else. Bounded at the call site as well as inside the
 -- scanner, because an unbounded pause is a way to park the contribution sweep for
 -- a whole visit — which is the thing the seam exists to avoid, not to enable.
@@ -1265,7 +1262,7 @@ function BBB:InitAHCoordinator()
 
     -- The shipped safe-precedent guard (`OwnedAuctions.lua`'s own close
     -- registration): take the close event through the fan-out only where nothing
-    -- else owns it, i.e. on Wrath and Retail, where no `Scanner.lua` loads.
+    -- else owns it, i.e. on Retail, where no `Scanner.lua` loads.
     -- Where the scanner IS loaded its published `BBB:IsAuctionHouseOpen()` answers
     -- first, and this file's private frame hears the close for the sessions in which
     -- the scanner was never wired (see CLOSE_EVENT).

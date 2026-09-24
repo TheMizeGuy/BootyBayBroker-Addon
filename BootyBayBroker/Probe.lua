@@ -38,15 +38,10 @@
 --      step 0.3 asks for exactly that `type()` check), so they appear here as
 --      `function` descriptors, which are never invoked.
 --
--- WHY IT SHIPS IN ALL FIVE TOCs, INCLUDING THE ONE THAT DROPS THE COLLECTORS. Wrath
--- omits `Scanner.lua`/`OwnedAuctions.lua`/`Inventory.lua` because it has
--- no ingest endpoint and no price pool, and the manifest separation is the point: the
--- collection authority is structurally absent at load time rather than gated at
--- runtime. The probe is not a collector. It uploads nothing, joins no consent lane,
--- and issues no request, so listing it reintroduces none of that authority — and
--- workflow plans deliver on all five flavors (`docs/workflow-plans-design.md` § 5),
--- so capability evidence is needed on all five. Matrix § A.1's Phase 0 target list
--- names Cataclysm and Wrath explicitly, last by priority rather than excluded.
+-- WHY IT SHIPS IN EVERY TOC. The probe is not a collector. It uploads nothing, joins
+-- no consent lane, and issues no request, and workflow plans deliver on every flavor
+-- (`docs/workflow-plans-design.md` § 5), so capability evidence is needed on every
+-- flavor.
 --
 -- NOT CHUNKED, and that is a deliberate departure from the § B.4 sketch. That sketch
 -- proposes the scanner's budget shape — descriptor batching across timer turns — and
@@ -1078,8 +1073,8 @@ local READOUTS = {
     -- A0's money unit. A GRAIN is the smallest price step this client accepts,
     -- beside the fact that decided it — the half of AUC-D8 no symbol row can answer,
     -- because `SupportsCopperValues` is absent by construction on a legacy house and
-    -- reading that absence as "floor everything" would floor every price on four of
-    -- five flavors.
+    -- reading that absence as "floor everything" would floor every price on three of
+    -- four flavors.
     auctionPriceGrain = function(self)
         local fn = self.AHPostPriceGrain
         if type(fn) ~= "function" then return "absent" end

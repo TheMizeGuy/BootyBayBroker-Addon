@@ -84,7 +84,7 @@ local ADDON_NAME, BBB = ...
 
 -- ── The per-character SavedVariables file ───────────────────────────────────
 
--- The global the `## SavedVariablesPerCharacter:` line in all five TOCs names.
+-- The global the `## SavedVariablesPerCharacter:` line in every TOC names.
 local LEDGER_SV_GLOBAL = "BootyBayBrokerCharDB"
 
 _G[LEDGER_SV_GLOBAL] = _G[LEDGER_SV_GLOBAL] or {}
@@ -463,9 +463,9 @@ end
 -- capture generation. A second copy of the two maps below would be a second answer to
 -- "what is this client called", so there is one door and both lanes take it.
 --
--- `Ledger.lua` loads before `Professions.lua` on all four manifests that carry the
--- latter (Mainline, Mists, TBC, Vanilla) and ships on all five, so the door is open
--- wherever it is knocked on; the call is at capture time regardless.
+-- `Ledger.lua` loads before `Professions.lua` on every manifest (Mainline, Mists,
+-- TBC, Vanilla), so the door is open wherever it is knocked on; the call is at
+-- capture time regardless.
 --
 -- Answers nil — both values — where the client cannot be placed on either axis. Every
 -- caller fails closed on that, because the alternative is a record the route refuses
@@ -1915,7 +1915,7 @@ end
 --- under: the Dashboard draws this series beside the gold graph, and bucketed on the
 --- UTC day a 22:00 sale in the Americas stood on tomorrow's bar. The derivation is
 --- GoldSeries' own (`BBB.LocalDayIndex`), reached at call time because that file
---- loads after this one on all five manifests; a second copy of the offset arithmetic
+--- loads after this one on every manifest; a second copy of the offset arithmetic
 --- is how the two graphs would come to disagree about one evening. `labelUtc` says
 --- which day the index is, exactly as the gold roll-up says it: true where the index
 --- already IS the local date, false where this fell back to the UTC day because the

@@ -62,7 +62,7 @@ local ADDON_NAME, BBB = ...
 
 -- ── The per-character SavedVariables file ───────────────────────────────────
 
--- The global the `## SavedVariablesPerCharacter:` line in all five TOCs names, and
+-- The global the `## SavedVariablesPerCharacter:` line in every TOC names, and
 -- the one Ledger.lua publishes at file scope with the same `or {}`. Published again
 -- here rather than assumed: TOC order is not a contract this file may lean on, and
 -- `or` makes the second publication a no-op whichever file the client loads first.

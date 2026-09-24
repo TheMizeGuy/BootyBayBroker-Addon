@@ -421,9 +421,8 @@ end
 
 -- The bags this character carries. Derived HERE from `Containers.lua`'s own bounds
 -- rather than borrowed from `Locations.lua`, for a coverage reason rather than a
--- design one: that file is absent from the Wrath manifest while this
--- adapter loads on all five, so a capture on its locals would be nil on Wrath
--- alone, the flavor with no client anyone here can run to notice.
+-- design one: a capture on that file's locals would be nil on a build whose
+-- `Locations.lua` did not load while this adapter did.
 local function carriedContainers()
     local containers = BBB.Containers
     local bags = { 0 }

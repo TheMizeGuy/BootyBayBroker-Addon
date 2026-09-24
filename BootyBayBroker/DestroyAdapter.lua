@@ -429,9 +429,8 @@ end
 -- carried containers alone, which is what the compiler emits candidates over.
 --
 -- Derived HERE rather than borrowed from `Locations.lua` for a coverage reason
--- rather than a design one: that file is absent from the Wrath manifest while this
--- adapter loads on all five, so a capture on its locals would be nil on Wrath alone,
--- the flavor with no client anyone here can run to notice. Every bound is
+-- rather than a design one: a capture on that file's locals would be nil on a build
+-- whose `Locations.lua` did not load while this adapter did. Every bound is
 -- `Containers.lua`'s, so the two cannot disagree about how wide a walk may be.
 local function carriedContainers()
     local containers = BBB.Containers

@@ -370,7 +370,7 @@ end
 -- The copper grain this client's post call accepts, and which fact decided it.
 -- A GENERATION decision: `SupportsCopperValues` is a modern pre-flight and is
 -- absent by construction on a legacy client, so reading its absence as "floor
--- everything" would have floored every price on four of five flavors — a 45 c
+-- everything" would have floored every price on three of four flavors — a 45 c
 -- undercut to 0, silently skipped, every sub-silver item unpostable. Answers the
 -- grain and the source word naming which fact decided it.
 function BBB:AHPostPriceGrain()

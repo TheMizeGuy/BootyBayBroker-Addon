@@ -13,9 +13,8 @@
 -- The Gather tab (ES-CRAFT-17) and the Materials / local bill-of-materials tab
 -- (ES-CRAFT-18) are later blocks in this same file, and both are inside the fence
 -- below. The Materials tab is the one surface here that begins somewhere other
--- than the plan: it reads `CraftSchematics.lua`'s own store, so it works on the
--- flavor that carries no upload collector at all and on an account with every
--- consent lane off. Its block states why in full.
+-- than the plan: it reads `CraftSchematics.lua`'s own store, so it works on an
+-- account with every consent lane off. Its block states why in full.
 --
 -- ── THE FOUR PROPERTIES THIS FILE EXISTS TO HOLD ────────────────────────────
 --
@@ -56,9 +55,8 @@
 --      kind this file does not route is passed over and counted.
 --
 --   4. EVERY CLIENT AND SIBLING CALL IS FEATURE-DETECTED AND CONTAINED. This
---      file loads on all five flavors, ahead of an adapter that may not be in this
---      build at all, beside a shell that may predate the seam, and on a flavor
---      (Wrath) that carries no upload collector at all. Every call out
+--      file loads on every flavor, ahead of an adapter that may not be in this
+--      build at all and beside a shell that may predate the seam. Every call out
 --      is `type(f) == "function"` then `pcall`.
 --
 -- ── WHY THE NAME LADDER, AND WHY IT IS NOT `task.title` ─────────────────────
@@ -638,10 +636,12 @@ end
 --- Whether the family's evidence verdict clears this client. Consumed from
 --- `BBB.ACTION_EVIDENCE` through the registry accessor rather than re-declared,
 --- and the two clearing words are the registry's own (`available` on a client
---- somebody has confirmed, `harness_only` on Wrath, the flavor with no client anyone
---- here can run — ruling B.6 keeps the family armed there rather than switching it
---- off for a checklist nobody can run). Anything else, and an accessor this build
---- does not publish, reads as UNVERIFIED, which is the fail-closed direction.
+--- somebody has confirmed, `harness_only` where ruling B.6 keeps a family armed on
+--- harness evidence rather than switching it off for a checklist nobody can run;
+--- no shipped flavor produces that word since Wrath's manifest was retired on
+--- 2026-09-24, owner: China only, not supported). Anything else, and an accessor
+--- this build does not publish, reads as UNVERIFIED, which is the fail-closed
+--- direction.
 local function familyVerified(self)
     if not callable(self.ActionEvidence) then return false end
     local ok, verdict = pcall(self.ActionEvidence, self, QUEUE_FAMILY)
@@ -1984,13 +1984,11 @@ function BBB:CraftGatherRenderedState() return view.gatherState end
 -- materials the CLIENT published while a profession window was open — plus the
 -- live enumeration of the window that is open right now.
 --
--- WHY THAT MATTERS RATHER THAN BEING A DETAIL. Wrath carries no
--- upload collector at all: no `Professions.lua`, no `Locations.lua`, no
--- `Inventory.lua`. A materials view that needed any of them would be the blank
--- well the owner rejected on exactly the flavor that has nothing else, and
--- it would be blank on the other four for every player who has not consented to a
+-- WHY THAT MATTERS RATHER THAN BEING A DETAIL. A materials view that needed an
+-- upload collector — `Professions.lua`, `Locations.lua`, `Inventory.lua` — would be
+-- the blank well the owner rejected for every player who has not consented to a
 -- lane, not synced a plan, or not reloaded since the desktop last wrote one.
--- `CraftSchematics.lua` is in all five TOCs precisely so this view is in all five.
+-- `CraftSchematics.lua` is in every TOC precisely so this view is on every flavor.
 --
 -- ── THE FOUR PROPERTIES ─────────────────────────────────────────────────────
 --
@@ -2535,9 +2533,9 @@ end
 --- selected recipe.
 ---
 --- Read from `Locations.lua`'s own SavedVariables record, which is why this
---- degrades to an empty answer rather than to a wrong one on the flavor that
---- carries no location capture at all (Wrath) and on an account that has
---- never consented to the characters lane. An absent reading is not a claim that
+--- degrades to an empty answer rather than to a wrong one on a client with no
+--- character lane (plain Era, Hardcore) and on an account that has never
+--- consented to the characters lane. An absent reading is not a claim that
 --- the player owns none.
 local function bomPositions(self, wanted)
     local found = {}
