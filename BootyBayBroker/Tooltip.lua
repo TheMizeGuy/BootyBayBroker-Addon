@@ -1,0 +1,911 @@
+-- Tooltip.lua — version-agnostic price line on item tooltips.
+-- Feature-detect the modern data API (Retail and WoW Forever, in practice:
+-- TooltipUtil.lua is [AllowLoadGameType mainline], the family both modern-engine
+-- products belong to, and Forever's GameTooltipTemplate carries GameTooltipDataMixin;
+-- no Classic frame carries TooltipDataHandlerMixin, so a post-call registered there
+-- would never dispatch); every Classic flavor takes the legacy OnTooltipSetItem hook,
+-- which their GameTooltipTemplate still wires.
+--
+-- The PRICE LINE draws from TWO sources and only while the source it draws from is
+-- still open: what the desktop DELIVERED for this realm, and — since the owner
+-- directive of 2026-09-01 — what the player's OWN banked auction-house sweep
+-- observed, which prices the realm immediately instead of after the round trip that
+-- ends in a /reload. `BBB.IN_GAME_PRICE_DELIVERY_ENABLED` (Constants.lua) is a kill
+-- switch over both rather than a grant over either, and every accessor this file
+-- reads goes through the relevant choke point — Bridge's expiry check for the
+-- delivered bucket, Scanner's window check for the sweep. So a client whose windows
+-- have both lapsed draws nothing here without this file knowing anything about
+-- windows.
+--
+-- WHICH SOURCE a given item's min buyout comes from is decided in Bridge's shared
+-- accessors and arrives here already settled, so this file and the bag total cannot
+-- disagree about one item; the metadata row NAMES the source it drew from, which is
+-- the only place that decision surfaces. The tooltip HOOK itself always runs, because it is also the main
+-- source of the public item id→name index the desktop's price lookup reads
+-- (`noteItemName` below) — that is collection, and collection is unaffected.
+
+local ADDON_NAME, BBB = ...
+
+-- Resolve locale labels at CALL time, not module-load time. Every TOC loads
+-- Locales\enUS.lua AFTER Tooltip.lua, so a label captured at load would always be
+-- the English fallback and a translated locale (deDE/frFR/…) would be silently
+-- ignored. Tooltips fire infrequently, so the per-call table lookup is free.
+--
+-- FORWARDED to Constants.lua's resolver rather than spelled again. The three lines
+-- this replaces tested `(L and L[key])` — truthiness, which admits a TABLE or a
+-- number under the key, and the three price rows concatenate what comes back
+-- (`label(...) .. ": " .. money`). A hand-edited or partially recovered locale file
+-- leaving `L["TOOLTIP_LABEL"] = {}` therefore raised "attempt to concatenate a table
+-- value" inside a tooltip hook, on every hover, under the client's default of hidden
+-- Lua errors. BBB.LocaleLabel type-guards the table AND the value, and having one
+-- copy of that rule is the point of publishing it from the first file in every TOC.
+--
+-- Feature-detected because this stays a total function: a profile that loads this
+-- file without Constants.lua gets the fallback, which is what it would have got.
+local function label(key, fallback)
+    local resolve = BBB.LocaleLabel
+    if not resolve then return fallback end
+    return resolve(key, fallback)
+end
+
+-- Money rendering lives in Bridge.lua as `BBB:FormatMoneyIcons` — validated by
+-- FormatMoney, icons this addon builds itself (never `GetCoinTextureString`, whose
+-- zero-dropping is the 2026-08-20 missing-copper bug), copper always rendered. This
+-- file carried its own copy of that rule during parallel development; the hoist its
+-- comment promised happened at integration, and the rule's full statement moved
+-- with it.
+
+-- How close the delivered window has to be to closing before the tooltip says so.
+-- The ONE boundary this row has: at or above it the row states the figures' age, and
+-- below it the countdown takes over and carries the age along.
+--
+-- THERE IS NO LOWER FLOOR ANY MORE. A `WINDOW_PHRASE_FLOOR = 60` used to suppress
+-- the countdown in the last minute, on the argument that BBB:PriceWindowText rounds
+-- UP and floors at "1m", so a passive row would stall on a minute that is not there
+-- and then vanish. That argument stopped holding when the age became unconditional:
+-- the row is drawn either way now, so the floor was not choosing between a row and
+-- silence, it was choosing to replace "window closes in 1m" with "updated just now"
+-- — dropping the one fact that matters at that instant, and replacing it with the
+-- most reassuring sentence the row can print, at the least reassuring moment.
+--
+-- The rounding it worried about is the behaviour `/bbb status` deliberately wants
+-- and defends in Bridge.lua's own words: "1m" for forty seconds beats "0m", which a
+-- player reads as expired while their tooltips are still drawing. The same reading
+-- is right here. So the countdown now runs to the wire, and the last minute of every
+-- window says "window closes in 1m" until the rows stop.
+local WINDOW_SOON_SECONDS = 30 * 60
+
+-- How old a delivered STAMP is, in the shared phrasing `/bbb status` already uses,
+-- or nil when it cannot be stated. Every stamp handed here is carried verbatim from
+-- disk like any other cell, so it can be absent, a string, or dated ahead of the
+-- clock reading it (a copied or clock-skewed file) — ScanAgeText answers "unknown"
+-- for those, and "updated unknown" reads as a fault on a passive row rather than as
+-- information. Feature-detected because the formatter lives in Core.lua: the calls
+-- this file does NOT type-guard (ServerNow and the Bridge accessors) are covered by
+-- TOC order instead — Constants loads first and Bridge precedes this file in all five
+-- flavors, an order test_toc pins — and Core.lua already fails loudly when a sibling
+-- is missing. Guarding those too would defend a state the addon cannot reach; losing
+-- the age costs the row half a sentence rather than costing the player the row.
+--
+-- STAMP-AGNOSTIC on purpose. Two different instants reach it — the observation and
+-- the download (addMetadataLine says which it prefers and why) — and each is
+-- validated by its own call rather than by a shared pre-check, because they arrive
+-- independently: a chunk can carry a perfectly good `observedAt` beside a corrupt
+-- `downloadTime`, and a guard that looked at one to decide about the other would
+-- either refuse a stateable age or state an unstateable one.
+--
+-- NaN IS A NUMBER, and it is the one disk value that walks past all three tests
+-- below: `nan <= 0` and `nan > now` are both false, because every comparison against
+-- a NaN is. Without its own clause it reached the shared formatter and came back
+-- "0d ago", and the caller's own arithmetic gate was no help either — every
+-- comparison it could make against a NaN is false too, so the row DREW. A price
+-- tooltip then asserted a freshness this addon was never sent, off a cell carried
+-- verbatim from a merely corrupt file. Refused here rather than in the formatter
+-- because this is the guard whose whole job is deciding the age is unstateable: an
+-- "unknown" coming back from a total ScanAgeText is still a row that reads as a
+-- fault.
+local function priceAge(stamp, now)
+    if type(BBB.ScanAgeText) ~= "function" then return nil end
+    if type(stamp) ~= "number" or stamp ~= stamp then return nil end
+    if stamp <= 0 or stamp > now then return nil end
+    return BBB:ScanAgeText(stamp)
+end
+
+-- A continuous Forever row is attributed to one item's observation instant, not
+-- to the newest item in its payload. Keep at most one bounded updater per tooltip;
+-- it edits the metadata FontString in place and is discarded on a clear, hide, or
+-- item replacement.
+local activeItemAge = {}
+
+local function stopItemAge(tooltip)
+    local state = activeItemAge[tooltip]
+    if state then state.active = false end
+    activeItemAge[tooltip] = nil
+end
+
+-- THE PINNED ITEM WINDOW'S RETRACTION. A hover tooltip is rebuilt on every hover,
+-- but ItemRefTooltip — the window a clicked item link opens — is filled once and
+-- stays up, movable, until the player closes it. A finite-window price row drawn
+-- there near the end of a three-hour Classic window or a Retail TTL stayed on screen
+-- after the window closed: the "pixels outlive the read that authorized them"
+-- failure Bags.lua's retraction exists to prevent, on a surface that had none. So a
+-- priced fill of that window arms ONE callback at the surface's own close
+-- (`PriceSurfaceExpiresAt`, the deadline the bag line retracts at); an open-ended
+-- surface has no close and arms nothing. At most one per tooltip, stood down by a
+-- clear, a hide or the next fill.
+local activeRefRetraction = {}
+
+local function stopRefRetraction(tooltip)
+    local state = activeRefRetraction[tooltip]
+    if state then state.live = false end
+    activeRefRetraction[tooltip] = nil
+end
+
+-- Patch 12 can mark an otherwise string-shaped value secret. `type(link) ==
+-- "string"` alone does not make `link:match` legal, so probe the public secret
+-- guard before any string operation. Classic clients that do not export it keep
+-- their established ordinary-string path.
+local function readableString(value)
+    local isSecret = rawget(_G, "issecretvalue")
+    if type(isSecret) == "function" then
+        local ok, secret = pcall(isSecret, value)
+        if not ok or secret then return nil end
+    end
+    if type(value) ~= "string" then return nil end
+    return value
+end
+
+local function itemIdFromLink(value)
+    local link = readableString(value)
+    if not link then return nil end
+    local ok, id = pcall(function()
+        return tonumber(link:match("item:(%d+)"))
+    end)
+    if not ok then return nil end
+    return id
+end
+
+local function tooltipItemId(tooltip)
+    local okMethod, getItem = pcall(function()
+        return tooltip and tooltip.GetItem
+    end)
+    if not okMethod or type(getItem) ~= "function" then return nil end
+    local ok, _, link = pcall(getItem, tooltip)
+    if not ok then return nil end
+    return itemIdFromLink(link)
+end
+
+local function itemAgeText(stamp, fromScan)
+    local unknown
+    if fromScan then
+        unknown = label("TOOLTIP_FOREVER_SCAN_ITEM_AGE_UNKNOWN", "from your scan · last scanned unknown")
+    else
+        unknown = label("TOOLTIP_FOREVER_ITEM_AGE_UNKNOWN", "last scanned unknown")
+    end
+    local now = BBB:ServerNow()
+    if type(now) ~= "number" or now ~= now or now <= 0 then return unknown, false end
+    if type(stamp) ~= "number" or stamp ~= stamp or stamp <= 0 or stamp >= 2 ^ 53
+        or stamp ~= math.floor(stamp) or stamp > now
+    then
+        return unknown, false
+    end
+    -- Continuous rows never expire, so an observation of a rarely listed item can be
+    -- days or weeks old: past a day the age counts days and hours, past an hour
+    -- hours and minutes, and seconds only under an hour, where they still tick.
+    --
+    -- Each count is written in the CLIENT's own one-letter unit (#164) through
+    -- Constants.lua's BBB.DurationUnitText — "3 d 2 h" on enUS, "3 j 2 h" on frFR,
+    -- "3 д. 2 ч." on ruRU — rather than in English letters on every client.
+    local seconds = math.floor(now - stamp)
+    local days = math.floor(seconds / 86400)
+    local hours = math.floor(seconds / 3600)
+    local minutes = math.floor((seconds % 3600) / 60)
+    local remainder = seconds % 60
+    local unit = BBB.DurationUnitText
+    local age
+    if days > 0 then
+        age = unit("day", days) .. " " .. unit("hour", hours % 24)
+    elseif hours > 0 then
+        age = unit("hour", hours) .. " " .. unit("minute", minutes)
+    elseif minutes > 0 then
+        age = unit("minute", minutes) .. " " .. unit("second", remainder)
+    else
+        age = unit("second", remainder)
+    end
+    if fromScan then
+        return BBB.FormatLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE",
+            "from your scan · last scanned %s ago", age), true
+    end
+    return BBB.FormatLabel("TOOLTIP_FOREVER_ITEM_AGE", "last scanned %s ago", age), true
+end
+
+local function displayedItemId(tooltip)
+    return tooltipItemId(tooltip)
+end
+
+-- VARIANTS ARE PRICED AT THEIR BASE ITEM. Every source this file draws keys by the
+-- base item id — the delivered index by the payload's itemId column, the player's own
+-- sweep by `item:(%d+)` — so a random-suffix item ("X of the Monkey") draws the
+-- cheapest listing of ANY suffix of X, and a Retail bonus-ID gear piece the cheapest
+-- item level's buyout. Players read this row while deciding what to list at, so the
+-- row has to say the figure spans variants rather than claim it is this one's.
+--
+-- A link names a variant of `itemId` when its own item id IS `itemId` (an appended
+-- info can show another item's link, which says nothing about this one) and it
+-- carries a nonzero suffix id (field 7, negative for some Classic families) or any
+-- bonus id (field 13 is their count). Field positions are the link format every
+-- supported client shares: item:id:enchant:gem1:gem2:gem3:gem4:suffix:unique:level:
+-- spec:modifiers:context:numBonusIDs:...
+local function linkNamesVariantOf(link, itemId)
+    local body = link:match("item:([%-%d:]+)")
+    if not body then return false end
+    local fields, index = {}, 0
+    for field in (body .. ":"):gmatch("([^:]*):") do
+        index = index + 1
+        fields[index] = field
+    end
+    if tonumber(fields[1]) ~= itemId then return false end
+    local suffix = tonumber(fields[7])
+    if suffix and suffix ~= 0 then return true end
+    local bonusCount = tonumber(fields[13])
+    return bonusCount ~= nil and bonusCount > 0
+end
+
+local function showsVariantOf(tooltip, itemId)
+    local okMethod, getItem = pcall(function() return tooltip and tooltip.GetItem end)
+    if not okMethod or type(getItem) ~= "function" then return false end
+    local ok, _, link = pcall(getItem, tooltip)
+    link = ok and readableString(link) or nil
+    if not link then return false end
+    local parsed, variant = pcall(linkNamesVariantOf, link, itemId)
+    return parsed and variant == true
+end
+
+-- The retraction's own work: re-fill the pinned window from its own link, which
+-- re-runs the item hook and draws whatever the sources answer NOW (no price row once
+-- the window has closed). Only while the window is still up and still showing the
+-- item that was priced — a window the player closed or re-used is left alone. A
+-- client with no refill route loses the window rather than keeping a figure its
+-- window has closed on.
+local function retractRefPrice(state)
+    local tooltip = state.tooltip
+    local shown = tooltip and tooltip.IsShown
+    local okShown, isShown = false, false
+    if type(shown) == "function" then okShown, isShown = pcall(shown, tooltip) end
+    if not okShown or not isShown or displayedItemId(tooltip) ~= state.itemId then return end
+    local okItem, _, link = false, nil, nil
+    if type(tooltip.GetItem) == "function" then okItem, _, link = pcall(tooltip.GetItem, tooltip) end
+    link = okItem and readableString(link) or nil
+    local refill = tooltip.SetHyperlink
+    if link and type(refill) == "function" and pcall(refill, tooltip, link) then return end
+    if type(tooltip.Hide) == "function" then pcall(tooltip.Hide, tooltip) end
+end
+
+local function armRefRetraction(tooltip, itemId)
+    if tooltip == nil or tooltip ~= rawget(_G, "ItemRefTooltip") then return end
+    if type(BBB.PriceSurfaceExpiresAt) ~= "function" then return end
+    local okDeadline, deadline, openEnded = pcall(BBB.PriceSurfaceExpiresAt, BBB)
+    if not okDeadline or openEnded or type(deadline) ~= "number" then return end
+    local now = BBB:ServerNow()
+    if type(now) ~= "number" then return end
+    local delay = deadline - now
+    if delay ~= delay or delay <= 0 then return end
+    local state = { tooltip = tooltip, itemId = itemId, live = true }
+    if BBB.ClientAfter(delay, function()
+        if not state.live then return end
+        if activeRefRetraction[tooltip] == state then activeRefRetraction[tooltip] = nil end
+        state.live = false
+        retractRefPrice(state)
+    end) then
+        stopRefRetraction(tooltip)
+        activeRefRetraction[tooltip] = state
+    end
+end
+
+local function metadataFontString(tooltip)
+    local okMethods, getName, numLines = pcall(function()
+        return tooltip and tooltip.GetName, tooltip and tooltip.NumLines
+    end)
+    if not okMethods or type(getName) ~= "function" or type(numLines) ~= "function" then return nil end
+    local okName, name = pcall(getName, tooltip)
+    local okLines, lines = pcall(numLines, tooltip)
+    name = okName and readableString(name) or nil
+    lines = okLines and tonumber(lines) or nil
+    if not name or not lines or lines ~= math.floor(lines) or lines < 1 then
+        return nil
+    end
+    local okLine, line = pcall(rawget, _G, name .. "TextLeft" .. lines)
+    if not okLine or type(line) ~= "table" then return nil end
+    local okSet, setText = pcall(function() return line.SetText end)
+    if not okSet or type(setText) ~= "function" then return nil end
+    return line
+end
+
+local refreshItemAge
+
+local function armItemAge(state)
+    if not state.active or state.armed or activeItemAge[state.tooltip] ~= state then return end
+    local after = BBB.ClientAfter
+    if type(after) ~= "function" then return end
+    state.armed = true
+    local ok, armed = pcall(after, 1, function()
+        state.armed = false
+        refreshItemAge(state)
+    end)
+    if not ok or not armed then state.armed = false end
+end
+
+refreshItemAge = function(state)
+    if not state.active or activeItemAge[state.tooltip] ~= state then return end
+    local shown = state.tooltip and state.tooltip.IsShown
+    local okShown, isShown = false, false
+    if type(shown) == "function" then okShown, isShown = pcall(shown, state.tooltip) end
+    if not okShown or not isShown or displayedItemId(state.tooltip) ~= state.itemId then
+        stopItemAge(state.tooltip)
+        return
+    end
+    local text, tickable = itemAgeText(state.stamp, state.fromScan)
+    if not tickable then
+        stopItemAge(state.tooltip)
+        return
+    end
+    local okSet = pcall(state.line.SetText, state.line, text)
+    if not okSet then
+        stopItemAge(state.tooltip)
+        return
+    end
+    armItemAge(state)
+end
+
+local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan)
+    local text, tickable = itemAgeText(stamp, fromScan)
+    tooltip:AddLine(text, 0.6, 0.6, 0.6)
+    if not tickable then return nil end
+    local line = metadataFontString(tooltip)
+    if not line then return nil end
+    local state = {
+        active = true,
+        tooltip = tooltip,
+        itemId = itemId,
+        stamp = stamp,
+        fromScan = fromScan and true or false,
+        line = line,
+    }
+    activeItemAge[tooltip] = state
+    return state
+end
+
+-- The two things the price rows never said: these figures are time-boxed, and they
+-- are as old as the delivery that carried them. A player scans, sees prices for
+-- three hours, then watches them vanish with no explanation on the surface they are
+-- looking at — `/bbb status` explains it, if they think to type it — and nothing
+-- anywhere said how old those figures were unless the window happened to be inside
+-- its last half hour.
+--
+-- THE AGE IS NOW SAID ON EVERY DRAW (owner directive 2026-08-20). It used to have
+-- to EARN the row: below an hour old it stayed quiet, on the argument that an
+-- hourly upstream cannot do better than "%dm ago" so the row was noise. That
+-- reasoning had the burden backwards. A player reading a price off a tooltip is
+-- deciding what to list at, and "how old is this?" is the question a figure with no
+-- stamp on it silently answers WRONG — a fresh-looking number is assumed fresh.
+-- Saying "updated just now" costs the same one row as saying "updated 3h ago" and
+-- makes the quiet case a statement instead of an absence.
+--
+-- ONE ROW AT MOST, and which of the two facts it carries is still decided here
+-- rather than by drawing both: vertical space is the scarce resource on a tooltip,
+-- and the closing form already folds the age in. ONE boundary decides it, and the
+-- countdown owns everything below: at or past WINDOW_SOON_SECONDS the row is the age
+-- alone, and inside the last half hour it is the countdown — all the way to expiry,
+-- never handing the row back. The only draw that says nothing at all is the one
+-- where no age is STATEABLE — no clock, no formatter, or both stamps corrupt —
+-- because a row that cannot name an age has nothing to say.
+--
+-- THE STAMP IS `observedAt` WHEN IT SURVIVES VALIDATION, `downloadTime` OTHERWISE,
+-- and the preference is the whole reason the fallback exists rather than a tidier
+-- single source. They are different instants: `observedAt` is when the MARKET was
+-- observed, which is the age a price is actually asked about, while `downloadTime`
+-- is when the desktop FETCHED the payload — later, by however long the collection
+-- lag runs. Neither is validated at decode (Bridge carries both verbatim), so each
+-- goes through priceAge on its own and a corrupt observation instant falls back to
+-- the download rather than costing the row its sentence.
+--
+-- WHAT THE ROW IS ACTUALLY ABOUT, stated because the placement invites the stronger
+-- reading: `observedAt` is a PAYLOAD-level aggregate — the server stamps it as
+-- `max(captured_at)` over the rows it served (Bridge.lua's bucket comment carries
+-- the full note). Drawn directly under one item's two figures it reads as a claim
+-- about THAT item, and for any row captured earlier than the payload's freshest it
+-- understates the age — erring reassuring, which is the direction this file's own
+-- reasoning above calls the dangerous one. It is accepted rather than hidden: the
+-- lanes that fill this file sweep a realm uniformly (TSM, Blizzard hourly), so the
+-- spread is ~0 today, and there is no per-row capture instant on the wire to prefer.
+-- The hedged verb below is doing real work here, not just politeness.
+--
+-- The word stays "updated", never "priced", on BOTH stamps. It is the honest verb
+-- for the download, and it stays honest for the observation: a market observed at a
+-- given instant is a snapshot of what was listed then, not a statement that any
+-- particular item traded. A row that said "priced" would be claiming the stronger
+-- thing on either stamp.
+--
+-- Not price data, and it cannot become any: BBB:PriceWindowText routes through
+-- currentBucket like every accessor, so it is structurally incapable of rendering
+-- outside an open window, and the row is drawn only from a draw that already
+-- resolved one.
+-- THE SCAN-FRESH SOURCE GETS ITS OWN FORM, not a rung on the ladder below, and the
+-- difference is provenance rather than freshness. Everything under this line
+-- describes a DELIVERY — how long the window the desktop was granted has left, how
+-- old the payload it carried is — and none of those sentences is true of a reading
+-- the player took themselves. "from your scan · updated 2h ago" says the two things
+-- that are: where the figure came from, and when.
+--
+-- ONE ROW STILL, and no countdown beside it. The scan window is measured forward
+-- from the reading (Scanner.lua's SCAN_PRICE_WINDOW_SECONDS), so the age IS the
+-- remainder read from the other end — at the shipped three hours, "updated 2h ago"
+-- and "closes in 1h" are one fact, and printing both would spend the tooltip's
+-- scarcest resource saying it twice. A retuned window would part them, which is why
+-- the row states the half that is true under any window.
+--
+-- The AGE goes through priceAge like every other stamp here — the sweep's stamp is
+-- validated at Scanner.lua's own choke before it can open a window at all, so this
+-- is belt and braces rather than the last line of defence, and it is what keeps the
+-- "unstateable age draws no row" rule one rule instead of two.
+local function addScanMetadataLine(tooltip, scanAt, now)
+    local age = priceAge(scanAt, now)
+    if not age then return end
+    tooltip:AddLine(BBB.FormatLabel("TOOLTIP_SCAN_AGED", "from your scan · updated %s", age),
+        0.6, 0.6, 0.6)
+end
+
+local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
+    fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous)
+    local now = BBB:ServerNow()
+    if type(now) ~= "number" then return end
+    -- WHICH FIGURE THE ROW IS ABOUT is decided first, because it decides which of
+    -- the two accounts is honest. The row describes the LEADING figure — the one
+    -- the branded row carries — so a draw whose min buyout came from the player's
+    -- own sweep gets the scan form even when a delivered market value is rendered
+    -- underneath it. Naming the delivery's age over a scanned buyout would be a
+    -- claim about a number that is not on the tooltip.
+    if fromScan then
+        if scanContinuous then return addContinuousItemMetadataLine(tooltip, itemId, scanAt, true) end
+        return addScanMetadataLine(tooltip, scanAt, now)
+    end
+    if deliveredContinuous then
+        return addContinuousItemMetadataLine(tooltip, itemId, itemObservedAt, false)
+    end
+    -- Unreachable from a draw: market value is delivered-only and the buyout is the
+    -- scan's whenever there is no bucket, so a non-scan leading figure implies an
+    -- open delivered window. Stated rather than assumed, because everything below
+    -- does arithmetic on this stamp.
+    if type(expiresAt) ~= "number" then return end
+    -- Two independent validations, in preference order, and deliberately NOT a
+    -- pre-selected stamp handed to one call: `priceAge(observedAt, now) or
+    -- priceAge(downloadTime, now)` refuses each on its own terms, so a chunk whose
+    -- observation instant is a string, a NaN, a zero or a future date still states
+    -- the delivery's age instead of falling silent on a stamp it never needed.
+    local age = priceAge(observedAt, now) or priceAge(downloadTime, now)
+    local remaining = expiresAt - now
+    -- THE COUNTDOWN IS ABOUT THE SURFACE, NOT ABOUT ONE SOURCE, and that distinction
+    -- is what the second source made load-bearing. "window closes in 10m" is a
+    -- promise the player reads as "these figures are about to go" — and with an open
+    -- scan window extending past the delivered close, they are not: the delivered
+    -- figures give way to the sweep's and the row keeps drawing. Measured: a hover at
+    -- +601 s against a delivered window of 600 s and a scan window of 10800 still
+    -- drew, under a row that had announced the close. So a delivered close the
+    -- surface OUTLIVES is not a countdown-worthy event, and the row falls back to the
+    -- age — which stays true of the figures actually on the tooltip.
+    --
+    -- The player is not owed a countdown for the scan window instead: its own form
+    -- states the age, and the scan window is measured forward from that age, so the
+    -- two are one fact read from opposite ends (see addScanMetadataLine).
+    --
+    -- A CONTINUOUS sweep (WoW Forever) has no end at all, so it outlives every
+    -- delivered close: `scanEndsAt` is nil there, and the comparison alone read that
+    -- as "no scan" and counted down to a close after which the sweep kept drawing.
+    local outlivesTheClose = scanContinuous
+        or (type(scanEndsAt) == "number" and scanEndsAt > expiresAt)
+    if remaining >= WINDOW_SOON_SECONDS or outlivesTheClose then
+        -- Too much window left for a countdown to be a warning, or a close the
+        -- surface does not take, so the row is the age alone — at whatever rung the
+        -- shared ladder puts it on, "just now" included. Nothing is subtracted here:
+        -- the age floor this used to enforce needed arithmetic on a raw disk cell,
+        -- and dropping it also dropped the last place in this file where a stamp was
+        -- touched outside priceAge's guard.
+        if not age then return end
+        tooltip:AddLine(BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age),
+            0.6, 0.6, 0.6)
+        return
+    end
+    -- The second resolution of the draw, and the only one: it buys the phrasing
+    -- from the subsystem that owns it rather than duplicating the rounding rules
+    -- here, and it is paid on the last half hour of a window rather than on every
+    -- hover.
+    --
+    -- It is also the guard for a window that closed BETWEEN this function's clock
+    -- read and this line — `remaining` can only be ≤ 0 in that race, and
+    -- PriceWindowText re-resolves through currentBucket, so it answers nil for the
+    -- bucket it just found closed and the draw ends here. Failing closed on a row
+    -- that describes a window is the right direction, and it is why the arm below
+    -- needs no `remaining > 0` test of its own.
+    local left = BBB:PriceWindowText()
+    if not left then return end
+    local text
+    if age then
+        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON_AGED", "window closes in %s · updated %s",
+            left, age)
+    else
+        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON", "window closes in %s", left)
+    end
+    tooltip:AddLine(text, 0.6, 0.6, 0.6)
+end
+
+-- Set the first time a price row is actually DRAWN this session, cleared by the
+-- one sentence below. It is the whole guard against telling a player that
+-- something they never had has ended: no draw, no latch, no cue, whatever the file
+-- on disk says.
+--
+-- It says nothing about which FLAVORS can reach it, and used to: "a client that can
+-- never earn a window never draws a row" was the safety argument here for as long as
+-- a Classic scan was the only way a window opened. Retail is delivered one hourly
+-- without earning anything, so the latch is now reachable on every flavor that
+-- carries this file and the DIFFERENCE between the lanes lives in the sentence
+-- below rather than in whether it can fire. A file-local rather than a field on BBB,
+-- because it describes this session's rendering and nothing outside this file has
+-- any business reading it.
+local windowSeen = false
+
+-- The proactive half of the countdown row: a player whose tooltips have gone quiet
+-- is owed one sentence naming why. Once per session — a line per hover would be the
+-- noisiest possible way to say it — and only where the player was seeing prices,
+-- which is what makes it an explanation rather than an advertisement. It carries no
+-- price data and no promise.
+--
+-- TWO SENTENCES, because the two lanes end differently. A Classic window is EARNED
+-- by scanning that realm's auction house, so naming the action that opens another
+-- one is useful. A Retail window is DELIVERED hourly under a server TTL, to a client
+-- that loads no scanner at all — the Mainline TOC lists Scanner.lua for WoW Forever
+-- alone, and Blizzard removed QueryAuctionItems in 8.3.0 — so the same clause would
+-- instruct a player to perform an action this addon has no code for, on the one
+-- lane that receives without contributing. The FACT half is owed identically on
+-- both.
+--
+-- THE DISCRIMINATOR IS TWO TERMS, and each answers a different half of "could this
+-- player scan their way back?": `StartScan` is whether this client ships a scanner
+-- at all (the Retail discriminator, since the file is simply absent there), and
+-- IsScanUploadSupported is whether there is a lane to upload the scan on (which is
+-- what separates Wrath/plain Era from TBC/MoP/SoD). Read as fields/methods at
+-- CALL time like everything else in this file.
+--
+-- MarketCollectionConsented is deliberately NOT a third term, though `/bbb status`'s
+-- own advice arm carries it (Core.lua): consent is a toggle the player flips
+-- mid-session, and a once-per-session chat sentence that flickered with it would say
+-- one thing this session and the other thing the next — over a setting with no
+-- bearing on whether the window that just closed existed. Sharpness about which
+-- CLIENT this is beats freshness about how it is configured.
+--
+-- Reached only from a draw that got past the kill switch and the player's own
+-- tooltip preference, so a severed build and a player who turned the row off both
+-- stay silent.
+local function noteWindowClosed()
+    if not windowSeen then return end
+    if not BBB.Print then return end
+    -- Unreachable in practice — the latch was set by a draw, which needed a
+    -- resolvable data key, which needs this name — but a chat sentence naming a
+    -- realm the client cannot name would be worse than no sentence.
+    local realm = BBB:GetUploadRealmName()
+    if not realm then return end
+    -- CONSUMED HERE, past both guards rather than in front of them. The latch is the
+    -- whole guarantee that a player who WAS seeing prices gets exactly one
+    -- explanation when they stop; spent on a hover that then said nothing, it left
+    -- every later hover returning at the check above and the explanation owed for the
+    -- rest of the session. Consume it where the sentence is actually delivered, so a
+    -- refusal costs that hover and not the cue.
+    windowSeen = false
+    local renewable = BBB.StartScan and BBB:IsScanUploadSupported()
+    -- SPELLED the way the player spells it, while the REFUSAL above stays on the
+    -- upload accessor. Those are different questions and one accessor was answering
+    -- both: GetUploadRealmName is IDENTITY, and it answers the NORMALIZED form, so
+    -- this sentence told a player on Twisting Nether that their window for
+    -- "TwistingNether" had closed, and one on Area 52 that "Area52" had — on every
+    -- realm whose display name carries a space, hyphen or period. `/bbb status`'s
+    -- sentence about the SAME window already spells it the display way (Core.lua's
+    -- displayRealmKey); this is the other half of one rule.
+    --
+    -- Feature-detected and falling back to the resolved name, like every other
+    -- cross-file call here: losing the spelling costs the sentence its polish, while
+    -- losing the sentence costs the player the only explanation they get for tooltips
+    -- that went quiet.
+    --
+    -- IT SITS BELOW THE LATCH, and that placement is only safe because the accessor
+    -- is TOTAL. A refusal below a consumed one-shot is fine for an answer of nil —
+    -- the fallback covers it — and fatal for a RAISE, which spends the latch and then
+    -- says nothing, leaving every later hover to return at the `if not windowSeen`
+    -- check with the explanation owed for the rest of the session. That is exactly
+    -- what an unhardened `_G.GetRealmName` did, and why GetDisplayRealmName is
+    -- `type(f) == "function"` + pcall rather than a truthiness probe. Anything else
+    -- added between the latch and the Print below is held to the same bar.
+    --
+    -- NO FACTION SUFFIX, unlike `/bbb status`'s sentence about the same window. That
+    -- line prints beside `key US/<Realm>-<Faction>` and the suffix disambiguates it;
+    -- this is prose, where "your window for Atiesh-Alliance has closed" reads as a
+    -- key rather than a sentence. The ambiguity a Classic player might fear — two
+    -- factions on one realm — cannot bite inside a session: `windowSeen` is a
+    -- file-local, and switching faction means switching character, which means a
+    -- fresh addon load, so exactly one faction is ever live per cue.
+    local spelled = BBB.GetDisplayRealmName and BBB:GetDisplayRealmName() or realm
+    BBB:Print(renewable
+        and BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED_RENEWABLE",
+            "your in-game price window for %s has closed — scan its auction house"
+            .. " again to renew it", spelled)
+        or BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED",
+            "your in-game price window for %s has closed", spelled))
+end
+
+-- Is the player's tooltip price line switched on? Answers a plain boolean, and
+-- `false` for every way the preference cannot be read.
+--
+-- The read goes through Bridge:ProfileTable, because `BBB.db.profile` is a READ THAT
+-- CAN RAISE: AceDB layers the defaults over whatever the saved file holds, so an
+-- account whose `profile` section is a hand-edited or partially recovered scalar
+-- throws while the section is being EVALUATED — one call before any value exists to
+-- type-check. This hook is the surface that pays most for that gap, because the raise
+-- comes out of OnTooltipSetItem on every hover under the client's default of hidden
+-- Lua errors — tooltips that silently stop working while `/bbb status` goes on
+-- reporting the window open. ProfileTable contains the section read AND the `[name]`
+-- index, so a section carrying a raising `__index` — a third-party layer over the
+-- saved variables — answers nil here rather than throwing.
+--
+-- THIS FUNCTION STILL EXISTS, and the containment at its CALL still matters, because
+-- a pcall contains exactly the read it wraps and `.enabled` is one dereference
+-- further in than any shared helper can reach. The boundary belongs at the END of
+-- the resolution, not at its first step; the helper moved the first two steps behind
+-- one rule and left the last where it has to be.
+--
+-- Returns a BOOLEAN rather than the table, so a pcall that fails cannot hand the
+-- caller a truthy error object (a chunk is free to `error({enabled = true})`), and a
+-- file-local function rather than a closure over BBB, so the containment allocates
+-- nothing on a path Retail re-enters several times a second (GameTooltip_OnUpdate
+-- re-dispatches the post-call while a tooltip is up).
+local function tooltipLineEnabled(addon)
+    local preference = addon.ProfileTable and addon:ProfileTable("tooltip")
+    if not preference then return false end
+    return preference.enabled and true or false
+end
+
+local function addPriceLine(tooltip, itemId)
+    if not itemId then return end
+    -- A modern tooltip can be re-filled with a different item without a legacy
+    -- OnTooltipCleared dispatch. Stop any prior exact-age callback and pinned-window
+    -- retraction before deciding whether this fill has a price row of its own.
+    stopItemAge(tooltip)
+    stopRefRetraction(tooltip)
+    -- KILL SWITCH (Constants.lua). Read at CALL time, never captured at load, so
+    -- a client that throws it stops drawing on the next hover. It grants nothing:
+    -- the resolution below answers nil unless the desktop delivered this realm's
+    -- prices under a window that is still open, which is what actually keeps a
+    -- stale AppData.lua from pricing anything.
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return end
+    -- The player's own switch, resolved whole inside one containment
+    -- (tooltipLineEnabled above says why every layer is in there rather than only the
+    -- first). Every refusal it can make lands here and means one thing: the
+    -- preference standing in front of this line is unreadable, so the line fails
+    -- closed — the state `/bbb status` reports as CMD_CLOSED_TOOLTIP_UNREADABLE.
+    local readable, enabled = pcall(tooltipLineEnabled, BBB)
+    if not (readable and enabled) then return end
+    -- ONE bucket resolution for the whole draw. Each money accessor runs the full
+    -- GetField → currentBucket → dataKey → windowIsOpen → ServerNow chain, so
+    -- reading the two columns separately resolved the bucket and read the clock
+    -- twice per hover — and about ten times a second on Retail, where
+    -- GameTooltip_OnUpdate re-dispatches the post-call while a tooltip is up.
+    --
+    -- The atomicity matters more than the cost: with a resolution per figure, a
+    -- window closing BETWEEN them drew the buyout row and dropped the market row,
+    -- producing the very orphan shape the promotion below exists to prevent —
+    -- once per window, and untestable. The expiry check itself is untouched and
+    -- stays where it is (Bridge's one choke point); this calls it once.
+    local row, fields, expiresAt, downloadTime, observedAt,
+        buyout, fromScan, scanAt, scanEndsAt, deliveredOpen, scanOpen,
+        itemObservedAt, deliveredContinuous, scanContinuous = BBB:GetPriceRow(itemId)
+    -- The stamps come back whenever a source is OPEN, whether or not this item is
+    -- in it, which is what separates "nothing open" from "nothing priced for this
+    -- item" without a second resolution. Only the first is worth a sentence — and
+    -- it is BOTH sources now: a player whose delivered window lapsed while their
+    -- own sweep is still pricing the realm has tooltips that did not go quiet, so
+    -- spending the once-per-session cue there would be false as well as wasteful.
+    if not (deliveredOpen or scanOpen) then
+        noteWindowClosed()
+        return
+    end
+    -- MARKET VALUE IS DELIVERED-ONLY — a single sweep observes one instant and
+    -- cannot honestly produce an aggregate — so it is read off the delivered row
+    -- here, by name and with the LAST occurrence winning, which is exactly what the
+    -- bucket's own column map does with a duplicated name. The MIN BUYOUT is not
+    -- read here at all: it arrives already arbitrated between the two sources and
+    -- already validated (Bridge.arbitrateBuyout), which is what makes this surface
+    -- and the bag total structurally incapable of disagreeing about one item.
+    local marketCol
+    if row and fields then
+        for i, name in ipairs(fields) do
+            if name == "marketValue" then marketCol = i end
+        end
+    end
+    local minBuyout = buyout and BBB:FormatMoneyIcons(buyout)
+    local marketValue = marketCol and BBB:FormatMoneyIcons(row[marketCol])
+    if not (minBuyout or marketValue) then return end
+    -- A variant link (see linkNamesVariantOf) is priced at its base item, so its
+    -- labels say the figures span every variant.
+    local variant = showsVariantOf(tooltip, itemId)
+    if minBuyout then
+        -- The branded row, gold label and white value, naming the metric its
+        -- figure actually is.
+        local primary = variant
+            and label("TOOLTIP_LABEL_ANY_VARIANT", "BootyBay · min buyout, any variant")
+            or label("TOOLTIP_LABEL", "BootyBay · min buyout")
+        tooltip:AddDoubleLine(primary, minBuyout, 1, 0.82, 0, 1, 1, 1)
+        if marketValue then
+            -- Muted secondary row, indented UNDER the row above. The indent is
+            -- applied here rather than baked into the locale value, so a
+            -- translation that lost its leading spaces cannot silently render
+            -- flush-left (Locales/enUS.lua says the same from the other side).
+            local secondary = variant
+                and label("TOOLTIP_MARKET_LABEL_ANY_VARIANT", "market value, any variant")
+                or label("TOOLTIP_MARKET_LABEL", "market value")
+            tooltip:AddDoubleLine("  " .. secondary, marketValue, 0.6, 0.6, 0.6, 0.8, 0.8, 0.8)
+        end
+    else
+        -- PROMOTED, not orphaned. The two rows are gated independently on cells
+        -- that come off disk, so a corrupt, tampered or legitimately absent min
+        -- buyout used to leave the indented, muted, unbranded secondary row as the
+        -- addon's only output on that tooltip — a line with no parent to be
+        -- subordinate to. Drawn alone it is the row, so it takes the row's label
+        -- and the row's palette.
+        local only = variant
+            and label("TOOLTIP_MARKET_ONLY_LABEL_ANY_VARIANT",
+                "BootyBay · market value, any variant")
+            or label("TOOLTIP_MARKET_ONLY_LABEL", "BootyBay · market value")
+        tooltip:AddDoubleLine(only, marketValue, 1, 0.82, 0, 1, 1, 1)
+    end
+    -- A row really drew, so this player has a window to be told about the end of.
+    windowSeen = true
+    local itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
+        fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous)
+    -- Re-run the frame's own layout around what we just appended. On Classic the
+    -- vendor sell price is not a text line: the client attaches a MoneyFrame with
+    -- SetTooltipMoney, anchored relative to the tooltip's LAST LINE at that
+    -- moment, so text appended afterwards from OnTooltipSetItem can leave the
+    -- backdrop unresized or the coin row overlapping our rows. Show() re-runs the
+    -- layout, is idempotent, and does not re-fire OnTooltipSetItem, so it cannot
+    -- recurse into this handler. Retail's post-call runs inside ProcessInfo,
+    -- before the final layout, so this is a no-op there rather than a second one.
+    -- Feature-detected like every other client API in this file; AuctionTab.lua's
+    -- own tooltip fills already end this way.
+    if type(tooltip.Show) == "function" then tooltip:Show() end
+    if itemAge then armItemAge(itemAge) end
+    armRefRetraction(tooltip, itemId)
+end
+
+-- Capture the item's public id→name mapping for the desktop price-lookup name
+-- index (Names.lua). Consent-neutral and best-effort: a tooltip that is showing has
+-- the item cached, so GetItemInfo resolves the name synchronously. Guarded so a
+-- raw-repo build without Names.lua still renders tooltips.
+local function noteItemName(itemId)
+    -- CALLABILITY, not presence (#308): a truthy non-function passes an `if` and raises
+    -- at the call, in a tooltip hook the client runs with errors hidden by default —
+    -- so the frame the player is looking at stops being filled, silently.
+    if itemId and type(BBB.RecordItemName) == "function" then BBB:RecordItemName(itemId) end
+end
+
+-- Modern (Retail and WoW Forever)
+local function onTooltipItem_Modern(tooltip, data)
+    -- The post-call is dispatched with the info being PROCESSED
+    -- (TooltipDataHandler InternalProcessInfo), while TooltipUtil.GetDisplayedItem
+    -- reads GetPrimaryTooltipData() == infoList[1]. Identical for a normal SetX
+    -- fill; not for an appended item info or a RebuildFromTooltipInfo refresh.
+    -- data.id is the id this callback is about, and GetDisplayedItem costs a
+    -- C_Item.GetItemLinkByGUID + C_Item.GetItemInfo per dispatch (~5/s per hover:
+    -- GameTooltip_OnUpdate refreshes on TOOLTIP_UPDATE_TIME) to recompute it.
+    -- Keep the fallback: TooltipData.id is documented Nilable, and checking
+    -- TooltipUtil at CALL time is what lets the Constants guard stop leaning on its
+    -- mere presence to route the Classic flavors.
+    local itemId = data and data.id
+    if not itemId and TooltipUtil and TooltipUtil.GetDisplayedItem then
+        local _, _, id = TooltipUtil.GetDisplayedItem(tooltip)
+        itemId = id
+    end
+    -- The id→name index wants every frame that displays an item, including the
+    -- comparison tooltips and the embedded quest-reward one — items a player may
+    -- never hover directly would otherwise never reach the desktop's name search.
+    -- Only the PRICE line is restricted to the frames the player is reading.
+    noteItemName(itemId)
+    if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
+    addPriceLine(tooltip, itemId)
+end
+
+-- Legacy (every Classic flavor: Era/TBC/Wrath/Mists)
+local function onTooltipItem_Legacy(self)
+    local itemId = tooltipItemId(self)
+    if not itemId then return end
+    noteItemName(itemId)
+    -- Some Classic frames dispatch OnTooltipSetItem twice within ONE fill, which
+    -- would append the price line twice. The stamp is cleared by OnTooltipCleared,
+    -- which the client fires before every refill, so a genuine second hover of the
+    -- same item still draws.
+    --
+    -- noteItemName is ABOVE the stamp on purpose, and stays there: the doubled call
+    -- costs a GetLocale plus a peek for an item the index already holds (measured:
+    -- no GetItemInfo), while moving it below would narrow the public id→name index
+    -- the header at the foot of this file explains the reach of. Tidying it is the
+    -- one change here that would cost something and look like it cost nothing.
+    if itemId and self.bbbPricedItem == itemId then return end
+    self.bbbPricedItem = itemId
+    addPriceLine(self, itemId)
+end
+
+local function onTooltipCleared(self)
+    stopItemAge(self)
+    stopRefRetraction(self)
+    self.bbbPricedItem = nil
+end
+
+local function onTooltipHidden(self)
+    stopItemAge(self)
+    stopRefRetraction(self)
+end
+
+local function hookTooltipLifecycle(tooltip)
+    if type(tooltip) ~= "table" or type(tooltip.HookScript) ~= "function" then return end
+    tooltip:HookScript("OnTooltipCleared", onTooltipCleared)
+    tooltip:HookScript("OnHide", onTooltipHidden)
+end
+
+-- Name capture ONLY, for the frames the player is not reading. Retail's post-call
+-- already covers them (ShoppingTooltipTemplate carries TooltipDataHandlerMixin);
+-- on Classic they drive their own OnTooltipSetItem scripts, which this file hooked
+-- nowhere — so the comparison coverage onTooltipItem_Modern's comment promises
+-- existed on Retail and on no Classic flavor. The gap is real but narrow: those
+-- frames show the player's own EQUIPPED items, which the inventory feeder never
+-- enumerates (it walks carried and bank containers only), so an equipped item
+-- reached the index only if it was hovered on the character sheet.
+--
+-- Deliberately not the priced handler: a price line must never appear on a frame
+-- the player is not reading, and with no line to draw there is no need for the
+-- bbbPricedItem stamp or its OnTooltipCleared partner. Being stateless is also why
+-- the double dispatch is free — Classic's GameTooltip_ShowCompareItem calls
+-- SetCompareItem twice per show, and RecordItemName returns at its peek for an id
+-- it already holds.
+local function onTooltipName_Legacy(self)
+    noteItemName(tooltipItemId(self))
+end
+
+function BBB:InitTooltip()
+    -- AceAddon calls OnInitialize once, but OnEnable can run again across a
+    -- disable/enable, and a second registration doubles every line the hook draws.
+    if self._tooltipInited then return end
+    self._tooltipInited = true
+    hookTooltipLifecycle(GameTooltip)
+    hookTooltipLifecycle(ItemRefTooltip)
+    if BBB.HAS_MODERN_TOOLTIP then
+        TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, onTooltipItem_Modern)
+    else
+        GameTooltip:HookScript("OnTooltipSetItem", onTooltipItem_Legacy)
+        if ItemRefTooltip then
+            ItemRefTooltip:HookScript("OnTooltipSetItem", onTooltipItem_Legacy)
+        end
+        -- Built by explicit append, never as an array literal: the embedded entry is
+        -- a parentKey chain that resolves to nil on a client that lacks it, and a nil
+        -- hole would silently truncate an ipairs walk at the first one. Each frame is
+        -- feature-detected because the set is not identical across flavors.
+        local nameOnly = {}
+        nameOnly[#nameOnly + 1] = _G.ShoppingTooltip1
+        nameOnly[#nameOnly + 1] = _G.ShoppingTooltip2
+        nameOnly[#nameOnly + 1] = _G.ItemRefShoppingTooltip1
+        nameOnly[#nameOnly + 1] = _G.ItemRefShoppingTooltip2
+        local embedded = _G.EmbeddedItemTooltip
+        embedded = embedded and embedded.ItemTooltip and embedded.ItemTooltip.Tooltip
+        nameOnly[#nameOnly + 1] = embedded
+        for _, frame in ipairs(nameOnly) do
+            if type(frame) == "table" and frame.HookScript and frame.GetItem then
+                frame:HookScript("OnTooltipSetItem", onTooltipName_Legacy)
+            end
+        end
+    end
+end
