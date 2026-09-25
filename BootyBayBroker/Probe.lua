@@ -224,12 +224,18 @@ end
 
 -- ── Reading the mailbox without asking the server for it ────────────────────
 --
--- How far the invoice walk below will go. The client itself sends at most 50 mails,
--- and a bound taken from a client answer is shape-checked before it reaches a `for`
--- — the rule `Mail.lua` states: `tonumber` hands `0/0` and `1/0` straight back, and
--- `for i = 1, inf` never ends inside a handler where nothing raises and so nothing
--- reports.
-local MAX_INBOX_WALK = 50
+-- How far the invoice walk below will go: the largest inbox any client holds. The
+-- legacy mail frame holds at most 50 mails, the modern engine's (Retail and WoW
+-- Forever) up to 100 — `MAX_INBOX_SIZE` in Blizzard's MailFrame.lua on the live and
+-- forever branches, the size `Mail.lua`'s `MAIL_MAX_MAILS` ships at. At 50 this row
+-- reported `no-invoice(n=50)` for a Forever mailbox whose first invoice sat further
+-- down, and the `daysLeft` sample below printed `held=50` for a bigger mailbox. A
+-- file-local rather than `MAIL_MAX_MAILS` itself, because a pinned sweep ceiling must
+-- not change what a diagnostic reports about the client. And a bound taken from a
+-- client answer is shape-checked before it reaches a `for` — the rule `Mail.lua`
+-- states: `tonumber` hands `0/0` and `1/0` straight back, and `for i = 1, inf` never
+-- ends inside a handler where nothing raises and so nothing reports.
+local MAX_INBOX_WALK = 100
 
 -- How many mails this client currently HOLDS, clamped to the walk bound. nil where
 -- the getter is absent, raised, or answered a shape no `for` bound may take; zero

@@ -176,11 +176,18 @@ local function copperOf(value)
     return n
 end
 
--- A band, clamped to the wire's own 1..4. Out of range becomes 1 = "Short", which is
--- the value both shipped readers already pin a SOLD row to, so nothing downstream
--- has to hold two scales.
+-- A band on the wire's own 1..4 scale, or nil where the row states none. A number
+-- out of range is clamped; NO band stays nil rather than becoming 1 = "Short",
+-- because this snapshot is what pane 1 and the cancel scan render and the `expiring`
+-- rule arm reads. A missing band read as Short put "under 30 min" and "expiring" on
+-- every sold row either house holds and on every row whose time left went unread —
+-- which, while the modern reader took only the band, was every listing on WoW
+-- Forever (owner report 2026-09-25) — and proposed each of them to an `expiring`
+-- rule. The collector's wire tuple keeps its own 1 (`OwnedAuctions.lua` clampBand),
+-- since the wire has no unknown.
 local function bandOf(value)
-    local n = tonumber(value) or 1
+    local n = tonumber(value)
+    if n == nil or n ~= n then return nil end
     if n < 1 then return 1 elseif n > 4 then return 4 else return n end
 end
 
@@ -432,9 +439,12 @@ local function readModernOwned()
         if itemId and itemId > 0 and count and count > 0 then
             rows[#rows + 1] = ownedEntry({ index = index, itemId = itemId,
                 count = count, buyout = row.buyoutAmount, bid = row.bidAmount,
-                -- The modern band is 0..3 and the wire's is 1..4; normalized HERE so
-                -- the two readers agree and nothing downstream holds two scales.
-                band = (tonumber(row.timeLeft) or 0) + 1,
+                -- The collector's own derivation, seconds first, on the wire's 1..4
+                -- scale (`OwnedAuctions.lua` OwnedAuctionTimeLeftBand), so the two
+                -- readers agree and nothing downstream holds two scales. Looked up at
+                -- call time; nil is a row that states no time left.
+                band = callable(BBB.OwnedAuctionTimeLeftBand)
+                    and BBB.OwnedAuctionTimeLeftBand(row) or nil,
                 saleStatus = row.status,
                 auctionId = row.auctionID })
         end
@@ -626,7 +636,12 @@ function BBB:AHCancelVerdict(row, rule, item, lowest)
     if kind == "expiring" then
         local band = countOf(rule.expiringWithinBand)
         if band == nil then return "not_expiring" end
-        if row.timeLeftBand <= band then return "propose" end
+        -- A listing that states no time left (a client that answered neither field;
+        -- a sold row never reaches a verdict, `buildWorklist`) was not checked, which
+        -- is not the same as not expiring.
+        local own = tonumber(row.timeLeftBand)
+        if own == nil then return "unavailable" end
+        if own <= band then return "propose" end
         return "not_expiring"
     end
     if kind == "undercut" then
@@ -706,6 +721,12 @@ end
 -- own `items[]`. An itemID-only match would propose a cancel on the wrong listing, so
 -- a key carrying a suffix demands a link that carries the same one, and an unreadable
 -- link is a row REFUSED rather than an itemID match.
+--
+-- A SOLD row is not a listing any more: it is money on its way by mail, and neither
+-- house lets it be cancelled (the confirm's own `CanCancelAuction` gate refuses it).
+-- Swept, it spent one of the visit's targeted searches, came back "not checked" under
+-- an `expiring` rule, and under `all` or `below_min` was proposed as a cancel the
+-- player could never make. It is left off the worklist, and so out of the queue.
 local function buildWorklist(action, rows)
     local wanted, order = {}, {}
     for _, entry in ipairs(action.items or {}) do
@@ -718,7 +739,8 @@ local function buildWorklist(action, rows)
     end
     local work = {}
     for _, row in ipairs(rows) do
-        for _, candidate in ipairs(wanted[row.itemId] or {}) do
+        local candidates = (row.saleStatus ~= 1) and wanted[row.itemId] or nil
+        for _, candidate in ipairs(candidates or {}) do
             local matched = false
             if candidate.suffix == nil then
                 matched = true
@@ -757,6 +779,11 @@ local function rebuildQueue()
             count = entry.count,
             ownUnitCopper = entry.ownUnitCopper,
             verdict = entry.verdict,
+            -- WHICH rule reached the verdict. `propose` means "undercut" only under the
+            -- `undercut` rule; under `expiring` it means the listing is about to run out,
+            -- and a surface that read every proposal as an undercut labelled an expiring
+            -- listing "undercut" (pane 1, the cancel scan's verdict column).
+            ruleKind = entry.ruleKind,
             timeLeftBand = entry.timeLeftBand,
         }
         if index <= licensed then
@@ -827,6 +854,7 @@ local function resolveItem(self, work, lowest, lowestAt, unavailable)
         lowestCopper = lowest,
         lowestAt = lowestAt,
         verdict = verdict,
+        ruleKind = type(scan.rule) == "table" and scan.rule.kind or nil,
         riskCopper = riskOf(work.row, lowest),
         order = #scan.resolved + 1,
         fingerprint = fingerprintOf(work.row),

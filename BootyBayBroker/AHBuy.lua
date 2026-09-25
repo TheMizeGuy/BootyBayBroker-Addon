@@ -1781,9 +1781,8 @@ settleAttempt = function(self)
         -- The ledger evidence, on the `ledger` lane and through its own admission
         -- gate, independently of the receipt above (ruling D-B.2). The client
         -- confirmed this purchase in its window, so this is where it is booked: a
-        -- commodity purchase sends no buyer invoice at all, and a confirmed legacy
-        -- one used to reach the ledger only through the mail lane, which runs only
-        -- under the characters grant.
+        -- confirmed purchase used to reach the ledger only through its buyer
+        -- invoice, which arrives hours later and is read only at a mailbox.
         local total, count = tonumber(row.totalCopper), tonumber(row.count)
         if callable(self.RecordLedgerObservation) and total and count then
             pcall(self.RecordLedgerObservation, self, "purchase_observed", {
@@ -1796,10 +1795,17 @@ settleAttempt = function(self)
                 unitCopper = (count > 0 and total % count == 0) and (total / count) or nil,
             })
         end
-        -- Every lane but the commodity one sends a buyer invoice afterwards, and that
-        -- invoice is this purchase — already booked. Remembered, so neither this
-        -- lane's sweep nor the mail lane books it a second time.
-        if not row.commodity and total and count then
+        -- Every lane sends a buyer invoice afterwards, and that invoice is this
+        -- purchase — already booked. Remembered, so neither this lane's sweep nor the
+        -- mail lane books it a second time. The commodity lane INCLUDED: it used to be
+        -- skipped on the belief that a commodity purchase mails no invoice, but the
+        -- owner's WoW Forever mailbox (2026-09-25) holds "Auction won" invoices for
+        -- stackable purchases (two Light Leather, three Coarse Thread), and
+        -- Blizzard's live and forever MailFrame.lua both render a buyer invoice for a
+        -- commodity purchase (`commerceAuction`, and "multiple sellers" where the
+        -- fill swept several). Skipped, the mail lane booked every such invoice beside
+        -- this row.
+        if total and count then
             local okRealm, realmKey = guarded(self.GetRealmKey, self)
             local who = BBB:GetPlayerName()
             local okNow, now = guarded(self.ServerNow, self)
@@ -2735,8 +2741,20 @@ end
 -- flavors. The client's own answer is `GetInboxInvoiceInfo`, which matrix section
 -- 6.2 rates the sturdiest operation in the whole matrix: present on every flavor
 -- with an ancient, stable signature. It returns NO item id, so the match is
--- `(itemName, count, buyout, invoiceType == "buyer")`, name to name, with the name
+-- `(itemName, count, bid, invoiceType == "buyer")`, name to name, with the name
 -- resolved at attempt time where it is warm by construction.
+--
+-- THE MONEY IS `bid`, THE AMOUNT PAID, NEVER `buyout`. Blizzard's own MailFrame.lua
+-- shows `bid` under "Amount paid" on a buyer invoice on every branch (live, forever
+-- and all three classic ones) and never shows `buyout` there. On the legacy house a
+-- guided purchase buys at buyout, so the two cells agree and either would do; on WoW
+-- Forever's modern house they do not: the owner's own invoices (2026-09-25) carry
+-- `bid` 198 and `buyout` 2 for two Light Leather, `bid` 90 and `buyout` 3 for three
+-- Coarse Thread — the `buyout` cell of a stackable's invoice is its COUNT — and only
+-- the non-stackable Compact Shotgun had the two equal. Compared against `buyout`,
+-- no guided purchase of a stackable ever matched its invoice, and the mail lane then
+-- booked that invoice beside the purchase this lane had already booked: one
+-- purchase, two rows.
 --
 -- WHY THIS FILE READS THE INBOX AND `Mail.lua` IS UNTOUCHED. `Mail.lua` stays the
 -- sole producer of `sale_invoice_observed` (program C-04) and its issue #173 scope
@@ -2791,13 +2809,16 @@ local invoiceFrame = nil
 -- `AH_BUY_PENDING_MAX`, oldest first:
 --
 --   consumed — the buyer invoices already turned into a booking, as `{ digest, at }`.
---              Keyed on the mail's own `(sender, subject, itemName, count, buyout)`
+--              Keyed on the mail's own `(sender, subject, itemName, count, bid)`
 --              — matrix section 6.4's rule, never on a `messageIndex`, because taking
 --              or deleting a mail renumbers every later one — and stored as a DIGEST
 --              of it, so no mail text reaches the account-wide saved file.
 --   booked   — purchases this lane booked when their own window confirmed them, as
 --              `{ itemName, count, buyoutCopper, realmFaction, character, at }`: the
 --              invoice for each is still to come, and it is already booked.
+--              `buyoutCopper` is what the purchase cost in total — the name is the
+--              stored field's, kept so rows a previous version saved still match —
+--              and it is compared against the invoice's `bid`, the amount paid.
 local function claimTables(self)
     local store = shoppingStore(self)
     if not store then return nil, nil end
@@ -2873,14 +2894,14 @@ end
 -- The oldest booked purchase this invoice belongs to, taken off the list — or false.
 -- Scoped like the pending match: an alt's mailbox, or the other faction's market,
 -- never answers for this one.
-local function takeBooked(self, itemName, count, buyout, now, realmKey, character)
+local function takeBooked(self, itemName, count, paid, now, realmKey, character)
     local _, booked = claimTables(self)
     if not booked then return false end
     pruneClaims(booked, now)
     for index, held in ipairs(booked) do
         if held.itemName == itemName
             and tonumber(held.count) == count
-            and tonumber(held.buyoutCopper) == buyout
+            and tonumber(held.buyoutCopper) == paid
             and (held.realmFaction == nil or held.realmFaction == realmKey)
             and (held.character == nil or held.character == character)
         then
@@ -2903,13 +2924,20 @@ end
 -- observation key carries), and an ordinal shifts the moment the first of the pair
 -- is collected — which is the direction that credits a purchase TWICE. An
 -- unconfirmed attempt costs a press; a double credit costs a wrong ledger.
-local function invoiceKey(sender, subject, itemName, count, buyout)
+--
+-- THE MONEY COMPONENT IS `bid`, the cell the match compares. On the legacy house a
+-- claimed invoice's `bid` equals its `buyout` (guided buying buys at buyout), so every
+-- mark a previous version saved there digests to the same key it did. On the modern
+-- house a stackable's `buyout` cell is its COUNT, so a key built on it made every
+-- purchase of the same stack size the same mail, and one claimed purchase answered
+-- "ours" for each later one of that size for the whole retention window.
+local function invoiceKey(sender, subject, itemName, count, paid)
     if type(sender) ~= "string" or sender == "" then return nil end
     if type(subject) ~= "string" or subject == "" then return nil end
     if type(itemName) ~= "string" or itemName == "" then return nil end
     local S = INVOICE_KEY_SEPARATOR
     return sender .. S .. subject .. S .. itemName .. S
-        .. tostring(count) .. S .. tostring(buyout)
+        .. tostring(count) .. S .. tostring(paid)
 end
 
 -- pcall's results WITH the arity. `select("#", ...)` is the only way to tell a
@@ -2924,21 +2952,22 @@ end
 -- The five client shapes are kept apart because they are five different facts: an
 -- absent global, a non-callable one, a raising one, a tail that is not twelve, and
 -- a mail carrying no invoice at all — which is the ordinary state of most of a
--- mailbox and is DATA, never a fault. Only `itemName`, `count`, `buyout` and
--- `invoiceType` are destructured; `playerName` is the counterparty and this lane
--- neither stores nor hashes it, and the money-delay cells say nothing a match uses.
+-- mailbox and is DATA, never a fault. Only `itemName`, `count`, `bid` (the amount
+-- paid; the section header says why never `buyout`) and `invoiceType` are
+-- destructured; `playerName` is the counterparty and this lane neither stores nor
+-- hashes it, and the money-delay cells say nothing a match uses.
 local function readInvoice(index)
     local getter = _G.GetInboxInvoiceInfo
     if getter == nil then invoiceApi = "absent" return nil end
     if type(getter) ~= "function" then invoiceApi = "not_callable" return nil end
-    local n, ok, invoiceType, itemName, _, _, buyout, _, _, _, _, _, count =
+    local n, ok, invoiceType, itemName, _, bid, _, _, _, _, _, _, count =
         countedCall(BBB.ClientCallAll(getter, index))
     if not ok then invoiceApi = "raised" return nil end
     invoiceApi = "present"
     local arity = n - 1
     if arity < 1 or invoiceType == nil then return nil end
     if arity ~= INVOICE_ARITY then return nil end
-    return invoiceType, itemName, count, buyout
+    return invoiceType, itemName, count, bid
 end
 
 -- The oldest outstanding attempt this invoice belongs to, or nil.
@@ -2948,7 +2977,7 @@ end
 -- 9.8's "swept by age" — and a row with no `itemName` never matches at all: where
 -- the name was unavailable at attempt time the honest outcome is an unmatched
 -- attempt (section 9.6 state (d)), never a credit taken on a weaker key.
-local function matchPending(self, itemName, count, buyout, now, realmKey, character)
+local function matchPending(self, itemName, count, paid, now, realmKey, character)
     local rows = pendingTable(self)
     if type(rows) ~= "table" then return nil, nil end
     -- FAIL CLOSED ON AN UNKNOWN CLOCK. A match with no clock could not tell a
@@ -2969,7 +2998,7 @@ local function matchPending(self, itemName, count, buyout, now, realmKey, charac
         local held = rows[index]
         if held.itemName == itemName
             and tonumber(held.count) == count
-            and tonumber(held.buyoutCopper) == buyout
+            and tonumber(held.buyoutCopper) == paid
             -- A row written before these fields existed carries no claim about
             -- whose attempt it was, so it is not refused on one.
             and (held.realmFaction == nil or held.realmFaction == realmKey)
@@ -2989,7 +3018,7 @@ end
 -- stating that this purchase happened — not the unverified confirm-time claim the
 -- other admissible basis is for. The row carries the ATTEMPT's item id, since the
 -- invoice returns none.
-local function confirmFromInvoice(self, held, index, count, buyout)
+local function confirmFromInvoice(self, held, index, count, paid)
     local rows = pendingTable(self)
     if type(rows) == "table" and rows[index] == held then table.remove(rows, index) end
 
@@ -3011,11 +3040,11 @@ local function confirmFromInvoice(self, held, index, count, buyout)
             itemId = held.itemId,
             itemName = held.itemName,
             qty = count,
-            totalCopper = buyout,
+            totalCopper = paid,
             -- Only where the division is EXACT. The invoice states one figure for
             -- the whole stack, and a rounded per-unit price is arithmetic nobody
             -- observed — which is the one thing a ledger may not carry.
-            unitCopper = (count > 0 and buyout % count == 0) and (buyout / count) or nil,
+            unitCopper = (count > 0 and paid % count == 0) and (paid / count) or nil,
         })
     end
 end
@@ -3030,11 +3059,11 @@ end
 --   3. one that confirms an attempt still outstanding is ours, and is booked NOW.
 --
 -- Anything else is not ours. Answers exactly true or false.
-local function claimInvoice(self, invoiceType, sender, subject, itemName, count, buyout)
+local function claimInvoice(self, invoiceType, sender, subject, itemName, count, paid)
     if invoiceType ~= "buyer" then return false end
-    count, buyout = tonumber(count), tonumber(buyout)
-    if not count or not buyout then return false end
-    local key = invoiceKey(sender, subject, itemName, count, buyout)
+    count, paid = tonumber(count), tonumber(paid)
+    if not count or not paid then return false end
+    local key = invoiceKey(sender, subject, itemName, count, paid)
     if not key then return false end
     local digest = digestOf(key)
     if isConsumed(self, digest) then return true end
@@ -3046,15 +3075,15 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
     local okNow, now = guarded(self.ServerNow, self)
     now = (okNow and type(now) == "number" and now > 0) and math.floor(now) or nil
 
-    if takeBooked(self, itemName, count, buyout, now, realmKey, who) then
+    if takeBooked(self, itemName, count, paid, now, realmKey, who) then
         markConsumed(self, digest, now)
         return true
     end
-    local held, index = matchPending(self, itemName, count, buyout, now, realmKey, who)
+    local held, index = matchPending(self, itemName, count, paid, now, realmKey, who)
     if held then
         markConsumed(self, digest, now)
         invoiceMatches = invoiceMatches + 1
-        confirmFromInvoice(self, held, index, count, buyout)
+        confirmFromInvoice(self, held, index, count, paid)
         return true
     end
     return false
@@ -3062,12 +3091,13 @@ end
 
 --- Whether the guided-buying lane owns this BUYER invoice — booked it already, or
 --- books it now — so the mail lane books nothing for it. `invoice` is the mail
---- lane's own reading: `{ invoiceType, itemName, count, buyout, sender, subject }`.
---- Answers exactly `true` or `false`, and never raises into the caller's walk.
+--- lane's own reading: `{ invoiceType, itemName, count, bid, sender, subject }`,
+--- where `bid` is the invoice's amount paid. Answers exactly `true` or `false`, and
+--- never raises into the caller's walk.
 function BBB:AHBuyClaimsInvoice(invoice)
     if type(invoice) ~= "table" then return false end
     local ok, claimed = pcall(claimInvoice, self, invoice.invoiceType, invoice.sender,
-        invoice.subject, invoice.itemName, invoice.count, invoice.buyout)
+        invoice.subject, invoice.itemName, invoice.count, invoice.bid)
     return ok and claimed == true
 end
 
@@ -3084,20 +3114,22 @@ local function sweepInvoices(self)
     local n = tonumber(rawNum)
     if not n or n ~= n or n < 1 then return end
     -- The same ceiling the mail lane walks under, read through the shared stored
-    -- rule so a pinned value reaches both.
-    local cap = math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 50))
+    -- rule so a pinned value reaches both — and with the same shipped fallback
+    -- (`Mail.lua`'s 100, the modern engine's inbox size), so a stored value the rule
+    -- refuses cannot leave this walk at 50 while the mail lane's covers 100.
+    local cap = math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 100))
     local walk = math.min(math.floor(n), cap)
 
     for i = 1, walk do
         if #rows == 0 then return end
         invoiceReads = invoiceReads + 1
         local headerOk, _, _, sender, subject = BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
-        local invoiceType, itemName, count, buyout = readInvoice(i)
+        local invoiceType, itemName, count, paid = readInvoice(i)
         -- `buyer` and nothing else: a sale of ours is not a purchase, and a
         -- `seller_temp_invoice` is a placeholder the ledger's own producer counts
         -- and books nowhere. The claim is the same one the mail lane asks.
         if headerOk and invoiceType == "buyer" then
-            claimInvoice(self, invoiceType, sender, subject, itemName, count, buyout)
+            claimInvoice(self, invoiceType, sender, subject, itemName, count, paid)
         end
     end
 end

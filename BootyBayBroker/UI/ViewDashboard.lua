@@ -23,13 +23,13 @@
 --
 -- SIX PROPERTIES DECIDE EVERY SHAPE BELOW.
 --
---   1. A RECYCLED TEXTURE COLUMN POOL, BOUNDED AT NINETY PER SERIES. Spec 06 §9.7
---      names the alternatives it rejects and why: `CreateLine` alone (its presence
---      per flavour is [H], and an unfilled line reads poorly at ninety points in a
---      120-pixel plot), rotated texture segments (per-segment trigonometry and
---      `SetTexCoord` juggling every redraw), and a pre-rendered atlas (cannot
---      represent data). Ninety is the widest window this build asks for — the daily
---      scale — so one pool covers both scales and never grows.
+--   1. A RECYCLED TEXTURE COLUMN POOL, BOUNDED PER SERIES. Spec 06 §9.7 names the
+--      alternatives it rejects and why: `CreateLine` alone (its presence per flavour
+--      is [H], and an unfilled line reads poorly at ninety points in a 120-pixel
+--      plot), rotated texture segments (per-segment trigonometry and `SetTexCoord`
+--      juggling every redraw), and a pre-rendered atlas (cannot represent data). The
+--      gold plot's pool is the widest range it draws — a week of hours, 168 — so one
+--      pool covers all four ranges and never grows; the net trend's stays at ninety.
 --
 --   2. THE POOL IS BUILT ONCE AND NEVER AGAIN. Every widget this renderer will ever
 --      own is created while the section is built; a redraw only moves, sizes, fades
@@ -41,9 +41,9 @@
 --   3. NOTHING TICKS UNLESS THE CURSOR IS OVER THE PLOT. `OnUpdate` is installed by
 --      `OnEnter` and removed by `OnLeave`, and by nothing else: that is
 --      `AuctionTab.lua`'s "no idle timers" property applied to a chart. The four
---      redraw triggers are the view being shown, the scale toggle, a debounced
---      series notification and a debounced resize — every one of them an event or a
---      player action, never a poll.
+--      redraw triggers are the view being shown, a range chip, a debounced series
+--      notification and a debounced resize — every one of them an event or a player
+--      action, never a poll.
 --
 --   4. A GAP IS NOT A ZERO. `-1` is the store's not-observed sentinel and copper is
 --      non-negative, so the column HIDES: an hour nobody played must not draw a
@@ -85,9 +85,13 @@ local SECTION_ID = "dashboard"
 --
 -- File-local for the reason GoldSeries.lua keeps its own caps there: a ceiling
 -- published on `BBB` is a ceiling a desktop-written `AppData.lua` could raise, and
--- this one bounds how many widgets a section builds.
-local PLOT_COLUMNS = 90
-local PLOT_LINES = PLOT_COLUMNS - 1
+-- this one bounds how many widgets a section builds. One pool per plot, each the
+-- widest series that plot draws: the gold graph's 7-day range is a week of hours
+-- (`BBB:GoldSeriesRanges`, and `test_dashboard_view.lua` holds the two equal), the
+-- net trend is thirty days on the ninety-column pool it has always had. A plot's
+-- line pool is one shorter than its column pool.
+local GOLD_PLOT_COLUMNS = 168
+local NET_PLOT_COLUMNS = 90
 local PLOT_HEIGHT = 120
 local PLOT_WIDTH = 360
 
@@ -142,21 +146,18 @@ local function goldTitleText()
     return label("UI_DASH_GOLD_TITLE", "Your gold")
 end
 
--- The gold block's scope line, in two versions over one capability. The second
--- clause names bootybaybroker.com as the home of this character's account-wide
--- history, and on a client with no character ingest endpoint that balance never
--- leaves the machine — so the site has no history of it and the player is pointed
--- at a page that cannot answer. That is the same anti-pattern the no-record ladder
--- in `Collectors.lua` records having stopped. The capability predicate folds the
--- GAME VERSION and the REGION into one answer, and on every client a shipped
+-- The gold block's scope line, in two versions over one capability. Both say whose
+-- balance this is; neither says where an account-wide history lives (owner
+-- 2026-09-25). On a client with no character ingest endpoint the second adds the
+-- lane fact, as `Collectors.lua`'s no-record ladder states it. The capability
+-- predicate folds the GAME VERSION and the REGION into one answer, and on every client a shipped
 -- manifest loads the closed shape is the REGION: each of their game versions has a
 -- lane in some region (plain Era and Hardcore through `SoD-`), so a Retail client on a
 -- realm whose region has no lane, or a plain-Era realm, is closed by the region alone.
 -- The third line this block carried, for a game version with no lane on any realm,
 -- answered only a 3.x or 4.x build and went with those retired manifests (Wrath's on
 -- 2026-09-24, owner: China only, not supported). `Collectors.lua`'s
--- `payloadLanesClosedText` names the same axis the same way. The uploading flavors'
--- sentence is byte-identical to what it always was.
+-- `payloadLanesClosedText` names the same axis the same way.
 local function scopeText()
     local fn = BBB.IsCharacterUploadSupported
     if type(fn) == "function" then
@@ -167,9 +168,7 @@ local function scopeText()
                 .. " realm's region uploads nothing.")
         end
     end
-    return label("UI_DASH_SCOPE",
-        "this character's own balance, kept on this computer. The account-wide"
-        .. " history across every game version lives on bootybaybroker.com.")
+    return label("UI_DASH_SCOPE", "this character's own balance, kept on this computer.")
 end
 
 local function goldEmptyText()
@@ -187,21 +186,34 @@ local function netEmptyText()
         "a daily net is not recorded yet — it arrives with the ledger summary.")
 end
 
--- The two scales, and the chip captions. `SCALES` carries the same resolver the
--- chip's own label reads, because `UI.Button` resolves a caption through its own
--- `(key, fallback)` fields and the locale scanner cannot see those.
-local function scale48hText() return label("UI_DASH_SCALE_48H", "48 hours") end
-local function scale90dText() return label("UI_DASH_SCALE_90D", "90 days") end
+-- The gold graph's four ranges and their chip captions (owner 2026-09-25: "it should
+-- have 1d 3d 7d and 30d"). The ids are GoldSeries.lua's own range vocabulary
+-- (`BBB:GoldSeriesRanges`), which says what scale and how many buckets each one reads;
+-- this file holds only the caption beside each id, and `test_dashboard_view.lua`
+-- holds the two lists equal. `RANGES` carries the same resolver the chip's own label
+-- reads, because `UI.Button` resolves a caption through its own `(key, fallback)`
+-- fields and the locale scanner cannot see those.
+local function range1dText() return label("UI_DASH_RANGE_1D", "1 day") end
+local function range3dText() return label("UI_DASH_RANGE_3D", "3 days") end
+local function range7dText() return label("UI_DASH_RANGE_7D", "7 days") end
+local function range30dText() return label("UI_DASH_RANGE_30D", "30 days") end
 
-local SCALES = {
-    { id = "hour", seconds = 3600, text = scale48hText },
-    { id = "day", seconds = 86400, text = scale90dText },
+local RANGES = {
+    { id = "1d", text = range1dText },
+    { id = "3d", text = range3dText },
+    { id = "7d", text = range7dText },
+    { id = "30d", text = range30dText },
 }
 
-local DEFAULT_SCALE = "hour"
+local DEFAULT_RANGE = "7d"
 
-local SCALE_BY_ID = {}
-for i = 1, #SCALES do SCALE_BY_ID[SCALES[i].id] = SCALES[i] end
+local RANGE_BY_ID = {}
+for i = 1, #RANGES do RANGE_BY_ID[RANGES[i].id] = RANGES[i] end
+
+-- The two windows the graph offered before the ranges, as a stored choice still
+-- names them (`db.profile.dashboard.scale`), and the range each one now opens on:
+-- the 48 hours on the one-day range, the 90 days on the month.
+local RETIRED_SCALE_RANGE = { hour = "1d", day = "30d" }
 
 -- The carry rider. It states the RULE rather than the count, because the rule is
 -- what makes a faint column readable: a character with no reading in a bucket keeps
@@ -553,6 +565,33 @@ local function setWidth(region, width)
     return (call(region, "SetWidth", width))
 end
 
+-- The range chips, left to right, each as wide as its own caption plus the theme's
+-- padding and never under CHIP_MIN_WIDTH — `UI/ViewLedger.lua`'s `layoutChips` rule
+-- for its own range row. Measured rather than fixed because a caption is a
+-- translation: "30 giorni" is wider than "30 days", and four chips at the 96 units
+-- the two old ones took do not fit the gold panel at the narrowest two-column
+-- window. Latched through `place` and `setWidth`, so a steady redraw moves nothing.
+local CHIP_MIN_WIDTH = 48
+
+local function layoutChips(chips)
+    if type(chips) ~= "table" or type(chips.buttons) ~= "table" then return false end
+    local gap = themeSpace("sm", 4)
+    local pad = themeSpace("md", 8)
+    local x = 0
+    for i = 1, #RANGES do
+        local chip = chips.buttons[RANGES[i].id]
+        if chip ~= nil then
+            local w = math.ceil(stringWidth(chip.text)) + 2 * pad
+            if w < CHIP_MIN_WIDTH then w = CHIP_MIN_WIDTH end
+            setWidth(chip, w)
+            setWidth(chip.text, w)
+            place(chip, "TOPLEFT", chips, x, 0)
+            x = x + w + gap
+        end
+    end
+    return true
+end
+
 -- A frame's own measured width, or nil where the client has not laid it out yet.
 -- Nil is a real answer and every caller treats it as one: a frame sized by ANCHORS
 -- has no width until the client's first layout pass, and a plot that computed its
@@ -658,15 +697,22 @@ local function storedTable()
     return nil
 end
 
-local function storedScale()
+-- The range the section opens on: the stored range, else the range a RETIRED scale
+-- choice maps to, else the week. The retired key is READ here and never rewritten on
+-- open — by the rule above, only the player's next choice replaces it.
+local function storedRange()
     local section = storedTable()
-    if section == nil then return DEFAULT_SCALE end
-    local id = section.scale
-    if type(id) ~= "string" or SCALE_BY_ID[id] == nil then return DEFAULT_SCALE end
-    return id
+    if section == nil then return DEFAULT_RANGE end
+    local id = section.range
+    if type(id) == "string" and RANGE_BY_ID[id] ~= nil then return id end
+    local retired = section.scale
+    if type(retired) == "string" and RETIRED_SCALE_RANGE[retired] ~= nil then
+        return RETIRED_SCALE_RANGE[retired]
+    end
+    return DEFAULT_RANGE
 end
 
-local function storeScale(id)
+local function storeRange(id)
     local section = storedTable()
     if section == nil then
         local db = BBB.db
@@ -675,19 +721,22 @@ local function storeScale(id)
         section = storedTable()
         if section == nil then return false end
     end
-    section.scale = id
+    section.range = id
+    -- The retired scale key goes with the player's first range choice: two stored
+    -- answers to one question would leave the next reader to guess which one won.
+    section.scale = nil
     return true
 end
 
 -- ── Reading the series ──────────────────────────────────────────────────────
 
---- The roll-up for the scale on screen, or nil on a client whose store holds
+--- The roll-up for the range on screen, or nil on a client whose store holds
 --- nothing this generation. Feature-detected and pcall'd like every other read this
 --- file makes: `GoldSeries.lua` loads in every TOC, but a build whose series
---- predates the roll-up must degrade rather than raise.
-local function goldTotals(scaleId)
-    if type(BBB.GoldSeriesTotals) ~= "function" then return nil end
-    local ok, totals = pcall(BBB.GoldSeriesTotals, BBB, scaleId)
+--- predates the ranges must degrade rather than raise.
+local function goldTotals(rangeId)
+    if type(BBB.GoldSeriesRangeTotals) ~= "function" then return nil end
+    local ok, totals = pcall(BBB.GoldSeriesRangeTotals, BBB, rangeId)
     if not ok or type(totals) ~= "table" then return nil end
     return totals
 end
@@ -721,8 +770,8 @@ end
 --- nothing observed to draw. `carried` is a parallel boolean array rather than the
 --- roll-up's per-class counts: a bucket whose total leans on ANY carried reading is
 --- an inference about that bucket, and that is what the faint column says.
-local function goldSeries(scaleId)
-    local totals = goldTotals(scaleId)
+local function goldSeries(rangeId)
+    local totals = goldTotals(rangeId)
     if totals == nil then return nil end
     local bucketSeries = versionSeries(totals)
     if bucketSeries == nil or type(bucketSeries.values) ~= "table" then return nil end
@@ -828,11 +877,25 @@ end
 
 -- The label for bucket `index` of `series` (an absolute bucket index, which is how
 -- every series here addresses its cells).
+--
+-- An HOUR names its day as well wherever the series spans more than one: at both
+-- ends of the 3- and 7-day ranges a bare "16:00" says which hour and not which of
+-- the days, so those labels read "Sep 18 16:00". The one-day range keeps the bare
+-- clock, which is all twenty-four hours need. A clock that fell back to a relative
+-- age is left alone — an age already says how long ago.
 local function bucketText(series, index)
     local seconds = series and tonumber(series.seconds) or nil
     if seconds == nil or type(index) ~= "number" then return nil end
     local epoch = index * seconds
-    if seconds < DAY_BUCKET_SECONDS then return (formatDate("%H:%M", epoch)) end
+    if seconds < DAY_BUCKET_SECONDS then
+        local clock, absolute = formatDate("%H:%M", epoch)
+        local cells = type(series.values) == "table" and #series.values or 0
+        if clock ~= nil and absolute and cells * seconds > DAY_BUCKET_SECONDS then
+            local day, dated = shortDateText(epoch, false)
+            if day ~= nil and dated then return day .. " " .. clock end
+        end
+        return clock
+    end
     local day, absolute = shortDateText(epoch, true)
     if day ~= nil and absolute and not series.labelUtc then return dayUtcText(day) end
     return day
@@ -880,9 +943,12 @@ local function buildPlot(parent, opts)
     local r, g, b = themeColor(opts.color or "accent")
     if r == nil then r, g, b = 1, 1, 1 end
 
+    -- The pool's size is the widest series THIS plot draws (the pool constants
+    -- above); every later pass reads it back as `#plot.columns`, the pool as built.
+    local capacity = opts.columns or NET_PLOT_COLUMNS
     plot.columns = {}
     local mode = nil
-    for i = 1, PLOT_COLUMNS do
+    for i = 1, capacity do
         local ok, texture = false, nil
         if type(plot.CreateTexture) == "function" then
             ok, texture = pcall(plot.CreateTexture, plot, nil, "ARTWORK")
@@ -909,7 +975,7 @@ local function buildPlot(parent, opts)
     plot.segments = nil
     if type(plot.CreateLine) == "function" then
         local segments = {}
-        for i = 1, PLOT_LINES do
+        for i = 1, capacity - 1 do
             local ok, line = pcall(plot.CreateLine, plot, nil, "OVERLAY")
             if not ok or type(line) ~= "table" then break end
             call(line, "SetThickness", 1)
@@ -961,14 +1027,67 @@ local function newPlotRecord(id, frame)
     }
 end
 
---- The window of a series this plot draws: its newest `PLOT_COLUMNS` cells. A
---- stored file written by an older build may hold more cells than this build's
---- window, and the NEWEST are the ones inside it.
-local function windowOf(series)
-    if type(series) ~= "table" or type(series.values) ~= "table" then return 0, 0 end
+--- The window of a series this plot draws, fitted to its width. Answers the column
+--- count, the offset of the first bucket drawn, the buckets each column stands for
+--- and the buckets drawn in all.
+---
+--- The POOL bounds the buckets: a series longer than the widest one this plot was
+--- built for (a seam fed more than it declared) keeps its NEWEST cells, so the chart
+--- still ends on the balance the player has now. The WIDTH bounds the columns, and a
+--- plot with fewer whole units than the range has buckets DOWNSAMPLES rather than
+--- dropping any: `ceil(n / fit)` buckets a column, so the "7 days" chip draws seven
+--- days in the narrowest window too. Dropping the oldest hours there left the chip
+--- selected over a chart that showed less than a week (review 2026-09-25).
+local function windowOf(record, width)
+    local series = record.series
+    if type(series) ~= "table" or type(series.values) ~= "table" then
+        return 0, 0, 1, 0
+    end
     local n = #series.values
-    if n <= PLOT_COLUMNS then return n, 0 end
-    return PLOT_COLUMNS, n - PLOT_COLUMNS
+    local buckets = n
+    local columns = record.frame and record.frame.columns
+    local capacity = type(columns) == "table" and #columns or 0
+    if buckets > capacity then buckets = capacity end
+    local per = 1
+    if type(width) == "number" and width > 0 and width == width then
+        local fit = math.floor(width)
+        if fit < 1 then fit = 1 end
+        if buckets > fit then per = math.ceil(buckets / fit) end
+    end
+    return math.ceil(buckets / per), n - buckets, per, buckets
+end
+
+--- The cells of the drawn series that column `i` stands for, as indices into its
+--- `values`. The groups are counted back from the NEWEST bucket, so the last column
+--- always closes on the balance of now; where the buckets do not divide evenly the
+--- short group is the OLDEST column.
+local function columnSpan(record, i)
+    local per = record.per or 1
+    local offset = record.offset or 0
+    local hi = offset + (record.buckets or 0) - ((record.points or 0) - i) * per
+    local lo = hi - per + 1
+    if lo < offset + 1 then lo = offset + 1 end
+    return lo, hi
+end
+
+--- One column's reading: its CLOSING balance — the newest of its buckets that
+--- carries a reading, the way a day's cell in the store is the last balance written
+--- that day — the cell that reading came from, and whether ANY of its buckets leans
+--- on a carried reading, which is what draws the column faint. A column none of whose
+--- buckets was observed is a gap. Answered as values, not a table: the redraw calls
+--- this once per column per pass and builds nothing.
+local function columnReading(record, series, i, gap)
+    local lo, hi = columnSpan(record, i)
+    local values, carried = series.values, series.carried
+    local value, at, leaning = nil, nil, false
+    for k = hi, lo, -1 do
+        if value == nil then
+            local v = tonumber(values[k])
+            if v ~= nil and v ~= gap and v == v then value, at = v, k end
+        end
+        if carried ~= nil and carried[k] == true then leaning = true end
+    end
+    return value, at, leaning
 end
 
 --- Redraw one plot from the series it holds. No table is built, no string is
@@ -980,31 +1099,39 @@ local function redrawPlot(record)
     local columns = plot and plot.columns
     if columns == nil then return false end
 
+    -- The width FIRST: how many buckets a column stands for is decided by it, and
+    -- the axis, the hover and the time labels all read the window this pass settles
+    -- on (`record.drawn`, `record.offset`, `record.per`, `record.buckets`), never a
+    -- second derivation of it.
+    local width = resolvePlotWidth(plot)
     local series = record.series
-    local count, offset = windowOf(series)
+    local count, offset, per, buckets = windowOf(record, width)
+    record.drawn, record.offset, record.per, record.buckets = series, offset, per, buckets
     record.points, record.shown, record.hidden, record.carried = count, 0, 0, 0
     record.min, record.max = nil, nil
 
+    -- The axis spans what the COLUMNS show: a downsampled column is its closing
+    -- balance, so a lower balance inside its span that no column draws does not
+    -- stretch the scale under it.
     local gap = gapValue()
     local low, high
     for i = 1, count do
-        local value = tonumber(series.values[offset + i])
-        if value ~= nil and value ~= gap and value == value then
+        local value = columnReading(record, series, i, gap)
+        if value ~= nil then
             if low == nil or value < low then low = value end
             if high == nil or value > high then high = value end
         end
     end
     record.min, record.max = low, high
 
-    local width = resolvePlotWidth(plot)
     local height = PLOT_HEIGHT
     local okH, measuredH = call(plot, "GetHeight")
     if okH and type(measuredH) == "number" and measuredH > 0 then height = measuredH end
 
     -- A PLOT WITH NO ROOM DEFERS, IT DOES NOT DRAW. A host the client has not laid
     -- out yet, or one the player has dragged narrower than the axis gutter, gives
-    -- this plot nothing to spread ninety columns across — and a column pool drawn at
-    -- a width of zero does not vanish, it stacks ninety one-pixel bars in the corner.
+    -- this plot nothing to spread its columns across — and a column pool drawn at a
+    -- width of zero does not vanish, it stacks every bar in the corner.
     -- The columns come down, the record says WHY, and the next `OnSizeChanged` or
     -- `OnShow` brings the chart back with a real measurement behind it.
     if width <= 0 then
@@ -1021,8 +1148,12 @@ local function redrawPlot(record)
     end
     record.deferred = false
 
-    local colW = count > 0 and math.floor(width / count) or 0
-    if colW < 1 then colW = 1 end
+    -- The columns SPAN the plot. A whole-unit floor left a week of hours 168 units
+    -- wide in a ~235-unit plot, a third of the chart empty and its last label
+    -- standing past its last column; the window above gives every column at least
+    -- one unit, downsampling where it has to, so the fractional width is never a
+    -- hairline.
+    local colW = count > 0 and (width / count) or 0
     record.columnWidth = colW
     -- A span of zero is a flat series, and dividing by it would put every column at
     -- the same place with a NaN height: a one-copper span draws them all at the
@@ -1033,17 +1164,16 @@ local function redrawPlot(record)
     for i = 1, count do
         local texture = columns[i]
         if texture ~= nil then
-            local value = tonumber(series.values[offset + i])
+            local value, _, leaning = columnReading(record, series, i, gap)
             -- A COLUMN THAT WOULD NOT LAND INSIDE THE PLOT IS HIDDEN, whatever it
-            -- holds. `colW` has a floor of one unit, so a window narrower than the
-            -- series is long would otherwise run the tail of the pool out past the
-            -- plot's own right edge and onto whatever stands beside it — the failure
-            -- that put a gold bar across the status column. A dropped tail is a
-            -- readable chart; a column drawn outside its frame is neither.
-            if (i - 1) * colW + colW > width then
+            -- holds: a column past the plot's own right edge stands on whatever is
+            -- beside it — the failure that once put a gold bar across the status
+            -- column. The window already fits the width, so this is the guard for
+            -- the arithmetic's last thousandth of a unit, not a way to lose a bucket.
+            if (i - 1) * colW + colW > width + 0.001 then
                 value = nil
             end
-            if value == nil or value == gap or value ~= value then
+            if value == nil then
                 call(texture, "Hide")
                 -- The marker the segment pass reads, cleared with the column: a
                 -- stale top would draw a line to a bucket that is not on screen.
@@ -1055,7 +1185,6 @@ local function redrawPlot(record)
                 call(texture, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT",
                     (i - 1) * colW, 0)
                 call(texture, "SetSize", colW, h)
-                local leaning = series.carried and series.carried[offset + i] == true
                 call(texture, "SetAlpha", leaning and 0.5 or 1)
                 call(texture, "Show")
                 record.shown = record.shown + 1
@@ -1081,7 +1210,7 @@ local function redrawPlot(record)
             if line ~= nil then
                 -- `_plotTop` is the draw loop's own marker: a number on a column it
                 -- just placed, nil on one it hid. Reading it rather than asking the
-                -- client `IsShown` keeps the pass free of ninety extra calls and
+                -- client `IsShown` keeps the pass free of a call per column and
                 -- cannot disagree with what was actually drawn.
                 local aTop = a ~= nil and a._plotTop or nil
                 local bTop = b ~= nil and b._plotTop or nil
@@ -1120,6 +1249,30 @@ local function putMoney(cell, sign, copper)
     return true
 end
 
+-- THE TIME LABELS NEVER COLLIDE. The first stands at the plot's left edge and the
+-- last at its right, each as wide as its own text, so the two meet only where the
+-- plot is narrower than both stamps and a gap — which the dated stamps of a
+-- multi-day range of hours ("Sep 18 16:00" … "Sep 25 15:00") reach in the narrowest
+-- two-column windows. There the FIRST label goes: the newest bucket is the one the
+-- chart is about, and the chip above it already names how far back the chart reaches
+-- — exactly as far, now that a narrow plot downsamples rather than dropping hours.
+-- Measured after both texts are in, because a stamp is a translation and a date
+-- format the client decides.
+local function thinTimeLabels(graph, record)
+    record.thinned = false
+    local plot = record.frame
+    local width = type(plot) == "table" and plot._sizedWidth or nil
+    if type(width) ~= "number" or width <= 0 then return false end
+    local firstW = stringWidth(graph.timeFirst)
+    if firstW <= 0 then return false end
+    if firstW + themeSpace("md", 8) + stringWidth(graph.timeLast) <= width then
+        return false
+    end
+    clear(graph.timeFirst)
+    record.thinned = true
+    return true
+end
+
 local function paintAxis(graph, record)
     -- A client whose widget catalog refused the panel leaves a record with no graph.
     -- Nothing to paint is not an error here: the section's own `activate` is what
@@ -1134,17 +1287,22 @@ local function paintAxis(graph, record)
     putMoney(graph.axisMid, graph.axisMidSign, mid)
     putMoney(graph.axisMin, graph.axisMinSign, low)
 
-    local series = record.series
-    local count, offset = windowOf(series)
-    if count > 0 and type(series.firstBucket) == "number"
+    -- The window the last redraw drew, so the labels name the buckets on screen: the
+    -- first is the oldest bucket its first column stands for and the last the
+    -- newest, however many buckets a column holds.
+    local series = record.drawn
+    local count, offset = record.points or 0, record.offset or 0
+    local buckets = record.buckets or count
+    if count > 0 and type(series) == "table" and type(series.firstBucket) == "number"
         and type(series.seconds) == "number" then
         -- Labelled from the SERIES' own bucket width, never from the gold graph's
-        -- scale chip: the net trend is a daily series whatever that chip says, and
-        -- under the 48-hour chip it used to label thirty days "00:00".
+        -- range chip: the net trend is a daily series whatever that chip says, and
+        -- under the old 48-hour chip it used to label thirty days "00:00".
         put(graph.timeFirst, "SetUntrusted",
             bucketText(series, series.firstBucket + offset))
         put(graph.timeLast, "SetUntrusted",
-            bucketText(series, series.firstBucket + offset + count - 1))
+            bucketText(series, series.firstBucket + offset + buckets - 1))
+        thinTimeLabels(graph, record)
     else
         clear(graph.timeFirst)
         clear(graph.timeLast)
@@ -1211,12 +1369,23 @@ local function clearHover(graph)
 end
 
 local function paintHover(graph, record, index)
-    local series = record.series
-    local count, offset = windowOf(series)
-    if index == nil or index > count then return clearHover(graph) end
-    local value = tonumber(series.values[offset + index])
-    local gap = gapValue()
-    if value == nil or value == gap then
+    -- What is ON SCREEN: the series and window the last redraw drew. A series notice
+    -- swaps `record.series` a debounce ahead of the redraw, and a readout taken from
+    -- it would name a balance no column under the cursor shows.
+    local series = record.drawn
+    local count = record.points or 0
+    if index == nil or index > count or type(series) ~= "table" then
+        return clearHover(graph)
+    end
+    -- The column's closing balance, named by the bucket it was read in: one hour of a
+    -- downsampled column is a real reading at a real time, where the column's span
+    -- would be a time nobody's balance was read at.
+    local value, at = columnReading(record, series, index, gapValue())
+    if at == nil then
+        local _, hi = columnSpan(record, index)
+        at = hi
+    end
+    if value == nil then
         -- A bucket nobody observed reads as the gap it is, with no figure beside it.
         view.hover = { index = index, copper = nil }
         call(graph.highlight, "Hide")
@@ -1233,7 +1402,7 @@ local function paintHover(graph, record, index)
     end
     if type(series.firstBucket) == "number" and type(series.seconds) == "number" then
         put(graph.hoverWhen, "SetUntrusted",
-            bucketText(series, series.firstBucket + offset + index - 1))
+            bucketText(series, series.firstBucket + at - 1))
     else
         clear(graph.hoverWhen)
     end
@@ -2326,25 +2495,26 @@ end
 function BBB:RefreshDashboardView()
     if view.container == nil then return false end
     local gold = view.plots.gold
-    if gold ~= nil then gold.series = goldSeries(view.scale) end
+    if gold ~= nil then gold.series = goldSeries(view.range) end
     paintBlocks()
     return redrawAll()
 end
 
---- Trigger 2: the player moved the scale toggle. A PLAYER write, which is what makes
---- the stored choice worth keeping — nothing restores a scale through here.
-function BBB:SetDashboardScale(id)
-    if SCALE_BY_ID[id] == nil then return false end
-    if view.scale == id then return false end
-    view.scale = id
-    storeScale(id)
+--- Trigger 2: the player pressed a range chip. A PLAYER write, which is what makes
+--- the stored choice worth keeping — nothing restores a range through here, and a
+--- retired scale id ("hour", "day") is refused: only a stored choice may carry one.
+function BBB:SetDashboardRange(id)
+    if type(id) ~= "string" or RANGE_BY_ID[id] == nil then return false end
+    if view.range == id then return false end
+    view.range = id
+    storeRange(id)
     local graph = view.plots.gold and view.plots.gold.graph or nil
-    if graph ~= nil then graph.scaleId = id end
+    if graph ~= nil then graph.rangeId = id end
     if view.chips ~= nil then
-        for i = 1, #SCALES do
-            local chip = view.chips.buttons[SCALES[i].id]
+        for i = 1, #RANGES do
+            local chip = view.chips.buttons[RANGES[i].id]
             if chip ~= nil and type(chip.selection) == "table" then
-                pcall(SCALES[i].id == id and chip.selection.Show or chip.selection.Hide,
+                pcall(RANGES[i].id == id and chip.selection.Show or chip.selection.Hide,
                     chip.selection)
             end
         end
@@ -2362,7 +2532,7 @@ end
 function BBB:NotifyDashboardSeries()
     if view.container == nil then return false end
     local gold = view.plots.gold
-    if gold ~= nil then gold.series = goldSeries(view.scale) end
+    if gold ~= nil then gold.series = goldSeries(view.range) end
     return debounce("series", SERIES_DEBOUNCE)
 end
 
@@ -2414,6 +2584,12 @@ function BBB:DashboardPlotState(id)
         width = plot and plot._sizedWidth or nil,
         columnWidth = record.columnWidth,
         deferred = record.deferred == true,
+        -- How the window met the width: the buckets drawn, how many of them each
+        -- column stands for (1 unless the plot has fewer whole units than buckets),
+        -- and whether the first time label gave way to the last.
+        buckets = record.buckets or 0,
+        perColumn = record.per or 1,
+        labelsThinned = record.thinned == true,
     }
 end
 
@@ -2425,14 +2601,14 @@ function BBB:DashboardHoverState()
     return { index = hover.index, copper = hover.copper }
 end
 
---- What the view last read: the scale and the row counts. No market figure.
+--- What the view last read: the range and the row counts. No market figure.
 function BBB:DashboardViewState()
     -- `content` is what the last reflow MEASURED the section to need beside what the
     -- shell actually gave it. The scroll fields describe the bounded part below the
     -- fold without publishing any of the money rendered inside it.
     local content = view.content
     return {
-        scale = view.scale,
+        range = view.range,
         plots = #view.order,
         hovering = view.hover ~= nil,
         content = content and {
@@ -2445,10 +2621,10 @@ function BBB:DashboardViewState()
     }
 end
 
---- The two scales this section offers, in order.
-function BBB:DashboardScaleIds()
+--- The gold graph's ranges, in the order the chips offer them.
+function BBB:DashboardRangeIds()
     local out = {}
-    for i = 1, #SCALES do out[i] = SCALES[i].id end
+    for i = 1, #RANGES do out[i] = RANGES[i].id end
     return out
 end
 
@@ -2515,11 +2691,11 @@ function BBB:DashboardBlockState(id)
     return nil
 end
 
---- The text one scale id renders, or nil for an id this build does not carry.
-function BBB:DashboardScaleText(id)
-    local scale = type(id) == "string" and SCALE_BY_ID[id] or nil
-    if scale == nil then return nil end
-    local ok, text = pcall(scale.text)
+--- The text one range id renders, or nil for an id this build does not carry.
+function BBB:DashboardRangeText(id)
+    local range = type(id) == "string" and RANGE_BY_ID[id] or nil
+    if range == nil then return nil end
+    local ok, text = pcall(range.text)
     if ok and type(text) == "string" then return text end
     return nil
 end
@@ -2553,13 +2729,16 @@ local function buildChips(graph, top)
     if chips == nil then return nil end
     chips.buttons = {}
     local gap = themeSpace("sm", 4)
-    local width = 96
-    for i = 1, #SCALES do
-        local spec = SCALES[i]
+    -- The BUILD width, which `layoutChips` replaces with each caption's own on the
+    -- first reflow: four chips at the 96 units two used to take are wider than the
+    -- gold panel at the narrowest two-column window.
+    local width = CHIP_MIN_WIDTH
+    for i = 1, #RANGES do
+        local spec = RANGES[i]
         local chip = UI.Button(chips, {
             kind = "ghost", width = width, height = themeRow("nav", 24),
             point = { "TOPLEFT", chips, "TOPLEFT", (i - 1) * (width + gap), 0 },
-            onClick = function() BBB:SetDashboardScale(spec.id) end,
+            onClick = function() BBB:SetDashboardRange(spec.id) end,
         })
         if chip ~= nil then
             -- The caption is a LABEL child with its own resolver rather than the
@@ -2574,7 +2753,7 @@ local function buildChips(graph, top)
             chip.selection = fillTexture(chip, "bg.active", nil)
             if chip.selection ~= nil then
                 pcall(chip.selection.SetAllPoints, chip.selection, chip)
-                if spec.id == view.scale then
+                if spec.id == view.range then
                     pcall(chip.selection.Show, chip.selection)
                 end
             end
@@ -2582,7 +2761,7 @@ local function buildChips(graph, top)
             -- A HANDLE on the frame as well as in the array, so the derived frame
             -- walk reaches the chip's caption: the walk follows non-underscore keys
             -- and an array under `buttons` is one table too deep for it.
-            chips["scale" .. i] = chip
+            chips["range" .. i] = chip
         end
     end
     return chips
@@ -2597,7 +2776,7 @@ local function buildGraph(container, opts)
     })
     if graph == nil then return nil end
     graph.plotId = opts.id
-    graph.scaleId = view.scale
+    graph.rangeId = view.range
     graph.emptyText = opts.emptyText
 
     local pad = themeSpace("md", 8)
@@ -2634,7 +2813,7 @@ local function buildGraph(container, opts)
     graph._plotGutter = axisGutter(pad, axisWidth)
     graph.plot = buildPlot(graph, {
         width = opts.plotWidth or PLOT_WIDTH, height = PLOT_HEIGHT,
-        color = opts.color,
+        color = opts.color, columns = opts.columns,
         leftInset = graph._plotGutter, rightInset = pad,
         point = { "TOPLEFT", graph, "TOPLEFT", graph._plotGutter, -top },
     })
@@ -2729,8 +2908,9 @@ local function reflowGraph(graph)
     local y = pad
 
     y = y + textHeight(graph.title, rowH)
-    if graph.scales ~= nil then
-        placeSpan(graph.scales, graph, 0, 0, y)
+    if graph.ranges ~= nil then
+        placeSpan(graph.ranges, graph, 0, 0, y)
+        layoutChips(graph.ranges)
         y = y + themeRow("nav", 24)
     end
 
@@ -2844,7 +3024,7 @@ local function buildSection(container, win)
     view.scrollCanvasWidth, view.scrollCanvasHeight = nil, nil
     view.scrollMax, view.scrollOffset = 0, nil
     view.columns = nil
-    view.scale = storedScale()
+    view.range = storedRange()
     view.plots = {}
     view.order = {}
     view.pending = {}
@@ -2935,15 +3115,15 @@ local function buildSection(container, win)
     local top = 3 * themeRow("nav", 24)
     surface.graph = buildGraph(surface, {
         id = "gold", titleText = goldTitleText, emptyText = goldEmptyText,
-        color = "accent", rider = true, headerRows = 1,
+        color = "accent", rider = true, headerRows = 1, columns = GOLD_PLOT_COLUMNS,
         height = PLOT_HEIGHT + 8 * themeRow("compact", 18),
         point = { { "TOPLEFT", surface, "TOPLEFT", 0, -top },
             { "TOPRIGHT", surface, "TOPRIGHT", -rightInset, -top } },
     })
     if surface.graph ~= nil then
-        surface.graph.scales = buildChips(surface.graph, themeSpace("md", 8)
+        surface.graph.ranges = buildChips(surface.graph, themeSpace("md", 8)
             + themeRow("compact", 18))
-        view.chips = surface.graph.scales
+        view.chips = surface.graph.ranges
         local record = newPlotRecord("gold", surface.graph.plot)
         record.graph = surface.graph
         view.plots.gold = record
@@ -2953,7 +3133,7 @@ local function buildSection(container, win)
     local netTop = top + PLOT_HEIGHT + 9 * themeRow("compact", 18)
     surface.netGraph = buildGraph(surface, {
         id = "net", titleText = netTitleText, emptyText = netEmptyText,
-        color = "accent.dim", headerRows = 0,
+        color = "accent.dim", headerRows = 0, columns = NET_PLOT_COLUMNS,
         height = PLOT_HEIGHT + 6 * themeRow("compact", 18),
         point = { { "TOPLEFT", surface, "TOPLEFT", 0, -netTop },
             { "TOPRIGHT", surface, "TOPRIGHT", -rightInset, -netTop } },

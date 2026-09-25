@@ -148,8 +148,8 @@ if BBB.IS_RETAIL and BBB.INTERFACE then return end
 --   * WoW Forever: three. Not four, because the desktop reads the whole account file
 --     under ONE parse budget (luaval.rs MAX_STREAMING_PARSE_BYTES, 64 MiB) and reads the
 --     scans last: measured on the production reader, the documented caps without scans
---     charge 30.2 MB of it and each packed 120,000-row sweep 9.6 MB, so three sweeps land
---     at 88.0 % and four at 102.3 % — past it, the oldest sweep would go unread on every
+--     charge 32.2 MB of it and each packed 120,000-row sweep 9.6 MB, so three sweeps land
+--     at 90.9 % and four at 105.2 % — past it, the oldest sweep would go unread on every
 --     pass. Three is both factions of one ruleset and one more.
 -- A flat Forever sweep weighs 480,000, past the three-sweep default; it is kept anyway,
 -- because PruneExports never evicts the just-written key (budget = max(configured,
@@ -1626,9 +1626,10 @@ end
 --     EXPORT_PACK_ROWS rows each (the last holds 1..that many), a row being five
 --     non-negative decimal integers joined by `,` and rows joined by `;` —
 --     "2589,5,12000,11000,3;4306,1,500,400,2" — beside `rowCount`, the listings in the
---     envelope (so a count never walks the text), and `packRows`, the chunk size it was
---     cut at. Written whenever the helper advertises a parser that reads it
---     (`BBB:HelperMaxSvSchema() >= BBB.SCAN_SV_SCHEMA_PACKED`).
+--     envelope (so a count never walks the text), `packRows`, the chunk size it was
+--     cut at, and `rowsDigest`, the tamper tripwire the helper recomputes (rule d1, at
+--     the packed writer below). Written whenever the helper advertises a parser that
+--     reads it (`BBB:HelperMaxSvSchema() >= BBB.SCAN_SV_SCHEMA_PACKED`).
 --   * FLAT (svSchema 2): `auctionsFlat`, a flat array of N*5 integers where
 --     auctionsFlat[5*(i-1)+k] is cell k of listing i. Written for a helper that never
 --     advertised the packed reader, byte for byte what every build since svSchema 2 wrote.
@@ -1744,17 +1745,70 @@ end
 -- 16-digit grammar, this file by its price bounds — which is what an overflow already
 -- is on the wire (a representability drop, never a hole). No shipped producer emits
 -- any of these: the extracts refuse malformed cells before a row is banked.
+--
+-- THE ROWS DIGEST, rule `d1` (docs/superpowers/specs/2026-09-25-scan-tamper-detection.md,
+-- "Scan digest"). A packed envelope carries `rowsDigest`, a dual-modulus fold of its
+-- chunk strings and its identity header, which the helper recomputes over what it
+-- decoded: a mismatch means the file was edited outside the game, and that envelope is
+-- not uploaded. It is a TRIPWIRE for a hand-edited file, not a signature — anyone who
+-- can edit the file can recompute it, and the server's tamper rules are the boundary.
+-- The fold is Bridge.lua's workflowPlanIdentity construction, so both halves stay below
+-- 2^31 and every intermediate is exact in a double on the PUC 5.1 client. Only the
+-- packed shape carries one: the flat shape is what an old helper reads, and no helper
+-- that reads flat checks a digest.
 local exportPackingOpen, newExportPacker, packExportEnvelope
 do
     local EXPORT_PACK_ROWS = 1000
     local EXPORT_PACK_PAIRS = 2000
-    local format, floor, concat = string.format, math.floor, table.concat
+    local format, floor, concat, byte = string.format, math.floor, table.concat, string.byte
     local ROW_FORMAT = "%.0f,%.0f,%.0f,%.0f,%.0f"
     local PAIR_FORMAT = "%.0f:%.0f"
 
     local function cell(v)
         if type(v) ~= "number" or v ~= v or v <= 0 then return 0 end
         return floor(v)
+    end
+
+    -- Fold every byte of `text` into rule d1's state and answer the new state. Eight
+    -- bytes a `string.byte` call into locals, as workflowPlanIdentity reads them: the
+    -- same h1/h2 as one call per byte, at about half the cost (Bridge.lua measured it),
+    -- and no table allocated per block.
+    local function foldBytes(h1, h2, text)
+        local length = #text
+        local i = 1
+        while i + 7 <= length do
+            local a, b, c, d, e, f, g, h = byte(text, i, i + 7)
+            h1 = (h1 * 31 + a) % 2147483647; h2 = (h2 * 131 + a) % 2147483629
+            h1 = (h1 * 31 + b) % 2147483647; h2 = (h2 * 131 + b) % 2147483629
+            h1 = (h1 * 31 + c) % 2147483647; h2 = (h2 * 131 + c) % 2147483629
+            h1 = (h1 * 31 + d) % 2147483647; h2 = (h2 * 131 + d) % 2147483629
+            h1 = (h1 * 31 + e) % 2147483647; h2 = (h2 * 131 + e) % 2147483629
+            h1 = (h1 * 31 + f) % 2147483647; h2 = (h2 * 131 + f) % 2147483629
+            h1 = (h1 * 31 + g) % 2147483647; h2 = (h2 * 131 + g) % 2147483629
+            h1 = (h1 * 31 + h) % 2147483647; h2 = (h2 * 131 + h) % 2147483629
+            i = i + 8
+        end
+        while i <= length do
+            local value = byte(text, i)
+            h1 = (h1 * 31 + value) % 2147483647
+            h2 = (h2 * 131 + value) % 2147483629
+            i = i + 1
+        end
+        return h1, h2
+    end
+
+    -- The header rule d1 folds after the chunks, spelled from the envelope's own fields:
+    -- a string field as itself or "" when it is absent or not a string, a number `%.0f`
+    -- (never `%d` or `tostring`, for the reasons the per-cell rule above gives), and
+    -- `complete` as "1" or "0". A number field that is not a number is "" too; StoreExport
+    -- never writes one, and the helper refuses such an envelope before any digest.
+    local function headerText(envelope)
+        local function text(v) return type(v) == "string" and v or "" end
+        local function number(v) return type(v) == "number" and format("%.0f", v) or "" end
+        return "|" .. text(envelope.region) .. "|" .. text(envelope.realm)
+            .. "|" .. text(envelope.faction) .. "|" .. text(envelope.gameVersion)
+            .. "|" .. text(envelope.scanType) .. "|" .. number(envelope.scannedAt)
+            .. "|" .. (envelope.complete and "1" or "0") .. "|" .. number(envelope.rowCount)
     end
 
     -- THE GATE: does this install's helper read the packed shape? Asked by StoreExport at
@@ -1775,28 +1829,51 @@ do
     -- inside the bounded turns it already runs and the store takes the finished chunks
     -- without a second pass. ONE SWEEP'S: nothing adds to it after `finish`, which is
     -- idempotent and hands over the very chunks the envelope then holds.
+    --
+    -- It folds each chunk into rule d1's state AS THE CHUNK CLOSES, so on the replicate
+    -- lane the digest's cost lands in the same bounded turn that formats the chunk's last
+    -- row rather than in the store's one call. A `;` is folded before every chunk after
+    -- the first, which makes the state the fold of the chunks joined by `;` — the same
+    -- bytes whatever the chunk size.
     newExportPacker = function()
         local chunks, pending, n, count = {}, {}, 0, 0
+        local h1, h2 = 0, 0
         local packer = {}
+        local function close()
+            local chunk = concat(pending, ";", 1, n)
+            if #chunks > 0 then
+                h1 = (h1 * 31 + 59) % 2147483647
+                h2 = (h2 * 131 + 59) % 2147483629
+            end
+            h1, h2 = foldBytes(h1, h2, chunk)
+            chunks[#chunks + 1] = chunk
+            n = 0
+        end
         function packer:add(itemId, quantity, unitBuyout, minBid, timeLeft)
             n = n + 1
             pending[n] = format(ROW_FORMAT, cell(itemId), cell(quantity), cell(unitBuyout),
                 cell(minBid), cell(timeLeft))
             count = count + 1
-            if n == EXPORT_PACK_ROWS then
-                chunks[#chunks + 1] = concat(pending, ";", 1, n)
-                n = 0
-            end
+            if n == EXPORT_PACK_ROWS then close() end
         end
         function packer:count()
             return count
         end
         function packer:finish()
-            if n > 0 then
-                chunks[#chunks + 1] = concat(pending, ";", 1, n)
-                n = 0
-            end
+            if n > 0 then close() end
             return chunks, count
+        end
+        -- Rule d1's state over the chunks `finish` hands over (0, 0 for none). Read it
+        -- after `finish`: before it, the pending rows are not folded yet.
+        function packer:digestState()
+            return h1, h2
+        end
+        -- The `rowsDigest` of an envelope holding this packer's chunks: the state above,
+        -- carried on through `envelope`'s header. The packer's own state is not moved,
+        -- so asking twice answers the same.
+        function packer:digest(envelope)
+            local d1, d2 = foldBytes(h1, h2, headerText(envelope))
+            return format("d1:%.0f:%.0f", d1, d2)
         end
         return packer
     end
@@ -1804,6 +1881,8 @@ do
     -- The rows StoreExport was handed, packed in one pass: the legacy lanes' path (they
     -- bank no packer), and the fallback for a packer that does not mirror its rows. A row
     -- that is not a table is five zeros holding its place, as it is in the flat array.
+    -- Answers the FINISHED packer, so the store reads its chunks and its digest from the
+    -- one object.
     local function packRows(rows)
         local packer = newExportPacker()
         if type(rows) == "table" then
@@ -1816,7 +1895,8 @@ do
                 end
             end
         end
-        return packer:finish()
+        packer:finish()
+        return packer
     end
 
     -- buildPriceSummary's map as chunk strings of `id:unit` pairs, in whatever order
@@ -1845,14 +1925,22 @@ do
     -- rows it was meant to mirror. The rows are the source of truth (they drive the
     -- keep-better comparison and the report), so a packer that disagrees is a defect made
     -- visible by a test, and the rows are packed here rather than stored short.
+    --
+    -- The digest comes from the SAME packer whose chunks the envelope stores, so it
+    -- describes exactly those bytes, and it is taken LAST: its header reads the
+    -- envelope's identity fields, which StoreExport's constructor set before this call,
+    -- and `rowCount`, set just above it.
     packExportEnvelope = function(envelope, rows, stats)
         local packer = stats and stats.packer
         local chunks, count
-        if type(packer) == "table" and type(packer.finish) == "function" then
+        if type(packer) == "table" and type(packer.finish) == "function"
+            and type(packer.digest) == "function"
+        then
             chunks, count = packer:finish()
         end
         if type(chunks) ~= "table" or count ~= #rows then
-            chunks, count = packRows(rows)
+            packer = packRows(rows)
+            chunks, count = packer:finish()
         end
         envelope.svSchema = BBB.SCAN_SV_SCHEMA_PACKED
         envelope.rowCount = count
@@ -1860,6 +1948,7 @@ do
         envelope.auctionsPacked = chunks
         envelope.priceSummaryPacked =
             packSummary(buildPriceSummary(rows, stats and stats.priceSummary))
+        envelope.rowsDigest = packer:digest(envelope)
     end
 end
 
@@ -9378,8 +9467,9 @@ function BBB:StoreExport(rows, region, stats)
     -- each costs): PACKED when this install's helper has advertised a parser that reads
     -- it, FLAT otherwise. The flat envelope is built by the SAME constructor, field for
     -- field, as every build since svSchema 2 built it, so a helper that never learned the
-    -- packed shape meets exactly the file it always read; the packed one takes that
-    -- envelope without its two flat fields and gains its own four below.
+    -- packed shape meets the file it always read, plus the build stamp below that it
+    -- skips; the packed one takes that envelope without its two flat fields and gains its
+    -- own five below.
     local envelope = {
         region = region,
         realm = realm,
@@ -9453,10 +9543,56 @@ function BBB:StoreExport(rows, region, stats)
         priceSummary = not packed and buildPriceSummary(rows, stats and stats.priceSummary)
             or nil,
     }
-    -- PACKED: svSchema 3, `rowCount`, `packRows`, `auctionsPacked` and
-    -- `priceSummaryPacked`, from the lane's own packer when it handed one that mirrors
-    -- these rows (the replicate lane packs as it banks), else packed from the rows here
-    -- in one pass (the legacy lanes, once per sweep).
+    -- THE CLIENT BUILD THAT READ THESE ROWS, from GetBuildInfo: its version string, build
+    -- and interface number. The helper compares them with the install the file came from
+    -- (the spec's C4, docs/superpowers/specs/2026-09-25-scan-tamper-detection.md), and a
+    -- contradiction stops the envelope — a tripwire for a scan copied in from another
+    -- client, not proof of anything. Each is written only when it is the shape a real
+    -- client answers (a dotted three-part version of at most 16 characters; a build and
+    -- an interface that are integers in 1..2^31-1), and a missing, throwing or junk
+    -- answer omits the key rather than guessing: an envelope without it uploads as an
+    -- older addon's does.
+    --
+    -- SCALARS, not a nested table, on BOTH shapes, and assigned after the constructor so
+    -- the fields above keep the order they have always been built in. Every helper that
+    -- reads either shape skips a key it does not name (savedvars.rs parse_scan_cursor's
+    -- catch-all arm, there since the flat reader shipped; `resumable` and `seen` already
+    -- ride past it). Their cost, with the packed shape's `rowsDigest`: four key literals
+    -- once per file, one distinct digest string per envelope, and three build values
+    -- every envelope one client build writes shares — at most ~1,000 constant-table slots
+    -- even at 250 envelopes (the helper's read cap), under 0.4 % of MAXARG_Bx, and eight
+    -- parser values an envelope against 8,000,000. Like the three local-only scalars
+    -- above, they are not the per-row quantity the row-budget header bounds. The budget
+    -- model (tests/support/savedvars_budget.lua) bills all four on ceilings 2 and 3 —
+    -- SCAN_ENVELOPE_SCALARS and PACKED_ENVELOPE_SCALARS count them, and the desktop's
+    -- parity file writes them — while its measured slot and instruction terms predate
+    -- them, and the 85 % gate's headroom covers the literals above.
+    local buildRead, clientVersion, clientBuild, _, clientInterface =
+        BBB.ClientCallAll(_G.GetBuildInfo)
+    if not buildRead then clientVersion, clientBuild, clientInterface = nil, nil, nil end
+    if type(clientVersion) ~= "string" or #clientVersion > 16
+        or not clientVersion:find("^%d+%.%d+%.%d+$")
+    then
+        clientVersion = nil
+    end
+    clientBuild, clientInterface = tonumber(clientBuild), tonumber(clientInterface)
+    if not (clientBuild and clientBuild >= 1 and clientBuild <= 2147483647
+        and clientBuild == math.floor(clientBuild))
+    then
+        clientBuild = nil
+    end
+    if not (clientInterface and clientInterface >= 1 and clientInterface <= 2147483647
+        and clientInterface == math.floor(clientInterface))
+    then
+        clientInterface = nil
+    end
+    envelope.clientVersion = clientVersion
+    envelope.clientBuild = clientBuild
+    envelope.clientInterface = clientInterface
+    -- PACKED: svSchema 3, `rowCount`, `packRows`, `auctionsPacked`,
+    -- `priceSummaryPacked` and `rowsDigest`, from the lane's own packer when it handed one
+    -- that mirrors these rows (the replicate lane packs as it banks), else packed from the
+    -- rows here in one pass (the legacy lanes, once per sweep).
     if packed then packExportEnvelope(envelope, rows, stats) end
     exports[key] = envelope
     -- Not on disk until the next flush, which is what the prune's order reads.
@@ -9502,9 +9638,11 @@ BBB.ScanRecords.maxRows = scanMaxRows
 BBB.ScanRecords.packing = exportPackingOpen
 
 -- A packer for one visit's rows (`:add(itemId, quantity, unitBuyout, minBid, timeLeft)`,
--- `:count()`, `:finish()`), or nil when the gate is closed. A lane that banks rows one
--- at a time adds each as it banks it and hands the packer to `store`, which then takes
--- the finished chunks instead of packing the whole market again inside one call.
+-- `:count()`, `:finish()`, and rule d1's `:digestState()` and `:digest(envelope)`), or
+-- nil when the gate is closed. A lane that banks rows one at a time adds each as it
+-- banks it and hands the packer to `store`, which then takes the finished chunks — and
+-- the digest folded as each closed — instead of packing the whole market again inside
+-- one call.
 function BBB.ScanRecords.newPacker()
     if not exportPackingOpen() then return nil end
     return newExportPacker()

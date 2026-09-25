@@ -219,7 +219,7 @@ local function noticeLaneClosed(self)
     consentNoticeSaid = true
     self:Print(BBB.LocaleLabel("CMD_PROFESSIONS_NO_CONSENT",
         "your profession recipes are not being shared — turn profession sync on in"
-        .. " the desktop app to use the crafting queue on bootybaybroker.com"))
+        .. " the desktop app to use the crafting queue"))
 end
 
 -- ── Reading the client without trusting it ──────────────────────────────────

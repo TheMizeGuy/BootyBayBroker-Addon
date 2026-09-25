@@ -2650,7 +2650,7 @@ end
 --      the two never overlap, because a mail cannot be staged and collected at once.
 --
 -- ONE CONFIRMATION PER MAIL IS THE SHIPPED GRANULARITY, and its cost is stated
--- rather than hidden: clearing a fifty-mail inbox is fifty presses. Whether a client
+-- rather than hidden: clearing an inbox is one press per mail. Whether a client
 -- would accept a walk that advanced itself is a live-evidence question about the
 -- take calls' hardware-event status, not a design one; until the owner's in-client
 -- checklist converts it, an inbox update SETTLES the last take and RE-DERIVES the
@@ -2666,9 +2666,13 @@ end
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 
--- How many mails the walk will enumerate. The client itself holds at most fifty of
--- a character's mails, so this is that ceiling rather than a policy.
-BBB.MAIL_COLLECT_MAX_ROWS = BBB.MAIL_COLLECT_MAX_ROWS or 50
+-- How many mails the walk will enumerate: the most a client holds, so this is that
+-- ceiling rather than a policy. The legacy mail frame holds fifty of a character's
+-- mails and the modern engine's (Retail, WoW Forever) a hundred — `MAX_INBOX_SIZE` in
+-- Blizzard's MailFrame.lua on the live and forever branches — and `Mail.lua`'s
+-- `MAIL_MAX_MAILS` is the same number for the same reason. At fifty, the second half
+-- of a modern mailbox had no row to arm and no press to take it.
+BBB.MAIL_COLLECT_MAX_ROWS = BBB.MAIL_COLLECT_MAX_ROWS or 100
 
 -- The attachment index range the per-attachment call accepts, and therefore the
 -- bound on the slot probe. Sixteen is the documented receive limit; it is a LOOP
@@ -2815,9 +2819,12 @@ end
 --- What one confirmation costs, stated on the surface rather than hidden. The
 --- escalation that settled this granularity asked for the cost to be visible, and
 --- the honest form of that is a sentence the player reads before the fiftieth press.
+--- It states the cost PER MAIL and names no mailbox size: a full inbox is fifty mails
+--- on the legacy clients and a hundred on the modern engine (MAIL_COLLECT_MAX_ROWS),
+--- so a sentence carrying either number was wrong on the other.
 function BBB:MailCollectCostText()
     return label("MAIL_COLLECT_COST",
-        "one press collects one whole mail — a full mailbox is fifty presses")
+        "one press collects one whole mail — each mail is its own press")
 end
 
 --- The sentence a payment-on-delivery confirmation carries beside its charge. The
@@ -2943,7 +2950,7 @@ local function enumerate()
     local held = inboxHeld()
     if held == nil then return {} end
     local cap = math.max(0, math.min(held,
-        math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ROWS) or 50)))
+        math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ROWS) or 100)))
     local rows, seen, family = {}, {}, {}
     for index = 1, cap do
         local header = headerAt(index)
@@ -3924,7 +3931,7 @@ function BBB:MailCollectState()
         evidenceFull = capacity,
         outcome = collectLast and collectLast.outcome or nil,
         lastRefusal = collectRefusal and collectRefusal.reason or nil,
-        maxRows = math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ROWS) or 50),
+        maxRows = math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ROWS) or 100),
         maxAttachments = math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ATTACHMENTS) or 16),
     }
 end

@@ -1,5 +1,5 @@
--- Mail.lua — captures the copper sitting in this character's mailbox, and observes
--- the auction-house INVOICES that mailbox carries.
+-- Mail.lua — captures the copper AND the items sitting in this character's mailbox,
+-- and observes the auction-house INVOICES that mailbox carries.
 --
 -- The sold->collected window is the one interval in which a seller's value is
 -- invisible to every lane at once (#325). The owned-auction row DROPS OUT of the
@@ -10,13 +10,22 @@
 -- at minimum and a returned mail sits for thirty days, so an active seller's recorded
 -- net worth is simply wrong for most of the time they are playing.
 --
--- This file closes the GOLD half of that hole. Mail ITEMS are the same scope question
--- #173 already parks — is `inventory` the bag contents, or every auctionable thing the
--- character holds? — and answering it inside a bug fix would settle a product question
--- by accident, which this project refuses to do elsewhere. So `GetInboxItem` is not
--- read here at all and the sold->collected hole in the ITEM record is left open and
--- named rather than half-closed. Mail gold carries no such question: it is unarguably
--- the player's money, and its absence makes one number — net worth — plainly wrong.
+-- This file closes BOTH halves of that hole. The gold half came first (#325); the ITEM
+-- half was parked as #173's scope question and then deferred by conductor ruling
+-- ESC-04, until the owner answered it on 2026-09-25: asked whether items and gold
+-- sitting in the mailbox should count in the character's inventory and totals the way
+-- TSM counts them, the answer was "Yes, track mail contents". So the sweep below also
+-- reads every attachment slot of every mail it walks (`GetInboxItem`) and banks what
+-- it found as `entry.mail` — see THE ATTACHMENT PASS below for what counts and what
+-- does not.
+--
+-- THE ITEM READING IS LOCAL. It feeds `/bbb characters`, Locations.lua's `mail` block
+-- (and through it the crafting bill of materials) and the helper's own Characters
+-- page; it is never uploaded. The ingest contract says mail-attachment items are not
+-- collected and the server resolves the `mail` location as not collected, so the
+-- helper sends the `mail` location block exactly as it always has
+-- (desktop/src-tauri/src/savedvars_locations.rs) and the characters upload carries no
+-- field for it.
 --
 -- THE INVOICE PASS, AND WHY IT LIVES HERE RATHER THAN IN Ledger.lua. An auction-house
 -- invoice is the one client-side source that says "this was a sale, for this much,
@@ -26,7 +35,7 @@
 -- call per mail, on a tuple the header read already returned, inside the same 0.5 s
 -- leading-edge throttle and behind the same single `MAIL_INBOX_UPDATE` registration.
 -- A second observer would have to register that event again, or re-walk the same
--- fifty mails inside the window the mail UI is rebuilding.
+-- hundred mails inside the window the mail UI is rebuilding.
 --
 -- ONE OBSERVER, TWO SEAMS THAT WIRE IT. The walk is wired by `BBB:InitMail`, which
 -- Core runs under either gold arm, and by `BBB:InitMailInvoices`, the ledger's own
@@ -83,35 +92,65 @@
 --   mailGold          — copper summed over the mails the client answered for
 --   mailGoldAt        — when that sum was read (omitted on a clockless client)
 --   mailGoldTruncated — the sum does NOT cover every mail this character holds
+-- and the item reading is ONE sub-table beside them, because it is rows:
+--   mail = { at, truncated, items = { {itemId, count}, ... } }
+--   at        — when the inbox was read: the same stamp as mailGoldAt, so the two
+--               readings of one sweep cost the file one literal (omitted when clockless)
+--   truncated — the items do NOT cover every attachment this character holds: the
+--               gold sum's own three causes, or an attachment that would not answer, or
+--               the MAIL_ITEMS_MAX cap. Always written, like mailGoldTruncated
+--   items     — one row per distinct item id, stacks merged, cash-on-delivery excluded
 --
 -- CONSENT: mail gold IS gold, so it rides the gold tier — EnsureCharacterEntry(true),
 -- exactly as Gold.lua does — and that gate sits at the WRITE, not at the wiring: a
 -- sweep the ledger's arm drove on a client that granted no gold tier walks, files its
 -- invoices and writes no gold record at all.
--- What is stored is a copper amount and a stamp: no sender, no subject, no item, no
--- attachment — the same identity + gold + timestamp shape the local-only tier is
--- defined as. Neither ApplyCollectionPolicy's downgrade loop nor
--- EnsureCharacterEntry's else-arm clears these three, and both say so out loud beside
+-- What the gold trio stores is a copper amount and a stamp: no sender, no subject, no
+-- item, no attachment — the same identity + gold + timestamp shape the local-only tier
+-- is defined as. Neither ApplyCollectionPolicy's downgrade loop nor
+-- EnsureCharacterEntry's else-arm clears those three, and both say so out loud beside
 -- the fields they DO clear, so the treatment cannot be read as an oversight.
+-- Mail ITEMS are inventory, not gold, so `mail` rides the FULL characters grant the way
+-- Inventory.lua's rows do: written only when CharacterCollectionAllowed holds, and
+-- cleared by both of those paths with `inventory` and `auctions`. No sender, subject or
+-- mail identity is stored with them — a row is an item id and a count.
 
 local ADDON_NAME, BBB = ...
 
 -- Smallest gap between two full inbox sweeps while the mailbox is open, and a mirror
 -- of Inventory.lua's BANK_RESCAN_THROTTLE for the same reason: MAIL_INBOX_UPDATE
 -- coalesces ONE change, not a burst of them, so a player emptying a full mailbox fires
--- it once per mail collected. Fifty header reads per firing across fifty firings is
--- 2,500 client calls inside the few seconds the mail UI is itself rebuilding. Short
+-- it once per mail collected. A hundred header reads per firing across a hundred
+-- firings is 10,000 client calls inside the few seconds the mail UI is itself
+-- rebuilding. Short
 -- enough that a single collected mail still re-reads within the visit, long enough
 -- that a machine-speed "collect all" collapses into a handful of sweeps.
 BBB.MAIL_RESCAN_THROTTLE = BBB.MAIL_RESCAN_THROTTLE or 0.5 -- seconds
 
--- Hard ceiling on how many mails one sweep will walk. The server sends at most 50, so
--- this is never reached on a healthy client — it exists because `numItems` is a LIVE
--- client read feeding a `for` bound, and this file's whole doctrine is that a client
--- answer is evidence rather than truth. A garbage answer must cost a bounded walk and
--- an honest `truncated`, not a spin inside an event handler that swallows nothing
--- because nothing raises.
-BBB.MAIL_MAX_MAILS = BBB.MAIL_MAX_MAILS or 50
+-- Hard ceiling on how many mails one sweep will walk, and the size of the LARGEST
+-- inbox a client holds: the legacy mail frame (Vanilla, TBC, MoP Classic) holds at
+-- most the 50 mails the server sends, while the modern engine's — Retail and WoW
+-- Forever — holds up to 100 (`MAX_INBOX_SIZE` in Blizzard's MailFrame.lua on the live
+-- and forever branches, which keeps calling CheckInbox until it does). It was 50 on
+-- every client once, and on the modern ones that left mails 51 to 100 out of the gold
+-- sum and out of the invoice pass while marking a mailbox the client had shown in
+-- full as a slice. So a healthy client never reaches this; it exists because
+-- `numItems` is a LIVE client read feeding a `for` bound, and this file's whole
+-- doctrine is that a client answer is evidence rather than truth. A garbage answer
+-- must cost a bounded walk and an honest `truncated`, not a spin inside an event
+-- handler that swallows nothing because nothing raises.
+BBB.MAIL_MAX_MAILS = BBB.MAIL_MAX_MAILS or 100
+
+-- Distinct items one character's MAILBOX reading may keep (`entry.mail.items`, one row
+-- per item id, stacks merged). A budget term, billed per character in Collectors.lua's
+-- AGGREGATE BUDGET block: 120 characters at this cap are 180,960 parser values, and the
+-- rows are what the helper retains of them on every read of the account file, beside the
+-- three WoW Forever sweeps its parse budget is sized for. The structural bound is the
+-- inbox times its attachment slots (100 x 16 on the modern clients), and a mailbox that
+-- holds that many DIFFERENT items is not one anybody keeps: returned auctions are one
+-- stack a mail and posted materials repeat. Past the cap the reading keeps the first
+-- items it met and says `truncated`, which is the honest word for a slice.
+BBB.MAIL_ITEMS_MAX = BBB.MAIL_ITEMS_MAX or 500
 
 -- The wire's own ceiling for a copper amount: `Copper` is a non-negative SAFE integer
 -- on both readers, so a cell (or a sum) at or past 2^53 is a value no consumer accepts
@@ -215,6 +254,11 @@ end
 --   mailOpen    — the mailbox frame is open, so the inbox is readable. A BELIEF, not
 --                 an observation: only MAIL_CLOSED and PLAYER_ENTERING_WORLD retract
 --                 it, and InitMail refuses to inherit it across a re-init.
+--   inboxVouched — a MAIL_INBOX_UPDATE has landed since this visit's MAIL_SHOW, so the
+--                 client has built the list. The two SECONDARY rescan triggers (a take,
+--                 return or delete reported by MAIL_SUCCESS or CLOSE_INBOX_ITEM) sweep
+--                 only behind it: MAIL_INBOX_UPDATE is the vouching event this lane
+--                 has, and an echo arriving before it must not read the unanswered list.
 --   rescanAt    — nowSeconds() of the last sweep the throttle bounds. Stamped on the
 --                 ATTEMPT, successful or not: a sweep that ends in a trust bail cost
 --                 the same client calls. Cleared per visit by OnMailShow, so the
@@ -238,6 +282,7 @@ local function freshState(owner)
     return {
         owner = owner,
         mailOpen = false,
+        inboxVouched = false,
         rescanAt = nil,
         rescanArmed = false,
         invoicePresent = nil,
@@ -273,7 +318,7 @@ end
 -- A COPPER amount the client just answered with. Gold.lua's CaptureGold rule, plus the
 -- two clauses a SUM needs that a single balance does not:
 --   * INTEGRALITY. GetMoney answers an integer and CaptureGold can take that on trust;
---     here up to fifty cells are added together, so one fractional answer poisons a
+--     here up to a hundred cells are added together, so one fractional answer poisons a
 --     total that the wire (`Copper` = non-negative safe integer) then refuses — and a
 --     refused FIELD is silent where a refused record at least disappears visibly.
 --   * A CEILING. `tonumber` accepts 1e300, which is finite and passes every other
@@ -285,6 +330,201 @@ local function readCopper(value)
     if not c or c ~= c or c < 0 or c >= MAX_COPPER then return nil end
     if c ~= math.floor(c) then return nil end
     return c
+end
+
+-- ── The attachment pass ─────────────────────────────────────────────────────
+--
+-- The item half of the sweep (the owner's 2026-09-25 answer, header above), and a
+-- PASSENGER on the same walk for the reason the invoice pass is one: the mails are
+-- already being walked inside one throttled sweep, so reading their attachment slots
+-- there costs no second walk and no second event registration.
+--
+-- WHAT COUNTS. Every attachment of every mail whose header answered, EXCEPT:
+--   * a CASH-ON-DELIVERY mail's. Its attachments are not the player's until the
+--     charge is paid, and the charge is paid BY taking them (the take call settles it;
+--     Blizzard's COD_CONFIRMATION dialog is only its own UI in front of that call). It
+--     is detected the way Blizzard's own inbox detects it — the header's sixth return,
+--     `CODAmount`, above zero (MailFrame.lua's InboxFrame_Update and OpenMail_Update on
+--     the forever and classic branches, `if CODAmount > 0`) — which is the same cell
+--     the gold sum already skips the mail's copper on. A skipped COD mail is the
+--     reading's DESIGN, not a hole in it, so it never marks the reading truncated.
+--   * a CURRENCY attachment (`isCurrency`, the seventh return). Its id is a currency
+--     id, not an item id, and counting it would put a stranger's item under the
+--     number.
+-- A returned mail's attachments DO count: a returned or expired auction is the
+-- player's own stock coming home, which is exactly the item a seller is missing.
+--
+-- HOW A SLOT IS READ. `GetInboxItem(index, slot)` answers `name, itemID, texture,
+-- count, quality, canUse, isCurrency` on every branch (Blizzard's OpenMail_Update, the
+-- forever and classic MailFrame.lua), and Blizzard probes each slot with
+-- `HasInboxItem(index, slot)` first, over `ATTACHMENTS_MAX_RECEIVE` slots (16 on every
+-- branch). The same here, feature-detected and pcall'd: HasInboxItem answering false
+-- is an empty slot and costs no read; where it is absent the read itself decides.
+-- The id comes from the read's `itemID`, and only where that is missing from
+-- `GetInboxItemLink` (the capability matrix's [H] getter) through Containers.lua's link
+-- parser. A slot that is occupied and names nothing — the item's data not cached yet,
+-- a count out of contract — is not a zero: the reading is marked truncated and the
+-- slot is not guessed at.
+--
+-- BOUNDED THREE WAYS: the mail walk by MAIL_MAX_MAILS, the slots by the published
+-- receive maximum clamped to 16, and — per mail — by the header's own `itemCount`,
+-- which ends the slot walk once that many attachments were seen, so an ordinary mail
+-- with one returned auction costs one read rather than sixteen. The rows by
+-- MAIL_ITEMS_MAX distinct items.
+local MAX_ATTACHMENT_SLOTS = 16
+
+-- The item id and count bounds the stored rows are held to: the wire's INT4, which is
+-- what the helper's reader (savedvars.rs) and every other stored item row in this addon
+-- admit. A merged count is CLAMPED there rather than wrapped, Locations.lua's rule.
+local MAX_ITEM_CELL = 2147483647
+
+-- A cell that must be a positive whole number in the INT4 range, or nil.
+local function itemCell(value)
+    local n = tonumber(value)
+    if not n or n ~= n or n < 1 or n > MAX_ITEM_CELL or n ~= math.floor(n) then return nil end
+    return n
+end
+
+-- The slots a mail is walked over: the client's own receive maximum where it publishes
+-- a usable one, never more than 16, and 16 where it publishes nothing — the minimum of
+-- the two, as spec 07's ATTACHMENTS_MAX_RECEIVE row states.
+local function attachmentSlots()
+    local published = tonumber(_G.ATTACHMENTS_MAX_RECEIVE)
+    if published and published == published and published >= 1
+        and published == math.floor(published) then
+        return math.min(published, MAX_ATTACHMENT_SLOTS)
+    end
+    return MAX_ATTACHMENT_SLOTS
+end
+
+-- Everything one sweep's attachment pass needs, or nil when this client publishes no
+-- attachment reader — in which case the sweep writes no item reading at all, and a
+-- stored one stands: a client that cannot say what is in the mail has not said
+-- "nothing".
+local function openAttachmentPass()
+    if type(_G.GetInboxItem) ~= "function" then return nil end
+    return {
+        slots = attachmentSlots(),
+        cap = math.max(0, math.floor(BBB.StoredBound(BBB.MAIL_ITEMS_MAX, 500))),
+        counts = {},
+        order = {},
+        -- The reading does not cover every attachment the walk met.
+        partial = false,
+        -- A client that raises on one slot raises on them all, so the first raise
+        -- disarms the rest of the walk, the invoice pass's rule.
+        readable = true,
+    }
+end
+
+-- The item id a link names, through Containers.lua's parser, or nil.
+local function linkedItemId(index, slot)
+    local getter = _G.GetInboxItemLink
+    if type(getter) ~= "function" then return nil end
+    local ok, link = pcall(getter, index, slot)
+    if not ok or type(link) ~= "string" then return nil end
+    local containers = BBB.Containers
+    if type(containers) ~= "table" or type(containers.ParseItemLink) ~= "function" then
+        return nil
+    end
+    local parsed, itemId = pcall(containers.ParseItemLink, link)
+    if not parsed then return nil end
+    return itemCell(itemId)
+end
+
+-- One slot's reading: "empty", "raised", "currency", "unnamed", or "item" with its id
+-- and count.
+local function readAttachment(index, slot)
+    local probe = _G.HasInboxItem
+    local occupied = nil
+    if type(probe) == "function" then
+        local ok, has = pcall(probe, index, slot)
+        if ok and has == false then return "empty" end
+        if ok and has then occupied = true end
+    end
+    local ok, name, itemID, _, count, _, _, isCurrency =
+        BBB.ClientCallAll(_G.GetInboxItem, index, slot)
+    if not ok then return "raised" end
+    if name == nil and itemID == nil and count == nil then
+        -- Nothing answered. An empty slot where the probe could not say otherwise; an
+        -- occupied one the client has not resolved yet where it said there was an item.
+        return occupied and "unnamed" or "empty"
+    end
+    if isCurrency then return "currency" end
+    local id = itemCell(itemID) or linkedItemId(index, slot)
+    local n = itemCell(count)
+    if not id or not n then return "unnamed" end
+    return "item", id, n
+end
+
+-- Merge one attachment into the reading, clamped rather than wrapped. A new id past
+-- the cap is a slice the reading states, never a silent drop.
+local function addMailItem(pass, id, n)
+    local held = pass.counts[id]
+    if held then
+        pass.counts[id] = math.min(held + n, MAX_ITEM_CELL)
+        return
+    end
+    if #pass.order >= pass.cap then
+        pass.partial = true
+        return
+    end
+    pass.counts[id] = n
+    pass.order[#pass.order + 1] = id
+end
+
+-- Walk one mail's slots. Called only for a mail whose header answered and whose
+-- CODAmount is zero.
+local function observeAttachments(pass, index, rawItemCount)
+    if not pass.readable then
+        pass.partial = true
+        return
+    end
+    local want = readCount(rawItemCount)
+    if want == 0 then return end
+    local seen = 0
+    for slot = 1, pass.slots do
+        if want and seen >= want then break end
+        local kind, id, n = readAttachment(index, slot)
+        if kind == "raised" then
+            pass.readable = false
+            pass.partial = true
+            return
+        end
+        if kind ~= "empty" then
+            seen = seen + 1
+            if kind == "item" then
+                addMailItem(pass, id, n)
+            elseif kind == "unnamed" then
+                pass.partial = true
+            end
+        end
+    end
+    -- The header counted attachments the slots did not show: the reading is a slice.
+    if want and seen < want then pass.partial = true end
+end
+
+-- The reading's rows, in the order the walk met each item.
+local function attachmentRows(pass)
+    local rows = {}
+    for i, id in ipairs(pass.order) do rows[i] = { id, pass.counts[id] } end
+    return rows
+end
+
+-- Whether the FULL characters grant holds for the region this client uploads under:
+-- the predicate EnsureCharacterEntry decides `inventory` on, asked through the same two
+-- accessors. Feature-detected and pcall'd like every other cross-file read here, and
+-- false for anything but a readable yes, because the item reading is the one half of
+-- this sweep the local-only gold tier does not cover.
+local function fullCollection(self)
+    if type(self.GetUploadRegionKey) ~= "function"
+        or type(self.CharacterCollectionAllowed) ~= "function" then
+        return false
+    end
+    local ok, region = pcall(self.GetUploadRegionKey, self)
+    if not ok or not region then return false end
+    local allowed
+    ok, allowed = pcall(self.CharacterCollectionAllowed, self, region)
+    return ok and allowed and true or false
 end
 
 -- ── The invoice pass ────────────────────────────────────────────────────────
@@ -376,7 +616,7 @@ end
 -- accessors answer nothing between LOADING_SCREEN_ENABLED and LOADING_SCREEN_DISABLED,
 -- and a sale keyed under a blank realm is worse than a sale observed one sweep later.
 --
--- The SERVER clock is read here rather than per mail (one call, not fifty) and a nil is
+-- The SERVER clock is read here rather than per mail (one call, not a hundred) and a nil is
 -- carried rather than bailed on: a client with no `GetServerTime` still has to COUNT
 -- the invoices it could not key, which is what the footer and `/bbb probe` show.
 local function openInvoicePass(self)
@@ -412,7 +652,7 @@ local function openInvoicePass(self)
         characterName = characterName,
         serverNow = serverNow,
         -- A client that refuses ONE invoice read refuses them all, so the first raise
-        -- disarms the rest of the walk: fifty throwing pcalls inside the mail UI's own
+        -- disarms the rest of the walk: a hundred throwing pcalls inside the mail UI's own
         -- rebuild buy nothing that the first one did not already say.
         readable = true,
         -- The sweep did not cover every mail FOR INVOICE PURPOSES. A separate fact
@@ -498,13 +738,19 @@ local function observeInvoice(self, pass, index, sender, subject, attachedMoney,
     -- mail nor retired while it sits in the inbox, and where it holds none it mints no
     -- ordinal, so the mails beside it are numbered as though it were not there. It is
     -- never BOOKED here.
+    --
+    -- The money the claim is asked about is `bid`, the AMOUNT PAID — what Blizzard's
+    -- own buyer invoice shows on every branch. Never `buyout`: on WoW Forever a
+    -- stackable's buyer invoice carries its COUNT in that cell (two Light Leather:
+    -- bid 198, buyout 2), so no guided purchase ever matched and this lane booked
+    -- its invoice a second time.
     local claimed = false
     if invoice.invoiceType == "buyer" then
         claimed = addonAnswer(self, "AHBuyClaimsInvoice", {
             invoiceType = invoice.invoiceType,
             itemName = invoice.itemName,
             count = readCount(invoice.count),
-            buyout = readCopper(invoice.buyout),
+            bid = readCopper(invoice.bid),
             sender = sender,
             subject = subject,
         }) == true
@@ -564,7 +810,7 @@ local function observeInvoice(self, pass, index, sender, subject, attachedMoney,
         claimed = claimed,
         details = {
             -- No `itemId`: resolving one in game means a linear scan of a name index
-            -- keyed BY id, up to fifty times per sweep inside the mail UI's own rebuild.
+            -- keyed BY id, up to a hundred times per sweep inside the mail UI's own rebuild.
             -- The server catalogue resolves it, which it must already for the null-id
             -- path.
             itemName = componentText(invoice.itemName, MAX_INVOICE_ITEM_NAME_BYTES),
@@ -622,7 +868,7 @@ end
 -- it is RETIRED — but only when this sweep covered every mail. A truncated, refused or
 -- partial sweep hides mails it was not handed, so its absences are not evidence and
 -- carry forward instead. The cost of that caution lands on the permanently truncated
--- mailbox (more mail than the fifty the client holds), where nothing retires and the
+-- mailbox (more mail than the client holds), where nothing retires and the
 -- collect-then-arrive case still books the second sale only after a sweep that sees
 -- the whole inbox; a sale booked twice would be the worse error.
 local function resolveInvoiceIdentities(self, pass)
@@ -745,7 +991,7 @@ end
 -- Deferred to here rather than emitted inside the walk because both halves need the
 -- WHOLE sweep: identity is matched across every mail of it, and `inboxTruncated` is
 -- not known until it ends. Truncation is a coverage fact on the row and never an
--- identity one: a seller holding more than the fifty mails the server sends is
+-- identity one: a seller holding more mail than the client holds (MAIL_MAX_MAILS) is
 -- permanently truncated, and a design that only booked on a complete sweep would never
 -- book another sale for them.
 --
@@ -800,9 +1046,10 @@ end
 local function sweepInbox(self, atClose)
     -- GetInboxNumItems answers `numItems, totalItems`
     -- (warcraft.wiki.gg/wiki/API_GetInboxNumItems). The first is how many mails the
-    -- CLIENT holds, capped at the 50 the server sends; the second is how many the
-    -- character actually has. Through ClientCallAll because the answer this lane needs
-    -- is BOTH returns, and because absent, non-callable and raising must all read alike
+    -- CLIENT holds — at most 50 on the legacy clients, 100 on the modern engine (see
+    -- MAIL_MAX_MAILS) — and the second is how many the character actually has.
+    -- Through ClientCallAll because the answer this lane needs is BOTH returns, and
+    -- because absent, non-callable and raising must all read alike
     -- — the rule Constants.lua states and OwnedAuctions.lua's owner count already
     -- follows.
     local ok, rawNum, rawTotal = BBB.ClientCallAll(_G.GetInboxNumItems)
@@ -828,17 +1075,19 @@ local function sweepInbox(self, atClose)
     if atClose and n == 0 then return end
 
     -- Bounded walk (see MAIL_MAX_MAILS). Read ONCE through StoredBound, the form every
-    -- ceiling in this addon takes: the `or 50` default runs at THIS file's load and
+    -- ceiling in this addon takes: the `or 100` default runs at THIS file's load and
     -- AppData.lua — desktop-written, executed as ordinary addon Lua — loads after it,
     -- so a later assignment survives it. max(0, …) admits an explicit 0 as "walk
     -- nothing", which the wholesale-refusal gate below then reads as a refused sweep.
-    local cap = math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 50))
+    local cap = math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 100))
     local walk = math.min(n, cap)
 
     -- The invoice pass's per-sweep context, or nil when this sweep observes nothing.
     -- Opened HERE — after the three cheap refusals above and before the walk — so a
     -- sweep that is going to read nothing spends none of its client calls.
     local invoices = openInvoicePass(self)
+    -- The attachment pass's, likewise, or nil on a client with no attachment reader.
+    local attachments = openAttachmentPass()
 
     local copper = 0
     local read, refused = 0, 0
@@ -884,12 +1133,14 @@ local function sweepInbox(self, atClose)
         elseif cod > 0 then
             -- A COD mail holds an attachment the player has NOT paid for. Whatever
             -- copper rides with it is not theirs until they pay, so the mail is skipped
-            -- whole — but the header ANSWERED, so it counts as read: an inbox of
-            -- nothing but COD mail is a successful read summing to zero, not a refusal.
+            -- whole — its copper AND its attachments — but the header ANSWERED, so it
+            -- counts as read: an inbox of nothing but COD mail is a successful read
+            -- summing to zero, not a refusal.
             read = read + 1
         else
             read = read + 1
             copper = copper + money
+            if attachments then observeAttachments(attachments, i, rawItemCount) end
         end
         -- The invoice pass, on the mails whose header answered — including the COD ones,
         -- whose copper is not the player's but whose invoice, if any, is still evidence
@@ -908,9 +1159,10 @@ local function sweepInbox(self, atClose)
 
     -- Does this sum cover the character's mail? THREE readings of one fact, deliberately
     -- collapsed into one boolean because the consumer's question is singular:
-    --   n < total     — the client holds fewer mails than the character has. The 50-mail
-    --                   send cap is the ordinary cause and it is not rare: a hoarder's
-    --                   mailbox is permanently in this state.
+    --   n < total     — the client holds fewer mails than the character has. The
+    --                   client's own inbox size (50 legacy, 100 modern) is the ordinary
+    --                   cause and it is not rare: a hoarder's mailbox is permanently in
+    --                   this state.
     --   walk < n      — MAIL_MAX_MAILS cut the walk short of what the client offered.
     --   refused > 0   — at least one header would not answer.
     -- Over-declaring a slice costs a reader caution; under-declaring one is the silent
@@ -932,13 +1184,20 @@ local function sweepInbox(self, atClose)
     -- Gate three: the client answered for the mailbox but not for a single mail in it.
     -- That is a shape change or a wholesale refusal, not an empty inbox — the twin of
     -- scanBankIntoCache's `kept == 0 and scrubbed > 0`, and the previous record is the
-    -- better one.
+    -- better one. It guards both readings: no mail answered means no attachment was read.
     if n > 0 and read == 0 then return end
     -- A sum that left the wire's domain, which one absurd-but-finite cell can do even
     -- though every cell passed its own ceiling. Refuse rather than store: an
     -- out-of-contract field is dropped silently by the desktop, so storing it destroys
-    -- the last known good value and reports nothing.
-    if copper >= MAX_COPPER then return end
+    -- the last known good value and reports nothing. It refuses the GOLD reading only;
+    -- the item reading beside it says nothing about copper.
+    local writeGold = copper < MAX_COPPER
+    -- The item reading is inventory, so it is written only under the FULL characters
+    -- grant — the gate Inventory.lua's rows take through EnsureCharacterEntry(), asked
+    -- here directly because the upsert below is the gold tier's — and only where the
+    -- client could read attachments at all.
+    local writeItems = attachments ~= nil and fullCollection(self)
+    if not writeGold and not writeItems then return end
 
     -- The read happens ENTIRELY above the upsert, and that ordering is load-bearing
     -- rather than tidy: EnsureCharacterEntry re-stamps capturedAt on every call, so
@@ -963,34 +1222,60 @@ local function sweepInbox(self, atClose)
         if invoices then state.rescanArmed = false end
         return
     end
-    entry.mailGold = copper
-    -- WHEN this sum was read. Mail gold needs its own stamp more than any sibling does:
-    -- it can only be refreshed at a mailbox, so a character who has not visited one in
-    -- a month carries a month-old number under a record whose capturedAt Gold re-stamps
-    -- after every PLAYER_MONEY. Without this the reader has no way to see that.
+    -- WHEN this sweep read the inbox, read ONCE for both readings. Mail gold needs its
+    -- own stamp more than any sibling does: it can only be refreshed at a mailbox, so a
+    -- character who has not visited one in a month carries a month-old number under a
+    -- record whose capturedAt Gold re-stamps after every PLAYER_MONEY. Without this the
+    -- reader has no way to see that. One read, so the item reading carries the SAME
+    -- stamp — one literal in the file, and one instant for the two halves of one visit.
     --
     -- Omitted rather than zeroed on a clockless client, and CLEARED rather than left
     -- stale — the rule every stamp in this addon follows: a 0 is a lie the reader
     -- cannot detect, and a stamp from the previous visit would label a sum read now.
-    entry.mailGoldAt = self:ServerNow()
-    -- Written as an explicit boolean, never omitted when false, so "complete" and
-    -- "written by an addon that predates the field" stay distinguishable at the reader
-    -- — the same choice OwnedAuctions.lua makes for its own `truncated`.
-    entry.mailGoldTruncated = truncated
+    local stamp = self:ServerNow()
+    if writeGold then
+        entry.mailGold = copper
+        entry.mailGoldAt = stamp
+        -- Written as an explicit boolean, never omitted when false, so "complete" and
+        -- "written by an addon that predates the field" stay distinguishable at the
+        -- reader — the same choice OwnedAuctions.lua makes for its own `truncated`.
+        entry.mailGoldTruncated = truncated
 
-    -- The gold GRAPH's own bucket, and this file's whole reach into GoldSeries.lua: one
-    -- guarded line, below every bail, in the shipped shape Gold.lua's own capture uses.
-    -- Without it a mailbox visit that discovers five thousand gold of proceeds moves no
-    -- sample until the next PLAYER_MONEY or the logout flush — precisely the window this
-    -- file's header says the record is wrong for.
-    --
-    -- It passes the RECORD's own three values rather than reading anything a second
-    -- time: the balance Gold.lua last stored, this sweep's own stamp, and the mail sum
-    -- with its coverage flag. A cell bucketed from a different reading than the row it
-    -- came from is how a graph and a roster end up disagreeing about one balance — and a
-    -- character whose gold has never been captured, or a clockless client, simply files
-    -- nothing, because the series refuses an absent balance and an absent stamp.
-    if self.RecordGoldSample then self:RecordGoldSample(entry.gold, entry.mailGoldAt, entry.mailGold, entry.mailGoldTruncated) end
+        -- The gold GRAPH's own bucket, and this file's whole reach into GoldSeries.lua:
+        -- one guarded line, below every bail, in the shipped shape Gold.lua's own
+        -- capture uses. Without it a mailbox visit that discovers five thousand gold of
+        -- proceeds moves no sample until the next PLAYER_MONEY or the logout flush —
+        -- precisely the window this file's header says the record is wrong for.
+        --
+        -- It passes the RECORD's own three values rather than reading anything a second
+        -- time: the balance Gold.lua last stored, this sweep's own stamp, and the mail
+        -- sum with its coverage flag. A cell bucketed from a different reading than the
+        -- row it came from is how a graph and a roster end up disagreeing about one
+        -- balance — and a character whose gold has never been captured, or a clockless
+        -- client, simply files nothing, because the series refuses an absent balance and
+        -- an absent stamp.
+        if self.RecordGoldSample then self:RecordGoldSample(entry.gold, entry.mailGoldAt, entry.mailGold, entry.mailGoldTruncated) end
+    end
+    if writeItems then
+        -- REPLACED whole, never merged into the previous reading: a mail taken since
+        -- the last sweep is gone from the inbox, and a merge would keep counting it.
+        -- `truncated` joins the gold sum's three causes to the attachment pass's own.
+        entry.mail = {
+            at = stamp,
+            truncated = truncated or attachments.partial,
+            items = attachmentRows(attachments),
+        }
+    end
+
+    -- Locations.lua's `mail` block is a re-read of the reading just written, the way its
+    -- `auctions` block re-reads OwnedAuctions.lua's ledger. Told here, after the write,
+    -- rather than on the inbox event: the event reaches it before this throttled sweep
+    -- has run, and a re-read then would bank the previous visit's items. Feature-detected
+    -- and contained, because Locations.lua is a separate file and a raise inside it must
+    -- not cost the mailbox the reading it just took.
+    if writeItems and type(self.OnLocationsMailbox) == "function" then
+        pcall(self.OnLocationsMailbox, self)
+    end
 
     -- Any sweep that WROTE satisfies a deferral, whichever caller asked for it — so the
     -- arm is cleared here rather than at each call site, and BELOW every bail rather
@@ -1057,7 +1342,7 @@ end
 
 -- ── The observer's wiring ───────────────────────────────────────────────────
 --
--- ONE private event frame carries the four events the state machine above runs on,
+-- ONE private event frame carries the six events the state machine above runs on,
 -- whichever seam wires it first; every later seam re-asserts the same registrations on
 -- the same frame, so granting the gold arm and the ledger arm together costs one
 -- listener and one walk per inbox update. See the file header for why it is a private
@@ -1071,11 +1356,21 @@ end
 -- PlayerInteractionFrameManager — BlackMarket.lua records that migration). Losing the
 -- update listener costs every capture; losing the close listener costs the deferral
 -- flush and leaves a stale belief that PLAYER_ENTERING_WORLD still retracts.
+--
+-- The last two are the SECONDARY rescan triggers the item reading added: a take
+-- reports MAIL_SUCCESS, and a returned or deleted mail closes with CLOSE_INBOX_ITEM
+-- (Blizzard's MailFrame registers both on the forever and classic branches). Each of
+-- those also rebuilds the list and fires MAIL_INBOX_UPDATE, which remains the capture's
+-- trigger; these two only make sure a change the inbox echo is late for still lands
+-- inside the visit, through the same throttle, and never before the list vouched.
+-- Losing either costs nothing but that belt.
 local MAILBOX_EVENTS = {
     { event = "PLAYER_ENTERING_WORLD", method = "OnMailEnteringWorld" },
     { event = "MAIL_SHOW", method = "OnMailShow" },
     { event = "MAIL_CLOSED", method = "OnMailClosed" },
     { event = "MAIL_INBOX_UPDATE", method = "OnMailInboxUpdate" },
+    { event = "MAIL_SUCCESS", method = "OnMailInboxChanged" },
+    { event = "CLOSE_INBOX_ITEM", method = "OnMailInboxChanged" },
 }
 local MAILBOX_METHOD = {}
 for _, row in ipairs(MAILBOX_EVENTS) do MAILBOX_METHOD[row.event] = row.method end
@@ -1122,7 +1417,7 @@ local function dispatchMailboxEvent(_, event, ...)
     if not ok then reportMailboxFault(owner, event, method, err) end
 end
 
--- Build the frame on first use and (re)assert its script and its four registrations.
+-- Build the frame on first use and (re)assert its script and its six registrations.
 -- Feature-detected end to end: a client with no CreateFrame, or a frame without the two
 -- methods, wires nothing and answers false rather than raising inside Core's ladder.
 --
@@ -1179,11 +1474,15 @@ end
 function BBB:OnMailEnteringWorld()
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = false
+    state.inboxVouched = false
 end
 
 function BBB:OnMailShow()
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = true
+    -- The list this visit reads has not been built yet: MAIL_SHOW is the request, and
+    -- MAIL_INBOX_UPDATE the answer that vouches for it.
+    state.inboxVouched = false
     -- A new visit gets a fresh throttle window: the previous visit's last sweep must
     -- not defer this visit's first one. Per-VISIT by definition, exactly as
     -- OnBankOpened treats its own.
@@ -1211,6 +1510,17 @@ function BBB:OnMailInboxUpdate()
     -- every delivery. Gate one inside sweepInbox refuses that read anyway; this stops
     -- the addon spending the client calls to reach it.
     if not state.mailOpen then return end
+    state.inboxVouched = true
+    rescanInboxThrottled(self)
+end
+
+-- A take (MAIL_SUCCESS), or a mail returned or deleted (CLOSE_INBOX_ITEM): the inbox
+-- changed under the open mailbox, so the reading is re-taken through the same throttle
+-- the inbox update uses — and only once this visit's list has vouched, because before
+-- that the inbox answers for a list the client has not built.
+function BBB:OnMailInboxChanged()
+    claimStateFor(self:GetCharacterKey())
+    if not (state.mailOpen and state.inboxVouched) then return end
     rescanInboxThrottled(self)
 end
 
@@ -1228,6 +1538,7 @@ function BBB:OnMailClosed()
     if state.rescanArmed and state.mailOpen then sweepInbox(self, true) end
     state.rescanArmed = false
     state.mailOpen = false
+    state.inboxVouched = false
 end
 
 -- The public entry point, for the same reason CaptureGold and CaptureInventory are

@@ -13,11 +13,12 @@
 -- included, and does not run on retail at all.
 -- Each capture replaces entry.auctions wholesale. Every entry is the 6-tuple
 -- {itemId, quantity, buyoutCopper, bidCopper, timeLeftBand 1..4, status 0|1};
--- the modern Enum.AuctionHouseTimeLeftBand 0..3 is normalized to 1..4 HERE so
--- the wire carries a single band scale. Alongside the rows the block carries
--- NAMED, optional observation metadata (at / listingsTotal / truncated /
--- unattributable). They are not an on-disk schema change and do not bump
--- BBB.SV_SCHEMA, which is the only half of the superseded claim here that survived:
+-- a modern row's time left (its seconds, else its 0..3 AuctionHouseTimeLeftBand) is
+-- normalized to 1..4 HERE, in OwnedAuctionTimeLeftBand, so the wire carries a single
+-- band scale. Alongside the rows the block carries NAMED, optional observation
+-- metadata (at / listingsTotal / truncated / unattributable). They are not an
+-- on-disk schema change and do not bump BBB.SV_SCHEMA, which is the only half of
+-- the superseded claim here that survived:
 -- the rest of it said the desktop "reads `api` and `entries` by name and nothing
 -- else", and three of these four have crossed since helper 1.6.0 — `at` as
 -- `auctions.observedAt`, `listingsTotal` and `truncated` under their own names
@@ -139,6 +140,100 @@ local function auctionHouseMember(member)
     local value = ns[member]
     if type(value) ~= "function" then return nil end
     return value
+end
+
+-- The bands' published edges (under 30 min, 30 min – 2 h, 2 – 12 h, over 12 h), for
+-- a client that states seconds but publishes no GetTimeLeftBandInfo. AHSearch.lua's
+-- commodity rows fall back to the same three.
+local OWNED_BAND_EDGES_SECONDS = { 30 * 60, 2 * 60 * 60, 12 * 60 * 60 }
+
+-- The time-left band, 1..4, of ONE modern `OwnedAuctionInfo`, or nil where the row
+-- states none. Read by both modern owned readers — this collector's and the
+-- cancel-scan lane's (AHCancel.lua), whose snapshot pane 1 and the cancel scan
+-- render — so the two cannot disagree about one listing.
+--
+-- OwnedAuctionInfo declares both `timeLeftSeconds` and the `timeLeft` band Nilable,
+-- and Blizzard's own owned-list column (`AuctionHouseTableCellTimeLeftMixin:
+-- GetTimeLeftSeconds`, wow-ui-source `forever` and `live`) reads the seconds FIRST
+-- and the band only as a fallback; this follows the same order. Reading the band
+-- alone put every listing on the owner's WoW Forever beta client at the no-band
+-- value, which pane 1 rendered as "under 30 min" and "expiring" on every row (owner
+-- report 2026-09-25; that client's SavedVariables held six active listings across
+-- two captures, all at band 1).
+--
+-- The seconds are placed by the client's own band edges where
+-- `C_AuctionHouse.GetTimeLeftBandInfo` answers (a client's bands need not be
+-- Retail's), and by `OWNED_BAND_EDGES_SECONDS` otherwise. A SOLD row answers nil
+-- whatever it states: its seconds are the countdown to the mail that carries the
+-- money, and any band it carries is not a listing's time left either — the same
+-- reason the legacy reader never asks a sold row for a band. A band here would make
+-- pane 1 call a sold listing "expiring".
+function BBB.OwnedAuctionTimeLeftBand(info)
+    if type(info) ~= "table" then return nil end
+    if tonumber(info.status) == 1 then return nil end
+    local seconds = tonumber(info.timeLeftSeconds)
+    if seconds ~= nil and seconds == seconds and seconds >= 0 and seconds < math.huge then
+        local edges = auctionHouseMember("GetTimeLeftBandInfo")
+        if edges ~= nil then
+            for band = 0, 3 do
+                local ok, low, high = pcall(edges, band)
+                low, high = tonumber(low), tonumber(high)
+                if ok and low and high and seconds >= low and seconds <= high then
+                    return band + 1
+                end
+            end
+        end
+        for index, edge in ipairs(OWNED_BAND_EDGES_SECONDS) do
+            if seconds < edge then return index end
+        end
+        return #OWNED_BAND_EDGES_SECONDS + 1
+    end
+    -- Enum.AuctionHouseTimeLeftBand is 0..3; the wire's scale is 1..4.
+    local band = tonumber(info.timeLeft)
+    if band == nil or band ~= math.floor(band) or band < 0 or band > 3 then return nil end
+    return band + 1
+end
+
+-- The hour where the Long band ends and Very Long begins, which is what the time-left
+-- words for bands 3 and 4 name ("2 – 12 h", "over 12 h"). It is not the same on
+-- every flavor: Classic Era lists auctions for 2/8/24 h and its Long band ends at 8 h
+-- ("Between 2hrs and 8 hrs", "Greater than 8 hrs"), while TBC, Mists and the modern
+-- house list for 12/24/48 h and end it at 12. Words fixed at 12 told a Classic Era
+-- player with 10 h left "over 12 h".
+--
+-- Asked of the client, the way the modern reader places seconds: on the modern house
+-- `C_AuctionHouse.GetTimeLeftBandInfo(Long)`'s upper edge, the same edges
+-- OwnedAuctionTimeLeftBand places a listing by, else that function's own 12 h
+-- fallback. On the legacy house the band comes from `GetAuctionItemTimeLeft` and the
+-- client's own `AUCTION_TIME_LEFT4_DETAIL` says where it starts; that string carries
+-- exactly one number in every locale ("Mehr als 8 Stunden", "大于8小时"). Classic
+-- Era's client publishes `C_AuctionHouse` as well, so the generation picks the
+-- source rather than the namespace's presence.
+function BBB.AuctionLongBandEdgeHours()
+    local fallback = OWNED_BAND_EDGES_SECONDS[3] / 3600
+    local generation = nil
+    if type(BBB.AuctionGeneration) == "function" then
+        local ok, answer = pcall(BBB.AuctionGeneration, BBB)
+        if ok then generation = answer end
+    end
+    if generation == "modern" then
+        local edges = auctionHouseMember("GetTimeLeftBandInfo")
+        if edges ~= nil then
+            -- Enum.AuctionHouseTimeLeftBand.Long is 2.
+            local ok, _, high = pcall(edges, 2)
+            high = ok and tonumber(high) or nil
+            if high and high > 2 * 60 * 60 and high < math.huge then
+                return math.floor(high / 3600 + 0.5)
+            end
+        end
+        return fallback
+    end
+    local detail = _G.AUCTION_TIME_LEFT4_DETAIL
+    if type(detail) == "string" then
+        local hours = tonumber(detail:match("%d+"))
+        if hours and hours > 2 and hours <= 48 then return hours end
+    end
+    return fallback
 end
 
 local function useLegacyOwnedApi()
@@ -573,11 +668,11 @@ local function readModern(self, trailing)
                 -- See readLegacy for why the asking price is deliberately not
                 -- substituted here.
                 ownedCopper(a.bidAmount),
-                -- OwnedAuctionInfo.timeLeft is Nilable and a SOLD row carries its
-                -- remaining time in the separate timeLeftSeconds instead, so nil ->
-                -- band 1, the no-information value. The legacy reader pins sold rows
-                -- to the same 1.
-                clampBand((tonumber(a.timeLeft) or 0) + 1), -- modern band 0..3 -> 1..4
+                -- The listing's own time left, seconds first (see
+                -- OwnedAuctionTimeLeftBand). A row that states none, a SOLD row
+                -- among them, takes clampBand's no-information 1, the value the
+                -- legacy reader pins a sold row to.
+                clampBand(BBB.OwnedAuctionTimeLeftBand(a)),
                 clampStatus(a.status),
             }
         end

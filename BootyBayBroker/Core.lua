@@ -145,11 +145,13 @@ function BBB:ApplyCollectionPolicy()
             -- boolean — no sender, subject, item or attachment — so there is nothing in
             -- it the local tier withholds, and Mail.lua is wired under BOTH collection
             -- arms in OnEnable for exactly this reason. Their absence from this list is
-            -- the decision, not an omission.
+            -- the decision, not an omission. The mailbox's ITEM reading (`mail`) is
+            -- in the list: mail items are inventory, which this tier withholds.
             for _, entry in pairs(self.db.global.characters) do
                 if type(entry) == "table" then
                     entry.inventory = nil
                     entry.auctions = nil
+                    entry.mail = nil
                     entry.level = nil
                     entry.class = nil
                 end
@@ -1795,7 +1797,7 @@ end
 local function droppedPhrase(self, record)
     local evicted = type(record) == "table" and record.evicted or nil
     if type(evicted) ~= "table" or #evicted == 0 then return nil end
-    local scans, lists, namedScan = 0, 0, nil
+    local scans, lists, mails, namedScan = 0, 0, 0, nil
     for _, drop in ipairs(evicted) do
         if type(drop) == "table" then
             if drop.kind == "export" then
@@ -1803,11 +1805,14 @@ local function droppedPhrase(self, record)
                 namedScan = drop
             elseif drop.kind == "itemNames" then
                 lists = lists + 1
+            elseif drop.kind == "mail" then
+                mails = mails + 1
             end
         end
     end
     scans = shareCount(record.evictedScans) or scans
     lists = shareCount(record.evictedNameLists) or lists
+    mails = shareCount(record.evictedMail) or mails
     local parts = {}
     if scans == 1 then
         local onlyScan = namedScan or {}
@@ -1826,6 +1831,13 @@ local function droppedPhrase(self, record)
         parts[#parts + 1] = BBB.LocaleLabel("SV_DROPPED_NAME_LIST", "1 item-name list")
     elseif lists > 1 then
         parts[#parts + 1] = BBB.FormatLabel("SV_DROPPED_NAME_LISTS", "%d item-name lists", lists)
+    end
+    -- The last rung (SavedVarsBudget.lua): a character's mailbox reading, which the next
+    -- visit to that character's mailbox takes again.
+    if mails == 1 then
+        parts[#parts + 1] = BBB.LocaleLabel("SV_DROPPED_MAIL", "1 mailbox reading")
+    elseif mails > 1 then
+        parts[#parts + 1] = BBB.FormatLabel("SV_DROPPED_MAILS", "%d mailbox readings", mails)
     end
     if #parts == 0 then return nil end
     return table.concat(parts, BBB.LocaleLabel("SV_DROPPED_AND", " and ")), scans > 0
@@ -2841,7 +2853,7 @@ local function ledgerLines(self)
             .. " leaves this computer.")
     elseif consent then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_SYNC_ON",
-            "these entries sync to the website under the transaction lane.")
+            "the transaction lane is on.")
     else
         lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_SYNC_OFF",
             "these entries stay on this computer — turn the transaction lane on in"
@@ -4827,8 +4839,7 @@ function BBB:OnSlashCommand(input)
             -- row of its own: it is a sub-form of one command, and the typed
             -- list below stays the list of subcommands.
             commands[#commands + 1] = { "tasks", BBB.LocaleLabel("CMD_HELP_MEANING_TASKS",
-                "your task list from bootybaybroker.com;"
-                .. " /bbb tasks ack <number> marks one done") }
+                "your task list; /bbb tasks ack <number> marks one done") }
         end
         -- The three surfaces that WORK that list, beside the row that renders it.
         -- ES-SHOP-17 shipped `/bbb shop` without a row because this block was pinned
@@ -5009,13 +5020,9 @@ function BBB:OnSlashCommand(input)
                 command[1], command[2]))
             typed[i] = "/bbb " .. command[1]
         end
-        -- The funnel, in the addon's only voice on Retail and WoW Forever. The
-        -- Mainline TOC carries no AuctionTab.lua, so the panel's closing sentence
-        -- — the one place this addon says where market data is actually read — never
-        -- renders at all, and the slash surface pointed nowhere. The panel's OWN key,
-        -- so the two cannot drift; deliberately NOT on /bbb status, which is a line a
-        -- player pastes into a bug report.
-        self:Print(BBB.LocaleLabel("AH_TAB_SITE", "prices are viewed on bootybaybroker.com"))
+        -- No closing line about where prices are viewed or where data goes (owner
+        -- 2026-09-25: a player learns that when they sign up), so the typed list is
+        -- the block's last line.
         self:Print(BBB.FormatLabel("CMD_HELP_TYPED", "commands: %s",
             table.concat(typed, " · ")))
     end

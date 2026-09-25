@@ -396,14 +396,28 @@ local function depositLabelText()
     return UI.AuctioningColumnLabel("deposit") or ""
 end
 
+-- Where this client's Long band ends (`OwnedAuctions.lua` AuctionLongBandEdgeHours):
+-- 8 h on Classic Era, 12 h everywhere else. Looked up at call time.
+local function longBandEdgeHours()
+    local ask = BBB.AuctionLongBandEdgeHours
+    if type(ask) ~= "function" then return 12 end
+    local ok, hours = pcall(ask)
+    return (ok and tonumber(hours)) or 12
+end
+
 -- The client's own time-left enum, rendered as a WORD. A bare 1..4 on a money
 -- screen is a number the player has to decode, and rendering the enum would also put
--- a digit on the tree that classifies as nothing.
+-- a digit on the tree that classifies as nothing. The Long and Very Long words name
+-- this client's own edge rather than Retail's.
 local TIME_LEFT_TEXT = {
     function() return label("AUC_TIME_SHORT", "under 30 min") end,
     function() return label("AUC_TIME_MEDIUM", "30 min – 2 h") end,
-    function() return label("AUC_TIME_LONG", "2 – 12 h") end,
-    function() return label("AUC_TIME_VERY_LONG", "over 12 h") end,
+    function()
+        return BBB.FormatLabel("AUC_TIME_LONG", "2 – %d h", longBandEdgeHours())
+    end,
+    function()
+        return BBB.FormatLabel("AUC_TIME_VERY_LONG", "over %d h", longBandEdgeHours())
+    end,
 }
 
 -- The captions this surface's own buttons carry. Both spellings are needed and
@@ -675,7 +689,7 @@ local function scanVerdicts()
     if type(queue) ~= "table" then return out end
     for _, row in ipairs(queue) do
         if row.index ~= nil and type(row.verdict) == "string" then
-            out[row.index] = row.verdict
+            out[row.index] = { verdict = row.verdict, ruleKind = row.ruleKind }
         end
     end
     return out
@@ -686,9 +700,19 @@ end
 --- `undercut` and `lowest` come from the current cancel-scan run alone. `expiring`
 --- is the player's OWN time-left band — their listing's own fact, not the market's —
 --- and `unknown` is the honest answer for a listing nothing has evaluated.
+---
+--- A `propose` is "undercut" only when the run's rule was `undercut`. Under the
+--- `expiring` rule the proposal IS the listing running out, so it reads "expiring";
+--- under `below_min` or `all` it says nothing about the market, so the listing keeps
+--- the word its own time left gives it. Reading every proposal as "undercut" labelled
+--- an expiring listing "undercut" and counted it in the header's undercut total.
 local function ownStatus(row, verdicts)
-    local verdict = verdicts[row.index]
-    if verdict == "propose" then return "undercut" end
+    local scanned = verdicts[row.index]
+    local verdict = scanned and scanned.verdict or nil
+    if verdict == "propose" then
+        if scanned.ruleKind == "undercut" then return "undercut" end
+        if scanned.ruleKind == "expiring" then return "expiring" end
+    end
     if verdict == "top_listed" then return "lowest" end
     if (tonumber(row.timeLeftBand) or 99) <= 1 then return "expiring" end
     return "unknown"
@@ -730,20 +754,28 @@ end
 --- Which of the closed set pane 2 is in right now.
 function BBB:AuctioningState()
     if not visitOpen then return "ah_closed" end
-    local ready, reason = ask("AHReady", "post")
+    -- THE PACER ONLY SPEAKS FOR A SECTION WITH WORK. The client's query gate is shut
+    -- for the round trip of every query anybody sends, this tab's own owned-auction
+    -- read on activation included, so a section with nothing to search that asked it
+    -- said "throttling" on every visit (owner report, WoW Forever, 2026-09-25) when
+    -- the true sentence was that no posting task is here. A section with no work asks
+    -- the readiness ladder WITHOUT the pacer, so it neither reports the gate nor arms
+    -- a wait on it; every other refusal still outranks "no plan".
+    local all, scoped = postTasks()
+    local idle = #all == 0 or #scoped == 0
+    local ready, reason = ask("AHReady", "post", idle)
     if ready ~= true then
         if reason == "adapter_disabled" then return "adapter_disabled" end
         if reason == "unsupported_client" or reason == "generation_unknown" then
             return "adapter_unsupported"
         end
         if reason == "combat" then return "in_combat" end
-        if reason == "throttled" then return "throttled" end
         if reason == "ah_closed" then return "ah_closed" end
     end
 
-    local all, scoped = postTasks()
     if #all == 0 then return "no_plan" end
     if #scoped == 0 then return "wrong_scope" end
+    if ready ~= true and reason == "throttled" then return "throttled" end
 
     local coordinator = ask("AHCoordinatorState")
     if type(coordinator) == "table" and coordinator.yielding == true then

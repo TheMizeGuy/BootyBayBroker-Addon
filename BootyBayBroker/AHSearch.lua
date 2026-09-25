@@ -1403,15 +1403,35 @@ local function issueModernSearch(self, search)
     }
     local id, reason, retryAfter = self:AHRequest(spec)
     if id then return true end
-    if reason == "throttled" and retryAfter and retryAfter > 0 and not search.retried then
-        local timer = _G.C_Timer
-        if type(timer) == "table" and callable(timer.After) then
-            search.retried = true
-            pcall(timer.After, retryAfter, function()
+    if reason == "throttled" and retryAfter and retryAfter > 0 then
+        -- THE CLIENT'S OWN GATE IS A WAIT, NOT A REFUSAL (owner report, WoW Forever,
+        -- 2026-09-25). `IsThrottledMessageSystemReady()` is shut for the round trip of
+        -- every throttled message anybody sends — Blizzard's own browse, the owned
+        -- read, the replicate, our previous page — so a search that meets it is
+        -- PARKED on the coordinator and goes out the moment the gate reopens, however
+        -- long that takes. A one-shot retry a second later was a coin toss against a
+        -- round trip, and the losing side ended the shopping run. The park spends no
+        -- retry: it ends on the gate's own edge, the end of the visit, or a cancel.
+        local gateOk, gateShut = guarded(self.AHGateWaiting, self)
+        if gateOk and gateShut == true then
+            local parkOk, parked = guarded(self.AHAwaitGate, self, function(reopened, why)
                 if search.done then return end
-                issueModernSearch(self, search)
+                if reopened == true then return issueModernSearch(self, search) end
+                if search.pagesRead > 0 then return completeSearch(self, search) end
+                return finish(self, search, false, nil, refusalFor(self, why or "cancelled"))
             end)
-            return true
+            if parkOk and parked == true then return true end
+        end
+        if not search.retried then
+            local timer = _G.C_Timer
+            if type(timer) == "table" and callable(timer.After) then
+                search.retried = true
+                pcall(timer.After, retryAfter, function()
+                    if search.done then return end
+                    issueModernSearch(self, search)
+                end)
+                return true
+            end
         end
     end
     if search.pagesRead > 0 then

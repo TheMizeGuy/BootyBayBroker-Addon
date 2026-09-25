@@ -905,6 +905,10 @@ function UI.StateModel(variant, sectionId)
     if variant == "empty" then
         if dockHeld[sectionId] then
             model.becauseResolver = heldByDockText
+            -- No next step: the list is not empty, it is open in the auction
+            -- house, so "lists are built on the site" would only be the site named
+            -- again under a list the player already has (owner 2026-09-25).
+            model.nextResolver = nil
         elseif SECTION_EMPTY[sectionId] then
             model.becauseResolver = SECTION_EMPTY[sectionId]
         end

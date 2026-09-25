@@ -1,6 +1,8 @@
--- GoldSeries.lua — the per-character gold balance series: 48 hourly buckets and 90
--- daily ones, fed by the capture path Gold.lua already owns, read by the Dashboard's
--- graph and by nothing else.
+-- GoldSeries.lua — the per-character gold balance series: 168 hourly buckets (one
+-- week) and 90 daily ones, fed by the capture path Gold.lua already owns, read by the
+-- Dashboard's graph and by nothing else. The graph's four ranges — 1, 3 and 7 days of
+-- hours and 30 days of days (owner 2026-09-25) — are this file's to define, below,
+-- because each one is only as good as the window the store keeps under it.
 --
 -- WHAT A CELL IS. The CLOSING BALANCE of its bucket: `gold + mailGold` when the
 -- mailbox sum is known to be whole, `gold` alone with the parallel flag array's
@@ -16,8 +18,8 @@
 -- which is its own Lua chunk with its own 262,143-constant budget, because the
 -- account-wide file is already at that ceiling at the documented caps
 -- (`Collectors.lua` records the measurement, `test_collectors.lua` budgets this
--- table there as `goldSeriesSlots(138)`). Ledger.lua's header argues the split at
--- length; this file inherits it rather than restating it.
+-- table there as `goldSeriesSlots(19, 258)`). Ledger.lua's header argues the split
+-- at length; this file inherits it rather than restating it.
 --
 -- WHAT THE PER-CHARACTER FILE COSTS THE ROLL-UP, said plainly because the shape
 -- promises more than the file can hold. A per-character file is loaded only for the
@@ -78,21 +80,38 @@ _G[SERIES_SV_GLOBAL] = _G[SERIES_SV_GLOBAL] or {}
 -- an override may LOWER a window, never lift it past what the budget was measured
 -- at.
 
--- The two windows, in buckets. 48 hours reads as "the last two days at the
--- resolution money actually moves at"; 90 days is the quarter the site's own gold
--- graph offers.
-BBB.GOLD_SERIES_HOURLY_MAX = BBB.GOLD_SERIES_HOURLY_MAX or 48
+-- The two windows, in buckets. A week of hours is the 7-day range at the resolution
+-- money actually moves at, with the 1- and 3-day ranges its newest 24 and 72 cells
+-- (RANGES, below); it replaced the 48 hours the graph offered before (owner
+-- 2026-09-25: "only has 48h and then a useless 90d"). The DAYS stay at ninety although
+-- the widest range reads thirty of them: the chart dropped the quarter, the player's
+-- history did not. A store the 48-hour build wrote holds ninety days, and a window cut
+-- to the month would delete sixty of them on the first write after the upgrade — a
+-- balance history nothing can rebuild, lost to a change of chip. The 30-day range
+-- reads the newest thirty; the rest stay on disk for a later range to read. Nothing
+-- but this addon reads either window: the helper parses none of the series and the
+-- site's graph is fed by the characters lane.
+BBB.GOLD_SERIES_HOURLY_MAX = BBB.GOLD_SERIES_HOURLY_MAX or 168
 BBB.GOLD_SERIES_DAILY_MAX = BBB.GOLD_SERIES_DAILY_MAX or 90
 
 -- Characters the store may hold, evicted least-recently-written first and never the
--- current one — the `CHARACTERS_MAX` rule `Collectors.lua:PruneCharacters` already
--- sets for the account-wide roster.
-BBB.GOLD_SERIES_MAX_CHARACTERS = BBB.GOLD_SERIES_MAX_CHARACTERS or 30
+-- current one — the rule `Collectors.lua:PruneCharacters` already sets for the
+-- account-wide roster. Nineteen, not the thirty it was at 48 + 90 cells: a character
+-- is one closing balance per bucket, the program bounds a money-bearing table at
+-- 5,000 distinct literals by construction, and 168 + 90 = 258 buckets make thirty
+-- characters 7,740 of them, twenty 5,160 and nineteen 4,902
+-- (`test_savedvars_budget.lua` holds the product). The week of hours is paid for in
+-- characters rather than in days because a per-character file is loaded for ONE
+-- character: the other slots only ever hold what a rename, a transfer or a re-keyed
+-- realm left behind, and nineteen is still far past what a file accumulates. A file
+-- that did gather more than nineteen under the thirty-character build gives up its
+-- least recently written leftovers on the next write, never the character playing.
+BBB.GOLD_SERIES_MAX_CHARACTERS = BBB.GOLD_SERIES_MAX_CHARACTERS or 19
 
 -- How long a reading is carried forward before it leaves the total, per scale. One
--- day on the 48-hour scale and two weeks on the 90-day one: both are "long enough
--- that an alt logged out over a weekend still counts, short enough that a character
--- nobody has played in a month is not still spending its gold on the chart".
+-- day on the hourly scale and two weeks on the daily one: "long enough that a
+-- character logged out overnight still counts, short enough that a character nobody
+-- has played in a month is not still spending its gold on the chart".
 BBB.GOLD_CARRY_BUCKETS = BBB.GOLD_CARRY_BUCKETS or { hour = 24, day = 14 }
 
 -- ── Structural ceilings (file-local, deliberately) ──────────────────────────
@@ -100,13 +119,13 @@ BBB.GOLD_CARRY_BUCKETS = BBB.GOLD_CARRY_BUCKETS or { hour = 24, day = 14 }
 -- File-local for the reason Ledger.lua and WorkflowReceipts.lua keep theirs there:
 -- a ceiling published on `BBB` is a ceiling `AppData.lua` can raise, and this one
 -- is what `test_collectors.lua`'s SavedVariables budget is measured against.
-local MAX_HOURLY_CELLS = 48
+local MAX_HOURLY_CELLS = 168
 local MAX_DAILY_CELLS = 90
-local MAX_SERIES_CHARACTERS = 30
+local MAX_SERIES_CHARACTERS = 19
 
 -- A carry horizon can never usefully exceed the widest window: a reading older than
 -- every cell of the window cannot appear in it whatever the horizon says.
-local MAX_CARRY_BUCKETS = MAX_DAILY_CELLS
+local MAX_CARRY_BUCKETS = math.max(MAX_HOURLY_CELLS, MAX_DAILY_CELLS)
 
 -- The worst case one character's series can cost on disk, and the term
 -- `test_collectors.lua`'s per-character budget asserts against the moment it
@@ -133,14 +152,14 @@ local SCALES = {
     {
         name = "hour", seconds = HOUR_SECONDS,
         values = "hourly", flags = "hFlags", last = "lastHour",
-        cap = "GOLD_SERIES_HOURLY_MAX", shippedCap = 48, ceiling = MAX_HOURLY_CELLS,
-        shippedCarry = 24,
+        cap = "GOLD_SERIES_HOURLY_MAX", shippedCap = MAX_HOURLY_CELLS,
+        ceiling = MAX_HOURLY_CELLS, shippedCarry = 24,
     },
     {
         name = "day", seconds = DAY_SECONDS,
         values = "daily", flags = "dFlags", last = "lastDay",
-        cap = "GOLD_SERIES_DAILY_MAX", shippedCap = 90, ceiling = MAX_DAILY_CELLS,
-        shippedCarry = 14,
+        cap = "GOLD_SERIES_DAILY_MAX", shippedCap = MAX_DAILY_CELLS,
+        ceiling = MAX_DAILY_CELLS, shippedCarry = 14,
         -- A DAY is the player's local day (see bucketIndex), so its index names the
         -- local date — formatted as `index * seconds` in UTC ("!"), never in local
         -- time, which would move it back a day everywhere west of UTC.
@@ -150,6 +169,24 @@ local SCALES = {
 
 local SCALE_BY_NAME = {}
 for _, scale in ipairs(SCALES) do SCALE_BY_NAME[scale.name] = scale end
+
+-- The chart's RANGES, as data: each is the newest `buckets` cells of one scale,
+-- ordered as a surface offers them. Defined here rather than in the view because the
+-- two halves have to agree — a range wider than its scale's window would draw a chart
+-- whose oldest part was never kept — and `test_gold_series.lua` holds every one inside
+-- its scale's structural ceiling. A range may be NARROWER than its window: the month
+-- reads thirty of the ninety days the store keeps. File-local and handed out only as
+-- copies (`BBB:GoldSeriesRanges`), like the ceilings above: what the chart offers is
+-- not a tunable a desktop-written `AppData.lua` should reach.
+local RANGES = {
+    { id = "1d", scale = "hour", buckets = 24 },
+    { id = "3d", scale = "hour", buckets = 72 },
+    { id = "7d", scale = "hour", buckets = 168 },
+    { id = "30d", scale = "day", buckets = 30 },
+}
+
+local RANGE_BY_ID = {}
+for _, range in ipairs(RANGES) do RANGE_BY_ID[range.id] = range end
 
 -- The client's offset from UTC at `at`, in seconds, from its own date() — the local
 -- wall clock (`*t`) against the UTC one (`!*t`), field by field, so no `time(table)`
@@ -375,7 +412,12 @@ local function writeCell(entry, scale, index, value, flag)
     end
     if index == last then
         -- The bucket is still open: its cell is the CLOSING balance, so the later
-        -- reading replaces the earlier one rather than appending beside it.
+        -- reading replaces the earlier one rather than appending beside it. Nothing
+        -- is trimmed here: a write that closes no bucket adds no cell, so it has none
+        -- to take back, and a row longer than the window (an older build's, or one
+        -- written before an `AppData.lua` override lowered it) is brought inside it by
+        -- the next roll, which is the one write that has to. A read answers only the
+        -- newest `cap` cells meanwhile (`pointsFor`), so nothing extra reaches a surface.
         values[#values] = value
         flags[#flags] = flag
         return
@@ -533,18 +575,37 @@ function BBB:GoldSeries(charKey, scale)
     return out
 end
 
+-- How many of a scale's newest buckets a roll-up spans: the whole window when no
+-- span is asked for, and never MORE than the window, since a bucket the store does
+-- not keep cannot be summed — a lowered `AppData.lua` window narrows a range rather
+-- than padding it with invented gaps. A span that is not a finite number of at least
+-- one is refused: a caller that asked for nothing sensible gets nothing rather than
+-- the whole window it did not ask for.
+local function spanFor(scale, span)
+    local cap = capFor(scale)
+    if span == nil then return cap end
+    if type(span) ~= "number" or span ~= span or span < 1 or span == math.huge then
+        return nil
+    end
+    span = math.floor(span)
+    if span > cap then span = cap end
+    return span
+end
+
 -- The roll-up the graph draws: one summed series PER GAME VERSION across every
--- resident character, with the carry rule applied per character and per bucket.
+-- resident character, with the carry rule applied per character and per bucket,
+-- over the newest `span` buckets of the scale (the whole window when omitted).
 --
 -- THERE IS NO CROSS-VERSION TOTAL, deliberately. Gold does not move between game
 -- versions, so one number across them is a figure the player cannot spend; the
 -- site's own account endpoint carries the same rule.
-function BBB:GoldSeriesTotals(scale)
+function BBB:GoldSeriesTotals(scale, span)
     scale = SCALE_BY_NAME[scale]
     if not scale then return nil end
+    local size = spanFor(scale, span)
+    if not size then return nil end
     local store = peekStore(self)
     if not store then return nil end
-    local size = capFor(scale)
     local carry = carryFor(scale)
 
     local resident, newest = {}, nil
@@ -595,8 +656,8 @@ function BBB:GoldSeriesTotals(scale)
         bucketSeries.characters = bucketSeries.characters + 1
 
         -- One walk per character, the pointer advancing with the window rather than
-        -- a search per bucket: the readings are already ordered, and a 90-cell
-        -- window over a 30-character store is drawn on a frame budget.
+        -- a search per bucket: the readings are already ordered, and a 168-cell
+        -- window over a 19-character store is drawn on a frame budget.
         local p = 0
         for i = 1, size do
             local bucket = first + i - 1
@@ -632,4 +693,32 @@ function BBB:GoldSeriesTotals(scale)
         firstBucket = first, lastBucket = anchor, characters = #resident,
         versions = versions,
     }
+end
+
+-- ── The ranges ──────────────────────────────────────────────────────────────
+
+-- The ranges a surface may offer, in order, as a fresh copy per call: each names its
+-- scale, how many of that scale's newest buckets it spans and how wide one of them
+-- is. Answered whatever the store holds — what the chart offers does not depend on
+-- whether anything has been recorded yet.
+function BBB:GoldSeriesRanges()
+    local out = {}
+    for i, range in ipairs(RANGES) do
+        out[i] = {
+            id = range.id, scale = range.scale, buckets = range.buckets,
+            seconds = SCALE_BY_NAME[range.scale].seconds,
+        }
+    end
+    return out
+end
+
+-- One range's roll-up: `GoldSeriesTotals` over that range's scale and span, named
+-- with the range it answers for. Nil for an id this build does not offer — the
+-- retired "48 hours" and "90 days" among them — and wherever the roll-up is nil.
+function BBB:GoldSeriesRangeTotals(id)
+    local range = type(id) == "string" and RANGE_BY_ID[id] or nil
+    if not range then return nil end
+    local totals = self:GoldSeriesTotals(range.scale, range.buckets)
+    if totals then totals.range = range.id end
+    return totals
 end

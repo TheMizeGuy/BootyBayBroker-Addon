@@ -30,11 +30,14 @@
 -- costs one redraw and re-arms, while waking late leaves a closed source's figure on
 -- screen.
 --
--- SELF-CONTAINED, and that is why the container shim below is a COPY of
--- Inventory.lua's rather than a call into it. Every TOC ships Inventory.lua, but it
--- is an upload collector, and a build whose copy did not load reaches this code with
--- none of its symbols in memory. Sharing the shim would make the bag line's
--- existence depend on a collector having loaded.
+-- NO COLLECTOR DEPENDENCY. The container reads are Containers.lua's (`numSlots`,
+-- `slotItem`), never Inventory.lua's: every TOC ships Inventory.lua, but it is an
+-- upload collector, and a build whose copy did not load would reach this code with
+-- none of its symbols in memory. Containers.lua is not a collector — it is the shared
+-- container map, loaded ahead of this file in every TOC and pinned there by
+-- test_containers — and the item tooltip reads its stack count through the same
+-- `slotItem`, so the two price surfaces read a bag slot one way. This file carried a
+-- private copy of that shim until the tooltip needed it too (owner 2026-09-25).
 --
 -- ONE LINE, and only while the bag UI is actually on screen. NO IDLE TICKER: the
 -- total is recomputed when a bag frame is shown or hidden, when the client says the
@@ -47,51 +50,197 @@
 
 local ADDON_NAME, BBB = ...
 
--- ── Container API shim ──────────────────────────────────────────────────────
--- Prefer `C_Container.*`, fall back to the pre-10.0 positional globals. Returns raw
--- itemID / stackCount (unscrubbed) so the walk below can apply the tonumber scrub
--- uniformly — the same division of labour Inventory.lua's copy of this makes.
+-- ── Bound and never-listable items: the COUNT, not the TOTAL ───────────────
 --
--- `isBound` is deliberately NOT read here, and the omission is a decision rather
--- than a trim. Two reasons, either sufficient. The delivered index only ever carries
--- items an auction house actually lists, so a soulbound copy of a listed item is
--- priced at what the player would otherwise have paid for one — a substitution
--- value, which is the honest reading of "what is in my bags worth". And the legacy
--- branch's isBound is the one field that arm cannot answer reliably: a client old
--- enough to lack C_Container may predate the eleventh return entirely, which is why
--- Inventory.lua's copy fails it toward BOUND. Filtering on it here would silently
--- drop most of a bag on exactly those clients, with no error and no tell.
-local Container = {}
-do
-    -- FILE SCOPE, so the type test matters more here than anywhere else in this file:
-    -- a raise at load takes the whole module with it rather than one container, and
-    -- a namespace poisoned by an addon loading BEFORE ours is exactly when that
-    -- happens. Same rule as every call-time read below.
-    local C = _G.C_Container
-    if type(C) == "table" and C.GetContainerNumSlots and C.GetContainerItemInfo then
-        function Container.numSlots(bag)
-            return tonumber(C.GetContainerNumSlots(bag)) or 0
-        end
-        function Container.itemInfo(bag, slot)
-            local info = C.GetContainerItemInfo(bag, slot)
-            if not info then return nil end
-            return info.itemID, info.stackCount
-        end
-    else
-        local gNum, gInfo = _G.GetContainerNumSlots, _G.GetContainerItemInfo
-        function Container.numSlots(bag)
-            return (gNum and tonumber(gNum(bag))) or 0
-        end
-        function Container.itemInfo(bag, slot)
-            if not gInfo then return nil end
-            -- icon,count,locked,quality,readable,lootable,link,isFiltered,noValue,itemID,isBound
-            local _, count, _, _, _, _, link, _, _, itemID = gInfo(bag, slot)
-            if not itemID and type(link) == "string" then
-                itemID = tonumber(link:match("item:(%d+)"))
-            end
-            return itemID, count
-        end
+-- TWO DIFFERENT QUESTIONS, and since the owner's direction of 2026-09-25 they get
+-- two different answers.
+--
+-- THE TOTAL still prices a bound copy of a listed item, the decision this file made
+-- when it first shipped and still makes: the delivered index only carries items an
+-- auction house lists, so a soulbound copy of one is priced at what the player would
+-- otherwise have paid for it — a substitution value, the honest reading of "what is
+-- in my bags worth".
+--
+-- THE UNPRICED COUNT no longer counts an item that could never have a price. A
+-- hearthstone, a quest item, a soulbound drop, a mage's conjured water: "(4 items
+-- unpriced)" was naming those as gaps in the market data when no auction house lists
+-- them at all. So an item that NO source priced is left out of the count, and out of
+-- the carried figure the "no prices for N items" line states, when every stack of it
+-- is POSITIVELY known never to be listable:
+--
+--   * the slot says `isBound == true` — the ContainerItemInfo struct carries it,
+--     non-nilable, on every supported client (Containers.slotItem); or
+--   * the item's own bind type binds every copy on arrival: OnAcquire (1), Quest (4),
+--     ToWoWAccount (7) or ToBnetAccount (8) — Enum.ItemBind on every client's
+--     generated docs. Read off GetItemInfo's fourteenth return, which answers nothing
+--     for an item the client has not cached; or
+--   * the item is CONJURED, which the client refuses to list on every flavor
+--     (ERR_AUCTION_CONJURED_ITEM) and states on the item's own tooltip as the
+--     localized ITEM_CONJURED line ("Conjured Item"). No client publishes a getter
+--     for it (ItemDocumentation has IsBound and nothing like IsConjured), so the
+--     line is read: through C_TooltipInfo.GetBagItem where the client publishes it
+--     (Retail, WoW Forever), and through a private, never-shown GameTooltip filled
+--     with SetBagItem where it does not (Classic Era's C_TooltipInfo has no
+--     functions at all). Once per item per session (`conjuredMemo`), and only for an
+--     item nothing priced that the two cheaper signals did not already exclude.
+--
+-- EVERY UNKNOWN FAILS TOWARD COUNTING, the opposite of Inventory.lua's upload rule,
+-- and deliberately: here the harmful direction is hiding. A slot that cannot say
+-- (`isBound` nil, from a client old enough to lack the eleventh positional return),
+-- an uncached item, a bind type outside the four, a tooltip that cannot be read, and
+-- any value that is not the exact boolean or number all count exactly as they did
+-- before. What is NOT used: the Questitem item CLASS (12), because the auction houses
+-- list it — Retail's, Forever's and Classic's own category data carry a "Quest Items"
+-- category (TBC onward) — so a BoE quest-class item is listable; Warbound-until-
+-- equipped (9), whose listing rule is not documented; and a limited-duration item
+-- (ERR_AUCTION_LIMITED_DURATION_ITEM), whose tooltip line is a countdown with no
+-- fixed text to match — it still counts.
+local NEVER_LISTED_BINDS = { [1] = true, [4] = true, [7] = true, [8] = true }
+
+-- Does this item's own bind type rule out every listing? False for every way the
+-- answer cannot be read. `C_Item` first, the bare global second: WoW Forever ships
+-- none of Retail's deprecation shims, so the global is nil there (Names.lua's ladder).
+local function bindNeverListed(itemId)
+    local ns = _G.C_Item
+    local getItemInfo = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
+    if type(getItemInfo) ~= "function" then return false end
+    -- name, link, quality, level, minLevel, type, subType, stackCount, equipLoc,
+    -- texture, sellPrice, classID, subclassID, bindType
+    local ok, name, _, _, _, _, _, _, _, _, _, _, _, _, bindType = pcall(getItemInfo, itemId)
+    if not ok or type(name) ~= "string" or type(bindType) ~= "number" then return false end
+    return NEVER_LISTED_BINDS[bindType] == true
+end
+
+-- ── Conjured: the item's own tooltip line ───────────────────────────────────
+
+-- Item id -> true (conjured) or false (read, and not), for the whole session: the
+-- flag belongs to the item, so one read answers every stack and every later walk. An
+-- unreadable tooltip is never stored, so it is asked again next walk. Bounded, because
+-- a table keyed by what the client hands back must be; past the cap an item is simply
+-- read once per walk (the walk's own memo still holds).
+local conjuredMemo = {}
+local conjuredMemoSize = 0
+local MAX_CONJURED_MEMO = 4096
+-- No item tooltip is this long; a hooked NumLines claiming more is not walked further.
+local MAX_TOOLTIP_LINES = 64
+-- The private tooltip. Named, because GameTooltipTemplate names its line font strings
+-- after the frame (`<name>TextLeft<n>`), and `^BootyBayBroker` like every other
+-- global this addon creates. nil until first needed; false once building it failed.
+local SCAN_TOOLTIP_NAME = "BootyBayBrokerBagScanTooltip"
+local scanTooltip = nil
+
+-- A string that may be read, or nil. Patch 12 can hand a secret value to tainted code,
+-- and comparing one raises — the rule Tooltip.lua's readableString states.
+local function readableText(value)
+    local isSecret = rawget(_G, "issecretvalue")
+    if type(isSecret) == "function" then
+        local ok, secret = pcall(isSecret, value)
+        if not ok or secret then return nil end
     end
+    if type(value) ~= "string" then return nil end
+    return value
+end
+
+-- Is `marker` among `texts(i)` for i in 1..count? True, false, or nil when line 1 (the
+-- item's name) is not there to prove the tooltip was actually filled.
+local function linesCarry(count, marker, textAt, source)
+    count = tonumber(count)
+    if not count or count ~= count or count < 1 then return nil end
+    if count > MAX_TOOLTIP_LINES then count = MAX_TOOLTIP_LINES end
+    local first = readableText(textAt(source, 1))
+    if not first or first == "" then return nil end
+    for i = 1, math.floor(count) do
+        if readableText(textAt(source, i)) == marker then return true end
+    end
+    return false
+end
+
+-- Line i's left text in a C_TooltipInfo data table.
+local function dataLineText(lines, i)
+    local line = rawget(lines, i)
+    if type(line) ~= "table" then return nil end
+    return rawget(line, "leftText")
+end
+
+-- Line i's left text on the private tooltip.
+local function scanLineText(_, i)
+    local fontString = rawget(_G, SCAN_TOOLTIP_NAME .. "TextLeft" .. i)
+    if type(fontString) ~= "table" or type(fontString.GetText) ~= "function" then return nil end
+    local ok, text = pcall(fontString.GetText, fontString)
+    if not ok then return nil end
+    return text
+end
+
+-- The private tooltip, built on first use. THE CLIENT'S OWN GameTooltip IS THE PROBE:
+-- a client whose shared tooltip cannot fill from a bag slot gets no frame built for a
+-- read that could not work.
+local function privateTooltip()
+    if scanTooltip ~= nil then return scanTooltip or nil end
+    scanTooltip = false
+    local shared = rawget(_G, "GameTooltip")
+    if type(shared) ~= "table" or type(shared.SetBagItem) ~= "function" then return nil end
+    local create = rawget(_G, "CreateFrame")
+    if type(create) ~= "function" then return nil end
+    local ok, tip = pcall(create, "GameTooltip", SCAN_TOOLTIP_NAME, nil, "GameTooltipTemplate")
+    if not ok or type(tip) ~= "table" then return nil end
+    scanTooltip = tip
+    return tip
+end
+
+-- True, false, or nil (unreadable) for the item in (bag, slot).
+local function readConjured(bag, slot)
+    local marker = readableText(rawget(_G, "ITEM_CONJURED"))
+    if not marker or marker == "" then return nil end
+    local ns = rawget(_G, "C_TooltipInfo")
+    local getBagItem = type(ns) == "table" and ns.GetBagItem or nil
+    if type(getBagItem) == "function" then
+        local ok, data = pcall(getBagItem, bag, slot)
+        if not ok or type(data) ~= "table" then return nil end
+        local lines = rawget(data, "lines")
+        if type(lines) ~= "table" then return nil end
+        return linesCarry(#lines, marker, dataLineText, lines)
+    end
+    local tip = privateTooltip()
+    if not tip then return nil end
+    if type(tip.SetOwner) ~= "function" or type(tip.SetBagItem) ~= "function"
+        or type(tip.NumLines) ~= "function" then
+        return nil
+    end
+    local anchor = rawget(_G, "WorldFrame") or rawget(_G, "UIParent")
+    if not pcall(tip.SetOwner, tip, anchor, "ANCHOR_NONE") then return nil end
+    if type(tip.ClearLines) == "function" then pcall(tip.ClearLines, tip) end
+    local answer = nil
+    if pcall(tip.SetBagItem, tip, bag, slot) then
+        local okCount, count = pcall(tip.NumLines, tip)
+        if okCount then answer = linesCarry(count, marker, scanLineText, nil) end
+    end
+    if type(tip.Hide) == "function" then pcall(tip.Hide, tip) end
+    return answer
+end
+
+local function isConjured(itemId, bag, slot)
+    local known = conjuredMemo[itemId]
+    if known ~= nil then return known end
+    local answer = readConjured(bag, slot)
+    if answer ~= nil and conjuredMemoSize < MAX_CONJURED_MEMO then
+        conjuredMemo[itemId] = answer
+        conjuredMemoSize = conjuredMemoSize + 1
+    end
+    return answer == true
+end
+
+-- Is this stack positively never listable? `memo` holds the item-level answer for
+-- the walk in progress, so an item with twenty bound stacks asks the client once.
+-- The item-level half is the bind type first, then the conjured line, read off this
+-- stack's own slot.
+local function neverListable(isBound, itemId, memo, bag, slot)
+    if isBound == true then return true end
+    local known = memo[itemId]
+    if known == nil then
+        known = bindNeverListed(itemId) or isConjured(itemId, bag, slot)
+        memo[itemId] = known
+    end
+    return known
 end
 
 -- Ceilings on what the CLIENT is allowed to claim, so a corrupt or hooked global
@@ -139,12 +288,12 @@ local function bagsToScan()
         -- THE ENUM IS VALIDATED LIKE EVERY OTHER CLIENT CLAIM, and it was the one
         -- read here that was not. `Enum.BagIndex.ReagentBag` is an ordinary global
         -- reachable by any addon in the chain, and a non-numeric value appended here
-        -- reaches `Container.numSlots` as a container id — where `C_Container` raises
+        -- reaches `Containers.numSlots` as a container id — where `C_Container` raises
         -- and the whole total is lost, rather than one container. Every other hostile
         -- value in this file costs exactly its own slot; this one cost the line.
         -- (Inventory.lua validates the same read through Containers.containerIndex;
-        -- this file states the ceiling inline because it has no Containers dependency
-        -- at that point.)
+        -- this walk states its ceiling inline, as it did before it read slots through
+        -- Containers.lua.)
         -- The NAMESPACE's type as well as the value's. `tonumber` scrubs what the
         -- enum published; it cannot scrub the namespace it was read from, and
         -- `_G.Enum and _G.Enum.BagIndex` reaches the index for every truthy value.
@@ -191,40 +340,46 @@ local function stackOf(count)
     return n
 end
 
--- What one of this item is worth: the delivered market value, falling back to the
--- min buyout when the market cell is absent, out of contract or ZERO. A zero passes
--- the money validator (FormatMoney renders it) and 0 is truthy in Lua, so without
--- the `> 0` a zero market cell was returned as the item's worth, where a zero is no
--- more a price than an absent cell is (PR #491 review).
+-- What one of this item is worth: the CURRENT CHEAPEST MIN BUYOUT, falling back to the
+-- delivered market value only when no listing prices the item (owner decision
+-- 2026-09-25: "value should go off current cheapest min buyout"). Either figure counts
+-- only when it is above ZERO. A zero passes the money validator (FormatMoney renders
+-- it) and 0 is truthy in Lua, so without the `> 0` a zero cell was returned as the
+-- item's worth, where a zero is no more a price than an absent cell is (PR #491
+-- review).
 --
 -- Column lookup by NAME, LAST occurrence winning, which is what the bucket's own
 -- column map does with a duplicated column name — the same rule Tooltip.lua's price
 -- row resolves its two figures by, so the two surfaces cannot disagree about which
 -- cell a header names.
 --
--- MARKET FIRST and buyout second, which is the opposite emphasis to the tooltip's
--- rows and the right one here. The tooltip is read while deciding what to LIST at,
--- where the competing buyout is the actionable number; a bag total is an estimate of
--- what the contents are worth, and the market value is the figure that does not
--- swing with whoever happened to undercut this hour.
+-- BUYOUT FIRST, the tooltip's own emphasis, so the two surfaces now lead with the
+-- same figure and fall back to the same one (the tooltip promotes the market value
+-- to its leading row exactly when no buyout draws). This used to lead with the
+-- market value on the argument that an aggregate does not swing with the hour's
+-- undercutter; the owner's rule is that a value means what the stack would fetch
+-- now, which is the cheapest live listing. The market value stays as the fallback
+-- so an item with no current listing is still valued rather than counted unpriced.
+--
 -- THE BUYOUT IS NOT READ HERE ANY MORE. It arrives already arbitrated between the
 -- delivered chunk and the player's own banked sweep, and already validated to
 -- copper, from the one call this walk makes per slot (Bridge.arbitrateBuyout) —
 -- which is what makes this surface and the item tooltip structurally incapable of
 -- disagreeing about one item, rather than merely careful to agree. The MARKET half
 -- stays a column read because it stays delivered-only: a single sweep observes one
--- instant and cannot honestly produce an aggregate.
+-- instant and cannot honestly produce an aggregate. It is read only when the buyout
+-- did not price the item, so the ordinary priced slot costs no column walk and no
+-- validator call on a path every BAG_UPDATE_DELAYED runs.
 local function unitPrice(addon, fields, row, buyout)
-    local market
-    if type(fields) == "table" and type(row) == "table" then
-        local marketCol
-        for i, name in ipairs(fields) do
-            if name == "marketValue" then marketCol = i end
-        end
-        market = marketCol and copperOf(addon, row[marketCol])
+    if type(buyout) == "number" and buyout > 0 then return buyout end
+    if type(fields) ~= "table" or type(row) ~= "table" then return nil end
+    local marketCol
+    for i, name in ipairs(fields) do
+        if name == "marketValue" then marketCol = i end
     end
+    local market = marketCol and copperOf(addon, row[marketCol])
     if market and market > 0 then return market end
-    return buyout
+    return nil
 end
 
 -- The whole carried total, in copper, then how many of the carried ITEMS no open
@@ -253,39 +408,53 @@ end
 -- stack hide many wholly unpriced ones.) An item is priced when any of its stacks
 -- priced, and within one walk all of them answer alike — the arbitration reads only
 -- the item id and the open sources, and a source closing part-way refuses the total.
+--
+-- AN ITEM NOTHING COULD EVER PRICE IS NOT CARRIED, for the counts (owner
+-- 2026-09-25; `neverListable` above). A priced item always counts as carried, bound
+-- or not, because its figure is in the total. An unpriced one counts unless EVERY
+-- stack of it is positively never listable — one tradeable copy beside a bound one
+-- is a listing the market data could have held. A bag of nothing else (a
+-- hearthstone alone) therefore carries 0 items and draws no line, like an empty bag.
 local function carriedValue(addon)
     if type(addon.GetPriceRow) ~= "function" then return nil end
     if type(addon.FormatMoney) ~= "function" then return nil end
+    -- The slot reads (Containers.lua), resolved at CALL time and type-tested like the
+    -- two accessors above: a namespace that is missing or clobbered costs the line.
+    local containers = addon.Containers
+    if type(containers) ~= "table" then return nil end
+    local numSlots, slotItem = containers.numSlots, containers.slotItem
+    if type(numSlots) ~= "function" or type(slotItem) ~= "function" then return nil end
     local total = 0
     -- Item id -> true, for every carried item and for every one that priced. Bounded
     -- by the slot ceilings above like everything else this walk touches.
     local carried, priced = {}, {}
     local carriedItems, pricedItems = 0, 0
+    -- Item id -> the item-level half of neverListable, asked once per item per walk.
+    local bindMemo = {}
     -- Which sources were open at the FIRST priced slot, so a source closing part-way
     -- through can be told from one that was never in this total. Nil until that slot.
     local openSources = nil
     for _, bag in ipairs(bagsToScan()) do
-        local slots = tonumber(Container.numSlots(bag)) or 0
+        local slots = tonumber(numSlots(bag)) or 0
         if slots ~= slots or slots < 0 then slots = 0 end
         if slots > MAX_CONTAINER_SLOTS then slots = MAX_CONTAINER_SLOTS end
         for slot = 1, math.floor(slots) do
-            local rawId, rawCount = Container.itemInfo(bag, slot)
+            local rawId, rawCount, isBound = slotItem(bag, slot)
             local itemId = tonumber(rawId)
             local stack = itemId and stackOf(rawCount)
             if itemId and stack then
-                if not carried[itemId] then
-                    carried[itemId] = true
-                    carriedItems = carriedItems + 1
-                end
                 -- EACH SOURCE THAT WAS OPEN MUST STILL BE OPEN. Refusing only when
                 -- BOTH have closed is not the same rule and is not enough: with a
                 -- scan window open, a delivered window lapsing between two slots
-                -- leaves the earlier slots priced from the delivered market value
-                -- and the later ones from the scan buyout — a figure that is wrong
-                -- about no single item and wrong about the bag, which is exactly
-                -- what refusing the whole total exists to prevent. Measured before
-                -- this rule was restored: 13500 + 11800 rendered where the contract
-                -- says nil.
+                -- leaves the earlier slots priced from the delivery (its buyout
+                -- where that was the newer reading, its market value where nothing
+                -- listed the item) and the later ones from the scan buyout — a
+                -- figure that is wrong about no single item and wrong about the bag,
+                -- which is exactly what refusing the whole total exists to prevent.
+                -- Measured before this rule was restored, under the market-first
+                -- value of the day: 13500 + 11800 rendered where the contract says
+                -- nil. Under the buyout-first value (owner 2026-09-25) the same lapse
+                -- mixes a delivered 7777 with the sweep's 11800 (test_scan_prices).
                 --
                 -- The comparison is against what the FIRST priced slot found, not
                 -- against a constant: a source that was already closed when the walk
@@ -306,12 +475,20 @@ local function carriedValue(addon)
                 -- arbitration as readily as a market value of zero does, and counting
                 -- it would add nothing to the figure while taking the item out of the
                 -- unpriced count, or draw "0c" for a bag nothing prices.
+                local counts
                 if unit and unit > 0 then
                     total = total + unit * stack
                     if not priced[itemId] then
                         priced[itemId] = true
                         pricedItems = pricedItems + 1
                     end
+                    counts = true
+                else
+                    counts = not neverListable(isBound, itemId, bindMemo, bag, slot)
+                end
+                if counts and not carried[itemId] then
+                    carried[itemId] = true
+                    carriedItems = carriedItems + 1
                 end
             end
         end
@@ -379,20 +556,25 @@ function BBB:BagValueText()
     local ok, total, unpriced, carried = pcall(carriedValue, self)
     if not ok or type(total) ~= "number" or total ~= total then return nil end
     if type(unpriced) ~= "number" or type(carried) ~= "number" then return nil end
-    -- Nothing carried, nothing to say: an empty bag has no figure and no count.
+    -- Nothing carried, nothing to say: an empty bag has no figure and no count, and
+    -- neither has a bag holding only what no auction house lists (carriedValue).
     if carried < 1 then return nil end
     -- A SOURCE IS OPEN AND IT PRICES NONE OF THIS (owner decision 2026-09-23, issue
     -- #360 item 2). The line used to vanish here exactly as it does with no window at
     -- all, so a player inside an open window saw no line and no reason. It names the
     -- count instead of a figure, under the line's usual label; a zero figure would be
     -- a claim about the market rather than about the bag.
+    --
+    -- COUNTED IN BOTH FORMS, the singular included. `carried` counts only what an
+    -- auction house could list (carriedValue), so it can be 1 in a bag of many items:
+    -- "no price for this item" pointed at nothing there, and "these N items" named a
+    -- subset of the bag as if it were the bag.
     if unpriced >= carried then
         local none
         if carried == 1 then
-            none = BBB.LocaleLabel("BAG_NONE_PRICED_ONE", "no price for this item")
+            none = BBB.FormatLabel("BAG_NONE_PRICED_ONE", "no price for %d item", carried)
         else
-            none = BBB.FormatLabel("BAG_NONE_PRICED_MANY", "no prices for these %d items",
-                carried)
+            none = BBB.FormatLabel("BAG_NONE_PRICED_MANY", "no prices for %d items", carried)
         end
         return BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBay · bag value: %s", none)
     end
@@ -427,6 +609,7 @@ local FRAME_NAME = "BootyBayBrokerBagValue"
 local line = nil     -- our frame, once built; nil while it has not been
 local built = false  -- one build attempt per session, whatever its outcome
 local refresh        -- forward declaration: the OnEvent script closes over it
+local hookLayoutGlobals  -- and so does its ADDON_LOADED arm (`onLineEvent`)
 
 -- How many pooled container frames a client can have, and the number to assume when
 -- it does not publish its own count. The Classic clients ship `NUM_CONTAINER_FRAMES =
@@ -488,7 +671,32 @@ local function anchorCandidates()
     return candidates
 end
 
--- Where the line belongs, or nil when no bag window is on screen.
+-- The bag id the client gives the backpack (Enum.BagIndex.Backpack, BACKPACK_CONTAINER).
+-- A pooled frame holding it answers GetID() == 0 on every flavor, because both
+-- families' ContainerFrame_GenerateFrame stamp the bag id onto the frame they fill:
+-- Classic's `frame:SetID(id)`, Mainline's `frame:SetBagID(id)` → `self:SetID(id)`.
+local BACKPACK_BAG_ID = 0
+
+local function frameID(frame)
+    if type(frame.GetID) ~= "function" then return nil end
+    local ok, id = pcall(frame.GetID, frame)
+    return ok and id or nil
+end
+
+-- Where the line belongs: the frame, and whether the line sits INSIDE it (true) or
+-- hangs beneath it (false); nil when no bag window is on screen.
+--
+-- INSIDE THE WINDOW THAT SHOWS THE PLAYER'S MONEY (owner 2026-09-25: "moved up onto
+-- the bottom of the actual bag"). That is the merged bag while it is shown — retail's
+-- own bag window, which supersedes the pool — else the shown pooled frame holding the
+-- BACKPACK, whichever index the pool gave it. Both keep the money row at their foot on
+-- every flavor, and both are windows whose foot the client itself grows to fit a row
+-- (`footerStyle` below). The other bags' windows have no such row: their item slots
+-- are anchored to their own bottom edge.
+--
+-- THE FALLBACK: bag windows on screen but not the backpack's (a player who right-clicked
+-- one bag icon). The line then hangs beneath the lowest-indexed of them, exactly as it
+-- did before it moved inside, for the reason the rest of this comment gives.
 --
 -- POOLED, NOT BAG-BOUND, and this is the correction that matters most in this file.
 -- `ContainerFrame1` is NOT "the backpack" on the five Classic flavors: Classic
@@ -513,10 +721,376 @@ end
 -- state of a player who simply has their bags closed — anchors nothing and draws
 -- nothing.
 local function bagAnchor()
-    for _, frame in ipairs(anchorCandidates()) do
-        if isShown(frame) then return frame end
+    local combined = _G.ContainerFrameCombinedBags
+    if isShown(combined) then return combined, true end
+    local lowest
+    for i = 1, containerFrameCount() do
+        local frame = _G["ContainerFrame" .. i]
+        if isShown(frame) then
+            if frameID(frame) == BACKPACK_BAG_ID then return frame, true end
+            lowest = lowest or frame
+        end
     end
-    return nil
+    return lowest, false
+end
+
+-- ── Room at the foot of the bag window ──────────────────────────────────────
+--
+-- The line sits INSIDE the bag window's border, in a row of its own under the money
+-- row, and the window is made taller by that row. Nothing of Blizzard's is drawn over
+-- and nothing of Blizzard's is covered; the rest of the window keeps its layout.
+--
+-- IT DOES WHAT THE CLIENT ALREADY DOES FOR THE CURRENCY ROW, on each family. Both
+-- anchor a bag window by its BOTTOMRIGHT (UpdateContainerFrameAnchors), so a taller
+-- window grows UPWARD, and what is anchored to its TOP rises with it:
+--
+--   * Mainline and Forever (Blizzard_UIPanels_Game/Mainline/ContainerFrame.lua). The
+--     frame is a nine-slice panel (PortraitFrameFlatTemplate), so its border grows
+--     with it. Its foot is a stack anchored to the BOTTOM edge:
+--     ContainerFrameTokenWatcherMixin:UpdateCurrencyFrames puts the tracked-currency
+--     row at (8, 8)/(-8, 8) and the money row 3 above it, or the money row at (8, 8)
+--     when no currency is tracked; the item slots hang from the money row
+--     (GetInitialItemAnchor); and CalculateExtraHeight adds the currency row's height
+--     to the frame's. The line takes the (8, 8) slot, and the bottom of that stack
+--     moves up by the line's row: the client's own arithmetic, one row deeper.
+--   * Classic, TBC and MoP Classic (Blizzard_UIPanels_Game/Classic). The backpack is
+--     fixed art anchored to the frame's TOP, with the money row, the slots and the art
+--     all hung from it (ContainerFrame_GenerateFrame). ManageBackpackTokenFrame
+--     extends it by making the frame 22 taller and hanging BackpackTokenFrame's 183 x
+--     32 strip — its art, Interface\ContainerFrame\UI-Backpack-TokenFrame, a black bar
+--     with the bag's own trim — at (9, 0), its top 10 over the backpack's bottom trim.
+--     The line takes that shape exactly, with its bar as tall as the text, and a
+--     currency strip Blizzard shows moves up above it.
+--
+-- EVERY CHANGE IS PUT BACK when the line goes off or moves to another window: the
+-- height, and each anchor this file moved. A change is undone only where it is still
+-- ours, so a layout Blizzard redid meanwhile is left alone.
+--
+-- AND REDONE AFTER BLIZZARD REDOES ITS OWN: the client resizes and re-anchors these
+-- windows while they are open (a currency tracked, a bag swapped, the backpack
+-- regenerated), and each of those passes would silently take the row back. The
+-- functions that do it are post-hooked (hookLayout), never replaced, and the hook
+-- re-applies the row after them. hooksecurefunc leaves Blizzard's own call untainted.
+--
+-- THE ROOM OUTLIVES A CLOSE, and only a close. Blizzard's column-wrapping pass
+-- (UpdateContainerFrameAnchors, which also scales a bag too tall for the screen) runs
+-- inside the window's own show, before any hook of ours: the merged bag's OnShow and
+-- Classic's ContainerFrame_OnShow call it first thing. A row given back on every close
+-- would be missing from that pass on every open. Kept, it is re-added by the resize
+-- hook the show runs first, so the pass counts it; the draw that follows gives it back
+-- if the line has nothing to say. The line going off in an open window, or moving to
+-- another window, gives the room back at once.
+--
+-- WHAT STAYS UNVERIFIED without a client: an open whose room was not kept is measured
+-- without the row, so a bag cluster that already filled the screen's height can
+-- overrun it by one row until the client's next pass (another bag opened, a currency
+-- tracked, the next open). That is the FIRST open of a session everywhere, and on
+-- Classic most opens after closing several bags at once: ToggleBackpack and
+-- CloseAllBags hide the backpack first, so the line moves beneath the next bag and
+-- gives the room back. OpenAllBags opens the backpack first and every later bag's
+-- pass counts the row, so only a backpack opened last into a nearly full column is
+-- exposed. Calling that pass from here would run Blizzard code tainted.
+
+-- Mainline's foot (ContainerFrameTokenWatcherMixin:UpdateCurrencyFrames).
+local PANEL_INSET_X = 8       -- the bottom row's left and right inset
+local PANEL_INSET_BOTTOM = 8  -- and its distance from the bottom edge
+local PANEL_ROW_GAP = 3       -- between two rows of that stack
+local PANEL_TEXT_INSET = 4    -- the text's room inside the row, per side
+local PANEL_TEXT_PAD = 2      -- and above and below it
+
+-- Classic's strip (BackpackTokenFrame, ManageBackpackTokenFrame, and its art's rows:
+-- 0-7 the transparent overlap and the top trim, 8-21 the black bar, 22-31 the bottom
+-- trim and its shadow).
+local STRIP_ART = "Interface\\ContainerFrame\\UI-Backpack-TokenFrame"
+local STRIP_ART_WIDTH, STRIP_ART_HEIGHT = 256, 32
+local STRIP_X = 9             -- BackpackTokenFrame's BOTTOMLEFT offset
+local STRIP_WIDTH = 183       -- and its width
+local STRIP_TOP = 8           -- art rows above the bar
+local STRIP_BAR = 14          -- the bar's own height, the least it is drawn at
+local STRIP_BOTTOM = 10       -- art rows below the bar
+local STRIP_OVERLAP = 10      -- 32 - BACKPACK_TOKENFRAME_HEIGHT (22)
+local STRIP_TEXT_INSET = 10   -- the text's room inside the bar, per side
+-- And above and below it: two, so the text stops where a currency strip above ends —
+-- the bar's top two rows lie over that strip's bottom shadow.
+local STRIP_TEXT_PAD = 2
+
+-- A figure that does not fit on one line wraps rather than truncating: the separate
+-- backpack is 178 wide on Mainline and 192 on Classic, narrower than the line.
+local FOOTER_MAX_LINES = 3
+-- One line of GameFontNormalSmall, for a client that cannot measure the text.
+local FALLBACK_TEXT_HEIGHT = 12
+
+-- The frames Blizzard stacks up from a bag window's bottom edge: Mainline's money row,
+-- and the tracked-currency row on both families (Mainline's token tracker and
+-- Classic's strip are both published as BackpackTokenFrame). Only the anchors they
+-- hold on the window's BOTTOM edge move; Classic's money frame hangs from the top.
+local BOTTOM_EDGE = { BOTTOM = true, BOTTOMLEFT = true, BOTTOMRIGHT = true }
+local MAX_POINTS = 8
+
+-- One measurement off a frame or a string, or nil for anything that is not a usable
+-- size: a missing method, a raise, NaN, an infinity or a non-positive answer.
+local function measure(region, method)
+    if type(region) ~= "table" or type(region[method]) ~= "function" then return nil end
+    local ok, value = pcall(region[method], region)
+    value = ok and tonumber(value) or nil
+    if not value or value ~= value or value <= 0 or value == math.huge then return nil end
+    return value
+end
+
+local function near(a, b)
+    return type(a) == "number" and type(b) == "number" and math.abs(a - b) < 0.01
+end
+
+-- The window this file has grown, and what it changed there: `{ host, base, set,
+-- moved }` — the height before and after, and per frame per anchor point the offset
+-- before and after (`moved[frame][point] = { base, set }`). nil while no window is.
+local grown = nil
+
+-- Every anchor `region` holds, as the client answers them, or nil when it cannot say.
+local function readPoints(region)
+    if type(region) ~= "table" or type(region.GetNumPoints) ~= "function"
+        or type(region.GetPoint) ~= "function" then
+        return nil
+    end
+    local okCount, count = pcall(region.GetNumPoints, region)
+    count = okCount and tonumber(count) or 0
+    if count < 1 or count > MAX_POINTS then return nil end
+    local points = {}
+    for i = 1, count do
+        local ok, point, relativeTo, relativePoint, x, y = pcall(region.GetPoint, region, i)
+        if not ok or type(point) ~= "string" then return nil end
+        points[i] = { point = point, relativeTo = relativeTo,
+            relativePoint = relativePoint or point, x = tonumber(x) or 0, y = tonumber(y) or 0 }
+    end
+    return points
+end
+
+-- Move every anchor `region` holds on `host`'s bottom edge to `by` above where
+-- Blizzard put it, and record it in `moved`. An anchor still where this file put it
+-- keeps the base it was moved from; one Blizzard re-anchored since is a new base. The
+-- whole set is rewritten after ClearAllPoints, because a second SetPoint for a point a
+-- frame already holds is not a replacement on every client double.
+local function shiftRegion(host, region, by, moved)
+    local points = readPoints(region)
+    if not points then return end
+    local prior = moved[region]
+    local record, touched = {}, false
+    for _, p in ipairs(points) do
+        if p.relativeTo == host and BOTTOM_EDGE[p.relativePoint] then
+            local was = prior and prior[p.point]
+            local base = (was and near(p.y, was.set)) and was.base or p.y
+            p.y = base + by
+            record[p.point] = { base = base, set = p.y }
+            touched = true
+        end
+    end
+    if not touched or type(region.ClearAllPoints) ~= "function"
+        or type(region.SetPoint) ~= "function" then
+        moved[region] = nil
+        return
+    end
+    if not pcall(region.ClearAllPoints, region) then
+        moved[region] = nil
+        return
+    end
+    for _, p in ipairs(points) do
+        pcall(region.SetPoint, region, p.point, p.relativeTo, p.relativePoint, p.x, p.y)
+    end
+    moved[region] = record
+end
+
+-- A list with no holes: Classic's backpack publishes no `MoneyFrame` key, and a nil
+-- first entry would end an ipairs walk before the currency strip.
+local function bottomRegions(host)
+    local regions = {}
+    local money, tokens = host.MoneyFrame, _G.BackpackTokenFrame
+    if type(money) == "table" then regions[#regions + 1] = money end
+    if type(tokens) == "table" and tokens ~= money then regions[#regions + 1] = tokens end
+    return regions
+end
+
+-- Put back what `grown` changed, where it is still what this file set.
+local function shrinkHost()
+    local was = grown
+    if not was then return end
+    grown = nil
+    if near(measure(was.host, "GetHeight"), was.set) then
+        pcall(was.host.SetHeight, was.host, was.base)
+    end
+    for region in pairs(was.moved) do shiftRegion(was.host, region, 0, was.moved) end
+end
+
+-- Make `host` `pad` taller at its foot. `fresh` says Blizzard has just set the
+-- height (the hooks after its own resize), so the height read now is its base;
+-- otherwise a height still equal to what this file set keeps the base it came from.
+local function growHost(host, pad, fresh)
+    if grown and grown.host ~= host then shrinkHost() end
+    local current = measure(host, "GetHeight")
+    if not current or type(host.SetHeight) ~= "function" then return false end
+    local base = current
+    if grown and not fresh and near(current, grown.set) then base = grown.base end
+    local want = base + pad
+    if not near(current, want) and not pcall(host.SetHeight, host, want) then return false end
+    grown = grown or { host = host, moved = {} }
+    grown.base, grown.set = base, want
+    for _, region in ipairs(bottomRegions(host)) do
+        shiftRegion(host, region, pad, grown.moved)
+    end
+    return true
+end
+
+-- Which of the two shapes the window's foot takes: `"panel"` for a frame whose border
+-- grows with it (Mainline's nine-slice panels carry a NineSlice), `"strip"` for
+-- Classic's fixed art.
+local function footerStyle(host)
+    if type(host.NineSlice) == "table" then return "panel" end
+    return "strip"
+end
+
+local function showRegion(region, shown)
+    if type(region) ~= "table" then return end
+    local method
+    if shown then method = region.Show else method = region.Hide end
+    if type(method) == "function" then pcall(method, region) end
+end
+
+-- The strip's art: the currency strip's own texture in three slices, the black bar
+-- stretched to the text's height and the trims kept at theirs. Built once, on the
+-- first draw that needs it.
+local function stripArt(frame)
+    if frame.stripArt then return frame.stripArt end
+    if type(frame.CreateTexture) ~= "function" then return nil end
+    local art = {}
+    local slices = {
+        { key = "top", from = 0, to = STRIP_TOP },
+        { key = "bar", from = STRIP_TOP, to = STRIP_ART_HEIGHT - STRIP_BOTTOM },
+        { key = "bottom", from = STRIP_ART_HEIGHT - STRIP_BOTTOM, to = STRIP_ART_HEIGHT },
+    }
+    for _, slice in ipairs(slices) do
+        local ok, texture = pcall(frame.CreateTexture, frame, nil, "BACKGROUND")
+        if not ok or type(texture) ~= "table" then return nil end
+        if type(texture.SetTexture) == "function" then pcall(texture.SetTexture, texture, STRIP_ART) end
+        if type(texture.SetTexCoord) == "function" then
+            pcall(texture.SetTexCoord, texture, 0, STRIP_WIDTH / STRIP_ART_WIDTH,
+                slice.from / STRIP_ART_HEIGHT, slice.to / STRIP_ART_HEIGHT)
+        end
+        art[slice.key] = texture
+    end
+    local function pin(texture, ...)
+        if type(texture.SetPoint) == "function" then pcall(texture.SetPoint, texture, ...) end
+    end
+    pin(art.top, "TOPLEFT", frame, "TOPLEFT", 0, 0)
+    pin(art.top, "TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+    if type(art.top.SetHeight) == "function" then pcall(art.top.SetHeight, art.top, STRIP_TOP) end
+    pin(art.bottom, "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+    pin(art.bottom, "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+    if type(art.bottom.SetHeight) == "function" then
+        pcall(art.bottom.SetHeight, art.bottom, STRIP_BOTTOM)
+    end
+    pin(art.bar, "TOPLEFT", art.top, "BOTTOMLEFT", 0, 0)
+    pin(art.bar, "BOTTOMRIGHT", art.bottom, "TOPRIGHT", 0, 0)
+    frame.stripArt = art
+    return art
+end
+
+local function showStripArt(frame, shown)
+    local art = frame.stripArt
+    if not art then return end
+    showRegion(art.top, shown)
+    showRegion(art.bar, shown)
+    showRegion(art.bottom, shown)
+end
+
+-- The string the line wraps in when it sits inside, built beside the one it hangs
+-- with (`buildLine`) rather than switching one string between the two: a string with
+-- a width wraps at it, one without is as wide as its text, and no client call puts a
+-- width back to "none" the same way everywhere.
+local function footText(frame)
+    if frame.footText then return frame.footText end
+    if type(frame.CreateFontString) ~= "function" then return nil end
+    local ok, fs = pcall(frame.CreateFontString, frame, nil, "ARTWORK", "GameFontNormalSmall")
+    if not ok or type(fs) ~= "table" then return nil end
+    if type(fs.SetJustifyH) == "function" then pcall(fs.SetJustifyH, fs, "CENTER") end
+    if type(fs.SetWordWrap) == "function" then pcall(fs.SetWordWrap, fs, true) end
+    if type(fs.SetMaxLines) == "function" then pcall(fs.SetMaxLines, fs, FOOTER_MAX_LINES) end
+    frame.footText = fs
+    return fs
+end
+
+-- Lay the line out inside `host`'s foot and grow the window by its row. Answers false
+-- when this window cannot be measured or grown — before touching anything when it
+-- cannot be measured — and the caller then hangs the line beneath it instead, which
+-- re-anchors the line and gives back anything grown.
+local function layoutFooter(frame, host, fresh)
+    local fs = frame.footText
+    local hostWidth = measure(host, "GetWidth")
+    if type(fs) ~= "table" or not hostWidth or not measure(host, "GetHeight")
+        or type(host.SetHeight) ~= "function" or type(frame.SetPoint) ~= "function"
+        or type(frame.SetHeight) ~= "function" or type(fs.SetPoint) ~= "function" then
+        return false
+    end
+    local style = footerStyle(host)
+    local textWidth
+    if style == "panel" then
+        textWidth = hostWidth - 2 * PANEL_INSET_X - 2 * PANEL_TEXT_INSET
+    else
+        textWidth = STRIP_WIDTH - 2 * STRIP_TEXT_INSET
+    end
+    if textWidth <= 0 then return false end
+    if type(fs.SetWidth) == "function" then pcall(fs.SetWidth, fs, textWidth) end
+    local textHeight = measure(fs, "GetStringHeight") or FALLBACK_TEXT_HEIGHT
+
+    if type(frame.SetParent) == "function" then pcall(frame.SetParent, frame, host) end
+    -- Above the window's own children, so the strip's top trim draws over the
+    -- currency strip's bottom one, as that strip's draws over the backpack's.
+    if type(host.GetFrameLevel) == "function" and type(frame.SetFrameLevel) == "function" then
+        local ok, level = pcall(host.GetFrameLevel, host)
+        level = ok and tonumber(level) or nil
+        if level and level >= 0 and level < math.huge then
+            pcall(frame.SetFrameLevel, frame, level + 2)
+        end
+    end
+    -- The window is kept on the screen by the client's own layout, and a clamp could
+    -- only pull the row out of a window the player has half off it.
+    if type(frame.SetClampedToScreen) == "function" then
+        pcall(frame.SetClampedToScreen, frame, false)
+    end
+    if type(frame.ClearAllPoints) == "function" then pcall(frame.ClearAllPoints, frame) end
+    if type(fs.ClearAllPoints) == "function" then pcall(fs.ClearAllPoints, fs) end
+    local pad
+    if style == "panel" then
+        local row = textHeight + 2 * PANEL_TEXT_PAD
+        pcall(frame.SetPoint, frame, "BOTTOMLEFT", host, "BOTTOMLEFT",
+            PANEL_INSET_X, PANEL_INSET_BOTTOM)
+        pcall(frame.SetPoint, frame, "BOTTOMRIGHT", host, "BOTTOMRIGHT",
+            -PANEL_INSET_X, PANEL_INSET_BOTTOM)
+        pcall(frame.SetHeight, frame, row)
+        pcall(fs.SetPoint, fs, "CENTER", frame, "CENTER", 0, 0)
+        showStripArt(frame, false)
+        pad = row + PANEL_ROW_GAP
+    else
+        local bar = math.max(STRIP_BAR, textHeight + 2 * STRIP_TEXT_PAD)
+        local height = STRIP_TOP + bar + STRIP_BOTTOM
+        pcall(frame.SetPoint, frame, "BOTTOMLEFT", host, "BOTTOMLEFT", STRIP_X, 0)
+        if type(frame.SetWidth) == "function" then pcall(frame.SetWidth, frame, STRIP_WIDTH) end
+        pcall(frame.SetHeight, frame, height)
+        pcall(fs.SetPoint, fs, "CENTER", frame, "BOTTOM", 0, STRIP_BOTTOM + bar / 2)
+        if stripArt(frame) then showStripArt(frame, true) end
+        pad = height - STRIP_OVERLAP
+    end
+    return growHost(host, pad, fresh)
+end
+
+-- Can `host` carry the row now? The pool re-deals frames, so the frame that held the
+-- backpack when it was grown may hold another bag the next time it is laid out.
+local function footerHost(host)
+    return host == _G.ContainerFrameCombinedBags or frameID(host) == BACKPACK_BAG_ID
+end
+
+-- Blizzard redid a window's layout: redo the row if it is the window the line is in.
+local function relayout(host, fresh)
+    if not (grown and grown.host == host and line) or not footerHost(host) then return end
+    pcall(layoutFooter, line, host, fresh)
 end
 
 -- Stop the fallback tick. Separate from `hideLine` because a draw that switches from
@@ -531,7 +1105,10 @@ local function standDownRetraction()
     if retraction then retraction.live = false end
 end
 
-local function hideLine()
+-- `bagsClosed` says the hide is only the bag window going away, which keeps the room
+-- at its foot for the next open ("THE ROOM OUTLIVES A CLOSE"); every other hide — the
+-- figure refused, the line switched off — gives that room back to Blizzard's layout.
+local function hideLine(bagsClosed)
     -- Stand down the retraction still in flight. CORRECTNESS does not rest on this —
     -- a callback that ran anyway re-enters `refresh`, whose gates refuse and hide
     -- again — but with the bags still open past a lapsed window it would walk the
@@ -541,13 +1118,32 @@ local function hideLine()
     -- state after which nothing may be re-anchored without a walk.
     standDownRetraction()
     lastDraw = nil
+    if not bagsClosed then shrinkHost() end
     if not line then return end
     stopTick(line)
     if type(line.Hide) == "function" then pcall(line.Hide, line) end
 end
 
--- A bag event means the figure may have changed, so it always walks.
-local function onBagEvent()
+-- The line's own events. A bag event means the figure may have changed, so it always
+-- walks.
+--
+-- ADDON_LOADED walks nothing: it re-runs the idempotent sweep that post-hooks
+-- Blizzard's layout globals. On Classic, TBC and MoP Classic, ManageBackpackTokenFrame
+-- (and BackpackTokenFrame with it) lives in Blizzard_TokenUI, which loads ON DEMAND:
+-- TokenFrame_LoadUI, from MainMenuBar_OnEvent once the character has a currency or the
+-- showTokenFrame CVar is set, and Blizzard's own container code checks the global
+-- exists before calling it. A sweep at a bag window's show cannot hook a global that
+-- does not exist yet, so a Blizzard_TokenUI that loaded with the backpack already open
+-- left the next call unhooked — the player's "Show on Backpack" click
+-- (TokenButton_OnClick) put the currency strip at (9, 0) under the line's strip and
+-- set the backpack's height without the line's row. The load's own event hooks the
+-- global before the player can reach that click. Every addon load re-sweeps; once
+-- both globals are hooked the sweep is two table reads.
+local function onLineEvent(_, event)
+    if event == "ADDON_LOADED" then
+        if hookLayoutGlobals then hookLayoutGlobals() end
+        return
+    end
     if refresh then refresh(true) end
 end
 
@@ -583,23 +1179,12 @@ local function buildLine()
             -- so the day somebody gives it a width (to bound a long translation, say)
             -- the string truncates rather than silently growing a second line into
             -- whatever sits under the player's bags. Feature-detected and pcall'd like
-            -- every other client call here.
+            -- every other client call here. It is the string the line HANGS beneath a
+            -- bag with; the one it sits inside the backpack with wraps (`footText`).
             if type(fs.SetWordWrap) == "function" then pcall(fs.SetWordWrap, fs, false) end
+            frame.hangText = fs
             frame.text = fs
         end
-    end
-    -- KEPT ON THE SCREEN BY THE CLIENT. The line is wider than the bag it hangs under
-    -- (a money figure, and since #360 a count beside it), and every flavor's default
-    -- bag cluster sits against the screen's right edge, so a line centred under the
-    -- backpack ran off that edge. The client's own clamp is the robust fix rather than
-    -- an offset worked out here: the client applies it whenever it lays the frame out,
-    -- which is AFTER Blizzard has placed and scaled the bags — Retail shows a bag
-    -- before UpdateContainerFrameAnchors moves it, so a position read in the OnShow
-    -- hook can be stale. A line that fits stays centred; one that does not is moved
-    -- the least distance that puts it back on screen. The clamp moves the FRAME, which
-    -- is why `fitToText` sizes the frame to its text on every draw.
-    if type(frame.SetClampedToScreen) == "function" then
-        pcall(frame.SetClampedToScreen, frame, true)
     end
     -- BAG_UPDATE_DELAYED ON THE FRAME, never through AceEvent, and that is a
     -- correctness requirement rather than a style choice: AceEvent stores exactly one
@@ -612,11 +1197,16 @@ local function buildLine()
     -- The client delivers events to HIDDEN frames (unlike OnUpdate), which is what
     -- makes the cheap early-out in `refresh` the whole cost of a bag change made
     -- while the bag window is shut.
+    --
+    -- ADDON_LOADED on the frame too, for the same reason and one of its own
+    -- (`onLineEvent`): before this frame exists nothing is laid out at a bag window's
+    -- foot, and the show that builds it runs the sweep itself.
     if type(frame.RegisterEvent) == "function" then
         pcall(frame.RegisterEvent, frame, "BAG_UPDATE_DELAYED")
+        pcall(frame.RegisterEvent, frame, "ADDON_LOADED")
     end
     if type(frame.SetScript) == "function" then
-        pcall(frame.SetScript, frame, "OnEvent", onBagEvent)
+        pcall(frame.SetScript, frame, "OnEvent", onLineEvent)
     end
     return frame
 end
@@ -628,66 +1218,87 @@ local function ensureLine()
     return line
 end
 
--- One measurement of the line's text, or nil for anything that is not a usable size:
--- a missing method, a raise, NaN, an infinity or a non-positive answer.
-local function textSize(fs, method)
-    if type(fs) ~= "table" or type(fs[method]) ~= "function" then return nil end
-    local ok, value = pcall(fs[method], fs)
-    value = ok and tonumber(value) or nil
-    if not value or value ~= value or value <= 0 or value == math.huge then return nil end
-    return value
-end
-
 -- Room left around the text inside its frame, per side. Glyph ink can run a fraction
 -- of a unit past the string's measured box, and the clamp stops the FRAME at the
 -- screen's edge, so without it a clamped line could still lose that fraction.
 local TEXT_PAD = 1
 
--- The line's frame, sized to its text, so the screen clamp (buildLine) moves the whole
--- line and not a 1x1 point in the middle of it. The text is centred on the frame, so it
--- sits inside the frame's box with TEXT_PAD to spare — which also hangs it just BELOW
--- the bag's bottom edge, where the 1x1 frame's centre put it straddling that edge. A
--- client that cannot measure keeps the 1x1 frame and the placement this line always
--- had.
+-- The line's frame, sized to its text, so the screen clamp (`hangBeneath`) moves the
+-- whole line and not a 1x1 point in the middle of it. The text is centred on the frame,
+-- so it sits inside the frame's box with TEXT_PAD to spare — which also hangs it just
+-- BELOW the bag's bottom edge, where the 1x1 frame's centre put it straddling that
+-- edge. A client that cannot measure keeps the 1x1 frame and the placement this line
+-- always had.
 local function fitToText(frame)
     if type(frame.SetSize) ~= "function" then return end
-    local width = textSize(frame.text, "GetStringWidth")
+    local width = measure(frame.text, "GetStringWidth")
     if not width then return end
-    local height = textSize(frame.text, "GetStringHeight") or 1
+    local height = measure(frame.text, "GetStringHeight") or 1
     pcall(frame.SetSize, frame, width + 2 * TEXT_PAD, height + 2 * TEXT_PAD)
 end
 
--- Under the bag window rather than inside it. Blizzard's own frames already own every
--- pixel of their art — the combined bag puts a money frame in its bottom-left, and the
--- Classic backpack its own — so a row placed INSIDE would sit on top of one of them on
--- some client. Anchoring beneath the frame avoids that collision.
+local function setText(fs, text)
+    if type(fs) == "table" and type(fs.SetText) == "function" then pcall(fs.SetText, fs, text) end
+end
+
+-- Switch the frame to one of its two strings, and give that one the figure.
+local function useText(frame, active, text)
+    local other = active == frame.footText and frame.hangText or frame.footText
+    if other then
+        showRegion(other, false)
+        setText(other, "")
+    end
+    frame.text = active
+    showRegion(active, true)
+    setText(active, text)
+end
+
+-- BENEATH a bag window, the fallback for one that is not the backpack's (bagAnchor).
 --
--- WHAT IS NOT VERIFIED, stated plainly because the previous wording claimed it was:
--- this does NOT establish that the row hangs clear of everything. On every flavor's
--- DEFAULT UI the bag cluster sits at the bottom-right, immediately above the action
--- bars — Classic derives `CONTAINER_OFFSET_Y` from the visible bar count — so the band
--- two pixels below the bag frame is the band that holds the main menu bar, the bag bar
--- and the micro menu. The line inherits the container frame's strata rather than
--- setting its own, so on a default layout it would draw OVER that art: readable, and
--- sitting on the player's own bag buttons. No WoW client is reachable from CI or from
--- a development machine here, so this is an OWNER VISUAL VERIFICATION item on one
--- Classic and one Retail client, carried in the PR body. The remedies if it lands
--- badly are all one-liners (anchor BOTTOM→TOP above the frame, or move inside above
--- the money row); none is worth guessing at blind.
+-- KEPT ON THE SCREEN BY THE CLIENT. The line is wider than the bag it hangs under
+-- (a money figure, and since #360 a count beside it), and every flavor's default
+-- bag cluster sits against the screen's right edge, so a line centred under the
+-- bag ran off that edge. The client's own clamp is the robust fix rather than an
+-- offset worked out here: the client applies it whenever it lays the frame out,
+-- which is AFTER Blizzard has placed and scaled the bags — Retail shows a bag
+-- before UpdateContainerFrameAnchors moves it, so a position read in the OnShow
+-- hook can be stale. A line that fits stays centred; one that does not is moved
+-- the least distance that puts it back on screen. The clamp moves the FRAME, which
+-- is why `fitToText` sizes the frame to its text on every draw.
 --
--- The HORIZONTAL half is settled: the frame is clamped to the screen (buildLine) and
--- sized to its text (fitToText), so a line wider than a bag at the screen's edge is
--- moved back on screen rather than cut off at it.
---
--- Re-parented on every draw because the anchor can change between draws (see
--- bagAnchor). Parenting is what makes the line vanish with the window it belongs to
--- even on a path that never dispatched OnHide.
-local function place(frame, anchor)
+-- The band two pixels below a bag window is, on a default layout, the band that holds
+-- the action bars, which is why this is the fallback and not the rule.
+local function hangBeneath(frame, anchor, text)
+    shrinkHost()
+    showStripArt(frame, false)
+    useText(frame, frame.hangText, text)
     if type(frame.SetParent) == "function" then pcall(frame.SetParent, frame, anchor) end
+    if type(frame.SetClampedToScreen) == "function" then
+        pcall(frame.SetClampedToScreen, frame, true)
+    end
     if type(frame.ClearAllPoints) == "function" then pcall(frame.ClearAllPoints, frame) end
     if type(frame.SetPoint) == "function" then
         pcall(frame.SetPoint, frame, "TOP", anchor, "BOTTOM", 0, -2)
     end
+    fitToText(frame)
+end
+
+-- Put the line where `bagAnchor` says: inside the window's foot, or beneath it where
+-- the window cannot take a row (it cannot be measured or grown, or this client cannot
+-- build the wrapping string).
+--
+-- Re-parented on every draw because the anchor can change between draws (see
+-- bagAnchor). Parenting is what makes the line vanish with the window it belongs to
+-- even on a path that never dispatched OnHide.
+local function place(frame, anchor, inside, text)
+    if inside then
+        local fs = footText(frame)
+        if fs then
+            useText(frame, fs, text)
+            if layoutFooter(frame, anchor, false) then return end
+        end
+    end
+    hangBeneath(frame, anchor, text)
 end
 
 -- The fallback retraction, for a client that publishes no C_Timer: re-ask on a coarse
@@ -813,8 +1424,8 @@ end
 -- and computing a total for that client meant walking up to a few hundred slots and
 -- throwing the answer away on every bag open and every bag change.
 refresh = function(force)
-    local anchor = bagAnchor()
-    if not anchor then return hideLine() end
+    local anchor, inside = bagAnchor()
+    if not anchor then return hideLine(true) end
     local frame = ensureLine()
     if not (frame and frame.text) then return end
     local text = not force and reusableText(frame) or nil
@@ -826,9 +1437,7 @@ refresh = function(force)
         lastDraw = frameTime and { text = text, frameTime = frameTime, serverNow = serverNow }
             or nil
     end
-    place(frame, anchor)
-    if type(frame.text.SetText) == "function" then pcall(frame.text.SetText, frame.text, text) end
-    fitToText(frame)
+    place(frame, anchor, inside, text)
     if type(frame.Show) == "function" then pcall(frame.Show, frame) end
     if walked then armRetraction(frame) end
 end
@@ -856,23 +1465,77 @@ local hooked = {}
 -- an addon namespace leak, and one run.lua's cross-suite sweep does not pattern-match.
 local onBagFrameShown, onBagFrameHidden
 
+-- Blizzard's own passes over a bag window's layout, each of which would take back the
+-- row at its foot ("Room at the foot of the bag window"). POST-hooked through
+-- hooksecurefunc, the one way to run after Blizzard's code without tainting it, and
+-- keyed like the scripts above so a sweep lands each once and retries one that raised.
+--
+-- `true` marks the passes that have just SET the window's height, so the height read
+-- after them is Blizzard's own and the row is added to it afresh.
+local LAYOUT_METHODS = {
+    -- Mainline's SetSize from CalculateHeight: the currency row counted, ours not.
+    UpdateFrameSize = true,
+    -- Mainline's currency and money rows re-anchored at (8, 8).
+    UpdateCurrencyFrames = false,
+}
+local LAYOUT_GLOBALS = {
+    -- Classic's backpack height set for the currency strip, or without it. Called with
+    -- the backpack, or with nothing for "the backpack" (GetBackpackFrame).
+    ManageBackpackTokenFrame = true,
+    -- Both families: a window filled; Classic sets the backpack's height in it.
+    ContainerFrame_GenerateFrame = false,
+}
+local hookedGlobals = {}
+
+local function afterLayout(host, fresh)
+    if host == nil and grown and frameID(grown.host) == BACKPACK_BAG_ID then host = grown.host end
+    relayout(host, fresh)
+end
+
+local function hookLayout(frame, landed)
+    for method, fresh in pairs(LAYOUT_METHODS) do
+        if not landed[method] and type(frame[method]) == "function" then
+            landed[method] = pcall(_G.hooksecurefunc, frame, method, function(self)
+                afterLayout(self, fresh)
+            end) or nil
+        end
+    end
+end
+
+-- Run at every bag window's show (hookBagFrames) and at every addon load
+-- (`onLineEvent`), because Classic's ManageBackpackTokenFrame arrives on demand.
+hookLayoutGlobals = function()
+    if type(_G.hooksecurefunc) ~= "function" then return end
+    for name, fresh in pairs(LAYOUT_GLOBALS) do
+        if not hookedGlobals[name] and type(_G[name]) == "function" then
+            hookedGlobals[name] = pcall(_G.hooksecurefunc, name, function(host)
+                afterLayout(host, fresh)
+            end) or nil
+        end
+    end
+end
+
 local function hookAnchor(frame)
-    if type(frame) ~= "table" or type(frame.HookScript) ~= "function" then return end
+    if type(frame) ~= "table" then return end
     local landed = hooked[frame]
     if not landed then
         landed = {}
         hooked[frame] = landed
     end
-    if not landed.OnShow then
-        landed.OnShow = pcall(frame.HookScript, frame, "OnShow", onBagFrameShown) or nil
+    if type(frame.HookScript) == "function" then
+        if not landed.OnShow then
+            landed.OnShow = pcall(frame.HookScript, frame, "OnShow", onBagFrameShown) or nil
+        end
+        if not landed.OnHide then
+            landed.OnHide = pcall(frame.HookScript, frame, "OnHide", onBagFrameHidden) or nil
+        end
     end
-    if not landed.OnHide then
-        landed.OnHide = pcall(frame.HookScript, frame, "OnHide", onBagFrameHidden) or nil
-    end
+    if type(_G.hooksecurefunc) == "function" then hookLayout(frame, landed) end
 end
 
 local function hookBagFrames()
     for _, frame in ipairs(anchorCandidates()) do hookAnchor(frame) end
+    hookLayoutGlobals()
 end
 
 -- The bag window opened. This is where the frame is BUILT rather than at InitBags,

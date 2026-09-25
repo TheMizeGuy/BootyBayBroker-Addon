@@ -476,9 +476,13 @@ local SCAN_TEXT = {
         return label("UI_DOCK_SCAN_TIP", "asks this auction house for every listing"
             .. " at once. leave the window open until it finishes.")
     end,
+    -- The flush rule, in the one voice every save-now surface uses (Core's
+    -- `BBB:SyncHintText`, the tail of the chat capture line). It names the reload and
+    -- not where a scan goes after it (owner 2026-09-25).
     hint = function()
-        return label("UI_DOCK_SCAN_UPLOAD_HINT", "a finished scan reaches"
-            .. " bootybaybroker.com through the desktop app after a /reload or logout.")
+        local text = ask("SyncHintText")
+        if type(text) == "string" then return text end
+        return label("SCANMSG_SYNC_HINT", "/reload or log out to sync.")
     end,
     -- THE LANE'S OWN SENTENCE for the allowance window, with the minutes filled in: it
     -- is what `/bbb scan` prints in the same state, and one state gets one wording.
@@ -1004,10 +1008,9 @@ local SCAN_SURFACE = {
         })
         if view.reward then call(view.reward, "Hide") end
 
-        -- The one line that is neither a phase nor a figure: WHERE a finished scan
-        -- goes. A player who watched a scan complete and then looked at the site for
-        -- their own prices has met the SavedVariables flush rule without being told
-        -- it, so the sentence names the reload.
+        -- The one line that is neither a phase nor a figure: the SavedVariables flush
+        -- rule. A finished scan is not written until a /reload or logout, so the
+        -- sentence names the reload.
         view.hint = UI.Label(container, {
             font = "small", color = "text.low", width = width, wrap = true,
             maxLines = 3, point = anchorTop,

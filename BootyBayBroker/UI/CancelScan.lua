@@ -208,6 +208,7 @@ end
 -- the same keys here, so one listing reads the same in both sections.
 local VERDICT_WORD = {
     propose = function() return label("AUC_OWNED_UNDERCUT", "undercut") end,
+    expiring = function() return label("AUC_OWNED_EXPIRING", "expiring") end,
     top_listed = function() return label("AUC_OWNED_LOWEST", "lowest") end,
     within_threshold = function() return label("AUC_VERDICT_CLOSE", "within threshold") end,
     above_min = function() return label("AUC_VERDICT_AT_FLOOR", "at your floor") end,
@@ -218,6 +219,7 @@ local VERDICT_WORD = {
 
 local VERDICT_BADGE = {
     propose = { "warn", "AUC_OWNED_UNDERCUT", "undercut" },
+    expiring = { "warn", "AUC_OWNED_EXPIRING", "expiring" },
     top_listed = { "ok", "AUC_OWNED_LOWEST", "lowest" },
     within_threshold = { "muted", "AUC_VERDICT_CLOSE", "within threshold" },
     above_min = { "muted", "AUC_VERDICT_AT_FLOOR", "at your floor" },
@@ -233,11 +235,33 @@ function UI.CancelScanVerdictWord(verdict)
     return entry()
 end
 
+-- The verdict column's token for one queue row. A proposal the `expiring` rule made
+-- reads "expiring", the word pane 1 gives the same listing; "undercut" there would say
+-- the market moved when the listing is only running out of time.
+local function verdictToken(model)
+    if model.verdict == "propose" and model.ruleKind == "expiring" then return "expiring" end
+    return model.verdict
+end
+
+-- Where this client's Long band ends (`OwnedAuctions.lua` AuctionLongBandEdgeHours):
+-- 8 h on Classic Era, 12 h everywhere else. Looked up at call time.
+local function longBandEdgeHours()
+    local ask = BBB.AuctionLongBandEdgeHours
+    if type(ask) ~= "function" then return 12 end
+    local ok, hours = pcall(ask)
+    return (ok and tonumber(hours)) or 12
+end
+
+-- The time-left words pane 1 of the Auctioning section renders, the same keys.
 local TIME_LEFT_TEXT = {
     function() return label("AUC_TIME_SHORT", "under 30 min") end,
     function() return label("AUC_TIME_MEDIUM", "30 min – 2 h") end,
-    function() return label("AUC_TIME_LONG", "2 – 12 h") end,
-    function() return label("AUC_TIME_VERY_LONG", "over 12 h") end,
+    function()
+        return BBB.FormatLabel("AUC_TIME_LONG", "2 – %d h", longBandEdgeHours())
+    end,
+    function()
+        return BBB.FormatLabel("AUC_TIME_VERY_LONG", "over %d h", longBandEdgeHours())
+    end,
 }
 
 local function scannedText(done, total)
@@ -474,20 +498,25 @@ end
 --- Which of the closed set the section is in right now.
 function BBB:CancelScanState()
     if not visitOpen then return "ah_closed" end
-    local ready, reason = ask("AHReady", "cancel")
+    -- The pacer only speaks for a section with work: the query gate is shut behind
+    -- this tab's own owned read on activation, and a section with nothing to scan
+    -- that asked it said "throttling" instead of its own sentence. A section with no
+    -- work asks the readiness ladder without the pacer, so it arms no wait either.
+    local all, scoped = cancelTasks()
+    local idle = #all == 0 or #scoped == 0
+    local ready, reason = ask("AHReady", "cancel", idle)
     if ready ~= true then
         if reason == "adapter_disabled" then return "adapter_disabled" end
         if reason == "unsupported_client" or reason == "generation_unknown" then
             return "adapter_unsupported"
         end
         if reason == "combat" then return "in_combat" end
-        if reason == "throttled" then return "throttled" end
         if reason == "ah_closed" then return "ah_closed" end
     end
 
-    local all, scoped = cancelTasks()
     if #all == 0 then return "no_plan" end
     if #scoped == 0 then return "wrong_scope" end
+    if ready ~= true and reason == "throttled" then return "throttled" end
 
     local state = laneState()
     if state.running == true then return "scanning" end
@@ -801,7 +830,7 @@ function provider:bind(row, index)
     end
     -- The badge latches on (state, key), so re-binding the same row costs nothing.
     if cells.verdict ~= nil and type(cells.verdict.SetState) == "function" then
-        local token = skipped[model.index] and "skipped" or model.verdict
+        local token = skipped[model.index] and "skipped" or verdictToken(model)
         local badge = VERDICT_BADGE[token] or VERDICT_BADGE.unavailable
         cells.verdict:SetState(badge[1], badge[2], badge[3])
     end

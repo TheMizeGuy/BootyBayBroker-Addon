@@ -41,9 +41,15 @@
 -- bank capture stopping while `includesBank` kept claiming coverage. Inventory.lua
 -- resolves these at CALL time so neither guard stands alone.
 --
--- CLIENT SURFACE: this file calls no client API at all. It reads client GLOBALS
--- (NUM_BAG_SLOTS, NUM_BANKBAGSLOTS, NUM_REAGENTBAG_SLOTS, BANK_CONTAINER,
--- Enum.BagIndex, Constants.InventoryConstants) and parses strings, so there is
+-- 3. THE PRICE SURFACES' SLOT READ. `numSlots` and `slotItem` at the foot of the
+--    file are the container shim Bags.lua carried as a file-local copy, hoisted
+--    (owner 2026-09-25) because the item tooltip now reads a slot too, for the stack
+--    it is showing, and the two in-game price surfaces reading bag slots through two
+--    copies is the drift this file exists to prevent.
+--
+-- CLIENT SURFACE: apart from those two reads, this file calls no client API at all.
+-- It reads client GLOBALS (NUM_BAG_SLOTS, NUM_BANKBAGSLOTS, NUM_REAGENTBAG_SLOTS,
+-- BANK_CONTAINER, Enum.BagIndex, Constants.InventoryConstants) and parses strings, so there is
 -- nothing here to feature-detect or pcall; the ceilings below, the TYPE test every
 -- namespace read takes before its first index, and the containment around the bank
 -- walk are what make a poisoned global a refused read rather than a frozen client.
@@ -338,6 +344,58 @@ local function ParseItemLink(link)
     if not suffix or suffix == 0 then return id, nil, true end
     if suffix < 1 or suffix > MAX_ITEM_VARIANT then return id, nil, false end
     return id, suffix, true
+end
+
+-- ── The slot read (Bags.lua's total, Tooltip.lua's stack count) ─────────────
+--
+-- Prefer `C_Container.*`, fall back to the pre-10.0 positional globals. Every
+-- supported client documents C_Container (Era 1.15, TBC Anniversary, MoP 5.5.4, WoW
+-- Forever and Retail all ship `ContainerDocumentation.lua` with a non-nilable
+-- `isBound` in the ContainerItemInfo struct), so the positional arm is for a client
+-- older than any this addon targets, and is kept because Bags.lua kept it.
+--
+-- RESOLVED AT CALL TIME and TYPE-TESTED before the first index, the rule this file
+-- states for every namespace it reads: a co-resident addon can leave anything under
+-- `C_Container`, and a truthiness test would index it.
+--
+-- RAW AND UNCONTAINED, both on purpose. The values come back unscrubbed so each
+-- caller applies its own shape rule (Bags.lua's `stackOf`, Tooltip.lua's count
+-- bounds); and a raise from the client propagates, because each caller already owns
+-- the containment it wants — the bag walk refuses the whole total inside
+-- BagValueText's pcall, the tooltip pcalls its one read.
+function Containers.numSlots(bag)
+    local C = _G.C_Container
+    if type(C) == "table" and type(C.GetContainerNumSlots) == "function" then
+        return tonumber(C.GetContainerNumSlots(bag)) or 0
+    end
+    local gNum = _G.GetContainerNumSlots
+    return (type(gNum) == "function" and tonumber(gNum(bag))) or 0
+end
+
+-- What one slot holds: itemID, stackCount and isBound, or nil for an empty slot.
+--
+-- `isBound` IS ANSWERED AS THE CLIENT GAVE IT, nil included, because its readers
+-- need OPPOSITE failure directions and the choice is theirs. Inventory.lua's upload
+-- count fails an unknown toward BOUND (so it can only under-report what is
+-- auctionable) and keeps its own read for that reason; the bag line's unpriced count
+-- fails it toward COUNTING (a slot that cannot say it is bound is counted, as it
+-- always was). A legacy client old enough to need the positional arm may predate the
+-- eleventh return, which is where the nil comes from.
+function Containers.slotItem(bag, slot)
+    local C = _G.C_Container
+    if type(C) == "table" and type(C.GetContainerItemInfo) == "function" then
+        local info = C.GetContainerItemInfo(bag, slot)
+        if type(info) ~= "table" then return nil end
+        return info.itemID, info.stackCount, info.isBound
+    end
+    local gInfo = _G.GetContainerItemInfo
+    if type(gInfo) ~= "function" then return nil end
+    -- icon,count,locked,quality,readable,lootable,link,isFiltered,noValue,itemID,isBound
+    local _, count, _, _, _, _, link, _, _, itemID, isBound = gInfo(bag, slot)
+    if not itemID and type(link) == "string" then
+        itemID = tonumber(link:match("item:(%d+)"))
+    end
+    return itemID, count, isBound
 end
 
 Containers.containerIndex = containerIndex

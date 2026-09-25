@@ -115,6 +115,28 @@ BBB.AHC_REFRESH_MIN = BBB.AHC_REFRESH_MIN or 3
 BBB.AHC_MODERN_WINDOW = BBB.AHC_MODERN_WINDOW or 60
 BBB.AHC_MODERN_WINDOW_CALLS = BBB.AHC_MODERN_WINDOW_CALLS or 60
 
+-- The modern client's own gate, `C_AuctionHouse.IsThrottledMessageSystemReady()`, is
+-- shut for the round trip of EVERY throttled message anybody sends: the owned-auction
+-- read the dock asks for on show, Blizzard's own browse, the whole-market replicate.
+-- It reopens by itself and names no countdown, so a refusal on it hands back this
+-- figure as its retry — the earliest moment worth asking again, not a promise — and
+-- the coordinator re-reads the gate on the same interval while a refusal it handed out
+-- is still waiting, beside the client's own `AUCTION_HOUSE_THROTTLED_SYSTEM_READY`.
+--
+-- The re-read is not decoration: the Forever beta has already produced a server that
+-- fired none of the throttled-message events a lane was waiting on (ReplicateScan.lua's
+-- answer deadline exists for it), and the legacy house's own gate,
+-- `CanSendAuctionQuery()`, publishes no reopen event at all. It is ONE chain at a
+-- time and it ends only when the gate reopens or the visit does. A gate still shut
+-- after `AHC_THROTTLE_RECHECK_MAX` re-reads (two minutes, an order of magnitude past
+-- any round trip) is re-read every `AHC_THROTTLE_RECHECK_SLOW` seconds from then on
+-- rather than abandoned: a chain that gave up would leave the refusal it was armed
+-- for painted until some unrelated event repainted it, which is the latch this
+-- exists to end.
+BBB.AHC_THROTTLE_RECHECK = BBB.AHC_THROTTLE_RECHECK or 1
+BBB.AHC_THROTTLE_RECHECK_MAX = BBB.AHC_THROTTLE_RECHECK_MAX or 120
+BBB.AHC_THROTTLE_RECHECK_SLOW = BBB.AHC_THROTTLE_RECHECK_SLOW or 10
+
 -- The visit budget, spent across EVERY lane per auction-house visit
 -- (`ECONOMY_MAX_TARGETED_SEARCHES_PER_VISIT`). Published here and REPORTED
 -- elsewhere: this file owns the counter, not the sentence.
@@ -241,6 +263,9 @@ local lastLegacyQueryAt = nil
 local lastRefreshAt = nil
 local modernSpend = {}        -- frame-clock stamps of our throttled-message calls
 local modernAllowanceUntil = nil  -- a DROPPED message halves the window until here
+local gateWaiting = false     -- a shut client gate was handed out as a refusal
+local gateWatch = nil         -- the one armed re-read chain's token, or nil
+local gateWaiter = nil        -- the ONE search parked on the modern gate, or nil
 local yieldUntil = nil
 local yieldEpisodeStart = nil
 local deferred = nil          -- the ONE P0 queued behind an open yield window
@@ -340,7 +365,12 @@ end
 -- The answer is whether a request may go out, the refusal — one of
 -- `BBB.AHC_READY_REASONS` — where it may not, and the seconds to wait where that
 -- refusal is one that expires.
-function BBB:AHReady(family)
+--
+-- `unpaced` true answers every refusal but the pacing gate's, for a section with
+-- nothing it could search: such a section must neither report the pacer nor arm a
+-- wait on the client's gate that nobody is refused on — a wait whose re-read timers
+-- would then run beside the crawl's own start retry for as long as the gate is shut.
+function BBB:AHReady(family, unpaced)
     if BBB.AH_COORDINATOR_ENABLED ~= true then return false, "adapter_disabled" end
     if family ~= nil then
         local ok, enabled = guarded(self.ActionFamilyEnabled, self, family)
@@ -353,6 +383,7 @@ function BBB:AHReady(family)
     if not generationUsable(generation) then return false, "unsupported_client" end
     if not auctionHouseOpen(self) then return false, "ah_closed" end
     if inCombat() then return false, "combat" end
+    if unpaced == true then return true, nil, nil end
     local paced, reason, retryAfter = self:AHPacingReady(generation)
     if not paced then return false, reason, retryAfter end
     return true, nil, nil
@@ -413,9 +444,185 @@ local function pruneModernSpend(at)
     end
 end
 
+-- ── The client gate's way back open ─────────────────────────────────────────
+--
+-- A refusal on the client's own query gate used to be the one refusal with no exit
+-- at all: `throttled` with no countdown, which is also the exact shape of a visit
+-- whose search budget is spent, and nothing in this file listening for the gate
+-- reopening. So the consumers read a round trip as a closed visit — the one-shot
+-- deferral and the search adapter's retry both arm only on a countdown, and the
+-- shopping run stopped on "this visit's searches are spent" — and a surface that
+-- painted the refusal kept it until some unrelated event repainted it. On WoW Forever
+-- that was the whole visit (owner report, 2026-09-25).
+--
+-- Both generations' gates are waited on here, because both latch a painted surface
+-- the same way: the modern `IsThrottledMessageSystemReady()` (shut for the round trip
+-- of every throttled message anybody sends) and the legacy `CanSendAuctionQuery()`
+-- (shut behind every query, the crawl's pages and Blizzard's browse included). Only
+-- the MODERN refusal carries a countdown and can park a search: the legacy one still
+-- answers none, because its consumers read a first `false` as an answer rather than
+-- a delay (a refused cancel-scan row blocks rather than waiting), and that contract
+-- is theirs.
+
+local function recheckSeconds()
+    local seconds = tonumber(BBB.AHC_THROTTLE_RECHECK) or 1
+    if seconds ~= seconds or seconds <= 0 then seconds = 1 end
+    return seconds
+end
+
+-- The re-read interval once the fast reads are spent: slower, never faster.
+local function slowRecheckSeconds()
+    local seconds = tonumber(BBB.AHC_THROTTLE_RECHECK_SLOW) or 10
+    if seconds ~= seconds or seconds <= 0 then seconds = 10 end
+    return math.max(seconds, recheckSeconds())
+end
+
+-- The gate as the client reads it right now, for `generation`. Absent, or raising,
+-- reads OPEN — the same direction the pacing read takes: a client with no readiness
+-- predicate has no readiness state to wait for.
+local function clientGateOpen(generation)
+    if generation == "legacy" then
+        local ok, canSend = guarded(_G.CanSendAuctionQuery)
+        return not (ok and canSend == false)
+    end
+    local ns = _G.C_AuctionHouse
+    if type(ns) ~= "table" or not callable(ns.IsThrottledMessageSystemReady) then
+        return true
+    end
+    local ok, ready = pcall(ns.IsThrottledMessageSystemReady)
+    if not ok then return true end
+    return ready ~= false
+end
+
+local function currentGateOpen(self)
+    local ok, generation = guarded(self.AHGeneration, self)
+    return clientGateOpen(ok and generation or nil)
+end
+
+-- The surfaces whose section state reads `BBB:AHReady`, by their published refresh
+-- method. Asked, never assumed: each ships in its own file, and a client or a build
+-- without one of them is a client with one fewer surface to tell.
+local READINESS_SURFACES = { "AuctioningRefresh", "CancelScanRefresh", "ShoppingRefresh" }
+
+-- Tell every surface that painted the refusal to paint again. Each in its own pcall:
+-- a surface that raises must not keep the next one on its stale sentence.
+local function announceReadiness(self)
+    for _, method in ipairs(READINESS_SURFACES) do
+        local fn = self[method]
+        if callable(fn) then pcall(fn, self) end
+    end
+end
+
+-- Hand the parked search its answer and forget it: `true` when the gate reopened,
+-- or false plus the reason the wait ended without it. Taken off the slot BEFORE the
+-- call, because the continuation may park a fresh wait of its own.
+local function releaseWaiter(reopened, reason)
+    local waiter = gateWaiter
+    gateWaiter = nil
+    if callable(waiter) then pcall(waiter, reopened, reason) end
+end
+
+-- The wait is over: forget it and say so. Only a refusal somebody was actually handed
+-- is worth a repaint — Blizzard's own auction house answers throttled messages all
+-- visit long, and every one of those answers is a ready edge. The surfaces repaint
+-- FIRST, over a gate that reads open, and the parked search goes out after them: its
+-- own query shuts the gate again, and a surface repainted behind it would read that
+-- shut gate and paint the very refusal this is ending.
+local function reopenGate(self)
+    if not gateWaiting then return false end
+    gateWaiting = false
+    gateWatch = nil
+    announceReadiness(self)
+    releaseWaiter(true)
+    return true
+end
+
+-- The wait ends WITHOUT the gate reopening: the visit ended, or the player cancelled
+-- the parked search. The re-read chain goes with it.
+local function abandonGateWait(reason)
+    gateWaiting = false
+    gateWatch = nil
+    releaseWaiter(false, reason)
+end
+
+-- Arm the ONE re-read chain, if none is armed. Every tick re-checks its own token, so
+-- a chain the end of the visit (or a reopen) dropped does nothing when it fires.
+local function armGateWatch(self)
+    if gateWatch ~= nil then return false end
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or not callable(timer.After) then return false end
+    local token = { reads = 0 }
+    local tick
+    tick = function()
+        if gateWatch ~= token then return end
+        gateWatch = nil
+        if not gateWaiting then return end
+        -- The end of a visit ends the wait: the surfaces repaint on the close, and a
+        -- gate read behind a closed house describes nothing anybody can press.
+        if not auctionHouseOpen(self) then
+            abandonGateWait("ah_closed")
+            return
+        end
+        if currentGateOpen(self) then
+            reopenGate(self)
+            return
+        end
+        -- Past the fast reads the chain slows down rather than stopping: it is only
+        -- armed while a refusal is outstanding, and the end of the visit ends it.
+        token.reads = token.reads + 1
+        local ceiling = math.max(1, math.floor(tonumber(BBB.AHC_THROTTLE_RECHECK_MAX) or 120))
+        local interval = recheckSeconds()
+        if token.reads >= ceiling then interval = slowRecheckSeconds() end
+        gateWatch = token
+        if not pcall(timer.After, interval, tick) then gateWatch = nil end
+    end
+    gateWatch = token
+    if not pcall(timer.After, recheckSeconds(), tick) then
+        gateWatch = nil
+        return false
+    end
+    return true
+end
+
+-- A refusal on the client's own gate: remember it, and make sure something re-reads
+-- the gate until it reopens.
+local function refuseOnGate(self)
+    gateWaiting = true
+    armGateWatch(self)
+end
+
+--- Whether a `throttled` answer right now is a wait on the client's own gate — one
+--- this file re-reads and announces the end of — rather than a spent visit. False
+--- once the visit's budget is spent (only reopening the house frees that), and false
+--- over a gate that already reads open again.
+function BBB:AHGateWaiting()
+    if not gateWaiting then return false end
+    if visitSearches >= math.max(0, tonumber(BBB.AHC_VISIT_SEARCH_BUDGET) or 60) then
+        return false
+    end
+    return not currentGateOpen(self)
+end
+
+--- Park ONE continuation on the client's gate: `fn(true)` once it reopens, or
+--- `fn(false, reason)` when the visit ends or the player cancels first. Answers
+--- whether it was parked — only while a gate refusal is outstanding. One slot,
+--- because the search adapter holds one search at a time: a newer park replaces the
+--- older, whose own search the adapter has already finished. The adapter parks only
+--- on the modern gate, the one refusal that hands it a countdown.
+function BBB:AHAwaitGate(fn)
+    if not callable(fn) or not self:AHGateWaiting() then return false end
+    gateWaiter = fn
+    armGateWatch(self)
+    return true
+end
+
 -- Whether the pacing gate for `generation` is open, without spending anything.
--- Answers that, the reason word `throttled` where it is not, and the seconds until
--- the gate reopens where that is knowable.
+-- Answers that, the reason word `throttled` where it is not, and — for every wait
+-- that frees itself — the seconds after which asking again is worthwhile: the exact
+-- countdown for our own floor and window, the re-read interval for the modern
+-- client's gate. A spent visit budget answers NO figure, because only reopening the
+-- auction house frees it, and the consumers read the missing figure as exactly that.
+-- The legacy `CanSendAuctionQuery()` refusal still answers none, as it always has.
 function BBB:AHPacingReady(generation)
     if visitSearches >= math.max(0, tonumber(BBB.AHC_VISIT_SEARCH_BUDGET) or 60) then
         return false, "throttled", nil
@@ -430,9 +637,15 @@ function BBB:AHPacingReady(generation)
         end
         -- The client's own gate is obeyed UNCONDITIONALLY where it exists: it
         -- reports contention rather than a countdown, so a first return of false is
-        -- an answer and not a delay we may shorten.
+        -- an answer and not a delay we may shorten. The answer still carries no
+        -- figure, but it is WAITED ON: the gate publishes no reopen event, and a
+        -- surface that painted this refusal is repainted once it reopens (see "The
+        -- client gate's way back open").
         local ok, canSend = guarded(_G.CanSendAuctionQuery)
-        if ok and canSend == false then return false, "throttled", nil end
+        if ok and canSend == false then
+            refuseOnGate(self)
+            return false, "throttled", nil
+        end
         local floor = math.max(0, tonumber(BBB.AHC_LEGACY_MIN_INTERVAL) or 0)
         if lastLegacyQueryAt and (at - lastLegacyQueryAt) < floor then
             return false, "throttled", floor - (at - lastLegacyQueryAt)
@@ -442,11 +655,17 @@ function BBB:AHPacingReady(generation)
     if generation == "modern" then
         -- Absent means we cannot tell, and a client that publishes no readiness
         -- predicate still answers searches — so the window below is the only gate
-        -- there. Present and false is the client refusing, which is final.
+        -- there. Present and false is the client refusing, which is final FOR NOW:
+        -- the gate reopens by itself, so the refusal carries the re-read interval as
+        -- its countdown and the coordinator waits for the reopen on the caller's
+        -- behalf (see "The client gate's way back open").
         local ns = _G.C_AuctionHouse
         if type(ns) == "table" and callable(ns.IsThrottledMessageSystemReady) then
             local ok, ready = pcall(ns.IsThrottledMessageSystemReady)
-            if ok and ready == false then return false, "throttled", nil end
+            if ok and ready == false then
+                refuseOnGate(self)
+                return false, "throttled", recheckSeconds()
+            end
         end
         pruneModernSpend(at)
         local allowance = modernAllowance(at)
@@ -763,6 +982,10 @@ end
 -- member of `BBB.AHC_CANCEL_REASONS`.
 function BBB:AHCancel(id, reason)
     if not CANCEL_REASON_SET[reason] then reason = "cancelled" end
+    -- A search parked on the client's gate is in flight from its caller's side even
+    -- though no request is, so "cancel whatever is active" cancels it too: a stop
+    -- press must not be followed by a query the moment the gate reopens.
+    if id == nil then releaseWaiter(false, reason) end
     local request = active
     if request == nil then
         snapshot = nil
@@ -826,6 +1049,10 @@ function BBB:AHCoordinatorState()
         modernWindow = self:AHModernWindowSpend(),
         yielding = yielding,
         yieldRemaining = remaining,
+        -- A refusal on the client's own gate that has not seen it reopen, and
+        -- whether a search is parked on it.
+        gateWaiting = gateWaiting,
+        gateParked = gateWaiter ~= nil,
         pauseCalls = pauseCalls,
         -- The measured half of §9.2J's budget, beside the ceiling the adapters chunk
         -- against, and whether the row cap actually bound the last read.
@@ -1071,6 +1298,15 @@ function BBB:OnAHCoordinatorThrottleDropped()
     modernAllowanceUntil = nowSeconds() + window
 end
 
+--- The client's throttled-message gate reopened (`AUCTION_HOUSE_THROTTLED_SYSTEM_READY`,
+--- the resume signal spec 01 names for the modern lane). Believed only where the
+--- client's own predicate agrees; otherwise the wait and its re-read chain stand.
+function BBB:OnAHCoordinatorThrottleReady()
+    if not gateWaiting then return end
+    if not currentGateOpen(self) then return end
+    reopenGate(self)
+end
+
 --- The realm's legacy auction script is deprecated: latch non-legacy for the
 --- session, over every rung of the discriminator.
 function BBB:OnAHCoordinatorScriptDeprecated()
@@ -1105,6 +1341,11 @@ function BBB:OnAHCoordinatorClosed()
     visitOpen = false
     epoch = epoch + 1
     deferred = nil
+    -- A wait on the client's gate belongs to the visit it was refused in, and so
+    -- does a search parked on it, which is told the visit ended. Not reset on the
+    -- SHOW edge: a surface can paint before this file hears the show, and a reset
+    -- there would forget the very refusal the next ready edge has to answer.
+    abandonGateWait("ah_closed")
     if active then self:AHCancel(active.id, "ah_closed") end
     snapshot = nil
 end
@@ -1118,6 +1359,7 @@ end
 --- Combat started: a protected write is refused in lockdown, so anything in flight
 --- for a button that is about to disarm is cancelled rather than left to land.
 function BBB:OnAHCoordinatorCombat()
+    releaseWaiter(false, "combat")
     if active then self:AHCancel(active.id, "combat") end
 end
 
@@ -1128,13 +1370,16 @@ end
 -- binds one callback per (addon, event), so a bare registration here would
 -- silently replace whichever module registered first, and the failure would be
 -- another lane going quiet rather than anything visible on this one.
--- The two events this file keeps registered for the whole session, because each
+-- The three events this file keeps registered for the whole session, because each
 -- states a fact about the CLIENT rather than about a request: the realm telling us
--- its legacy auction script is deprecated latches the generation, and a dropped
--- throttled message re-estimates the window's allowance. Neither has a request to
--- belong to, and both matter between searches.
+-- its legacy auction script is deprecated latches the generation, a dropped
+-- throttled message re-estimates the window's allowance, and the throttled-message
+-- gate reopening ends a wait a surface was refused on. None has a request to belong
+-- to — the gate is shut by Blizzard's own traffic between our searches too — and all
+-- three matter between searches.
 local STANDING_EVENTS = {
     { event = "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", method = "OnAHCoordinatorThrottleDropped" },
+    { event = "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", method = "OnAHCoordinatorThrottleReady" },
     { event = "AUCTION_HOUSE_SCRIPT_DEPRECATED", method = "OnAHCoordinatorScriptDeprecated" },
 }
 
@@ -1215,8 +1460,8 @@ local function buildEventFrame(self)
         pcall(handler, self, event, ...)
     end)
     for _, row in ipairs(STANDING_EVENTS) do
-        -- One pcall PER registration: a client that publishes one of the two raises
-        -- on the other, and a single protected block around the loop would lose
+        -- One pcall PER registration: a client that publishes some of these raises
+        -- on the others, and a single protected block around the loop would lose
         -- every registration after the raise.
         pcall(frame.RegisterEvent, frame, row.event)
     end

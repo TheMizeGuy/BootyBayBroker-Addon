@@ -2094,9 +2094,11 @@ end
 -- `equipped`, `auctions` and `unknown` are in none of them on purpose: worn gear
 -- is not stock a craft can consume, a posted auction is not a place to fetch
 -- from, and `unknown` is a capture OUTCOME rather than a location. Spec 05
--- section 6.5 step 10's own list, and ESC-04 is why the guild bank and the mailbox
--- appear here while their CONTENTS are never collected — the vocabulary stays
--- whole so a later lane that collects them needs no new word.
+-- section 6.5 step 10's own list. ESC-04 is why the guild bank appears here while its
+-- CONTENTS are never collected — the vocabulary stays whole so a later lane that
+-- collects them needs no new word — and the mailbox is the case that proved it: the
+-- owner reversed that half of the ruling on 2026-09-25, Locations.lua's `mail` block
+-- now carries Mail.lua's reading, and these rows name it without a line changing.
 local BOM_WITHDRAW_LOCATIONS = { bank = true, reagent_bank = true, mail = true }
 local BOM_SHARED_LOCATIONS = { warband_bank = true, guild_bank = true }
 local BOM_RETRIEVE_LOCATIONS = {

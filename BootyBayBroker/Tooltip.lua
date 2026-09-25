@@ -671,7 +671,274 @@ local function tooltipLineEnabled(addon)
     return preference.enabled and true or false
 end
 
-local function addPriceLine(tooltip, itemId)
+-- ── The stack the tooltip is showing ────────────────────────────────────────
+--
+-- "Single unit price and then below it total price for all of the items in the
+-- stack" (owner 2026-09-25). Every figure row is PER UNIT and its label says so
+-- ("each"); directly under the leading figure, a muted row states that same figure
+-- times the stack — when the tooltip is showing a stack of more than one AND the
+-- count is KNOWN rather than guessed.
+--
+-- KNOWN means read off the very slot the tooltip was filled from, while that slot
+-- still holds this item. One way to learn the slot per dispatcher:
+--
+--   * MODERN (Retail, WoW Forever). SetBagItem is a TooltipDataHandlerMixin accessor
+--     that processes `{ getterName = "GetBagItem", getterArgs = { bag, slot } }`, and
+--     the post-call runs inside that processing, so `GetProcessingTooltipInfo()` is
+--     the info THIS dispatch is about (Blizzard_SharedXMLGame/Tooltip/
+--     TooltipDataHandler.lua, byte-identical on the live and forever branches).
+--     `GetPrimaryTooltipInfo()` is the fallback on a client without that getter; the
+--     item check below catches a primary info that is about another item.
+--   * LEGACY (Classic Era, TBC, MoP Classic). OnTooltipSetItem fires INSIDE
+--     SetBagItem, before a hooksecurefunc post-hook could record its arguments, so
+--     the fill in progress is read off the tooltip's OWNER, in three ways:
+--       1. ContainerFrameItemButton_OnEnter sets the hovered button as owner and then
+--          calls `GameTooltip:SetBagItem(self:GetParent():GetID(), self:GetID())`
+--          (Classic ContainerFrame_Shared.lua, identical on the three classic
+--          branches). That is read when the owner is one of Blizzard's own container
+--          buttons (parent `ContainerFrame<n>`), a main-bank button (parent
+--          BankSlotsFrame or BankFrame, whose id is BANK_CONTAINER;
+--          BankFrameItemButton_OnEnter fills that same slot through
+--          SetInventoryItem), or a button that NAMES its bag (`GetBagID`, the modern
+--          container mixin and the bag addons built on it). A frame's id defaults to
+--          0, so without that restriction an action button over backpack slot N
+--          holding the same potion would report that one slot's count.
+--       2. Bagnon's live item button names its slot as `GetSlot() -> bag, slot` and
+--          says whether it is showing a cached copy (`IsCached`, another character's
+--          bags or a bank away from the banker, filled from a link). Read only when
+--          it says it is live.
+--       3. Any other bag addon: the SLOT FILL THIS OWNER LAST MADE. A post-hook on
+--          GameTooltip's SetBagItem (and SetInventoryItem, for a main-bank slot)
+--          records the owner and the (bag, slot) after each fill, and the client
+--          refills a container button's tooltip every TOOLTIP_UPDATE_TIME (0.2 s):
+--          GameTooltip_OnUpdate calls `owner:UpdateTooltip()`, which Blizzard's
+--          ContainerFrameItemButton_OnLoad, Bagnon's item and Baganator's live
+--          button all set to their OnEnter. So the refill that follows the first one
+--          reads the record — the row arrives with the first refresh, not the first
+--          draw. The record counts only for the same owner and for SLOT_FILL_TTL
+--          seconds, and a cached-copy owner (rule 2's `IsCached`) is refused, so a
+--          fill from a link cannot borrow a slot the same button showed before.
+--
+-- Everything else has no slot this mechanism can read, and draws no stack row:
+-- ItemRefTooltip (a chat link has no stack), the auction house, mail, loot, a
+-- merchant and the character sheet.
+--
+-- CHEAP, because the modern post-call re-dispatches several times a second while a
+-- tooltip is up: a few method reads and ONE container call, each pcall'd through a
+-- file-local function rather than a fresh closure, and no table built by this file.
+-- Reached only once a price row is certain to draw.
+
+-- Bounds on what a slot may claim, matching Bags.lua's walk: no container has more
+-- than 400 slots there, and no stack exceeds 10000 — well clear of any real client,
+-- and small enough that a copper figure times the count stays an exact integer.
+local MAX_SLOT_INDEX = 400
+local MAX_TOOLTIP_STACK = 10000
+
+local function fieldOf(object, key) return object[key] end
+
+-- A function-valued field of a client object, or nil. Read inside a containment: a
+-- frame or table another addon handed the client can carry a raising __index.
+local function methodOf(object, key)
+    if object == nil then return nil end
+    local ok, value = pcall(fieldOf, object, key)
+    if ok and type(value) == "function" then return value end
+    return nil
+end
+
+-- `fn(object)`'s first answer, or nil when there is no function or it raised.
+local function answerOf(fn, object)
+    if not fn then return nil end
+    local ok, value = pcall(fn, object)
+    if not ok then return nil end
+    return value
+end
+
+-- An integer in [low, high], or nil. Probed for a Patch 12 secret value first, the
+-- rule readableString states, because a comparison against a secret raises.
+local function readableInteger(value, low, high)
+    local isSecret = rawget(_G, "issecretvalue")
+    if type(isSecret) == "function" then
+        local ok, secret = pcall(isSecret, value)
+        if not ok or secret then return nil end
+    end
+    if type(value) ~= "number" or value ~= value or value ~= math.floor(value) then
+        return nil
+    end
+    if value < low or value > high then return nil end
+    return value
+end
+
+-- The (bag, slot) the modern tooltip was filled from, or nil.
+local function modernSlot(tooltip)
+    local info = answerOf(methodOf(tooltip, "GetProcessingTooltipInfo"), tooltip)
+    if info == nil then info = answerOf(methodOf(tooltip, "GetPrimaryTooltipInfo"), tooltip) end
+    if type(info) ~= "table" then return nil end
+    local okName, getter = pcall(fieldOf, info, "getterName")
+    if not okName or readableString(getter) ~= "GetBagItem" then return nil end
+    local okArgs, args = pcall(fieldOf, info, "getterArgs")
+    if not okArgs or type(args) ~= "table" then return nil end
+    return rawget(args, 1), rawget(args, 2)
+end
+
+-- Is `parent` a Blizzard frame whose id is the container of `owner`'s slot?
+local function blizzardSlotParent(parent, owner)
+    if type(parent) ~= "table" then return false end
+    if parent == rawget(_G, "BankSlotsFrame") or parent == rawget(_G, "BankFrame") then
+        -- The bank's BAG-slot buttons show the bag itself, not a bank slot.
+        local ok, isBag = pcall(fieldOf, owner, "isBag")
+        return ok and not isBag
+    end
+    local name = readableString(answerOf(methodOf(parent, "GetName"), parent))
+    if not name or not name:match("^ContainerFrame%d+$") then return false end
+    return rawget(_G, name) == parent
+end
+
+-- ── Legacy rule 3: the slot fill an owner last made ─────────────────────────
+--
+-- ONE record, rewritten in place by the post-hooks below (no table per fill: the
+-- hooks run five times a second while a bag tooltip is up). `at` is the frame clock
+-- (GetTime) at the fill.
+--
+-- SLOT_FILL_TTL is five refresh periods: long enough that a slow frame between two
+-- refills keeps the row, short enough that a button re-used for a link fill a moment
+-- later is not answered from the slot it showed before.
+local SLOT_FILL_TTL = 1
+local lastSlotFill = { tooltip = nil, owner = nil, bag = nil, slot = nil, at = nil }
+
+local function frameClock()
+    local getTime = rawget(_G, "GetTime")
+    if type(getTime) ~= "function" then return nil end
+    local ok, now = pcall(getTime)
+    if not ok or type(now) ~= "number" or now ~= now then return nil end
+    return now
+end
+
+local function noteSlotFill(tooltip, bag, slot)
+    lastSlotFill.tooltip = tooltip
+    lastSlotFill.owner = answerOf(methodOf(tooltip, "GetOwner"), tooltip)
+    lastSlotFill.bag, lastSlotFill.slot = bag, slot
+    lastSlotFill.at = frameClock()
+end
+
+-- GameTooltip:SetBagItem(bag, slot), after the client ran it. The arguments are kept
+-- raw: shownStack validates whatever it is handed, secret values included.
+local function onSetBagItem(tooltip, bag, slot)
+    noteSlotFill(tooltip, bag, slot)
+end
+
+-- The main-bank slot a `SetInventoryItem("player", invSlot)` fill showed, or nil.
+-- BankFrameItemButton_OnEnter (and Baganator's bank buttons, which call it) fill a
+-- main-bank slot through `BankButtonIDToInvSlotID(slot)`, so the slot is recovered by
+-- asking that mapping for slot 1 and checking the round trip, rather than by assuming
+-- its offset. Equipment slots and the bank's bag slots fall outside the round trip or
+-- the item check shownStack makes.
+local function bankSlotOf(unit, invSlot)
+    if readableString(unit) ~= "player" then return nil end
+    local toInv = rawget(_G, "BankButtonIDToInvSlotID")
+    local bank = rawget(_G, "BANK_CONTAINER")
+    if type(toInv) ~= "function" or type(bank) ~= "number" then return nil end
+    local inv = readableInteger(invSlot, 1, 1000)
+    if not inv then return nil end
+    local okFirst, first = pcall(toInv, 1)
+    first = okFirst and readableInteger(first, 1, 1000) or nil
+    if not first then return nil end
+    local slot = inv - first + 1
+    if slot < 1 or slot > MAX_SLOT_INDEX then return nil end
+    local okBack, back = pcall(toInv, slot)
+    if not okBack or back ~= inv then return nil end
+    return bank, slot
+end
+
+-- GameTooltip:SetInventoryItem(unit, invSlot), after the client ran it. A fill that is
+-- not a main-bank slot still replaces the record, so it cannot outlive the fill.
+local function onSetInventoryItem(tooltip, unit, invSlot)
+    local okSlot, bag, slot = pcall(bankSlotOf, unit, invSlot)
+    if not okSlot then bag, slot = nil, nil end
+    noteSlotFill(tooltip, bag, slot)
+end
+
+local function installSlotFillHooks(tooltip)
+    local hook = rawget(_G, "hooksecurefunc")
+    if type(hook) ~= "function" or type(tooltip) ~= "table" then return end
+    if methodOf(tooltip, "SetBagItem") then pcall(hook, tooltip, "SetBagItem", onSetBagItem) end
+    if methodOf(tooltip, "SetInventoryItem") then
+        pcall(hook, tooltip, "SetInventoryItem", onSetInventoryItem)
+    end
+end
+
+-- The (bag, slot) the legacy tooltip was filled from, or nil (rules 1-3 above).
+local function legacySlot(tooltip)
+    local owner = answerOf(methodOf(tooltip, "GetOwner"), tooltip)
+    if type(owner) ~= "table" then return nil end
+    -- A button that says it shows a CACHED copy was filled from a link, whatever
+    -- slot it names or last filled.
+    local isCached = methodOf(owner, "IsCached")
+    if isCached then
+        local okCached, cached = pcall(isCached, owner)
+        if not okCached or cached then return nil end
+    end
+    local slot = answerOf(methodOf(owner, "GetID"), owner)
+    local getBag = methodOf(owner, "GetBagID")
+    if getBag then return answerOf(getBag, owner), slot end
+    local parent = answerOf(methodOf(owner, "GetParent"), owner)
+    if blizzardSlotParent(parent, owner) then
+        return answerOf(methodOf(parent, "GetID"), parent), slot
+    end
+    -- Rule 2: only with the IsCached answer above, so a live copy is positively said.
+    local getSlot = methodOf(owner, "GetSlot")
+    if getSlot and isCached then
+        local okSlot, bag, bagSlot = pcall(getSlot, owner)
+        if okSlot then return bag, bagSlot end
+    end
+    -- Rule 3.
+    if rawequal(lastSlotFill.tooltip, tooltip) and rawequal(lastSlotFill.owner, owner) then
+        local now, at = frameClock(), lastSlotFill.at
+        if now and at and now >= at and now - at <= SLOT_FILL_TTL then
+            return lastSlotFill.bag, lastSlotFill.slot
+        end
+    end
+    return nil
+end
+
+-- How many of `itemId` the tooltip is showing, when that is a stack of two or more
+-- read off its own slot; nil otherwise. `slotOf` is the dispatcher's slot reader.
+local function shownStack(tooltip, itemId, slotOf)
+    if not slotOf or tooltip == rawget(_G, "ItemRefTooltip") then return nil end
+    local okSlot, rawBag, rawSlot = pcall(slotOf, tooltip)
+    if not okSlot then return nil end
+    -- Through Containers.lua's slotItem, the read Bags.lua's total walks with, so
+    -- the two price surfaces read a bag slot one way.
+    local containers = BBB.Containers
+    if type(containers) ~= "table" then return nil end
+    local read = containers.slotItem
+    if type(read) ~= "function" then return nil end
+    local bag = readableInteger(rawBag, tonumber(containers.MIN_CONTAINER_INDEX) or -1,
+        tonumber(containers.MAX_CONTAINER_INDEX) or 32)
+    local slot = readableInteger(rawSlot, 1, MAX_SLOT_INDEX)
+    if not (bag and slot) then return nil end
+    local ok, slotItemId, count = pcall(read, bag, slot)
+    if not ok or readableInteger(slotItemId, 1, 2 ^ 31) ~= itemId then return nil end
+    count = readableInteger(count, 2, MAX_TOOLTIP_STACK)
+    return count
+end
+
+-- The indented row under the leading figure: that per-unit figure times the stack.
+-- `unit` is copper the row above already rendered; the product is refused unless it
+-- is an exact integer (unit <= 1e12 validated upstream, count <= 10000), and
+-- FormatMoneyIcons refuses anything past the shared plausibility ceiling.
+local function addStackLine(tooltip, unit, count)
+    if not count or type(unit) ~= "number" or unit ~= unit or unit < 0 then return end
+    local total = unit * count
+    if total >= 2 ^ 53 then return end
+    local text = BBB:FormatMoneyIcons(total)
+    if not text then return end
+    -- Muted and indented like the market-value row: it belongs to the row above it.
+    -- The indent is layout, applied here rather than baked into the locale value.
+    tooltip:AddDoubleLine("  " .. BBB.FormatLabel("TOOLTIP_STACK_TOTAL", "stack of %d", count),
+        text, 0.6, 0.6, 0.6, 0.8, 0.8, 0.8)
+end
+
+local function addPriceLine(tooltip, itemId, slotOf)
     if not itemId then return end
     -- A modern tooltip can be re-filled with a different item without a legacy
     -- OnTooltipCleared dispatch. Stop any prior exact-age callback and pinned-window
@@ -734,21 +1001,27 @@ local function addPriceLine(tooltip, itemId)
     -- A variant link (see linkNamesVariantOf) is priced at its base item, so its
     -- labels say the figures span every variant.
     local variant = showsVariantOf(tooltip, itemId)
+    -- The stack on show, or nil (see shownStack) — asked only now that a row draws.
+    local stack = shownStack(tooltip, itemId, slotOf)
     if minBuyout then
         -- The branded row, gold label and white value, naming the metric its
-        -- figure actually is.
+        -- figure actually is, and that it is the figure for ONE (owner 2026-09-25).
         local primary = variant
-            and label("TOOLTIP_LABEL_ANY_VARIANT", "BootyBay · min buyout, any variant")
-            or label("TOOLTIP_LABEL", "BootyBay · min buyout")
+            and label("TOOLTIP_LABEL_ANY_VARIANT", "BootyBay · min buyout each, any variant")
+            or label("TOOLTIP_LABEL", "BootyBay · min buyout each")
         tooltip:AddDoubleLine(primary, minBuyout, 1, 0.82, 0, 1, 1, 1)
+        -- The same figure for the whole stack, directly under it.
+        addStackLine(tooltip, buyout, stack)
         if marketValue then
             -- Muted secondary row, indented UNDER the row above. The indent is
             -- applied here rather than baked into the locale value, so a
             -- translation that lost its leading spaces cannot silently render
             -- flush-left (Locales/enUS.lua says the same from the other side).
+            -- Per unit like the leading row, and labelled so, because the stack
+            -- row can now sit between the two.
             local secondary = variant
-                and label("TOOLTIP_MARKET_LABEL_ANY_VARIANT", "market value, any variant")
-                or label("TOOLTIP_MARKET_LABEL", "market value")
+                and label("TOOLTIP_MARKET_LABEL_ANY_VARIANT", "market value each, any variant")
+                or label("TOOLTIP_MARKET_LABEL", "market value each")
             tooltip:AddDoubleLine("  " .. secondary, marketValue, 0.6, 0.6, 0.6, 0.8, 0.8, 0.8)
         end
     else
@@ -760,9 +1033,15 @@ local function addPriceLine(tooltip, itemId)
         -- and the row's palette.
         local only = variant
             and label("TOOLTIP_MARKET_ONLY_LABEL_ANY_VARIANT",
-                "BootyBay · market value, any variant")
-            or label("TOOLTIP_MARKET_ONLY_LABEL", "BootyBay · market value")
+                "BootyBay · market value each, any variant")
+            or label("TOOLTIP_MARKET_ONLY_LABEL", "BootyBay · market value each")
         tooltip:AddDoubleLine(only, marketValue, 1, 0.82, 0, 1, 1, 1)
+        -- Promoted, the market value is the leading figure, so the stack row is
+        -- its multiple. The copper comes from the validator that just rendered it.
+        if stack then
+            local _, marketCopper = BBB:FormatMoney(row[marketCol])
+            addStackLine(tooltip, marketCopper, stack)
+        end
     end
     -- A row really drew, so this player has a window to be told about the end of.
     windowSeen = true
@@ -817,7 +1096,7 @@ local function onTooltipItem_Modern(tooltip, data)
     -- Only the PRICE line is restricted to the frames the player is reading.
     noteItemName(itemId)
     if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
-    addPriceLine(tooltip, itemId)
+    addPriceLine(tooltip, itemId, modernSlot)
 end
 
 -- Legacy (every Classic flavor: Era/TBC/Mists)
@@ -837,7 +1116,7 @@ local function onTooltipItem_Legacy(self)
     -- one change here that would cost something and look like it cost nothing.
     if itemId and self.bbbPricedItem == itemId then return end
     self.bbbPricedItem = itemId
-    addPriceLine(self, itemId)
+    addPriceLine(self, itemId, legacySlot)
 end
 
 local function onTooltipCleared(self)
@@ -887,6 +1166,9 @@ function BBB:InitTooltip()
         TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, onTooltipItem_Modern)
     else
         GameTooltip:HookScript("OnTooltipSetItem", onTooltipItem_Legacy)
+        -- The slot-fill record behind legacy rule 3 (see legacySlot). GameTooltip
+        -- only: ItemRefTooltip shows links, which never have a stack.
+        installSlotFillHooks(GameTooltip)
         if ItemRefTooltip then
             ItemRefTooltip:HookScript("OnTooltipSetItem", onTooltipItem_Legacy)
         end

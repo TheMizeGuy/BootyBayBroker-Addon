@@ -95,9 +95,7 @@ local function titleText()
 end
 
 local function scopeText()
-    return label("UI_LEDGER_SCOPE",
-        "this character's own record, kept on this computer. The account-wide"
-        .. " history lives on the website.")
+    return label("UI_LEDGER_SCOPE", "this character's own record, kept on this computer.")
 end
 
 -- The title row's right-hand meta: the range on screen and how many rows it holds.
@@ -340,12 +338,11 @@ end
 local function consentOffText()
     return label("UI_LEDGER_FOOTER_CONSENT_OFF",
         "entries stay on this computer. Turn the transaction lane on in the desktop"
-        .. " app to see them on the website.")
+        .. " app.")
 end
 
 local function consentOnText()
-    return label("UI_LEDGER_FOOTER_CONSENT_ON",
-        "entries sync to the website under the transaction lane.")
+    return label("UI_LEDGER_FOOTER_CONSENT_ON", "the transaction lane is on.")
 end
 
 local function laneOffText()

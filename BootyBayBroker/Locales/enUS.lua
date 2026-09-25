@@ -38,19 +38,30 @@ local L = BBB.L
 -- The secondary row's indent is layout and lives in Tooltip.lua, under the
 -- no-leading-whitespace rule at the head of this file — which these two rows were
 -- the first values to be held to.
-L["TOOLTIP_LABEL"] = "BootyBay · min buyout"
-L["TOOLTIP_MARKET_LABEL"] = "market value"
+--
+-- "each": every figure on these rows is the price of ONE of the item (owner
+-- 2026-09-25), and says so, because a stack's total can now be drawn beside them
+-- (TOOLTIP_STACK_TOTAL below). Translate it as the plain per-unit word a price tag
+-- uses ("je Stück", "por unidad", "à l'unité"), not as "per stack".
+L["TOOLTIP_LABEL"] = "BootyBay · min buyout each"
+L["TOOLTIP_MARKET_LABEL"] = "market value each"
 -- Drawn INSTEAD of the two rows above when the delivered chunk carries no usable
 -- min buyout: the secondary row alone is indented under a parent that does not
 -- exist, muted, and unbranded, so the addon's only output on that tooltip read as
 -- another addon's line or a broken one.
-L["TOOLTIP_MARKET_ONLY_LABEL"] = "BootyBay · market value"
+L["TOOLTIP_MARKET_ONLY_LABEL"] = "BootyBay · market value each"
 -- The same three rows over a VARIANT link (a random suffix, or bonus ids). Every
 -- source keys by the base item id, so the figure is the lowest listing of ANY
 -- variant of the item and the label says so rather than claiming it is this one's.
-L["TOOLTIP_LABEL_ANY_VARIANT"] = "BootyBay · min buyout, any variant"
-L["TOOLTIP_MARKET_LABEL_ANY_VARIANT"] = "market value, any variant"
-L["TOOLTIP_MARKET_ONLY_LABEL_ANY_VARIANT"] = "BootyBay · market value, any variant"
+L["TOOLTIP_LABEL_ANY_VARIANT"] = "BootyBay · min buyout each, any variant"
+L["TOOLTIP_MARKET_LABEL_ANY_VARIANT"] = "market value each, any variant"
+L["TOOLTIP_MARKET_ONLY_LABEL_ANY_VARIANT"] = "BootyBay · market value each, any variant"
+-- The muted, indented row drawn directly under the first price row when the tooltip
+-- shows a stack of more than one from the player's bags or bank (owner 2026-09-25):
+-- its figure is that row's price for one, times the stack. %d is how many are in the
+-- stack (20 reads "stack of 20"); keep the one conversion. It labels a money figure
+-- to its right, so keep it short. The indent is layout and lives in Tooltip.lua.
+L["TOOLTIP_STACK_TOTAL"] = "stack of %d"
 -- The metadata row under the figures, and ONE row at most, on EVERY priced hover:
 -- the countdown forms are drawn through the last half hour of the delivered window,
 -- all the way to the wire, and the aged form stands on its own the rest of the
@@ -128,10 +139,11 @@ L["TOOLTIP_WINDOW_CLOSED_RENEWABLE"] =
 -- below, so the label has to read naturally in front of either.
 --
 -- "bag value", not "bag worth" and not "total": the figure covers the CARRIED
--- containers only (never the bank), it is the sum of delivered market values with a
--- min-buyout fallback, and every item that is not in the delivered window contributes
--- nothing — so it is an estimate of what the bags are worth at the prices this realm
--- was last delivered, which is what "value" claims and "worth" overstates. The brand
+-- containers only (never the bank), it is the sum of each item's current cheapest min
+-- buyout with the delivered market value as the fallback for an item nothing lists
+-- (owner 2026-09-25), and every item no open source prices contributes nothing — so it
+-- is an estimate of what the bags would fetch at the prices this realm was last read
+-- at, which is what "value" claims and "worth" overstates. The brand
 -- is carried exactly as the tooltip rows carry it, because a bare money figure under
 -- a bag window would read as the client's own.
 L["BAG_TOTAL_LABEL"] = "BootyBay · bag value: %s"
@@ -141,15 +153,21 @@ L["BAG_TOTAL_LABEL"] = "BootyBay · bag value: %s"
 -- item, so six stacks of one unlisted item are one missing price, and a stack of 200
 -- is one lookup. Keep the leading space and the parentheses — the suffix joins the
 -- one-line label above — and keep "unpriced" rather than "worthless": absence from a
--- price set says nothing about what the missing item is worth.
+-- price set says nothing about what the missing item is worth. Items no auction house
+-- lists — soulbound, quest-bound, account-bound, conjured — are not counted (owner
+-- 2026-09-25).
 L["BAG_UNPRICED_ONE"] = " (%d item unpriced)"
 L["BAG_UNPRICED_MANY"] = " (%d items unpriced)"
 -- The label's %s when a source is open and prices NONE of the carried items, so the
 -- player learns why no figure is drawn instead of seeing no line at all. %d is the
--- number of distinct items carried. The singular names no number: "this item" is one.
+-- number of distinct items carried that an auction house could list; bound and
+-- conjured items are left out, and a bag of nothing else draws no line. BOTH forms
+-- carry the number and neither says "this" or "these": the count can be one item in a
+-- bag of many, so a pointing word would point at nothing. The singular is drawn only
+-- for a count of 1.
 -- With NO source open the line stays silent and `/bbb status` explains it.
-L["BAG_NONE_PRICED_ONE"] = "no price for this item"
-L["BAG_NONE_PRICED_MANY"] = "no prices for these %d items"
+L["BAG_NONE_PRICED_ONE"] = "no price for %d item"
+L["BAG_NONE_PRICED_MANY"] = "no prices for %d items"
 
 -- Auction-house tab (AuctionTab.lua, Classic legacy AH only). AH_TAB_LABEL is the
 -- tab caption itself and is sized to fit beside Blizzard's three, so keep any
@@ -158,9 +176,9 @@ L["AH_TAB_LABEL"] = "BootyBay"
 L["AH_TAB_TITLE"] = "BootyBayBroker"
 L["AH_TAB_SYNC"] = "Sync now"
 L["AH_TAB_SCAN"] = "Scan now"
--- Lowercase, like every other sentence the panel prints. It is the line carrying
--- the funnel message and a capital here read as pasted in from somewhere else.
-L["AH_TAB_SITE"] = "prices are viewed on bootybaybroker.com"
+-- No line here says where prices are viewed or where a scan goes (owner 2026-09-25:
+-- a player learns that when they sign up, and the panel does not repeat it). The
+-- panel's closing block is the diagnostic identity and the desktop version alone.
 
 -- ── The panel body ──────────────────────────────────────────────────────────
 -- THE ONE RULE THIS FILE FOLLOWS, and every section below is an instance of it:
@@ -247,12 +265,12 @@ L["AH_TAB_IDENTITY"] = "%s · %s · v%s"
 -- under it; keep the second one a sentence rather than a caption.
 --
 -- Sync names the SAVE first and the reload as the mechanism, because saving is
--- what the player wants and reloading is what it costs. Scan promises no
+-- what the player wants and reloading is what it costs. It says nothing about
+-- where saved data goes next (owner 2026-09-25). Scan promises no
 -- retention: only a paged crawl banks what it had when the window closes, while a
 -- getAll — the commoner path by far — is discarded whole, so "walking away stores
 -- what it had" was false on the path Scan now most often takes.
-L["AH_TAB_SYNC_TIP"] = "saves your collected data by reloading your interface. the"
-    .. " desktop app can only read what was saved."
+L["AH_TAB_SYNC_TIP"] = "saves your collected data by reloading your interface."
 L["AH_TAB_SCAN_TIP"] = "reads this auction house's listings from the top down. leave"
     .. " the window open and let it work — closing the auction house cuts"
     .. " the scan short."
@@ -736,7 +754,8 @@ L["AH_TAB_IDLE_PRESS"] = "press Scan now to read this auction house"
 -- The SAVE pointer, when a sweep has just settled. A panel-owned line and not a
 -- change to Core's outcome sentence, which is deliberately a status rather than an
 -- instruction (Core.lua argues that at length, and the two surfaces would drift).
-L["AH_TAB_SYNC_HINT"] = "press Sync now to save it for the desktop app"
+-- It names the press and not where the saved scan goes next (owner 2026-09-25).
+L["AH_TAB_SYNC_HINT"] = "press Sync now to save it"
 -- And what a scan EARNS, when none has run. A completed Classic scan earns the
 -- device a bounded in-game tooltip window on the realm it read, and this is the only
 -- in-game surface with a Scan now button on it. FORWARD-LOOKING AND STATIC by
@@ -780,8 +799,8 @@ L["AH_TAB_BMAH"] = "Black Market: %d markets"
 -- The ship-default state's missing half. A fresh install renders "sharing is off —
 -- enable it in the BootyBayBroker desktop app, then /reload", which names a
 -- prerequisite an addon-first installer (CurseForge, GitHub Releases) does not have.
--- The funnel line lower down says only that prices are viewed on the site, which
--- reads as being about prices rather than about where the app comes from.
+-- This is where to GET that app, the one functional pointer at the site the panel
+-- keeps, and only in the state where nothing is shared yet.
 L["AH_TAB_APP_SOURCE"] = "the desktop app is at bootybaybroker.com"
 -- The desktop helper's own version, dimmed beside the diagnostic identity: the
 -- panel's hardest question is whether the app is talking to this install at all, and
@@ -1109,6 +1128,10 @@ L["SV_DROPPED_SCAN_BARE"] = "1 scan"
 L["SV_DROPPED_SCANS"] = "%d scans"
 L["SV_DROPPED_NAME_LIST"] = "1 item-name list"
 L["SV_DROPPED_NAME_LISTS"] = "%d item-name lists"
+-- The logout safety net's last rung (SavedVarsBudget.lua): a character's mailbox reading,
+-- re-taken the next time that character opens a mailbox.
+L["SV_DROPPED_MAIL"] = "1 mailbox reading"
+L["SV_DROPPED_MAILS"] = "%d mailbox readings"
 L["SV_DROPPED_AND"] = " and "
 -- The login print, once per logout record. The rescan tail only where a scan went: a
 -- name list refills on its own as items are seen.
@@ -1218,8 +1241,7 @@ L["CMD_HELP_MEANING_BAGS"] = "show or hide the total value of your bags on the b
 -- so the row names it: the list renders, explains, and marks — nothing else
 -- acts. The row is offered on every flavor because plans are not a price
 -- feature (workflow-plans design §5).
-L["CMD_HELP_MEANING_TASKS"] = "your task list from bootybaybroker.com;"
-    .. " /bbb tasks ack <number> marks one done"
+L["CMD_HELP_MEANING_TASKS"] = "your task list; /bbb tasks ack <number> marks one done"
 -- The three rows for the surfaces that WORK that list (ES-SHOP-17's `shop`, and
 -- ES-AUC-13's two). Each names the confirmation, because that is the promise the
 -- whole surface is built on and the word a player is entitled to read before they
@@ -1458,8 +1480,7 @@ L["CMD_TASKS_COVERAGE_UNSUPPORTED"] = "the game does not offer it"
 -- and it names what the sharing BUYS rather than merely reporting a switch, because
 -- a player who does not want the crafting queue has no reason to act on it.
 L["CMD_PROFESSIONS_NO_CONSENT"] = "your profession recipes are not being shared —"
-    .. " turn profession sync on in the desktop app to use the crafting queue on"
-    .. " bootybaybroker.com"
+    .. " turn profession sync on in the desktop app to use the crafting queue"
 
 -- /bbb autoscan. COLON-LESS, and deliberately not harmonized onto the promoted
 -- BBB:AutoscanStateText the panel and /bbb status render: that one is the STATUS
@@ -1564,6 +1585,15 @@ L["CMD_CHAR_ITEMS_ONE"] = "%d item"
 L["CMD_CHAR_ITEMS_MANY"] = "%d items"
 -- Appended when the capture covered the bank as well as the bags.
 L["CMD_CHAR_ITEMS_BANK"] = " (+bank)"
+-- The mailbox's item reading (Mail.lua), counted in the character's holdings since the
+-- owner's 2026-09-25 answer. A count cell beside the inventory cell, the reading's own age
+-- after it (the %s is the shared age ladder, "2h ago"), the partial clause when the
+-- reading did not cover every mail, and the line for a mailbox not read yet.
+L["CMD_CHAR_MAIL_ITEMS_ONE"] = "%d item in the mail"
+L["CMD_CHAR_MAIL_ITEMS_MANY"] = "%d items in the mail"
+L["CMD_CHAR_MAIL_PARTIAL"] = " (not every mail was read)"
+L["CMD_CHAR_MAIL_SEEN"] = ", seen at the mailbox %s"
+L["CMD_CHAR_MAIL_UNREAD"] = "the mail is not counted yet — open a mailbox on this character to count it."
 
 -- The roster tail, when more alts are stored than one chat burst may name. Same
 -- shape and the same cap discipline /bbb bmah already uses for market keys, indent
@@ -2288,11 +2318,9 @@ L["UI_DOCK_SCAN_WAIT_REASON"] = "the auction house allows one whole-market scan 
 -- about this visit, this is about what the desktop app has to upload.
 L["UI_DOCK_SCAN_LAST"] = "last saved scan: %s, %s"
 L["UI_DOCK_SCAN_LAST_NEVER"] = "no scan saved for this auction house yet"
--- The flush rule, said once. A player who watched a scan complete and then looked at
--- the site for their own prices has met SavedVariables' reload-or-logout flush
--- without being told about it.
-L["UI_DOCK_SCAN_UPLOAD_HINT"] = "a finished scan reaches bootybaybroker.com through the"
-    .. " desktop app after a /reload or logout."
+-- The flush rule under these lines has no key of its own: it is SCANMSG_SYNC_HINT,
+-- read through BBB:SyncHintText, the same sentence the chat capture line ends with.
+-- It names the reload and not where a scan goes after it (owner 2026-09-25).
 
 -- ── `/bbb verify`, the action-capability readout (addon/Verify.lua) ─────────
 --
@@ -2996,7 +3024,7 @@ L["MAIL_COLLECT_OUTCOME_PARTIAL"] = "part of that mail is still in your inbox"
 L["MAIL_COLLECT_OUTCOME_FAILED"] = "the mailbox did not hand that mail over — it is still there"
 L["MAIL_COLLECT_OUTCOME_UNKNOWN"] =
     "this client never said whether the mail was collected — check your mailbox"
-L["MAIL_COLLECT_COST"] = "one press collects one whole mail — a full mailbox is fifty presses"
+L["MAIL_COLLECT_COST"] = "one press collects one whole mail — each mail is its own press"
 L["MAIL_COLLECT_PAYS"] = "this press pays the charge on delivery — there is no second prompt"
 -- ── The vendor family's two arms (addon/VendorAdapter.lua) ──────────────────
 --
@@ -3257,7 +3285,8 @@ L["CMD_LEDGER_FAULTS_UNREAD"] =
     "no mailbox has been read yet, so nothing is known about sale invoices."
 -- THREE consent states, not two: a lane the desktop has never spoken about is not
 -- the same fact as one the player switched off, and neither may read "granted".
-L["CMD_LEDGER_SYNC_ON"] = "these entries sync to the website under the transaction lane."
+-- The granted state names the lane and not where its entries go (owner 2026-09-25).
+L["CMD_LEDGER_SYNC_ON"] = "the transaction lane is on."
 L["CMD_LEDGER_SYNC_OFF"] = "these entries stay on this computer — turn the transaction"
     .. " lane on in the desktop app."
 L["CMD_LEDGER_SYNC_UNKNOWN"] = "the desktop app has not said whether the transaction"
@@ -3321,8 +3350,7 @@ L["CMD_HELP_MEANING_DASHBOARD"] =
 -- carry; Date and Type reuse that catalog's WHEN and KIND rather than minting a
 -- second spelling for one column.
 L["UI_LEDGER_TITLE"] = "Your transactions"
-L["UI_LEDGER_SCOPE"] = "this character's own record, kept on this computer. The"
-    .. " account-wide history lives on the website."
+L["UI_LEDGER_SCOPE"] = "this character's own record, kept on this computer."
 -- The title row's right-hand meta: the range on screen and how many rows it holds.
 L["UI_LEDGER_META"] = "%s · %d row(s)"
 -- The search box's own placeholder, short enough for a box that shares its row with
@@ -3387,9 +3415,8 @@ L["UI_LEDGER_FOOTER_OVERFLOW"] = "the oldest end was dropped to make room: %d al
 L["UI_LEDGER_FOOTER_CONSENT_UNKNOWN"] = "the desktop app has not told the addon about"
     .. " the transaction lane, so nothing leaves this computer."
 L["UI_LEDGER_FOOTER_CONSENT_OFF"] = "entries stay on this computer. Turn the transaction"
-    .. " lane on in the desktop app to see them on the website."
-L["UI_LEDGER_FOOTER_CONSENT_ON"] = "entries sync to the website under the transaction"
-    .. " lane."
+    .. " lane on in the desktop app."
+L["UI_LEDGER_FOOTER_CONSENT_ON"] = "the transaction lane is on."
 L["UI_LEDGER_FOOTER_LANE_OFF"] = "transaction recording is switched off in the addon, so"
     .. " nothing new is being written."
 L["UI_LEDGER_FAULT_NO_CLOCK"] = "%d invoice(s) could not be recorded: the game's"
@@ -3414,7 +3441,8 @@ L["UI_LEDGER_EMPTY_NEXT"] = "sales, purchases and posts appear here as the game"
 -- The player's OWN balance over time, so the vocabulary is plain money language and
 -- the scope sentence is the first thing it says: a per-character SavedVariables file
 -- carries one character plus whatever a rotation left behind, so the in-game figure
--- is this character's and the account-wide, cross-version history is the website's.
+-- is this character's. It says whose the figure is and not where an account-wide
+-- history lives (owner 2026-09-25: the player learns that when they sign up).
 --
 -- The carry rider states a RULE rather than a count. A character with no reading in
 -- a bucket keeps contributing its last one for a bounded number of buckets and then
@@ -3422,11 +3450,10 @@ L["UI_LEDGER_EMPTY_NEXT"] = "sales, purchases and posts appear here as the game"
 -- dropped a quiet alt without saying so would show a balance collapsing on a day
 -- nothing happened.
 L["UI_DASH_GOLD_TITLE"] = "Your gold"
-L["UI_DASH_SCOPE"] = "this character's own balance, kept on this computer. The"
-    .. " account-wide history across every game version lives on bootybaybroker.com."
--- Its sibling for the closed shape. This character's gold never leaves the machine
--- there, so the site has no history to show and naming it points the player at a
--- page that cannot answer. The closed axis is the REGION on every client a shipped
+L["UI_DASH_SCOPE"] = "this character's own balance, kept on this computer."
+-- Its sibling for the closed shape, a realm with no character lane: a lane status,
+-- as /bbb characters says it, and not a note about where data goes. The closed axis
+-- is the REGION on every client a shipped
 -- manifest loads (a Retail client outside US/EU/KR/TW, a plain-Era realm): its game
 -- version uploads somewhere, so blaming the game version sends the player looking at
 -- the wrong thing. The game-version twin this line had answered only a 3.x or 4.x
@@ -3434,8 +3461,10 @@ L["UI_DASH_SCOPE"] = "this character's own balance, kept on this computer. The"
 -- only, not supported).
 L["UI_DASH_SCOPE_LOCAL_REGION"] = "this character's own balance, kept on this computer. This"
     .. " realm's region uploads nothing."
-L["UI_DASH_SCALE_48H"] = "48 hours"
-L["UI_DASH_SCALE_90D"] = "90 days"
+L["UI_DASH_RANGE_1D"] = "1 day"
+L["UI_DASH_RANGE_3D"] = "3 days"
+L["UI_DASH_RANGE_7D"] = "7 days"
+L["UI_DASH_RANGE_30D"] = "30 days"
 L["UI_DASH_CARRY"] = "a character with no reading in a bucket has its last one"
     .. " carried forward for up to %d of them; those columns are drawn faint."
 -- The word beside the chart's axis figure when that figure is a LOSS: the figure is
@@ -3537,11 +3566,12 @@ L["AUC_COL_DEPOSIT"] = "Deposit"
 L["AUC_COL_YOUR_PRICE"] = "Your price"
 L["AUC_COL_LOWEST"] = "Lowest"
 -- The client's own time-left enum, as words. A bare 1..4 on a money screen is a
--- number the player has to decode.
+-- number the player has to decode. %d is the hour the client's Long band ends: 8 on
+-- Classic Era, 12 everywhere else.
 L["AUC_TIME_SHORT"] = "under 30 min"
 L["AUC_TIME_MEDIUM"] = "30 min – 2 h"
-L["AUC_TIME_LONG"] = "2 – 12 h"
-L["AUC_TIME_VERY_LONG"] = "over 12 h"
+L["AUC_TIME_LONG"] = "2 – %d h"
+L["AUC_TIME_VERY_LONG"] = "over %d h"
 -- The presses. "Post next" and "Cancel next" are the shared confirmation catalog's
 -- (UI/Widgets.lua) and "Rescan"/"Skip" the shared button catalog's; only the words
 -- neither of them owns live here.

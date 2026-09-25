@@ -1471,7 +1471,29 @@ end
 -- other is a write into our own frame. A template that published neither set falls
 -- back to the bar's own selection ground, which is what every ghost tab has always
 -- used.
-local NATIVE_TAB_ACTIVE = { "LeftActive", "MiddleActive", "RightActive" }
+--
+-- TWO FAMILIES, ONE IDLE SET. The Classic family's `PanelTopTabButtonTemplate` is a
+-- different template under the same name — Blizzard_SharedXML/Classic/SharedUIPanel
+-- Templates.xml:1146-1147 has it inherit `TabButtonTemplate`, the HelpFrame tab — and
+-- that one's selected art is `LeftDisabled/MiddleDisabled/RightDisabled`, which the
+-- Classic `PanelTemplates_SelectTab` shows (Classic/SharedUIPanelTemplates.lua:
+-- 503-523). A painter that knew only the modern names drew neither state there.
+--
+-- `caption` says whether the set's caption moves with it (see below). Only the modern
+-- family's does: the HelpFrame art's body runs from 11 px under the tab's top edge
+-- idle and 8 px selected down to its bottom, so its middle is 5.5 px under the tab's
+-- centre in both states (Interface\HelpFrame\HelpFrameTab-Inactive/-Active, decoded),
+-- and the template's own `BOTTOM, 0, 5` caption, 13 px tall, already sits 4.5 under
+-- it. Classic's select arithmetic (+2 idle, -3 selected) would lift it off that.
+--
+-- `middles` names the pieces whose WIDTH is ours to set (see `fitNativeTabArt`). The
+-- modern family pins each middle between its caps with two anchors, so its art follows
+-- the button and it names none.
+local NATIVE_TAB_ACTIVE_SETS = {
+    { "LeftActive", "MiddleActive", "RightActive", caption = true },
+    { "LeftDisabled", "MiddleDisabled", "RightDisabled", caption = false,
+        middles = { "Middle", "MiddleDisabled" } },
+}
 local NATIVE_TAB_IDLE = { "Left", "Middle", "Right" }
 
 local function showTabArt(button, names, shown)
@@ -1485,13 +1507,114 @@ local function showTabArt(button, names, shown)
     return touched
 end
 
+-- THE CAPTION MOVES WITH THE ART. Blizzard's select code makes two writes, not one:
+-- it swaps the art AND re-anchors the tab's caption for the state it drew
+-- (`PanelTemplates_SelectTab`/`_DeselectTab`, Blizzard_SharedXML/Mainline/
+-- SharedUIPanelTemplates.lua:598-629). The template's own XML anchor is only where
+-- that code starts from — `CENTER, 0, 2`, the idle BOTTOM tab's place — and a top
+-- tab's mixin hangs its art from the tab's bottom edge at 75 % of its height, so a
+-- caption nobody re-anchored sat 10 px above Blizzard's idle top tab and 6 above its
+-- selected one: "the scan shopping auctioning and cancel scan text sits too high on
+-- the buttons" (owner, WoW Forever, 2026-09-25).
+--
+-- So this is that arithmetic, transcribed, over fields the TEMPLATE published on our
+-- own button — `isTopTab` (PanelTopTabButtonMixin:OnLoad) and the per-template
+-- `selectedTextX/Y` and `deselectedTextX/Y` key values — never over the flavor: +2
+-- idle and -3 selected for a bottom tab, and for a top tab the same two mirrored to
+-- -8 and -4. Checked against the art itself (`uiframe-tab-*`/`uiframe-activetab-*`,
+-- decoded): the body is the atlas above a soft drop shadow, and the top tab's body
+-- middle lands at -6 idle and -4 selected — where the caption sat at +2 over both.
+local function placeNativeTabCaption(button, active)
+    local region = button.caption
+    if type(region) ~= "table" then region = button.Text end
+    if type(region) ~= "table" then return false end
+    local x, y
+    if active then
+        x = tonumber(button.selectedTextX) or 0
+        y = tonumber(button.selectedTextY) or -3
+        if button.isTopTab then y = -y - 7 end
+    else
+        x = tonumber(button.deselectedTextX) or 0
+        y = tonumber(button.deselectedTextY) or 2
+        if button.isTopTab then y = -y - 6 end
+    end
+    call(region, "ClearAllPoints")
+    return (call(region, "SetPoint", "CENTER", button, "CENTER", x, y))
+end
+
 -- Returns true when the TEMPLATE drew the selected state, so the caller knows whether
 -- our own ground still has to. Forward-declared beside `UI.SetNativeTabSelected`,
 -- which publishes it: the dock's toggle is a tab of Blizzard's in Blizzard's own row
--- and needs the same two writes, and a second copy of them would be a second answer.
+-- and needs the same writes, and a second copy of them would be a second answer.
 function paintNativeTab(button, active)
-    if showTabArt(button, NATIVE_TAB_ACTIVE, active) == 0 then return false end
-    showTabArt(button, NATIVE_TAB_IDLE, not active)
+    for i = 1, #NATIVE_TAB_ACTIVE_SETS do
+        local set = NATIVE_TAB_ACTIVE_SETS[i]
+        if showTabArt(button, set, active) > 0 then
+            showTabArt(button, NATIVE_TAB_IDLE, not active)
+            if set.caption then placeNativeTabCaption(button, active) end
+            return true
+        end
+    end
+    return false
+end
+
+-- The selected-art set this button's template published, by its first piece.
+local function nativeTabSet(button)
+    for i = 1, #NATIVE_TAB_ACTIVE_SETS do
+        local set = NATIVE_TAB_ACTIVE_SETS[i]
+        if button[set[1]] ~= nil then return set end
+    end
+    return nil
+end
+
+-- THE ART AS WIDE AS THE TAB. `TabButtonTemplate`, the Classic family's top tab, hangs
+-- its pieces in a chain of single anchors at fixed widths — a 16-px cap in the corner,
+-- the middle off its right edge, the other cap off the middle's (Classic/SharedUIPanel
+-- Templates.xml:972-1036) — and the middle pair is as wide as `PanelTemplates_TabResize`
+-- last made it (Classic/SharedUIPanelTemplates.lua:357-419). The template's OnLoad ran
+-- that resizer over a button CreateFrame had just built with no caption, so our tab
+-- arrived with 0-wide middles: 32 px of caps at the left edge of a tab this toolkit then
+-- widens to its word, the caption running off both sides of the art.
+--
+-- So this is the resizer's own arithmetic over our own textures, never a call to it:
+-- the middle pair takes the tab's width less both caps (`2 * Left:GetWidth()`, its
+-- `sideWidths`), never under 1, and the hover highlight the tab's whole width. It runs
+-- from the tab's OnSizeChanged, because a width arrives from more than one place (the
+-- bar's build, then the dock's fit to each caption), and a tab the client sized before
+-- that script existed is fitted once at the arming.
+local function fitNativeTabArt(button, width)
+    local set = nativeTabSet(button)
+    if set == nil or set.middles == nil then return false end
+    width = tonumber(width)
+    if width == nil then
+        local _, measured = call(button, "GetWidth")
+        width = tonumber(measured)
+    end
+    if width == nil or width <= 0 then return false end
+    local _, side = call(button.Left, "GetWidth")
+    side = tonumber(side)
+    if side == nil then return false end
+    local middle = math.max(width - (2 * side), 1)
+    local fitted = false
+    for i = 1, #set.middles do
+        local piece = button[set.middles[i]]
+        if type(piece) == "table" and call(piece, "SetWidth", middle) then fitted = true end
+    end
+    if type(button.HighlightTexture) == "table" then
+        call(button.HighlightTexture, "SetWidth", width)
+    end
+    return fitted
+end
+
+-- Arm a native tab whose art family sizes its middles piece by piece. A family that
+-- names none (the modern one) gets no script at all.
+local function armNativeTabArt(button)
+    local set = nativeTabSet(button)
+    if set == nil or set.middles == nil then return false end
+    call(button, "SetScript", "OnSizeChanged", function(self, width)
+        fitNativeTabArt(self, width)
+    end)
+    fitNativeTabArt(button)
     return true
 end
 
@@ -1543,6 +1666,8 @@ function UI.TabBar(parent, opts)
                         call(button.selection, "SetAllPoints", button)
                         call(button.selection, "SetColorTexture", 0, 0, 0, 0)
                     end
+                else
+                    armNativeTabArt(button)
                 end
                 frame.tabs[spec.id] = button
                 frame.order[#frame.order + 1] = spec.id

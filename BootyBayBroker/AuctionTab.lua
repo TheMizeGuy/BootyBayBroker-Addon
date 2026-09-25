@@ -7,7 +7,7 @@
 --   * LEFT — what this addon is doing on this realm: the verdict (which collection
 --     axis is closed, if any, and whether the SCAN lane specifically is open), how
 --     long ago a scan was stored, whether the automatic crawl is armed, then the
---     funnel line, the data key and the desktop helper's version as a sign-off;
+--     data key and the desktop helper's version as a sign-off;
 --   * RIGHT — what it holds for the player: characters tracked and this one's gold,
 --     the player's own auction rows, and the Black Market realms it has seen.
 --
@@ -389,8 +389,8 @@ end
 -- THE RECORD ANSWERS, never the existence of a sentence. ScanOutcomeText returns a
 -- non-nil sentence for the three StoreExport refusals it names — "kept-better",
 -- "no-clock", "identity" — and for a sweep that read nothing, so a hint keyed on
--- "there is a verdict" printed "press Sync now to save it for the desktop app"
--- directly under a sentence saying the write had been refused.
+-- "there is a verdict" printed "press Sync now to save it" directly under a
+-- sentence saying the write had been refused.
 --
 -- ScanCaptureText's gate, on the one field this surface is allowed to read.
 -- Core's chat renderer refuses the same record on two counts — `stored`, then a
@@ -1403,10 +1403,9 @@ local function statusLines()
     -- packaged AppData.lua writes no consent keys, so a fresh install renders
     -- "sharing is off — enable it in the BootyBayBroker desktop app, then /reload" —
     -- naming a prerequisite an addon-first installer (CurseForge, GitHub Releases)
-    -- does not have, with no pointer anywhere to where it comes from. The funnel line
-    -- further down says only that prices are viewed on the site, which reads as being
-    -- about prices. Constraint-safe by construction: it is the funnel, not a price
-    -- surface.
+    -- does not have, with no pointer anywhere to where it comes from. It is where to
+    -- GET the app, the panel's one pointer at the site, and only in that state.
+    -- Constraint-safe by construction: it names no price.
     add(block(verdictLine(),
         nothingConsented() and label("AH_TAB_APP_SOURCE",
             "the desktop app is at bootybaybroker.com") or nil))
@@ -1417,13 +1416,12 @@ local function statusLines()
     -- — and because each was, until it was reported here, observable only by being
     -- changed. An absent cell costs its own line and nothing else (block()).
     add(block(lastScanLine(), autoscanLine(), tooltipLine()))
-    -- The funnel, stated plainly. This addon collects; the website is where market
-    -- data is read. No price, no market value, no "loaded" count. As the closing
-    -- block it reads as the panel's sign-off rather than as row six of a list, with
-    -- the two strings a bug report needs — the data key and the version — under it,
-    -- and the desktop helper's own version beside them.
-    add(block(label("AH_TAB_SITE", "prices are viewed on bootybaybroker.com"),
-        identityLine(), appVersionLine()))
+    -- The sign-off: the two strings a bug report needs — the data key and the
+    -- version — and the desktop helper's own version beside them. No line here says
+    -- where prices are viewed or where a scan goes (owner 2026-09-25: a player learns
+    -- that when they sign up, and the panel does not repeat it). No price, no market
+    -- value, no "loaded" count.
+    add(block(identityLine(), appVersionLine()))
     return table.concat(blocks, "\n\n")
 end
 
@@ -1508,7 +1506,7 @@ end
 --     the_idle_panel_never_renders_a_price — forbids mechanically.
 local function hintLine(state)
     if state == "settled" then
-        return label("AH_TAB_SYNC_HINT", "press Sync now to save it for the desktop app")
+        return label("AH_TAB_SYNC_HINT", "press Sync now to save it")
     end
     -- Anything else — a sweep in flight above all — has no next action to name.
     if state ~= "idle" then return nil end
@@ -2309,8 +2307,8 @@ local function buildPanel(af)
         -- six unrelated facts read as one undifferentiated list. The split is by
         -- QUESTION: the left column is what this addon is DOING here (the verdict,
         -- the last saved scan, the automatic switch), the right is what it HOLDS for
-        -- you (the counters), and the funnel plus the diagnostic identity stay in
-        -- the left column's own closing block where they read as a sign-off.
+        -- you (the counters), and the diagnostic identity stays in the left
+        -- column's own closing block where it reads as a sign-off.
         --
         -- The body starts at the panel's own TOP now: the title moved out of the
         -- panel entirely, so the 32 px it used to reserve for it is content again.
@@ -2651,8 +2649,7 @@ local function buildPanel(af)
         -- Sync now and the chat line says "saving your collected data now", so the
         -- tooltip that never said `save` was the odd one out.
         attachTooltip(sync, caption, "AH_TAB_SYNC_TIP",
-            "saves your collected data by reloading your interface. the"
-            .. " desktop app can only read what was saved.", function()
+            "saves your collected data by reloading your interface.", function()
                 -- THE REFUSAL FIRST, and it is the one refreshPanel greys the button
                 -- for: Core.lua's RequestSync tests combat before anything else and
                 -- returns, so nothing below can be true of a press made now.

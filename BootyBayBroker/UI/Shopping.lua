@@ -1294,11 +1294,21 @@ end
 
 local runStep
 
-local function stopRun(reason, retryAfter)
+-- A run stopped on `throttled` carries the pacer's own figure, read the moment it
+-- stops — and NEVER the client gate's re-read interval: a search that meets the
+-- shut gate is parked by the search adapter and never reaches a stop, so a run that
+-- stops over a shut gate stopped on something else (the visit's budget, a sweep
+-- holding the slot), and "1 seconds until it frees" over that would be a countdown
+-- to nothing.
+local function stopRun(reason)
     if run == nil then return false end
     run.running = false
     run.stopped = reason or "stopped"
-    run.retryAfter = tonumber(retryAfter)
+    run.retryAfter = nil
+    if run.stopped == "throttled" then
+        local _, _, retryAfter = ask("AHReady", "buy")
+        if ask("AHGateWaiting") ~= true then run.retryAfter = tonumber(retryAfter) end
+    end
     BBB:ShoppingRefresh()
     return true
 end
@@ -1389,8 +1399,7 @@ local function stepOnce()
             if why == "throttled" then
                 -- NOT this task's answer, so the task keeps its previous status and
                 -- the run stops with the pacer's own retry figure.
-                local _, _, retryAfter = ask("AHReady", "buy")
-                stopRun("throttled", retryAfter)
+                stopRun("throttled")
                 return
             end
             run.searched = run.searched + 1
@@ -1413,8 +1422,7 @@ local function stepOnce()
     local started, why = ask("AHSearch", request)
     if started ~= true then
         if why == "throttled" and run ~= nil and run.running == true then
-            local _, _, retryAfter = ask("AHReady", "buy")
-            return stopRun("throttled", retryAfter)
+            return stopRun("throttled")
         end
         -- Every other refusal is THIS TASK's answer, already recorded by the adapter's
         -- own `onDone`, so the run walks on.
@@ -1451,7 +1459,13 @@ function BBB:ShoppingRunStart()
     local tasks = BBB:ShoppingTasks()
     if #tasks == 0 then return false, "nothing_to_run" end
     local ready, reason, retryAfter = ask("AHReady", "buy")
-    if ready ~= true then return false, reason or "adapter_disabled", retryAfter end
+    -- The client's own gate shut for a round trip is not a reason to refuse the
+    -- press: the first search parks on it and goes out when it reopens, exactly as
+    -- every later step's does.
+    local gateWait = reason == "throttled" and ask("AHGateWaiting") == true
+    if ready ~= true and not gateWait then
+        return false, reason or "adapter_disabled", retryAfter
+    end
     if type(BBB.AHBeginListRun) == "function" then
         pcall(BBB.AHBeginListRun, BBB)
     end

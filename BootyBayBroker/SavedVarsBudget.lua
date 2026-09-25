@@ -46,12 +46,19 @@
 --      was uploaded;
 --   3. PACKED scan exports, oldest first — rarely worth a slot, dropped only when
 --      nothing cheaper is left;
---   4. the client's own item-name list.
--- Then it STOPS. Characters, locations, the Black Market, workflow receipts, the realm
--- registry, the verify and record tables, profiles and every consented upload table are
--- never touched by this addon on its own; a file still past the line is recorded as a
--- BREACH and said out loud at the next login — the pre-existing overrun made visible on
--- the one account that reaches it, rather than a silent loss.
+--   4. the client's own item-name list;
+--   5. each character's MAILBOX reading (Mail.lua's `entry.mail`), oldest reading
+--      first — local, never uploaded, and rebuilt the next time that character opens a
+--      mailbox. Its rows cost almost nothing in slots (item ids the name index already
+--      pays for, small counts, and the mail-gold stamp's own value), so this rung is
+--      last and drops a reading only where dropping it SAVES a slot: a reading whose
+--      every literal lives elsewhere in the file would be lost for nothing.
+-- Then it STOPS. Characters (beyond that one re-creatable reading), locations, the Black
+-- Market, workflow receipts, the realm registry, the verify and record tables, profiles
+-- and every consented upload table are never touched by this addon on its own; a file
+-- still past the line is recorded as a BREACH and said out loud at the next login — the
+-- pre-existing overrun made visible on the one account that reaches it, rather than a
+-- silent loss.
 --
 -- EXACT, AND ONE WALK — not a re-count per eviction. The file is walked once into a
 -- literal -> occurrences tally; each rung's entry is walked into its own tally; and an
@@ -273,6 +280,23 @@ local function bySizeThenKey(a, b)
     return tostring(a.key) < tostring(b.key)
 end
 
+-- A mailbox reading is ordered by its own stamp and then by the character it belongs to:
+-- every reading sits under the same key, so the key cannot break a tie.
+local function byStampThenOwner(a, b)
+    if a.stamp ~= b.stamp then return a.stamp < b.stamp end
+    return tostring(a.owner) < tostring(b.owner)
+end
+
+-- A mailbox reading's stamp, on the shared rule (an unreadable one is the oldest).
+local function readingStamp(reading)
+    if type(BBB.NormalizeStamp) == "function" then
+        return BBB.NormalizeStamp(reading, "at")
+    end
+    local at = tonumber(reading.at)
+    if not at or at ~= at or at >= HUGE or at <= -HUGE then return 0 end
+    return at
+end
+
 -- Every entry the ladder may drop, in the order it drops them. `locale` is the
 -- client's; when the client cannot say, EVERY list is treated as its own and waits for
 -- rung 4, because a name list is not worth guessing wrong about.
@@ -325,17 +349,31 @@ local function ladder(root, locale)
     table.sort(flat, byStampThenKey)
     table.sort(packed, byStampThenKey)
 
-    for _, rung in ipairs({ foreign, flat, packed, own }) do
+    -- Rung 5: the mailbox readings, each a sub-table of its character's record.
+    local mail = {}
+    local characters = rawget(global, "characters")
+    if type(characters) == "table" then
+        for key, record in next, characters do
+            if type(record) == "table" then
+                local reading = rawget(record, "mail")
+                if type(reading) == "table" then
+                    mail[#mail + 1] = { parent = record, key = "mail", kind = "mail",
+                        owner = key, stamp = readingStamp(reading) }
+                end
+            end
+        end
+    end
+    table.sort(mail, byStampThenOwner)
+
+    for _, rung in ipairs({ foreign, flat, packed, own, mail }) do
         for _, entry in ipairs(rung) do rungs[#rungs + 1] = entry end
     end
     return rungs
 end
 
--- How many slots dropping `entry` saves, given the file's tally `refs`: the literals
--- whose every occurrence lies inside the entry — its key's occurrence included, since
--- the key goes with it. Commits the entry's occurrences out of `refs`, so the next
--- rung is measured against the file as it will be.
-local function commitDrop(entry, refs)
+-- An entry's own tally: every literal inside it, its key's occurrence included, since
+-- the key goes with it.
+local function entryTally(entry)
     local own = {}
     local value = rawget(entry.parent, entry.key)
     if type(value) == "table" then tally(value, own) end
@@ -343,18 +381,40 @@ local function commitDrop(entry, refs)
     if type(key) == "string" or (type(key) == "number" and key == key) then
         own[key] = (own[key] or 0) + 1
     end
+    return own
+end
+
+-- How many slots dropping an entry with tally `own` saves, given the file's tally
+-- `refs`: the literals whose every occurrence lies inside the entry. Measures only.
+local function slotsSaved(own, refs)
     local saved = 0
+    for literal, occurrences in next, own do
+        local held = refs[literal]
+        if held and held <= occurrences then saved = saved + 1 end
+    end
+    return saved
+end
+
+-- Commit an entry's occurrences out of `refs`, so the next rung is measured against
+-- the file as it will be.
+local function commitTally(own, refs)
     for literal, occurrences in next, own do
         local held = refs[literal]
         if held then
             if held <= occurrences then
                 refs[literal] = nil
-                saved = saved + 1
             else
                 refs[literal] = held - occurrences
             end
         end
     end
+end
+
+-- How many slots dropping `entry` saves, committed.
+local function commitDrop(entry, refs)
+    local own = entryTally(entry)
+    local saved = slotsSaved(own, refs)
+    commitTally(own, refs)
     return saved
 end
 
@@ -381,8 +441,21 @@ local function plan(root, safe)
     local result = { before = distinct, literals = distinct, drops = {} }
     if distinct <= safe then return result end
     for _, entry in ipairs(ladder(root, clientLocale())) do
-        result.drops[#result.drops + 1] = entry
-        distinct = distinct - commitDrop(entry, refs)
+        if entry.kind == "mail" then
+            -- Taken only where it saves a slot (the rung's own rule, header above), and
+            -- measured BEFORE it is committed: an entry that is kept must leave the
+            -- tally describing the file exactly as it will be written.
+            local own = entryTally(entry)
+            local saved = slotsSaved(own, refs)
+            if saved > 0 then
+                commitTally(own, refs)
+                result.drops[#result.drops + 1] = entry
+                distinct = distinct - saved
+            end
+        else
+            result.drops[#result.drops + 1] = entry
+            distinct = distinct - commitDrop(entry, refs)
+        end
         if distinct <= safe then break end
     end
     result.literals = distinct
@@ -434,17 +507,23 @@ function SavedVarsBudget.Enforce(self, safe)
                 entry.parent[entry.key] = nil
                 if entry.kind == "export" then
                     record.evictedScans = record.evictedScans + 1
+                elseif entry.kind == "mail" then
+                    record.evictedMail = (record.evictedMail or 0) + 1
                 else
                     record.evictedNameLists = record.evictedNameLists + 1
                 end
                 if index <= MAX_RECORDED_DROPS then
                     record.evicted[index] = {
                         kind = entry.kind,
-                        key = entry.key,
+                        -- A mailbox reading is named by its stamp alone: its key is the
+                        -- same word on every character, and the character it belonged to
+                        -- is identity this record has no need to keep.
+                        key = entry.kind ~= "mail" and entry.key or nil,
                         shape = entry.shape,
                         rows = entry.rows,
                         scannedAt = entry.kind == "export" and entry.stamp or nil,
                         names = entry.kind == "itemNames" and entry.names or nil,
+                        at = entry.kind == "mail" and entry.stamp or nil,
                     }
                 end
             end

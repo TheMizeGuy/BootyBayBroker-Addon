@@ -20,26 +20,32 @@
 --
 -- WHAT THIS FILE DOES NOT CAPTURE, and why that is a ruling rather than a gap.
 -- Conductor ruling ESC-04 (docs/specs/economy-suite/00-conductor-rulings.md B.4)
--- defers GUILD-BANK CONTENTS and MAIL-ATTACHMENT ITEMS out of this program: they
--- are new data classes — a third party's property, and items in transit between
--- players — and the characters lane's disclosure ("your characters, gold and
--- inventory") does not name them. So the `guild_bank` and `mail` blocks are
--- present in the nine (the block set is complete or the whole entry is refused,
--- desktop savedvars_locations.rs) and carry NO rows, ever. Two consequences worth
--- stating out loud:
---   * `QueryGuildBankTab` is never issued, and neither is any guild-bank READ.
---     addon/Probe.lua's guild-bank rows already refuse that call as an ACTION with a
---     throttle of unknown shape; a collector issuing it per tab on frame open would
---     be the automatic server-request loop the probe declines to make.
---   * the mail block reports what it can honestly say about the mailbox — nothing
---     observed — rather than an empty attachment list, which is the "unknown is not
---     zero" property every verdict here exists to preserve.
+-- deferred GUILD-BANK CONTENTS and MAIL-ATTACHMENT ITEMS out of this program as new
+-- data classes. The guild-bank half still stands, so the `guild_bank` block is present
+-- in the nine (the block set is complete or the whole entry is refused, desktop
+-- savedvars_locations.rs) and carries NO rows, ever — and `QueryGuildBankTab` is never
+-- issued, nor any guild-bank READ. addon/Probe.lua's guild-bank rows already refuse
+-- that call as an ACTION with a throttle of unknown shape; a collector issuing it per
+-- tab on frame open would be the automatic server-request loop the probe declines to
+-- make.
+--
+-- THE MAIL HALF WAS REVERSED by the owner on 2026-09-25 ("Yes, track mail contents":
+-- items sitting in the mailbox count in the character's holdings, the way TSM counts
+-- them). The `mail` block is therefore OBSERVED, and it is a re-read in the shape of
+-- the `auctions` block's: Mail.lua's sweep reads the attachments while the mailbox is
+-- open and banks them on the character record (`entry.mail`), and this block re-reads
+-- that reading — its rows, its clock and its completeness — with no inbox call of its
+-- own. The reading stays LOCAL: the helper sends the `mail` block on the wire exactly
+-- as it always has, `not_observed` (or `disabled`) with no rows, because the ingest
+-- contract says mail-attachment items are not collected
+-- (desktop/src-tauri/src/savedvars_locations.rs states the rule where it is applied).
 --
 -- WHAT IT DOES CAPTURE: `bags`, `equipped`, `bank`, `reagent_bank`,
--- `warband_bank` (the player's own stock, inside the existing disclosure) and
+-- `warband_bank` (the player's own stock, inside the existing disclosure),
 -- `auctions`, which is a re-read of the ledger OwnedAuctions.lua already banked —
--- no new query, no new data class. `unknown` is the block for a row the resolved
--- container map could not attribute.
+-- no new query, no new data class — and `mail`, the same kind of re-read over
+-- Mail.lua's reading. `unknown` is the block for a row the resolved container map
+-- could not attribute.
 --
 -- THE STORE SHAPE is the desktop parser's contract, field for field
 -- (desktop/src-tauri/src/savedvars_locations.rs, ES-LOG-11):
@@ -95,16 +101,17 @@ local OBSERVING = { observed = true, partial = true }
 
 -- The locations whose stock belongs to a SHARED scope rather than to the capturing
 -- character. `warband_bank` is the literal `account`; `guild_bank` would be
--- `<guild>-<normalizedRealm>` if this program collected it, which ESC-04 says it
+-- `<guild>-<normalizedRealm>` if this program collected it, which ESC-04 still says it
 -- does not — so the entry exists to keep one vocabulary and the scope is never
 -- composed, because a non-observing shared block has no stock to attribute.
 local SHARED_SCOPE = { warband_bank = true, guild_bank = true }
 local ACCOUNT_SCOPE_KEY = "account"
 
--- ESC-04's two deferred data classes. Named as a SET rather than tested inline, so
--- a later story that lands the follow-up lane removes one line rather than hunting
--- for the four places a location can be read.
-local DEFERRED_CONTENTS = { mail = true, guild_bank = true }
+-- ESC-04's deferred data classes, as they stand. Named as a SET rather than tested
+-- inline, so a later story that lands the follow-up lane removes one line rather than
+-- hunting for the four places a location can be read — which is how `mail` left it
+-- when the owner reversed that half of the ruling on 2026-09-25.
+local DEFERRED_CONTENTS = { guild_bank = true }
 
 -- W3-D5's default map: everything on except the guild bank, which is off precisely
 -- so an account can opt IN to a third party's property. Used until a delivered map
@@ -819,6 +826,54 @@ local function walkAuctions(self, block, key, budget)
     return true
 end
 
+-- The mail block re-reads the reading Mail.lua banked on the character record (the
+-- owner's 2026-09-25 reversal of ESC-04's mail half), in the auction block's shape and
+-- for its reason: the inbox is walked once, inside Mail.lua's throttled sweep, and a
+-- second walk here would be a second caller on the same mail UI rebuild. So it takes no
+-- frame belief either — the reading was taken while the mailbox answered, and Mail.lua's
+-- own trust gates decided that it was one.
+--
+-- Its clock is the READING's (`mail.at`), not this sweep's, exactly as the auction
+-- block dates itself by the ledger's `at`: a login sweep a week after the last visit
+-- must not re-date a week-old mailbox. A reading from another collection generation is
+-- not this grant's to carry, and a record with no reading — a character that has not
+-- opened a mailbox under this grant — is `not_observed`, never an empty mailbox.
+--
+-- Base keys only, by construction: the reading keeps an item id and a count, so a
+-- variant here would be invented rather than read. A row the reading's own bounds
+-- refuse lowers the block to `partial` rather than vanishing from a total that claims
+-- to be whole.
+local function walkMail(self, block, key, generation, budget)
+    local characters = self:GlobalTable("characters")
+    local entry = characters and key and characters[key]
+    local reading = type(entry) == "table" and entry.mail or nil
+    if type(reading) ~= "table" or type(reading.items) ~= "table"
+        or entry.collectionGeneration ~= generation then
+        markUnobserved(block, "not_observed")
+        return true
+    end
+    local at = safeInteger(reading.at, 1, 2 ^ 53 - 1)
+    if not at then
+        markUnobserved(block, "not_observed")
+        return true
+    end
+    local accumulator = newAccumulator(budget.remaining)
+    local complete = reading.truncated ~= true
+    for _, row in ipairs(reading.items) do
+        local itemId = type(row) == "table" and safeInteger(row[1], 1, MAX_ITEM_ID) or nil
+        local quantity = type(row) == "table" and safeInteger(row[2], 1, PG_INT4_MAX) or nil
+        if itemId and quantity then
+            accumulator:add(("item:%d"):format(itemId), quantity, budget.ambiguousCap)
+        else
+            complete = false
+        end
+        budget.rows = budget.rows + 1
+    end
+    budget.remaining = accumulator.remaining
+    accumulator:install(block, complete, at)
+    return true
+end
+
 -- ── The sweep ───────────────────────────────────────────────────────────────
 --
 -- A throttle bounds FREQUENCY, not cost, and one sweep is materially larger than
@@ -863,22 +918,10 @@ local WALKS = {
     auctions = function(self, ctx, block)
         return walkAuctions(self, block, ctx.key, ctx.budget)
     end,
-    -- ESC-04's two deferred classes. They still answer a verdict, and the mail
-    -- block's is guarded by the same belief-plus-event pair the shipped inbox
-    -- reader uses, so a mail-triggered sweep that straddles MAIL_CLOSED publishes
-    -- nothing rather than an empty attachment list.
     mail = function(self, ctx, block)
-        if not (state.mailOpen and state.inboxVouched) then
-            markUnobserved(block, "not_observed")
-            return true
-        end
-        -- The contents themselves are deferred, so nothing is read even here: the
-        -- honest verdict for an inbox this program does not collect is that it was
-        -- not observed. Written as a live gate rather than a constant so the
-        -- follow-up lane that lands the read inherits the straddle protection.
-        markUnobserved(block, "not_observed")
-        return true
+        return walkMail(self, block, ctx.key, ctx.generation, ctx.budget)
     end,
+    -- ESC-04's one remaining deferred class. It still answers a verdict.
     guild_bank = function(self, ctx, block)
         markUnobserved(block, "not_observed")
         return true
@@ -1415,7 +1458,18 @@ function BBB:OnLocationsMailInboxUpdate()
     if not grant(self) then return end
     claimStateFor(self:GetCharacterKey())
     if not state.mailOpen then return end
+    -- The belief only. The `mail` block is re-read when Mail.lua has banked a new
+    -- reading (OnLocationsMailbox below): this event reaches the fan-out before that
+    -- throttled sweep has run, so a re-read here would bank the previous visit's items.
     state.inboxVouched = true
+end
+
+-- Mail.lua's sweep has written a new mailbox reading on this character's record: re-read
+-- the `mail` block over it. Behind the same grant as every entry point here, and inside
+-- a collection batch it waits for the batch's own re-capture like any other trigger.
+function BBB:OnLocationsMailbox()
+    if not grant(self) then return end
+    claimStateFor(self:GetCharacterKey())
     capture(self, "mail")
 end
 

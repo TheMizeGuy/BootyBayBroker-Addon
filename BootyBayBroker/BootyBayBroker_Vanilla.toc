@@ -1,8 +1,8 @@
 ## Interface: 11509
 ## Title: BootyBayBroker
-## Notes: Auction House companion for bootybaybroker.com. Browse prices on the website; supported realms also get tooltip prices in game. SoD scans remain audit-only; Era and Hardcore uploads stay disabled (local gold and item-name capture only).
+## Notes: Auction House companion. Supported realms get tooltip prices in game. SoD scans remain audit-only; Era and Hardcore uploads stay disabled (local gold and item-name capture only).
 ## Author: mize
-## Version: 0.33.1
+## Version: 0.33.2
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -46,11 +46,12 @@ Names.lua
 # caller hands a file-scope capture a nil, and that failure is silent.
 GoldSeries.lua
 Gold.lua
-Mail.lua
 # The one container map (the hazardous bank layout) and the one item-link parser.
-# ALL FOUR flavors, immediately before Inventory.lua, which consumes the map: a module
-# loading after its own consumer would hand a file-scope capture a nil, in silence.
+# ALL FOUR flavors, before Mail.lua (whose attachment pass parses a mail item's link)
+# and Inventory.lua (which consumes the map): a module loading after its own consumer
+# would hand a file-scope capture a nil, in silence.
 Containers.lua
+Mail.lua
 Inventory.lua
 OwnedAuctions.lua
 # The learned-recipe capture (Professions.lua, ES-WIRE-24): what this character

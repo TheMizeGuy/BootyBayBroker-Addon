@@ -60,11 +60,12 @@ local ADDON_NAME, BBB = ...
 -- the scans last, so the scan-export aggregate gets what the documented caps leave. The
 -- reader lane measured it on the production reader, and the two charges are NAMED terms
 -- in the budget model (HELPER_PARSE_BYTES_AT_CAPS, HELPER_PARSE_BYTES_PER_SWEEP) for the
--- lane that changes them to move: the caps without a scan take 30,243,144 B and each
--- packed 120,000-row sweep 9,601,245 B, so WoW Forever's three-sweep aggregate bills
--- 59,046,879 B (88.0 %) and a fourth sweep would reach 102.3 % — past the budget, the
--- oldest sweep left unread on every pass. That is why Forever's aggregate is three
--- sweeps; this bound is held to fitting, not to the 85 % gate.
+-- lane that changes them to move: the caps without a scan take 32,179,464 B (the mailbox
+-- reading's rows included) and each packed 120,000-row sweep 9,601,461 B, so WoW
+-- Forever's three-sweep aggregate bills 60,983,847 B (90.9 %) and a fourth sweep would
+-- reach 105.2 % — past the budget, the oldest sweep left unread on every pass. That is
+-- why Forever's aggregate is three sweeps; this bound is held to fitting, not to the
+-- 85 % gate.
 --
 -- TWO HELPER CASES FOR EVERY FILE WITH A SCAN EXPORT. Scanner.lua writes the export
 -- PACKED (svSchema 3: decimal chunk strings, `auctionsPacked` beside
@@ -119,15 +120,16 @@ local ADDON_NAME, BBB = ...
 -- rows and 120,000 summary pairs — counts it with luaval, and holds the count to the
 -- first account-wide TOTAL line below, the one it searches for by name.
 --   file scaffolding      — BootyBayBrokerDB and its ["global"] table    = 3 / 1
---   db.global.characters  — CHARACTERS_MAX (120) records: 62 / 31 of
---                           header, seventeen scalars and the two
+--   db.global.characters  — CHARACTERS_MAX (120) records: 70 / 35 of
+--                           header, seventeen scalars and the three
 --                           containers, then INVENTORY_MAX_ITEMS (3,000)
---                           rows x 5 of each and OWNED_AUCTIONS_MAX (500)
---                           entries x 7 of each            = 2,227,442 / 2,223,721
---   db.global.locations   — LOCATIONS_MAX_CHARACTERS (20) x (191 / 100 for
+--                           rows x 5 of each, OWNED_AUCTIONS_MAX (500)
+--                           entries x 7 of each and MAIL_ITEMS_MAX (500)
+--                           mailbox rows x 3 of each       = 2,408,402 / 2,404,201
+--   db.global.locations   — LOCATIONS_MAX_CHARACTERS (20) x (195 / 102 for
 --                           the record and its nine blocks, 3,000 triples
 --                           x 4 of each, and 5 blocks x 64 ambiguous ids)
---                                                          =   250,222 / 248,401
+--                                                          =   250,302 / 248,441
 --   db.global.itemNames   — MAX_NAME_LOCALES (8) x (8 / 4 + ITEM_NAMES_MAX
 --                           (20,000) ids x 4 / 2: a keyed name and a keyed
 --                           sell price per id)             =   640,066 / 320,033
@@ -135,14 +137,14 @@ local ADDON_NAME, BBB = ...
 --                           SCAN_MAX_ROWS (120,000) rows, SCAN_EXPORT_MAX_
 --                           TOTAL_ROWS (360,000) as whole sweeps, each 180
 --                           chunk strings at 1 / 1 (120 of 1,000 rows, 60 of
---                           2,000 summary pairs at a pair a row) and 42 / 21
---                           of its own, eighteen scalars and two arrays
---                                                          =       668 / 604
+--                           2,000 summary pairs at a pair a row) and 50 / 25
+--                           of its own, twenty-two scalars and two arrays
+--                                                          =       692 / 616
 --   db.global.exports     — FLAT, an old helper's file: its latest sweep
 --                           whole, 120,000 rows x 7 / 6 (five flat cells and
 --                           a priceSummary entry, every row a distinct item)
---                           + REALMS_MAX (50) envelopes x 38 / 19
---                                                          =   841,902 / 720,951
+--                           + REALMS_MAX (50) envelopes x 44 / 22
+--                                                          =   842,202 / 721,101
 --   db.global.realms      — REALMS_MAX (50) x 16 / 8       =       802 / 401
 --   workflow receipts     — 2,000 rows x 27 / 14 (nine keys and an
 --                           action_result_observed payload) + the store's
@@ -156,19 +158,21 @@ local ADDON_NAME, BBB = ...
 --   db.global.record      — 200 transcript rows x 13 / 7   =     2,610 / 1,405
 --   profileKeys + profiles.Default.ui — one key per character (120, a model
 --                           bound) and the sixteen-key ui  =       280 / 140
---   ACCOUNT-WIDE FILE TOTAL, BootyBayBrokerDB on Forever, 39.8 % = 3,184,576 / 2,826,960
---   OLD HELPER TOTAL, the same file with the export flat, 50.3 %  = 4,025,810 / 3,547,307
---   SECOND FILE TOTAL, BootyBayBrokerCharDB, 0.2 %               =    17,931 / 15,745
+--   ACCOUNT-WIDE FILE TOTAL, BootyBayBrokerDB on Forever, 42.1 % = 3,365,640 / 3,007,492
+--   OLD HELPER TOTAL, the same file with the export flat, 52.6 %  = 4,207,150 / 3,727,977
+--   SECOND FILE TOTAL, BootyBayBrokerCharDB, 0.2 %               =    19,257 / 17,170
 -- The first total is a NEW helper's file; the second is the same file under an OLD
 -- helper, and the two differ by the export line alone. The last figure is the ledger
--- (7,322 / 6,193), the professions store (1,780 / 998) and the gold series (8,826 /
--- 8,553), read against that file's own copy of the ceilings rather than added to the
+-- (7,322 / 6,193), the professions store (1,780 / 998) and the gold series (10,152 /
+-- 9,978), read against that file's own copy of the ceilings rather than added to the
 -- first. The new-helper Forever reading is inside the 85 % budget (6,800,000) with
--- 3,615,424 values to spare, the old-helper one with 2,774,190. MoP Classic's file
--- carries the Black Market and a third of the export: 3,590,212 values under an old
--- helper and 3,308,720 under a new one — which makes it, and no longer Forever's, the
+-- 3,434,360 values to spare, the old-helper one with 2,592,850. MoP Classic's file
+-- carries the Black Market and a third of the export: 3,771,552 values under an old
+-- helper and 3,489,792 under a new one — which makes it, and no longer Forever's, the
 -- worst file on this ceiling once the export is packed. The second file is nowhere
--- near its own.
+-- near its own. The mailbox readings (Mail.lua, the owner's 2026-09-25 reversal of
+-- ruling ESC-04) are 180,960 / 180,480 of the characters line, and turning the mail
+-- block observing moved the location line by 80 / 40.
 --
 -- WHY THE CEILINGS ARE 8,000,000. The previous reading of this section billed
 -- every row "N+1 of each" and one figure against both counters, which is right for an
@@ -288,7 +292,7 @@ local ADDON_NAME, BBB = ...
 --
 -- THE SECOND FILE (BootyBayBrokerCharDB) AT THE SHIPPED CAPS:
 --
---   gold series, GOLD_SERIES_MAX_CHARACTERS (30) x 138 buckets      8,412    3 %
+--   gold series, GOLD_SERIES_MAX_CHARACTERS (19) x 258 buckets      9,892    4 %
 --   ledger rows, 1,000 x (stamp, ordinal, one packed string)
 --     + the store's keys + ES-WIRE-32's market table                3,029    1 %
 --   observation seen-set, 600 pre-images and stamps                 1,205    0 %
@@ -296,12 +300,12 @@ local ADDON_NAME, BBB = ...
 --     (81 of it the recipe string and the clock; 48 the two
 --      annotation strings ES-CRAFT-14 added, billed below)
 --   shared field names, counted once                                  -15
---   TOTAL                                                          12,750    4.9 %
+--   TOTAL                                                          14,230    5.4 %
 --
--- which fits its own chunk with 249,393 slots unspent — the whole of the argument
+-- which fits its own chunk with 247,913 slots unspent — the whole of the argument
 -- for the second file, restated with the shipped stores rather than the planned
 -- ones. Keyed by character in the account-wide file instead, the same tables are
--- 24,293 slots, added to a file that has none left. Three corrections since the
+-- 25,773 slots, added to a file that has none left. Three corrections since the
 -- planned model: the ledger's fixed term is 19 rather than 10 (ES-WIRE-32's
 -- store-level `market` table is four field names, four values and its own key, none
 -- of them among the field names the shared-key deduction already covers), and the
@@ -312,12 +316,15 @@ local ADDON_NAME, BBB = ...
 --
 -- EVERY MONEY-BEARING TABLE THIS PROGRAM ADDED IS LITERAL-BOUNDED BY CONSTRUCTION,
 -- which is ceiling 1's binding acceptance criterion and the reason the second file
--- is 4.9 % rather than 40 %. Two of the six new tables carry money at all:
+-- is 5.4 % rather than 40 %. Two of the six new tables carry money at all:
 --   * the LEDGER packs thirteen cells — four of them money — into ONE comma-joined
 --     string per row, so a row's whole money tuple is a single literal and the table
 --     contributes exactly its 1,000-row cap however large the amounts are;
 --   * the GOLD SERIES stores one closing balance per bucket, so it contributes
---     30 characters x 138 buckets = 4,140.
+--     19 characters x 258 buckets = 4,902 — a week of hours since the graph's four
+--     ranges (owner 2026-09-25) and the ninety days the store always kept, which the
+--     30-day range reads the newest month of and the upgrade must not delete. The
+--     week is why the store keeps nineteen characters rather than thirty (7,740).
 -- Both are under the 5,000-literal bound, and the other four (professions, verify,
 -- record, `db.profile.ui`) carry no money cell at all. A later story that adds a
 -- copper field to any of them comes back through this budget first; that is what
@@ -387,7 +394,7 @@ local ADDON_NAME, BBB = ...
 -- one file; neither half of that survives. Ruling ESC-01 split the terms across the
 -- two files, and the account-wide baseline is 437,923 on its own under an old helper
 -- (WIRE-01's 437,912 plus the scan envelope's eleven). So the per-character file is
--- 12,750 (4.9 %, fits with 249,393 to spare) and the account-wide file is 443,929 with
+-- 14,230 (5.4 %, fits with 247,913 to spare) and the account-wide file is 443,929 with
 -- this store on it — 181,786 past the ceiling. That shortfall splits four ways, one
 -- scope each: 175,767 is the overrun issue #429 records (with ES-LOG-13's location
 -- store), two more are ES-WIRE-37's prune mark and eleven the envelope's later fields
@@ -474,17 +481,18 @@ local ADDON_NAME, BBB = ...
 -- (the numeric rows measure ~17 B; the item-name and packed-ledger lines run 40-90) —
 -- EXCEPT the packed export's chunks, one field and a thousand rows of text each, which
 -- are billed per ROW: 33 B of row text and 18 B of summary pair, measured on the
--- 2026-09-22 run's widest values. MoP Classic's account-wide file is 76,548,192 B at
--- the documented caps under an old helper and 78,933,168 B under a new one; WoW
--- Forever's is 85,135,368 B and 86,207,040 B, the largest reading here and 51 % of the
--- desktop's read cap. THE PACKED EXPORT TRADES BYTES FOR SLOTS AND NODES: Forever's
+-- 2026-09-22 run's widest values. MoP Classic's account-wide file is 80,884,272 B at
+-- the documented caps under an old helper and 83,266,032 B under a new one; WoW
+-- Forever's is 89,471,448 B and 90,539,808 B, the largest reading here and 54 % of the
+-- desktop's read cap. The mailbox readings are 4,331,520 B of each. THE PACKED EXPORT TRADES BYTES FOR SLOTS AND NODES: Forever's
 -- aggregate holds three packed sweeps where an old helper's file holds one flat one, so
--- at the billed worst case the three are 18,374,496 B against the flat sweep's
--- 17,302,824 — while they are 408 times smaller in slots and 1,260 times in values. On
+-- at the billed worst case the three are 18,374,784 B against the flat sweep's
+-- 17,306,424 — while they are 408 times smaller in slots and 1,217 times in values. On
 -- the run's realistic market (20,000 items a sweep, 29.99 B a row) three packed sweeps
 -- measure 11.7 MB against one flat sweep's 14.8 MB. The second
--- file is 377,880 B (2.3 % of the bound). A fully populated character is ~310 KB, so
--- 120 of them are ~37 MB of any of those totals on their own. The account-wide file is
+-- file is 377,880 B (2.3 % of the bound). A fully populated character is ~310 KB, and
+-- ~336 KB with a full mailbox reading beside it, so 120 of them are ~40 MB of any of
+-- those totals on their own. The account-wide file is
 -- therefore past this ceiling too under either helper, for the same pre-existing
 -- reason it is past ceiling 1, and this program's own account-wide addition is
 -- 137,976 B of it, ES-CRAFT-15's schematic store included. This is the ceiling that
@@ -770,7 +778,8 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     -- ApplyCollectionPolicy makes the same omission for the same reason. Said out loud
     -- because the arm below is an ENUMERATION, and an enumeration is precisely where a
     -- field goes missing silently: reading it, "mailGold is absent" and "mailGold was
-    -- forgotten" look identical.
+    -- forgotten" look identical. The mailbox's ITEM reading (`mail`, Mail.lua) is the
+    -- opposite case and IS cleared: items are inventory, not gold.
     if fullCollection then
         if level and level > 0 then entry.level = level end
         -- One of two probes in this addon whose answer is not the global's FIRST
@@ -790,6 +799,7 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
         entry.class = nil
         entry.inventory = nil
         entry.auctions = nil
+        entry.mail = nil
     end
 
     -- OMIT rather than store a 0. The wire requires a positive integer, and the
@@ -1349,6 +1359,27 @@ function BBB:InventoryCountText(inventory)
     return text
 end
 
+-- The mailbox's ITEM reading (Mail.lua's `entry.mail`) as one cell WITH ITS AGE, or nil
+-- for a record that holds no readable reading. Distinct items, singular at one, like the
+-- inventory cell it sits beside — the same unit, so the two numbers read as one kind of
+-- count. The age is owed rather than decorative, for the reason mailGoldAt exists: a
+-- mailbox is read only when the player opens one, so an alt's reading is routinely days
+-- older than a record another lane re-stamped this minute, and a count with no age
+-- reads as current. A reading that did not cover every mail or attachment says so,
+-- because "3 items" over half a mailbox is a floor, not a total.
+function BBB:MailboxCountText(mail)
+    if type(mail) ~= "table" or type(mail.items) ~= "table" then return nil end
+    local items = #mail.items
+    local text = items == 1
+        and BBB.FormatLabel("CMD_CHAR_MAIL_ITEMS_ONE", "%d item in the mail", items)
+        or BBB.FormatLabel("CMD_CHAR_MAIL_ITEMS_MANY", "%d items in the mail", items)
+    if mail.truncated == true then
+        text = text .. BBB.LocaleLabel("CMD_CHAR_MAIL_PARTIAL", " (not every mail was read)")
+    end
+    return text .. BBB.FormatLabel("CMD_CHAR_MAIL_SEEN", ", seen at the mailbox %s",
+        ageText(self, mail.at))
+end
+
 -- The one fact both printers owe a player who has just been shown a count: none of
 -- it is on disk yet. WoW flushes SavedVariables on /reload, logout and quit and at no
 -- other moment, so a player who captures a BMAH snapshot, reads "Black Market
@@ -1433,6 +1464,12 @@ function BBB:PrintCharacterRoster(chars, currentKey)
         -- lanes, one showing the lanes as empty and the other not showing them at
         -- all, is a shape a reader has to reverse-engineer rather than read.
         cells[#cells + 1] = self:InventoryCountText(row.entry.inventory) or "—"
+        -- The alt's mailbox beside its bags (Mail.lua), with its own age: counted in the
+        -- character's holdings since the owner's 2026-09-25 answer. An alt whose mailbox
+        -- was never opened under this grant carries no reading and no cell, rather than
+        -- a zero nobody observed.
+        local mailCell = self:MailboxCountText(row.entry.mail)
+        if mailCell then cells[#cells + 1] = mailCell end
         cells[#cells + 1] = self:AuctionCompletenessText(row.entry.auctions) or "—"
         -- The normalized 0 IS folded back to nil here, deliberately, and this lane is
         -- the reason the BMAH twin below does the opposite. A character record can
@@ -1504,6 +1541,18 @@ function BBB:PrintCharacterStatus()
         local age = ageText(self, me.capturedAt)
         self:Print("  " .. BBB.FormatLabel("CMD_CHAR_THIS_CHARACTER",
             "this character: inventory %s · auctions %s · updated %s", inv, auc, age))
+        -- The mailbox's items, on a line of their own because they carry an age of their
+        -- own (Mail.lua: read only at a mailbox). Printed whenever the inventory lane is
+        -- open here, the unread case included, so a player is told the mailbox is not
+        -- counted yet rather than left to read the inventory cell as the whole of it.
+        local mail = self:MailboxCountText(me.mail)
+        if mail then
+            self:Print("  " .. mail)
+        elseif self.CharacterCollectionAllowed
+            and self:CharacterCollectionAllowed(self:GetUploadRegionKey()) then
+            self:Print("  " .. BBB.LocaleLabel("CMD_CHAR_MAIL_UNREAD",
+                "the mail is not counted yet — open a mailbox on this character to count it."))
+        end
         -- And, when the two payload cells above can never fill, the axis that is
         -- actually closed — the ladder below, which this branch used to RETURN past.
         local closed = payloadLanesClosedText(self)
