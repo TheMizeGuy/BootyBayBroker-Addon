@@ -119,7 +119,7 @@ BBB.CRAFT_STOP_CONDITIONS = {
 
 -- ── The LOCAL lane, and the one condition that is only its ──────────────────
 --
--- Spec 05 §9.3 ships a second way into this file: the Materials tab's plan-free
+-- Spec 05 §9.3 ships a second way into this file: the crafting menu's plan-free
 -- craft lane, where the player picked a row out of the CLIENT's own list and there
 -- is no plan, no task, no catalog, no price pool and no consent anywhere behind it.
 -- §9.6 step 3 states the difference exactly — "the local lane runs 5-14 and
@@ -300,6 +300,13 @@ end
 local function observeTimeout()
     return positiveInt(BBB.CRAFT_OBSERVE_TIMEOUT) or 15
 end
+
+local function perCastSeconds()
+    return positiveInt(BBB.CRAFT_OBSERVE_PER_CAST) or 5
+end
+
+-- Declared here, defined beside the recipe reads it needs (`castSeconds`).
+local batchAllowance
 
 -- ── The container shim (spec 05 §9.4's stated third copy) ───────────────────
 --
@@ -715,6 +722,34 @@ local function readableNumber(value)
     local n = tonumber(value)
     if n == nil or n ~= n then return nil end
     return n
+end
+
+-- How long a BATCH's casts past its first may take, in seconds: the recipe's own
+-- readable cast time each (the modern `C_Spell.GetSpellInfo` table's `castTime`, or the
+-- older positional `GetSpellInfo`'s fourth return, both in milliseconds), else
+-- `CRAFT_OBSERVE_PER_CAST`. A one-cast press adds nothing, so every flavor that casts
+-- one per press keeps exactly the window it always had.
+local function castSeconds(spellId)
+    if spellId == nil then return nil end
+    local ns = rawget(_G, "C_Spell")
+    local millis = nil
+    if type(ns) == "table" and callable(ns.GetSpellInfo) then
+        local info = clientRead(ns.GetSpellInfo, spellId)
+        if type(info) == "table" then millis = info.castTime end
+    elseif callable(_G.GetSpellInfo) then
+        local ok, _, _, _, castTime = pcall(_G.GetSpellInfo, spellId)
+        if ok then millis = castTime end
+    end
+    if secret(millis) then return nil end
+    millis = tonumber(millis)
+    if millis == nil or millis ~= millis or millis <= 0 or millis >= 600000 then return nil end
+    return math.ceil(millis / 1000)
+end
+
+batchAllowance = function(spellId, casts)
+    local n = positiveInt(casts) or 1
+    if n <= 1 then return 0 end
+    return (n - 1) * (castSeconds(spellId) or perCastSeconds())
 end
 
 -- What is LEFT of a spell cooldown the client reported as a start and a total length:
@@ -1590,6 +1625,55 @@ local function castIsOurs(unit, spellId)
     return reported == pending.spellId
 end
 
+-- Whether the LAST cast's product has already landed, so the batch may settle on its
+-- completion signal. A one-cast batch keeps the rule it always had: any bag change
+-- inside the window is that cast's. A BATCH needs more, because the bag change a
+-- previous cast caused is still "seen" when the last cast reports — settling on it
+-- read the diff one lot short and booked a `craft_observed` row with fewer items than
+-- the batch made (every WoW Forever batch press). So a batch settles here only once
+-- the client has settled its bags once per cast, or the product it names is already
+-- in the bags in full; otherwise it waits for the bag update after the last cast
+-- (`onObserveEvent`'s first branch), with the read-time deadline as the backstop.
+local function lastLotLanded(row)
+    if row.casts <= 1 then return row.sawBags == true end
+    if (row.bagRounds or 0) >= row.casts then return true end
+    if row.outputItemId == nil or type(row.snapshot) ~= "table" then return false end
+    local ok, after = pcall(BBB.CraftContainerSnapshot, BBB)
+    if not ok or type(after) ~= "table" or type(after.byId) ~= "table" then return false end
+    local before = type(row.snapshot.byId) == "table" and row.snapshot.byId[row.outputItemId]
+        or 0
+    local gained = (after.byId[row.outputItemId] or 0) - before
+    return gained >= row.casts * (row.outputQtyPerCraft or 1)
+end
+
+-- A cast the window counted keeps it open for the casts still to come: each one
+-- pushes the deadline to a cast's length plus the observation timeout past NOW. The
+-- window fixed at the click assumed no time between casts, so a long WoW Forever
+-- batch reached it while the client was still casting and settled mid-batch — the
+-- press offered again over a craft in flight, and the lot booked short.
+local function extendDeadline(row)
+    local now = frameClock()
+    if now == nil or row.deadline == nil then return end
+    local left = row.casts - row.completed
+    local wanted = now + observeTimeout() + (left > 0 and (row.perCast or 0) or 0)
+    if wanted > row.deadline then row.deadline = wanted end
+end
+
+-- The plan lane's casts, remembered for a moment so CraftQueue.lua's cast watch can
+-- tell them from the player's own: "one list, two origins, never summed" means a
+-- task's craft must not also count down the player's own row for that recipe. The
+-- two frames hear one event in whichever order the client delivers it, so this keeps
+-- the last few cast GUIDs the plan lane counted (the watch asking AFTER this window
+-- counted it) beside the pending lane itself (asked BEFORE).
+local PLAN_CASTS_KEPT = 8
+local planCasts = {}
+
+local function rememberPlanCast(guid)
+    if pending == nil or pending.lane ~= "plan" or guid == nil or secret(guid) then return end
+    planCasts[#planCasts + 1] = guid
+    if #planCasts > PLAN_CASTS_KEPT then table.remove(planCasts, 1) end
+end
+
 -- The observation frame's handler. It RECORDS and settles; it never acts, and it
 -- never issues the next call — that is the property "nothing chains" is made of.
 local function onObserveEvent(_, event, a1, a2, a3)
@@ -1604,8 +1688,9 @@ local function onObserveEvent(_, event, a1, a2, a3)
         -- ceiling (BBB-430-97). `BAG_UPDATE_DELAYED` rather
         -- than `BAG_UPDATE` because the client fires one per bag and coalesces at
         -- the end of the frame — settling on the first would read half a diff.
-        if event == "BAG_UPDATE_DELAYED" and pending.completed >= pending.casts then
-            BBB:CraftSettle()
+        if event == "BAG_UPDATE_DELAYED" then
+            pending.bagRounds = (pending.bagRounds or 0) + 1
+            if pending.completed >= pending.casts then BBB:CraftSettle() end
         end
         return
     end
@@ -1614,12 +1699,15 @@ local function onObserveEvent(_, event, a1, a2, a3)
         if not castIsOurs(a1, a3) then return end
         pending.sawSignal = true
         pending.completed = pending.completed + 1
-        -- A batch whose bag change already landed settles HERE, which is the order a
+        rememberPlanCast(a2)
+        -- A batch whose last lot already landed settles HERE, which is the order a
         -- client that reports the cast late takes; one whose bags have not moved
         -- waits for the branch above, backstopped by the read-time deadline.
-        if pending.completed >= pending.casts and pending.sawBags then
+        if pending.completed >= pending.casts and lastLotLanded(pending) then
             BBB:CraftSettle()
+            return
         end
+        extendDeadline(pending)
         return
     end
     if event == "UNIT_SPELLCAST_FAILED" then
@@ -1792,8 +1880,8 @@ end
 
 -- ── The local lane's two named entries ──────────────────────────────────────
 
--- Whether the row the player selected on the Materials tab could be crafted right
--- now, and the wire word for why not. Reads only. The kill switch is asked FIRST
+-- Whether the row the player selected (a recipe, or a queued row of their own) could
+-- be crafted right now, and the wire word for why not. Reads only. The kill switch is asked FIRST
 -- and by name, exactly as `CraftTaskCanRun` asks it: one switch takes both lanes
 -- down, because a switched-off family must not leave a live commit behind on the
 -- one tab that needs no plan to reach it. Answers whether it could, and the wire
@@ -1805,7 +1893,9 @@ function BBB:CraftLocalCanRun(request)
     if not ok or enabled ~= true then return false, "adapter_disabled" end
     local resolved, reason = revalidate(self, asLocal(request))
     if resolved == nil then return false, reason end
-    return true, nil
+    -- The resolved batch rides out as a THIRD return, as `CraftTaskCanRun`'s does, so
+    -- a press can state the batch it will make from the pass that computed it.
+    return true, nil, resolved
 end
 
 -- The full live revalidation for a local row, run before the confirmation is
@@ -1951,8 +2041,13 @@ local function commit(self, prepared)
     -- the call itself, and a window opened afterwards would miss it. It takes the
     -- next batch number first, so a settlement inside the call is kept under it.
     batchSerial = batchSerial + 1
+    local perCast = castSeconds(resolved.spellId) or perCastSeconds()
     pending = {
         serial = batchSerial,
+        -- Which lane pressed: the queue's cast watch reads it (`CraftCastIsPlanLane`).
+        lane = resolved.lane,
+        perCast = perCast,
+        bagRounds = 0,
         taskUid = resolved.taskUid,
         taskRevision = resolved.taskRevision,
         planSequence = resolved.planSequence,
@@ -1969,7 +2064,8 @@ local function commit(self, prepared)
         interrupted = false,
         sawSignal = false,
         startedAt = frameClock(),
-        deadline = (frameClock() or 0) + observeTimeout(),
+        deadline = (frameClock() or 0) + observeTimeout()
+            + batchAllowance(resolved.spellId, resolved.casts),
     }
 
     local made, raised = performCraft(resolved.writeFamily, resolved)
@@ -2049,6 +2145,21 @@ function BBB:CraftObserve()
     return "pending"
 end
 
+--- Whether a player cast of `spellId` (GUID `castGUID`) belongs to a batch the PLAN
+--- lane pressed: its window is open for that spell, or it counted that very cast a
+--- moment ago. Reads only. CraftQueue.lua's cast watch asks it so a task's craft never
+--- also counts down the player's own queued row for the same recipe.
+function BBB:CraftCastIsPlanLane(spellId, castGUID)
+    if castGUID ~= nil and not secret(castGUID) then
+        for index = 1, #planCasts do
+            if planCasts[index] == castGUID then return true end
+        end
+    end
+    if pending == nil or pending.lane ~= "plan" then return false end
+    local id = readableNumber(spellId)
+    return pending.spellId == nil or id == nil or id == pending.spellId
+end
+
 -- ── The registry entry ──────────────────────────────────────────────────────
 --
 -- REGISTERED LAZILY, on the first question anybody asks this family.
@@ -2100,12 +2211,24 @@ end
 local confirm = { button = nil, reason = nil, batch = nil, panel = nil, prepared = nil,
     spec = nil, seam = nil }
 
--- The LOCAL lane's own affordance, on the Materials tab's detail pane. Its own
--- record rather than a second context on the queue's button, because the two panes
--- are on screen at different times over DIFFERENT prepared rows: one record would
--- let a press on the Materials tab commit whatever the queue last resolved.
-local localConfirm = { button = nil, reason = nil, panel = nil, prepared = nil,
-    spec = nil, seam = nil }
+-- The LOCAL lane's own affordances: the Recipes tab's (the default, `recipes`) and
+-- the queue's local rows' (`queue`). Each its own record rather than a second context
+-- on one button, because the panes are on screen at different times over DIFFERENT
+-- prepared rows: one record would let a press on one tab commit whatever the other
+-- last resolved. The plan lane's `confirm` above is a third.
+local DEFAULT_LOCAL_LANE = "recipes"
+local localConfirms = {}
+
+local function localRecord(lane)
+    if type(lane) ~= "string" or lane == "" then lane = DEFAULT_LOCAL_LANE end
+    local record = localConfirms[lane]
+    if record == nil then
+        record = { button = nil, reason = nil, panel = nil, prepared = nil, spec = nil,
+            seam = nil }
+        localConfirms[lane] = record
+    end
+    return record
+end
 
 local function setReasonText(record, text)
     local region = record.reason
@@ -2129,10 +2252,10 @@ end
 -- says what starting it does. A row that cannot run states NO batch, which is
 -- `Crafting.lua` §9.3's own rule that a non-`ok` revalidation renders no figure.
 --
--- Takes the record like `setReasonText` does: the QUEUE's confirm carries this line;
--- the Materials tab's local affordance (ES-CRAFT-24) states its batch through that
--- pane's own `casts` cell, so its record simply has no batch region and this answers
--- false there.
+-- Takes the record like `setReasonText` does: the QUEUE's two presses (the plan's and
+-- the player's own rows') carry this line; the Recipes tab's local affordance
+-- (ES-CRAFT-24) states its batch through that pane's own `casts` cell, so its record
+-- simply has no batch region and this answers false there.
 local function setBatchText(record, text)
     local region = record.batch
     if region == nil or not callable(region.SetUntrusted) then return false end
@@ -2403,15 +2526,19 @@ function BBB:CraftMountConfirm(panel)
     })
 end
 
---- Build the same affordance under the MATERIALS tab's detail pane, for the local
---- lane. `point` is the caller's because that pane already carries the shipped
---- "Shop this" hand-off in the corner this one would otherwise land on.
-function BBB:CraftMountLocalConfirm(panel, point)
+--- Build the same affordance for the LOCAL lane: under the Recipes tab's bar by
+--- default, or the queue's local rows' when `lane` is "queue". `point` is the
+--- caller's because the pane already carries the shipped "Shop this" hand-off in the
+--- corner this one would otherwise land on.
+function BBB:CraftMountLocalConfirm(panel, point, lane)
     if type(panel) ~= "table" then return false end
-    return mountConfirm(localConfirm, panel, {
+    -- The queue's local press states its batch on a line of its own, as the plan
+    -- lane's does: the queue has no stepper line to say it for it.
+    return mountConfirm(localRecord(lane), panel, {
         width = 120,
         point = point or { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 8 },
         buttonKey = "craftLocal", reasonKey = "craftLocalReason",
+        batchKey = lane == "queue" and "craftBatch" or nil,
     })
 end
 
@@ -2449,34 +2576,41 @@ end
 ---
 --- The context carries NO `taskUid`, which is what keeps the widget catalog's
 --- one-armed-button-per-task register out of a lane that has no tasks at all.
-function BBB:CraftArmLocalConfirm(request)
-    if localConfirm.button == nil then return false end
-    if type(request) ~= "table" then return self:CraftDisarmLocalConfirm() end
-    localConfirm.prepared = nil
-    local ok, reason = self:CraftLocalCanRun(request)
-    setReasonText(localConfirm, ok and nil or self:CraftRefusalText(reason))
-    if not callable(localConfirm.button.SetContext) then return false end
-    local armed = pcall(localConfirm.button.SetContext, localConfirm.button, {
+function BBB:CraftArmLocalConfirm(request, lane)
+    local record = localRecord(lane)
+    if record.button == nil then return false end
+    if type(request) ~= "table" then return self:CraftDisarmLocalConfirm(lane) end
+    record.prepared = nil
+    local ok, reason, resolved = self:CraftLocalCanRun(request)
+    setReasonText(record, ok and nil or self:CraftRefusalText(reason))
+    -- The batch this press makes, where the lane's host carries a batch line (the
+    -- queue's does; the Recipes tab states its batch in its own stepper line).
+    setBatchText(record, ok and resolved and batchLine(resolved.casts) or nil)
+    if not callable(record.button.SetContext) then return false end
+    local armed = pcall(record.button.SetContext, record.button, {
         request = asLocal(request),
         asOf = frameClock(),
     })
     return armed and true or false
 end
 
---- Drop the LOCAL affordance's context, so a button standing over a cleared detail
+--- Drop a LOCAL affordance's context, so a button standing over a cleared detail
 --- pane cannot commit a row the player can no longer see.
-function BBB:CraftDisarmLocalConfirm()
-    localConfirm.prepared = nil
-    setReasonText(localConfirm, nil)
-    if localConfirm.button == nil or not callable(localConfirm.button.Disarm) then
+function BBB:CraftDisarmLocalConfirm(lane)
+    local record = localRecord(lane)
+    record.prepared = nil
+    setReasonText(record, nil)
+    setBatchText(record, nil)
+    if record.button == nil or not callable(record.button.Disarm) then
         return false
     end
-    pcall(localConfirm.button.Disarm, localConfirm.button)
+    pcall(record.button.Disarm, record.button)
     return true
 end
 
---- The local affordance itself, for the frame walk and for the suite.
-function BBB:CraftLocalConfirmButton() return localConfirm.button end
+--- A local affordance itself (the Recipes tab's by default), for the frame walk and
+--- for the suite.
+function BBB:CraftLocalConfirmButton(lane) return localRecord(lane).button end
 
 --- Drop the affordance's context. Called when the pane clears, so a button standing
 --- over a cleared pane cannot commit a row the player can no longer see.
@@ -2567,7 +2701,14 @@ function BBB:CraftSlashCommand(arg)
             "this version of WoW has no crafting call the addon can make."))
     end
 
-    local rows = callable(self.CraftQueueRows) and self:CraftQueueRows() or nil
+    -- The whole queue the section lists — the player's own rows and the plan's — where
+    -- the section publishes it, the plan's alone otherwise.
+    local rows = nil
+    if callable(self.CraftQueueViewRows) then
+        local ok, all = pcall(self.CraftQueueViewRows, self)
+        if ok and type(all) == "table" then rows = all end
+    end
+    if rows == nil and callable(self.CraftQueueRows) then rows = self:CraftQueueRows() end
     local ready = 0
     for index = 1, (rows and #rows or 0) do
         if rows[index].status == "ready" then ready = ready + 1 end

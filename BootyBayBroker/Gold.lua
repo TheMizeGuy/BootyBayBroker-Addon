@@ -228,3 +228,124 @@ function BBB:CaptureGold()
     -- trusting about a balance than this function was.
     if self.RecordGoldSample then self:RecordGoldSample(copper, entry.goldAt, entry.mailGold, entry.mailGoldTruncated) end
 end
+
+-- ── The local gold history (owner 2026-09-25) ───────────────────────────────
+--
+-- "Gold recorded locally even with sharing off." Everything above writes the
+-- consented roster row the helper reads, and runs only under the characters grant or
+-- the local gold tier (Core.lua's WireVersionGatedCollectors). The HISTORY the
+-- Dashboard draws is different: it lives in the per-character file the helper never
+-- reads (GoldSeries.lua), so it is recorded whatever the player shares — the ledger's
+-- own precedent (Ledger.lua: capture is local, only the drain is consented).
+--
+-- So this half has its own hidden frame and its own debounce, and writes ONLY the
+-- series. The roster row stays exactly as consented as it was. Where both halves run,
+-- they write the same bucket with the same closing balance, which the series keeps as
+-- one reading.
+--
+-- THE SAME ZERO-TRUST GATES as CaptureGold, for the same incident: a zero read before
+-- any PLAYER_MONEY this session is the client answering before it has the balance,
+-- not a broke character, so it is not filed until money moves and vouches for it.
+
+local localState = { owner = nil, pending = false, vouched = false }
+
+local function claimLocalFor(key)
+    if not key or key == localState.owner then return end
+    localState = { owner = key, pending = false, vouched = false }
+end
+
+-- The balance this client can vouch for right now, or nil: an unreadable, absurd or
+-- fractional answer, and a zero nothing has vouched for, are all refused.
+function BBB:LocalGoldNow()
+    local copper = tonumber(BBB.ClientCall(_G.GetMoney))
+    if not copper or copper ~= copper or copper < 0 or copper >= math.huge
+            or copper >= 2 ^ 53 or copper ~= math.floor(copper) then return nil end
+    claimLocalFor(self:GetCharacterKey())
+    if copper == 0 and not localState.vouched then return nil end
+    return copper
+end
+
+-- File one reading into this character's own history. The mailbox gold is the one
+-- this client last read (Dashboard.lua's mailbox reading, else the consented
+-- roster's), and a sum that does not cover the whole mailbox is passed as such, so the
+-- series files the balance alone under its unknown-mail flag.
+function BBB:SampleLocalGold()
+    local copper = self:LocalGoldNow()
+    if copper == nil then return nil end
+    local mail, truncated = nil, nil
+    if type(self.DashboardMailGold) == "function" then
+        local ok, sum, partial = pcall(self.DashboardMailGold, self)
+        if ok then mail, truncated = sum, partial end
+    end
+    local filed = nil
+    if self.RecordGoldSample then filed = self:RecordGoldSample(copper, self:ServerNow(), mail, truncated) end
+    return filed
+end
+
+-- Whether the consented half above is wired for this session, which files the same
+-- reading into the same history through CaptureGold: then this half stands down, so a
+-- money change costs one read and one debounce, not two.
+local function consentedCaptureWired()
+    local function allowed(name)
+        local fn = BBB[name]
+        if type(fn) ~= "function" then return false end
+        local ok, answer = pcall(fn, BBB)
+        return ok and answer == true
+    end
+    return allowed("CharacterCollectionAllowed") or allowed("LocalGoldCaptureAllowed")
+end
+
+local function onLocalGoldEvent(event)
+    claimLocalFor(BBB:GetCharacterKey())
+    -- The vouch is recorded either way: the Dashboard's live balance reads it.
+    if event == "PLAYER_MONEY" then localState.vouched = true end
+    if event == "PLAYER_LEAVING_WORLD" then
+        -- The last chance before the file is written: a pending reading is filed now,
+        -- because the timer that would have filed it never fires across the teardown.
+        -- AHEAD of the consented stand-down below, and on purpose: a reading armed
+        -- while this half ran is still this half's to file even when consent opened
+        -- after the arm (the region resolving, a policy arriving). The consented
+        -- flush rescues only ITS own pending capture, so standing down first left
+        -- this one latched and lost. Where both file, the series keeps one reading.
+        if localState.pending then
+            localState.pending = false
+            BBB:SampleLocalGold()
+        end
+        return
+    end
+    if consentedCaptureWired() then return end
+    if localState.pending then return end
+    localState.pending = true
+    local armed = localState
+    local delay = BBB.StoredBound(BBB.GOLD_DEBOUNCE, 10)
+    local scheduled = BBB.ClientAfter(delay, function()
+        armed.pending = false
+        if armed == localState then BBB:SampleLocalGold() end
+    end)
+    if not scheduled then
+        armed.pending = false
+        BBB:SampleLocalGold()
+    end
+end
+
+-- The hidden frame, built at load: AceEvent binds one handler per (addon, event) and
+-- PLAYER_MONEY's belongs to the consented half above, which a second registration
+-- would silently replace. Each registration is pcall'd, so a client that does not know
+-- an event loses that one reading rather than the file.
+do
+    local create = _G.CreateFrame
+    if type(create) == "function" then
+        local ok, frame = pcall(create, "Frame")
+        if ok and type(frame) == "table" and type(frame.RegisterEvent) == "function" then
+            for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_MONEY", "PLAYER_LEAVING_WORLD" }) do
+                pcall(frame.RegisterEvent, frame, event)
+            end
+            if type(frame.SetScript) == "function" then
+                pcall(frame.SetScript, frame, "OnEvent", function(_, event)
+                    pcall(onLocalGoldEvent, event)
+                end)
+            end
+            BBB._localGoldFrame = frame
+        end
+    end
+end

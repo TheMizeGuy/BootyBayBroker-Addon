@@ -2851,14 +2851,16 @@ end
 -- accessors over it,
 -- PriceWindowExpiresAt and PriceWindowText, the tooltip line and metadata row
 -- those feed, the `/bbb status` segment, and the bag window's total — so the
--- pool and window checks belong at the resolution, never at the surfaces. (Eleven
+-- pool and window checks belong at the resolution, never at the surfaces. (Thirteen
 -- routes, and the enumeration is kept exhaustive on purpose: test_entitlement's
 -- every_price_surface_inherits_the_one_expiry_check is the executable copy of
 -- this list, and it went two short of it for as long as this comment did. The
 -- eleventh is PriceSurfaceExpiresAt, which reaches this bucket through
 -- PriceWindowExpiresAt and its OTHER half through Scanner.lua's own choke — the
 -- scan-fresh source has a separate enumeration, in test_scan_prices.lua, because
--- it is a separate gate.) It
+-- it is a separate gate. The twelfth and thirteenth are the in-game menus' quote
+-- and value reads, ItemPriceQuote and ItemUnitValue, which reach it through
+-- GetPriceRow.) It
 -- sits AFTER resolution rather than before it for two reasons: the decision
 -- needs the decoded bucket's own `expiresAt`, and the lazy decode must stay lazy —
 -- resolvePending still runs for the CURRENT realm's key alone, so a file
@@ -3187,6 +3189,243 @@ function BBB:PriceSurfaceExpiresAt()
     return nil, openEnded and true or false
 end
 
+-- ── The local-first surfaces' price read (owner 2026-09-25) ─────────────────
+--
+-- The owner lifted the "a task surface calls no price accessor" fence for the
+-- in-game menus ("Yes, show prices"), and lifted it on ONE condition: every figure
+-- those menus show comes through the arbitration the tooltip and the bag line
+-- already share, under the same windows, the same scan-fresh source, the same
+-- Forever continuous path and the same kill switch. The three functions below are
+-- that condition made structural. Each is built on ONE `GetPriceRow` call, so a
+-- menu inherits every gate this file and Scanner.lua already enforce and adds none
+-- of its own — there is no second copy of an expiry rule to drift.
+--
+-- WHAT A MENU MAY PRICE is the surface's own business and the fence test's
+-- (tests/support/price_fence.lua's per-file allowlist): these readers answer for any
+-- item id they are handed, exactly as the tooltip does, and it is the CALLERS that
+-- are held to the items the surface is already about — the player's lists, bags,
+-- recipes and history, never an arbitrary lookup.
+
+-- The market-value cell of a delivered row, or nil. Column lookup by NAME, LAST
+-- occurrence winning, which is what the bucket's own column map does with a
+-- duplicated column name and the rule Bags.lua's valuation always used — so a
+-- header naming the column twice cannot make two surfaces read two cells. Validated
+-- by `drawableCopper`, the renderer's own predicate (see its header), and above ZERO:
+-- a zero passes the money validator and is truthy in Lua, but a zero is no more a
+-- price than an absent cell is (PR #491 review).
+local function marketCopper(fields, row)
+    if type(fields) ~= "table" or type(row) ~= "table" then return nil end
+    local column
+    for index, name in ipairs(fields) do
+        if name == "marketValue" then column = index end
+    end
+    local market = column and drawableCopper(row[column]) or nil
+    if market and market > 0 then return market end
+    return nil
+end
+
+-- A stamp a quote may carry: `validExpiry`'s shape (a positive safe integer of epoch
+-- seconds), which is the class every price stamp in this file is held to.
+local function quoteStamp(stamp)
+    if validExpiry(stamp) then return stamp end
+    return nil
+end
+
+-- A stamp that is readable AND not ahead of the clock, or nil: the test the
+-- tooltip's `priceAge` applies to each of a finite delivery's two stamps on its own.
+local function pastQuoteStamp(self, stamp)
+    stamp = quoteStamp(stamp)
+    if not stamp then return nil end
+    local now = self:ServerNow()
+    if type(now) ~= "number" or now ~= now or stamp > now then return nil end
+    return stamp
+end
+
+-- When the delivered half of a quote was observed: the item's own instant on a
+-- continuous (WoW Forever) delivery (already refused ahead of the clock by
+-- `deliveredItemStamp`), and on a finite one the bucket's `observedAt`, falling back
+-- to `downloadTime` — the tooltip's own preference (addMetadataLine), and its own
+-- per-stamp validation, so a corrupt or future observation instant still states the
+-- delivery's age rather than none.
+local function deliveredQuoteStamp(self, continuous, itemObservedAt, observedAt, downloadTime)
+    if continuous then return quoteStamp(itemObservedAt) end
+    return pastQuoteStamp(self, observedAt) or pastQuoteStamp(self, downloadTime)
+end
+
+--- One item's price, as the in-game menus read it: nil, or
+---   { buyout, market, fromScan, asOf, source,
+---     marketAsOf, marketSource, deliveredOpen, scanOpen }
+---
+--- * `buyout` — the ARBITRATED min buyout in copper (GetPriceRow's sixth return:
+---   delivered or the player's own sweep, the newer reading per item), above zero or
+---   nil;
+--- * `market` — the DELIVERED market value in copper, above zero or nil (a sweep
+---   observes one instant and cannot produce an aggregate);
+--- * `fromScan`, `asOf`, `source` — the provenance of the LEADING figure, the buyout
+---   where there is one and the market value otherwise, which is the figure the
+---   tooltip's metadata row describes. `source` is "scan" (the player's sweep in a
+---   finite window), "delivered" (a finite delivery) or "continuous" (a WoW Forever
+---   source that has no window: the delivery, or the sweep when `fromScan`). `asOf`
+---   is the sweep's `scanAt`, the continuous delivery's per-item `itemObservedAt`, or
+---   a finite delivery's `observedAt` (its `downloadTime` when that stamp is
+---   unreadable). All three are nil when the item has no figure;
+--- * `marketAsOf` / `marketSource` — the market value's own provenance, which differs
+---   from the leading figure's whenever the buyout came from a sweep;
+--- * `deliveredOpen` / `scanOpen` — which sources were open for this read, so a
+---   surface valuing many items can refuse a total when a source that was open at
+---   its first item has closed at a later one (Bags.lua's rule).
+---
+--- NIL EXACTLY WHEN NO SOURCE IS OPEN for this realm — the kill switch, a lapsed
+--- window, no delivery and no sweep. An open source that prices neither figure
+--- answers a quote with both figures nil: "no price for this item" and "no prices
+--- here right now" are different sentences, and only this read can tell them apart.
+function BBB:ItemPriceQuote(itemId)
+    -- The kill switch first, at CALL time: a switched-off client makes no price call
+    -- at all rather than one that answers nothing.
+    if not priceDeliveryEnabled(self) then return nil end
+    if type(self.GetPriceRow) ~= "function" then return nil end
+    local row, fields, _, downloadTime, observedAt, buyout, fromScan, scanAt, _,
+        deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous =
+        self:GetPriceRow(itemId)
+    if not (deliveredOpen or scanOpen) then return nil end
+    local quote = {
+        deliveredOpen = deliveredOpen and true or false,
+        scanOpen = scanOpen and true or false,
+        fromScan = false,
+    }
+    if type(buyout) == "number" and buyout > 0 then quote.buyout = buyout end
+    quote.market = marketCopper(fields, row)
+    if quote.market then
+        quote.marketSource = deliveredContinuous and "continuous" or "delivered"
+        quote.marketAsOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
+            observedAt, downloadTime)
+    end
+    if quote.buyout and fromScan then
+        quote.fromScan = true
+        quote.source = scanContinuous and "continuous" or "scan"
+        quote.asOf = quoteStamp(scanAt)
+    elseif quote.buyout or quote.market then
+        quote.source = deliveredContinuous and "continuous" or "delivered"
+        quote.asOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
+            observedAt, downloadTime)
+    end
+    return quote
+end
+
+--- What one of this item is WORTH, in copper, and which figure said so: the owner's
+--- value rule (2026-09-25, "value should go off current cheapest min buyout") — the
+--- arbitrated min buyout above zero, else the delivered market value above zero,
+--- else nil. Returns `copper, basis, quote`: basis "buyout" or "market", and the
+--- quote it was read from (nil when no source is open, which is also when `copper`
+--- is). An open source that prices neither figure answers `nil, nil, quote`.
+---
+--- ONE RULE FOR EVERY VALUE ON SCREEN: the bag line's total (Bags.lua), and the
+--- menus' held-item, recipe and history values all read it here, so no two surfaces
+--- can value one item differently.
+function BBB:ItemUnitValue(itemId)
+    local quote = self:ItemPriceQuote(itemId)
+    if not quote then return nil end
+    if quote.buyout then return quote.buyout, "buyout", quote end
+    if quote.market then return quote.market, "market", quote end
+    return nil, nil, quote
+end
+
+-- The CONTINUOUS source's age sentence — the tooltip's ticking form, hoisted out of
+-- Tooltip.lua (`itemAgeText`) so every surface says it the same way.
+--
+-- Continuous rows never expire, so an observation of a rarely listed item can be
+-- days or weeks old: past a day the age counts days and hours, past an hour hours
+-- and minutes, and seconds only under an hour, where they still tick. Each count is
+-- written in the CLIENT's own one-letter unit (#164) through Constants.lua's
+-- `BBB.DurationUnitText` — "3 d 2 h" on enUS, "3 j 2 h" on frFR, "3 д. 2 ч." on ruRU.
+-- An unreadable stamp or clock is stated as UNKNOWN rather than dropped: on a
+-- surface with no expiry, the age is the only freshness claim the row makes.
+local function continuousAgeText(self, stamp, fromScan)
+    local unknown
+    if fromScan then
+        unknown = BBB.LocaleLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE_UNKNOWN",
+            "from your scan · last scanned unknown")
+    else
+        unknown = BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_UNKNOWN", "last scanned unknown")
+    end
+    local now = self:ServerNow()
+    if type(now) ~= "number" or now ~= now or now <= 0 then return unknown, false end
+    if type(stamp) ~= "number" or stamp ~= stamp or stamp <= 0 or stamp >= 2 ^ 53
+        or stamp ~= math.floor(stamp) or stamp > now
+    then
+        return unknown, false
+    end
+    local seconds = math.floor(now - stamp)
+    local days = math.floor(seconds / 86400)
+    local hours = math.floor(seconds / 3600)
+    local minutes = math.floor((seconds % 3600) / 60)
+    local remainder = seconds % 60
+    local unit = BBB.DurationUnitText
+    local age
+    if days > 0 then
+        age = unit("day", days) .. " " .. unit("hour", hours % 24)
+    elseif hours > 0 then
+        age = unit("hour", hours) .. " " .. unit("minute", minutes)
+    elseif minutes > 0 then
+        age = unit("minute", minutes) .. " " .. unit("second", remainder)
+    else
+        age = unit("second", remainder)
+    end
+    if fromScan then
+        return BBB.FormatLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE",
+            "from your scan · last scanned %s ago", age), true
+    end
+    return BBB.FormatLabel("TOOLTIP_FOREVER_ITEM_AGE", "last scanned %s ago", age), true
+end
+
+-- A FINITE source's age, in `/bbb status`'s own ladder (Core.lua's ScanAgeText), or
+-- nil when it cannot be stated. The tooltip's `priceAge` guard, restated for the
+-- same reason: a NaN, a zero or a stamp dated ahead of the clock is refused here
+-- rather than reaching a formatter that would call it "unknown" on a row whose only
+-- job is a freshness claim.
+local function finiteAge(self, stamp)
+    if type(self.ScanAgeText) ~= "function" then return nil end
+    if type(stamp) ~= "number" or stamp ~= stamp or stamp <= 0 then return nil end
+    local now = self:ServerNow()
+    if type(now) ~= "number" or now ~= now or stamp > now then return nil end
+    return self:ScanAgeText(stamp)
+end
+
+--- The source-and-age sentence for a quote from `ItemPriceQuote`, in the tooltip's
+--- own wording, or nil when there is nothing to state. Returns `text, ticking`:
+--- `ticking` is true for the continuous form while its stamp is readable, whose
+--- seconds count up and which a surface refreshes once a second while it is shown
+--- (the tooltip does exactly that).
+---
+--- `figure` picks which figure the sentence is about: nil or "buyout" for the
+--- LEADING figure (`source`/`asOf`/`fromScan`), "market" for the market value's own
+--- provenance (`marketSource`/`marketAsOf`).
+---
+---   continuous  "last scanned 3 m 12 s ago" / "from your scan · last scanned …"
+---   scan        "from your scan · updated 3h ago"
+---   delivered   "updated 3h ago"
+---
+--- The countdown the tooltip shows in a delivered window's last half hour is the
+--- tooltip's own row and is not composed here; a surface that wants a deadline reads
+--- `PriceSurfaceExpiresAt`.
+function BBB:PriceAgeText(quote, figure)
+    if type(quote) ~= "table" then return nil end
+    local source, asOf, fromScan
+    if figure == "market" then
+        source, asOf, fromScan = quote.marketSource, quote.marketAsOf, false
+    else
+        source, asOf, fromScan = quote.source, quote.asOf, quote.fromScan == true
+    end
+    if source == "continuous" then return continuousAgeText(self, asOf, fromScan) end
+    local age
+    if source == "scan" or source == "delivered" then age = finiteAge(self, asOf) end
+    if not age then return nil end
+    if source == "scan" then
+        return BBB.FormatLabel("TOOLTIP_SCAN_AGED", "from your scan · updated %s", age), false
+    end
+    return BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age), false
+end
+
 -- The client's own localized unit mark for one denomination, or nil when it publishes
 -- none that FormatMoney can use.
 --
@@ -3348,6 +3587,125 @@ function BBB:FormatMoneyIcons(copper)
         return coin(silver, "Silver") .. " " .. copperPart
     end
     return copperPart
+end
+
+-- ── Money typed by the player: the formatter's inverse ─────────────────────
+--
+-- The in-game menus take money from the keyboard (a shopping line's cap, a post
+-- price, a floor), and a money box that understood only bare copper would make a
+-- player type 124005 for 12g 40s 5c. So the parser reads what the formatters above
+-- WRITE, and what a player types:
+--   * bare copper — "124005";
+--   * denominations in any order, each at most once, spaces optional — "12g 40s 5c",
+--     "12g5c", "40s";
+--   * the CLIENT's own unit marks (`GOLD_AMOUNT_SYMBOL` and its two siblings, "G/S/K"
+--     on deDE, "з/с/м" on ruRU), the locale table's, and the English letters on every
+--     client, compared case-insensitively where they are ASCII;
+--   * the coin textures `FormatMoneyIcons` renders, so an echoed figure parses back to
+--     itself;
+--   * digit grouping in the gold count — "1,234g", the table-cell spelling.
+-- Everything else is REFUSED rather than guessed at: a decimal point (a comma is a
+-- decimal mark on half the locales this addon ships), a negative, a unit twice, a
+-- bare number beside a unit, and any amount past the shared plausibility ceiling.
+
+-- The unit marks a denomination may be typed with, for one parse: the client's own,
+-- the locale table's and the English letter, lower-cased where ASCII. Resolved at
+-- CALL time — this file loads ahead of Locales\enUS.lua.
+local function moneyUnitMarks()
+    local marks = {}
+    local function add(mark, scale)
+        if type(mark) ~= "string" or mark == "" or mark:find("%d") then return end
+        marks[#marks + 1] = { text = mark:lower(), scale = scale }
+    end
+    for _, unit in ipairs({
+        { "GOLD_AMOUNT_SYMBOL", "MONEY_GOLD_SYMBOL", "g", 10000 },
+        { "SILVER_AMOUNT_SYMBOL", "MONEY_SILVER_SYMBOL", "s", 100 },
+        { "COPPER_AMOUNT_SYMBOL", "MONEY_COPPER_SYMBOL", "c", 1 },
+    }) do
+        add(clientMoneySymbol(unit[1]), unit[4])
+        add(BBB.LocaleLabel(unit[2], unit[3]), unit[4])
+        add(unit[3], unit[4])
+    end
+    -- Longest first, so a two-byte Cyrillic mark is never read as a prefix of a
+    -- longer one and "k" never shadows a mark that begins with it.
+    table.sort(marks, function(a, b) return #a.text > #b.text end)
+    return marks
+end
+
+local COIN_SCALE = { gold = 10000, silver = 100, copper = 1 }
+
+--- Copper for a string the player typed (or a number), or nil when it is not money
+--- this parser can read with certainty. Never raises.
+function BBB:ParseMoneyText(text)
+    if type(text) == "number" then
+        if text ~= text or text < 0 or text > MAX_COPPER or text ~= math.floor(text) then
+            return nil
+        end
+        return text
+    end
+    if type(text) ~= "string" then return nil end
+    local ok, copper = pcall(function()
+        local source = text:lower()
+        local marks = moneyUnitMarks()
+        local total, seen, units, bare = 0, {}, 0, nil
+        local at, n = 1, #source
+        while at <= n do
+            local space = source:match("^%s+", at)
+            if space then at = at + #space end
+            if at > n then break end
+            local digits = source:match("^[%d,]+", at)
+            if not digits then return nil end
+            at = at + #digits
+            -- A comma groups thousands; anything else about it is refused: one to
+            -- three digits, then groups of exactly three.
+            if digits:find(",", 1, true) then
+                local head, rest = digits:match("^(%d+)(,.*)$")
+                if not head or #head > 3 or rest:gsub(",%d%d%d", "") ~= "" then
+                    return nil
+                end
+            end
+            local value = tonumber((digits:gsub(",", "")))
+            if not value then return nil end
+            local between = source:match("^%s*", at)
+            local scale
+            local texture, rest = source:match("^|t[^|]-ui%-(%a+)icon[^|]*|t()", at + #between)
+            if texture then
+                scale = COIN_SCALE[texture]
+                if not scale then return nil end
+                at = rest
+            else
+                local from = at + #between
+                for _, mark in ipairs(marks) do
+                    if source:sub(from, from + #mark.text - 1) == mark.text then
+                        scale = mark.scale
+                        at = from + #mark.text
+                        break
+                    end
+                end
+            end
+            if scale then
+                if seen[scale] then return nil end
+                seen[scale] = true
+                units = units + 1
+                total = total + value * scale
+            else
+                -- A bare number is copper only when it is the whole input.
+                if bare ~= nil or units > 0 then return nil end
+                if digits:find(",", 1, true) then return nil end
+                bare = value
+            end
+        end
+        if bare ~= nil then
+            if units > 0 then return nil end
+            total = bare
+        elseif units == 0 then
+            return nil
+        end
+        if total ~= total or total < 0 or total > MAX_COPPER then return nil end
+        return math.floor(total)
+    end)
+    if not ok then return nil end
+    return copper
 end
 
 -- Record the current character's region/realm/faction/version into SavedVariables
@@ -4837,6 +5195,115 @@ end
 --- the same number gate 6b resolved rather than resolving a second one.
 function BBB:WorkflowActionDurationHours(code)
     return workflowDurationHours(self, code)
+end
+
+--- A LOCAL action block — one a menu built in game from the player's own list, rule
+--- or bag row rather than read out of a delivered plan (owner 2026-09-25, "work on
+--- their own") — held to every gate of the plan choke that is not ABOUT the plan.
+--- Returns a fresh deep copy of the validated block, nil and the adapter family
+--- `family`, or nil and the `task_blocked` reason from
+--- `BBB.WORKFLOW_ACTION_BLOCK_REASONS`.
+---
+--- THE GATES, numbered as `WorkflowActionTask` numbers them, in its order:
+---   0   a secure-attribute family in combat lockdown           in_combat
+---   0b  an auction family with no settled house generation     wrong_generation
+---   2   the family's kill switch is off                        adapter_disabled
+---   3   the capability probe refuses the family here           adapter_unsupported
+---                                                              (or its own word)
+---   5   the window the family's call needs is shut             house_closed
+---   6   the block fails deep validation under the ceiling      validation_failed
+---       (`WORKFLOW_MAX_TASK_MONEY_COPPER`; no plan echo to lower it)
+---   6b  a post's `durationCode` resolves against no source     client_refused
+---
+--- WHAT IS NOT HERE, and why each absence is correct rather than a gap: gate 1 (a
+--- readable plan) — a local block has no plan; gate 4 (scope and assigned character)
+--- — the block was built on THIS character from this client's own reads, which is
+--- the scope by construction. The plan choke itself is untouched: this is a second
+--- entry over the same file-local gates, not a path into the plan's blocks, and it
+--- neither reads nor writes the plan's memo.
+---
+--- `family` is the adapter family (`buy`, `post`, `cancel`, `craft`, `mail`,
+--- `vendor_buy`, `vendor_sell`, `move`, `destroy`); the block is validated as the
+--- task kind the registry routes that family from, so a local post is held to the
+--- post field table, and a vendor block's own `direction` must name the family it
+--- was offered for. Money leaves are the plan's attributed shape
+--- (`{ copper = n, source = i }` against the block's own `srcs` legend), which is how
+--- a confirmation names where each figure came from.
+function BBB:LocalActionTask(family, block)
+    if type(family) ~= "string" or type(block) ~= "table" then
+        return refuseAction("validation_failed")
+    end
+    local families = BBB.ACTION_FAMILIES
+    local declared = type(families) == "table" and families[family] or nil
+    local kinds = type(declared) == "table" and declared.kinds or nil
+    local kind = type(kinds) == "table" and kinds[1] or nil
+    if type(kind) ~= "string" or WORKFLOW_ACTION_FIELDS[kind] == nil then
+        return refuseAction("validation_failed")
+    end
+    -- The one kind that routes to two families picks between them on the block's
+    -- own `direction`; a block offered under the other family is refused on shape.
+    if workflowActionFamily(self, kind, block) ~= family then
+        return refuseAction("validation_failed")
+    end
+
+    -- Gate 0.
+    if WORKFLOW_ACTION_EXECUTION_MODELS[family] == "secure_attribute"
+        and workflowInCombat() then
+        return refuseAction("in_combat")
+    end
+
+    -- Gate 0b.
+    if WORKFLOW_AH_FAMILIES[family] then
+        local generation
+        if type(self.AuctionGeneration) == "function" then
+            local ok, verdict = pcall(self.AuctionGeneration, self)
+            if ok then generation = verdict end
+        end
+        if generation ~= "legacy" and generation ~= "modern" then
+            return refuseAction("wrong_generation")
+        end
+    end
+
+    -- Gate 2.
+    if type(self.ActionFamilyEnabled) ~= "function" then
+        return refuseAction("adapter_unsupported")
+    end
+    local enabledOk, enabled = pcall(self.ActionFamilyEnabled, self, family)
+    if not enabledOk or enabled ~= true then return refuseAction("adapter_disabled") end
+
+    -- Gate 3. The registry's own words map exactly as the plan choke maps them, bar
+    -- the two that are about a plan: a local block has none to be absent or stale,
+    -- so an adapter answering either is answering a question this block never asked.
+    if type(self.DescribeAction) ~= "function" then
+        return refuseAction("adapter_unsupported")
+    end
+    local describeOk, describe = pcall(self.DescribeAction, self, family)
+    if not describeOk or type(describe) ~= "table" then
+        return refuseAction("adapter_unsupported")
+    end
+    if describe.available ~= true then
+        local reason = describe.reason
+        if reason == "generation_mismatch" then return refuseAction("wrong_generation") end
+        if reason == "frame_closed" then return refuseAction("house_closed") end
+        if reason == "kill_switch_off" then return refuseAction("adapter_disabled") end
+        return refuseAction("adapter_unsupported")
+    end
+
+    -- Gate 5.
+    if not workflowFrameOpen(family) then return refuseAction("house_closed") end
+
+    -- Gate 6. Not memoized: a local block has no uid to key a verdict by, and the
+    -- surface rebuilds it on every edit.
+    if not validateWorkflowActionBlock(kind, block, WORKFLOW_MAX_TASK_MONEY_COPPER) then
+        return refuseAction("validation_failed")
+    end
+
+    -- Gate 6b.
+    if kind == "post" and workflowDurationHours(self, block.durationCode) == nil then
+        return refuseAction("client_refused")
+    end
+
+    return copyWorkflowAction(block, 1), nil, family
 end
 
 --- The readable plan's `logistics` block as a fresh per-call copy, or nil.

@@ -5,10 +5,12 @@
 -- SEVEN RULES DECIDE EVERY SHAPE IN THIS FILE.
 --
 -- 1. THE EXCEPTION SECTION 4.2 GRANTS, STATED AS A LAYOUT. Every row of this queue
---    is its OWN validated cancel task, so each row may show the player's own price
---    and — on the two rows the model licenses — the live lowest competing listing
---    with its age and the undercut verdict. `ownUnitCopper` renders on EVERY row: it
---    is the player's own money, which CONTEXT §2 item 4 carves out by name.
+--    is its OWN validated cancel task — a plan's, or with no plan task in scope the
+--    lane's own `local:cancel` over the player's listings and posting rules (owner
+--    2026-09-25: the menus work on their own) — so each row may show the player's own
+--    price and — on the two rows the model licenses — the live lowest competing
+--    listing with its age and the undercut verdict. `ownUnitCopper` renders on EVERY
+--    row: it is the player's own money, which CONTEXT §2 item 4 carves out by name.
 --
 -- 2. THE MARKET LOWEST IS BOUNDED BY THE MODEL, NOT BY THIS RENDERER.
 --    `BBB:AHCancelQueue()` carries `lowestCopper` and `riskCopper` on exactly the
@@ -85,10 +87,18 @@ UI.CANCEL_SCAN_COLUMNS = {
 
 -- Every section state this surface can be in. CLOSED, because an unenumerated
 -- `reason` string is how invariant 9's fail-visible rule becomes a blank panel.
+--
+-- NO STATE WAITS FOR A PLAN (owner 2026-09-25, "Work on there own and on the
+-- website"). With no cancel task in scope the section scans the player's own
+-- listings under their own posting rules (AHCancel.lua's `local:cancel`), so the old
+-- `no_plan` state — whose sentence sent the player to the website — is gone:
+-- `unscanned` says what to press, `no_listings` that there is nothing listed to
+-- check, and `wrong_scope` is said only where a plan's tasks belong elsewhere AND
+-- nothing of this character's is listed.
 UI.CANCEL_SCAN_STATES = {
-    "ah_closed", "no_plan", "wrong_scope", "adapter_disabled", "adapter_unsupported",
+    "ah_closed", "no_listings", "wrong_scope", "adapter_disabled", "adapter_unsupported",
     "in_combat", "reading", "scanning", "partial_scan", "budget_spent", "throttled",
-    "ready", "empty", "rescan",
+    "ready", "unscanned", "empty", "rescan",
 }
 
 -- ── Client and shell reads, each feature-detected and pcall'd ───────────────
@@ -139,9 +149,19 @@ function TEXT.empty()
     return label("AUC_CANCEL_NOTHING", "nothing of yours is undercut on this list.")
 end
 
-function TEXT.noPlan()
-    return label("AUC_CANCEL_NO_PLAN",
-        "no cancel task for this character yet — build one on bootybaybroker.com.")
+function TEXT.noListings()
+    return label("AUC_CANCEL_NO_LISTINGS",
+        "you have nothing listed here — post from your bags on the Auctioning tab, then"
+        .. " scan.")
+end
+
+function TEXT.unscanned()
+    return label("AUC_CANCEL_UNSCANNED",
+        "press Scan my auctions to check your listings against the market.")
+end
+
+function TEXT.reading()
+    return label("AUC_STATE_READING", "reading your auctions.")
 end
 
 function TEXT.wrongScope()
@@ -471,7 +491,21 @@ local function currentTaskUid()
     end
     local tasks = BBB:CancelScanTasks()
     local first = tasks[1]
-    return first and first.taskUid or nil
+    if first then return first.taskUid end
+    -- No plan task in scope: the lane's own, over the player's own listings.
+    return type(BBB.AH_CANCEL_LOCAL_UID) == "string" and BBB.AH_CANCEL_LOCAL_UID or nil
+end
+
+-- How many of the player's own listings the owned read holds (a sold row is money in
+-- the mail, not a listing), or nil where the read has not answered.
+local function listedCount()
+    local snapshot = ask("AHOwnedSnapshot")
+    if type(snapshot) ~= "table" or type(snapshot.rows) ~= "table" then return nil end
+    local count = 0
+    for _, row in ipairs(snapshot.rows) do
+        if row.saleStatus ~= 1 then count = count + 1 end
+    end
+    return count
 end
 
 --- The uid the section is working, for the harness and `/bbb verify`.
@@ -503,7 +537,10 @@ function BBB:CancelScanState()
     -- that asked it said "throttling" instead of its own sentence. A section with no
     -- work asks the readiness ladder without the pacer, so it arms no wait either.
     local all, scoped = cancelTasks()
-    local idle = #all == 0 or #scoped == 0
+    local lane = laneState()
+    -- WORK is a sweep in flight: a section that has not asked for one speaks for
+    -- itself rather than for the shut gate behind somebody else's query.
+    local idle = lane.running ~= true
     local ready, reason = ask("AHReady", "cancel", idle)
     if ready ~= true then
         if reason == "adapter_disabled" then return "adapter_disabled" end
@@ -514,12 +551,17 @@ function BBB:CancelScanState()
         if reason == "ah_closed" then return "ah_closed" end
     end
 
-    if #all == 0 then return "no_plan" end
-    if #scoped == 0 then return "wrong_scope" end
     if ready ~= true and reason == "throttled" then return "throttled" end
 
-    local state = laneState()
+    local state = lane
     if state.running == true then return "scanning" end
+    -- With no plan task in scope the section works the player's own listings: it
+    -- reads them first, and with nothing listed there is nothing to scan.
+    if #scoped == 0 and state.taskUid == nil then
+        local listed = listedCount()
+        if listed == nil then return "reading" end
+        if listed == 0 then return #all > 0 and "wrong_scope" or "no_listings" end
+    end
     local why = state.reason
     if why == "owned_stale" or why == "visit_query" then return "reading" end
     if why == "budget_spent" then return "budget_spent" end
@@ -532,6 +574,12 @@ function BBB:CancelScanState()
     -- queue after one is not "nothing is undercut": it is a sweep that has to run
     -- again for the rest, and the lane says exactly that.
     if #rows == 0 and why == "rescan_required" then return "rescan" end
+    -- No sweep behind an empty list yet: the press is what to do, not a claim that
+    -- nothing is undercut.
+    if #rows == 0 and (tonumber(state.total) or 0) == 0
+        and (why == nil or why == "house_closed" or why == "stopped") then
+        return "unscanned"
+    end
     if #rows == 0 then return "empty" end
     local scanned = tonumber(state.scanned) or 0
     local total = tonumber(state.total) or 0
@@ -1113,7 +1161,8 @@ end
 -- The list's empty sentence is whatever state the section is in, resolved when the
 -- list paints its empty view.
 local function stateResolver(state)
-    if state == "no_plan" then return TEXT.noPlan end
+    if state == "no_listings" then return TEXT.noListings end
+    if state == "unscanned" then return TEXT.unscanned end
     if state == "wrong_scope" then return TEXT.wrongScope end
     if state == "empty" then return TEXT.empty end
     if state == "scanning" then return TEXT.scanning end
@@ -1124,6 +1173,9 @@ local function stateResolver(state)
     return function()
         local sentence = ask("AHCancelRefusalText", laneState().reason)
         if type(sentence) == "string" then return sentence end
+        -- The player's own listings being read, with no refusal behind the wait: the
+        -- section waits on the read, not on the query gate behind it.
+        if state == "reading" then return TEXT.reading() end
         local _, reason = ask("AHReady", "cancel")
         sentence = ask("AHReadyText", reason)
         if type(sentence) == "string" then return sentence end
@@ -1501,7 +1553,7 @@ local function paintView(view)
     -- The presses. The scan press is offered wherever a sweep could run, which
     -- includes the states that render no row at all: `empty` and `rescan` are
     -- exactly when a player wants to scan again.
-    local hard = state == "ah_closed" or state == "no_plan" or state == "wrong_scope"
+    local hard = state == "ah_closed" or state == "no_listings" or state == "wrong_scope"
         or state == "adapter_disabled" or state == "adapter_unsupported"
         or state == "in_combat"
     local secondary = (not hard) and bar.rescan or nil

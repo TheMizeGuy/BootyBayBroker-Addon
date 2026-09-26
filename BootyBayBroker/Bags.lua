@@ -221,6 +221,9 @@ end
 local function isConjured(itemId, bag, slot)
     local known = conjuredMemo[itemId]
     if known ~= nil then return known end
+    -- A row with no slot (an item counted off a snapshot rather than read off a bag)
+    -- has no tooltip to read, which is the unreadable answer: unknown, so it counts.
+    if type(bag) ~= "number" or type(slot) ~= "number" then return false end
     local answer = readConjured(bag, slot)
     if answer ~= nil and conjuredMemoSize < MAX_CONJURED_MEMO then
         conjuredMemo[itemId] = answer
@@ -241,6 +244,24 @@ local function neverListable(isBound, itemId, memo, bag, slot)
         memo[itemId] = known
     end
     return known
+end
+
+--- Is the stack in (bag, slot) POSITIVELY never listable on any auction house? The
+--- rule above, published for the in-game menus (owner 2026-09-25): the post list
+--- leaves out what the house would refuse, and a value total counts only what the
+--- market could hold. `memo` is the caller's per-walk table (item id -> the
+--- item-level answer), so twenty bound stacks of one item ask the client once; a
+--- caller with no walk passes nothing and pays one read. `bag` and `slot` may be nil
+--- for a counted row with no slot behind it, which reads the bind type alone.
+---
+--- TRUE ONLY ON A POSITIVE READING — every unknown answers false, the direction this
+--- file's header argues for: hiding a listable item is the harmful error.
+function BBB:SlotNeverListable(bag, slot, itemId, isBound, memo)
+    local id = tonumber(itemId)
+    if not id then return false end
+    if type(memo) ~= "table" then memo = {} end
+    local ok, answer = pcall(neverListable, isBound, id, memo, bag, slot)
+    return ok and answer == true
 end
 
 -- Ceilings on what the CLIENT is allowed to claim, so a corrupt or hooked global
@@ -311,23 +332,6 @@ local function bagsToScan()
     return bags
 end
 
--- The copper a delivered price cell is worth, or nil for everything that is not a
--- plausible price.
---
--- BBB:FormatMoney (Bridge.lua) is the VALIDATOR here, not merely a formatter, and
--- that is deliberate: every cell comes off disk, so it can be a string, a table, NaN,
--- a negative, or a finite absurdity like 1e300 that would render as a real market
--- price. FormatMoney already answers nil unless the value is a finite, non-negative
--- number inside the shared plausibility ceiling, and Tooltip.lua leans on exactly
--- that reading of it. Asking the one hardened accessor rather than restating its
--- ceiling here is what keeps a second copy of that rule from drifting away from it.
-local function copperOf(addon, cell)
-    if not addon:FormatMoney(cell) then return nil end
-    local copper = tonumber(cell)
-    if not copper then return nil end
-    return math.floor(copper)
-end
-
 -- How many of this item the slot holds, or nil when the client's answer is not a
 -- count. The NaN test runs BEFORE math.floor on purpose: `math.floor(0/0)` is NaN on
 -- the 5.1-family VMs this project runs, and every comparison against a NaN is false,
@@ -340,100 +344,220 @@ local function stackOf(count)
     return n
 end
 
--- What one of this item is worth: the CURRENT CHEAPEST MIN BUYOUT, falling back to the
--- delivered market value only when no listing prices the item (owner decision
--- 2026-09-25: "value should go off current cheapest min buyout"). Either figure counts
--- only when it is above ZERO. A zero passes the money validator (FormatMoney renders
--- it) and 0 is truthy in Lua, so without the `> 0` a zero cell was returned as the
--- item's worth, where a zero is no more a price than an absent cell is (PR #491
--- review).
+-- WHAT ONE OF AN ITEM IS WORTH is no longer decided here. It is the owner's value
+-- rule (2026-09-25: "value should go off current cheapest min buyout") — the
+-- arbitrated min buyout above zero, else the delivered market value above zero, else
+-- nothing — and since the in-game menus value held items too, it lives in Bridge.lua
+-- as `BBB:ItemUnitValue`, where every surface reads it. This file carried it as
+-- `unitPrice` until then; the rule and its arguments moved with it:
 --
--- Column lookup by NAME, LAST occurrence winning, which is what the bucket's own
--- column map does with a duplicated column name — the same rule Tooltip.lua's price
--- row resolves its two figures by, so the two surfaces cannot disagree about which
--- cell a header names.
---
--- BUYOUT FIRST, the tooltip's own emphasis, so the two surfaces now lead with the
--- same figure and fall back to the same one (the tooltip promotes the market value
--- to its leading row exactly when no buyout draws). This used to lead with the
--- market value on the argument that an aggregate does not swing with the hour's
--- undercutter; the owner's rule is that a value means what the stack would fetch
--- now, which is the cheapest live listing. The market value stays as the fallback
--- so an item with no current listing is still valued rather than counted unpriced.
---
--- THE BUYOUT IS NOT READ HERE ANY MORE. It arrives already arbitrated between the
--- delivered chunk and the player's own banked sweep, and already validated to
--- copper, from the one call this walk makes per slot (Bridge.arbitrateBuyout) —
--- which is what makes this surface and the item tooltip structurally incapable of
--- disagreeing about one item, rather than merely careful to agree. The MARKET half
--- stays a column read because it stays delivered-only: a single sweep observes one
--- instant and cannot honestly produce an aggregate. It is read only when the buyout
--- did not price the item, so the ordinary priced slot costs no column walk and no
--- validator call on a path every BAG_UPDATE_DELAYED runs.
-local function unitPrice(addon, fields, row, buyout)
-    if type(buyout) == "number" and buyout > 0 then return buyout end
-    if type(fields) ~= "table" or type(row) ~= "table" then return nil end
-    local marketCol
-    for i, name in ipairs(fields) do
-        if name == "marketValue" then marketCol = i end
+--   * BUYOUT FIRST, the tooltip's own emphasis, so the bag line and the tooltip lead
+--     with the same figure and fall back to the same one — a value means what the
+--     stack would fetch now, which is the cheapest live listing, and the market value
+--     stays as the fallback so an item with no current listing is still valued rather
+--     than counted unpriced;
+--   * ABOVE ZERO, both figures: a zero passes the money validator and 0 is truthy in
+--     Lua, but a zero is no more a price than an absent cell is (PR #491 review);
+--   * THE BUYOUT ARRIVES ARBITRATED between the delivered chunk and the player's own
+--     banked sweep, already validated to copper, from the one `GetPriceRow` the value
+--     read makes per stack (Bridge.arbitrateBuyout) — which is what makes this
+--     surface and the item tooltip structurally incapable of disagreeing about one
+--     item. The MARKET half stays delivered-only: a single sweep observes one instant
+--     and cannot honestly produce an aggregate.
+
+-- The largest count one VALUED ROW may carry. A bag slot is held to MAX_STACK by the
+-- walk below; a row handed to `ValueItemCounts` may be a TOTAL (a bank's worth of one
+-- item, an alt's snapshot), so its bound is wider — and still a bound, because a
+-- count arrives off a client read or a SavedVariables cell and multiplies a price.
+local MAX_VALUED_COUNT = 10000000
+
+-- An item id a valued row may carry: a positive whole number inside the client's
+-- 32-bit id space. `tonumber` hands back `0/0` and `1/0` as truthy numbers, and a NaN
+-- key raises "table index is NaN" on the tally's first write — inside the walk's
+-- pcall, where it would blank the WHOLE total rather than skip one cell. Rows reach
+-- `ValueItemCounts` from SavedVariables snapshots as well as live reads, so one bad
+-- cell is skipped like a slot holding nothing.
+local MAX_VALUED_ITEM_ID = 2 ^ 31 - 1
+
+local function valuedItemId(value)
+    local id = tonumber(value)
+    if not id or id ~= id or id < 1 or id > MAX_VALUED_ITEM_ID or id ~= math.floor(id) then
+        return nil
     end
-    local market = marketCol and copperOf(addon, row[marketCol])
-    if market and market > 0 then return market end
-    return nil
+    return id
+end
+
+-- ── The valuation walk, published (F5 of the local-first overhaul) ──────────
+--
+-- The bag line's total and the in-game menus' held-item values are ONE computation,
+-- and it is kept as one: a running tally a caller feeds one counted row at a time,
+-- which this file's own bag walk feeds slot by slot (so the order of client reads is
+-- the order it always was) and `BBB:ValueItemCounts` feeds from a list.
+
+local function newTally()
+    return {
+        total = 0,
+        -- Item id -> true, for every carried item and for every one that priced.
+        -- Bounded by the rows the caller hands in, like everything the walk touches.
+        carried = {}, priced = {},
+        carriedItems = 0, pricedItems = 0,
+        -- Item id -> the item-level half of neverListable, asked once per item.
+        bindMemo = {},
+        -- Which sources were open at the FIRST valued row, so a source closing part
+        -- way through can be told from one that was never in this total. Nil until
+        -- that row.
+        openSources = nil,
+    }
+end
+
+-- Add one counted row to the tally, or answer false when the WHOLE total must be
+-- refused.
+--
+-- THE WINDOW IS RE-ASKED ON EVERY ROW, and the bucket is deliberately never held
+-- across the walk. The value read answers its open-source flags whenever a source is
+-- OPEN, whether or not the item is in it, which is what separates "no window" from
+-- "this item is not priced" — so a window that closes mid-walk is caught at the very
+-- next row and REFUSES THE WHOLE TOTAL rather than rendering a figure that is short by
+-- however many rows were left. Holding the bucket would have been cheaper and would
+-- have made this file the one price surface that decides expiry for itself.
+--
+-- EACH SOURCE THAT WAS OPEN MUST STILL BE OPEN. Refusing only when BOTH have closed is
+-- not the same rule and is not enough: with a scan window open, a delivered window
+-- lapsing between two rows leaves the earlier rows priced from the delivery (its
+-- buyout where that was the newer reading, its market value where nothing listed the
+-- item) and the later ones from the scan buyout — a figure that is wrong about no
+-- single item and wrong about the bag, which is exactly what refusing the whole total
+-- exists to prevent. Measured before this rule was restored, under the market-first
+-- value of the day: 13500 + 11800 rendered where the contract says nil. Under the
+-- buyout-first value (owner 2026-09-25) the same lapse mixes a delivered 7777 with the
+-- sweep's 11800 (test_scan_prices). The comparison is against what the FIRST row
+-- found, not against a constant: a source that was already closed when the walk began
+-- is simply not part of this total, and requiring it would refuse every ordinary
+-- scan-only or delivery-only bag.
+--
+-- THE UNIT IS THE DISTINCT ITEM, not the row and never the unit count. A price
+-- belongs to an item id: every stack of one item is one lookup with one answer, so a
+-- row count would name one missing price once per stack, and six stacks of one
+-- unlisted item would read as six. An item is priced when any of its rows priced,
+-- and within one walk all of them answer alike — the arbitration reads only the item
+-- id and the open sources, and a source closing part-way refuses the total.
+--
+-- AN ITEM NOTHING COULD EVER PRICE IS NOT CARRIED, for the counts (owner 2026-09-25;
+-- `neverListable` above). A priced item always counts as carried, bound or not,
+-- because its figure is in the total. An unpriced one counts unless EVERY stack of it
+-- is positively never listable — one tradeable copy beside a bound one is a listing
+-- the market data could have held.
+local function tallyRow(addon, tally, itemId, count, isBound, bag, slot)
+    local unit, _, quote = addon:ItemUnitValue(itemId)
+    if not quote then return false end
+    local open = tally.openSources
+    if open == nil then
+        tally.openSources = { delivered = quote.deliveredOpen, scanned = quote.scanOpen }
+    elseif (open.delivered and not quote.deliveredOpen)
+        or (open.scanned and not quote.scanOpen)
+    then
+        return false
+    end
+    -- A ZERO unit is no price either (the value read already refuses one; restated
+    -- here because this is the line that adds to the total), and counting it would
+    -- add nothing to the figure while taking the item out of the unpriced count.
+    local counts
+    if type(unit) == "number" and unit > 0 then
+        tally.total = tally.total + unit * count
+        if not tally.priced[itemId] then
+            tally.priced[itemId] = true
+            tally.pricedItems = tally.pricedItems + 1
+        end
+        counts = true
+    else
+        counts = not neverListable(isBound, itemId, tally.bindMemo, bag, slot)
+    end
+    if counts and not tally.carried[itemId] then
+        tally.carried[itemId] = true
+        tally.carriedItems = tally.carriedItems + 1
+    end
+    return true
+end
+
+-- The three answers every valuation gives: the total in copper, how many of the
+-- counted ITEMS no open source could price, and how many were counted.
+local function tallyResult(tally)
+    return tally.total, tally.carriedItems - tally.pricedItems, tally.carriedItems
+end
+
+-- Is this client able to value anything at all? The same callability posture the
+-- walk always took over the accessors it reads: a namespace field that is missing or
+-- clobbered costs the figure, never a raise out of a frame script.
+local function canValue(addon)
+    return type(addon.ItemUnitValue) == "function"
+        and type(addon.GetPriceRow) == "function"
+        and type(addon.FormatMoney) == "function"
+end
+
+--- Value a list of counted rows, each `{ itemId = n, count = n, isBound = bool?,
+--- bag = n?, slot = n? }`: answers `total, unpriced, counted` — the total in copper,
+--- how many of the distinct counted items no open source priced, and how many
+--- distinct items were counted — or nil when there is nothing to state: no source is
+--- open, or a source that was open at the first row had closed by a later one (the
+--- whole total is refused rather than mixed).
+---
+--- Rows need not be one slot each. A row may be a total (a bank's worth, a character
+--- snapshot) up to MAX_VALUED_COUNT; `bag` and `slot` are read only to recognise a
+--- conjured item by its tooltip line, and a row without them is judged on its bind
+--- type alone. A row whose id or count is not readable is skipped, as a bag slot
+--- holding nothing is: the id must be a positive whole number (`valuedItemId`) and
+--- the count a whole one from 1 to MAX_VALUED_COUNT.
+---
+--- TOTAL BY CONSTRUCTION: it reads client APIs and SavedVariables cells, and a raise
+--- anywhere answers nil. This is the bag line's own computation (`BagValueText`), so
+--- a menu showing the same items cannot disagree with the bag line about them.
+function BBB:ValueItemCounts(counts)
+    if type(counts) ~= "table" or not canValue(self) then return nil end
+    local ok, total, unpriced, counted = pcall(function()
+        local tally = newTally()
+        for _, row in ipairs(counts) do
+            if type(row) == "table" then
+                local itemId = valuedItemId(row.itemId)
+                local count = tonumber(row.count)
+                if itemId and count and count == count then
+                    count = math.floor(count)
+                    if count >= 1 and count <= MAX_VALUED_COUNT then
+                        if not tallyRow(self, tally, itemId, count, row.isBound,
+                            row.bag, row.slot) then
+                            return nil
+                        end
+                    end
+                end
+            end
+        end
+        return tallyResult(tally)
+    end)
+    if not ok or type(total) ~= "number" then return nil end
+    return total, unpriced, counted
 end
 
 -- The whole carried total, in copper, then how many of the carried ITEMS no open
 -- source could price and how many were carried — or nil when there is nothing to
--- state because no source is open at all.
---
--- THE WINDOW IS RE-ASKED ON EVERY ITEM, and the bucket is deliberately never held
--- across the walk. `GetPriceRow` answers its stamps whenever a window is OPEN,
--- whether or not the item is in it, which is what separates "no window" from "this
--- item is not priced" — so a window that closes mid-walk is caught at the very next
--- slot and REFUSES THE WHOLE TOTAL rather than rendering a figure that is short by
--- however many slots were left. Holding the bucket would have been cheaper and would
--- have made this file the one price surface that decides expiry for itself.
+-- state because no source is open at all. The bag walk feeds the published tally one
+-- slot at a time, reading each slot and valuing it before the next, exactly as it did
+-- before the tally was published.
 --
 -- That same separation is what the two counts are made of (owner decision
 -- 2026-09-23, issue #360 item 2). A slot whose read found no open source ends the
 -- walk in nil — the silence `/bbb status` explains — so every item that reaches the
 -- counts was asked while a source was live for this realm, and an item counted as
--- unpriced is one that source does not price. An empty bag answers 0 of 0.
---
--- THE UNIT IS THE DISTINCT ITEM, not the bag slot and never the unit count. A price
--- belongs to an item id: every stack of one item is one lookup with one answer, so a
--- slot count would name one missing price once per stack, and six stacks of one
--- unlisted item would read as six. (Units lose for the reason they always did: a
--- stack of 200 is one lookup, and counting it as 200 would let one large priced
--- stack hide many wholly unpriced ones.) An item is priced when any of its stacks
--- priced, and within one walk all of them answer alike — the arbitration reads only
--- the item id and the open sources, and a source closing part-way refuses the total.
---
--- AN ITEM NOTHING COULD EVER PRICE IS NOT CARRIED, for the counts (owner
--- 2026-09-25; `neverListable` above). A priced item always counts as carried, bound
--- or not, because its figure is in the total. An unpriced one counts unless EVERY
--- stack of it is positively never listable — one tradeable copy beside a bound one
--- is a listing the market data could have held. A bag of nothing else (a
--- hearthstone alone) therefore carries 0 items and draws no line, like an empty bag.
+-- unpriced is one that source does not price. An empty bag answers 0 of 0, and a bag
+-- of nothing else but what no auction house lists (a hearthstone alone) carries 0
+-- items and draws no line.
 local function carriedValue(addon)
-    if type(addon.GetPriceRow) ~= "function" then return nil end
-    if type(addon.FormatMoney) ~= "function" then return nil end
+    if not canValue(addon) then return nil end
     -- The slot reads (Containers.lua), resolved at CALL time and type-tested like the
-    -- two accessors above: a namespace that is missing or clobbered costs the line.
+    -- accessors above: a namespace that is missing or clobbered costs the line.
     local containers = addon.Containers
     if type(containers) ~= "table" then return nil end
     local numSlots, slotItem = containers.numSlots, containers.slotItem
     if type(numSlots) ~= "function" or type(slotItem) ~= "function" then return nil end
-    local total = 0
-    -- Item id -> true, for every carried item and for every one that priced. Bounded
-    -- by the slot ceilings above like everything else this walk touches.
-    local carried, priced = {}, {}
-    local carriedItems, pricedItems = 0, 0
-    -- Item id -> the item-level half of neverListable, asked once per item per walk.
-    local bindMemo = {}
-    -- Which sources were open at the FIRST priced slot, so a source closing part-way
-    -- through can be told from one that was never in this total. Nil until that slot.
-    local openSources = nil
+    local tally = newTally()
     for _, bag in ipairs(bagsToScan()) do
         local slots = tonumber(numSlots(bag)) or 0
         if slots ~= slots or slots < 0 then slots = 0 end
@@ -443,57 +567,13 @@ local function carriedValue(addon)
             local itemId = tonumber(rawId)
             local stack = itemId and stackOf(rawCount)
             if itemId and stack then
-                -- EACH SOURCE THAT WAS OPEN MUST STILL BE OPEN. Refusing only when
-                -- BOTH have closed is not the same rule and is not enough: with a
-                -- scan window open, a delivered window lapsing between two slots
-                -- leaves the earlier slots priced from the delivery (its buyout
-                -- where that was the newer reading, its market value where nothing
-                -- listed the item) and the later ones from the scan buyout — a
-                -- figure that is wrong about no single item and wrong about the bag,
-                -- which is exactly what refusing the whole total exists to prevent.
-                -- Measured before this rule was restored, under the market-first
-                -- value of the day: 13500 + 11800 rendered where the contract says
-                -- nil. Under the buyout-first value (owner 2026-09-25) the same lapse
-                -- mixes a delivered 7777 with the sweep's 11800 (test_scan_prices).
-                --
-                -- The comparison is against what the FIRST priced slot found, not
-                -- against a constant: a source that was already closed when the walk
-                -- began is simply not part of this total, and requiring it would
-                -- refuse every ordinary scan-only or delivery-only bag.
-                local row, fields, _, _, _, buyout, _, _, _, deliveredOpen, scanOpen =
-                    addon:GetPriceRow(itemId)
-                if not (deliveredOpen or scanOpen) then return nil end
-                if openSources == nil then
-                    openSources = { delivered = deliveredOpen, scanned = scanOpen }
-                elseif (openSources.delivered and not deliveredOpen)
-                    or (openSources.scanned and not scanOpen)
-                then
+                if not tallyRow(addon, tally, itemId, stack, isBound, bag, slot) then
                     return nil
-                end
-                local unit = unitPrice(addon, fields, row, buyout)
-                -- A ZERO unit is no price either: a buyout of zero arrives from the
-                -- arbitration as readily as a market value of zero does, and counting
-                -- it would add nothing to the figure while taking the item out of the
-                -- unpriced count, or draw "0c" for a bag nothing prices.
-                local counts
-                if unit and unit > 0 then
-                    total = total + unit * stack
-                    if not priced[itemId] then
-                        priced[itemId] = true
-                        pricedItems = pricedItems + 1
-                    end
-                    counts = true
-                else
-                    counts = not neverListable(isBound, itemId, bindMemo, bag, slot)
-                end
-                if counts and not carried[itemId] then
-                    carried[itemId] = true
-                    carriedItems = carriedItems + 1
                 end
             end
         end
     end
-    return total, carriedItems - pricedItems, carriedItems
+    return tallyResult(tally)
 end
 
 -- Money rendering lives in Bridge.lua as `BBB:FormatMoneyIcons` — validated by

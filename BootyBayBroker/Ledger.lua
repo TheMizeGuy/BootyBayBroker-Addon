@@ -1682,6 +1682,12 @@ function BBB:RecordLedgerObservation(kind, details)
         rememberObservation(store, preImage, now)
     end
     store.nextOrdinal = ordinal + 1
+    -- An open Dashboard redraws its money on the next debounce (UI/ViewDashboard.lua).
+    -- After the row is in, and contained: a producer's own handler must never pay for
+    -- a view's fault.
+    if type(self.NotifyDashboardLedger) == "function" then
+        pcall(self.NotifyDashboardLedger, self)
+    end
     return true
 end
 

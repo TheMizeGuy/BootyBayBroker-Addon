@@ -104,6 +104,14 @@ UI.LIST_LEFT_GUTTER = 8
 UI.LIST_COLUMN_GAP = 4
 UI.LIST_RIGHT_GUTTER = 8
 
+-- THE SUBLINE (opt-in, `SetSubline`): a second line of small text under a row's
+-- cells, for a list too narrow for the columns that carry what a row IS — the
+-- auction dock's companion column, where a figure's source, age and shape would
+-- otherwise have no room at all. Rows grow by this much; every cell keeps its
+-- one-line layout in the band above it, and the provider writes the line in its
+-- own `bind` (rule 5: the list writes no text).
+UI.LIST_SUBLINE_HEIGHT = 14
+
 -- The flex column's floor when a caller states none, and a fixed column's width
 -- when a caller states none.
 local DEFAULT_FLEX_MIN = 60
@@ -513,6 +521,7 @@ local function blankRow(list, row)
             clearCell(column.cell, cells[column.key])
         end
     end
+    if row.subline ~= nil then row.subline:SetResolver(BLANK_TEXT) end
     -- The row's own state cell, which is what tells a blank row apart from a row
     -- whose data genuinely is empty: `Theme.state("muted").glyphText`, through the
     -- badge that renders it.
@@ -546,6 +555,7 @@ local function emptyRow(list, row)
         end
     end
     if row.blankMark ~= nil then call(row.blankMark, "Hide") end
+    if row.subline ~= nil then row.subline:SetResolver(BLANK_TEXT) end
 end
 
 -- A DROPPED COLUMN'S CELL STAYS DOWN. positionCells hides the cells of a column the
@@ -614,7 +624,7 @@ end
 -- column kinds reuses the regions the first provider built. WoW frames cannot be
 -- destroyed, so a re-cell that built fresh ones would leak a full row set per swap.
 local function iconSizeFor(list)
-    local size = (list._rowHeight or 20) - 4
+    local size = (list._baseRowHeight or list._rowHeight or 20) - 4
     if size < 8 then size = 8 end
     return size
 end
@@ -645,9 +655,44 @@ end
 -- Place a row's cells at the columns' laid-out x and width, showing the columns
 -- the layout kept and hiding the ones it dropped (hidden, never destroyed: WoW frames
 -- cannot be). LATCHED per cell, so a relayout that moved nothing re-anchors nothing.
+-- The subline's region, built the first time a row needs one (a pool build or the
+-- switch that turned the line on: a geometry change, never a scroll) and placed
+-- under the first column's text, across the rest of the row.
+local function positionSubline(list, row)
+    local line = row.subline
+    if line == nil then return end
+    local columns = list._columns
+    local first = columns and columns[1] or nil
+    local x = (first and first.x or 0)
+    if first ~= nil and first.cell == "item" then x = x + iconSizeFor(list) + 4 end
+    local base = list._baseRowHeight or 20
+    if line._sublineX == x and line._sublineBase == base then return end
+    line._sublineX, line._sublineBase = x, base
+    call(line, "ClearAllPoints")
+    call(line, "SetPoint", "LEFT", row, "LEFT", x, -base / 2)
+    call(line, "SetPoint", "RIGHT", row, "RIGHT", -(UI.LIST_RIGHT_GUTTER or 8), -base / 2)
+end
+
+-- `row.subline` exists only while the line is on, so a provider that writes it when
+-- present writes nothing into a list that turned it off; the region itself is kept
+-- (`_sublineSpare`) and handed back when the line returns — WoW frames cannot be
+-- destroyed, so a line built twice would be a leak.
+local function ensureSubline(list, row)
+    if row.subline == nil then
+        row.subline = row._sublineSpare
+            or UI.Label(row, { font = "small", color = "text.low", justify = "LEFT" })
+        row._sublineSpare = nil
+    end
+    positionSubline(list, row)
+    return row.subline
+end
+
 local function positionCells(list, row)
     local columns = list._columns
     if columns == nil then return end
+    -- With a subline the cells keep the row's TOP band, half the line's height above
+    -- the row's centre; without one they sit on the centre as they always did.
+    local y = list._subline and (UI.LIST_SUBLINE_HEIGHT / 2) or 0
     for i = 1, #columns do
         local column = columns[i]
         local cell = row.cells[column.key]
@@ -659,10 +704,10 @@ local function positionCells(list, row)
                 end
             else
                 local x, w = column.x or 0, column.w or column.width
-                if cell._columnX ~= x or cell._columnShown ~= true then
-                    cell._columnX = x
+                if cell._columnX ~= x or cell._columnY ~= y or cell._columnShown ~= true then
+                    cell._columnX, cell._columnY = x, y
                     call(cell, "ClearAllPoints")
-                    call(cell, "SetPoint", "LEFT", row, "LEFT", x, 0)
+                    call(cell, "SetPoint", "LEFT", row, "LEFT", x, y)
                 end
                 if cell._columnW ~= w then
                     cell._columnW = w
@@ -679,6 +724,7 @@ local function positionCells(list, row)
             end
         end
     end
+    if list._subline then positionSubline(list, row) end
 end
 
 local function recellRow(list, row)
@@ -695,7 +741,7 @@ local function recellRow(list, row)
             row.cells[column.key] = cell
             -- A reused cell carries the previous column set's placement: forget it,
             -- so positionCells places it for THIS set.
-            cell._columnX, cell._columnW, cell._columnShown = nil, nil, nil
+            cell._columnX, cell._columnY, cell._columnW, cell._columnShown = nil, nil, nil, nil
             if column.cell == "item" and row._itemCell == nil then row._itemCell = cell end
         end
     end
@@ -782,11 +828,14 @@ local function buildRow(list, slot)
 
     positionRow(list, row, slot)
     recellRow(list, row)
+    if list._subline then ensureSubline(list, row) end
     return row
 end
 
 local function resizePool(list)
-    local rowHeight = themeRow(list._density, 20)
+    local base = themeRow(list._density, 20)
+    list._baseRowHeight = base
+    local rowHeight = base + (list._subline and UI.LIST_SUBLINE_HEIGHT or 0)
     list._rowHeight = rowHeight
     local body = list.body
     local height = list._bodyHeight or 0
@@ -1605,6 +1654,7 @@ function UI.List(parent, opts)
     frame._onSelectionChanged = type(opts.onSelectionChanged) == "function"
         and opts.onSelectionChanged or nil
     frame._density = opts.density
+    frame._subline = opts.subline == true
     frame._offsetRow, frame._offsetPx = 0, 0
     frame._appliedOffsetPx = 0
     frame._generation = 0
@@ -2064,6 +2114,34 @@ function UI.List(parent, opts)
         end
         return false
     end
+
+    -- Turn the subline on or off (see UI.LIST_SUBLINE_HEIGHT). A GEOMETRY change,
+    -- like a density change: the rows grow or shrink, the pool is re-sized, every
+    -- row's cells are placed again, and the window is re-bound. A line turned off is
+    -- emptied as well as hidden (rule 4 of the surfaces: a hidden region keeps its
+    -- text). Answers whether anything changed.
+    function frame:SetSubline(on)
+        on = on == true
+        if self._subline == on then return false end
+        self._subline = on
+        for _, row in ipairs(self._rows) do
+            if on then
+                call(ensureSubline(self, row), "Show")
+            elseif row.subline ~= nil then
+                row.subline:SetResolver(BLANK_TEXT)
+                call(row.subline, "Hide")
+                row._sublineSpare, row.subline = row.subline, nil
+            end
+        end
+        resizePool(self)
+        for _, row in ipairs(self._rows) do positionCells(self, row) end
+        self._generation = self._generation + 1
+        self._resumeAt = nil
+        refreshGuarded(self)
+        return true
+    end
+
+    function frame:HasSubline() return self._subline == true end
 
     function frame:SetDensity(density)
         self._density = density

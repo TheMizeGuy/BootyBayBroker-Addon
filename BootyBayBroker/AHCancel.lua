@@ -946,6 +946,91 @@ sweepNext = function(self)
     end
 end
 
+-- ── The local cancel source (owner 2026-09-25) ──────────────────────────────
+--
+-- "Work on there own and on the website": a player with no cancel task — task sync
+-- off, or a plan that never built one — still has listings to check. So the lane
+-- carries ONE local task of its own, `local:cancel`, which is not a plan task: no
+-- plan accessor resolves it, it writes no workflow receipt (`receipt` finds no plan
+-- stamps for it) and it moves no workflow scan cursor. Its operation is the player's
+-- own posting rules (AHPost.lua `AuctioningDefaults`): every item they have listed
+-- right now, under the `undercut` rule, with their own undercut as the threshold — a
+-- competitor within one undercut step of the player is where a repost would put
+-- them anyway, so it proposes nothing. It reaches the sweep and the confirmation
+-- through `BBB:LocalActionTask`, the plan choke's gates that are not about a plan,
+-- and from there runs the very same sweep, revalidation and one-press cancel as a
+-- plan task. A plan's own cancel tasks, when task sync delivers any, come first.
+BBB.AH_CANCEL_LOCAL_UID = "local:cancel"
+
+local function isLocalCancel(taskUid)
+    return taskUid == BBB.AH_CANCEL_LOCAL_UID
+end
+
+--- Whether a task uid names the lane's own local cancel task.
+function BBB:AHCancelIsLocal(taskUid)
+    return isLocalCancel(taskUid)
+end
+
+-- The threshold the local operation proposes past: the player's own undercut, on the
+-- grain this house posts (a whole silver where it takes no copper), or none.
+local function localThreshold(self)
+    if not callable(self.AuctioningDefaults) then return 0 end
+    local ok, defaults = pcall(self.AuctioningDefaults, self)
+    if not ok or type(defaults) ~= "table" then return 0 end
+    local grain = 1
+    if callable(self.AHPostPriceGrain) then
+        local gOk, value = pcall(self.AHPostPriceGrain, self)
+        if gOk and type(value) == "number" then grain = value end
+    end
+    local copper = grain > 1 and defaults.undercutSilver or defaults.undercut
+    return countOf(copper) or 0
+end
+
+-- The local task's wire-shaped `cancel_scan` block over the owned read as it stands:
+-- every item the player has listed (a sold row is money in the mail, not a listing),
+-- at most the wire's two hundred. Nil and the word where there is nothing to scan.
+--
+-- NO CLOCK, NO BLOCK. The threshold's legend entry (`source = 0`, the first `srcs`
+-- row) is stamped with when the rules were read, and `LocalActionTask` has no
+-- freshness gate of its own to catch a made-up stamp: an invented epoch would reach
+-- the sweep as a threshold dated 1970. So a client that cannot say the time — the
+-- read absent, raising, or answering something that is not a positive whole instant
+-- — gets the arm registry's own `no_clock` refusal, and the read is guarded so a
+-- raise stays a refusal instead of escaping into the start or the confirm.
+local function localCancelBlock(self)
+    if ownedSnapshot == nil then return nil, "owned_stale" end
+    local items, seen = {}, {}
+    for _, row in ipairs(ownedSnapshot.rows or {}) do
+        local id = countOf(row.itemId)
+        if id and row.saleStatus ~= 1 and not seen[id] then
+            seen[id] = true
+            items[#items + 1] = { k = "i:" .. id }
+            if #items >= 200 then break end
+        end
+    end
+    if #items == 0 then return nil, "no_items" end
+    local clockOk, clock = guarded(self.ServerNow, self)
+    local now = clockOk and tonumber(clock) or nil
+    if now == nil or now ~= now or now < 1 or now >= 2 ^ 53 then return nil, "no_clock" end
+    return {
+        operationName = "yourRules",
+        rule = { kind = "undercut", undercutCopper = { copper = localThreshold(self), source = 0 } },
+        items = items,
+        srcs = { { name = "yourRules", asOf = math.floor(now) } },
+    }
+end
+
+-- The action block a task uid resolves to: the plan choke for a plan task, the
+-- local choke over the owned read for the lane's own.
+local function actionFor(self, taskUid)
+    if isLocalCancel(taskUid) then
+        local block, why = localCancelBlock(self)
+        if not block then return nil, why end
+        return self:LocalActionTask("cancel", block)
+    end
+    return self:WorkflowActionTask(taskUid)
+end
+
 -- Start a cancel sweep for one `cancel_scan` task.
 --
 -- Every refusal is a word rather than a silence, and the first three are the
@@ -957,7 +1042,12 @@ end
 -- where none did.
 function BBB:AHCancelScanStart(taskUid)
     if BBB.AH_CANCEL_ENABLED ~= true then return false, "adapter_disabled" end
-    local action, reason = self:WorkflowActionTask(taskUid)
+    -- The local task is built OFF the owned read, so a sweep of it starts from one.
+    if isLocalCancel(taskUid) and self:AHOwnedSnapshot() == nil then
+        self:AHOwnedRead({})
+        return false, "owned_stale"
+    end
+    local action, reason = actionFor(self, taskUid)
     if not action then return false, reason or "validation_failed" end
     if type(action.rule) ~= "table" then return false, "validation_failed" end
 
@@ -2114,10 +2204,19 @@ function BBB:AHCancelRepost(cancelTaskUid, opts)
     if not callable(self.AHPostRow) then return nil, "adapter_unsupported" end
 
     local row = self:AHPostRow(held.postTaskUid)
-    if row == nil and opts.build ~= false and callable(self.AHPostQueueBuild)
-        and callable(self.AHPostQueue) then
+    -- The post lane lists a plan's rows between builds (the local-first overhaul), so
+    -- the repost's row can already be there, WAITING for a reading nobody has taken.
+    -- That row is priced by the same build an absent one is — when the lane holds no
+    -- queue in flight (`AHPostQueueIdle`: no build running, nothing focused, no stock
+    -- reserved, no post being watched), which is the "no queue at all" this always
+    -- meant.
+    local unpriced = type(row) == "table" and row.state == "deferred"
+        and row.reason == "not_priced"
+    if (row == nil or unpriced) and opts.build ~= false
+        and callable(self.AHPostQueueBuild) and callable(self.AHPostQueue) then
         local queued = self:AHPostQueue()
-        if type(queued) == "table" and #queued == 0 then
+        local idle = callable(self.AHPostQueueIdle) and self:AHPostQueueIdle() == true
+        if type(queued) == "table" and (#queued == 0 or idle) then
             pcall(self.AHPostQueueBuild, self, {})
             row = self:AHPostRow(held.postTaskUid)
         end
@@ -2358,14 +2457,19 @@ function BBB:AHCancelConfirm(taskUid, opts)
     local index = countOf(opts.index)
     if index == nil then return false, "validation_failed" end
 
-    -- Check 1. The plan is readable and this row is still the row it compiled.
-    local stamps = planStamps(self, taskUid)
-    if not stamps then return false, "plan_stale" end
+    -- Check 1. The plan is readable and this row is still the row it compiled. The
+    -- lane's own local task has no plan to be stale against.
+    local stamps = nil
+    if not isLocalCancel(taskUid) then
+        stamps = planStamps(self, taskUid)
+        if not stamps then return false, "plan_stale" end
+    end
 
     -- Check 2. The choke, which is the SOLE route to an action block and carries the
     -- kill switches, the capability probe, combat, the generation latch, the scope,
-    -- the assigned character and the open window.
-    local action, blocked = self:WorkflowActionTask(taskUid)
+    -- the assigned character and the open window — the plan's for a plan task, the
+    -- local one (every gate that is not about a plan) for the lane's own.
+    local action, blocked = actionFor(self, taskUid)
     if not action then return false, blocked or "validation_failed" end
 
     -- Check 3. The owned read's age. A stale one is refreshed and the click ends
@@ -2380,7 +2484,7 @@ function BBB:AHCancelConfirm(taskUid, opts)
     -- Check 4. The adapter's own live revalidation.
     local prepared, refusal = self:AHCancelPrepare({
         taskUid = taskUid,
-        taskRevision = stamps.taskRevision,
+        taskRevision = stamps and stamps.taskRevision or nil,
         index = index,
         action = action,
         itemName = opts.itemName,

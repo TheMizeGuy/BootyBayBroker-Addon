@@ -27,10 +27,11 @@
 -- account rotation left behind — the same thing Ledger.lua's own `chars` interning
 -- table holds. The roll-up below is written to sum every RESIDENT character (and
 -- the LRU exists to bound them), so it is correct for whatever the file carries and
--- degrades to "this character" where the file carries one; the Dashboard's
--- across-the-roster gold list reads the account-wide `db.global.characters` roster,
--- which is unaffected. An account-wide HISTORY would have to live in the file the
--- split was taken to protect, so it is not built here.
+-- degrades to "this character" where the file carries one. The ACCOUNT-WIDE history
+-- the Dashboard draws is Dashboard.lua's: each character, as it leaves the world,
+-- packs its own cells into ONE string in the account file (`db.global.dashboard.
+-- rollup`), a single constant-table literal whatever it holds, which is what the
+-- split's budget can afford where 258 cells per character could not.
 --
 -- WHY A LAST READING IS CARRIED FORWARD. `PLAYER_MONEY` fires when money MOVES, so
 -- a character nobody logged in has no reading in any of those buckets while its
@@ -43,17 +44,23 @@
 --
 -- NOTHING HERE TOUCHES A CLIENT API DIRECTLY. Every reading arrives as an argument
 -- or through an addon accessor that is already hardened — `BBB:GetCharacterKey`,
--- `BBB:CollectionGeneration`, `BBB:ServerNow`, `BBB:GetGameVersion` — so there is
--- no global to feature-detect and no call to pcall in this file. The one client
--- fact it consumes is the balance itself, and it is read (and refused) by
--- `Gold.lua` before this file ever sees it.
+-- `BBB:ServerNow`, `BBB:GetGameVersion` — so there is no global to feature-detect
+-- and no call to pcall in this file. The one client fact it consumes is the balance
+-- itself, and it is read (and refused) by `Gold.lua` before this file ever sees it.
 --
--- THE SERIES IS NEVER MORE TRUSTING THAN THE RECORD. `CaptureGold`'s zero-trust
--- gates decide whether a balance exists at all: an unreadable `GetMoney`, a NaN, an
--- infinity, a fraction and an unvouched zero all return before the hook, so a value
--- the record refused can never reach a bucket. The stamp is the record's own
--- (`entry.goldAt`), not a second clock read, for the same reason — two clocks are
--- how a cell and the row it came from end up disagreeing.
+-- RECORDED WHATEVER THE PLAYER SHARES (owner 2026-09-25). Two writers feed it, both
+-- in `Gold.lua`: `CaptureGold`, which writes the consented roster row and files the
+-- same reading here, and `SampleLocalGold`, which files the history alone on every
+-- client — sharing off, the local tier off, the desktop app never installed. The
+-- history is local evidence like the ledger's rows; the consent governs only the
+-- roster row the helper reads.
+--
+-- THE SERIES IS NEVER MORE TRUSTING THAN ITS WRITERS. Both apply the same zero-trust
+-- gates to a balance: an unreadable `GetMoney`, a NaN, an infinity, a fraction and an
+-- unvouched zero all return before the hook, so a value they refused can never reach
+-- a bucket. `CaptureGold` passes the record's own stamp (`entry.goldAt`) rather than
+-- a second clock read — two clocks are how a cell and the row it came from end up
+-- disagreeing.
 --
 -- NOT UPLOADED, and the helper says so at its own end (`savedvars.rs`: the gold
 -- series is deliberately absent from the reader). This is local evidence for a
@@ -313,45 +320,43 @@ local function characterDb()
     return db
 end
 
--- PEEK at the store without creating or rescoping anything: the existing sub-table,
--- but only when it is a table AND already scoped to the CURRENT collection
--- generation. Every read goes through here, so drawing a graph never CREATES
--- bookkeeping in SavedVariables for an install that has recorded nothing.
+-- PEEK at the store without creating anything. Every read goes through here, so
+-- drawing a graph never CREATES bookkeeping in SavedVariables for an install that has
+-- recorded nothing.
+--
+-- NOT SCOPED TO A COLLECTION GENERATION ANY MORE (owner 2026-09-25: "gold recorded
+-- locally even with sharing off"). The generation is the helper's consent era, and it
+-- rotates on a sign-out, an account switch and a token expiry; the series used to be
+-- reset with it and to record nothing at all on an install the desktop app had never
+-- written. Neither protected anything: the helper reads none of this file's cells
+-- (savedvars.rs names no gold series), and a character's balance is the same balance
+-- whichever website account the desktop app is signed in to. So the history is the
+-- player's own, like the ledger's rows, and outlives every era. A `generation` field
+-- an older build stamped is left where it is and read by nothing.
 --
 -- Strict about the tables a reader walks, and the strictness is the point rather
 -- than tidiness: `pairs()` on a scalar RAISES, and a raise inside a frame's OnShow
 -- takes the surface down. A corrupt store reads as an EMPTY one.
 local function peekStore(self)
-    local generation = self:CollectionGeneration()
-    if not generation then return nil end
     local db = _G[SERIES_SV_GLOBAL]
     if type(db) ~= "table" then return nil end
     local store = db.goldSeries
     if type(store) ~= "table" then return nil end
-    if store.generation ~= generation then return nil end
     if type(store.chars) ~= "table" then return nil end
     return store
 end
 
--- The writable store, created on first use and RESET whenever the recorded
--- generation is not the current one. A first use, a corrupt store and another
--- consent era's are deliberately the same branch: none of them holds balances this
--- era may add up, and unlike the ledger's rows there is nothing here a reset
--- destroys that the surface could have shown — a balance series rebuilds itself
--- from the next capture.
+-- The writable store, created on first use. A first use and a corrupt store are the
+-- same branch: a store whose character table cannot be walked holds nothing a reader
+-- could have shown, and the series rebuilds itself from the next capture.
 local function seriesStore(self)
-    local generation = self:CollectionGeneration()
-    if not generation then return nil end
     local db = characterDb()
     local store = db.goldSeries
     if type(store) ~= "table" then
         store = {}
         db.goldSeries = store
     end
-    if store.generation ~= generation or type(store.chars) ~= "table" then
-        store.generation = generation
-        store.chars = {}
-    end
+    if type(store.chars) ~= "table" then store.chars = {} end
     return store
 end
 
@@ -527,6 +532,12 @@ function BBB:RecordGoldSample(copper, at, mailCopper, mailTruncated)
     -- time because the roll-up groups by it and gold does not move between them.
     entry.gv = self:GetGameVersion()
     pruneCharacters(store, key)
+    -- An open Dashboard redraws its gold on the next debounce. Feature-detected and
+    -- contained: this runs inside the capture's bare timer, where a raise from the view
+    -- would reach WoW's global error handler.
+    if type(self.NotifyDashboardSeries) == "function" then
+        pcall(self.NotifyDashboardSeries, self)
+    end
     return true
 end
 

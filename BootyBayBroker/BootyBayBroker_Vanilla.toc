@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction House companion. Supported realms get tooltip prices in game. SoD scans remain audit-only; Era and Hardcore uploads stay disabled (local gold and item-name capture only).
 ## Author: mize
-## Version: 0.33.2
+## Version: 0.34.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -77,6 +77,16 @@ Professions.lua
 # handlers onto the Collectors fan-out, which only works if their own bare
 # RegisterEvent calls have already run.
 Locations.lua
+# The dashboard's model (Dashboard.lua, the in-game local-first overhaul of
+# 2026-09-25): the one read the dashboard section and `/bbb dashboard` both render.
+# ALL FOUR flavors -- it is not a collector (no upload, no consent lane, no server
+# request); its two account-wide roll-ups are local and re-creatable.
+#
+# AFTER the collectors whose stores it summarizes (Gold, Mail, Inventory,
+# OwnedAuctions, Locations), which is OWNERSHIP rather than a load-time dependency:
+# every read it makes resolves at CALL time. Wave 0 ships it as a header only, so the
+# dashboard lane edits no manifest.
+Dashboard.lua
 # The action-adapter registry (Actions.lua): the declared family set, the
 # five-level lifecycle, the per-family kill switches and the evidence table every
 # action surface reads. ALL FOUR flavors — it is not a collector (no upload, no
@@ -279,6 +289,15 @@ AHCancel.lua
 # publishes the query-text builder the "load page N" press reuses, and both are
 # resolved at CALL time.
 AHBuy.lua
+# The player's own shopping lists (ShoppingLists.lua, the in-game local-first
+# overhaul of 2026-09-25): data and API, no frames. ALL FOUR flavors -- it is not a
+# collector (no upload, no consent lane, no server request), and a list is the
+# player's own words, so it works on every client with or without a plan.
+#
+# AFTER AHBuy.lua, the lane that records a confirmed purchase against a line, which is
+# OWNERSHIP rather than a load-time dependency: UI/Shopping.lua and Crafting.lua call
+# it at CALL time, and its refusal sentences resolve at call time too.
+ShoppingLists.lua
 Scanner.lua
 AuctionTab.lua
 # The read-only capability probe (/bbb probe, ECW-B1). ALL FOUR flavors — it is not a
@@ -337,6 +356,15 @@ Logistics.lua
 # safe — the same argument Probe.lua, Verify.lua, Recorder.lua and Logistics.lua
 # already make.
 Crafting.lua
+# The crafting menu's model (CraftQueue.lua, the in-game local-first overhaul of
+# 2026-09-25): the known-recipe index, the local queue and the recipe arithmetic.
+# ALL FOUR flavors, beside the view it feeds.
+#
+# AFTER Crafting.lua, which is OWNERSHIP rather than a load-time dependency: the view
+# renders what this file computes, and every symbol either takes from the other is
+# resolved at CALL time. Wave 0 ships it as a header only, so the crafting lane edits
+# no manifest.
+CraftQueue.lua
 # The warehouse family's write half (MoveAdapter.lua): the six revalidation inputs,
 # one player-confirmed container move, and the settle wait that stands between one
 # confirmation and the next. ALL FOUR flavors — it is not a collector (no upload, no
@@ -352,6 +380,14 @@ Crafting.lua
 # resolve at call time — which is what makes the far side of Locales\enUS.lua safe,
 # the same argument Probe.lua, Verify.lua, Recorder.lua and Logistics.lua make.
 MoveAdapter.lua
+# The warehouse menu's model (Warehouse.lua, the in-game local-first overhaul of
+# 2026-09-25): the player's own bag and bank rules and the moves they want now. ALL
+# FOUR flavors, beside the adapter that performs each move.
+#
+# AFTER MoveAdapter.lua, which is OWNERSHIP rather than a load-time dependency: the
+# adapter's endpoint reads are what the rules are solved against, at CALL time. Wave 0
+# ships it as a header only, so the logistics lane edits no manifest.
+Warehouse.lua
 # The mail family's adapter (MailAdapter.lua, story ES-LOG-16): the recipient rule,
 # the COD clear, the attachment staging protocol and the one SendMail attempt. ALL
 # FOUR flavors -- like Logistics.lua above it, this is an execution surface rather
@@ -378,6 +414,14 @@ MailAdapter.lua
 # the far side of Locales\enUS.lua safe -- the argument Probe, Verify, Recorder,
 # Logistics, MoveAdapter and MailAdapter already make.
 VendorAdapter.lua
+# The vendor history (VendorHistory.lua, the in-game local-first overhaul of
+# 2026-09-25): what this character sold to merchants, read from events, and what it
+# would fetch now. ALL FOUR flavors, beside the vendor family's adapter.
+#
+# AFTER VendorAdapter.lua, which is OWNERSHIP rather than a load-time dependency:
+# every call either makes into the other resolves at CALL time. Wave 0 ships it as a
+# header only, so the logistics lane edits no manifest.
+VendorHistory.lua
 # The craft family's write half (CraftAdapter.lua, story ES-CRAFT-19): the fourteen
 # revalidation stop conditions, the one player-confirmed craft call, and the
 # observation window that decides what the client actually made. ALL FOUR flavors --

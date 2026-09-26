@@ -3522,6 +3522,559 @@ function UI.TextBlock(parent, opts)
 end
 
 -- ════════════════════════════════════════════════════════════════════════════
+-- THE LOCAL-FIRST PRIMITIVES — UI.ArmPriceRetraction, UI.MoneyInput, UI.Stepper,
+-- UI.ItemDropTarget, UI.SourceAgeChip
+-- ════════════════════════════════════════════════════════════════════════════
+--
+-- What every menu of the in-game local-first overhaul needs and none should build
+-- for itself (docs/superpowers/specs/2026-09-25-ingame-local-first-overhaul.md, F4
+-- and F7): the player now types money, steps quantities and hands the menus items,
+-- and the menus now show prices — so a price on screen needs the bag line's
+-- retraction and the tooltip's source-and-age words, spelled once.
+
+-- ── UI.ArmPriceRetraction — a price surface's one scheduled repaint ─────────
+--
+-- A priced figure that stays on screen outlives the read that authorized it: the
+-- thing that ends a delivery window or a sweep's window is the clock, and the client
+-- sends no event when it passes. Bags.lua's `armRetraction` is the pattern, hoisted:
+-- a surface that just drew figures calls this with its frame and its own repaint, and
+-- ONE callback is scheduled at `BBB:PriceSurfaceExpiresAt()` — the earliest open
+-- window's end — which RECOMPUTES rather than blanks: the repaint draws whatever the
+-- sources answer then, and itself arms the next deadline.
+--
+--   * ONE pending callback per owner, never a repeating ticker. C_Timer cannot cancel,
+--     so a pending callback is REUSED by any later arm whose deadline is the same or
+--     later, and a new one is scheduled only for an EARLIER deadline, standing the
+--     old one down.
+--   * ONLY WHILE SHOWN: the owner's hide stands the pending callback down, and a
+--     callback that wakes over a hidden owner does nothing.
+--   * AN OPEN-ENDED SOURCE (WoW Forever's continuous delivery or sweep) has no
+--     retraction event at all, so nothing is armed: an idle poll there would be the
+--     ticker this exists to avoid. It is the ONLY state that arms nothing.
+--   * EVERY OTHER STATE WITHOUT A TIMER FALLS TO THE COARSE TICK, as Bags.lua's line
+--     does: no C_Timer; a deadline the accessor could not state (`nil, false` is a
+--     transiently unreadable finite source, which Bridge.lua keeps on "that surface's
+--     conservative fallback poll"); no clock to measure the deadline against; and a
+--     deadline already past (the window closed between the draw and the arm). The
+--     tick is a private child frame whose OnUpdate the client runs only while the
+--     owner is shown; every RETRACTION_TICK_SECONDS it repaints unless the clock
+--     proves a known deadline is still ahead, and the repaint re-arms. It is never
+--     the repaint in the arming call itself: a surface that re-arms from its own
+--     repaint would recurse.
+--
+-- Answers true when a repaint is scheduled (or one already is), false when there is
+-- nothing to schedule.
+UI.RETRACTION_TICK_SECONDS = 30
+
+local retractions = setmetatable({}, { __mode = "k" })
+
+local function ownerShown(owner)
+    local ok, shown = call(owner, "IsShown")
+    return ok and shown == true
+end
+
+local function standDownRetraction(state)
+    if state.pending then state.pending.live = false end
+    state.pending = nil
+    if state.ticker then call(state.ticker, "SetScript", "OnUpdate", nil) end
+end
+
+--- Stand down whatever retraction `owner` has pending. The hide does this on its own;
+--- a surface that stops drawing prices while shown calls it.
+function UI.StandDownPriceRetraction(owner)
+    local state = retractions[owner]
+    if state then standDownRetraction(state) end
+end
+
+local function retractionState(owner)
+    local state = retractions[owner]
+    if state then return state end
+    state = {}
+    retractions[owner] = state
+    local wire = type(owner.HookScript) == "function" and "HookScript" or nil
+    if wire then
+        call(owner, wire, "OnHide", function() standDownRetraction(state) end)
+    end
+    return state
+end
+
+-- The server clock, or nil where it cannot answer a number (absent, raising, NaN).
+local function retractionNow()
+    if type(BBB.ServerNow) ~= "function" then return nil end
+    local ok, now = pcall(BBB.ServerNow, BBB)
+    if ok and type(now) == "number" and now == now then return now end
+    return nil
+end
+
+-- The coarse tick. `deadline` is the window's end where one is known, nil where the
+-- accessor could not state one; with no deadline, or no clock to prove it still
+-- ahead, every tick repaints — the conservative poll — and the repaint re-arms.
+local function fallbackTick(owner, state, deadline)
+    if not state.ticker then
+        state.ticker = createFrame("Frame", owner)
+        -- A point and a size of its own, so the tick is a frame with a place like
+        -- every other on the surface; it draws nothing and takes no mouse.
+        if state.ticker then
+            call(state.ticker, "SetPoint", "TOPLEFT", owner, "TOPLEFT", 0, 0)
+            call(state.ticker, "SetSize", 1, 1)
+        end
+    end
+    local ticker = state.ticker
+    if not ticker then return false end
+    local elapsed = 0
+    return (call(ticker, "SetScript", "OnUpdate", function(self, delta)
+        elapsed = elapsed + (tonumber(delta) or 0)
+        if elapsed < UI.RETRACTION_TICK_SECONDS then return end
+        elapsed = 0
+        if deadline ~= nil then
+            local now = retractionNow()
+            if now ~= nil and now < deadline then return end
+        end
+        call(self, "SetScript", "OnUpdate", nil)
+        if ownerShown(owner) and type(state.repaint) == "function" then
+            pcall(state.repaint)
+        end
+    end))
+end
+
+function UI.ArmPriceRetraction(owner, repaint)
+    if type(owner) ~= "table" or type(repaint) ~= "function" then return false end
+    local state = retractionState(owner)
+    state.repaint = repaint
+    local deadline, openEnded
+    if type(BBB.PriceSurfaceExpiresAt) == "function" then
+        local ok, d, o = pcall(BBB.PriceSurfaceExpiresAt, BBB)
+        if ok then deadline, openEnded = d, o end
+    end
+    if openEnded then
+        standDownRetraction(state)
+        return false
+    end
+    if type(deadline) ~= "number" or deadline ~= deadline then
+        -- No deadline the accessor could state, for a surface that just drew: the
+        -- conservative poll, never silence.
+        standDownRetraction(state)
+        return fallbackTick(owner, state, nil)
+    end
+    local now = retractionNow()
+    if now == nil then
+        standDownRetraction(state)
+        return fallbackTick(owner, state, deadline)
+    end
+    local delay = deadline - now
+    if not (delay > 0) then
+        -- Closed between the draw and this line: the repaint is owed, and the tick
+        -- owes it rather than this call, whose caller is mid-paint.
+        standDownRetraction(state)
+        return fallbackTick(owner, state, deadline)
+    end
+    local pending = state.pending
+    if pending and pending.live and pending.deadline <= deadline then return true end
+    local mine = { deadline = deadline, live = true }
+    local after = BBB.ClientAfter
+    if type(after) == "function" and after(delay, function()
+        if state.pending == mine then state.pending = nil end
+        if not mine.live then return end
+        mine.live = false
+        if ownerShown(owner) and type(state.repaint) == "function" then
+            pcall(state.repaint)
+        end
+    end) then
+        standDownRetraction(state)
+        state.pending = mine
+        return true
+    end
+    standDownRetraction(state)
+    return fallbackTick(owner, state, deadline)
+end
+
+-- ── UI.MoneyInput — money the player types ──────────────────────────────────
+--
+-- One edit box and one echo. The box takes what a player types — "12g 40s 5c", the
+-- client's own coin marks, bare copper — and `BBB:ParseMoneyText` (Bridge.lua) reads
+-- it; the echo beside it states the amount in coin icons (`BBB:FormatMoneyIcons`),
+-- or the one sentence that says the box cannot read it. So a player sees what the
+-- box understood before anything is saved, and an amount the parser refused is never
+-- mistaken for zero: an EMPTY box is "no amount" (`GetCopper` answers nil), a box
+-- holding something unreadable is INVALID (`IsValid` answers false).
+--
+-- opts: width, height, point, copper (the starting amount), onChange(copper, valid),
+-- onEnter(copper, valid), echoWidth.
+local MONEY_EXAMPLE_COPPER = 124005
+
+local function moneyExample()
+    local ok, text = pcall(BBB.FormatMoney, BBB, MONEY_EXAMPLE_COPPER)
+    if ok and type(text) == "string" then return text end
+    return "12g 40s 5c"
+end
+
+function UI.MoneyInput(parent, opts)
+    opts = options(opts) or {}
+    local box = UI.EditBox(parent, {
+        width = opts.width or 110, height = opts.height, point = opts.point,
+        maxLetters = 40,
+    })
+    if not box then return nil end
+    if box.placeholder then box.placeholder:SetResolver(moneyExample) end
+    box.echo = UI.Label(box, {
+        font = "body", color = "text.mid", width = opts.echoWidth,
+        point = { "LEFT", box, "RIGHT", themeSpace("sm", 4), 0 },
+    })
+
+    -- Parse and echo, latched on the text so an unchanged box formats nothing.
+    function box:Reparse()
+        local text = self:GetContents()
+        if self._parsedText == text then return self._copper, self._valid end
+        self._parsedText = text
+        local copper, valid = nil, true
+        if text:match("%S") then
+            local ok, parsed = pcall(BBB.ParseMoneyText, BBB, text)
+            copper = ok and parsed or nil
+            valid = copper ~= nil
+        end
+        self._copper, self._valid = copper, valid
+        if self.echo then
+            if copper ~= nil then
+                local ok, icons = pcall(BBB.FormatMoneyIcons, BBB, copper)
+                applyText(self.echo, ok and icons or nil)
+            elseif not valid then
+                applyText(self.echo, BBB.FormatLabel("UI_MONEY_INPUT_INVALID",
+                    "That is not an amount this box can read. Type it like %s.",
+                    moneyExample()))
+            else
+                applyText(self.echo, nil)
+            end
+        end
+        return copper, valid
+    end
+
+    function box:GetCopper()
+        local copper = self:Reparse()
+        return copper
+    end
+
+    function box:IsValid()
+        local _, valid = self:Reparse()
+        return valid
+    end
+
+    -- The box's own spelling of an amount: FormatMoney's chat form, which the parser
+    -- reads back to the same copper. Nil or false empties the box.
+    function box:SetCopper(copper)
+        local text = ""
+        if copper ~= nil and copper ~= false then
+            local ok, plain = pcall(BBB.FormatMoney, BBB, copper)
+            if not ok or type(plain) ~= "string" then return false end
+            text = plain
+        end
+        self:SetContents(text)
+        self:Reparse()
+        return true
+    end
+
+    call(box, "SetScript", "OnTextChanged", function(self)
+        self:UpdatePlaceholder()
+        local copper, valid = self:Reparse()
+        if type(opts.onChange) == "function" then pcall(opts.onChange, copper, valid) end
+    end)
+    call(box, "SetScript", "OnEnterPressed", function(self)
+        local copper, valid = self:Reparse()
+        if type(opts.onEnter) == "function" then pcall(opts.onEnter, copper, valid) end
+        call(self, "ClearFocus")
+    end)
+
+    if opts.copper ~= nil then box:SetCopper(opts.copper) else box:Reparse() end
+    return box
+end
+
+-- ── UI.Stepper — a whole number with a minus and a plus ─────────────────────
+--
+-- A numeric box between two presses. The value is ALWAYS inside [min, max]: a press
+-- past either end stops there, and a typed value is clamped when the player commits
+-- it (Enter, or leaving the box). opts: min (1), max, step (1), value, width, point,
+-- onChange(value).
+function UI.Stepper(parent, opts)
+    opts = options(opts) or {}
+    local low = tonumber(opts.min) or 1
+    local high = tonumber(opts.max)
+    local step = tonumber(opts.step) or 1
+    if step < 1 then step = 1 end
+    local press = themeRow("header", 22)
+    local frame = UI.Frame(parent, {
+        width = (opts.width or 96), height = opts.height or press, point = opts.point,
+    })
+    if not frame then return nil end
+    frame.minus = UI.Button(frame, {
+        kind = "secondary", width = press, height = press, caption = nil,
+        point = { "LEFT", frame, "LEFT", 0, 0 },
+        onClick = function() frame:Nudge(-step) end,
+    })
+    frame.plus = UI.Button(frame, {
+        kind = "secondary", width = press, height = press,
+        point = { "RIGHT", frame, "RIGHT", 0, 0 },
+        onClick = function() frame:Nudge(step) end,
+    })
+    -- The two glyphs are ASCII and need no translation. They go through the one
+    -- sink, the way the confirm machinery writes a caption it owns: the button's own
+    -- text, and the degraded arm's region on a client with no `SetFontString`.
+    local function glyph(button, text)
+        if not button then return end
+        button:EnsureCaption()
+        applyText(button, text)
+        if button._ownCaption ~= nil then applyText(button._ownCaption, text) end
+    end
+    glyph(frame.minus, "-")
+    glyph(frame.plus, "+")
+    frame.box = UI.EditBox(frame, {
+        numeric = true, maxLetters = 7, height = press,
+        point = { { "LEFT", frame, "LEFT", press + 2, 0 },
+            { "RIGHT", frame, "RIGHT", -(press + 2), 0 } },
+    })
+    if frame.box then call(frame.box, "SetJustifyH", "CENTER") end
+
+    local function clamp(value)
+        value = tonumber(value)
+        if not value or value ~= value then return nil end
+        value = math.floor(value)
+        if value < low then value = low end
+        if high and value > high then value = high end
+        return value
+    end
+
+    function frame:GetValue() return self._value end
+
+    function frame:SetValue(value, quiet)
+        local clamped = clamp(value) or self._value or low
+        local changed = clamped ~= self._value
+        self._value = clamped
+        if self.box then self.box:SetContents(tostring(clamped)) end
+        if changed and not quiet and type(opts.onChange) == "function" then
+            pcall(opts.onChange, clamped)
+        end
+        return clamped
+    end
+
+    function frame:Nudge(delta)
+        return self:SetValue((self._value or low) + delta)
+    end
+
+    function frame:SetRange(newLow, newHigh)
+        low = tonumber(newLow) or low
+        high = tonumber(newHigh)
+        return self:SetValue(self._value, false)
+    end
+
+    if frame.box then
+        local function commit(self)
+            frame:SetValue(self:GetContents())
+        end
+        call(frame.box, "SetScript", "OnEnterPressed", function(self)
+            commit(self)
+            call(self, "ClearFocus")
+        end)
+        call(frame.box, "SetScript", "OnEditFocusLost", commit)
+    end
+
+    frame:SetValue(opts.value or low, true)
+    return frame
+end
+
+-- ── UI.ItemDropTarget — an item handed to a menu ────────────────────────────
+--
+-- The two ways a player hands an item over in this game, both feature-detected:
+--
+--   * DRAG: an item picked up from the bags and released over the box. The client
+--     reports it through `GetCursorInfo()` ("item", itemId, link); the box takes it
+--     and `ClearCursor()` puts the item back in its slot, so nothing is ever dropped
+--     anywhere. A surface whose LIST should take drops too calls `TakeCursorItem()`
+--     from its own OnReceiveDrag.
+--   * SHIFT-CLICK: a link the player shift-clicks while the box has focus — from the
+--     bags, the auction house's rows, chat or a profession window. The client routes
+--     it through its link inserter, which is `ChatFrameUtil.InsertLink` on the modern
+--     engine (Retail and WoW Forever ship `Blizzard_ChatFrameUtil`) and the
+--     `ChatEdit_InsertLink` global on the Classic clients; the box post-hooks
+--     whichever this client has (never both, so one click is one delivery) and takes
+--     the link only while it holds focus. A link typed or pasted into the box is read
+--     the same way.
+--
+-- opts: width, height, point, placeholderKey/placeholderFallback, onItem(itemId, link).
+local dropTargetFocus = nil
+local linkHooked = {}
+
+local function linkItemId(text)
+    if type(text) ~= "string" then return nil end
+    local ok, id = pcall(function() return tonumber(text:match("|Hitem:(%d+)")) end)
+    if ok and id and id > 0 then return id end
+    return nil
+end
+
+local function deliverItem(target, itemId, link)
+    if type(itemId) ~= "number" or itemId <= 0 then return false end
+    target._itemId, target._link = itemId, link
+    if type(target._onItem) == "function" then pcall(target._onItem, itemId, link) end
+    return true
+end
+
+local function onInsertedLink(link)
+    local target = dropTargetFocus
+    if not target then return end
+    local ok, focused = call(target, "HasFocus")
+    if ok and focused == false then return end
+    local id = linkItemId(link)
+    if id then
+        deliverItem(target, id, link)
+        target:SetContents("")
+    end
+end
+
+-- Post-hook the client's link inserter, once per session. The modern namespace
+-- first; the Classic global only where there is no modern one, so a Retail client
+-- whose global is a wrapper over the namespace cannot deliver twice.
+local function hookLinkInsert()
+    local hook = _G.hooksecurefunc
+    if type(hook) ~= "function" then return false end
+    local util = _G.ChatFrameUtil
+    if type(util) == "table" and type(util.InsertLink) == "function" then
+        if not linkHooked.util then
+            linkHooked.util = pcall(hook, util, "InsertLink", onInsertedLink)
+        end
+        return linkHooked.util == true
+    end
+    if type(_G.ChatEdit_InsertLink) == "function" then
+        if not linkHooked.chatEdit then
+            linkHooked.chatEdit = pcall(hook, "ChatEdit_InsertLink", onInsertedLink)
+        end
+        return linkHooked.chatEdit == true
+    end
+    return false
+end
+
+-- The drop target's own hint, a function for the reason UI.SearchPlaceholder is one:
+-- the literal key sits beside its literal fallback at a resolver call.
+function UI.ItemDropPlaceholder()
+    return label("UI_ITEM_DROP_PLACEHOLDER", "shift-click or drag an item here")
+end
+
+function UI.ItemDropTarget(parent, opts)
+    opts = options(opts) or {}
+    local box = UI.EditBox(parent, {
+        width = opts.width or 180, height = opts.height, point = opts.point,
+        maxLetters = 255,
+        placeholderKey = opts.placeholderKey, placeholderFallback = opts.placeholderFallback,
+    })
+    if not box then return nil end
+    if box.placeholder and opts.placeholderKey == nil then
+        box.placeholder:SetResolver(UI.ItemDropPlaceholder)
+    end
+    box._onItem = opts.onItem
+
+    --- Take the item the cursor is holding, if it is one, and put it back where it
+    --- came from. Answers the item id, or nil when the cursor held no item.
+    function box:TakeCursorItem()
+        local info = _G.GetCursorInfo
+        if type(info) ~= "function" then return nil end
+        local ok, kind, itemId, link = pcall(info)
+        if not ok or kind ~= "item" then return nil end
+        local id = tonumber(itemId) or linkItemId(link)
+        if not id or id <= 0 then return nil end
+        if type(_G.ClearCursor) == "function" then pcall(_G.ClearCursor) end
+        deliverItem(self, id, link)
+        return id
+    end
+
+    function box:ItemId() return self._itemId end
+    function box:ItemLink() return self._link end
+
+    function box:Clear()
+        self._itemId, self._link = nil, nil
+        self:SetContents("")
+    end
+
+    call(box, "SetScript", "OnReceiveDrag", function(self) self:TakeCursorItem() end)
+    call(box, "SetScript", "OnMouseUp", function(self) self:TakeCursorItem() end)
+    call(box, "SetScript", "OnEditFocusGained", function(self)
+        hookLinkInsert()
+        dropTargetFocus = self
+    end)
+    call(box, "SetScript", "OnEditFocusLost", function(self)
+        if dropTargetFocus == self then dropTargetFocus = nil end
+    end)
+    call(box, "SetScript", "OnTextChanged", function(self)
+        self:UpdatePlaceholder()
+        local id = linkItemId(self:GetContents())
+        if id then
+            deliverItem(self, id, self:GetContents())
+            self:SetContents("")
+        end
+    end)
+    call(box, "SetScript", "OnHide", function(self)
+        if dropTargetFocus == self then dropTargetFocus = nil end
+    end)
+    return box
+end
+
+-- ── UI.SourceAgeChip — where a figure came from, and how old it is ──────────
+--
+-- The rule every price on a menu is held to: it names its source and its age. The
+-- words are the tooltip's own, from `BBB:PriceAgeText` (Bridge.lua), so a menu and
+-- the tooltip under the same item say one thing. A continuous (WoW Forever) age
+-- counts seconds, so while such a chip is SHOWN it refreshes once a second — the
+-- tooltip's own updater, and stood down on hide or on the next quote. A chip handed
+-- no quote, or a quote with no sentence to say, is empty.
+--
+-- opts: point, width, font, color, figure ("market" for the market value's own age).
+function UI.SourceAgeChip(parent, opts)
+    opts = options(opts) or {}
+    local chip = UI.Label(parent, {
+        font = opts.font or "small", color = opts.color or "text.low",
+        width = opts.width, point = opts.point,
+    })
+    if not chip then return nil end
+    chip._figure = opts.figure
+
+    local function render(self)
+        local text, ticking = nil, false
+        if self._quote ~= nil then
+            local ok, t, tick = pcall(BBB.PriceAgeText, BBB, self._quote, self._figure)
+            if ok then text, ticking = t, tick == true end
+        end
+        if text ~= self._shown then
+            self._shown = text
+            applyText(self, text)
+        end
+        return text, ticking
+    end
+
+    local armTick
+    armTick = function(self, generation)
+        local after = BBB.ClientAfter
+        if type(after) ~= "function" then return end
+        after(1, function()
+            if self._generation ~= generation then return end
+            local ok, shown = call(self, "IsShown")
+            if not (ok and shown) then return end
+            local _, ticking = render(self)
+            if ticking then armTick(self, generation) end
+        end)
+    end
+
+    --- Show the sentence for `quote` (an `ItemPriceQuote` answer), or clear the chip
+    --- for nil. Answers the text shown.
+    function chip:SetQuote(quote, figure)
+        if figure ~= nil then self._figure = figure end
+        self._quote = quote
+        self._generation = (self._generation or 0) + 1
+        local text, ticking = render(self)
+        if ticking then armTick(self, self._generation) end
+        return text
+    end
+
+    function chip:Text() return self._shown end
+
+    return chip
+end
+
+-- ════════════════════════════════════════════════════════════════════════════
 -- THE CONFIRMATION HALF — UI.DiffPanel, UI.ConfirmButton, UI.SecureCommitButton
 -- ════════════════════════════════════════════════════════════════════════════
 --
@@ -3945,6 +4498,19 @@ end
 -- surface ships a button that fires ADDON_ACTION_FORBIDDEN on a player's first
 -- click, while guessing player-executes costs them one manual click they can undo
 -- by pressing "try the button".
+--
+-- TWO ROWS ARE THE OWNER'S, NOT THE MATRIX'S (2026-09-25, the in-game local-first
+-- overhaul, F8): `craft` on the modern house and `move` on both start on the plain
+-- call. The matrix reads CraftRecipe as "requires untainted execution" and the
+-- container pickup as "AllowedWhenUntainted", and a call from our own OnClick is
+-- untainted until something taints it — so the menus that now work on their own try
+-- the button first rather than making every craft and every move a manual click.
+-- What keeps that safe is the ladder, unchanged: a client refusal on our press
+-- (ADDON_ACTION_BLOCKED or ADDON_ACTION_FORBIDDEN) degrades the family to
+-- player-executes through the registry, the latch holds it there, and the surface
+-- builds the guided row from then on. The evidence cells stay unverified
+-- (Actions.lua): the owner's in-game checks — IC24 for a crafting batch, IC26 and
+-- LOG-25 W2 for moves — record the answer, and a cell flips only with that evidence.
 local MECHANISM_INSECURE = "insecure-call"
 local MECHANISM_SECURE = "secure-forward"
 local MECHANISM_GUIDED = "player-executes"
@@ -3959,12 +4525,12 @@ local MECHANISM_DEFAULTS = {
     buy = { legacy = MECHANISM_INSECURE, modern = MECHANISM_GUIDED },
     post = { legacy = MECHANISM_GUIDED, modern = MECHANISM_INSECURE },
     cancel = { legacy = MECHANISM_INSECURE, modern = MECHANISM_GUIDED },
-    craft = { legacy = MECHANISM_INSECURE, modern = MECHANISM_GUIDED },
+    craft = { legacy = MECHANISM_INSECURE, modern = MECHANISM_INSECURE },
     mail = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
     vendor = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
     vendor_sell = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
     vendor_buy = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
-    move = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
+    move = { legacy = MECHANISM_INSECURE, modern = MECHANISM_INSECURE },
     destroy = { legacy = MECHANISM_GUIDED, modern = MECHANISM_GUIDED },
 }
 

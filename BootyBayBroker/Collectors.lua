@@ -447,6 +447,40 @@ local ADDON_NAME, BBB = ...
 -- and the ruling moves PER-CHARACTER data. At 297 slots it also does not need the
 -- lever.
 --
+-- THE LOCAL-FIRST STORES (the in-game overhaul, owner 2026-09-25). Ten stores the
+-- in-game menus keep so they work on their own, each bounded by a cap in Constants.lua's
+-- local-first block and none read by the helper. MEASURED, not sloped:
+-- test_savedvars_budget.lua builds each at its caps in the shape its module writes,
+-- every literal distinct, and counts it with the exact counters — the logout net's own
+-- Estimate for slots, luaval's rule for values and fields, WoW's own layout for bytes
+-- (support/savedvars_budget.lua's `localFirstStores`). Each figure is standalone, its
+-- entry key included: an upper bound on what the store adds to its file. A `player`
+-- store is never evicted and refuses a write past its caps; a `cache` is re-creatable.
+--
+--   store                     file       class    slots     values / fields       bytes
+--   global.shopping.lists     account    player   1,713      2,062 / 1,806      131,140
+--   profile.warehouse         account    player     765      2,508 / 1,304       32,751
+--   profile.auctioning        account    player      17         18 / 9              268
+--   global.auctioningTerms    account    cache    6,023      6,062 / 3,031      208,031
+--   global.dashboard          account    cache      153        206 / 103      3,690,572
+--   profile.dashboard         account    player       5          6 / 3               96
+--   craftQueue                character  player     332        906 / 503         11,249
+--   craftKnown                character  cache       75        146 / 73         481,584
+--   vendorPrices              character  cache      604        606 / 303         12,361
+--   vendorHistory             character  player   1,974      1,978 / 1,971      168,472
+--
+-- WITH THEM, file by file. The per-character file is 17,215 slots (6.6 %), 22,893 /
+-- 20,020 nodes and 1,085,746 B (6.5 % of the stated 16 MiB): inside every gate. The
+-- account-wide file gains 10,862 / 6,256 nodes and 4,062,858 B — WoW Forever's is
+-- 4,218,012 values under an old helper (52.7 %) and 3,376,502 under a new one, and
+-- 94,602,666 B under a new helper (56.4 % of the desktop's read cap): inside both gates.
+-- On ceiling 1 the account-wide addition is 8,676 slots, 2,500 of them the player's own
+-- (never dropped) and 6,176 re-creatable caches the logout net drops LAST
+-- (SavedVarsBudget.lua's rung 6); the pre-existing overrun above is unchanged in kind.
+-- These figures sit BESIDE the file totals itemized in the ceiling-2 block, never in
+-- them: desktop/src-tauri/src/savedvars.rs's parity test generates the file those
+-- totals name, and the helper reads none of these keys.
+--
 -- LEVERS, COSTED AGAINST THE MEASUREMENT ABOVE so the choice is a decision rather
 -- than a search:
 --   A  MAX_NAME_LOCALES 8 -> 6 (Names.lua)      -40,002  (20,001 per surplus bucket)

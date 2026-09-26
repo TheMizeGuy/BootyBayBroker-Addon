@@ -176,6 +176,10 @@ local REFUSALS = {
     -- A number this file may not compute exactly, a request with no row, or a
     -- block whose cap this build cannot read.
     "client_error",
+    -- The LOCAL lane's own two (a line on the player's own shopping list, owner
+    -- 2026-09-25): the player edited or removed the line under the armed press, and a
+    -- line with no max price on it — nothing arms until they set one.
+    "list_changed", "cap_missing",
 }
 BBB.AH_BUY_REFUSALS = REFUSALS
 
@@ -879,8 +883,23 @@ function BBB:AHBuyRefusalText(reason, detail)
         return BBB.LocaleLabel("AH_BUY_OVER_CAP_ONLY",
             "nothing at or below your cap right now")
     elseif reason == "nothing_remaining" then
+        if type(detail) == "table" and detail.lane == "local" then
+            return BBB.LocaleLabel("SHOP_BUY_LINE_DONE",
+                "you have bought everything this line asks for — raise the quantity"
+                .. " or reset what you bought")
+        end
         return BBB.LocaleLabel("AH_BUY_NOTHING_REMAINING",
             "you have already bought everything this task asked for")
+    elseif reason == "list_changed" then
+        if type(detail) == "table" and detail.field == "removed" then
+            return BBB.LocaleLabel("SHOP_BUY_LINE_REMOVED",
+                "that item is no longer on your list, so nothing was bought")
+        end
+        return BBB.LocaleLabel("SHOP_BUY_LINE_CHANGED",
+            "you changed this line — check the new numbers, then press again")
+    elseif reason == "cap_missing" then
+        return BBB.LocaleLabel("SHOP_BUY_CAP_MISSING",
+            "set a max price for this line first")
     elseif reason == "quote_unavailable" then
         return BBB.LocaleLabel("AH_BUY_QUOTE_UNAVAILABLE",
             "the game did not quote a price for that quantity")
@@ -1111,6 +1130,9 @@ local function clientItemName(self, itemId)
     return name
 end
 
+-- The two lanes' own checks and the shared half, defined below the entry point.
+local planInputs, localInputs, sharedChecks
+
 -- The final live revalidation: section 9.6's ten checks, in its order, first
 -- failure wins and STOPS.
 --
@@ -1131,6 +1153,21 @@ function BBB:AHBuyRevalidate(request)
     local row = request.row
     if type(row) ~= "table" then return nil, "client_error" end
 
+    -- THE LANE IS DECIDED ONCE, HERE, and the two resolvers share a shape so neither
+    -- can be reached through the other's door (CraftAdapter.lua's split, the
+    -- precedent). Everything from check 4a down reads one `inputs` table.
+    local resolve = request.lane == "local" and localInputs or planInputs
+    local inputs, laneReason, laneDetail = resolve(self, request, uid)
+    if not inputs then return nil, laneReason, laneDetail end
+    return sharedChecks(self, request, uid, row, inputs)
+end
+
+-- ── The PLAN lane's checks 1-4 ──────────────────────────────────────────────
+--
+-- Split out of `AHBuyRevalidate` when the local lane landed. Unchanged in order and
+-- in words: the plan is readable, the row was not recompiled, the scope and the
+-- assigned character are this client's, and the plan choke hands out the block.
+planInputs = function(self, request, uid)
     -- Check 1. The plan is readable, unexpired and clocked.
     if not callable(self.WorkflowPlanState) then return nil, "plan_stale" end
     local okState, state = guarded(self.WorkflowPlanState, self)
@@ -1208,6 +1245,120 @@ function BBB:AHBuyRevalidate(request)
     end
     if family ~= "buy" then return nil, "client_error", { blocked = "wrong_family" } end
 
+    return {
+        lane = "plan",
+        task = task,
+        action = action,
+        family = family,
+        taskRevision = task.revision,
+        planSequence = state.planSequence,
+        deviceRef = state.deviceRef,
+        remaining = self:AHBuyRemaining(task),
+    }
+end
+
+-- ── The LOCAL lane's checks L1-L3 ───────────────────────────────────────────
+--
+-- A line on the player's OWN shopping list (ShoppingLists.lua; owner 2026-09-25,
+-- "shopping lists should also be buildable in game"). No plan is read here, and that
+-- is the point rather than an omission: this lane buys with the website unreachable,
+-- the helper never installed, task sync off and no `/reload` since the last sync.
+--
+-- WHAT REPLACES CHECKS 1-4, one for one, and nothing is dropped that is not about a
+-- plan:
+--   L1  the line still exists and is the revision the player was shown (the plan's
+--       checks 1-2: a line edited or removed under an armed press STOPS and shows
+--       which field moved, `list_changed`);
+--   L3  the line carries the player's own max price (a local line with none arms
+--       nothing: `cap_missing`), and something is still wanted on it;
+--   L2  every gate of the plan choke that is not ABOUT the plan, through
+--       `BBB:LocalActionTask` — combat, the settled house generation, the family's
+--       kill switch, the capability probe, the house open, the block's own shape
+--       under the money ceiling. Checks 3 and 3b have no counterpart: the line was
+--       built on this account and is bought on the character at the house.
+--
+-- The cap it hands on is the FIXED copper figure the player saved on the line. Never
+-- a market read: the purchase gate is always the number the player set and saw,
+-- and this file reads no price at all (tests/support/price_fence.lua).
+local function localBuyBlock(self, line, listName)
+    local stamp = tonumber(line.capSetAt)
+    if not stamp or stamp <= 0 then
+        local okNow, now = guarded(self.ServerNow, self)
+        stamp = (okNow and type(now) == "number" and now > 0) and math.floor(now) or 1
+    end
+    local name = type(listName) == "string" and listName ~= "" and listName or "list"
+    return {
+        itemKey = "i:" .. tostring(line.itemId),
+        qty = line.remaining,
+        mode = "buyout",
+        sourcing = "ah",
+        listName = name,
+        maxUnitCopper = { copper = line.capCopper, source = 0 },
+        srcs = { { name = "your max price", asOf = stamp } },
+    }
+end
+
+localInputs = function(self, request, uid)
+    -- L1.
+    local line = nil
+    if callable(self.ShoppingLocalLine) then
+        local okLine, found = guarded(self.ShoppingLocalLine, self, uid)
+        if okLine and type(found) == "table" then line = found end
+    end
+    if not line then
+        return nil, "list_changed", { field = "removed", lane = "local" }
+    end
+    local shown = tonumber(request.taskRevision)
+    if shown ~= nil and shown ~= tonumber(line.rev) then
+        -- WHICH field moved, where the press said what it showed: the cap before the
+        -- quantity, because the cap is the number the purchase is bounded by.
+        local wasCap, wasQty = tonumber(request.lineCap), tonumber(request.lineQty)
+        if request.lineCap ~= nil and wasCap ~= line.capCopper then
+            return nil, "list_changed",
+                { field = "cap", was = wasCap, now = line.capCopper, lane = "local" }
+        end
+        if wasQty ~= nil and wasQty ~= line.qty then
+            return nil, "list_changed",
+                { field = "qty", was = wasQty, now = line.qty, lane = "local" }
+        end
+        return nil, "list_changed",
+            { field = "revision", was = shown, now = line.rev, lane = "local" }
+    end
+
+    -- L3.
+    if tonumber(line.capCopper) == nil then
+        return nil, "cap_missing", { field = "cap", lane = "local" }
+    end
+    if (tonumber(line.remaining) or 0) <= 0 then
+        return nil, "nothing_remaining", { remaining = 0, lane = "local" }
+    end
+
+    -- L2.
+    if not callable(self.LocalActionTask) then return nil, "adapter_unsupported" end
+    local action, blocked, family =
+        self:LocalActionTask("buy", localBuyBlock(self, line, line.listName))
+    if not action then
+        return nil, CHOKE_REFUSALS[blocked] or "client_error",
+            { blocked = blocked, lane = "local" }
+    end
+    if family ~= "buy" then return nil, "client_error", { blocked = "wrong_family" } end
+
+    return {
+        lane = "local",
+        line = line,
+        action = action,
+        family = family,
+        taskRevision = line.rev,
+        remaining = line.remaining,
+        requestedQty = line.qty,
+    }
+end
+
+-- ── Checks 4a-10, one body for both lanes ───────────────────────────────────
+sharedChecks = function(self, request, uid, row, inputs)
+    local action, family = inputs.action, inputs.family
+    local isPlan = inputs.lane == "plan"
+
     -- Check 4a. The item the TASK names, read off its own key rather than trusted to
     -- the search that ranked the row. A random-suffix key names ONE variant, and no
     -- read this lane makes can tell the variants of an id apart (the legacy row read
@@ -1263,8 +1414,11 @@ function BBB:AHBuyRevalidate(request)
     -- receipt is written at all, and a queue an earlier session left full is
     -- nothing to refuse a purchase for. Asked here as well as inside the capacity
     -- predicate, so neither reading alone decides it.
+    --
+    -- PLAN ONLY: a line on the player's own list writes no task-lane receipt at all
+    -- (there is no task), so a full queue is nothing to refuse it for.
     local okSync, syncAllowed = guarded(self.TaskSyncAllowed, self)
-    local writesReceipts = not (okSync and syncAllowed == false)
+    local writesReceipts = isPlan and not (okSync and syncAllowed == false)
     if writesReceipts and callable(self.WorkflowReceiptCapacity) then
         local okRoom, capacity = guarded(self.WorkflowReceiptCapacity, self)
         if okRoom and type(capacity) == "table" and capacity.full == true then
@@ -1358,7 +1512,7 @@ function BBB:AHBuyRevalidate(request)
     local total = tonumber(fresh.buyoutCopper) or 0
     if count <= 0 or total <= 0 then return nil, "listing_moved" end
 
-    local remaining = self:AHBuyRemaining(task)
+    local remaining = inputs.remaining
 
     -- Check 7 on the commodity lane, and it comes FIRST here because the quantity
     -- IS the solve: the addressed row was informational, the server sweeps the
@@ -1442,7 +1596,9 @@ function BBB:AHBuyRevalidate(request)
     -- shows the age and needs a SECOND explicit press; past the hard multiple it
     -- disarms, because a cap nobody has refreshed in a month is not a number to
     -- spend money against however many times the player presses.
-    local maxAge = tonumber(action.capMaxAgeSeconds)
+    -- PLAN ONLY: the player's own cap is not a plan-delivered figure with an age a
+    -- plan declares, and the pane shows the market's drift beside it instead.
+    local maxAge = isPlan and tonumber(action.capMaxAgeSeconds) or nil
     local asOf = legendAsOf(action, cap.source)
     if maxAge and asOf then
         local okNow, now = guarded(self.ServerNow, self)
@@ -1487,10 +1643,19 @@ function BBB:AHBuyRevalidate(request)
     end
 
     return {
+        -- Which lane validated this, so the commit, the observation window, the
+        -- pending row and the invoice match each record the purchase where it
+        -- belongs: a plan's receipts and session progress, or the player's own line.
+        lane = inputs.lane,
         taskUid = uid,
-        taskRevision = task.revision,
-        planSequence = state.planSequence,
-        deviceRef = state.deviceRef,
+        taskRevision = inputs.taskRevision,
+        planSequence = inputs.planSequence,
+        deviceRef = inputs.deviceRef,
+        requestedQty = inputs.requestedQty,
+        -- The figures the pane showed for a local line, carried so the commodity
+        -- lane's second click revalidates against exactly what the first one saw.
+        lineQty = request.lineQty,
+        lineCap = request.lineCap,
         generation = generation,
         family = family,
         itemId = fresh.itemId,
@@ -1749,15 +1914,27 @@ settleAttempt = function(self)
         deviceRef = row.deviceRef,
     }
 
+    -- THE LOCAL LANE WRITES NO TASK-LANE RECEIPT, in any outcome: there is no task.
+    -- A confirmed purchase is recorded on the player's own line instead, and the
+    -- ledger row below is written for both lanes on the ledger's own consent.
+    local isLocal = row.lane == "local"
+
     if outcome == "confirmed" then
         -- The quantity the CLIENT AGREED TO: the stack that was addressed, or on
         -- the commodity lane the N that was passed to the confirm call. Never the
         -- quantity a success event happened to carry and never a bag delta —
         -- inferring one from bags is prohibited by the spec in those words,
         -- because mail delivery, stack merging and concurrent loot all move bags.
-        details.payload = { result = "confirmed", progress = { qty = row.count } }
-        receipt(self, "action_result_observed", details)
-        local rows = progressTable(self)
+        local rows = nil
+        if isLocal then
+            if callable(self.ShoppingLocalRecordBought) then
+                pcall(self.ShoppingLocalRecordBought, self, row.taskUid, row.count)
+            end
+        else
+            details.payload = { result = "confirmed", progress = { qty = row.count } }
+            receipt(self, "action_result_observed", details)
+            rows = progressTable(self)
+        end
         if rows then
             local key = progressKey(row.taskUid, row.taskRevision)
             local held = rows[key]
@@ -1826,25 +2003,32 @@ settleAttempt = function(self)
         -- is the vocabulary that carries both. Neither row names a family: this is
         -- a fact about ONE attempt, not about the whole lane, so the family-wide
         -- dedupe must not fold it.
-        details.payload = { result = "failed" }
-        details.reasonCode = "client_error"
-        receipt(self, "action_result_observed", details)
-        receipt(self, "task_blocked", {
-            planSequence = row.planSequence,
-            taskUid = row.taskUid,
-            taskRevision = row.taskRevision,
-            deviceRef = row.deviceRef,
-            reasonCode = wireReason,
-        })
+        if not isLocal then
+            details.payload = { result = "failed" }
+            details.reasonCode = "client_error"
+            receipt(self, "action_result_observed", details)
+            receipt(self, "task_blocked", {
+                planSequence = row.planSequence,
+                taskUid = row.taskUid,
+                taskRevision = row.taskRevision,
+                deviceRef = row.deviceRef,
+                reasonCode = wireReason,
+            })
+        end
     else
         -- UNKNOWN IS NOT ZERO: no `progress` field at all, and the attempt stays
         -- outstanding so render state (d) can show it.
-        details.payload = { result = "unknown" }
-        receipt(self, "action_result_observed", details)
+        if not isLocal then
+            details.payload = { result = "unknown" }
+            receipt(self, "action_result_observed", details)
+        end
         local okRealm, realmKey = guarded(self.GetRealmKey, self)
         local who = BBB:GetPlayerName()
         rememberPending(self, {
             attemptKey = row.attemptKey,
+            -- The lane the attempt was made on, so the invoice that confirms it
+            -- later credits the player's own line rather than writing a receipt.
+            lane = isLocal and "local" or nil,
             taskUid = row.taskUid,
             taskRevision = row.taskRevision,
             -- The plan identity, frozen HERE. Section 9.5a emits the confirmation
@@ -1871,6 +2055,7 @@ settleAttempt = function(self)
 
     lastOutcome = {
         outcome = outcome,
+        lane = isLocal and "local" or "plan",
         failure = failure,
         reasonCode = wireReason,
         taskUid = row.taskUid,
@@ -1921,33 +2106,43 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
     -- pending row and (later) the invoice match all key off ONE value.
     local okNow, now = guarded(self.ServerNow, self)
     attemptSeq = attemptSeq + 1
-    local attemptKey = ("%s@%s:%s:%d#%d"):format(prepared.taskUid,
+    local attemptKey = ("%s%s@%s:%s:%d#%d"):format(
+        prepared.lane == "local" and "local:" or "", prepared.taskUid,
         tostring(prepared.taskRevision), tostring(prepared.planSequence),
         (okNow and type(now) == "number") and math.floor(now) or 0, attemptSeq)
 
     -- The attempt receipt goes out BEFORE the protected call, because after it the
     -- only honest thing to say is "we do not know": it is the record that money
-    -- MAY have moved.
-    receipt(self, "action_attempted", {
-        planSequence = prepared.planSequence,
-        taskUid = prepared.taskUid,
-        taskRevision = prepared.taskRevision,
-        deviceRef = prepared.deviceRef,
-    })
+    -- MAY have moved. A PLAN task only: a line on the player's own list has no task
+    -- for a task-lane receipt to be about, and its record is the line's own count.
+    local isLocal = prepared.lane == "local"
+    if not isLocal then
+        receipt(self, "action_attempted", {
+            planSequence = prepared.planSequence,
+            taskUid = prepared.taskUid,
+            taskRevision = prepared.taskRevision,
+            deviceRef = prepared.deviceRef,
+        })
+    end
 
     local okMoney, money = guarded(_G.GetMoney)
-    local task = taskRecord(self, prepared.taskUid)
     local requestedQty = nil
-    if type(task) == "table" then
-        requestedQty = tonumber(task.requestedQty)
-        if requestedQty == nil and type(task.progress) == "table" then
-            requestedQty = tonumber(task.progress.requestedQty)
+    if isLocal then
+        requestedQty = tonumber(prepared.requestedQty)
+    else
+        local task = taskRecord(self, prepared.taskUid)
+        if type(task) == "table" then
+            requestedQty = tonumber(task.requestedQty)
+            if requestedQty == nil and type(task.progress) == "table" then
+                requestedQty = tonumber(task.progress.requestedQty)
+            end
         end
     end
 
     local watch, confirmEvents, failEvents = observationPlan(prepared)
     attempt = {
         attemptKey = attemptKey,
+        lane = isLocal and "local" or "plan",
         taskUid = prepared.taskUid,
         taskRevision = prepared.taskRevision,
         planSequence = prepared.planSequence,
@@ -2238,6 +2433,11 @@ local function startCommodityPurchase(self, prepared)
     if purchase then cancelPurchase(self, "quantity_changed") end
     local okNow, now = guarded(self.ServerNow, self)
     local standing = {
+        -- The lane and the line figures the pane showed, so click two revalidates
+        -- the same line the same way click one did.
+        lane = prepared.lane,
+        lineQty = prepared.lineQty,
+        lineCap = prepared.lineCap,
         taskUid = prepared.taskUid,
         taskRevision = prepared.taskRevision,
         planSequence = prepared.planSequence,
@@ -2268,14 +2468,17 @@ local function startCommodityPurchase(self, prepared)
         -- The client refused stage one. NOTHING economic happened — no money call
         -- was made — so no attempt/result pair is written; the block is the visible
         -- record, and the family degrades to the mechanism the player can still
-        -- use rather than re-running a call the client just refused.
-        receipt(self, "task_blocked", {
-            planSequence = prepared.planSequence,
-            taskUid = prepared.taskUid,
-            taskRevision = prepared.taskRevision,
-            deviceRef = prepared.deviceRef,
-            reasonCode = refusal,
-        })
+        -- use rather than re-running a call the client just refused. A plan task
+        -- only: a line on the player's own list has no task to block.
+        if prepared.lane ~= "local" then
+            receipt(self, "task_blocked", {
+                planSequence = prepared.planSequence,
+                taskUid = prepared.taskUid,
+                taskRevision = prepared.taskRevision,
+                deviceRef = prepared.deviceRef,
+                reasonCode = refusal,
+            })
+        end
         if callable(self.DegradeActionMechanism) then
             pcall(self.DegradeActionMechanism, self, "buy", refusal)
         end
@@ -2342,6 +2545,7 @@ function BBB:AHBuyQuote()
         end
     end
     local out = {
+        lane = purchase.lane or "plan",
         taskUid = purchase.taskUid,
         taskRevision = purchase.taskRevision,
         itemId = purchase.itemId,
@@ -2424,6 +2628,11 @@ function BBB:AHBuyConfirm(request)
     -- stays frozen — the solve reads the standing purchase's own quantity — so a
     -- market that moved under the player refuses rather than re-solving quietly.
     local prepared, reason, detail = self:AHBuyRevalidate({
+        -- The STANDING purchase's lane, never the caller's: the lane click one was
+        -- validated on is the lane click two is.
+        lane = purchase.lane,
+        lineQty = purchase.lineQty,
+        lineCap = purchase.lineCap,
         taskUid = purchase.taskUid,
         taskRevision = request.taskRevision or purchase.taskRevision,
         row = request.row or purchase.row,
@@ -3022,17 +3231,25 @@ local function confirmFromInvoice(self, held, index, count, paid)
     local rows = pendingTable(self)
     if type(rows) == "table" and rows[index] == held then table.remove(rows, index) end
 
-    receipt(self, "action_result_observed", {
-        planSequence = held.planSequence,
-        taskUid = held.taskUid,
-        taskRevision = held.taskRevision,
-        deviceRef = held.deviceRef,
-        -- The quantity the INVOICE states, which is the only quantity anything
-        -- outside this addon has confirmed. Never a bag delta: mail delivery,
-        -- stack merging and concurrent loot all move bags, and the spec prohibits
-        -- inferring a quantity from them in those words.
-        payload = { result = "confirmed", progress = { qty = count } },
-    })
+    -- A LOCAL attempt credits the player's own line and writes no task-lane receipt;
+    -- the ledger row below is written for both lanes.
+    if held.lane == "local" then
+        if callable(self.ShoppingLocalRecordBought) then
+            pcall(self.ShoppingLocalRecordBought, self, held.taskUid, count)
+        end
+    else
+        receipt(self, "action_result_observed", {
+            planSequence = held.planSequence,
+            taskUid = held.taskUid,
+            taskRevision = held.taskRevision,
+            deviceRef = held.deviceRef,
+            -- The quantity the INVOICE states, which is the only quantity anything
+            -- outside this addon has confirmed. Never a bag delta: mail delivery,
+            -- stack merging and concurrent loot all move bags, and the spec
+            -- prohibits inferring a quantity from them in those words.
+            payload = { result = "confirmed", progress = { qty = count } },
+        })
+    end
 
     if callable(self.RecordLedgerObservation) then
         pcall(self.RecordLedgerObservation, self, "purchase_observed", {

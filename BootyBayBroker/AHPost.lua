@@ -436,6 +436,14 @@ end
 -- and refuse the other. This is `Bags.lua`'s shipped shape, resolved at CALL time
 -- rather than at load because a test — and a client that publishes the namespace
 -- late — can move it underneath us.
+--
+-- `isBound` IS THE FOURTH ANSWER, as the client gave it (nil kept). A soulbound copy
+-- of a bind-on-equip item shares the item id and the link of an unbound one, so a
+-- reader that dropped the flag anchored a post on the bound copy and counted its
+-- units — and the client then refused the post, which latched the whole family off
+-- for the session. Only a POSITIVE `true` excludes a slot: an unknown fails toward
+-- the stack being there, because the client's own refusal is visible and a hidden
+-- listable stack is not.
 local function containerReader()
     local ns = _G.C_Container
     if type(ns) == "table" and callable(ns.GetContainerNumSlots)
@@ -445,7 +453,8 @@ local function containerReader()
             info = function(bag, slot)
                 local ok, info = guarded(ns.GetContainerItemInfo, bag, slot)
                 if not ok or type(info) ~= "table" then return nil end
-                return info.itemID, tonumber(info.stackCount) or 0, info.hyperlink
+                return info.itemID, tonumber(info.stackCount) or 0, info.hyperlink,
+                    info.isBound
             end,
         }
     end
@@ -454,13 +463,13 @@ local function containerReader()
     return {
         slots = function(bag) return tonumber(slotFn(bag)) or 0 end,
         info = function(bag, slot)
-            local ok, _, count, _, _, _, _, link, _, _, itemID =
+            local ok, _, count, _, _, _, _, link, _, _, itemID, isBound =
                 pcall(infoFn, bag, slot)
             if not ok then return nil end
             if itemID == nil and type(link) == "string" then
                 itemID = tonumber(link:match("item:(%d+)"))
             end
-            return itemID, tonumber(count) or 0, link
+            return itemID, tonumber(count) or 0, link, isBound
         end,
     }
 end
@@ -481,21 +490,30 @@ local function variantOf(link)
     return variant, representable and true or false
 end
 
--- The deterministic anchor slot: lowest bag, then lowest slot, among slots whose
--- item id AND variant identity match the task's. Stated once here, because both the
--- staging chain and the modern `ItemLocation` derive from it and two answers to
--- "which slot" is how a bag reshuffle becomes a post of the wrong stack.
-local function anchorSlot(itemId, variant)
+-- The deterministic anchor slot: lowest bag, then lowest slot, among UNBOUND slots
+-- whose item id AND variant identity match the task's. Stated once here, because
+-- both the staging chain and the modern `ItemLocation` derive from it and two
+-- answers to "which slot" is how a bag reshuffle becomes a post of the wrong stack.
+--
+-- `want` is the stack a post stages, when the caller knows it: the first slot holding
+-- at least that many is preferred over a smaller one ahead of it, because a legacy
+-- post splits its stack out of ONE slot, and a five-count slot ahead of a twenty is a
+-- post the commit refused `qty_short` over bags that hold plenty. Still deterministic
+-- — the lowest such slot — and bags with no slot that large anchor on the first match
+-- as before. A soulbound copy is in neither the anchor nor the total (containerReader).
+local function anchorSlot(itemId, variant, want)
     local reader = containerReader()
     if not reader then return nil, "item_absent" end
     local total, anchor, anchorCount = 0, nil, nil
+    local fit, fitCount = nil, nil
+    local need = positiveInt(want)
     local unreadable = false
     for bag = 0, MAX_BAG_INDEX do
         local slots = reader.slots(bag)
         if slots > 0 then
             for slot = 1, slots do
-                local id, count, link = reader.info(bag, slot)
-                if id == itemId then
+                local id, count, link, isBound = reader.info(bag, slot)
+                if id == itemId and isBound ~= true then
                     local slotVariant, representable = variantOf(link)
                     if not representable then
                         unreadable = true
@@ -504,6 +522,10 @@ local function anchorSlot(itemId, variant)
                         if not anchor then
                             anchor = { bag = bag, slot = slot }
                             anchorCount = count
+                        end
+                        if need and not fit and count >= need then
+                            fit = { bag = bag, slot = slot }
+                            fitCount = count
                         end
                     end
                 end
@@ -514,6 +536,7 @@ local function anchorSlot(itemId, variant)
         if unreadable then return nil, "variant_unresolved" end
         return nil, "item_absent"
     end
+    if fit then anchor, anchorCount = fit, fitCount end
     anchor.count = anchorCount
     anchor.total = total
     return anchor
@@ -867,7 +890,7 @@ function BBB:AHPostPrepare(request)
     -- `ItemLocation` the commodity status is read against, and a status read against
     -- anything else raises on the client.
     local variant = itemKey.variant
-    local anchor, anchorReason = anchorSlot(itemId, variant)
+    local anchor, anchorReason = anchorSlot(itemId, variant, action.stackSize)
     if not anchor then return refuse(anchorReason or "item_absent") end
 
     -- The modern handle, derived from that same anchor slot and re-checked inside the
@@ -1497,10 +1520,13 @@ BBB:RegisterActionAdapter({
 -- Each is `X or default` so a test can pin it and a build that loads this file
 -- twice keeps the first value (Constants.lua's stored-number rule).
 
--- How long a priced snapshot may render. The DISPLAY bound: past it the row falls
--- back to "not priced yet" rather than showing a figure that aged out, and
--- re-prices when it takes focus.
-BBB.AH_PRICE_MAX_AGE = BBB.AH_PRICE_MAX_AGE or 30
+-- A priced row KEEPS its reading for the visit, and says how old it is (the model's
+-- `live.ageSeconds`, which the surface names beside the figure). What bounds a stale
+-- figure is the ARMING window (`AHPostRevalidateMaxAge`): a row older than it never
+-- posts — a focus re-prices it and a press over it disarms and re-prices — so a
+-- figure the player is only reading needs no second clock. Retiring it after thirty
+-- seconds instead blanked every row of a forty-row build long before the player
+-- reached it.
 
 -- How many rows one build prices ahead of the player. Two hundred searches before
 -- the first click is not a queue, it is a wait; the rest price on focus.
@@ -1541,6 +1567,9 @@ BBB.AH_POST_ROW_STATES = { "ready", "deferred", "blocked", "skipped", "armed_sta
 BBB.AH_POST_DEFER_REASONS = {
     "not_priced", "reserved", "item_data_pending", "scan_running", "budget_spent",
     "price_stale",
+    -- A row the bags made that nothing prices — no price source, no price posted
+    -- before and nobody else selling it — waits for the player to type one.
+    "needs_price",
 }
 
 -- What the consumed search answer can say about the market it read. `partial` and
@@ -1611,6 +1640,10 @@ local DEFER_TEXT = {
     end,
     price_stale = function()
         return label("AH_POST_DEFER_PRICE_STALE", "re-checking the price")
+    end,
+    needs_price = function()
+        return label("AH_POST_DEFER_NEEDS_PRICE",
+            "nothing prices this item yet — type the price you want")
     end,
 }
 
@@ -2067,6 +2100,9 @@ end
 -- into it would let one task's `throttled` suppress the next task's.
 local function receipt(self, event, taskUid, extra)
     if not callable(self.StoreWorkflowReceipt) then return false end
+    -- A row the bags made is not a task: it has no uid or revision the wire can pair,
+    -- so it writes no receipt at all rather than one the server would refuse.
+    if type(taskUid) == "string" and taskUid:sub(1, 6) == "local:" then return false end
     local details = planStamps(self, taskUid)
     if not details then return false end
     for key, value in pairs(extra or {}) do details[key] = value end
@@ -2080,7 +2116,25 @@ end
 -- act on, below the reads that call them: a `local function` referenced from a
 -- function defined EARLIER in the file resolves to a nil global instead, which is
 -- silent until the first call.
-local setState, ageRow
+local setState, settleRow
+-- The local source's own three, defined with it further down (THE LOCAL SOURCE).
+local estimateFor, termsKeyOf, ensureSynced, applySnapshot, referenceKeyOf, commodityOf
+
+-- The prefix of a row the player's bags made rather than a plan task.
+local LOCAL_UID_PREFIX = "local:"
+
+local function isLocalUid(uid)
+    return type(uid) == "string" and uid:sub(1, #LOCAL_UID_PREFIX) == LOCAL_UID_PREFIX
+end
+
+-- How many units one press on this row lists: one stack on the item paths (AUC-D5),
+-- the collapsed whole on a commodity (AUC-D9) — the client's own reading, where the
+-- row has taken one.
+local function pressQuantity(row)
+    local size = positiveInt(row.stackSize) or 0
+    if row.commodity == true then return size * (positiveInt(row.numStacks) or 1) end
+    return size
+end
 
 -- The post the client is holding for the player's second press, in the figures the
 -- bar shows for it: the quantity it will list and its unit and total prices. Read
@@ -2102,7 +2156,25 @@ local function heldFigures(row)
     return { quantity = quantity, unitCopper = money / quantity, totalCopper = money }
 end
 
-local function rowModel(row, licensed)
+-- A reading's age in whole seconds on the lane's own clock, or nil where either
+-- instant is unreadable.
+local function ageOf(at)
+    local now = frameClock()
+    if now == nil or type(at) ~= "number" or now < at then return nil end
+    return math.floor(now - at)
+end
+
+-- How many units the row still means to post: its stack times its stack count, less
+-- what a plan row has already listed this visit. A bag row is re-derived from the
+-- bags after every post, so its shape is already what is left.
+local function leftQuantity(row)
+    local left = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
+    if not isLocalUid(row.taskUid) then left = left - (tonumber(row.posted) or 0) end
+    if left < 0 then left = 0 end
+    return left
+end
+
+local function rowModel(row)
     local model = {
         taskUid = row.taskUid,
         taskRevision = row.taskRevision,
@@ -2119,18 +2191,50 @@ local function rowModel(row, licensed)
         numStacks = row.numStacks,
         durationHours = row.durationHours,
         capRemaining = row.capRemaining,
+        -- What the NEXT press lists (one stack on the item paths, AUC-D5; the whole
+        -- on a commodity, AUC-D9) and what the row still means to post, so a surface
+        -- can say that a press lists part of the row rather than show one stack's
+        -- total beside the row's whole shape.
+        pressQty = pressQuantity(row),
+        leftQty = leftQuantity(row),
+        -- The local source's own fields (nil on a plan row, bar `source`).
+        source = isLocalUid(row.taskUid) and "local" or "plan",
+        kind = row.kind,
+        have = row.have,
+        -- What the row draws on from the bags: a bag row's free count, a plan row's
+        -- own share of the item (nil until the bags have been read).
+        bagShare = isLocalUid(row.taskUid) and row.have or row.bagShare,
+        bagTotal = row.bagTotal,
+        stackCap = row.stackCap,
+        stacksCap = row.stacksCap,
+        durationCode = row.durationCode,
+        commodity = row.commodity,
+        pricing = row.pricing,
+        termsKey = termsKeyOf(row),
+        fixedCopper = row.fixedCopper,
+        -- What the row would post at by the price sources and the player's own
+        -- figures, re-read at every call so it goes with the price window (see
+        -- estimateFor). Display only: the posted price is always the live one.
+        estimate = estimateFor(BBB, row),
     }
     if type(row.diff) == "table" then
         local diff = {}
         for key, value in pairs(row.diff) do diff[key] = value end
         model.diff = diff
     end
-    -- The §4.2 bound, as a property of the MODEL rather than of the renderer: only
-    -- the focused row and the one next to confirm carry live market figures, and
-    -- every other row carries nothing from which one could be reconstructed.
-    if licensed and row.live then
+    -- EVERY ROW CARRIES ITS OWN LIVE FIGURE (owner 2026-09-25, "Yes, show prices").
+    -- The pre-overhaul bound — live figures on the focused row and the next only —
+    -- held a list of the player's own bag items to a status view, so a build of forty
+    -- rows showed two prices beside forty-one "ready" badges. The live figure is the
+    -- auction house's own answer for an item this list is already about, and it names
+    -- its source and age; it is not a market browse, which is what section 4.2 still
+    -- forbids.
+    if row.live then
         local live = {}
         for key, value in pairs(row.live) do live[key] = value end
+        -- How old the reading behind the live figure is, in whole seconds: the age a
+        -- figure names beside its source ("lowest listing · 4 s ago").
+        live.ageSeconds = ageOf(live.lowestAt)
         model.live = live
         -- A latched shortfall offers a different post from the priced one, and its
         -- acceptance lists THAT post: its own total rides with the difference, so the
@@ -2141,37 +2245,57 @@ local function rowModel(row, licensed)
             diff.totalCopper = live.unitCopper * diff.now
         end
     end
-    -- The held post is the in-flight action itself, under the same bound.
-    if licensed then model.pending = heldFigures(row) end
+    -- A row nothing prices, over a reading that found a competing listing: the price
+    -- that listing less the undercut would be, OFFERED for the player to take or
+    -- replace (the row posts nothing until they do).
+    if type(row.suggest) == "table" and positiveInt(row.suggest.unitCopper) then
+        model.suggest = {
+            unitCopper = row.suggest.unitCopper,
+            lowestCopper = row.suggest.lowestCopper,
+            ageSeconds = ageOf(row.suggest.at),
+        }
+    end
+    -- A bag row skipped under the player's lowest price: the reading's lowest and
+    -- that floor, for the sentence that says so.
+    if type(row.skipFigures) == "table" then
+        model.skip = { lowestCopper = row.skipFigures.lowestCopper,
+            minCopper = row.skipFigures.minCopper }
+    end
+    -- The held post is the in-flight action itself.
+    model.pending = heldFigures(row)
     return model
 end
 
---- The queue, in the plan's own order, as fresh per-call row models.
+--- The queue — the plan's rows in the plan's own order, then the rows the bags made,
+--- most valuable first — as fresh per-call row models.
 function BBB:AHPostQueue()
-    local licensedCount = math.max(0,
-        math.floor(tonumber(BBB.AH_LOWEST_VISIBLE_ROWS) or 2))
-    local out, licensed = {}, 0
+    ensureSynced(self)
+    local out = {}
     for index, row in ipairs(queue) do
-        ageRow(self, row)
-        local allow = false
-        if row.taskUid == focusedUid then
-            allow = true
-        elseif licensed < licensedCount and row.state == "ready" then
-            allow = true
-        end
-        if allow then licensed = licensed + 1 end
-        out[index] = rowModel(row, allow and licensed <= licensedCount)
+        settleRow(self, row)
+        out[index] = rowModel(row)
     end
     return out
 end
 
---- One row by its task uid, as a fresh model. The focused row is licensed by
---- construction, which is what makes the confirmation surface renderable at all.
+--- One row by its task uid, as a fresh model.
 function BBB:AHPostRow(taskUid)
+    ensureSynced(self)
     local row = rowsByUid[taskUid]
     if not row then return nil end
-    ageRow(self, row)
-    return rowModel(row, true)
+    settleRow(self, row)
+    return rowModel(row)
+end
+
+--- Whether the queue holds nothing in flight: no build running, no row focused, no
+--- stock reserved and no post being watched. A queue in this state is one a rebuild
+--- abandons no work in (the cancel lane's repost asks before it builds one).
+function BBB:AHPostQueueIdle()
+    if buildRun ~= nil and buildRun.running then return false end
+    if focusedUid ~= nil then return false end
+    if attempt ~= nil and not attempt.done then return false end
+    if next(reservations) ~= nil then return false end
+    return true
 end
 
 --- The reservation ledger, as a fresh copy: session-only, never SavedVariables.
@@ -2190,14 +2314,6 @@ local function rowFresh(self, row)
     local now, at = frameClock(), row.pricedAt
     if now == nil or at == nil then return true end
     return (now - at) <= self:AHPostRevalidateMaxAge()
-end
-
--- Has this row's figure aged past the DISPLAY bound? A weaker and separate claim
--- from the arming window's: past it nothing renders, past the other nothing arms.
-local function rowDisplayable(self, row)
-    local now, at = frameClock(), row.pricedAt
-    if now == nil or at == nil then return true end
-    return (now - at) <= (tonumber(BBB.AH_PRICE_MAX_AGE) or 30)
 end
 
 local function releaseRow(row)
@@ -2229,6 +2345,7 @@ setState = function(self, row, state, reason)
     row.state = state
     row.reason = reason
     row.splitStranded = nil
+    row.skipFigures = nil
     if state == "blocked" then
         row.sentence = self:AHPostRowText(reason)
     elseif state == "deferred" then
@@ -2241,6 +2358,9 @@ setState = function(self, row, state, reason)
     if state ~= "ready" and state ~= "armed_stale" then
         row.live = nil
     end
+    -- An offered price belongs to the row that is waiting for one, and to nothing
+    -- else (applySnapshot sets it after this call).
+    if not (state == "deferred" and reason == "needs_price") then row.suggest = nil end
     -- A row that is WAITING still holds its units: it is queued, its stock is
     -- spoken for, and releasing here would let the row behind it arm against the
     -- same stack while this one is only re-pricing. A row that is blocked or
@@ -2248,14 +2368,23 @@ setState = function(self, row, state, reason)
     if state == "blocked" or state == "skipped" then releaseRow(row) end
 end
 
--- A priced row whose figure has aged past the DISPLAY bound renders "not priced
--- yet" rather than a stale number, and does not silently vanish either. Applied at
--- READ time, because ageing is a fact about the clock rather than an event: nothing
--- fires when a snapshot turns thirty-one seconds old.
-ageRow = function(self, row)
-    if row.state ~= "ready" then return end
-    if rowDisplayable(self, row) then return end
-    setState(self, row, "deferred", "not_priced")
+-- A bag row's figure is priced off the price sources as they stood when it was
+-- priced — the reference its floor, ceiling and "nobody else is selling" figure are
+-- measured from — and the sources move with no event: a window closes, the kill
+-- switch goes off, a delivery lands. So at READ time a bag row whose reference is
+-- no longer the one it was priced from is re-priced over its own reading, with no
+-- search: a figure derived from a delivered price never outlives that price (it goes
+-- to "type a price" when nothing is left to measure it from), and one a new delivery
+-- would price differently says so at once. Defined with the local source below.
+settleRow = function(self, row)
+    if not isLocalUid(row.taskUid) or row.snap == nil or row.awaitingConfirmation then
+        return
+    end
+    if attempt ~= nil and not attempt.done and attempt.taskUid == row.taskUid then return end
+    local waiting = row.state == "deferred" and row.reason == "needs_price"
+    if row.state ~= "ready" and row.state ~= "skipped" and not waiting then return end
+    if row.refKey == nil or row.refKey == referenceKeyOf(self, row) then return end
+    applySnapshot(self, row, row.snap)
 end
 
 -- ── The build ───────────────────────────────────────────────────────────────
@@ -2320,6 +2449,936 @@ local function normalizeAction(action)
     }
 end
 
+-- ════════════════════════════════════════════════════════════════════════════
+--  THE LOCAL SOURCE (owner 2026-09-25)
+-- ════════════════════════════════════════════════════════════════════════════
+--
+-- "The auction should show all auctionable items in your bags." A plan's post tasks
+-- are one source of rows; the player's own bags are the other, and they need no plan
+-- at all. Every auctionable stack in the carried bags becomes ONE row per item
+-- identity (item and variant), priced by a LOCAL DEFAULT OPERATION the player edits in
+-- Settings (`db.profile.auctioning`: floor 50% of the market value and never below the
+-- vendor price, ceiling 300%, a one-copper undercut — one silver where the client
+-- cannot post copper — and a medium duration) and by the player's own terms per row.
+--
+-- FOUR RULES DECIDE EVERY SHAPE BELOW.
+--
+--   * A PLAN TASK WINS ITS OWN QUANTITY. What a plan row still means to post is held
+--     back from the bags before the local row is sized, so the same stack is never
+--     offered twice; whatever is left over is the local row.
+--   * A LOCAL ROW IS NOT A TASK. Its uid is `local:<identity>`, never a ULID, so no
+--     plan accessor resolves it and no workflow receipt is written for it. It reaches
+--     the adapter through `BBB:LocalActionTask` — the plan choke's gates that are not
+--     about a plan: the kill switches, combat, the generation latch, the house, the
+--     block's shape under the money ceiling and the duration — and then through the
+--     same checks 4-7, the same prepare, arm and commit as a plan row.
+--   * THE POSTED PRICE IS THE LIVE ONE. Focus runs the targeted search, and the row
+--     posts the own-excluded competing lowest minus the undercut, clamped to the
+--     operation. A row's ESTIMATE — the quote's min buyout minus the undercut, or the
+--     market value — is display only and re-read through `BBB:ItemPriceQuote` at every
+--     call, so it goes when the price window does; posting it could undercut the
+--     player's own listing, which the live read excludes.
+--   * THE PLAYER'S OWN FIGURES ARE THEIR OWN. A price they type is posted exactly — a
+--     cheaper competing listing is a warning on the bar, never a substitution — and
+--     the last price, stack and duration they posted an item at are remembered per
+--     market (`db.global.auctioningTerms`, a re-creatable cache the logout net may drop).
+
+--- Whether a queue row's uid names a row the bags made rather than a plan task.
+function BBB:AHPostIsLocal(taskUid)
+    return isLocalUid(taskUid)
+end
+
+-- ── The local default operation (db.profile.auctioning) ─────────────────────
+
+-- The shipped defaults, which the owner accepted as a set (2026-09-25). Each is also
+-- the value a stored field falls back to when it cannot be read.
+BBB.AUCTIONING_DEFAULTS = BBB.AUCTIONING_DEFAULTS or {
+    undercut = 1,
+    undercutSilver = 100,
+    durationCode = "medium",
+    floorPercent = 50,
+    ceilingPercent = 300,
+    vendorFloor = true,
+}
+
+-- The widest percentage either bound takes: a hundred times the reference.
+BBB.AUCTIONING_PERCENT_MAX = BBB.AUCTIONING_PERCENT_MAX or 10000
+
+-- The six fields and what each holds. CLOSED: a field outside it is refused rather
+-- than stored, which is what keeps this player-authored store inside the eight fields
+-- the SavedVariables budget bills it for.
+local DEFAULT_KINDS = {
+    undercut = "money", undercutSilver = "money", durationCode = "duration",
+    floorPercent = "percent", ceilingPercent = "percent", vendorFloor = "bool",
+}
+
+local function moneyCeiling()
+    return tonumber(BBB.LOCAL_MAX_MONEY_COPPER) or 50000000000
+end
+
+local function wholeIn(value, low, high)
+    return type(value) == "number" and value == value and value == math.floor(value)
+        and value >= low and value <= high
+end
+
+local function defaultValid(field, value)
+    local kind = DEFAULT_KINDS[field]
+    if kind == "money" then return wholeIn(value, 0, moneyCeiling()) end
+    if kind == "percent" then return wholeIn(value, 0, BBB.AUCTIONING_PERCENT_MAX) end
+    if kind == "duration" then return type(value) == "string" and DURATION_BAND[value] ~= nil end
+    if kind == "bool" then return type(value) == "boolean" end
+    return false
+end
+
+local function defaultsSection(self)
+    if not callable(self.ProfileTable) then return nil end
+    return self:ProfileTable("auctioning")
+end
+
+--- The local default operation as it stands: a fresh table of the six fields, each
+--- the stored value where it is readable and valid and the shipped default where it
+--- is not. A stored floor above the stored ceiling reads as both defaults.
+function BBB:AuctioningDefaults()
+    local stored = defaultsSection(self)
+    local out = {}
+    for field, fallback in pairs(BBB.AUCTIONING_DEFAULTS) do
+        local value = nil
+        if type(stored) == "table" then
+            local ok, read = pcall(function() return stored[field] end)
+            if ok then value = read end
+        end
+        if value ~= nil and defaultValid(field, value) then
+            out[field] = value
+        else
+            out[field] = fallback
+        end
+    end
+    if out.floorPercent > out.ceilingPercent then
+        out.floorPercent = BBB.AUCTIONING_DEFAULTS.floorPercent
+        out.ceilingPercent = BBB.AUCTIONING_DEFAULTS.ceilingPercent
+    end
+    return out
+end
+
+-- The sentences a refused default says, one home each.
+local DEFAULT_REFUSAL_TEXT = {
+    invalid = function()
+        return label("AUC_DEFAULT_REFUSED_INVALID",
+            "that is not a value this setting takes — nothing was changed")
+    end,
+    order = function()
+        return label("AUC_DEFAULT_REFUSED_ORDER",
+            "the lowest price has to stay at or under the highest — nothing was changed")
+    end,
+    unreadable = function()
+        return label("AUC_DEFAULT_REFUSED_UNREADABLE",
+            "your auctioning settings could not be read — nothing was changed")
+    end,
+}
+
+-- Set by anything that moves what a local row is sized or priced by; the next read
+-- re-derives the rows (see ensureSynced).
+local syncDirty = true
+
+--- Set one field of the local default operation. Answers true, or nil, the refusal
+--- word (`invalid`, `order`, `unreadable`) and the sentence the Settings row renders.
+--- A player-authored store: nothing here is ever evicted, and a value outside the
+--- field's bounds is refused with a sentence rather than clamped.
+function BBB:SetAuctioningDefault(field, value)
+    if DEFAULT_KINDS[field] == nil or not defaultValid(field, value) then
+        return nil, "invalid", DEFAULT_REFUSAL_TEXT.invalid()
+    end
+    local current = self:AuctioningDefaults()
+    if (field == "floorPercent" and value > current.ceilingPercent)
+        or (field == "ceilingPercent" and value < current.floorPercent) then
+        return nil, "order", DEFAULT_REFUSAL_TEXT.order()
+    end
+    local db = self.db
+    local profileOk, profile = pcall(function() return db and db.profile end)
+    if not profileOk or type(profile) ~= "table" then
+        return nil, "unreadable", DEFAULT_REFUSAL_TEXT.unreadable()
+    end
+    local section = defaultsSection(self)
+    if section == nil then
+        -- Created only where there is NOTHING there: a scalar in its place is a
+        -- stored choice this build cannot read, and overwriting it would decide the
+        -- player's preference for them.
+        local rawOk, raw = pcall(function() return profile.auctioning end)
+        if not rawOk or raw ~= nil then
+            return nil, "unreadable", DEFAULT_REFUSAL_TEXT.unreadable()
+        end
+        section = {}
+        if not pcall(function() profile.auctioning = section end) then
+            return nil, "unreadable", DEFAULT_REFUSAL_TEXT.unreadable()
+        end
+    end
+    if not pcall(function() section[field] = value end) then
+        return nil, "unreadable", DEFAULT_REFUSAL_TEXT.unreadable()
+    end
+    syncDirty = true
+    return true
+end
+
+-- ── The remembered terms (db.global.auctioningTerms) ────────────────────────
+--
+-- One packed string per item identity per market — `unit,stack,stacks,duration,at` —
+-- the shape the SavedVariables budget measures this cache in. A RE-CREATABLE cache:
+-- the next post writes it again, so the logout net may drop a whole market, and both
+-- caps evict the least recently written first (Constants.lua's local-first block).
+
+local function termsNow(self)
+    local now = callable(self.ServerNow) and self:ServerNow() or nil
+    if type(now) ~= "number" or now ~= now or now <= 0 or now >= 2 ^ 53 then return nil end
+    return math.floor(now)
+end
+
+local function parseTerms(packed)
+    if type(packed) ~= "string" then return nil end
+    local unit, stack, stacks, code, at =
+        packed:match("^(%d+),(%d+),(%d+),(%a+),(%d+)$")
+    unit, stack, stacks, at = tonumber(unit), tonumber(stack), tonumber(stacks), tonumber(at)
+    if not unit or unit < 1 or unit > moneyCeiling() then return nil end
+    if not stack or stack < 1 or stack > 1000 then return nil end
+    if not stacks or stacks < 1 or stacks > 1000 then return nil end
+    if not code or DURATION_BAND[code] == nil then return nil end
+    return { unitCopper = unit, stackSize = stack, numStacks = stacks,
+        durationCode = code, at = at }
+end
+
+-- The raw store, READ ONLY: a read never creates the table, so a player who never
+-- posts carries no empty store in their file.
+local function termsStore(self)
+    local db = self.db
+    local ok, global = pcall(function() return db and db.global end)
+    if not ok or type(global) ~= "table" then return nil end
+    local store = rawget(global, "auctioningTerms")
+    if type(store) ~= "table" then return nil end
+    return store
+end
+
+--- The terms this item was last posted at on this character's market: `{ unitCopper,
+--- stackSize, numStacks, durationCode, at }`, or nil where none is remembered.
+function BBB:AHPostRememberedTerms(itemId, variant)
+    if not positiveInt(itemId) then return nil end
+    local market = self:AHPostMarketKey()
+    if not market then return nil end
+    local store = termsStore(self)
+    local entry = store and store[market] or nil
+    local terms = type(entry) == "table" and entry.terms or nil
+    if type(terms) ~= "table" then return nil end
+    return parseTerms(terms[identityKey(itemId, variant)])
+end
+
+-- The key in `map` whose stamp is oldest (ties by key, so eviction is deterministic).
+local function oldestKey(map, stampOf, spare)
+    local worstKey, worstStamp = nil, nil
+    for key, value in pairs(map) do
+        if key ~= spare then
+            local stamp = tonumber(stampOf(value)) or 0
+            if worstKey == nil or stamp < worstStamp
+                or (stamp == worstStamp and tostring(key) < tostring(worstKey)) then
+                worstKey, worstStamp = key, stamp
+            end
+        end
+    end
+    return worstKey
+end
+
+-- Remember what one post was made at. Answers whether it was written.
+local function rememberTerms(self, itemId, variant, unit, stackSize, numStacks, durationCode)
+    if not positiveInt(itemId) or not positiveInt(unit) or unit > moneyCeiling() then
+        return false
+    end
+    if not positiveInt(stackSize) or stackSize > 1000 then return false end
+    if not positiveInt(numStacks) or numStacks > 1000 then return false end
+    if DURATION_BAND[durationCode] == nil then return false end
+    local market = self:AHPostMarketKey()
+    local now = termsNow(self)
+    if not market or not now or not callable(self.GlobalTable) then return false end
+    local ok, store = pcall(self.GlobalTable, self, "auctioningTerms")
+    if not ok or type(store) ~= "table" then return false end
+    local entry = store[market]
+    if type(entry) ~= "table" or type(entry.terms) ~= "table" then
+        entry = { terms = {} }
+        store[market] = entry
+    end
+    entry.terms[identityKey(itemId, variant)] = ("%d,%d,%d,%s,%d")
+        :format(unit, stackSize, numStacks, durationCode, now)
+    entry.at = now
+    local perMarket = math.max(1, math.floor(tonumber(BBB.AUCTIONING_TERMS_MAX_PER_MARKET) or 300))
+    local count = 0
+    for _ in pairs(entry.terms) do count = count + 1 end
+    while count > perMarket do
+        local key = oldestKey(entry.terms, function(packed)
+            local terms = parseTerms(packed)
+            return terms and terms.at or 0
+        end)
+        if key == nil then break end
+        entry.terms[key] = nil
+        count = count - 1
+    end
+    local markets = math.max(1, math.floor(tonumber(BBB.AUCTIONING_TERMS_MAX_MARKETS) or 10))
+    local held = 0
+    for _ in pairs(store) do held = held + 1 end
+    while held > markets do
+        local key = oldestKey(store, function(value)
+            return type(value) == "table" and value.at or 0
+        end, market)
+        if key == nil then break end
+        store[key] = nil
+        held = held - 1
+    end
+    return true
+end
+
+-- ── The player's own terms for a row, this session ──────────────────────────
+--
+-- Keyed by item identity, and held OUTSIDE the rows: a row is rebuilt on every visit
+-- and every bag change, and what the player typed survives both. Never written to
+-- SavedVariables — the price they post at is, through the remembered terms above.
+local localTerms = {}
+
+-- ── Item facts ──────────────────────────────────────────────────────────────
+
+-- The item's own stack limit (GetItemInfo's eighth return) and vendor sell price (its
+-- eleventh), or nil for an item the client has not cached. `C_Item` first, the bare
+-- global second: WoW Forever ships none of Retail's deprecation shims.
+local function itemFacts(itemId)
+    local ns = _G.C_Item
+    local get = (type(ns) == "table" and callable(ns.GetItemInfo) and ns.GetItemInfo)
+        or _G.GetItemInfo
+    if not callable(get) then return nil end
+    local ok, name, _, _, _, _, _, _, stackCount, _, _, sellPrice = pcall(get, itemId)
+    if not ok or type(name) ~= "string" then return nil end
+    return { maxStack = positiveInt(tonumber(stackCount)), sellPrice = positiveInt(tonumber(sellPrice)) }
+end
+
+-- One item's price quote, contained: nil for no open source, and nil on a raise.
+local function quoteFor(self, itemId)
+    if not callable(self.ItemPriceQuote) then return nil end
+    local ok, quote = pcall(self.ItemPriceQuote, self, itemId)
+    if ok and type(quote) == "table" then return quote end
+    return nil
+end
+
+-- ── The bag walk ────────────────────────────────────────────────────────────
+
+-- Every auctionable stack in the carried bags, grouped by item identity: a soulbound
+-- slot and a stack `BBB:SlotNeverListable` positively rules out (bind type, conjured)
+-- are left out, and every unknown fails toward showing — the client's own refusal is
+-- visible where a hidden stack is not. A caged pet and a variant the link grammar
+-- cannot name are kept as groups of their own, so they render as blocked rows rather
+-- than vanish. Answers the groups and the order the walk met them in.
+local function bagGroups(self)
+    local groups, order = {}, {}
+    local reader = containerReader()
+    if not reader then return groups, order end
+    local memo = {}
+    local never = callable(self.SlotNeverListable) and self.SlotNeverListable or nil
+    for bag = 0, MAX_BAG_INDEX do
+        local slots = reader.slots(bag)
+        for slot = 1, slots do
+            local id, count, link, isBound = reader.info(bag, slot)
+            id = positiveInt(id)
+            if id and count > 0 and isBound ~= true
+                and not (never and never(self, bag, slot, id, isBound, memo)) then
+                local key, variant, kind
+                if id == PET_CAGE_ITEM_ID then
+                    key, kind = "pet:" .. id, "pet"
+                else
+                    local slotVariant, representable = variantOf(link)
+                    if representable then
+                        key, variant = identityKey(id, slotVariant), slotVariant
+                    else
+                        key, kind = "x:" .. id, "unresolved"
+                    end
+                end
+                local group = groups[key]
+                if not group then
+                    -- The first slot the walk met the item in, which is the slot the
+                    -- commodity question is asked about (AHPostSyncLocalRows): asked
+                    -- with no slot, AHPostCommodityStatus walks the bags again for
+                    -- one, once per item per sync.
+                    group = { identity = key, itemId = id, variant = variant, kind = kind,
+                        total = 0, largest = 0, bag = bag, slot = slot }
+                    groups[key] = group
+                    order[#order + 1] = key
+                end
+                group.total = group.total + count
+                if count > group.largest then group.largest = count end
+            end
+        end
+    end
+    return groups, order
+end
+
+-- What the plan's rows still mean to post, per item identity: each row's stack times
+-- its stack count, less what it has already posted this visit. Only a row that
+-- carries an action block holds anything — a task the choke refused will not post here.
+local function planHolds()
+    local holds = {}
+    for _, row in ipairs(queue) do
+        if not isLocalUid(row.taskUid) and row.action and row.itemId then
+            local want = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
+                - (tonumber(row.posted) or 0)
+            if want > 0 then
+                local key = identityKey(row.itemId, row.variant)
+                holds[key] = (holds[key] or 0) + want
+            end
+        end
+    end
+    return holds
+end
+
+-- ── A local row's shape: stack, stack count and duration ────────────────────
+--
+-- The player's own terms first, then what they last posted the item at, then the
+-- defaults: every stack a single slot can supply on the item paths (a legacy post
+-- splits one stack out of ONE slot), the whole holding as one quantity on a commodity
+-- (AUC-D9), the default duration. Every figure is clamped to what the bags hold now.
+local function resolveLocalShape(self, row)
+    local terms = localTerms[row.identity] or {}
+    local remembered = self:AHPostRememberedTerms(row.itemId, row.variant)
+    local defaults = self:AuctioningDefaults()
+    local have = positiveInt(row.have) or 1
+    local cap
+    if row.commodity == true then
+        cap = have
+    else
+        cap = positiveInt(row.largest) or have
+        if row.maxStack and row.maxStack < cap then cap = row.maxStack end
+    end
+    if cap > have then cap = have end
+    if cap > 1000 then cap = 1000 end
+    local stackSize = positiveInt(terms.stackSize)
+    if not stackSize and row.commodity ~= true then
+        stackSize = remembered and remembered.stackSize or nil
+    end
+    stackSize = stackSize or cap
+    if stackSize > cap then stackSize = cap end
+    local stacksCap = math.floor(have / stackSize)
+    if stacksCap > 1000 then stacksCap = 1000 end
+    if stacksCap < 1 then stacksCap = 1 end
+    local numStacks
+    if row.commodity == true then
+        numStacks = 1
+        stacksCap = 1
+    else
+        numStacks = positiveInt(terms.numStacks)
+            or (remembered and remembered.numStacks) or stacksCap
+    end
+    if numStacks > stacksCap then numStacks = stacksCap end
+    row.stackCap, row.stacksCap = cap, stacksCap
+    row.stackSize, row.numStacks = stackSize, numStacks
+    row.qty = stackSize * numStacks
+    local code = terms.durationCode
+        or (remembered and remembered.durationCode) or defaults.durationCode
+    if DURATION_BAND[code] == nil then code = BBB.AUCTIONING_DEFAULTS.durationCode end
+    row.durationCode = code
+    local _, hours = self:AHPostDuration(code)
+    row.durationHours = type(hours) == "number" and hours or nil
+end
+
+-- ── A local row's operation, as an action block ─────────────────────────────
+
+-- A stamp a legend entry may carry: a positive whole epoch second.
+local function legendStamp(value, fallback)
+    local n = tonumber(value)
+    if n ~= nil and n == n and n > 0 and n < 2 ^ 53 then return math.floor(n) end
+    return fallback
+end
+
+-- Whether the in-game price sources are on at all: `BBB.IN_GAME_PRICE_DELIVERY_ENABLED`,
+-- read the way Bridge.lua's own choke reads it, at CALL time.
+local function deliveryEnabled(self)
+    return self.IN_GAME_PRICE_DELIVERY_ENABLED and true or false
+end
+
+-- The last price the player posted this item at, as a PRICE: a reference the
+-- operation is measured off, and an estimate the list may show. The player's own
+-- money, like their listings in pane 1 and their ledger, so no delivery window
+-- fences it — but it can be a delivered figure the player posted at, so the kill
+-- switch that severs every source severs it too. (The remembered stack and duration
+-- size the row whatever the switch says: they are not prices.)
+local function rememberedPrice(self, row)
+    if not deliveryEnabled(self) then return nil end
+    return self:AHPostRememberedTerms(row.itemId, row.variant)
+end
+
+-- The figure a local row's operation is measured off, what it is, and when it was
+-- read: the delivered market value, else the quote's min buyout (delivered or the
+-- player's own sweep), else the last price the player posted the item at. Nil where
+-- there is none, which is a row that asks the player for a price.
+--
+-- NEVER THE LISTING THE ROW UNDERCUTS. A floor measured off the competing lowest is
+-- half of the very figure the undercut is taken from, so lowest-less-one always
+-- cleared it and a mispriced listing was followed all the way down. With nothing
+-- else to measure against, the row offers that listing's figure as a suggestion
+-- (`suggestionFor`) and posts only a price the player takes or types.
+local function localReference(quote, remembered)
+    if quote and quote.market then return quote.market, "market", quote.marketAsOf end
+    if quote and quote.buyout then
+        return quote.buyout, quote.fromScan and "scan" or "buyout", quote.asOf
+    end
+    if remembered and remembered.unitCopper then
+        return remembered.unitCopper, "last", remembered.at
+    end
+    return nil
+end
+
+-- What a row's reference is right now, as one comparable word: `fixed` for a price
+-- the player typed, `none` where nothing prices it, else the reference's kind and
+-- figure. A row priced under one key and read under another is re-priced
+-- (settleRow).
+referenceKeyOf = function(self, row)
+    local terms = localTerms[row.identity]
+    if terms and positiveInt(terms.unitCopper) then return "fixed" end
+    local reference, kind = localReference(quoteFor(self, row.itemId), rememberedPrice(self, row))
+    if not reference then return "none" end
+    return kind .. ":" .. tostring(reference)
+end
+
+-- The price the competing lowest less the player's undercut comes to, offered to a
+-- row nothing else prices: `{ unitCopper, lowestCopper, at }`, or nil. Only off a
+-- reading that can support an undercut (the whole listing, own listings excluded —
+-- a `partial` or `owner_unknown` lowest may be the player's own), on the grain the
+-- house posts, and never under the vendor price where the rules say so.
+local function suggestionFor(self, row, snap)
+    if type(snap) ~= "table" or snap.scope ~= "market" then return nil end
+    local lowest = positiveInt(snap.lowest)
+    if not lowest then return nil end
+    local defaults = self:AuctioningDefaults()
+    local grain = self:AHPostPriceGrain()
+    local unit = lowest - ((grain > 1) and defaults.undercutSilver or defaults.undercut)
+    if grain > 1 then unit = math.floor(unit / grain) * grain end
+    if defaults.vendorFloor then
+        local facts = itemFacts(row.itemId)
+        local vendor = facts and facts.sellPrice or nil
+        if vendor and unit < vendor then
+            unit = (grain > 1) and (math.ceil(vendor / grain) * grain) or vendor
+        end
+    end
+    if unit < grain then unit = grain end
+    if unit > moneyCeiling() then return nil end
+    return { unitCopper = unit, lowestCopper = lowest, at = snap.at }
+end
+
+-- The row's operation as a WIRE-SHAPED post block — the shape `LocalActionTask`
+-- validates, money as attributed `{copper, source}` leaves against the block's own
+-- `srcs` legend — and the basis word naming what priced it (`fixed`, `market`,
+-- `scan`, `buyout`, `last`). Nil and `needs_price` where nothing prices it.
+local function localBlock(self, row, quote)
+    local terms = localTerms[row.identity] or {}
+    local defaults = self:AuctioningDefaults()
+    local grain = self:AHPostPriceGrain()
+    local now = termsNow(self) or 1
+    local legend, index = {}, {}
+    local function leaf(copper, name, asOf)
+        if index[name] == nil then
+            legend[#legend + 1] = { name = name, asOf = legendStamp(asOf, now) }
+            index[name] = #legend - 1
+        end
+        return { copper = copper, source = index[name] }
+    end
+    local basis
+    local minLeaf, maxLeaf, normalLeaf, undercut
+    local fixed = positiveInt(terms.unitCopper)
+    if fixed and grain > 1 then fixed = math.floor(fixed / grain) * grain end
+    if fixed and fixed >= 1 then
+        -- The player's own price, exactly: floor, ceiling and normal are the one
+        -- figure and nothing undercuts it, so no reading can move what is posted.
+        basis = "fixed"
+        minLeaf = leaf(fixed, "yourPrice", terms.at)
+        maxLeaf = leaf(fixed, "yourPrice", terms.at)
+        normalLeaf = leaf(fixed, "yourPrice", terms.at)
+        undercut = 0
+    else
+        local reference, kind, asOf = localReference(quote, rememberedPrice(self, row))
+        if not reference then return nil, "needs_price" end
+        basis = kind
+        local minimum = math.floor(reference * defaults.floorPercent / 100)
+        local maximum = math.floor(reference * defaults.ceilingPercent / 100)
+        local minName = kind
+        if defaults.vendorFloor then
+            local facts = itemFacts(row.itemId)
+            local vendor = facts and facts.sellPrice or nil
+            if vendor and vendor > minimum then
+                minimum, minName = vendor, "vendor"
+            end
+        end
+        if minimum < 1 then minimum = 1 end
+        if maximum < minimum then maximum = minimum end
+        local normal = reference
+        if normal < minimum then normal = minimum end
+        if normal > maximum then normal = maximum end
+        minLeaf = leaf(minimum, minName, minName == "vendor" and now or asOf)
+        maxLeaf = leaf(maximum, kind, asOf)
+        normalLeaf = leaf(normal, kind, asOf)
+        undercut = (grain > 1) and defaults.undercutSilver or defaults.undercut
+    end
+    local itemKey = "i:" .. tostring(row.itemId)
+    if row.variant ~= nil then itemKey = itemKey .. ":" .. tostring(row.variant) end
+    local stackSize = positiveInt(row.stackSize) or 1
+    local numStacks = positiveInt(row.numStacks) or 1
+    local block = {
+        itemKey = itemKey,
+        qty = stackSize * numStacks,
+        stackSize = stackSize,
+        numStacks = numStacks,
+        keepQty = 0,
+        allowPartialStack = false,
+        excludeOwnListings = true,
+        postCapObservedCharacters = 0,
+        postCapTotalCharacters = 0,
+        durationCode = row.durationCode or defaults.durationCode,
+        minUnitCopper = minLeaf,
+        maxUnitCopper = maxLeaf,
+        normalUnitCopper = normalLeaf,
+        undercutCopper = leaf(undercut, "yourRules", now),
+        srcs = legend,
+    }
+    return block, basis
+end
+
+-- The row's operation, NORMALIZED (money as numbers) the way a plan row's is, with
+-- the basis beside it and the wire block it came from. Nil and the word where nothing
+-- prices the row.
+local function localAction(self, row, quote)
+    local block, basis = localBlock(self, row, quote)
+    if not block then return nil, basis end
+    local action = normalizeAction(block)
+    if not action then return nil, "validation_failed" end
+    action.fixed = basis == "fixed"
+    action.basis = basis
+    return action, basis, block
+end
+
+-- The shape a row with no price yet carries, so its gates and its search can run: a
+-- focus is how it gets the one reading that may price it.
+local function shapeOnly(row)
+    return {
+        itemKey = { itemId = row.itemId, variant = row.variant },
+        stackSize = positiveInt(row.stackSize) or 1,
+        numStacks = positiveInt(row.numStacks) or 1,
+        qty = positiveInt(row.qty) or 1,
+        durationCode = row.durationCode,
+        needsPrice = true,
+    }
+end
+
+-- The key the confirm bar arms against, so a terms edit between the paint and the
+-- click is a stop rather than a post at figures nobody was shown. Nil on a plan row.
+termsKeyOf = function(row)
+    if type(row) ~= "table" or not isLocalUid(row.taskUid) then return nil end
+    return table.concat({ tostring(row.fixedCopper or ""), tostring(row.stackSize),
+        tostring(row.numStacks), tostring(row.durationCode) }, ":")
+end
+
+-- What a row would post at by the price sources and the player's own figures:
+-- `{ unitCopper, totalCopper, basis, quote?, at? }`, or nil. `basis` names the figure:
+-- `fixed` (the player's price), `buyout` (the quote's min buyout, less the undercut),
+-- `market` (the market value), `last` (the last price posted), `plan` (the plan's own
+-- normal figure). Re-read at EVERY call, so a figure a price source produced goes the
+-- moment its window closes or the kill switch is off: it is never stored on the row.
+estimateFor = function(self, row)
+    if type(row) ~= "table" or row.state == "blocked" then return nil end
+    local quote = quoteFor(self, row.itemId)
+    local action, basis
+    if isLocalUid(row.taskUid) then
+        action, basis = localAction(self, row, quote)
+    else
+        action, basis = row.action, "plan"
+    end
+    if type(action) ~= "table" or action.needsPrice then return nil end
+    local unit
+    if action.fixed then
+        unit = self:AHPostUnitPrice(action, action.normalUnitCopper)
+    elseif quote and quote.buyout then
+        unit = self:AHPostPrice(action, { state = "answered", lowest = quote.buyout,
+            scope = "market" })
+        -- The min buyout LESS the undercut, which is what the figure is and what its
+        -- source line says ("under min buyout"); where the operation's ceiling cut it
+        -- shorter still, the line says that instead, so the figure never claims to be
+        -- a buyout it is not.
+        basis = "buyout"
+        local undercut = tonumber(action.undercutCopper) or 0
+        if positiveInt(unit) and type(action.maxUnitCopper) == "number"
+            and quote.buyout - undercut > action.maxUnitCopper then
+            basis = "ceiling"
+        end
+    else
+        local normal = action.normalUnitCopper or action.unitBuyoutCopper
+        if normal then unit = self:AHPostUnitPrice(action, normal) end
+        if basis == "scan" then basis = "buyout" end
+    end
+    if not positiveInt(unit) then return nil end
+    local out = {
+        unitCopper = unit,
+        totalCopper = unit * math.max(1, pressQuantity(row)),
+        rowCopper = unit * math.max(1, positiveInt(row.qty) or 1),
+        basis = basis,
+    }
+    if basis == "buyout" or basis == "market" or basis == "ceiling" then out.quote = quote end
+    if basis == "last" then
+        local remembered = self:AHPostRememberedTerms(row.itemId, row.variant)
+        out.at = remembered and remembered.at or nil
+    end
+    return out
+end
+
+-- ── The commodity verdict, per item, for the visit ─────────────────────────
+--
+-- The modern house answers commodity-or-item for an item, not for a slot, so the
+-- answer is asked ONCE per item identity per visit — about the slot the bag walk
+-- already found — and kept until the next AUCTION_HOUSE_SHOW (OnAHPostShow) or a
+-- reload. A sync runs after every bag change while a menu is shown, and asking each
+-- item again there, with no slot in hand, walked the whole bag once per item: 16,000
+-- container reads for ninety items. An unanswered question is not kept, so an item
+-- the client has not loaded yet is asked again on the next sync.
+local commodityVerdicts = {}
+
+commodityOf = function(self, group)
+    local cached = commodityVerdicts[group.identity]
+    if cached ~= nil then return cached end
+    local location = (group.bag ~= nil and group.slot ~= nil)
+        and itemLocationFor(group.bag, group.slot) or nil
+    local ok, status = pcall(self.AHPostCommodityStatus, self,
+        { itemId = group.itemId, variant = group.variant }, location)
+    if not ok or status == nil then return nil end
+    local verdict = status == "commodity"
+    commodityVerdicts[group.identity] = verdict
+    return verdict
+end
+
+-- ── The sync ────────────────────────────────────────────────────────────────
+
+-- The plan sequence the plan rows were minted from, `false` for "never minted".
+local mintedSequence = false
+
+local function currentPlanSequence(self)
+    if not callable(self.WorkflowPlanState) then return nil end
+    local ok, state = pcall(self.WorkflowPlanState, self)
+    if not ok or type(state) ~= "table" then return nil end
+    return state.planSequence
+end
+
+--- Re-derive the rows the bags make, keeping the plan's rows exactly as they are.
+--- Answers how many local rows the queue now holds.
+---
+--- A row whose identity is still in the bags keeps its state, its reading and the
+--- player's terms; its count and shape follow the bags. A row whose identity left the
+--- bags drops, unless a post attempt on it is still being watched. New rows start
+--- waiting (`not_priced`), a caged pet and an unnameable variant start blocked with
+--- the lane's own words. The rows the bags make follow the plan's, most valuable
+--- first by what they would post at, then by item id.
+function BBB:AHPostSyncLocalRows()
+    syncDirty = false
+    local holds = planHolds()
+    local groups, order = bagGroups(self)
+    local plan, previous = {}, {}
+    for _, row in ipairs(queue) do
+        if isLocalUid(row.taskUid) then
+            previous[row.taskUid] = row
+        else
+            plan[#plan + 1] = row
+        end
+    end
+    -- Each plan row's own share of the bags, in the plan's order: what it will draw
+    -- on, so a plan row and the bag row of the same item add up to what the bags
+    -- hold rather than both naming the whole count.
+    local left = {}
+    for _, row in ipairs(plan) do
+        row.bagShare = nil
+        if row.action and row.itemId then
+            local key = identityKey(row.itemId, row.variant)
+            if left[key] == nil then left[key] = groups[key] and groups[key].total or 0 end
+            local want = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
+                - (tonumber(row.posted) or 0)
+            if want < 0 then want = 0 end
+            local share = math.min(want, left[key])
+            left[key] = left[key] - share
+            row.bagShare = share
+        end
+    end
+    local modern = self:AHPostGeneration() == "modern"
+    local locals = {}
+    for _, key in ipairs(order) do
+        local group = groups[key]
+        local free = group.total - (holds[key] or 0)
+        if free > 0 then
+            local uid = LOCAL_UID_PREFIX .. key
+            local row = previous[uid]
+            previous[uid] = nil
+            local fresh = row == nil
+            if fresh then row = { taskUid = uid, identity = key } end
+            row.itemId, row.variant, row.kind = group.itemId, group.variant, group.kind
+            row.have, row.bagTotal, row.largest = free, group.total, group.largest
+            row.planHold = holds[key] or 0
+            local facts = itemFacts(group.itemId)
+            row.maxStack = facts and facts.maxStack or nil
+            row.commodity = nil
+            if modern and group.kind == nil then
+                row.commodity = commodityOf(self, group)
+            end
+            local terms = localTerms[key]
+            row.fixedCopper = terms and positiveInt(terms.unitCopper) or nil
+            resolveLocalShape(self, row)
+            if fresh then
+                if group.kind == "pet" then
+                    setState(self, row, "blocked", "adapter_unsupported")
+                    row.sentence = label("AH_POST_BLOCK_CAGED_PET",
+                        "caged pets are not supported yet — post them by hand")
+                elseif group.kind == "unresolved" then
+                    setState(self, row, "blocked", "variant_unresolved")
+                else
+                    setState(self, row, "deferred", "not_priced")
+                end
+            end
+            if group.kind == nil then
+                -- Bags that now hold enough bring a row their shortage blocked back:
+                -- the refusal was about the bags, and the bags moved.
+                if not fresh and row.state == "blocked"
+                    and (row.reason == "qty_short" or row.reason == "item_absent") then
+                    setState(self, row, "deferred", "not_priced")
+                end
+                row.action = localAction(self, row, quoteFor(self, row.itemId))
+                    or shapeOnly(row)
+                -- A standing reading re-prices under whatever moved — the bags, the
+                -- defaults, the price sources — with no second search and at the
+                -- reading's own age: the figure on the bar is always the post the next
+                -- press lists, by the operation as it stands now.
+                if not fresh and row.snap ~= nil and (row.state == "ready"
+                    or row.state == "skipped"
+                    or (row.state == "deferred" and row.reason == "needs_price")) then
+                    applySnapshot(self, row, row.snap)
+                end
+            end
+            locals[#locals + 1] = row
+            rowsByUid[uid] = row
+        end
+    end
+    for uid, row in pairs(previous) do
+        if attempt ~= nil and not attempt.done and attempt.taskUid == uid then
+            locals[#locals + 1] = row
+        else
+            releaseRow(row)
+            rowsByUid[uid] = nil
+            if focusedUid == uid then focusedUid = nil end
+        end
+    end
+    local value = {}
+    for _, row in ipairs(locals) do
+        local estimate = estimateFor(self, row)
+        value[row] = estimate and estimate.rowCopper or 0
+    end
+    table.sort(locals, function(a, b)
+        if value[a] ~= value[b] then return value[a] > value[b] end
+        return tostring(a.taskUid) < tostring(b.taskUid)
+    end)
+    local out = {}
+    for _, row in ipairs(plan) do out[#out + 1] = row end
+    for _, row in ipairs(locals) do out[#out + 1] = row end
+    queue = out
+    return #locals
+end
+
+--- Ask for the rows to be re-derived on the next read: the bags changed, the
+--- defaults moved. Cheap, and it does nothing else — the next read pays for it.
+function BBB:AHPostMarkDirty()
+    syncDirty = true
+    return true
+end
+
+--- Set the player's own terms for a local row: any of `unitCopper` (a price to post
+--- at exactly; `false` returns to the suggested price), `stackSize`, `numStacks` and
+--- `durationCode`. Answers true, or nil, the refusal word and the sentence. A row with
+--- a post in flight refuses: the figures on the bar are the ones being posted.
+function BBB:AHPostSetTerms(taskUid, terms)
+    ensureSynced(self)
+    local row = rowsByUid[taskUid]
+    if not row or not isLocalUid(taskUid) or row.kind ~= nil then
+        return nil, "not_local", label("AUC_TERMS_REFUSED_NOT_LOCAL",
+            "only an item from your bags takes your own price")
+    end
+    if type(terms) ~= "table" then
+        return nil, "invalid", DEFAULT_REFUSAL_TEXT.invalid()
+    end
+    if attempt ~= nil and not attempt.done and attempt.taskUid == taskUid then
+        return nil, "in_flight", label("AUC_TERMS_REFUSED_IN_FLIGHT",
+            "a post of this item is still being confirmed — wait for it first")
+    end
+    local current = localTerms[row.identity] or {}
+    local nextTerms = {}
+    for key, value in pairs(current) do nextTerms[key] = value end
+    if terms.unitCopper == false then
+        nextTerms.unitCopper = nil
+    elseif terms.unitCopper ~= nil then
+        local copper = positiveInt(terms.unitCopper)
+        if not copper or copper > moneyCeiling() then
+            return nil, "invalid", DEFAULT_REFUSAL_TEXT.invalid()
+        end
+        local grain = self:AHPostPriceGrain()
+        if grain > 1 then copper = math.floor(copper / grain) * grain end
+        if copper < 1 then
+            return nil, "too_low", label("AUC_TERMS_REFUSED_TOO_LOW",
+                "this auction house takes whole silver — type at least 1 silver")
+        end
+        nextTerms.unitCopper = copper
+    end
+    if terms.stackSize ~= nil then
+        local size = positiveInt(terms.stackSize)
+        if not size or size > (row.stackCap or 1) then
+            return nil, "invalid", DEFAULT_REFUSAL_TEXT.invalid()
+        end
+        nextTerms.stackSize = size
+    end
+    if terms.numStacks ~= nil then
+        local stacks = positiveInt(terms.numStacks)
+        local size = nextTerms.stackSize or row.stackSize or 1
+        local cap = math.max(1, math.floor((row.have or 0) / size))
+        if not stacks or stacks > cap then
+            return nil, "invalid", DEFAULT_REFUSAL_TEXT.invalid()
+        end
+        nextTerms.numStacks = stacks
+    end
+    if terms.durationCode ~= nil then
+        if DURATION_BAND[terms.durationCode] == nil then
+            return nil, "invalid", DEFAULT_REFUSAL_TEXT.invalid()
+        end
+        nextTerms.durationCode = terms.durationCode
+    end
+    nextTerms.at = termsNow(self)
+    localTerms[row.identity] = nextTerms
+    row.fixedCopper = nextTerms.unitCopper
+    resolveLocalShape(self, row)
+    row.diff = nil
+    row.action = localAction(self, row, quoteFor(self, row.itemId)) or shapeOnly(row)
+    -- A standing reading prices the new terms at once, with no second search: the
+    -- reading's own age is kept (`applySnapshot`), so the arming window still bounds
+    -- the figure the player now sees.
+    if row.snap ~= nil and (row.state == "ready" or row.state == "armed_stale"
+        or row.state == "skipped"
+        or (row.state == "deferred" and row.reason == "needs_price")) then
+        applySnapshot(self, row, row.snap)
+    elseif row.state == "deferred" and row.reason == "needs_price"
+        and not row.action.needsPrice then
+        -- A price typed for a row nothing priced: it waits for the focus's reading.
+        setState(self, row, "deferred", "not_priced")
+    end
+    return true
+end
+
+--- The player's own terms for a local row, as a fresh copy (or nil).
+function BBB:AHPostTerms(taskUid)
+    local row = rowsByUid[taskUid]
+    if not row or not isLocalUid(taskUid) then return nil end
+    local terms = localTerms[row.identity]
+    if type(terms) ~= "table" then return nil end
+    local out = {}
+    for key, value in pairs(terms) do out[key] = value end
+    return out
+end
+
 -- Price one row from a search answer, and emit the floor's own receipt when the
 -- market moved under the player's minimum.
 local function priceRow(self, row, ok, result, reason)
@@ -2329,6 +3388,7 @@ local function priceRow(self, row, ok, result, reason)
     -- press for a difference that no longer exists. Nothing is lost by dropping it:
     -- every check re-runs on the next press and re-latches whatever still stands.
     row.diff = nil
+    row.pricing = nil
     local state = self:AHPostSnapshotVerdict(ok, result, reason)
     -- Every listing being ours is not a refused query: it is a market with nobody
     -- else in it, which prices at the normal figure.
@@ -2337,20 +3397,110 @@ local function priceRow(self, row, ok, result, reason)
     -- now leaves the row WAITING — it prices when it takes focus — rather than
     -- telling the player their client cannot post the item.
     if not ok and reason == "throttled" then
+        -- Remembered on the row: a search the player asked for is waiting on the
+        -- gate, which is what lets the surface say "throttling" for THIS row rather
+        -- than for a list nobody asked to price (AHPostQueueState's `throttled`).
+        row.throttled = true
         return setState(self, row, "deferred", "not_priced")
     end
     if state == "unavailable" then
+        -- A bag row keeps the reading as one that could not be taken: nothing it says
+        -- about the market is known, so the row asks for a price — and a price the
+        -- player typed needs no lowest at all (applySnapshot). "The game refused this
+        -- post" was the wrong sentence twice over: nothing was posted, and on the
+        -- modern house the usual cause is an item nobody sells, whose zero-row answer
+        -- the search refuses until this install has proven its query shape.
+        if isLocalUid(row.taskUid) then
+            row.snap = { state = "unavailable", reason = reason, at = frameClock() }
+            return applySnapshot(self, row, row.snap, true)
+        end
         return setState(self, row, "blocked", "client_refused")
     end
 
     local lowest, scope, cold = lowestOf(state == "empty" and nil or result)
     row.coldRows = cold
-    local price, priceReason = self:AHPostPrice(row.action,
-        { state = state, lowest = lowest, scope = scope })
+    -- The reading, kept: a local row whose terms the player edits re-prices from it
+    -- with no second search, and at the age it was read (applySnapshot).
+    row.snap = { state = state, lowest = lowest, scope = scope, cold = cold,
+        at = frameClock() }
+    return applySnapshot(self, row, row.snap, true)
+end
+
+-- The price a snapshot supports for this row. A price the PLAYER typed is priced
+-- against no competing lowest at all — floor, ceiling and normal are that one figure
+-- and nothing undercuts it — so a cheaper listing never moves it; the reading's own
+-- lowest is kept on the row for the bar's warning.
+local function snapshotPrice(self, row, snap)
+    local state, lowest, scope = snap.state, snap.lowest, snap.scope
+    if row.action and row.action.fixed then state, lowest, scope = "empty", nil, "empty" end
+    return self:AHPostPrice(row.action, { state = state, lowest = lowest, scope = scope })
+end
+
+-- The sentence a bag row says when the reading behind it could not be taken.
+local function unreadText()
+    return label("AUC_NEEDS_PRICE_UNREAD",
+        "no listings could be read for this item yet — type the price you want")
+end
+
+-- What decided a live figure: the player's own price (`fixed`), the competing lowest
+-- less the undercut (`lowest`), the operation's highest price where that cut the
+-- undercut figure short (`ceiling`), or — with nobody else selling — the operation's
+-- normal figure (`normal`).
+local function liveBasis(action, lowest, price)
+    if action.fixed then return "fixed" end
+    if lowest == nil then return "normal" end
+    local undercut = tonumber(action.undercutCopper) or 0
+    if type(action.maxUnitCopper) == "number" and lowest - undercut > action.maxUnitCopper
+        and price <= action.maxUnitCopper then
+        return "ceiling"
+    end
+    return "lowest"
+end
+
+-- Turn one reading into the row's figure. `fromSearch` is the search answer's own
+-- call; a re-price over a kept reading (a terms edit, a shape the bags moved) is not a
+-- new observation, so it emits no receipt and keeps the reading's own instant.
+applySnapshot = function(self, row, snap, fromSearch)
+    if type(snap) ~= "table" then return end
+    local lowest, scope, cold = snap.lowest, snap.scope, snap.cold
+    if isLocalUid(row.taskUid) then
+        -- A local row's operation is measured off the price sources at the moment it
+        -- is priced — never off this reading's lowest, which is the figure it
+        -- undercuts (localReference) — and the reference it was measured off is kept,
+        -- so a read after that reference moved re-prices it (settleRow).
+        row.refKey = referenceKeyOf(self, row)
+        local action = localAction(self, row, quoteFor(self, row.itemId))
+        local unread = snap.state == "unavailable"
+        if not action or (unread and not action.fixed) then
+            row.action = action or shapeOnly(row)
+            setState(self, row, "deferred", "needs_price")
+            if unread then
+                row.sentence = unreadText()
+            else
+                -- Nothing to measure a price against: the listing's own figure is
+                -- OFFERED, and the row posts only what the player takes or types.
+                row.suggest = suggestionFor(self, row, snap)
+            end
+            return
+        end
+        row.action = action
+    end
+    local price, priceReason = snapshotPrice(self, row, snap)
     if not price then
         if priceReason == BBB.AH_SKIP_REASON_BELOW_MIN then
             setState(self, row, "skipped", priceReason)
-            receipt(self, "task_skipped", row.taskUid, { reasonCode = priceReason })
+            -- A bag row keeps what it measured — the listing it would have undercut
+            -- and the player's own lowest price that figure fell under — so its line
+            -- can say so, and that a typed price (which no rule moves) posts it. The
+            -- row itself still shows the estimate it would post at by the sources.
+            if isLocalUid(row.taskUid) and positiveInt(lowest) and type(row.action) == "table"
+                and positiveInt(row.action.minUnitCopper) then
+                row.skipFigures = { lowestCopper = lowest,
+                    minCopper = row.action.minUnitCopper }
+            end
+            if fromSearch then
+                receipt(self, "task_skipped", row.taskUid, { reasonCode = priceReason })
+            end
             return
         end
         setState(self, row, "blocked", priceReason or "validation_failed")
@@ -2369,20 +3519,42 @@ local function priceRow(self, row, ok, result, reason)
     -- live here exactly as the commit takes it — never the plan's — and contained,
     -- because this runs inside a search answer's callback and walks the bags.
     local quantity = row.stackSize
-    local statusOk, status = pcall(self.AHPostCommodityStatus, self, row.action.itemKey)
+    local statusOk, status
+    local known = nil
+    if isLocalUid(row.taskUid) then known = commodityVerdicts[row.identity] end
+    if known ~= nil then
+        -- A bag row's verdict, asked of its own slot this visit (commodityOf).
+        statusOk, status = true, known and "commodity" or "item"
+    else
+        statusOk, status = pcall(self.AHPostCommodityStatus, self, row.action.itemKey)
+    end
     if statusOk and status == "commodity" then
         quantity = row.stackSize * (positiveInt(row.numStacks) or 1)
+        row.commodity = true
+    elseif statusOk and status == "item" then
+        row.commodity = false
     end
     row.live = {
         lowestCopper = lowest,
         lowestScope = scope,
-        lowestAt = frameClock(),
+        lowestAt = snap.at,
         unitCopper = price,
         quantity = quantity,
         totalCopper = price * quantity,
         coldRows = cold,
+        -- What decided the figure, for the line that names its source: the player's
+        -- own price, the competing lowest less the undercut, or — with nobody else
+        -- selling — the operation's normal figure.
+        basis = liveBasis(row.action, lowest, price),
+        -- What the operation was measured off (a bag row's `market`, `buyout`,
+        -- `scan`, `last`), for the line that names a figure the ceiling decided.
+        reference = row.action.basis,
+        -- A competing listing under the player's own price: a warning the bar says,
+        -- never a substitution.
+        cheaperCopper = (row.action.fixed and lowest ~= nil and lowest < price) and lowest
+            or nil,
     }
-    row.pricedAt = frameClock()
+    row.pricedAt = snap.at
     setState(self, row, "ready", nil)
 end
 
@@ -2403,6 +3575,10 @@ local function searchRow(self, row, band, done)
     end
     local handled = false
     local startedAt = frameClock()
+    -- The row is being priced until the answer lands: what a surface says while it
+    -- waits ("checking the price") rather than a sentence about a row nobody asked.
+    row.pricing = true
+    row.throttled = nil
     local started = self:AHSearch({
         itemId = row.itemId,
         qty = row.stackSize,
@@ -2486,70 +3662,151 @@ buildNext = function(self)
     end)
 end
 
--- Build this character's post queue from the resident plan.
+-- The plan's `post` tasks as queue rows, in the plan's own display order.
 --
--- Every `post` task the plan carries reaches the queue: the ones this build will
--- not arm reach it BLOCKED, with the choke's own word and a sentence, because a
--- row that vanished is a row the player cannot ask about. Takes the build's own
--- `opts`, and answers whether a build started with the refusal word where none did.
+-- Every `post` task the plan carries reaches the queue: the ones the choke will not
+-- arm reach it BLOCKED, with the choke's own word and a sentence, because a row that
+-- vanished is a row the player cannot ask about. `keep` (uid -> row) carries a row
+-- over unchanged where its task survives at the same revision, so a plan refresh does
+-- not throw away a row mid-post. `lazy` is a read between builds: a task the choke
+-- refuses only because the auction house is shut is left out rather than shown
+-- blocked — away from the house the list is a preview of the bags — and the second
+-- answer says the mint was incomplete, so the next read with the house open mints it.
+-- A lazily minted row that will post waits `not_priced`; a build's rows take their
+-- state from its own gates and searches, as they always did.
+local function mintPlanRows(self, keep, lazy)
+    local rows, complete = {}, true
+    if not callable(self.WorkflowTasks) then return rows, complete end
+    local ok, tasks = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" then return rows, complete end
+    local marketKey = self:AHPostMarketKey()
+    for _, task in ipairs(tasks) do
+        if task.kind == "post" then
+            local kept = keep and keep[task.taskUid] or nil
+            if kept ~= nil and kept.taskRevision == task.revision then
+                rows[#rows + 1] = kept
+            else
+                local row = {
+                    taskUid = task.taskUid,
+                    taskRevision = task.revision,
+                    title = task.title,
+                    qty = task.requestedQty,
+                    scopeKind = task.scopeKind,
+                    scopeValue = task.scopeValue,
+                    order = tonumber(task.displayOrder) or #rows + 1,
+                }
+                local block, blocked = self:WorkflowActionTask(task.taskUid)
+                local elsewhere = (not block and (blocked == "wrong_realm"
+                    or blocked == "wrong_character"))
+                    or (block and task.scopeKind == "realm_faction" and marketKey ~= nil
+                        and not scopeMatches(self, task.scopeValue))
+                if lazy and not block and blocked == "house_closed" then
+                    complete = false
+                    row = nil
+                elseif lazy and elsewhere then
+                    -- Another realm's or another character's task is not about these
+                    -- bags: between builds it is left out rather than listed blocked
+                    -- on every character the account plays. A build still lists it,
+                    -- blocked with its own word, for the player who asked.
+                    row = nil
+                elseif not block then
+                    setState(self, row, "blocked", blocked or "validation_failed")
+                elseif task.scopeKind == "realm_faction" and marketKey ~= nil
+                    and not scopeMatches(self, task.scopeValue) then
+                    setState(self, row, "blocked", "wrong_realm")
+                else
+                    local action, reason = normalizeAction(block)
+                    if not action then
+                        setState(self, row, "blocked", reason or "validation_failed")
+                    else
+                        row.action = action
+                        row.itemId = action.itemKey.itemId
+                        row.variant = action.itemKey.variant
+                        row.stackSize = action.stackSize
+                        row.numStacks = action.numStacks
+                        row.qty = row.qty or action.qty
+                        local _, hours = self:AHPostDuration(action.durationCode)
+                        row.durationHours = type(hours) == "number" and hours or nil
+                        if lazy then setState(self, row, "deferred", "not_priced") end
+                    end
+                end
+                if row ~= nil then rows[#rows + 1] = row end
+            end
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.order ~= b.order then return (a.order or 0) < (b.order or 0) end
+        return tostring(a.taskUid) < tostring(b.taskUid)
+    end)
+    return rows, complete
+end
+
+-- Bring the queue up to date with the plan and the bags before a read answers from
+-- it: re-mint the plan's rows when its sequence moved (or none were minted this
+-- visit), then re-derive the bags' rows when anything they are sized by moved. Never
+-- under a running build, which owns the queue until it settles.
+ensureSynced = function(self)
+    if buildRun ~= nil and buildRun.running then return false end
+    local sequence = currentPlanSequence(self)
+    if mintedSequence == false or sequence ~= mintedSequence then
+        local keep = {}
+        for _, row in ipairs(queue) do
+            if not isLocalUid(row.taskUid) then keep[row.taskUid] = row end
+        end
+        local plan, complete = mintPlanRows(self, keep, true)
+        local out, changed = {}, false
+        for _, row in ipairs(plan) do
+            out[#out + 1] = row
+            if keep[row.taskUid] ~= row then changed = true end
+            rowsByUid[row.taskUid] = row
+            keep[row.taskUid] = nil
+        end
+        for uid, row in pairs(keep) do
+            changed = true
+            releaseRow(row)
+            rowsByUid[uid] = nil
+            if focusedUid == uid then focusedUid = nil end
+        end
+        for _, row in ipairs(queue) do
+            if isLocalUid(row.taskUid) then out[#out + 1] = row end
+        end
+        queue = out
+        mintedSequence = complete and sequence or false
+        -- The bags' rows are sized by what the plan holds, so they follow a plan whose
+        -- rows moved — and only then: a mint that found the same rows (the house shut
+        -- under a resident plan, re-asked on every read) costs no bag walk.
+        if changed then syncDirty = true end
+    end
+    if syncDirty then self:AHPostSyncLocalRows() end
+    return true
+end
+
+-- Build this character's post queue: the plan's rows, then the rows the bags make.
+--
+-- A BUILD IS A RE-READ: the queue, the reservations and every row's state start over,
+-- the plan's tasks are minted afresh and the bags walked again — which is what an
+-- unknown outcome waits for. The player's own terms survive it (they are not the
+-- queue's). Then every row is gated in order (plan rows first, so a task's stock is
+-- reserved ahead of the bags' extra) and up to `AH_QUEUE_BUILD_MAX_ITEMS` of them are
+-- priced. Takes the build's own `opts`, and answers whether a build started with the
+-- refusal word where none did.
 function BBB:AHPostQueueBuild(opts)
     opts = opts or {}
     queue, rowsByUid, reservations = {}, {}, {}
     buildRun = nil
     focusedUid = nil
 
-    if not callable(self.WorkflowTasks) then return false, "plan_stale" end
-    local ok, tasks = pcall(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return false, "plan_stale" end
-
-    local marketKey = self:AHPostMarketKey()
-    local pending = {}
-    for _, task in ipairs(tasks) do
-        if task.kind == "post" then
-            local row = {
-                taskUid = task.taskUid,
-                taskRevision = task.revision,
-                title = task.title,
-                qty = task.requestedQty,
-                scopeKind = task.scopeKind,
-                scopeValue = task.scopeValue,
-                order = tonumber(task.displayOrder) or #queue + 1,
-            }
-            queue[#queue + 1] = row
-            rowsByUid[row.taskUid] = row
-
-            local block, blocked = self:WorkflowActionTask(task.taskUid)
-            if not block then
-                setState(self, row, "blocked", blocked or "validation_failed")
-            elseif task.scopeKind == "realm_faction" and marketKey ~= nil
-                and not scopeMatches(self, task.scopeValue) then
-                setState(self, row, "blocked", "wrong_realm")
-            else
-                local action, reason = normalizeAction(block)
-                if not action then
-                    setState(self, row, "blocked", reason or "validation_failed")
-                else
-                    row.action = action
-                    row.itemId = action.itemKey.itemId
-                    row.variant = action.itemKey.variant
-                    row.stackSize = action.stackSize
-                    row.numStacks = action.numStacks
-                    row.qty = row.qty or action.qty
-                    row.durationHours = select(2, self:AHPostDuration(action.durationCode))
-                    pending[#pending + 1] = row
-                end
-            end
-        end
+    local plan = mintPlanRows(self, nil, false)
+    for _, row in ipairs(plan) do
+        queue[#queue + 1] = row
+        rowsByUid[row.taskUid] = row
     end
+    mintedSequence = currentPlanSequence(self)
+    self:AHPostSyncLocalRows()
     if #queue == 0 then return false, "no_tasks" end
 
-    table.sort(queue, function(a, b)
-        if a.order ~= b.order then return a.order < b.order end
-        return tostring(a.taskUid) < tostring(b.taskUid)
-    end)
-
-    -- The pre-search gates, in one pass and in the plan's order, so the
-    -- reservation ledger is filled by the rows the player sees first.
+    -- The pre-search gates, in one pass and in the queue's order, so the reservation
+    -- ledger is filled by the rows the player sees first.
     local searchable = {}
     for _, row in ipairs(queue) do
         if row.action then
@@ -2614,6 +3871,31 @@ function BBB:AHPostRowGates(row)
         setState(self, row, "blocked", anchorReason or "item_absent")
         return false
     end
+
+    -- A row the bags made posts only what the plan's rows do not still hold, and it is
+    -- the one local row of its identity, so no other local row contends for it: it
+    -- reserves what it will post, and the plan's rows see that in the ledger.
+    if isLocalUid(row.taskUid) then
+        -- The duration has to resolve against this client's own sources before the
+        -- row costs a search: a row that could never post is not worth one, and the
+        -- plan's rows meet the same gate (6b) in the choke.
+        if not self:AHPostDuration(action.durationCode) then
+            setState(self, row, "blocked", "client_refused")
+            return false
+        end
+        local have = anchor.total - (planHolds()[row.identity] or 0)
+        row.have = have
+        if have < action.stackSize then
+            setState(self, row, "blocked", "qty_short")
+            return false
+        end
+        local key = identityKey(row.itemId, row.variant)
+        local reserve = action.stackSize * action.numStacks
+        if reserve > have then reserve = have end
+        reservations[key] = (reservations[key] or 0) + reserve
+        row.reservedUnits = reserve
+        return true
+    end
     row.have = anchor.total
 
     -- The account's own posting cap, reduced by what this character already has
@@ -2652,8 +3934,19 @@ end
 
 --- A read-only view of the queue, for the surface, `/bbb verify` and the harness.
 function BBB:AHPostQueueState()
+    ensureSynced(self)
     local counts = { ready = 0, deferred = 0, blocked = 0, skipped = 0, armed_stale = 0 }
+    local pricing, localCount, throttled = 0, 0, 0
+    -- A row the gate turned back is THROTTLED only while that gate is still shut and
+    -- being waited on. Once it reopens the row is simply waiting to be picked again,
+    -- and a flag that outlived the gate made every later query anybody sent — the
+    -- owned read, a cancel scan, a shopping search — read as this tab throttling.
+    local gateShut = callable(self.AHGateWaiting) and self:AHGateWaiting() == true
     for _, row in ipairs(queue) do
+        if row.pricing then pricing = pricing + 1 end
+        if row.throttled and not gateShut then row.throttled = nil end
+        if row.throttled then throttled = throttled + 1 end
+        if isLocalUid(row.taskUid) then localCount = localCount + 1 end
         -- BUCKETED, never indexed raw. The build mints every `post` task's row up
         -- front and settles them one search at a time, so a row the chain has not
         -- reached yet carries NO state — and `counts[nil] = …` RAISES `table index
@@ -2672,10 +3965,18 @@ function BBB:AHPostQueueState()
         blocked = counts.blocked,
         skipped = counts.skipped,
         stale = counts.armed_stale,
+        -- Rows whose search is out, rows whose asked-for search the gate turned
+        -- back, and how many rows the bags made.
+        pricing = pricing,
+        throttled = throttled,
+        localRows = localCount,
         building = buildRun ~= nil and buildRun.running == true,
         reason = buildRun and buildRun.reason or nil,
         searched = buildRun and buildRun.searched or 0,
         ceiling = buildRun and buildRun.ceiling or 0,
+        -- How many rows this run will search: its ceiling, or fewer when the queue
+        -- holds fewer searchable rows ("priced 1 of 6", never "1 of 40").
+        toSearch = buildRun and math.min(buildRun.ceiling or 0, #(buildRun.rows or {})) or 0,
         focusUid = focusedUid,
         budgetCeiling = ceiling,
         budgetRemaining = remaining,
@@ -2694,7 +3995,8 @@ end
 -- what it never does is arm a button, which is why a focus move RELEASES the hold
 -- state and a still-held key cannot walk the queue. Answers whether the focus
 -- moved, and the refusal word where it did not.
-function BBB:AHPostFocus(taskUid)
+function BBB:AHPostFocus(taskUid, opts)
+    ensureSynced(self)
     local row = rowsByUid[taskUid]
     if not row then return false, "validation_failed" end
     focusedUid = taskUid
@@ -2702,6 +4004,15 @@ function BBB:AHPostFocus(taskUid)
     row.armSpent = nil
     if row.state == "blocked" or row.state == "skipped" then
         return false, row.reason
+    end
+    -- `price = false` is a focus with nothing to search against — the auction house
+    -- is shut and the list is a preview — so the row is selected and nothing else.
+    if type(opts) == "table" and opts.price == false then return true, nil end
+    -- A row no build has gated holds no stock yet (a row minted between builds, or
+    -- one the bags made): its gates run now, before it costs a search.
+    if row.action and row.reservedUnits == nil and row.state ~= "ready"
+        and row.state ~= "armed_stale" then
+        if not self:AHPostRowGates(row) then return false, row.reason end
     end
     local needsPrice = row.state ~= "ready" or not rowFresh(self, row)
     if needsPrice then
@@ -3064,6 +4375,27 @@ end
 
 -- ── The confirmation ────────────────────────────────────────────────────────
 
+-- A post call went out for this row: what it listed no longer waits in the bags for
+-- the row, and the bags' own rows are re-derived on the next read — the plan's hold
+-- on its item shrank by exactly what the call listed.
+local function notePosted(row, quantity)
+    row.posted = (tonumber(row.posted) or 0) + (tonumber(quantity) or 0)
+    syncDirty = true
+end
+
+-- Remember the price, stack and duration this item was just posted at, per market
+-- (`BBB:AHPostRememberedTerms`). The row's own stack shape, not the one press's: a
+-- legacy row of three stacks of twenty is remembered as that, and a commodity as its
+-- one collapsed quantity.
+local function rememberPost(self, row, prepared, durationCode)
+    local stack = positiveInt(row.stackSize) or prepared.stackSize
+    local stacks = positiveInt(row.numStacks) or 1
+    if prepared.commodity then stack, stacks = prepared.quantity, 1 end
+    if stack and stack > 1000 then stack = 1000 end
+    return rememberTerms(self, row.itemId, row.variant, prepared.unitCopper, stack, stacks,
+        durationCode)
+end
+
 -- Where the difference is recorded so the surface can render it and the next click
 -- can accept it. Never a substitution: the reduced post is its own button.
 local function stopWithDiff(self, row, kind, was, now)
@@ -3108,32 +4440,61 @@ function BBB:AHPostConfirm(taskUid, opts)
     if not row or not row.action then return false, "validation_failed" end
     if row.armSpent then return false, "needs_focus" end
 
-    -- Check 1. The plan is readable, unexpired, and this row is still the row it
-    -- compiled: a recompile under the player is a different task.
-    local stamps = planStamps(self, taskUid)
-    if not stamps then return false, "plan_stale" end
-    if row.taskRevision ~= nil and stamps.taskRevision ~= row.taskRevision then
-        return false, "plan_stale"
-    end
+    local localRow = isLocalUid(taskUid)
+    local stamps, action = nil, nil
+    if localRow then
+        -- Check 1, for a row the bags made: the terms the bar showed are the terms on
+        -- the row. An edit between the paint and the click is a stop, and the next
+        -- paint arms the press over the new figures.
+        if opts.termsKey ~= nil and opts.termsKey ~= termsKeyOf(row) then
+            return false, "revalidation_diff"
+        end
+        -- Check 2 does not apply: the row was read off THIS character's own bags.
+        -- Check 3: the plan choke's gates that are not about a plan, over a block
+        -- built NOW — from the price sources as they stand, the player's own terms and
+        -- the reading the row was priced from — so a window that closed or a default
+        -- that moved since the paint re-prices here and stops in check 5.
+        local built, _, block = localAction(self, row, quoteFor(self, row.itemId))
+        if not built then
+            row.action = shapeOnly(row)
+            setState(self, row, "deferred", "needs_price")
+            return false, "needs_price"
+        end
+        local validated, blocked = self:LocalActionTask("post", block)
+        if not validated then
+            setState(self, row, "blocked", blocked or "validation_failed")
+            return false, blocked or "validation_failed"
+        end
+        action = built
+        row.action = action
+    else
+        -- Check 1. The plan is readable, unexpired, and this row is still the row it
+        -- compiled: a recompile under the player is a different task.
+        stamps = planStamps(self, taskUid)
+        if not stamps then return false, "plan_stale" end
+        if row.taskRevision ~= nil and stamps.taskRevision ~= row.taskRevision then
+            return false, "plan_stale"
+        end
 
-    -- Check 2. The market this row was built for, against the one we are standing
-    -- in. Constructed, never the shipped realm key.
-    if row.scopeKind == "realm_faction" and self:AHPostMarketKey() ~= nil
-        and not scopeMatches(self, row.scopeValue) then
-        return false, "wrong_realm"
-    end
+        -- Check 2. The market this row was built for, against the one we are standing
+        -- in. Constructed, never the shipped realm key.
+        if row.scopeKind == "realm_faction" and self:AHPostMarketKey() ~= nil
+            and not scopeMatches(self, row.scopeValue) then
+            return false, "wrong_realm"
+        end
 
-    -- Check 3. The choke, which is the SOLE route to an action block and carries
-    -- the kill switches, the capability probe, combat, the generation latch, the
-    -- scope, the character and the duration ladder.
-    local block, blocked = self:WorkflowActionTask(taskUid)
-    if not block then
-        setState(self, row, "blocked", blocked or "validation_failed")
-        return false, blocked or "validation_failed"
+        -- Check 3. The choke, which is the SOLE route to an action block and carries
+        -- the kill switches, the capability probe, combat, the generation latch, the
+        -- scope, the character and the duration ladder.
+        local block, blocked = self:WorkflowActionTask(taskUid)
+        if not block then
+            setState(self, row, "blocked", blocked or "validation_failed")
+            return false, blocked or "validation_failed"
+        end
+        action = normalizeAction(block)
+        if not action then return false, "validation_failed" end
+        row.action = action
     end
-    local action = normalizeAction(block)
-    if not action then return false, "validation_failed" end
-    row.action = action
 
     -- Check 4. Freshness, and the click ISSUES NO QUERY. A search result cannot
     -- arrive inside the handler that must make the post call, so a row whose figure
@@ -3152,8 +4513,9 @@ function BBB:AHPostConfirm(taskUid, opts)
     end
 
     -- Check 5. The price, recomputed from the row's own snapshot, against the one
-    -- the player agreed to.
-    local price, priceReason = self:AHPostPrice(action, {
+    -- the player agreed to. A price the player typed is recomputed as it was priced:
+    -- against no competing lowest (snapshotPrice).
+    local price, priceReason = snapshotPrice(self, row, {
         state = "answered",
         lowest = row.live and row.live.lowestCopper or nil,
         scope = row.live and row.live.lowestScope or "empty",
@@ -3184,7 +4546,14 @@ function BBB:AHPostConfirm(taskUid, opts)
     local stackSize = action.stackSize
     local numStacks = action.numStacks
     local wanted = stackSize * numStacks
-    if anchor.total < wanted then
+    -- A row the bags made may post only what the plan's rows do not still hold, read
+    -- NOW: a plan task wins its own quantity at the click as it did at the sizing.
+    local available = anchor.total
+    if localRow then
+        available = available - (planHolds()[row.identity] or 0)
+        if available < 0 then available = 0 end
+    end
+    if available < wanted then
         -- What a reduced post would actually LIST, and it is a figure PER LANE.
         -- AUC-D5 posts one stack per confirmation on the item paths, so a task
         -- wanting three stacks of eight with twenty in the bags lists eight; a
@@ -3199,7 +4568,7 @@ function BBB:AHPostConfirm(taskUid, opts)
         -- again and was refused `qty_short` — the player pressing a button under a
         -- sentence promising a number the press could not post (BBB-430-114).
         local commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
-        local reduced = anchor.total
+        local reduced = available
         if not commodity and reduced > stackSize then reduced = stackSize end
         -- The reduced post is the figure the difference NAMED, never a fresh read of
         -- the bags: bags that moved under a standing difference are a new difference,
@@ -3251,7 +4620,7 @@ function BBB:AHPostConfirm(taskUid, opts)
     self:DescribeAction("post")
     local request = {
         taskUid = taskUid,
-        taskRevision = stamps.taskRevision,
+        taskRevision = stamps and stamps.taskRevision or nil,
         action = {
             itemKey = action.itemKey,
             stackSize = stackSize,
@@ -3344,6 +4713,7 @@ function BBB:AHPostConfirm(taskUid, opts)
             -- instead of staying open for whatever event comes next.
             row.awaitingConfirmation = true
             row.commodity = prepared.commodity
+            rememberPost(self, row, prepared, action.durationCode)
             -- The exact tuple the client is holding the post against, for the
             -- second press to replay — never rebuilt from the row, which could have
             -- re-priced in between.
@@ -3379,6 +4749,8 @@ function BBB:AHPostConfirm(taskUid, opts)
     end
 
     releaseRow(row)
+    notePosted(row, pending.quantity)
+    rememberPost(self, row, prepared, action.durationCode)
     if stillOpen() then
         attempt.depositCopper = prepared.depositCopper
         armWindowDeadline(self, pending)
@@ -3489,6 +4861,7 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     -- on a fresh focus. Its units were released when it went blocked.
     row.armSpent = true
     setState(self, row, "ready", nil)
+    notePosted(row, held.quantity)
     -- A client that announced nothing still gets a deadline rather than an open
     -- window: silence closes at `unknown`, which is what a later reconciliation
     -- matches against.
@@ -3505,6 +4878,9 @@ end
 function BBB:AHPostResetSession()
     queue, rowsByUid, reservations = {}, {}, {}
     buildRun, focusedUid, attempt = nil, nil, nil
+    mintedSequence, syncDirty = false, true
+    localTerms = {}
+    commodityVerdicts = {}
     return true
 end
 
@@ -3525,7 +4901,53 @@ end
 function BBB:OnAHPostShow()
     queue, rowsByUid, reservations = {}, {}, {}
     buildRun, focusedUid = nil, nil
+    commodityVerdicts = {}
+    -- The next read mints the plan's rows and walks the bags afresh. The player's own
+    -- terms are not the queue's, and survive the visit.
+    mintedSequence, syncDirty = false, true
     armObserver(self)
+    return true
+end
+
+--- The visit's end. Every figure a search answered describes a house the player has
+--- left, so the queue keeps only the rows the bags make, each back to waiting with no
+--- reading; the plan's rows are minted again at the next visit, and the reservations
+--- go with the queue they were made for. An attempt still being watched is the
+--- observation window's, and nothing here touches it.
+function BBB:AHPostVisitClosed()
+    buildRun, focusedUid = nil, nil
+    reservations = {}
+    local kept = {}
+    for _, row in ipairs(queue) do
+        row.reservedUnits = nil
+        -- A post the client was holding for the player's second press is gone with
+        -- the house: closing it drops the pending post. Its attempt is settled the
+        -- way its own deadline settles it (armAwaitDeadline) and the press it
+        -- offered is retired, so the preview away from the house never carries a
+        -- "Confirm the post" over a house the player has left.
+        if row.awaitingConfirmation then
+            if attempt ~= nil and not attempt.done and attempt.taskUid == row.taskUid
+                and attempt.awaiting then
+                settleAttempt(self)
+            end
+            row.awaitingConfirmation, row.pendingPost = nil, nil
+            if row.state == "blocked" and row.reason == "awaiting_client_confirmation" then
+                row.state = "deferred"
+            end
+        end
+        row.throttled = nil
+        if isLocalUid(row.taskUid) then
+            row.snap, row.pricing, row.diff, row.armSpent = nil, nil, nil, nil
+            row.refKey, row.suggest = nil, nil
+            if row.state ~= "blocked" then setState(self, row, "deferred", "not_priced") end
+            row.live = nil
+            kept[#kept + 1] = row
+        else
+            rowsByUid[row.taskUid] = nil
+        end
+    end
+    queue = kept
+    mintedSequence, syncDirty = false, true
     return true
 end
 

@@ -194,6 +194,15 @@ for index, level in ipairs(BBB.ACTION_STATES) do STATE_RANK[level] = index end
 -- start guided-manual. `tryMechanism` is what the "try the button" affordance
 -- attempts once, with the player's consent: the plain call, for every family.
 --
+-- `move` STARTS ON THE PLAIN CALL by the owner's decision of 2026-09-25 (the in-game
+-- local-first overhaul, F8), with UI/Widgets.lua's MECHANISM_DEFAULTS in the same
+-- commit: the container pickup is "AllowedWhenUntainted" rather than protected, and a
+-- warehouse that works on its own should try the button before asking for a manual
+-- drag. The degrade ladder is what makes that safe: a refusal on the player's press
+-- degrades the family here, the stored record holds it, and every surface builds the
+-- guided row after it. The evidence cell stays unverified until the owner's in-game
+-- checks (IC26, LOG-25 W2) record the answer.
+--
 -- `destroy` DECLARED `secure-forward` HERE, and no longer does. The capability matrix
 -- documents a SecureActionButtonTemplate route for the protected container use (the
 -- `item` action, `/use`), but a rung is a promise that something can build it, and
@@ -224,7 +233,7 @@ local FAMILIES = {
     vendor_buy = { mode = "full", kinds = { "vendor" }, evidence = "vendor",
                    mechanism = "insecure-call", tryMechanism = "insecure-call" },
     move = { mode = "full", kinds = { "move" }, evidence = "move",
-             mechanism = "player-executes", tryMechanism = "insecure-call" },
+             mechanism = "insecure-call", tryMechanism = "insecure-call" },
     destroy = { mode = "full", kinds = { "destroy" }, evidence = "destroy",
                 mechanism = "player-executes", tryMechanism = "insecure-call" },
     gather = { mode = "checklist", kinds = { "gather" } },

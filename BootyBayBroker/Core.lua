@@ -40,6 +40,19 @@ local DB_DEFAULTS = {
         -- SavedVariables can carry a name a later build retired without the profile
         -- becoming unusable.
         scanner = { enabled = true, getAll = true, pace = "balanced" },
+        -- The auctioning menu's LOCAL DEFAULT OPERATION (owner 2026-09-25, accepted as
+        -- a set): the floor is 50% of the market value and never below the vendor
+        -- price, the ceiling 300%, the undercut one copper — one silver where the
+        -- auction house takes no copper — and the duration medium. Every field is
+        -- edited in the Auctioning section's Posting rules panel, which Settings'
+        -- Auctioning panel opens (it shows the one undercut this client posts under),
+        -- and read through AHPost.lua's `AuctioningDefaults`, which validates each one
+        -- and falls back to these same values; AceDB strips a value equal to its
+        -- default at logout, so an untouched operation costs the saved file nothing.
+        auctioning = {
+            undercut = 1, undercutSilver = 100, durationCode = "medium",
+            floorPercent = 50, ceilingPercent = 300, vendorFloor = true,
+        },
     },
     global = {
         -- Scan exports the desktop helper reads. Flushed to disk only on /reload or logout.
@@ -1797,7 +1810,7 @@ end
 local function droppedPhrase(self, record)
     local evicted = type(record) == "table" and record.evicted or nil
     if type(evicted) ~= "table" or #evicted == 0 then return nil end
-    local scans, lists, mails, namedScan = 0, 0, 0, nil
+    local scans, lists, mails, caches, namedScan = 0, 0, 0, 0, nil
     for _, drop in ipairs(evicted) do
         if type(drop) == "table" then
             if drop.kind == "export" then
@@ -1807,12 +1820,15 @@ local function droppedPhrase(self, record)
                 lists = lists + 1
             elseif drop.kind == "mail" then
                 mails = mails + 1
+            elseif drop.kind == "cache" then
+                caches = caches + 1
             end
         end
     end
     scans = shareCount(record.evictedScans) or scans
     lists = shareCount(record.evictedNameLists) or lists
     mails = shareCount(record.evictedMail) or mails
+    caches = shareCount(record.evictedCaches) or caches
     local parts = {}
     if scans == 1 then
         local onlyScan = namedScan or {}
@@ -1838,6 +1854,13 @@ local function droppedPhrase(self, record)
         parts[#parts + 1] = BBB.LocaleLabel("SV_DROPPED_MAIL", "1 mailbox reading")
     elseif mails > 1 then
         parts[#parts + 1] = BBB.FormatLabel("SV_DROPPED_MAILS", "%d mailbox readings", mails)
+    end
+    -- The in-game menus' caches (the local-first overhaul): a dashboard roll-up or item
+    -- snapshot, or a market's remembered post terms, each rebuilt when next used.
+    if caches == 1 then
+        parts[#parts + 1] = BBB.LocaleLabel("SV_DROPPED_CACHE", "1 menu cache")
+    elseif caches > 1 then
+        parts[#parts + 1] = BBB.FormatLabel("SV_DROPPED_CACHES", "%d menu caches", caches)
     end
     if #parts == 0 then return nil end
     return table.concat(parts, BBB.LocaleLabel("SV_DROPPED_AND", " and ")), scans > 0
@@ -2638,13 +2661,15 @@ end
 -- WHAT THEY RENDER IS THE PLAYER'S OWN MONEY. Their transactions, their balances
 -- and their own listings' asking prices are not market data (spec 06, and the
 -- program's own reading of docs/workflow-plans-design.md section 4.2), and nothing
--- below reaches the price index, the delivered bucket or a scan: every figure here
--- came from something this client watched happen to this account.
+-- below reaches the price index, the delivered bucket or a scan. The one exception is
+-- the dashboard's item value (owner 2026-09-25, "Yes, show prices"), which this file
+-- does not compute: it prints the dashboard model's own figure, read through the
+-- quote tier in Dashboard.lua, beside its source and age.
 --
 -- THEY READ PUBLISHED ACCESSORS AND DERIVE NOTHING. `BBB:LedgerState` and
 -- `BBB:LedgerSummary` (Ledger.lua) are the store's own arithmetic;
--- `BBB:DashboardBlockIds` / `BBB:DashboardBlockState` (UI/ViewDashboard.lua) are
--- the section's own blocks. A second arithmetic over one store is how one surface
+-- `BBB:DashboardModel` (Dashboard.lua) is the one model the window section paints
+-- too. A second arithmetic over one store is how one surface
 -- comes to be confidently wrong about a sale the other has right — which is the
 -- defect ES-LED-25 deleted from the Ledger section itself — so a read-out that
 -- could not reach an accessor says so rather than computing a replacement.
@@ -2862,103 +2887,148 @@ local function ledgerLines(self)
     return lines
 end
 
--- `/bbb dashboard`'s lines: the roster gold roll-up, the graph, the daily net and
--- this character's own auctions — the four readings spec 06 section 11.6 step 7
--- asks the owner to paste back.
+-- `/bbb dashboard`'s lines: the dashboard's own model in chat — gold, the range's
+-- change and profit, what the items held are worth, the player's own listings and
+-- what is waiting in each section.
 --
--- EVERY BLOCK COMES FROM `BBB:DashboardBlockIds` / `BBB:DashboardBlockState`, which
--- is ES-LED-25 F-2's ruling: the section declares its blocks and says which of them
--- this build actually stands, so a read-out that re-derived one would be a second
--- opinion about the same store. The ids are walked rather than assumed, because a
--- build that declares fewer is a build this command must not invent blocks for.
+-- ONE MODEL, TWO RENDERINGS. Every figure comes from `BBB:DashboardModel`
+-- (Dashboard.lua), the read the window section paints, at the range and scope the
+-- player last chose there (`BBB:DashboardStoredView`). A read-out that re-derived a
+-- figure would be a second opinion about the same stores, which is how chat and
+-- window would come to disagree. An unreadable model is one sentence, not a
+-- half-rendered report.
+--
+-- THE ITEM VALUE IS A PRICE, and it prints the way the window shows it: through the
+-- model's quote reads only, beside its source and age, and only while a price window
+-- is open. With none open, or the kill switch off, the line says so instead.
 local function dashboardLines(self)
-    local declared = {}
-    local ids = readTable(self, "DashboardBlockIds")
-    for i = 1, (ids and #ids or 0) do
-        if type(ids[i]) == "string" then declared[ids[i]] = true end
-    end
-    local gold = declared.gold and readTable(self, "DashboardBlockState", "gold") or nil
-    local net = declared.net and readTable(self, "DashboardBlockState", "net") or nil
-    local auctions = declared.auctions
-        and readTable(self, "DashboardBlockState", "auctions") or nil
-
-    -- ONE honest sentence rather than four empty ones. A section whose blocks were
-    -- never built has nothing to report, and `present` is the block's own word for
-    -- that — so a build with the shell severed, a client that refused CreateFrame
-    -- and a widget catalog that published no panel all land here rather than each
-    -- printing a zero that reads like an observation.
-    if gold == nil or auctions == nil or net == nil
-        or gold.present ~= true or auctions.present ~= true then
-        return { dashboardUnbuiltText() }
-    end
-
+    if type(self.DashboardModel) ~= "function" then return { dashboardUnbuiltText() } end
+    local stored = readTable(self, "DashboardStoredView") or {}
+    local ok, model = pcall(self.DashboardModel, self, stored.range, stored.scope)
+    if not ok or type(model) ~= "table" then return { dashboardUnbuiltText() } end
     local lines = {}
-    local roster = countOf(gold.roster)
-    if roster == 0 then
-        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_GOLD_NONE",
-            "gold: no character has been recorded on this computer yet.")
-    elseif tonumber(gold.total) == nil then
-        -- The roll-up counts the characters on THIS game version, which is what a
-        -- per-character file can honestly total; a roster with none of them is a
-        -- different fact from an empty roster and reads as one.
-        lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_GOLD_NO_TOTAL",
-            "gold: %d character(s) recorded, none of them on this game version",
-            roster)
-    else
+
+    local gold = type(model.gold) == "table" and model.gold or {}
+    local characters = type(model.characters) == "table" and #model.characters or 0
+    if type(gold.now) == "number" then
         lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_GOLD",
             "gold: %s across %d character(s) on this game version",
-            moneyText(self, gold.total), roster)
-    end
-
-    -- The graph is the PLOT's own count, not a block: `BBB:DashboardPlotState`
-    -- reports what the last redraw drew, so "present" here means columns on screen
-    -- rather than a panel that exists.
-    local plot = readTable(self, "DashboardPlotState", "gold")
-    local drawn = plot and countOf(plot.shown) or 0
-    if drawn > 0 then
-        lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_GRAPH",
-            "gold graph: %d column(s) drawn", drawn)
+            moneyText(self, gold.now), characters)
+    elseif gold.state == "error" then
+        -- A block the model could not build is its own sentence, never "nothing
+        -- recorded": the page's other blocks still stand.
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_GOLD_UNREADABLE",
+            "gold: could not be read.")
     else
-        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_GRAPH_NONE",
-            "gold graph: nothing drawn yet — it fills as this character's balance changes.")
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_GOLD_NONE",
+            "gold: no character has been recorded on this computer yet.")
     end
 
-    local days = countOf(net.days)
-    if net.present == true and days > 0 then
-        lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_NET",
-            "daily net: %d day(s) recorded", days)
+    -- The range, in the chip's own words, then the change and the money that moved.
+    local range = type(model.range) == "table" and model.range or {}
+    local rangeText = nil
+    if type(self.DashboardRangeText) == "function" then
+        local fine, text = pcall(self.DashboardRangeText, self, range.id)
+        if fine and type(text) == "string" then rangeText = text end
+    end
+    -- A ledger that records nothing here states why, and its four figures are no
+    -- figure at all rather than four zeros that read as "nothing sold".
+    local ledger = type(model.ledger) == "table" and model.ledger or {}
+    local recorded = ledger.state ~= "error" and (ledger.status == nil or ledger.status == "ok")
+    local function ledgerMoney(copper)
+        if not recorded then return RECORD_NO_FIGURE end
+        return moneyText(self, copper)
+    end
+    lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_RANGE",
+        "%s: change %s · profit %s (sold %s, spent %s, fees %s)",
+        rangeText or tostring(range.id or "—"),
+        type(gold.change) == "number" and moneyText(self, gold.change) or RECORD_NO_FIGURE,
+        ledgerMoney(ledger.net), ledgerMoney(ledger.sales),
+        ledgerMoney(ledger.purchases), ledgerMoney(ledger.fees))
+    if not recorded then
+        if ledger.status == "off" then
+            lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_LANE_OFF",
+                "transaction recording is switched off, so nothing new is written.")
+        elseif ledger.status == "unrecorded" then
+            lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_PROFIT_UNRECORDED",
+                "profit: sales and purchases are recorded once the desktop app is connected.")
+        elseif ledger.status == "unplayed" then
+            lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_PROFIT_UNPLAYED",
+                "profit: shown after you next play this character.")
+        else
+            lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_UNREADABLE",
+                "this character's ledger could not be read.")
+        end
+    end
+
+    -- The value's age is its OLDEST price's, as the window states it: the model picks
+    -- that quote, and says when the prices differ in age or source.
+    local items = type(model.items) == "table" and model.items or {}
+    if items.state == "ok" and type(items.total) == "number" then
+        local age = nil
+        if type(self.PriceAgeText) == "function" and type(items.quote) == "table" then
+            local fine, text = pcall(self.PriceAgeText, self, items.quote)
+            if fine and type(text) == "string" then age = text end
+        end
+        if age and items.mixed then
+            age = BBB.FormatLabel("UI_DASH_VALUE_MIXED", "mixed sources · oldest price: %s", age)
+        elseif age and items.spread then
+            age = BBB.FormatLabel("UI_DASH_VALUE_OLDEST", "oldest price: %s", age)
+        end
+        lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_ITEMS", "items: %s (%s)",
+            moneyText(self, items.total), age or RECORD_NO_FIGURE)
+    elseif items.state == "off" then
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_OFF", "items: values are off.")
+    elseif items.state == "closed" and items.pool == false then
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_NO_POOL",
+            "items: there are no prices for this realm.")
+    elseif items.state == "closed" then
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_CLOSED",
+            "items: no prices are open right now.")
+    elseif items.state == "elsewhere" then
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_NOT_HERE",
+            "items: not priced at this auction house.")
+    elseif items.state == "error" then
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_UNREADABLE",
+            "items: could not be read.")
     else
-        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_NET_NONE",
-            "daily net: not recorded yet — it arrives with your first transactions.")
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_NONE",
+            "items: nothing counted yet.")
     end
 
-    -- FOUR absences, and they are different facts (spec 06 section 9.8 block 2).
-    -- Every TOC carries OwnedAuctions.lua, so the first answers only a build whose
-    -- collector did not load; a realm whose game version and region have no
-    -- character lane can never write the field whatever the player consents to, and
-    -- where the lane does exist the consent decides whether it is written; and a
-    -- client that has not opened its auction house has read nothing yet. None of them
-    -- is a `0`, which would be this addon claiming the player has no listings.
+    -- The listings: a count and the player's own asking total, or which absence it
+    -- is. None of them is a `0`, which would claim the player has no listings.
+    local auctions = type(model.auctions) == "table" and model.auctions or {}
     if auctions.state == "client" then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_AUCTIONS_CLIENT",
             "your auctions: not tracked here.")
-    elseif auctions.state == "unsupported" then
-        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_AUCTIONS_UNSUPPORTED",
-            "your auctions: this game version and region have no auction lane,"
-            .. " and no setting opens it.")
-    elseif auctions.state == "consent" then
-        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_AUCTIONS_CONSENT",
-            "your auctions: tracking is off — turn character sharing on in the desktop app.")
-    elseif auctions.captured ~= true then
+    elseif auctions.state ~= "numbers" then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_AUCTIONS_PENDING",
             "your auctions: nothing has been read from your auction house yet — open it once.")
     else
-        -- The ASKED total is the player's own asking price, which nobody has paid:
-        -- their own number rather than a market one, exactly as the block itself
-        -- renders it.
         lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_AUCTIONS",
             "your auctions: %d listed, %s asked in total",
             countOf(auctions.count), moneyText(self, auctions.asked))
+    end
+
+    -- What is waiting, section by section, in the sidebar's own words.
+    local todo = type(model.todo) == "table" and type(model.todo.rows) == "table"
+        and model.todo.rows or {}
+    local parts = {}
+    for _, row in ipairs(todo) do
+        local name = BBB.UI and type(BBB.UI.SectionLabel) == "function"
+            and BBB.UI.SectionLabel(row.section) or nil
+        if type(name) == "string" then
+            local count = tonumber(row.count)
+            parts[#parts + 1] = count and (name .. " " .. countOf(count)) or name
+        end
+    end
+    if #parts > 0 then
+        lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_TODO", "to do: %s",
+            table.concat(parts, ", "))
+    else
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_TODO_NONE",
+            "to do: nothing is waiting.")
     end
     return lines
 end
@@ -3064,6 +3134,15 @@ function BBB:OnSlashCommand(input)
     local rawAllowName = type(input) == "string"
         and input:lower():match("^%s*logistics%s*allow%s+(.-)%s*$") or nil
     if rawAllowName then rawAllowName = rawAllowName:gsub("%s+", " ") end
+    -- The SECOND argument read before the strip: `/bbb shop add <item> [qty] [price]`
+    -- (owner 2026-09-25, "shopping lists should also be buildable in game"). An item
+    -- link is case-sensitive markup with spaces inside its name, and a price is
+    -- written "12g 40s", so the whole tail is kept as typed and parsed by the surface
+    -- that owns the lists (UI/Shopping.lua's ShoppingSlashAdd). Matched on the words
+    -- `shop` and `add` in any case, with or without the space between them, and with
+    -- or without one before a shift-clicked link (which opens with `|`).
+    local rawShopAdd = type(input) == "string"
+        and input:match("^%s*[Ss][Hh][Oo][Pp]%s*[Aa][Dd][Dd]%f[%s%z|](.-)%s*$") or nil
     input = (input or ""):lower():gsub("%s+", "")
     -- `/bbb pace fast` arrives here as the single token "pacefast": the line above
     -- strips ALL whitespace, so this is the one subcommand that carries an argument
@@ -3313,6 +3392,12 @@ function BBB:OnSlashCommand(input)
     -- in-client verification checklist.
     elseif input == "verify" and self.RunActionVerify then
         self:RunActionVerify()
+    -- `/bbb shop add` — its own arm, gated on the method alone: adding to the
+    -- player's own list needs no window, and the answer is a chat sentence either
+    -- way (what was added, or why not). Ahead of the bare `shop` arm, whose token is
+    -- only ever the stripped `shop`.
+    elseif rawShopAdd ~= nil and self.ShoppingSlashAdd then
+        pcall(self.ShoppingSlashAdd, self, rawShopAdd)
     -- Guided buying's surface (UI/Shopping.lua, spec 04 section 9.8). Offered on
     -- every flavor, because a plan's buy tasks deliver everywhere, and a client with
     -- no auction panel reaches the surface through the dock's companion frame and the
@@ -3405,6 +3490,8 @@ function BBB:OnSlashCommand(input)
         -- probe here — it latches the visit on its own frame, so it is the one thing
         -- that knows what the sweep would see.
         --
+        -- (`no_plan` has since gone: with no cancel task the section scans the player's
+        -- own listings, and `no_listings` is the state with nothing to scan.)
         -- `no_plan` and `wrong_scope` were missing and that cost the arm its honesty:
         -- `CancelScanRescan` collapses "no plan at all" and "the plan moved on" into
         -- `plan_stale`, so a first-time player standing at an open auction house was
@@ -3420,9 +3507,13 @@ function BBB:OnSlashCommand(input)
                 stateText = BBB.LocaleLabel("CMD_CANCELSCAN_CLOSED",
                     "open the auction house first — the cancel scan reads the listings"
                     .. " in front of you.")
-            elseif state == "no_plan" then
-                stateText = BBB.LocaleLabel("AUC_CANCEL_NO_PLAN",
-                    "no cancel task for this character yet — build one on bootybaybroker.com.")
+            elseif state == "no_listings" then
+                -- No plan is needed any more (the lane scans the player's own listings
+                -- under their own posting rules); with nothing listed there is simply
+                -- nothing to scan, and the sentence says what to do in game.
+                stateText = BBB.LocaleLabel("AUC_CANCEL_NO_LISTINGS",
+                    "you have nothing listed here — post from your bags on the Auctioning"
+                    .. " tab, then scan.")
             elseif state == "wrong_scope" then
                 stateText = BBB.LocaleLabel("AUC_CANCEL_WRONG_SCOPE",
                     "these cancel tasks belong to another character or realm.")

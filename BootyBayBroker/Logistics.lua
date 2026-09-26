@@ -925,7 +925,88 @@ end
 --- (or to no section at all) is passed over and the walk continues. A task whose
 --- `action` the choke refuses still becomes a row — carrying its refusal word —
 --- because section 9.8's failure surface says a refusal never hides the task.
+-- ── The warehouse's own source: the player's rules (Warehouse.lua) ──────────
+--
+-- Since the owner's local-first decision (2026-09-25) the Warehouse section lists
+-- the moves the player's OWN rules want — "keep 20 in bags, rest to bank" — as well
+-- as the plan's, and works with no plan at all. The rows come from
+-- `BBB:WarehouseLocalMoves()`, feature-detected like every sibling call here, and
+-- carry `origin = "local"` and a `localKey` in place of a task uid. They are NOT
+-- tasks: no receipt is written about them and the tick store never holds them (a
+-- finished rule's move simply drops out of the next reading). An in-game rule BEATS
+-- the plan for its item: the plan's rows for an item a rule governs are dropped, and
+-- counted so the note line can say so.
+-- One feature-detected, contained call into Warehouse.lua (property 4).
+local function warehouseAsk(self, name, ...)
+    local fn = self[name]
+    if type(fn) ~= "function" then return nil end
+    local ok, a, b = pcall(fn, self, ...)
+    if not ok then return nil end
+    return a, b
+end
+
+local function localWarehouseRows(self)
+    local rows = warehouseAsk(self, "WarehouseLocalMoves")
+    if type(rows) ~= "table" then return {} end
+    return rows
+end
+
+local function hasLocalRules(self)
+    return warehouseAsk(self, "WarehouseHasRules") == true
+end
+
+-- The items a rule governs, read ONCE per merge: every plan row is then a set lookup
+-- (`WarehouseGoverns` with the set), not a fresh read of every rule — at the bank this
+-- merge repaints on each BAG_UPDATE_DELAYED, and 200 plan rows against 100 rules was
+-- 20,000 rule reads a paint.
+local function governedItems(self)
+    local set = warehouseAsk(self, "WarehouseGovernedItems")
+    return type(set) == "table" and set or nil
+end
+
+local function coveredByRule(self, itemKey, governed)
+    return warehouseAsk(self, "WarehouseGoverns", itemKey, governed) == true
+end
+
+-- How many plan move rows the last warehouse read dropped for a rule. Read by the
+-- note line; one number, rewritten on every read.
+local coveredPlanMoves = 0
+
 function BBB:LogisticsRows(sectionId)
+    local wanted = KIND_OF_SECTION[sectionId]
+    if wanted == nil then return nil, 0 end
+    if sectionId == "warehouse" then
+        local local_ = localWarehouseRows(self)
+        local planRows, skipped = self:LogisticsPlanRows(sectionId)
+        if planRows == nil then
+            coveredPlanMoves = 0
+            -- No plan: the rules alone are the list, and a player with rules and
+            -- nothing to move has an EMPTY list, not a missing one.
+            if #local_ == 0 and not hasLocalRules(self) then return nil, 0 end
+            return local_, 0
+        end
+        local merged, covered = {}, 0
+        for _, row in ipairs(local_) do merged[#merged + 1] = row end
+        local governed = #planRows > 0 and governedItems(self) or nil
+        for _, row in ipairs(planRows) do
+            if row.itemKey ~= nil and governed ~= nil
+                and coveredByRule(self, row.itemKey, governed) then
+                covered = covered + 1
+            else
+                row.origin = "plan"
+                merged[#merged + 1] = row
+            end
+        end
+        coveredPlanMoves = covered
+        return merged, skipped
+    end
+    return self:LogisticsPlanRows(sectionId)
+end
+
+--- The plan's own rows for a section, exactly as the plan choke answers them, with
+--- no local source merged in. `LogisticsRows` is what the sections read; this is its
+--- plan half, published for the Warehouse section's merge and its note.
+function BBB:LogisticsPlanRows(sectionId)
     local wanted = KIND_OF_SECTION[sectionId]
     if wanted == nil then return nil, 0 end
     if planSnapshot(self) == nil then return nil, 0 end
@@ -969,7 +1050,11 @@ end
 --- state and then for the rows would run 200 of those twice on the login paint.
 function BBB:LogisticsState(sectionId, rows)
     if KIND_OF_SECTION[sectionId] == nil then return nil end
-    if not syncLaneAvailable(self) then return "no-sync-lane" end
+    -- The player's own warehouse rules need no plan and no sync lane: while any rule
+    -- is one this character follows, the Warehouse section's list is theirs, and the
+    -- two plan-side states would only say something untrue about it.
+    local ruled = sectionId == "warehouse" and hasLocalRules(self)
+    if not ruled and not syncLaneAvailable(self) then return "no-sync-lane" end
 
     local families = SECTION_FAMILIES[sectionId]
     local anyEnabled, anyVerified = false, false
@@ -985,7 +1070,7 @@ function BBB:LogisticsState(sectionId, rows)
     if not anyEnabled then return "adapter-off" end
 
     local snapshot, status = planSnapshot(self)
-    if snapshot == nil then return "no-plan", status end
+    if snapshot == nil and not ruled then return "no-plan", status end
 
     if rows == nil then rows = self:LogisticsRows(sectionId) end
     if rows == nil or #rows == 0 then return "empty" end
@@ -1645,22 +1730,170 @@ local DETAIL_VALUE_WIDTH = 120
 local DETAIL_SOURCE_WIDTH = 150
 local PRESS_WIDTH = { skip = 164, undo = 172, armAll = 96, armOne = 124, stop = 60 }
 
+-- ── The two sections with a tab of their own (owner 2026-09-25) ─────────────
+--
+-- The Warehouse and Vendor sections work with no plan at all: the warehouse from
+-- the player's own rules, the vendor from the history of what this character sold.
+-- Each carries a TAB BAR under its title row: the plan's list — the Warehouse's
+-- Moves tab, which merges the rules' moves in, and the Vendor's Task list tab, shown
+-- only while a plan carries vendor tasks — and a local tab another file builds:
+-- `Warehouse.lua`'s Rules tab and `VendorHistory.lua`'s History tab. Those two files
+-- own the local tabs because they show prices and this file shows none (property 1):
+-- it hosts their frames and never reads what they draw.
+--
+-- A tabbed section never pins the shell's state view over itself, for the reason the
+-- Mail section never does: the state view would hide the tab bar, and the local tab
+-- is exactly where a player with no plan has work to do. A replacing state is said
+-- in the banner, and only the plan's list and bar step aside.
+local TAB_ROW_HEIGHT = 22
+local TABBED_TAB_WIDTH = 96
+local TABBED = {
+    warehouse = {
+        order = { "moves", "rules" }, plan = "moves", localTab = "rules",
+        keys = { moves = "WAREHOUSE_TAB_MOVES", rules = "WAREHOUSE_TAB_RULES" },
+        captions = { moves = "tabMoves", rules = "tabRules" },
+        textMethod = "WarehouseText", builder = "WarehouseBuildRulesPane",
+    },
+    vendor = {
+        order = { "history", "plan" }, plan = "plan", localTab = "history",
+        keys = { history = "VENDOR_TAB_HISTORY", plan = "VENDOR_TAB_TASKS" },
+        captions = { history = "tabHistory", plan = "tabPlan" },
+        textMethod = "VendorHistoryText", builder = "VendorHistoryBuildPane",
+    },
+}
+
+-- Whether a tabbed section offers its plan tab: the Warehouse's Moves tab always
+-- (the rules feed it), the Vendor's Task list only while the plan carries a row.
+local function planTabOffered(sectionId, rows)
+    if sectionId == "warehouse" then return true end
+    return type(rows) == "table" and #rows > 0
+end
+
+-- Which tab a tabbed section shows: the player's own choice while it is offered, and
+-- otherwise the section's own starting tab — the Warehouse's Rules tab for a player
+-- with no rule and no move to make, which is where their first rule is made.
+local function resolveTab(self, view, rows)
+    local tabbed = TABBED[view.sectionId]
+    if tabbed == nil then return nil end
+    local offered = planTabOffered(view.sectionId, rows)
+    if view.tab == nil then
+        if view.sectionId == "warehouse" then
+            local ruled = hasLocalRules(self)
+            view.tab = (ruled or (type(rows) == "table" and #rows > 0)) and tabbed.plan
+                or tabbed.localTab
+        else
+            view.tab = tabbed.localTab
+        end
+    end
+    if view.tab == tabbed.plan and not offered then view.tab = tabbed.localTab end
+    local buttons = view.tabs and view.tabs.tabs or nil
+    local button = type(buttons) == "table" and buttons[tabbed.plan] or nil
+    if button ~= nil then call(button, offered and "Show" or "Hide") end
+    return view.tab
+end
+
+-- Show the panes (and the search box) of the tab on screen, and mirror it onto the
+-- bar without re-entering the selection handler.
+local function applyTab(view)
+    local tabbed = TABBED[view.sectionId]
+    if tabbed == nil then return end
+    local onPlan = view.tab == tabbed.plan
+    call(view.planStack, onPlan and "Show" or "Hide")
+    call(view.localPane, onPlan and "Hide" or "Show")
+    call(view.list and view.list.search or nil, onPlan and "Show" or "Hide")
+    local localSearch = view.localPane ~= nil and call(view.localPane, "SearchBox") or nil
+    call(localSearch, onPlan and "Hide" or "Show")
+    if view.tabs ~= nil and type(view.tabs.Selected) == "function"
+        and view.tabs:Selected() ~= view.tab then
+        view.mirroringTab = true
+        pcall(view.tabs.Select, view.tabs, view.tab)
+        view.mirroringTab = nil
+    end
+end
+
+-- Whether the Warehouse's press is the one that runs the whole list: while the move
+-- family is on its own click. A family the client refused is guided, and then each
+-- row is worked by hand as it always was.
+local function runMode()
+    local mechanism = "player-executes"
+    if type(UI.ConfirmMechanism) == "function" then
+        local ok, answer = pcall(UI.ConfirmMechanism, "move")
+        if ok and type(answer) == "string" then mechanism = answer end
+    end
+    return mechanism ~= "player-executes"
+end
+
+-- The Warehouse banner, where the rules say more than the plan's state can. A player
+-- with rules is told what to do with THEIR list — how many moves are ready and the
+-- press that makes them, or the window they wait on — rather than the plan era's
+-- diagnostics: whether anybody has confirmed the move on this version of WoW is on
+-- the Move all press's own hover. A player with no rule is told what to do in game,
+-- and one whose rules are satisfied is told so. Nil leaves the state's own sentence;
+-- false says nothing at all (a run is working, and the bar reports it).
+local function warehouseBanner(self, state, rows, runSteps)
+    if hasLocalRules(self) then
+        if state == "empty" then
+            local _, info = ask(self, "WarehouseLocalMoves")
+            if type(info) == "table" and not info.bankOpen and (info.pullsWaiting or 0) > 0 then
+                return label("LOGISTICS_WAREHOUSE_OPEN_BANK",
+                    "Nothing goes to the bank right now; open your bank to see what your rules would bring to your bags.")
+            end
+            return label("LOGISTICS_WAREHOUSE_NOTHING",
+                "Nothing to move: your bags and bank already match your rules.")
+        end
+        if state == "frame-not-open" then
+            local count = type(rows) == "table" and #rows or 0
+            if count == 1 then
+                return label("LOGISTICS_WAREHOUSE_OPEN_BANK_ONE", "Open your bank to make this move.")
+            end
+            return BBB.FormatLabel("LOGISTICS_WAREHOUSE_OPEN_BANK_MOVES",
+                "Open your bank to make these %d moves.", count)
+        end
+        if (state == "ready" or state == "not-verified") and runMode() then
+            -- While a run works, the bar says how far it has got; the banner says nothing
+            -- rather than offer the press the run is already answering.
+            local run = ask(self, "MoveRunState")
+            if type(run) == "table" and (run.status == "running" or run.status == "stopping") then
+                return false
+            end
+            local steps = runSteps and runSteps() or ask(self, "WarehouseRunSteps")
+            local count = type(steps) == "table" and #steps or 0
+            if count == 1 then
+                return label("LOGISTICS_WAREHOUSE_READY_ONE", "1 move ready. Press Move all.")
+            elseif count > 1 then
+                return BBB.FormatLabel("LOGISTICS_WAREHOUSE_READY",
+                    "%d moves ready. Press Move all.", count)
+            end
+        end
+        return nil
+    end
+    if state == "no-plan" or state == "no-sync-lane" or state == "empty" then
+        return label("LOGISTICS_WAREHOUSE_NO_RULES",
+            "Tell the warehouse what to keep in your bags: open the Rules tab and add a rule.")
+    end
+    return nil
+end
+
 -- The columns each section's list carries. Header ids come from the widget
 -- catalog's shared vocabulary (`UI.ColumnLabel`), never from keys minted here: one
 -- Qty column reads "Qty" in every section, in every language. NO money column
 -- appears in any of the four. The title column flexes; the others keep their widths
 -- and drop by priority when the window narrows (priority 3 first).
 local COLUMNS = {
+    -- The warehouse's words first and its count last, so no left-aligned word sits
+    -- against a right-aligned amount ("20 bags" read as a count of bags, "20 + ready"
+    -- as one cell), and its rows carry the item's icon and hover as the Rules tab
+    -- beside them does.
     warehouse = {
-        { key = "item", titleId = "ITEM", cell = "text", flex = true, min = 140,
+        { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 140,
             sortable = true },
-        { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
-            priority = 2 },
-        { key = "from", titleId = "FROM", width = 96, cell = "text", sortable = true,
+        { key = "from", titleId = "FROM", width = 88, cell = "text", sortable = true,
             priority = 3 },
-        { key = "to", titleId = "TO", width = 96, cell = "text", sortable = true,
+        { key = "to", titleId = "TO", width = 88, cell = "text", sortable = true,
             priority = 3 },
         { key = "state", titleId = "STATE", width = 104, cell = "badge" },
+        { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
+            priority = 2 },
     },
     mail = {
         { key = "item", titleId = "ITEM", cell = "text", flex = true, min = 140,
@@ -1742,6 +1975,7 @@ local function makeProvider(sectionId)
         cache = UI.RowCache(cacheKeys(columns)),
         rows = {},
         index = {},
+        itemIds = {},
         filter = nil,
         sectionId = sectionId,
     }
@@ -1761,6 +1995,8 @@ local function makeProvider(sectionId)
             if cell ~= nil then
                 if column.cell == "num" then
                     cell:SetNumber(cache:Get(id, column.key))
+                elseif column.cell == "item" then
+                    cell:SetItem(self.itemIds[id])
                 elseif column.cell == "badge" then
                     bindBadge(cell, ROW_STATE[cache:Get(id, column.key)])
                 else
@@ -1810,9 +2046,15 @@ local function makeProvider(sectionId)
         self.rows = rows or {}
         local cache = self.cache
         cache:InvalidateAll()
+        local itemIds = self.itemIds
+        for i = #itemIds, #self.rows + 1, -1 do itemIds[i] = nil end
         for i = 1, #self.rows do
             local row = self.rows[i]
             memo(cache, i, "item", row.title)
+            -- An item cell's id, read here once rather than parsed in `bind`.
+            itemIds[i] = tonumber(row.itemId)
+                or tonumber(type(row.itemKey) == "string" and row.itemKey:match("^i:(%d+)") or nil)
+                or false
             memo(cache, i, "qty", row.qty)
             if sectionId == "warehouse" then
                 memo(cache, i, "from", wordFor(PLACE_TEXT, row.from))
@@ -2580,7 +2822,8 @@ local function recordShown(self, snapshot, rows)
     local emitted = 0
     for i = 1, #rows do
         local row = rows[i]
-        if not shownReceipts.seen[row.taskUid] then
+        -- A rule's move is not a task, and the receipt lane is evidence about tasks.
+        if type(row.taskUid) == "string" and not shownReceipts.seen[row.taskUid] then
             shownReceipts.seen[row.taskUid] = true
             if emitReceipt(self, "task_shown", {
                 planSequence = snapshot.planSequence,
@@ -2598,11 +2841,17 @@ end
 local function recordFamilyBlock(self, snapshot, sectionId, reason, rows)
     if type(snapshot) ~= "table" then return false end
     if type(rows) ~= "table" or #rows == 0 then return false end
+    -- The first PLAN row: a rule's move ahead of it is not a task to speak about.
+    local first = nil
+    for i = 1, #rows do
+        if type(rows[i].taskUid) == "string" then first = rows[i] break end
+    end
+    if first == nil then return false end
     return emitReceipt(self, "task_blocked", {
         planSequence = snapshot.planSequence,
         deviceRef = snapshot.deviceRef,
-        taskUid = rows[1].taskUid,
-        taskRevision = rows[1].revision,
+        taskUid = first.taskUid,
+        taskRevision = first.revision,
         reasonCode = reason,
         family = SECTION_FAMILIES[sectionId][1],
     })
@@ -2638,6 +2887,13 @@ local function soleItem(row)
     if type(row) ~= "table" then return nil end
     if type(row.itemKeys) == "table" and #row.itemKeys > 1 then return nil end
     return row.itemKey
+end
+
+-- The identity a row's bar sentence and hand-off are kept under: the plan's task
+-- uid, or a rule's move key (Warehouse.lua), which has no task.
+local function rowIdent(row)
+    if type(row) ~= "table" then return nil end
+    return row.taskUid or row.key
 end
 
 -- The row's state word for the list's state column.
@@ -2729,6 +2985,11 @@ local function contextFor(self, view, row, prepared, family)
         unit, total = tonumber(prepared.unitCopper), tonumber(prepared.totalCopper)
     end
     local note = nil
+    if view.sectionId == "warehouse" and type(prepared) == "table"
+        and prepared.origin == "local" then
+        -- A rule's row is every stack of its route; the press moves the next one.
+        qty = tonumber(prepared.qty) or qty
+    end
     if view.sectionId == "warehouse" then
         local from, to = wordFor(PLACE_TEXT, row.from), wordFor(PLACE_TEXT, row.to)
         if from ~= nil and to ~= nil then
@@ -2931,12 +3192,16 @@ local PREPARE_METHOD = {
     vendor_sell = "VendorSellPrepare", destroy = "DestroyPrepare",
 }
 
-local function prepareFor(self, family, taskUid)
+local function prepareFor(self, family, taskUid, localKey)
     local method = PREPARE_METHOD[family]
     if method == nil or type(self[method]) ~= "function" then
         return nil, "adapter_unsupported"
     end
-    local ok, prepared, reason, diff = pcall(self[method], self, { taskUid = taskUid })
+    -- A rule's move (Warehouse.lua) is prepared by its own key; everything else by
+    -- the plan task it is.
+    local request = (family == "move" and type(localKey) == "string")
+        and { localKey = localKey } or { taskUid = taskUid }
+    local ok, prepared, reason, diff = pcall(self[method], self, request)
     if not ok then return nil, "adapter_unsupported" end
     if type(reason) == "table" then reason = reason.reason end
     return prepared, reason, diff
@@ -2973,8 +3238,9 @@ local refreshSection, scheduleObserve
 -- binder. Cache-only reads: nothing here issues a query.
 local function revalidateFor(self, view, family, ctx)
     local uid = type(ctx) == "table" and ctx.taskUid or nil
+    local localKey = type(ctx) == "table" and ctx.localKey or nil
     if family == "mail" then ask(self, "DescribeAction", "mail") end
-    local fresh, word, diff = prepareFor(self, family, uid)
+    local fresh, word, diff = prepareFor(self, family, uid, localKey)
     if fresh == nil then
         view.stop = { family = family, word = word }
         local fields = uiFields(diff)
@@ -2991,7 +3257,8 @@ local function revalidateFor(self, view, family, ctx)
     local moved = factsDiff(family, ctx and ctx.prepared, fresh)
     if moved ~= nil then
         view.stop = nil
-        moved.context = { taskUid = uid, prepared = fresh, asOf = frameNow() }
+        moved.context = { taskUid = uid, localKey = localKey, prepared = fresh,
+            asOf = frameNow() }
         return false, moved
     end
     local token = nil
@@ -3008,7 +3275,7 @@ local function revalidateFor(self, view, family, ctx)
         return false, { reason = "revalidation_raised", fields = {}, context = ctx }
     end
     view.stop = nil
-    view.pressed = { family = family, taskUid = uid, prepared = fresh,
+    view.pressed = { family = family, taskUid = uid or localKey, prepared = fresh,
         rowKey = view.armedKey }
     return true
 end
@@ -3214,9 +3481,12 @@ end
 
 -- Paint the bar for the selected row, from the lane as it reads right now. A press
 -- with the game or a stop the player has not read is left exactly as it stands.
+local standDownRun
+
 local function paintBar(self, view, row, sequence)
     local bar = view.bar
     if bar == nil then return end
+    if view.sectionId == "warehouse" and standDownRun ~= nil then standDownRun(view) end
     -- A press with the game stays mounted, whatever row the player looks at now: a
     -- remount would disarm it inside its own observation window (the pending buy a
     -- click on a sell row would otherwise stand down).
@@ -3254,7 +3524,7 @@ local function paintBar(self, view, row, sequence)
         -- the sentence that said so ("this list moves on"); any other change of row
         -- starts clean.
         if view.carrySaid and view.said ~= nil then
-            view.said.taskUid = row.taskUid
+            view.said.taskUid = rowIdent(row)
         else
             view.said = nil
         end
@@ -3270,7 +3540,7 @@ local function paintBar(self, view, row, sequence)
         dropHandoff()
         bar:SetContext(contextFor(self, view, row, nil, family))
         local said = view.said
-        if said ~= nil and said.taskUid == row.taskUid then
+        if said ~= nil and said.taskUid == rowIdent(row) then
             standDown(view, primary, said.kind, said.because)
         else
             standDown(view, primary, "done", BAR_TEXT.doneRow)
@@ -3331,7 +3601,7 @@ local function paintBar(self, view, row, sequence)
             prepared, word = cached.prepared, cached.word
         end
     else
-        prepared, word = prepareFor(self, family, row.taskUid)
+        prepared, word = prepareFor(self, family, row.taskUid, row.localKey)
     end
     bar:SetContext(contextFor(self, view, row, prepared, family))
 
@@ -3363,7 +3633,7 @@ local function paintBar(self, view, row, sequence)
             end,
         })
         call(primary, "SetUIEnabled", true)
-        if view.said ~= nil and view.said.taskUid == row.taskUid then
+        if view.said ~= nil and view.said.taskUid == rowIdent(row) then
             bar:SetState(view.said.kind, { becauseResolver = view.said.because })
         else
             bar:SetState("guided", { becauseResolver = function()
@@ -3373,7 +3643,8 @@ local function paintBar(self, view, row, sequence)
         return
     end
 
-    local ctx = { taskUid = row.taskUid, prepared = prepared, asOf = frameNow() }
+    local ctx = { taskUid = row.taskUid, localKey = row.localKey, prepared = prepared,
+        asOf = frameNow() }
     call(primary, "SetContext", ctx)
     if view.mechanism == "player-executes" then
         -- The guided row names the generic instruction; the family's own is more
@@ -3390,20 +3661,21 @@ local function paintBar(self, view, row, sequence)
         -- nothing out of its context.
         if calls ~= nil then
             local held = view.baseline
-            local standing = (held ~= nil and held.taskUid == row.taskUid)
+            local standing = (held ~= nil and held.ident == rowIdent(row))
                 and held.prepared or nil
             if calls.arm ~= nil then
                 if ask(self, calls.arm, prepared, standing) then
-                    view.baseline = { taskUid = row.taskUid, prepared = prepared,
-                        rowKey = row.key }
+                    view.baseline = { taskUid = row.taskUid, ident = rowIdent(row),
+                        prepared = prepared, rowKey = row.key }
                 else
                     view.baseline = nil
                 end
             elseif standing == nil then
-                view.baseline = { taskUid = row.taskUid, prepared = prepared, rowKey = row.key }
+                view.baseline = { taskUid = row.taskUid, ident = rowIdent(row),
+                    prepared = prepared, rowKey = row.key }
             end
         end
-        if view.said ~= nil and view.said.taskUid == row.taskUid then
+        if view.said ~= nil and view.said.taskUid == rowIdent(row) then
             bar:SetState(view.said.kind, { becauseResolver = view.said.because })
         end
         return
@@ -3421,7 +3693,7 @@ local function paintBar(self, view, row, sequence)
         end })
         return
     end
-    if view.said ~= nil and view.said.taskUid == row.taskUid then
+    if view.said ~= nil and view.said.taskUid == rowIdent(row) then
         bar:SetState(view.said.kind, { becauseResolver = view.said.because })
     end
 end
@@ -3438,7 +3710,19 @@ local function coverageOf(sections, place)
     return nil
 end
 
-local function noteFor(self, row)
+local function coveredNote()
+    if coveredPlanMoves <= 0 then return nil end
+    if coveredPlanMoves == 1 then
+        return BBB.FormatLabel("LOGISTICS_NOTE_COVERED_ONE",
+            "%d task-list move is left to your own rule for that item.", coveredPlanMoves)
+    end
+    return BBB.FormatLabel("LOGISTICS_NOTE_COVERED_MANY",
+        "%d task-list moves are left to your own rules for those items.", coveredPlanMoves)
+end
+
+-- What the last sync saw of the selected move's two ends (or, with nothing selected,
+-- how many moves it could not work out), from the plan's own coverage block.
+local function coverageNote(self, row)
     local sections = self:LogisticsPlanSections()
     if type(sections) ~= "table" then return nil end
     if row == nil then
@@ -3463,6 +3747,71 @@ local function noteFor(self, row)
     end
     return BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s",
         part(row.from, from), part(row.to, to))
+end
+
+-- The note under the Warehouse list: the coverage the plan reports, and — whether or
+-- not a plan carries a coverage block — the plan moves left to the player's own rules.
+-- The covered count used to be said only where the plan carried no block, so a plan
+-- with one never said which of its moves the rules had taken over.
+local function noteFor(self, row)
+    local own, covered = coverageNote(self, row), coveredNote()
+    if own ~= nil and covered ~= nil then
+        return BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", own, covered)
+    end
+    return own or covered
+end
+
+-- ── The Warehouse's one press ───────────────────────────────────────────────
+--
+-- While the move family is on its own click, the Warehouse bar's primary is the
+-- press that works through the WHOLE list (Warehouse.lua's `WarehouseRunPress`, over
+-- MoveAdapter.lua's run): one press, each next stack on the last one's settle, and a
+-- stop on any change. The selected row keeps its skip press. The per-row press this
+-- replaced is what a family the client refused falls back to, as guided rows.
+local function paintRun(self, view, row, runSteps)
+    local bar = view.bar
+    if bar == nil then return end
+    if view.runPress == nil then
+        view.runPress = ask(self, "WarehouseRunPress", bar, {
+            onRefresh = function() refreshSection(self, "warehouse") end,
+            -- A run the client refused leaves the family guided, and its sentence has
+            -- to stand on the guided row the next paint mounts for the selected row —
+            -- the same memory the per-row press keeps (`remember`).
+            onEnded = function(_, sentence, kind)
+                if kind ~= "refused" then return end
+                local selected = view.armedKey and view.provider
+                    and view.provider:RowFor(view.armedKey) or nil
+                view.said = { taskUid = rowIdent(selected) or view.armedKey, kind = kind,
+                    because = sentence }
+            end,
+        })
+    end
+    local press = view.runPress
+    if press == nil or press.button == nil then
+        return paintBar(self, view, row, self:LogisticsPlanSequence())
+    end
+    if bar:Primary() ~= press.button then
+        if view.primary ~= nil and view.primary ~= press.button then
+            call(view.primary, "Disarm")
+        end
+        bar:SetPrimary(press.button)
+    end
+    view.primary, view.family, view.mechanism = press.button, "move", "insecure-call"
+    view.armedKey = row and row.key or nil
+    view.baseline = nil
+    bar:SetTertiary(row and skipPresses(self, view, row) or {})
+    -- The banner above the list says what a shut bank means for it, so the bar does
+    -- not say it a second time.
+    press:Paint((runSteps and runSteps()) or ask(self, "WarehouseRunSteps") or {},
+        { bannerSaysBank = true })
+end
+
+-- The run's own Stop steps aside when the family is guided again.
+standDownRun = function(view)
+    local press = view.runPress
+    if press == nil or view.bar == nil then return end
+    if view.bar:Secondary() == press.stop then view.bar:SetSecondary(nil) end
+    call(press.stop, "Hide")
 end
 
 -- ── Painting a section ──────────────────────────────────────────────────────
@@ -3497,6 +3846,8 @@ local function reflow(view)
     local stack = view.stack
     if stack == nil then return end
     stack:Reflow()
+    if view.planStack ~= nil then view.planStack:Reflow() end
+    if view.localPane ~= nil then call(view.localPane, "Reflow") end
     if view.collect ~= nil and view.collect.stack ~= nil then view.collect.stack:Reflow() end
 end
 
@@ -3538,10 +3889,37 @@ function BBB:RefreshLogisticsSection(sectionId)
     view.state = state
     local snapshot = planSnapshot(self)
     local sequence = snapshot and snapshot.planSequence or nil
+    local tabbed = TABBED[sectionId]
+    if tabbed then
+        resolveTab(self, view, rows)
+        applyTab(view)
+    end
 
-    -- A ready section says nothing, and its banner takes no room.
+    -- A ready section says nothing, and its banner takes no room — except the
+    -- Warehouse's own banner, which tells a player with rules what their list wants.
+    -- The Warehouse's run steps, built from THIS paint's rows at most once and
+    -- shared by the banner's count and the press: the same list both say, and one
+    -- walk rather than two fresh reads of the whole merge.
+    local runSteps = nil
+    if sectionId == "warehouse" then
+        local built = nil
+        runSteps = function()
+            if built == nil then
+                built = ask(self, "WarehouseRunSteps", rows)
+                if type(built) ~= "table" then built = {} end
+            end
+            return built
+        end
+    end
     local text = self:LogisticsStateText(sectionId, state, detail, total)
-    say(view.banner, state ~= "ready" and text or nil)
+    local own = nil
+    if sectionId == "warehouse" then own = warehouseBanner(self, state, rows, runSteps) end
+    if own ~= nil then
+        -- false: the Warehouse has nothing to say right now, and neither does the state.
+        say(view.banner, own or nil)
+    else
+        say(view.banner, state ~= "ready" and text or nil)
+    end
 
     if view.provider and view.list then
         view.provider:Fill(rows, function(row) return rowStateOf(self, row, sequence) end)
@@ -3552,8 +3930,12 @@ function BBB:RefreshLogisticsSection(sectionId)
         -- in `RefreshMailCollect`, from the one inbox walk that repaint makes. A state
         -- that replaces the list has no rows to count, and "0 mails" beside "no task
         -- list has arrived" would be a count of nothing.
-        view.metaBase = STATE_VARIANT[state] == nil
-            and self:LogisticsFooterText(sectionId, #rows) or nil
+        if tabbed and view.tab == tabbed.localTab and view.localPane ~= nil then
+            view.metaBase = call(view.localPane, "MetaText")
+        else
+            view.metaBase = STATE_VARIANT[state] == nil
+                and self:LogisticsFooterText(sectionId, #rows) or nil
+        end
         view.meta:SetUntrusted(view.metaBase)
     end
 
@@ -3571,7 +3953,7 @@ function BBB:RefreshLogisticsSection(sectionId)
     -- hides only its plan half, because its inbox pane works with no plan at all.
     local replaced = STATE_VARIANT[state] ~= nil
     local win = view.window
-    if sectionId == "mail" then
+    if sectionId == "mail" or tabbed then
         for _, part in ipairs({ view.list, view.bar }) do
             call(part, replaced and "Hide" or "Show")
         end
@@ -3627,7 +4009,27 @@ function BBB:RefreshLogisticsSection(sectionId)
     if view.note ~= nil then
         say(view.note, (not replaced) and noteFor(self, row) or nil)
     end
-    if not (sectionId == "mail" and replaced) then paintBar(self, view, row, sequence) end
+    if not ((sectionId == "mail" or tabbed) and replaced) then
+        if sectionId == "warehouse" and runMode() then
+            paintRun(self, view, row, runSteps)
+        else
+            paintBar(self, view, row, sequence)
+        end
+    end
+
+    -- The local tab repaints with its section while it is the one on screen; the
+    -- other repaints when the player turns to it.
+    if tabbed and view.tab == tabbed.localTab and view.localPane ~= nil then
+        call(view.localPane, "Refresh")
+        -- The tab's own count, read after the repaint that counted it.
+        if view.meta then
+            view.metaBase = call(view.localPane, "MetaText")
+            view.meta:SetUntrusted(view.metaBase)
+        end
+    end
+    -- A list shows its search box again whenever it is handed its provider, so the
+    -- tab's panes are applied once more last: only the tab on screen keeps a box.
+    if tabbed then applyTab(view) end
 
     -- The inbox pane repaints with its section, and only ever with its own section:
     -- it reads the client's mailbox rather than the plan, so a warehouse repaint has
@@ -3660,6 +4062,36 @@ end
 function BBB:LogisticsRenderedState(sectionId)
     local view = views[sectionId]
     return view and view.state or nil
+end
+
+--- The tab a tabbed section (Warehouse, Vendor) shows, or nil for any other section
+--- or one never opened.
+function BBB:LogisticsSectionTab(sectionId)
+    local view = views[sectionId]
+    return view and TABBED[sectionId] and view.tab or nil
+end
+
+--- Turn a tabbed section to one of its tabs ("moves"/"rules" on the Warehouse,
+--- "history"/"plan" on the Vendor) and repaint it. The bank dock's "Edit rules" press
+--- reaches the Rules tab through this. Answers whether the tab exists.
+function BBB:SelectLogisticsTab(sectionId, tab)
+    local tabbed = TABBED[sectionId]
+    local view = views[sectionId]
+    if tabbed == nil or view == nil then return false end
+    local known = false
+    for _, id in ipairs(tabbed.order) do if id == tab then known = true end end
+    if not known then return false end
+    view.tab = tab
+    if view.container ~= nil then
+        applyTab(view)
+        self:RefreshLogisticsSection(sectionId)
+    end
+    return true
+end
+
+--- The Warehouse's own door onto its tabs (Warehouse.lua's dock calls it).
+function BBB:SelectWarehouseTab(tab)
+    return self:SelectLogisticsTab("warehouse", tab)
 end
 
 -- ── Observation: what the client did, one frame after it said so ────────────
@@ -3823,7 +4255,8 @@ local function settleFlight(self, view)
         elseif flight.family == "vendor_buy" then
             complete = vendorBuyComplete(flight.prepared)
         end
-        if complete and flight.rowKey ~= nil then
+        local ruled = type(flight.prepared) == "table" and flight.prepared.origin == "local"
+        if complete and flight.rowKey ~= nil and not ruled then
             self:SetLogisticsTick(flight.rowKey, true, self:LogisticsPlanSequence())
             view.advanceFrom = flight.rowKey
         end
@@ -3875,8 +4308,11 @@ local function observeGuided(self, view)
         complete = vendorBuyComplete(baseline.prepared)
         sentence = vendorBuySentence(baseline.prepared)
     end
-    remember(view, baseline.taskUid, "done", sentence)
-    if complete then
+    remember(view, baseline.ident or baseline.taskUid, "done", sentence)
+    -- A rule's route stays on the list until the rule wants nothing more, which the
+    -- next reading says by itself; only a plan task is ticked done for the session.
+    local ruled = type(baseline.prepared) == "table" and baseline.prepared.origin == "local"
+    if complete and not ruled then
         self:SetLogisticsTick(baseline.rowKey, true, self:LogisticsPlanSequence())
         view.advanceFrom = baseline.rowKey
     end
@@ -3996,10 +4432,57 @@ local function buildSection(self, sectionId, container, win)
     end
     view.heading = container.heading
 
+    -- A TABBED section (the Warehouse and the Vendor) puts a tab row under the title
+    -- and a BODY that fills the rest; the plan's banner, list, detail and bar go in a
+    -- pane of their own inside it, beside the local tab another file builds.
+    local tabbed = TABBED[sectionId]
+    local planParent = stack
+    local searchParent, searchPoint = titleRow, { "RIGHT", titleRow, "RIGHT", 0, 0 }
+    if tabbed then
+        local tabRow = UI.Frame(stack, { height = TAB_ROW_HEIGHT })
+        container.tabRow, view.tabRow = tabRow, tabRow
+        if type(UI.TabBar) == "function" then
+            local tabs = {}
+            for _, id in ipairs(tabbed.order) do
+                local caption = ask(self, tabbed.textMethod, tabbed.captions[id])
+                tabs[#tabs + 1] = { id = id, key = tabbed.keys[id], fallback = caption or id }
+            end
+            -- The bar selects a tab as it is built, and that selection is not the
+            -- player's: it is ignored, so `resolveTab` picks the section's own starting
+            -- tab (the Warehouse's Rules tab for a player with no rule yet).
+            view.mirroringTab = true
+            container.tabs = UI.TabBar(tabRow, {
+                tabs = tabs, tabWidth = TABBED_TAB_WIDTH,
+                width = #tabs * TABBED_TAB_WIDTH + (#tabs - 1) * 4,
+                selected = view.tab or (sectionId == "vendor" and tabbed.localTab or nil),
+                point = { "TOPLEFT", tabRow, "TOPLEFT", 0, 0 },
+                onSelect = function(id)
+                    if view.mirroringTab then return end
+                    view.tab = id
+                    applyTab(view)
+                    if view.planStack ~= nil then BBB:RefreshLogisticsSection(sectionId) end
+                end,
+            })
+            view.mirroringTab = nil
+            view.tabs = container.tabs
+        end
+        local body = UI.Frame(stack, {})
+        container.body, view.body = body, body
+        local plan = UI.Stack(body, {
+            gap = "sm",
+            point = { { "TOPLEFT", body, "TOPLEFT", 0, 0 },
+                { "BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0 } },
+        })
+        container.planPane, view.planStack = plan, plan
+        planParent = plan or body
+        searchParent, searchPoint = tabRow, { "RIGHT", tabRow, "RIGHT", 0, 0 }
+    end
+
     -- The banner: one state sentence (two lines at most), empty and taking no room
     -- while the section is ready. A block rather than a state view because five of
     -- the nine states leave the list on screen, and a state view would have hid it.
-    container.banner = UI.TextBlock(stack, { maxLines = 2, font = "body", color = "text.mid" })
+    container.banner = UI.TextBlock(planParent, { maxLines = 2, font = "body",
+        color = "text.mid" })
     view.banner = container.banner
 
     -- WHO SIZES THE LIST. In every section but Mail it is the stack's FILL child, and
@@ -4007,10 +4490,10 @@ local function buildSection(self, sectionId, container, win)
     -- supersedes a follow the list armed on an older size. Mail's plan list is a
     -- fixed-height child the stack sizes with SetHeight alone, and hears that size by
     -- following its frame.
-    container.list = UI.List(stack, {
+    container.list = UI.List(planParent, {
         height = 160, sectionId = sectionId,
-        search = true, searchParent = titleRow, searchWidth = SEARCH_WIDTH,
-        searchPoint = { "RIGHT", titleRow, "RIGHT", 0, 0 },
+        search = true, searchParent = searchParent, searchWidth = SEARCH_WIDTH,
+        searchPoint = searchPoint,
         -- The list announces a selection by handing back ITSELF (UI/List.lua's
         -- `announceSelection`), so the ids are read off it rather than expected as
         -- an argument — and they are ORDINALS, which the provider maps back to the
@@ -4050,24 +4533,26 @@ local function buildSection(self, sectionId, container, win)
         end
     end
 
+    -- The counts run to the search box where it shares the title row, and to the
+    -- row's own end where a tab row carries it.
+    local metaRight = (not tabbed) and container.list and container.list.search or nil
     container.meta = UI.Label(titleRow, {
         font = "small", color = "text.mid", justify = "RIGHT",
         point = { { "LEFT", container.heading or titleRow,
                 container.heading and "RIGHT" or "LEFT", META_GAP, 0 },
-            { "RIGHT", container.list and container.list.search or titleRow,
-                container.list and container.list.search and "LEFT" or "RIGHT",
-                -META_GAP, 0 } },
+            { "RIGHT", metaRight or titleRow, metaRight and "LEFT" or "RIGHT",
+                metaRight and -META_GAP or 0, 0 } },
     })
     view.meta = container.meta
 
     if sectionId ~= "warehouse" then
-        container.detail = buildDetail(stack)
+        container.detail = buildDetail(planParent)
         view.detail = container.detail
         if view.detail then clearDetail(view) end
     else
         -- The warehouse carries no money on the wire, so its row has no detail pane;
         -- the note line says what the last sync saw of the move's two ends.
-        container.note = UI.TextBlock(stack, { maxLines = 1, font = "small",
+        container.note = UI.TextBlock(planParent, { maxLines = 2, font = "small",
             color = "text.mid" })
         view.note = container.note
     end
@@ -4082,7 +4567,7 @@ local function buildSection(self, sectionId, container, win)
     end
 
     -- The action bar, at the foot.
-    container.bar = UI.ActionBar(stack, { family = familyOf(sectionId, nil) })
+    container.bar = UI.ActionBar(planParent, { family = familyOf(sectionId, nil) })
     view.bar = container.bar
     if view.bar ~= nil then
         local slots = view.bar.slots
@@ -4153,12 +4638,33 @@ local function buildSection(self, sectionId, container, win)
             mailSplit(view, frame:Height())
             return baseReflow(frame)
         end
+    elseif tabbed then
+        -- The title row and the tab row take their own heights; the body takes the
+        -- rest, and inside it the plan pane stacks exactly as an untabbed section does.
+        stack:Remove(container.banner)
+        stack:Add(container.tabRow, { height = TAB_ROW_HEIGHT })
+        stack:Add(container.body, { fill = true, min = LIST_MIN + 2 * TITLE_HEIGHT })
+        local plan = view.planStack
+        if plan ~= nil then
+            plan:Add(container.banner, { measure = true })
+            plan:Add(container.list, { fill = true, min = LIST_MIN })
+            if container.detail then plan:Add(container.detail, { measure = true }) end
+            if container.note then plan:Add(container.note, { measure = true }) end
+            if container.bar then plan:Add(container.bar, { measure = true }) end
+        end
+        -- The local tab, built by the file that owns it. It reads the player's own
+        -- store; a build without that file simply has no second tab to show.
+        local pane = ask(self, tabbed.builder, container.body, {
+            tabRow = container.tabRow,
+            onChange = function() BBB:RefreshLogisticsSection(sectionId) end,
+        })
+        container.localPane, view.localPane = pane, pane
     else
         stack:Add(container.list, { fill = true, min = LIST_MIN })
         if container.detail then stack:Add(container.detail, { measure = true }) end
         if container.note then stack:Add(container.note, { measure = true }) end
     end
-    if container.bar then stack:Add(container.bar, { measure = true }) end
+    if container.bar and not tabbed then stack:Add(container.bar, { measure = true }) end
 
     view.provider = makeProvider(sectionId)
     ensureObserveListener()

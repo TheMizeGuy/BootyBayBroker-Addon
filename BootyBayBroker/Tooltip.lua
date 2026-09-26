@@ -175,48 +175,17 @@ local function tooltipItemId(tooltip)
     return itemIdFromLink(link)
 end
 
+-- A continuous row's ticking age, in the ONE wording every surface shares: the
+-- sentence lives in Bridge.lua (`BBB:PriceAgeText`, hoisted from here on
+-- 2026-09-25 so the in-game menus say it exactly as this row does). One query table,
+-- refilled per call rather than built per call, because this runs once a second for
+-- as long as a continuous tooltip is up.
+local ageQuery = { source = "continuous" }
+
 local function itemAgeText(stamp, fromScan)
-    local unknown
-    if fromScan then
-        unknown = label("TOOLTIP_FOREVER_SCAN_ITEM_AGE_UNKNOWN", "from your scan · last scanned unknown")
-    else
-        unknown = label("TOOLTIP_FOREVER_ITEM_AGE_UNKNOWN", "last scanned unknown")
-    end
-    local now = BBB:ServerNow()
-    if type(now) ~= "number" or now ~= now or now <= 0 then return unknown, false end
-    if type(stamp) ~= "number" or stamp ~= stamp or stamp <= 0 or stamp >= 2 ^ 53
-        or stamp ~= math.floor(stamp) or stamp > now
-    then
-        return unknown, false
-    end
-    -- Continuous rows never expire, so an observation of a rarely listed item can be
-    -- days or weeks old: past a day the age counts days and hours, past an hour
-    -- hours and minutes, and seconds only under an hour, where they still tick.
-    --
-    -- Each count is written in the CLIENT's own one-letter unit (#164) through
-    -- Constants.lua's BBB.DurationUnitText — "3 d 2 h" on enUS, "3 j 2 h" on frFR,
-    -- "3 д. 2 ч." on ruRU — rather than in English letters on every client.
-    local seconds = math.floor(now - stamp)
-    local days = math.floor(seconds / 86400)
-    local hours = math.floor(seconds / 3600)
-    local minutes = math.floor((seconds % 3600) / 60)
-    local remainder = seconds % 60
-    local unit = BBB.DurationUnitText
-    local age
-    if days > 0 then
-        age = unit("day", days) .. " " .. unit("hour", hours % 24)
-    elseif hours > 0 then
-        age = unit("hour", hours) .. " " .. unit("minute", minutes)
-    elseif minutes > 0 then
-        age = unit("minute", minutes) .. " " .. unit("second", remainder)
-    else
-        age = unit("second", remainder)
-    end
-    if fromScan then
-        return BBB.FormatLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE",
-            "from your scan · last scanned %s ago", age), true
-    end
-    return BBB.FormatLabel("TOOLTIP_FOREVER_ITEM_AGE", "last scanned %s ago", age), true
+    ageQuery.asOf = stamp
+    ageQuery.fromScan = fromScan and true or false
+    return BBB:PriceAgeText(ageQuery)
 end
 
 local function displayedItemId(tooltip)

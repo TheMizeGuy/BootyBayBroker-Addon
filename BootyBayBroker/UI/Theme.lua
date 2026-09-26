@@ -289,12 +289,16 @@ end
 -- tokens, two faces: the text face for everything a player reads as prose, and the
 -- client's number face for right-aligned numeric columns, which keeps a money
 -- string inside its column at every UI scale in range.
-local SIZES = { title = 16, head = 13, body = 12, small = 11 }
+-- `display` is the headline-figure step (the Dashboard's KPI strip, owner 2026-09-25:
+-- "needs a huge quality upgrade"): one number a player reads at a glance, larger than
+-- any title, and only ever in the number face (`numLarge` below).
+local SIZES = { title = 16, head = 13, body = 12, small = 11, display = 18 }
 
 -- The step ladder the legible-size floor climbs. head is the ceiling: raising past
--- it would start rewriting the layout rather than rescuing the text, and title is
--- already above the floor wherever head is.
-local STEP_UP = { small = "body", body = "head", head = "head", title = "title" }
+-- it would start rewriting the layout rather than rescuing the text, and title and
+-- display are already above the floor wherever head is.
+local STEP_UP = { small = "body", body = "head", head = "head", title = "title",
+    display = "display" }
 
 -- THE FLOOR IS IN PHYSICAL PIXELS (A8-15). It used to compare UI units against 8,
 -- which ignores the display: at the minimum UI scale 0.65 every small, body and num
@@ -323,6 +327,10 @@ local FONTS = {
         objects = { "GameFontHighlightSmall", "GameFontHighlight", "GameFontNormal" } },
     num   = { step = "body",  face = NUM_FACE,
         objects = { "NumberFontNormal", "GameFontNormal" } },
+    -- The headline figure: the number face at the display step, so a balance in the
+    -- KPI strip reads in the same digits as every money column under it.
+    numLarge = { step = "display", face = NUM_FACE,
+        objects = { "NumberFontNormalLarge", "NumberFontNormal", "GameFontNormal" } },
 }
 
 local DEFAULT_FONT_TOKEN = "body"

@@ -875,6 +875,14 @@ local PROBES = {
     { system = "vendor", kind = "function", name = "GetMerchantItemMaxStack",
         global = "GetMerchantItemMaxStack" },
     { system = "vendor", kind = "function", name = "GetNumBuybackItems", global = "GetNumBuybackItems" },
+    -- The vendor history's readings (VendorHistory.lua): the buyback list it diffs to
+    -- see what a sale was and what came back, and the merchant's own item links it
+    -- keeps sell prices from. Each is feature-detected there; these rows record which
+    -- of them a client publishes.
+    { system = "vendor", kind = "function", name = "GetBuybackItemInfo", global = "GetBuybackItemInfo" },
+    { system = "vendor", kind = "member", name = "C_MerchantFrame.GetBuybackItemID",
+        ns = "C_MerchantFrame", member = "GetBuybackItemID" },
+    { system = "vendor", kind = "function", name = "GetMerchantItemLink", global = "GetMerchantItemLink" },
     { system = "vendor", kind = "member", name = "C_MerchantFrame.GetNumJunkItems",
         ns = "C_MerchantFrame", member = "GetNumJunkItems" },
     { system = "vendor", kind = "member", name = "C_MerchantFrame.IsSellAllJunkEnabled",
@@ -890,6 +898,8 @@ local PROBES = {
         expect = 10, source = "API_GetMerchantItemInfo" },
     { system = "vendor", kind = "frame", name = "MerchantFrame", global = "MerchantFrame" },
     { system = "vendor", kind = "event", name = "MERCHANT_SHOW" },
+    { system = "vendor", kind = "event", name = "MERCHANT_UPDATE" },
+    { system = "vendor", kind = "event", name = "MERCHANT_CLOSED" },
 
     -- ── The five RESOLVED read-outs the in-client checklist depends on ──────
     --

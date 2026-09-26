@@ -64,7 +64,14 @@
 -- CAPTURE IS CONSENTED, unlike the ledger's. The ledger captures locally always
 -- because the in-game Ledger tab reads those rows; nothing in game reads this
 -- store, so there is no local surface to keep working and no reason to hold data
--- the player did not agree to share. Lane off ⇒ no capture at all.
+-- the player did not agree to share. Lane off ⇒ no capture HERE at all.
+--
+-- THE CRAFTING MENU'S OWN INDEX IS A DIFFERENT STORE (owner 2026-09-25, the in-game
+-- local-first overhaul). The panel listener below also hands every window edge to
+-- CraftQueue.lua (`BBB:CraftKnownCapture`), which keeps `craftKnown` — the recipe
+-- keys the in-game Recipes tab lists — whatever this lane's consent says, the way
+-- the ledger keeps its rows. That store is local only: the helper never reads it and
+-- nothing in this file's drain touches it.
 
 local ADDON_NAME, BBB = ...
 
@@ -209,18 +216,12 @@ function BBB:ProfessionsSyncAllowed()
     return ok and generation ~= nil
 end
 
--- Said ONCE per session, when a profession panel opens on an install whose lane is
--- closed. Once, because the alternative is a chat line every time the player opens
--- a crafting window, which is how a true sentence becomes noise the player mutes.
-local consentNoticeSaid = false
-
-local function noticeLaneClosed(self)
-    if consentNoticeSaid or not self.Print then return end
-    consentNoticeSaid = true
-    self:Print(BBB.LocaleLabel("CMD_PROFESSIONS_NO_CONSENT",
-        "your profession recipes are not being shared — turn profession sync on in"
-        .. " the desktop app to use the crafting queue"))
-end
+-- A CLOSED LANE SAYS NOTHING. This used to print, once a session, that the recipes
+-- were not being shared and that the crafting queue needed profession sync — which
+-- stopped being true when the in-game crafting menu started working on its own (owner
+-- 2026-09-25), and which is the "your data goes to the website" copy the owner ruled
+-- off every in-game surface the same day: that disclosure lives at sign-up and
+-- consent only.
 
 -- ── Reading the client without trusting it ──────────────────────────────────
 
@@ -923,6 +924,15 @@ local function legacySample()
     end
     tokens[#tokens + 1] = tostring(rows)
     return { key = table.concat(tokens, "|"), readable = readable, filtered = filtered }
+end
+
+--- The legacy window's view as this file samples it — `{ key, readable, filtered }` —
+--- for the crafting menu's own known-recipe walk (CraftQueue.lua), which applies the
+--- same rule to its own index: only an unfiltered, readable view that did not move
+--- under the walk may REPLACE what a line holds. One sampler, so the two stores
+--- cannot disagree about what "the player filtered the window" means. Reads only.
+function BBB:ProfessionsLegacyViewSample()
+    return legacySample()
 end
 
 -- ── The paced sweep ─────────────────────────────────────────────────────────
@@ -1736,17 +1746,21 @@ function BBB:InitProfessions()
     end
 end
 
---- A profession window said something. Capture, or explain the closed lane once.
+--- A profession window said something. The crafting menu's own index first, then
+--- this lane's capture where it is consented.
 ---
 --- THREE ROUTES, because a walk in flight makes the same event mean something
 --- different: a window that closed ends the walk with what it has, a list that
 --- moved makes it start again (bounded), and anything else on an idle client is a
 --- fresh observation.
 function BBB:OnProfessionsPanelEvent(event)
-    if not self:ProfessionsSyncAllowed() then
-        noticeLaneClosed(self)
-        return
+    -- The in-game menu's index, whatever this lane's consent says (the header's last
+    -- paragraph). Feature-detected and contained: a raise there must not cost this
+    -- lane its capture.
+    if type(self.CraftKnownCapture) == "function" then
+        pcall(self.CraftKnownCapture, self, event)
     end
+    if not self:ProfessionsSyncAllowed() then return end
     if event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then
         closeSweep(activeSweep)
         return

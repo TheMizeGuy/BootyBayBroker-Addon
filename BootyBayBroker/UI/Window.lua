@@ -253,6 +253,15 @@ local TEXT = {
             "this version of WoW has no Escape list, so the Close button is the only"
             .. " way out.")
     end,
+    -- The Auctioning panel: the posting rules live on the Auctioning section, and
+    -- this is the Settings door to them (UI/Auctioning.lua `AuctioningToggleRules`).
+    auctioning = function() return label("UI_NAV_AUCTIONING", "Auctioning") end,
+    auctioningNote = function()
+        return label("AUC_SETTINGS_NOTE",
+            "How your items are posted: the undercut, the limits you accept and the"
+            .. " duration.")
+    end,
+    auctioningRules = function() return label("AUC_RULES_OPEN", "Posting rules") end,
 }
 
 -- The twelve ids in nav order, and the closed set a stored `section` is checked
@@ -1247,6 +1256,24 @@ function UI.SetSectionHeldByDock(id, held)
     return flag
 end
 
+-- What a section's nav badge says, READ-ONLY: `state, count` exactly as the sidebar
+-- would draw them, or nil for a section with nothing to say (or none registered).
+-- The Dashboard's to-do card reads every section through here, so the card and the
+-- badges beside the section names can never disagree (the overhaul spec's
+-- dashboard map). It builds no badge, touches no row and needs no open window; a
+-- section the shell pins `unsupported` answers nothing, the rule refreshBadge keeps.
+function UI.SectionBadgeState(id)
+    if type(id) ~= "string" or not SECTION_SET[id] then return nil end
+    local entry = sectionEntries[id]
+    if entry == nil or type(entry.badge) ~= "function" then return nil end
+    if window ~= nil and shownVariant(sectionRecord(window, id, false)) == "unsupported" then
+        return nil
+    end
+    local ok, state, count = pcall(entry.badge)
+    if not ok or type(state) ~= "string" then return nil end
+    return state, tonumber(count)
+end
+
 -- A section's own count or state changed without a selection changing. No timer
 -- polls for this: the section that knows says so.
 function UI.RefreshSectionBadge(id)
@@ -1804,6 +1831,37 @@ local function layoutWindowPanel(section, width)
     return y + pad
 end
 
+-- The Auctioning panel: its heading, one sentence and the press that opens the
+-- posting rules where they are edited.
+local function layoutAuctioningPanel(section, width)
+    local panel = section.auctioning
+    local pad = themeSpace("md", 8)
+    local gapY = themeSpace("sm", 4)
+    local rowH = themeRow("nav", 24)
+    local y = pad
+    placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
+    y = y + rowH
+    local note = panel.note
+    if note then
+        note:SetTextWidth(width - 2 * pad)
+        call(note, "ClearAllPoints")
+        call(note, "SetPoint", "TOPLEFT", panel, "TOPLEFT", pad, -y)
+        call(note, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -pad, -y)
+        local h = note:ContentHeight()
+        if h > 0 then y = y + h + gapY end
+    end
+    local open = panel.rules
+    if open then
+        local caption = open.glyph and UI.TextWidth(open.glyph, 0) or 0
+        local w = math.ceil(caption + 2 * pad)
+        if w < 140 then w = 140 end
+        call(open, "SetWidth", w)
+        placeAt(open, "LEFT", panel, pad, y + rowH / 2)
+        y = y + rowH
+    end
+    return y + pad
+end
+
 -- The help lines, in the order they read. The last three are statements about THIS
 -- client and exist only while true.
 local HELP_LINES = { "ah", "slash", "binding", "probe", "noEscape", "noMinimap", "themeNotes" }
@@ -1936,6 +1994,39 @@ local function buildSettings(win, host)
         onClick = function() win:ResetPosition() end,
     })
 
+    -- ── The Auctioning panel: the door to the posting rules. The rules are
+    -- edited in ONE place, the Auctioning section's own panel, which reads and
+    -- writes them through the lane; this press opens the section with them open,
+    -- rather than a second copy of eight controls that could disagree with it.
+    local auctioning = titledPanel(canvas, TEXT.auctioning)
+    if auctioning then
+        auctioning.note = sentence(auctioning, TEXT.auctioningNote, "text.mid")
+        auctioning.rules = UI.Button(auctioning, {
+            kind = "secondary", width = 140, height = UI.WINDOW_HIT_TARGET,
+            onClick = function()
+                -- Both calls guarded alike: a raise in the section switch must not
+                -- take the rules panel's own open down with it, and the click's
+                -- script is not wrapped for us.
+                if type(win.Select) == "function" then
+                    pcall(win.Select, win, "auctioning", true)
+                end
+                if type(BBB.AuctioningToggleRules) == "function" then
+                    pcall(BBB.AuctioningToggleRules, BBB, true)
+                end
+            end,
+        })
+        if auctioning.rules then
+            auctioning.rules.glyph = UI.Label(auctioning.rules, {
+                font = "body", color = "text.hi", justify = "CENTER",
+                point = { "CENTER", auctioning.rules, "CENTER", 0, 0 },
+            })
+            if auctioning.rules.glyph then
+                auctioning.rules.glyph:SetResolver(TEXT.auctioningRules)
+            end
+        end
+    end
+    section.auctioning = auctioning
+
     -- ── The help panel: how to reach this window, and what this client does
     -- without. Every line is a locale key, because a shell that wrote a literal here
     -- would be a shell nobody could translate.
@@ -1958,6 +2049,12 @@ local function buildSettings(win, host)
     -- width the section is laid out at.
     function panel:ContentHeight() return layoutWindowPanel(section, settingsWidth(section)) end
     section:Add(panel, { measure = true })
+    if auctioning then
+        function auctioning:ContentHeight()
+            return layoutAuctioningPanel(section, settingsWidth(section))
+        end
+        section:Add(auctioning, { measure = true })
+    end
     if help then
         function help:ContentHeight() return layoutHelpPanel(section, settingsWidth(section)) end
         section:Add(help, { measure = true })

@@ -1475,13 +1475,6 @@ L["CMD_TASKS_COVERAGE_PARTIAL"] = "partly seen"
 L["CMD_TASKS_COVERAGE_NOT_OBSERVED"] = "not seen yet"
 L["CMD_TASKS_COVERAGE_UNSUPPORTED"] = "the game does not offer it"
 
--- The professions lane's one player-facing sentence (Professions.lua). Said once
--- per session, when a profession window opens on an install whose lane is closed —
--- and it names what the sharing BUYS rather than merely reporting a switch, because
--- a player who does not want the crafting queue has no reason to act on it.
-L["CMD_PROFESSIONS_NO_CONSENT"] = "your profession recipes are not being shared —"
-    .. " turn profession sync on in the desktop app to use the crafting queue"
-
 -- /bbb autoscan. COLON-LESS, and deliberately not harmonized onto the promoted
 -- BBB:AutoscanStateText the panel and /bbb status render: that one is the STATUS
 -- spelling of a state, while this is a confirmation of a CHANGE and says more than
@@ -2793,8 +2786,8 @@ L["LOGISTICS_OUTCOME_NOT_SOLD"] =
 --
 -- Four render states and one closed status vocabulary. The two sentences that carry
 -- no number at all are the load-bearing ones: SHOP_PICK_A_TASK (under the idle view's
--- SHOP_PICK_TITLE) and SHOP_NO_TASKS (on the list's own empty view) are what the
--- surface says when nothing is selected, and
+-- SHOP_PICK_TITLE) and the empty list's own sentences (SHOP_EMPTY_*, in the overhaul
+-- block below) are what the surface says when nothing is selected, and
 -- docs/workflow-plans-design.md section 4.2 property 2 is why there is no figure
 -- beside them — with no validated in-flight task there is nothing to attribute one
 -- to. SHOP_NOT_SEARCHED is the same fence one step in: a task the player has
@@ -2807,7 +2800,6 @@ L["LOGISTICS_OUTCOME_NOT_SOLD"] =
 -- real money.
 L["SHOP_PICK_TITLE"] = "Nothing selected"
 L["SHOP_PICK_A_TASK"] = "pick a task in the list to work it."
-L["SHOP_NO_TASKS"] = "no buy tasks for this realm and this character."
 L["SHOP_SEARCH"] = "Search this item"
 L["SHOP_COL_EACH"] = "Each"
 L["SHOP_COL_TOTAL"] = "Total"
@@ -3151,8 +3143,6 @@ L["CRAFT_BOM_SHORT_ENTRY"] = "%d × %s"
 L["CRAFT_BOM_MATS_UNREADABLE"] = "the game did not list what this takes."
 L["CRAFT_BOM_NO_SELECTION"] = "select a recipe to see what it takes."
 L["CRAFT_BOM_SHOP"] = "Shop this"
-L["CRAFT_BOM_SHOP_NONE"] =
-    "select a recipe that is short something on your shopping list."
 -- The LOCAL craft lane (spec 05 §9.3): a quantity stepper and a Craft next button
 -- over the client's own list, with no plan behind either. `CRAFT_BOM_MAKE_CAPPED`
 -- is the honest half of the pair — one confirmation performs one batch and nothing
@@ -3297,29 +3287,13 @@ L["CMD_LEDGER_LANE_OFF"] = "transaction recording is switched off, so nothing ne
 -- its failure once, by the name the nav row and `/bbb ledger` give it. Short enough
 -- for one line in the Dashboard's narrow column.
 L["CMD_LEDGER_UNREADABLE"] = "this character's ledger could not be read."
--- The dashboard's four readings. Each absence is its own sentence rather than a
--- zero, for the reason the section states beside its own blocks: a `0` here would
--- be this addon claiming the player has no gold, no history and no listings.
+-- The dashboard's readings, printed from the model the window paints. Each absence is
+-- its own sentence rather than a zero: a `0` here would be this addon claiming the
+-- player has no gold and no listings.
 L["CMD_DASHBOARD_GOLD"] = "gold: %s across %d character(s) on this game version"
-L["CMD_DASHBOARD_GOLD_NO_TOTAL"] =
-    "gold: %d character(s) recorded, none of them on this game version"
 L["CMD_DASHBOARD_GOLD_NONE"] = "gold: no character has been recorded on this computer yet."
-L["CMD_DASHBOARD_GRAPH"] = "gold graph: %d column(s) drawn"
-L["CMD_DASHBOARD_GRAPH_NONE"] = "gold graph: nothing drawn yet — it fills as this"
-    .. " character's balance changes."
-L["CMD_DASHBOARD_NET"] = "daily net: %d day(s) recorded"
-L["CMD_DASHBOARD_NET_NONE"] = "daily net: not recorded yet — it arrives with your first"
-    .. " transactions."
 L["CMD_DASHBOARD_AUCTIONS"] = "your auctions: %d listed, %s asked in total"
 L["CMD_DASHBOARD_AUCTIONS_CLIENT"] = "your auctions: not tracked here."
-L["CMD_DASHBOARD_AUCTIONS_CONSENT"] = "your auctions: tracking is off — turn character"
-    .. " sharing on in the desktop app."
--- The absence that names no switch, and it has to be its own line rather than the
--- consent one: on a realm whose game version and region carry no character lane the
--- toggle above is already on and cannot open anything, so pointing at it is a false
--- instruction. Both axes are named because either closes the lane by itself.
-L["CMD_DASHBOARD_AUCTIONS_UNSUPPORTED"] = "your auctions: this game version and region"
-    .. " have no auction lane, and no setting opens it."
 L["CMD_DASHBOARD_AUCTIONS_PENDING"] = "your auctions: nothing has been read from your"
     .. " auction house yet — open it once."
 L["CMD_DASHBOARD_UNBUILT"] = "the dashboard could not be built here, so there is"
@@ -3436,46 +3410,15 @@ L["UI_LEDGER_EMPTY_FILTER"] = "no row in this range matches the search."
 L["UI_LEDGER_EMPTY_NEXT"] = "sales, purchases and posts appear here as the game"
     .. " reports them."
 
--- ── The Dashboard's gold graph and net trend (addon/UI/ViewDashboard.lua) ───
+-- ── The Dashboard's ranges and dates (addon/UI/ViewDashboard.lua) ───────────
 --
--- The player's OWN balance over time, so the vocabulary is plain money language and
--- the scope sentence is the first thing it says: a per-character SavedVariables file
--- carries one character plus whatever a rotation left behind, so the in-game figure
--- is this character's. It says whose the figure is and not where an account-wide
--- history lives (owner 2026-09-25: the player learns that when they sign up).
---
--- The carry rider states a RULE rather than a count. A character with no reading in
--- a bucket keeps contributing its last one for a bounded number of buckets and then
--- leaves the total altogether, and those columns are drawn faint — a graph that
--- dropped a quiet alt without saying so would show a balance collapsing on a day
--- nothing happened.
-L["UI_DASH_GOLD_TITLE"] = "Your gold"
-L["UI_DASH_SCOPE"] = "this character's own balance, kept on this computer."
--- Its sibling for the closed shape, a realm with no character lane: a lane status,
--- as /bbb characters says it, and not a note about where data goes. The closed axis
--- is the REGION on every client a shipped
--- manifest loads (a Retail client outside US/EU/KR/TW, a plain-Era realm): its game
--- version uploads somewhere, so blaming the game version sends the player looking at
--- the wrong thing. The game-version twin this line had answered only a 3.x or 4.x
--- build and went with those retired manifests (Wrath's on 2026-09-24, owner: China
--- only, not supported).
-L["UI_DASH_SCOPE_LOCAL_REGION"] = "this character's own balance, kept on this computer. This"
-    .. " realm's region uploads nothing."
+-- The four range chips that drive the whole page (owner 2026-09-25: "it should have
+-- 1d 3d 7d and 30d"). The page's other words are in the overhaul block at the end of
+-- this file.
 L["UI_DASH_RANGE_1D"] = "1 day"
 L["UI_DASH_RANGE_3D"] = "3 days"
 L["UI_DASH_RANGE_7D"] = "7 days"
 L["UI_DASH_RANGE_30D"] = "30 days"
-L["UI_DASH_CARRY"] = "a character with no reading in a bucket has its last one"
-    .. " carried forward for up to %d of them; those columns are drawn faint."
--- The word beside the chart's axis figure when that figure is a LOSS: the figure is
--- written as a magnitude and this word carries its sign. It sits in a 40-unit column
--- beside the money, so one short word ("Minus", "perte").
-L["UI_DASH_AXIS_DOWN"] = "down"
-L["UI_DASH_GOLD_EMPTY"] = "gold history is not recorded yet — the series fills as"
-    .. " this character's balance changes."
-L["UI_DASH_NET_TITLE"] = "Your net, day by day"
-L["UI_DASH_NET_EMPTY"] = "a daily net is not recorded yet — it arrives with the"
-    .. " ledger summary."
 -- A day bar that is a UTC day rather than the player's own says so beside its date:
 -- the daily net is bucketed on the UTC day, and a bare date would put an evening
 -- sale in the Americas on the next day's bar with nothing to say why.
@@ -3520,13 +3463,11 @@ L["UI_DASH_DATE_DEC"] = "Dec %s"
 -- for one refusal is how a player comes to believe two of them are different
 -- states, so the surfaces read those lanes' own accessors instead.
 L["AUC_PANE_MY_AUCTIONS"] = "My auctions"
-L["AUC_PANE_POST_QUEUE"] = "Post queue"
 L["AUC_MY_EMPTY"] = "you have nothing posted on this realm."
 L["AUC_MY_AH_CLOSED"] = "open the auction house to see your own listings."
 L["AUC_STATE_READING"] = "reading your auctions."
 -- The post queue's own states.
 L["AUC_STATE_AH_CLOSED"] = "open the auction house to work this list."
-L["AUC_STATE_PLAN_STALE"] = "no posting task for this character yet — build one on bootybaybroker.com."
 L["AUC_STATE_WRONG_SCOPE"] = "these posting tasks belong to another character or realm."
 L["AUC_STATE_ADAPTER_DISABLED"] = "posting is switched off."
 L["AUC_STATE_ADAPTER_UNSUPPORTED"] = "the game will not let an addon post for you — post in the auction house's own window and this list follows along."
@@ -3540,7 +3481,6 @@ L["AUC_STATE_REPRICE"] = "re-checking the price."
 L["AUC_STATE_DIFF"] = "something changed — check the difference."
 -- The queue before its build: the lane builds only when the player presses for it,
 -- so an empty queue beside a plan is one nobody has priced yet.
-L["AUC_STATE_NOTHING_TO_DO"] = "nothing is queued yet — build the queue to price your posting tasks."
 L["AUC_STATE_ALL_BLOCKED"] = "nothing here can be posted right now — each row says why."
 -- The four words one of the player's OWN listings carries. `undercut` and `lowest`
 -- come from the current cancel-scan run alone; `expiring` is the listing's own
@@ -3575,7 +3515,6 @@ L["AUC_TIME_VERY_LONG"] = "over %d h"
 -- The presses. "Post next" and "Cancel next" are the shared confirmation catalog's
 -- (UI/Widgets.lua) and "Rescan"/"Skip" the shared button catalog's; only the words
 -- neither of them owns live here.
-L["AUC_BUILD_QUEUE"] = "Build the queue"
 -- The client's own second press: an ACTION caption, because it lists the auction the
 -- player already confirmed; the state line beside it says why it is needed.
 L["AUC_CONFIRM_CLIENT"] = "Confirm the post"
@@ -3600,7 +3539,6 @@ L["AUC_DEPOSIT_AT_STAGING"] = "deposit shown at staging"
 -- The cancel-scan section's own sentences.
 L["AUC_CANCEL_TITLE"] = "Cancel scan"
 L["AUC_CANCEL_NOTHING"] = "nothing of yours is undercut on this list."
-L["AUC_CANCEL_NO_PLAN"] = "no cancel task for this character yet — build one on bootybaybroker.com."
 L["AUC_CANCEL_WRONG_SCOPE"] = "these cancel tasks belong to another character or realm."
 L["AUC_CANCEL_PICK"] = "pick a listing on the left to cancel it."
 -- The sweep's own line, short enough for the compact dock's one-line state sentence
@@ -3619,79 +3557,27 @@ L["AUC_VERDICT_AT_FLOOR"] = "at your floor"
 L["AUC_VERDICT_NOT_EXPIRING"] = "not expiring"
 L["AUC_VERDICT_UNCHECKED"] = "not checked"
 
--- The Dashboard's six status blocks (ES-LED-25, spec 06 §9.8).
+-- The Dashboard's cards that keep their earlier words (addon/UI/ViewDashboard.lua).
 --
--- FOUR ABSENCES, FOUR SENTENCES, AND NEVER A ZERO. `auctions are not tracked in
--- this version of WoW` is a file that is not in this flavour's TOC; `this game version and
--- region have no auction lane` is a client whose realm the characters lane does not
--- serve, where the consent switch is already on and changes nothing; `auction
--- tracking is off for this character` is a consent the player can change; `nothing
--- has been read from your auction house yet` is a capture that has not happened. A
--- `0` under any of them would be this addon claiming the player has no listings,
--- which is a fact it does not have. The same rule runs through the roster, the
--- rollup and the trend.
---
--- The roster block is ACCOUNT-WIDE and the gold graph above it is not: the roster
--- reads the account file every collector writes, while the series lives in the
--- per-character file. `UI_DASH_SCOPE` above says whose the GRAPH is; this scope line
--- says what the LIST covers, and the two must not be merged.
-L["UI_DASH_ROSTER_TITLE"] = "Gold across characters"
-L["UI_DASH_ROSTER_SCOPE"] = "every character this computer holds a record for; the"
-    .. " total below counts the ones on this game version."
-L["UI_DASH_ROSTER_EMPTY"] = "no character has been recorded on this computer yet."
-L["UI_DASH_ROSTER_TOTAL"] = "This game version"
+-- TWO ABSENCES, TWO SENTENCES, AND NEVER A ZERO. `auctions are not tracked in this
+-- version of WoW` is a client that publishes no owned-auction read at all; `nothing
+-- has been read from your auction house yet` is a reading that has not happened. A
+-- `0` under either would be this addon claiming the player has no listings, which is
+-- a fact it does not have.
 L["UI_DASH_ROSTER_MORE"] = "… and %d more character(s)"
 L["UI_DASH_AUCTIONS_TITLE"] = "Your auctions"
--- The sum of the player's own listings' buyouts (cell 3 of each stored tuple): their
--- own asking prices, which nobody has paid, named in the auction house's own word.
+-- The sum of the player's own listings' buyouts: their own asking prices, which
+-- nobody has paid, named in the auction house's own word.
 L["UI_DASH_AUCTIONS_ASKED"] = "Total buyout"
 L["UI_DASH_AUCTIONS_NO_CLIENT"] = "auctions are not tracked in this version of WoW."
-L["UI_DASH_AUCTIONS_CONSENT_OFF"] = "auction tracking is off for this character —"
-    .. " turn character sharing on in the desktop app."
-L["UI_DASH_AUCTIONS_UNSUPPORTED"] = "this game version and region have no auction lane"
-    .. " — nothing is recorded here, and no setting opens it."
 L["UI_DASH_AUCTIONS_PENDING"] = "nothing has been read from your auction house yet"
     .. " — open it once."
-L["UI_DASH_ITEMS_TITLE"] = "Top items by net, last 7 days"
-L["UI_DASH_ITEMS_EMPTY"] = "no item of yours has moved in the last seven days."
 L["UI_DASH_RECENT_TITLE"] = "Recent sales and purchases"
-L["UI_DASH_RECENT_EMPTY"] = "nothing has been recorded on this character yet."
-L["UI_DASH_TASKS_TITLE"] = "Tasks waiting"
-L["UI_DASH_TASKS_COUNT"] = "%d task(s) on this device"
-L["UI_DASH_TASKS_NONE"] = "no task list is on this device — create one at"
-    .. " bootybaybroker.com."
-L["UI_DASH_TASKS_EXPIRED"] = "your task list has expired — the desktop app fetches"
-    .. " a fresh one."
-L["UI_DASH_TASKS_NO_CLOCK"] = "the game has not given a time yet, so the task list"
-    .. " cannot be shown."
-L["UI_DASH_SYNC_TITLE"] = "Sync and consent"
 -- Two spellings of one line: the deadline is a `date()` call away and a client with
 -- a stripped environment answers nothing, so the sequence stands on its own rather
 -- than beside the word "nil".
 L["UI_DASH_SYNC_PLAN"] = "task list #%d, good until %s"
 L["UI_DASH_SYNC_PLAN_PLAIN"] = "task list #%d"
-L["UI_DASH_SYNC_NO_PLAN"] = "no task list has been delivered."
-L["UI_DASH_SYNC_NO_APP"] = "the desktop app has not written to this install yet."
--- D-B.2's six consent lanes, each named once. The block reads each lane's own
--- predicate rather than re-deriving the policy, so these are labels and nothing else.
-L["UI_DASH_LANE_SCAN"] = "Auction scans"
-L["UI_DASH_LANE_CHARACTERS"] = "Characters"
-L["UI_DASH_LANE_BMAH"] = "Black market"
-L["UI_DASH_LANE_TASKS"] = "Task receipts"
-L["UI_DASH_LANE_LEDGER"] = "Transactions"
-L["UI_DASH_LANE_PROFESSIONS"] = "Professions"
--- Feature F2's local gold tier, which uploads nothing and is the lane that actually
--- records on plain Era and Hardcore. It had no row on a block titled
--- "Sync and consent", so that block could not describe those clients at all.
-L["UI_DASH_LANE_LOCAL_GOLD"] = "Gold on this computer"
-L["UI_DASH_LANE_ON"] = "on"
-L["UI_DASH_LANE_OFF"] = "off"
--- The third token, for a lane the player granted on a client with nowhere to send it.
--- `off` was a claim about their own setting, and it stood over a roster the same page
--- had just written.
-L["UI_DASH_LANE_NO_LANE"] = "no lane here"
-L["UI_DASH_SCAN_TITLE"] = "Last scan"
-L["UI_DASH_SCAN_NEVER"] = "this realm has not been scanned on this computer yet."
 
 -- ── The destroy family's write half (addon/DestroyAdapter.lua) ───────────────
 --
@@ -3794,6 +3680,517 @@ L["CMD_LOCATIONS_NONE"] = "no reading has been taken on this character yet."
 L["CMD_LOCATIONS_BLOCK"] = "%s: %s, %d rows%s, read %s"
 L["CMD_LOCATIONS_AMBIGUOUS"] = "%d ambiguous rows, %d keys%s"
 L["CMD_LOCATIONS_TRUNCATED"] = " (truncated)"
+
+-- ── The local-first foundation (owner 2026-09-25) ──────────────────────────
+--
+-- The strings Wave 0 of the in-game local-first overhaul ships
+-- (docs/superpowers/specs/2026-09-25-ingame-local-first-overhaul.md): the refusals
+-- the player's own shopping lists answer with (ShoppingLists.lua) — every one a
+-- sentence the player can act on in game, and none of them sends anyone to the
+-- website — the two sentences of the shared money box and item drop target
+-- (UI/Widgets.lua), and the two phrases `/bbb status` and the login line use for a
+-- menu cache the logout safety net dropped (Core.lua's droppedPhrase, beside the
+-- mailbox readings). `%d` is a count; the cap sentence's `%s` is an amount already
+-- written in the client's own coin marks, and the money box's `%s` an example amount
+-- in the same form.
+--
+-- THE FIVE MARKED BLOCKS BELOW are the overhaul's Wave 1, one per surface lane:
+-- shopping, auctioning, crafting, logistics (vendor and warehouse) and dashboard. A
+-- lane adds its keys INSIDE its own block and nowhere else, so five branches written
+-- in parallel merge without touching one line; every translation carries the same
+-- five markers in the same place, and test_locale_translations.lua holds each key to
+-- the block it has in this file.
+L["SHOP_LIST_REFUSE_STORE"] = "Your shopping lists could not be read, so nothing was changed."
+L["SHOP_LIST_REFUSE_LISTS_FULL"] = "You have %d shopping lists, the most this addon keeps. Delete one to make another."
+L["SHOP_LIST_REFUSE_LIST_FULL"] = "This list holds %d items, the most one list keeps. Start another list for the rest."
+L["SHOP_LIST_REFUSE_LINES_FULL"] = "Your lists hold %d items between them, the most this addon keeps. Remove some to add more."
+L["SHOP_LIST_REFUSE_NAME"] = "A list needs a name that is not too long and has no vertical bar in it."
+L["SHOP_LIST_REFUSE_NAME_TAKEN"] = "You already have a list with that name."
+L["SHOP_LIST_REFUSE_LIST_MISSING"] = "That list is gone; it may have been deleted."
+L["SHOP_LIST_REFUSE_LINE_MISSING"] = "That item is no longer on the list."
+L["SHOP_LIST_REFUSE_ITEM"] = "That is not an item a shopping list can hold."
+L["SHOP_LIST_REFUSE_QTY"] = "Enter a quantity from 1 to %d."
+L["SHOP_LIST_REFUSE_CAP"] = "Enter a max price above zero and no more than %s."
+L["SHOP_LIST_REFUSE_COUNT"] = "That purchase count could not be recorded."
+L["UI_MONEY_INPUT_INVALID"] = "That is not an amount this box can read. Type it like %s."
+L["UI_ITEM_DROP_PLACEHOLDER"] = "shift-click or drag an item here"
+L["SV_DROPPED_CACHE"] = "1 menu cache"
+L["SV_DROPPED_CACHES"] = "%d menu caches"
+
+
+-- ── overhaul: shopping ──
+--
+-- The player's own shopping lists, built and bought in game (UI/Shopping.lua, AHBuy.lua's
+-- local lane; owner 2026-09-25, "shopping lists should also be buildable in game").
+-- Every sentence says what to do IN GAME and none says a list goes anywhere: the lists
+-- stay on this computer. `%s` is a list or item name, an amount already written in the
+-- client's coin marks, or (SHOP_CAP_SET_AGE) a "3m ago" age; `%d` is a count, and
+-- SHOP_CAP_RATIO's `%d%%` a whole percentage.
+L["SHOP_BUY_LINE_DONE"] = "you have bought everything this line asks for — raise the quantity or reset what you bought"
+L["SHOP_BUY_LINE_REMOVED"] = "that item is no longer on your list, so nothing was bought"
+L["SHOP_BUY_LINE_CHANGED"] = "you changed this line — check the new numbers, then press again"
+L["SHOP_BUY_CAP_MISSING"] = "set a max price for this line first"
+L["SHOP_PICK_ALL_LISTS"] = "All lists"
+L["SHOP_PICK_SYNCED"] = "Synced lists"
+L["SHOP_PICK_ENTRY"] = "%s (%d)"
+L["SHOP_LIST_DEFAULT_NAME"] = "Shopping list"
+L["SHOP_LIST_NAME_PLACEHOLDER"] = "name the list"
+L["SHOP_LIST_DELETE_CONFIRM"] = "Delete %s and its %d items? Press Delete again to confirm."
+L["SHOP_ITEM_ADDED"] = "Added %s to %s."
+L["SHOP_LIST_COPIED"] = "Copied %d items to your list %s."
+L["SHOP_LIST_COPY_AT_HOUSE"] = "open the auction house to copy these lists; their items are read there."
+L["SHOP_LIST_COPY_NOTHING"] = "there is nothing on these lists left to buy."
+L["SHOP_LINE_ON_LIST"] = "on your list %s"
+L["SHOP_LINE_ALSO_ON"] = "also on %s"
+L["SHOP_EDIT_QTY"] = "Quantity"
+L["SHOP_EDIT_CAP"] = "Max price each"
+L["SHOP_EDIT_CAP_NONE"] = "none yet"
+L["SHOP_EDIT_CAP_INVALID"] = "type a price like %s, then press Enter."
+L["SHOP_MARKET_VALUE"] = "Market value"
+L["SHOP_LOWEST_BUYOUT"] = "Lowest buyout"
+L["SHOP_NO_MARKET_PRICE"] = "no market price for this item right now."
+L["SHOP_CAP_RATIO"] = "your max price is %d%% of market value"
+L["SHOP_CAP_BASIS_MANUAL"] = "your price"
+L["SHOP_CAP_BASIS_MARKET"] = "from market value"
+L["SHOP_CAP_BASIS_BUYOUT"] = "from lowest buyout"
+L["SHOP_CAP_SET_AGE"] = "%s · set %s"
+L["SHOP_EMPTY_NO_LISTS"] = "you have no shopping lists yet."
+L["SHOP_EMPTY_NO_LISTS_NEXT"] = "press New list, then drag an item onto it or shift-click one into the box above."
+L["SHOP_EMPTY_LIST"] = "nothing is on this list yet."
+L["SHOP_EMPTY_LIST_NEXT"] = "drag an item onto the list, or shift-click one into the box above it."
+L["SHOP_PICK_A_LINE"] = "pick an item on the list to set it up or buy it."
+L["SHOP_STATUS_NO_CAP"] = "no cap"
+L["SHOP_STATUS_BOUGHT"] = "bought"
+L["SHOP_LIST_NEW"] = "New list"
+L["SHOP_LIST_RENAME"] = "Rename"
+L["SHOP_LIST_DELETE"] = "Delete"
+L["SHOP_LIST_MOVE_UP"] = "Move up"
+L["SHOP_LIST_MOVE_DOWN"] = "Move down"
+L["SHOP_LIST_SAVE"] = "Save"
+L["SHOP_LIST_CANCEL"] = "Cancel"
+L["SHOP_LIST_COPY"] = "Copy to my lists"
+L["SHOP_USE_MARKET"] = "Use market value"
+L["SHOP_USE_BUYOUT"] = "Use lowest buyout"
+L["SHOP_RESET_BOUGHT"] = "Reset bought"
+L["SHOP_REMOVE_LINE"] = "Remove from list"
+L["SHOP_SLASH_ADD_USAGE"] = "Usage: /bbb shop add <item link or id> [quantity] [max price each, like 12g 40s]"
+L["SHOP_SLASH_ADDED"] = "Added %d of %s to your list %s."
+L["SHOP_SLASH_ADDED_CAP"] = "Added %d of %s to your list %s, at up to %s each."
+L["SHOP_SLASH_BAD_PRICE"] = "That max price could not be read. Type it like %s."
+L["SHOP_BUY_DRAFT"] = "press Enter to save your changes first"
+L["SHOP_CAP_BASIS_SYNCED"] = "from your synced list"
+L["SHOP_LIST_COPIED_NO_CAP"] = "%d of them came without a max price; set one before Buy next."
+L["SHOP_COL_MAX_PRICE"] = "Max price"
+L["SHOP_ROW_SYNCED"] = "synced"
+L["SHOP_LIST_COPIED_LISTS"] = "Copied %d items into %d new lists of yours."
+
+
+-- ── overhaul: auctioning ──
+L["AUC_PANE_POST_BAGS"] = "Post from your bags"
+L["AUC_STATE_BAGS_EMPTY"] = "nothing in your bags can be auctioned — carry something to sell and it shows up here."
+L["AUC_STATE_CHOOSE"] = "pick an item to check its live price, then post it."
+L["AUC_TITLE_CLOSED"] = "Auction house closed"
+L["AUC_ROW_CHECKING"] = "checking"
+L["AUC_ROW_NEEDS_PRICE"] = "needs price"
+L["AUC_COL_HAVE"] = "In bags"
+L["AUC_COL_SOURCE"] = "Price from"
+L["AUC_COL_DURATION"] = "Time"
+L["AUC_CHECK_PRICES"] = "Check live prices"
+L["AUC_STATUS_ITEMS"] = "%d items"
+L["AUC_SOURCE_AGE_UNKNOWN"] = "age unknown"
+L["AUC_SOURCE_FIXED"] = "your price"
+L["AUC_SOURCE_LIVE"] = "lowest listing · %s"
+L["AUC_SOURCE_LIVE_EMPTY"] = "nobody else is selling it · %s"
+L["AUC_SOURCE_BUYOUT"] = "under min buyout · %s"
+L["AUC_SOURCE_MARKET"] = "market value · %s"
+L["AUC_SOURCE_LAST"] = "last posted · %s"
+L["AUC_CHEAPER_WARNING"] = "a listing at %s each is cheaper"
+L["AUC_EDIT_PRICE"] = "Price"
+L["AUC_EDIT_PRICE_HINT"] = "type a price"
+L["AUC_EDIT_STACK"] = "Stack"
+L["AUC_EDIT_QUANTITY"] = "Quantity"
+L["AUC_EDIT_STACKS"] = "Stacks"
+L["AUC_EDIT_DURATION"] = "Duration"
+L["AUC_EDIT_RESET"] = "Use suggested"
+L["AUC_DURATION_SHORT"] = "Short"
+L["AUC_DURATION_MEDIUM"] = "Medium"
+L["AUC_DURATION_LONG"] = "Long"
+L["AUC_RULES_OPEN"] = "Posting rules"
+L["AUC_RULES_CLOSE"] = "Back to your items"
+L["AUC_RULES_UNDERCUT"] = "Undercut"
+L["AUC_RULES_UNDERCUT_SILVER"] = "Undercut where copper cannot be posted"
+L["AUC_RULES_FLOOR"] = "Lowest price (percent of its value)"
+L["AUC_RULES_CEILING"] = "Highest price (percent of its value)"
+L["AUC_RULES_VENDOR"] = "Never post below the vendor price"
+L["AUC_RULES_NOTE"] = "An item's value is its market value, else its min buyout, else what you last posted it at. A price you type on an item replaces these rules for it."
+L["AUC_DEFAULT_REFUSED_INVALID"] = "that is not a value this setting takes — nothing was changed"
+L["AUC_DEFAULT_REFUSED_ORDER"] = "the lowest price has to stay at or under the highest — nothing was changed"
+L["AUC_DEFAULT_REFUSED_UNREADABLE"] = "your auctioning settings could not be read — nothing was changed"
+L["AUC_TERMS_REFUSED_NOT_LOCAL"] = "only an item from your bags takes your own price"
+L["AUC_TERMS_REFUSED_IN_FLIGHT"] = "a post of this item is still being confirmed — wait for it first"
+L["AUC_TERMS_REFUSED_TOO_LOW"] = "this auction house takes whole silver — type at least 1 silver"
+L["AH_POST_DEFER_NEEDS_PRICE"] = "nothing prices this item yet — type the price you want"
+L["AUC_NEEDS_PRICE_UNREAD"] = "no listings could be read for this item yet — type the price you want"
+L["AUC_SOURCE_CEILING"] = "your highest price · %s"
+L["AUC_AGE_SECONDS"] = "%d s ago"
+L["AUC_AGE_MINUTES"] = "%d min ago"
+L["AUC_AGE_HOURS"] = "%d h ago"
+L["AUC_SUB_HAVE"] = "%d in bags"
+L["AUC_OFFER_LINE"] = "no value to check against · offered from the lowest listing · %s"
+L["AUC_EDIT_ACCEPT"] = "Use this price"
+L["AUC_CANCEL_NO_LISTINGS"] = "you have nothing listed here — post from your bags on the Auctioning tab, then scan."
+L["AUC_CANCEL_UNSCANNED"] = "press Scan my auctions to check your listings against the market."
+L["AUC_STATE_NEEDS_PRICE"] = "this item needs your price — type one, or use the price on offer."
+L["AUC_STATE_NEEDS_PRICE_TYPED"] = "this item needs your price — type one above."
+L["AUC_PRESS_STACK"] = "stack %d of %d"
+L["AUC_PLAN_TAG"] = "task list"
+L["AUC_PLAN_TERMS"] = "set by your task list"
+L["AUC_MY_SHOW"] = "Show"
+L["AUC_MY_HIDE"] = "Hide"
+L["AUC_SETTINGS_NOTE"] = "How your items are posted: the undercut, the limits you accept and the duration."
+L["AUC_SKIP_FIGURES"] = "lowest listing %s · your lowest price %s"
+L["AUC_STATE_BELOW_FLOOR"] = "the listings are under your lowest price — type a price to post it anyway."
+
+
+-- ── overhaul: crafting ──
+-- The crafting menu working on its own in game (Crafting.lua, CraftQueue.lua):
+-- the Recipes tab, the player's own queue, the Materials tab and the figures
+-- beside each. Every figure names its source and age; no line here says where
+-- data goes or sends the player anywhere but the game (owner 2026-09-25).
+L["CRAFT_TAB_RECIPES"] = "Recipes"
+L["CRAFT_COL_PROFIT"] = "Profit"
+L["CRAFT_COL_COST"] = "Cost"
+L["CRAFT_COL_AGE"] = "Age"
+L["CRAFT_COL_BAGS"] = "Bags"
+L["CRAFT_COL_BANK"] = "Bank"
+L["CRAFT_COL_ALTS"] = "Alts"
+L["CRAFT_COL_SHORT"] = "Short"
+L["CRAFT_COL_UNIT"] = "Each"
+L["CRAFT_COL_SHORT_COST"] = "To buy"
+L["CRAFT_ORIGIN_LOCAL"] = "yours"
+L["CRAFT_ORIGIN_PLAN"] = "task list"
+L["CRAFT_RECIPE_QUEUE"] = "Queue"
+L["CRAFT_RECIPE_QUEUE_NONE"] = "select a recipe to queue it."
+L["CRAFT_RECIPE_SHOP_NONE"] = "select a recipe that is short of something."
+L["CRAFT_QUEUED"] = "Queued: %s × %d. It is on the Queue tab."
+L["CRAFT_QUEUE_EMPTY"] = "Your queue is empty. Pick a recipe on the Recipes tab, set how many, and press Queue."
+L["CRAFT_QUEUE_READY"] = "%s is open · %d ready to craft."
+L["CRAFT_QUEUE_NOT_LISTED"] = "Open %s once so the game lists this recipe."
+L["CRAFT_QUEUE_OPEN_LINE"] = "Open %s to craft this."
+L["CRAFT_QUEUE_REMOVE"] = "Remove"
+L["CRAFT_QUEUE_REMOVE_NONE"] = "select a row of your own to remove it."
+L["CRAFT_QUEUE_CLEAR"] = "Clear queue"
+L["CRAFT_QUEUE_QTY"] = "Queued"
+L["CRAFT_QUEUE_REFUSE_STORE"] = "Your craft queue could not be read, so nothing was changed."
+L["CRAFT_QUEUE_REFUSE_FULL"] = "Your craft queue holds %d recipes, the most it keeps. Remove one to add another."
+L["CRAFT_QUEUE_REFUSE_QTY"] = "A queued recipe holds between 1 and %d crafts."
+L["CRAFT_QUEUE_REFUSE_RECIPE"] = "That recipe cannot be queued: the game has not listed it for this character."
+L["CRAFT_QUEUE_REFUSE_MISSING"] = "That recipe is not in your queue."
+L["CRAFT_NO_PRICES"] = "No market prices here yet — scan the auction house to see costs and profit."
+L["CRAFT_FIGURE_COST"] = "Cost to make"
+L["CRAFT_FIGURE_COST_MISSING"] = "no price for %s"
+L["CRAFT_FIGURE_VALUE"] = "Sells for"
+L["CRAFT_FIGURE_CUT"] = "AH cut · %s%%"
+L["CRAFT_FIGURE_PROFIT"] = "Profit"
+L["CRAFT_FIGURE_LOSS"] = "Loss"
+L["CRAFT_FIGURE_EACH"] = "Each"
+L["CRAFT_FIGURE_OLDEST"] = "oldest price: %s"
+L["CRAFT_FIGURE_VENDOR"] = "vendor"
+L["CRAFT_FIGURE_VENDOR_AGED"] = "vendor · seen %s"
+L["CRAFT_AGE_SCAN"] = "your scan · %s"
+L["CRAFT_AGE_LAST_SCANNED"] = "last scanned %s"
+L["CRAFT_AGE_VENDOR"] = "vendor · %s"
+L["CRAFT_AGE_UPDATED"] = "updated %s"
+L["CRAFT_SHOP_LIST_NAME"] = "Crafting materials"
+L["CRAFT_SHOP_ADDED"] = "Added %d materials to your list '%s'."
+L["CRAFT_SHOP_ALREADY"] = "Your list '%s' already has what this is short of."
+L["CRAFT_SHOP_FAILED"] = "Your shopping list could not be changed."
+L["CRAFT_NEEDS_EMPTY"] = "Queue a recipe and what it takes shows here: what you have, what is short, and what that costs."
+L["CRAFT_NEEDS_LISTING"] = "%d materials for your queue · %d short."
+L["CRAFT_NEEDS_FOOTER"] = "%d materials · %d short"
+L["CRAFT_NEEDS_NO_SELECTION"] = "select a material to see where you hold it."
+L["CRAFT_NEEDS_HELD_NOWHERE"] = "none held anywhere else the addon has looked."
+L["CRAFT_NEEDS_SHOP"] = "Shop missing"
+L["CRAFT_NEEDS_SHOP_NONE"] = "nothing on your queue is short."
+L["CRAFT_NEEDS_TOTAL"] = "To buy"
+L["CRAFT_NEEDS_UNPRICED"] = "plus %d with no price"
+L["CRAFT_STATUS_ELSEWHERE"] = "game window"
+L["CRAFT_NO_PRICES_OFF"] = "Prices are switched off in the addon; counts and materials still work."
+L["CRAFT_NO_PRICES_NO_POOL"] = "This realm has no market prices; counts and materials still work."
+L["CRAFT_NO_PRICES_NO_SCAN"] = "No market prices yet; counts and materials still work."
+L["CRAFT_FIGURE_EACH_SOURCE"] = "each · %s"
+L["CRAFT_FIGURE_EACH_BARE"] = "each"
+L["CRAFT_NEEDS_NOT_LISTED"] = "Open %s once so the game lists what your queue takes."
+L["CRAFT_NEEDS_NOT_LISTED_ANY"] = "Open your profession windows once so the game lists what your queue takes."
+L["CRAFT_COL_QUEUED"] = "Queued"
+L["CRAFT_STATUS_READY_PART"] = "ready %d/%d"
+L["CRAFT_COL_PROFESSION"] = "Profession"
+L["CRAFT_PROFESSION_ALL"] = "All professions"
+
+
+-- ── overhaul: logistics ──
+-- The vendor and warehouse menus' own strings (VendorHistory.lua, Warehouse.lua,
+-- MoveAdapter.lua's two local refusals, Logistics.lua's warehouse banners, and the
+-- merchant and bank docks in UI/AHDock.lua). VENDOR_* is the vendor History tab, its
+-- merchant dock and the chat line after a sale worth five times more at auction;
+-- WAREHOUSE_* is the Rules tab, the one-press move list and the bank dock. In the
+-- money sentences a `%s` is an amount already written in the client's coin marks, the
+-- `%s` inside parentheses is a price's source and age (BBB:PriceAgeText), and an
+-- item's `%s` is its link or name; `%d` is a count. The policy phrases
+-- (WAREHOUSE_POLICY_*_N and *_TEXT) and the lowercase run and refusal sentences follow
+-- an item name and a colon, so they start lowercase and carry no final stop of their
+-- own where the English has none.
+L["VENDOR_ITEM_FALLBACK"] = "item %d"
+L["VENDOR_WARN_SOLD"] = "You sold %s for %s; it is worth %s on the auction house now. Buy it back on the merchant's Buyback tab."
+L["VENDOR_WARN_BEFORE"] = "%s: a vendor pays %s, the auction house %s now. Sell it there instead."
+L["VENDOR_WARN_WITH_AGE"] = "%s (%s)"
+L["VENDOR_WARN_BEFORE_MORE_ONE"] = "1 more item in your bags is worth five times its vendor price on the auction house; open the Vendor panel beside the merchant to see it."
+L["VENDOR_WARN_BEFORE_MORE"] = "%d more items in your bags are worth five times their vendor price on the auction house; open the Vendor panel beside the merchant to see them all."
+L["VENDOR_TAB_HISTORY"] = "History"
+L["VENDOR_TAB_TASKS"] = "Task list"
+L["VENDOR_RANGE_1D"] = "24 hours"
+L["VENDOR_RANGE_7D"] = "7 days"
+L["VENDOR_RANGE_30D"] = "30 days"
+L["VENDOR_RANGE_ALL"] = "Everything"
+L["VENDOR_COL_WHEN"] = "When"
+L["VENDOR_COL_SOLD"] = "Sold for"
+L["VENDOR_COL_AUCTION"] = "Auction now"
+L["VENDOR_COL_MERCHANT"] = "Merchant"
+L["VENDOR_EMPTY_TITLE"] = "Nothing sold yet"
+L["VENDOR_EMPTY_BECAUSE"] = "Sell something to a merchant the usual way and it is listed here, with what it would fetch on the auction house now."
+L["VENDOR_EMPTY_RANGE"] = "Nothing was sold to a merchant in this range."
+L["VENDOR_HISTORY_OFF"] = "The vendor history is switched off in the addon."
+L["VENDOR_VALUES_CLOSED"] = "No auction prices are open right now, so the Auction now column is empty."
+L["VENDOR_BOUGHT_BACK"] = "bought back"
+L["VENDOR_BOUND"] = "bound"
+L["VENDOR_COL_NOTE"] = "Note"
+L["VENDOR_BUYBACK_POINTER"] = "It is still in this session's buyback list: buy it back on the merchant's Buyback tab."
+L["VENDOR_CLEAR_OLDER"] = "Clear %d older sales"
+L["VENDOR_CLEAR_OLDER_ONE"] = "Clear 1 older sale"
+L["VENDOR_CLEAR_ALL"] = "Clear all %d sales"
+L["VENDOR_CLEAR_ALL_ONE"] = "Clear the 1 sale"
+L["VENDOR_CLEAR_NONE_OLDER"] = "No older sales"
+L["VENDOR_CLEAR_AGAIN"] = "Press again to clear %d"
+L["VENDOR_CLEAR_TIP"] = "Clears the sales older than the range chosen above and keeps the ones listed. With Everything chosen, it clears them all."
+L["VENDOR_CLEAR_NONE_WHY"] = "Every sale kept is inside this range. Choose a shorter range to clear the older ones."
+L["VENDOR_OPEN_HISTORY"] = "Open history"
+L["VENDOR_DOCK_TAB"] = "Vendor"
+L["VENDOR_DOCK_WORTH_MORE"] = "Worth more on the auction house"
+L["VENDOR_DOCK_NOTHING_WORTH"] = "Nothing in your bags is worth five times its vendor price on the auction house right now."
+L["VENDOR_DOCK_NO_PRICES"] = "No auction prices are open right now, so nothing can be checked before you sell."
+L["VENDOR_DETAIL_SOLD"] = "%s x%d sold for %s (%s each)."
+L["VENDOR_DETAIL_SOLD_AT"] = "%s x%d sold to %s for %s (%s each)."
+L["VENDOR_DETAIL_BOUND"] = "It was bound, so it could not have been listed on the auction house."
+L["VENDOR_DETAIL_AUCTION"] = "On the auction house now: %s (%s each; %s)."
+L["VENDOR_BAND_SOLD"] = "Sold %d items in %d sales for %s."
+L["VENDOR_BAND_SOLD_ONE"] = "Sold %s x%d for %s."
+L["VENDOR_BAND_AUCTION"] = "On the auction house they would fetch %s now (%d of %d sales priced)."
+L["VENDOR_BAND_AUCTION_ONE"] = "On the auction house it would fetch %s now."
+L["VENDOR_VALUES_SOURCE"] = "Auction now is each item at the cheapest current buyout, else the market value (%s)."
+L["VENDOR_VALUES_OLDEST"] = "Auction now is each item at the cheapest current buyout, else the market value, from more than one price reading (oldest: %s)."
+L["VENDOR_KEPT"] = "%d of %d sales kept on this character."
+L["VENDOR_REFUSED"] = "%d more were not recorded because the history is full; pick a range and clear the older sales to record again."
+L["VENDOR_REFUSED_ONE"] = "1 more was not recorded because the history is full; pick a range and clear the older sales to record again."
+L["VENDOR_SALES_ONE"] = "%d sale"
+L["VENDOR_SALES_MANY"] = "%d sales"
+L["VENDOR_COL_VENDOR_PAYS"] = "Vendor"
+L["VENDOR_DOCK_VISIT"] = "This visit: sold %d items in %d sales for %s."
+L["VENDOR_DOCK_VISIT_ONE"] = "This visit: sold %s x%d for %s."
+L["VENDOR_DOCK_VISIT_NONE"] = "Nothing sold at this merchant yet; your sales are recorded as you make them."
+L["VENDOR_DOCK_SOURCE"] = "Auction values: the cheapest current buyout, else the market value (%s)."
+L["VENDOR_DOCK_SOURCE_OLDEST"] = "Auction values: the cheapest current buyout, else the market value, from more than one price reading (oldest: %s)."
+L["VENDOR_DOCK_UNRECORDED_ONE"] = "Your vendor history is full, so this sale was not recorded; clear older sales in the Vendor section's History tab."
+L["VENDOR_DOCK_UNRECORDED"] = "Your vendor history is full, so %d sales at this visit were not recorded; clear older sales in the Vendor section's History tab."
+L["WAREHOUSE_ITEM_FALLBACK"] = "item %d"
+L["WAREHOUSE_REFUSE_STORE"] = "Your warehouse rules could not be read, so nothing was changed."
+L["WAREHOUSE_REFUSE_FULL"] = "You have %d rules, the most the warehouse keeps. Remove one to add another."
+L["WAREHOUSE_REFUSE_ITEM"] = "Drag or shift-click an item into the box first."
+L["WAREHOUSE_REFUSE_POLICY"] = "Choose what the rule does with the item."
+L["WAREHOUSE_REFUSE_COUNT"] = "Enter a number from 0 to %d."
+L["WAREHOUSE_REFUSE_DUPLICATE"] = "You already have a rule for that item; it is selected so you can change it."
+L["WAREHOUSE_REFUSE_MISSING"] = "That rule is not there any more."
+L["WAREHOUSE_REFUSE_CHARACTER"] = "This character cannot be named yet, so the rule cannot be limited to it."
+L["WAREHOUSE_POLICY_KEEP_BAGS_N"] = "keep %d in bags, rest to bank"
+L["WAREHOUSE_POLICY_STOCK_BAGS_N"] = "fill bags to %d from bank"
+L["WAREHOUSE_POLICY_EXACT_BAGS_N"] = "keep exactly %d in bags"
+L["WAREHOUSE_POLICY_ALL_BANK_TEXT"] = "all to bank"
+L["WAREHOUSE_POLICY_ALL_BAGS_TEXT"] = "all to bags"
+L["WAREHOUSE_POLICY_UNREADABLE"] = "a rule this version cannot read"
+L["WAREHOUSE_POLICY_BANK_FLOOR"] = "%s, leave %d in bank"
+L["WAREHOUSE_TAB_RULES"] = "Rules"
+L["WAREHOUSE_TAB_MOVES"] = "Moves"
+L["WAREHOUSE_ADD_RULE"] = "Add rule"
+L["WAREHOUSE_SAVE_RULE"] = "Save rule"
+L["WAREHOUSE_NEW_RULE"] = "New rule"
+L["WAREHOUSE_REMOVE_RULE"] = "Remove"
+L["WAREHOUSE_RULE_UP"] = "Move up"
+L["WAREHOUSE_RULE_DOWN"] = "Move down"
+L["WAREHOUSE_RULE_OFF"] = "Turn off"
+L["WAREHOUSE_RULE_ON"] = "Turn on"
+L["WAREHOUSE_THIS_CHARACTER"] = "This character only"
+L["WAREHOUSE_COUNT"] = "Count"
+L["WAREHOUSE_LEAVE_IN_BANK"] = "Leave in bank"
+L["WAREHOUSE_MOVE_ALL"] = "Move all"
+L["WAREHOUSE_MOVE_ALL_TIP"] = "Moves every stack on the list, each one after the last has landed. Any change to your bags or bank stops it."
+L["WAREHOUSE_MOVE_ALL_UNVERIFIED"] = "Nobody has confirmed moves on this version of WoW yet. If the game refuses one, the list becomes moves you make by hand."
+L["WAREHOUSE_STOP"] = "Stop"
+L["WAREHOUSE_COL_RULE"] = "Rule"
+L["WAREHOUSE_COL_BAGS"] = "Bags"
+L["WAREHOUSE_COL_BANK"] = "Bank"
+L["WAREHOUSE_COL_VALUE"] = "Value"
+L["WAREHOUSE_COL_SCOPE"] = "For"
+L["WAREHOUSE_SCOPE_ACCOUNT"] = "every character"
+L["WAREHOUSE_SCOPE_CHARACTER"] = "this character"
+L["WAREHOUSE_SCOPE_OTHER"] = "another character"
+L["WAREHOUSE_EMPTY_TITLE"] = "No rules yet"
+L["WAREHOUSE_EMPTY_BECAUSE"] = "Drag an item from your bags into the box above, choose how many to keep in your bags, and press Add rule."
+L["WAREHOUSE_PICK_ITEM"] = "Drag or shift-click an item into the box, then choose what the rule does."
+L["WAREHOUSE_VALUES_CLOSED"] = "No auction prices are open right now, so no values are shown."
+L["WAREHOUSE_BANK_SHUT"] = "Bank counts show while your bank is open."
+L["WAREHOUSE_DOCK_TAB"] = "Warehouse"
+L["WAREHOUSE_EDIT_RULES"] = "Edit rules"
+L["WAREHOUSE_DOCK_NO_RULES"] = "No warehouse rules yet. Press Edit rules to say what to keep in your bags."
+L["WAREHOUSE_DOCK_NOTHING"] = "Your bags and bank already match your rules."
+L["WAREHOUSE_RUN_NOTHING"] = "nothing to move right now."
+L["WAREHOUSE_POLICY_KEEP_BAGS"] = "Keep in bags, rest to bank"
+L["WAREHOUSE_POLICY_STOCK_BAGS"] = "Fill bags from bank"
+L["WAREHOUSE_POLICY_EXACT_BAGS"] = "Keep exactly in bags"
+L["WAREHOUSE_POLICY_ALL_BANK"] = "All to bank"
+L["WAREHOUSE_POLICY_ALL_BAGS"] = "All to bags"
+L["WAREHOUSE_RULE_OFF_TEXT"] = "%s (off)"
+L["WAREHOUSE_PREVIEW_BANK_SHUT"] = "%s: %s. Open your bank to see what that would bring to your bags."
+L["WAREHOUSE_PREVIEW"] = "%s: %s. As your bags and bank are now, that moves %d to the bank and %d to your bags."
+L["WAREHOUSE_VALUES_SOURCE"] = "Value is what you hold at the cheapest current buyout, else the market value (%s)."
+L["WAREHOUSE_VALUES_OLDEST"] = "Value is what you hold at the cheapest current buyout, else the market value, from more than one price reading (oldest: %s)."
+L["WAREHOUSE_RULES_ONE"] = "%d rule"
+L["WAREHOUSE_RULES_MANY"] = "%d rules"
+L["WAREHOUSE_RUN_DONE"] = "moved %d items in %d stacks."
+L["WAREHOUSE_RUN_DONE_ONE"] = "moved one stack of %d."
+L["WAREHOUSE_RUN_STOPPED"] = "stopped as you asked, after %d stacks."
+L["WAREHOUSE_RUN_STOPPED_ONE"] = "stopped as you asked, after one stack."
+L["WAREHOUSE_RUN_CHANGED"] = "your bags changed while the list worked (%s wanted, now %s); press Move all to go on."
+L["WAREHOUSE_RUN_CHANGED_ITEM"] = "your bags changed while the list worked; press Move all to go on."
+L["WAREHOUSE_RUN_UNKNOWN"] = "a stack did not land where it was sent, so the list stopped; check your bags and bank."
+L["WAREHOUSE_RUN_PROGRESS"] = "moving: %d of about %d stacks done; each goes when the last one lands."
+L["WAREHOUSE_RUN_PROGRESS_ONE"] = "moving the one stack; the list ends when it lands."
+L["WAREHOUSE_RUN_SUMMARY_ONE"] = "1 move, %d items in about %d stacks"
+L["WAREHOUSE_RUN_SUMMARY_ONE_STACK"] = "1 move, one stack of %d"
+L["WAREHOUSE_RUN_SUMMARY_MANY"] = "%d moves, %d items in about %d stacks"
+L["WAREHOUSE_DOCK_HEAD"] = "%d moves to make at this bank, from %d rules."
+L["WAREHOUSE_DOCK_HEAD_ONE"] = "1 move to make at this bank."
+L["WAREHOUSE_DOCK_HEAD_ONE_RULE"] = "%d moves to make at this bank, from 1 rule."
+L["MOVE_REFUSAL_RULE_SATISFIED"] = "your bags already hold what this rule asks for."
+L["MOVE_REFUSAL_RUN_ACTIVE"] = "the move list is still working; let it finish or press Stop."
+L["LOGISTICS_WAREHOUSE_OPEN_BANK"] = "Nothing goes to the bank right now; open your bank to see what your rules would bring to your bags."
+L["LOGISTICS_WAREHOUSE_NOTHING"] = "Nothing to move: your bags and bank already match your rules."
+L["LOGISTICS_WAREHOUSE_NO_RULES"] = "Tell the warehouse what to keep in your bags: open the Rules tab and add a rule."
+L["LOGISTICS_WAREHOUSE_OPEN_BANK_ONE"] = "Open your bank to make this move."
+L["LOGISTICS_WAREHOUSE_OPEN_BANK_MOVES"] = "Open your bank to make these %d moves."
+L["LOGISTICS_WAREHOUSE_READY_ONE"] = "1 move ready. Press Move all."
+L["LOGISTICS_WAREHOUSE_READY"] = "%d moves ready. Press Move all."
+L["LOGISTICS_NOTE_COVERED_ONE"] = "%d task-list move is left to your own rule for that item."
+L["LOGISTICS_NOTE_COVERED_MANY"] = "%d task-list moves are left to your own rules for those items."
+
+
+-- ── overhaul: dashboard ──
+-- The Dashboard, redesigned (owner 2026-09-25: "needs a huge quality upgrade";
+-- addon/UI/ViewDashboard.lua and the chat read-out in Core.lua). Short words: most of
+-- these sit in a KPI tile, a card title or a table head.
+--
+-- `UI_DASH_KPI_SINCE` is "<percent> since <date>" under the gold change ("+8.0% since
+-- Sep 18"); the first %s is already a signed percentage. `UI_DASH_KPI_TRADES` counts
+-- the range's sales and purchases. The item-value words name WHY no figure stands:
+-- the kill switch is off, or no price source is open for this realm right now.
+-- The four "part" words head the item value's breakdown: where the items are.
+-- `CMD_DASHBOARD_RANGE` is one chat line: the range's own chip word, then the gold
+-- change, the profit, and the three sums it is made of.
+L["UI_DASH_SCOPE_ALL"] = "All characters"
+L["UI_DASH_GOLD"] = "Gold"
+L["UI_DASH_KPI_CHANGE"] = "Change"
+L["UI_DASH_KPI_PROFIT"] = "Profit"
+L["UI_DASH_KPI_VALUE"] = "Item value"
+L["UI_DASH_KPI_CHARS"] = "%d character(s)"
+L["UI_DASH_KPI_SINCE"] = "%s since %s"
+L["UI_DASH_KPI_SINCE_PLAIN"] = "since %s"
+L["UI_DASH_KPI_NO_HISTORY"] = "no history yet"
+L["UI_DASH_KPI_TRADES"] = "%d sold · %d bought"
+L["UI_DASH_KPI_UNPRICED"] = "%d unpriced"
+L["UI_DASH_KPI_MAIL"] = "incl. %s in mail"
+L["UI_DASH_VALUE_OFF"] = "item values are off"
+L["UI_DASH_VALUE_CLOSED"] = "no prices open right now"
+L["UI_DASH_VALUE_CLOSED_SCAN"] = "no prices open — scan the auction house"
+L["UI_DASH_VALUE_EMPTY"] = "nothing counted yet"
+L["UI_DASH_VALUE_TOP"] = "Largest holdings"
+L["UI_DASH_PART_BAGS"] = "Bags"
+L["UI_DASH_PART_BANK"] = "Bank"
+L["UI_DASH_PART_AUCTIONS"] = "Auctions"
+L["UI_DASH_PART_MAIL"] = "Mailbox"
+L["UI_DASH_GOLD_NONE"] = "Your gold history starts the first time your gold changes."
+L["UI_DASH_FLOW_TITLE"] = "Sales and purchases"
+L["UI_DASH_FLOW_NONE"] = "No sales or purchases in this range."
+L["UI_DASH_SOLD"] = "Sold"
+L["UI_DASH_SPENT"] = "Spent"
+L["UI_DASH_FEES"] = "Fees"
+L["UI_DASH_TOP_TITLE"] = "Top items"
+L["UI_DASH_TOP_NONE"] = "The items you sell and buy are ranked here."
+L["UI_DASH_TOP_PARTIAL"] = "Another character's oldest rows are not in this list."
+L["UI_DASH_RECENT_NONE"] = "A sale is booked when you open your mailbox; a purchase when you buy."
+L["UI_DASH_OPEN_LEDGER"] = "Open ledger"
+L["UI_DASH_AUC_LISTED"] = "Listed"
+L["UI_DASH_AUC_SOLD"] = "Sold in range"
+L["UI_DASH_AUC_SHORT"] = "Ending soon"
+L["UI_DASH_TODO_TITLE"] = "To do"
+L["UI_DASH_TODO_NONE"] = "Nothing is waiting in your lists, queues or rules."
+L["UI_DASH_STATUS_TITLE"] = "Prices and sync"
+L["UI_DASH_STATUS_PRICES"] = "Prices"
+L["UI_DASH_STATUS_SCAN"] = "Last scan"
+L["UI_DASH_STATUS_APP"] = "Desktop app"
+L["UI_DASH_STATUS_TASKS"] = "Task list"
+L["UI_DASH_STATUS_NONE_OPEN"] = "none open"
+L["UI_DASH_STATUS_OFF"] = "off"
+L["UI_DASH_STATUS_NO_APP"] = "not connected"
+L["UI_DASH_STATUS_TASKS_EXPIRED"] = "expired"
+L["UI_DASH_CHARS_TITLE"] = "Characters"
+L["UI_DASH_CHARS_TOTAL"] = "Total"
+L["UI_DASH_COL_CHARACTER"] = "Character"
+L["UI_DASH_COL_MAIL"] = "Mail"
+L["UI_DASH_COL_ITEMS"] = "Items"
+L["UI_DASH_COL_SEEN"] = "Last seen"
+L["CMD_DASHBOARD_RANGE"] = "%s: change %s · profit %s (sold %s, spent %s, fees %s)"
+L["CMD_DASHBOARD_ITEMS"] = "items: %s (%s)"
+L["CMD_DASHBOARD_ITEMS_OFF"] = "items: values are off."
+L["CMD_DASHBOARD_ITEMS_CLOSED"] = "items: no prices are open right now."
+L["CMD_DASHBOARD_ITEMS_NONE"] = "items: nothing counted yet."
+L["CMD_DASHBOARD_TODO"] = "to do: %s"
+L["CMD_DASHBOARD_TODO_NONE"] = "to do: nothing is waiting."
+L["UI_DASH_STATUS_APP_ON"] = "connected"
+L["UI_DASH_AUC_READ"] = "read %s"
+L["UI_DASH_TODO_MORE"] = "… and %d more"
+-- The review round's words. The ledger's three: why the profit shows no figure
+-- (no desktop app has connected, so nothing is recorded; recording switched off;
+-- a character known only from before this build). `UI_DASH_VALUE_OLDEST` /
+-- `_MIXED` wrap a price's own age sentence ("updated 3h ago"). `UI_DASH_SCOPE_MORE`
+-- and `_FIRST` page the character picker. `UI_DASH_COL_SEEN` heads the column of
+-- when each character was last read.
+L["UI_DASH_VALUE_NO_POOL"] = "no prices for this realm"
+L["UI_DASH_VALUE_NOT_HERE"] = "not priced at this auction house"
+L["UI_DASH_VALUE_NOT_HERE_N"] = "%d character(s) not priced here"
+L["UI_DASH_VALUE_OLDEST"] = "oldest price: %s"
+L["UI_DASH_VALUE_MIXED"] = "mixed sources · oldest price: %s"
+L["UI_DASH_BLOCK_UNREADABLE"] = "could not be read"
+L["UI_DASH_LEDGER_UNRECORDED"] = "recorded once the desktop app is connected"
+L["UI_DASH_LEDGER_OFF"] = "transaction recording is off"
+L["UI_DASH_LEDGER_UNPLAYED"] = "shown after you next play this character"
+L["UI_DASH_AUC_PARTIAL"] = "part of the list"
+L["UI_DASH_SCOPE_FIRST"] = "Back to the first"
+L["UI_DASH_SCOPE_MORE"] = "… %d more"
+L["CMD_DASHBOARD_PROFIT_UNRECORDED"] = "profit: sales and purchases are recorded once the desktop app is connected."
+L["CMD_DASHBOARD_PROFIT_UNPLAYED"] = "profit: shown after you next play this character."
+L["CMD_DASHBOARD_ITEMS_NO_POOL"] = "items: there are no prices for this realm."
+L["CMD_DASHBOARD_ITEMS_NOT_HERE"] = "items: not priced at this auction house."
+L["CMD_DASHBOARD_ITEMS_UNREADABLE"] = "items: could not be read."
+L["CMD_DASHBOARD_GOLD_UNREADABLE"] = "gold: could not be read."
+
 
 -- ── Key binding (addon/Bindings.xml) ────────────────────────────────────────
 --

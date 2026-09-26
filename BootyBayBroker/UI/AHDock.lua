@@ -53,7 +53,10 @@
 --    into one of those frames lands that surface's own frame-walking test in the
 --    same commit (docs/workflow-plans-design.md section 4.3); until then
 --    `test_ui_ahdock`'s fence walks the dock AND the whole window tree under an
---    OPEN delivery window and classifies every numeric token it finds.
+--    OPEN delivery window and classifies every numeric token it finds. THIS FILE
+--    still renders none: the merchant and bank docks' surfaces (owner 2026-09-25)
+--    are BUILT by VendorHistory.lua and Warehouse.lua, the files the price fence lets
+--    read a quote, and this file only mounts what they build.
 --
 -- LOAD POSITION. After `UI\Window.lua` and before `Locales\enUS.lua` in every
 -- TOC — the block every UI file shares, so a label captured at module load would be
@@ -2519,8 +2522,37 @@ end
 -- is proof the file did not ship on this client.
 function Dock:Init()
     if not shellEnabled() then return false end
-    if type(BBB.AddEventListener) ~= "function" then return false end
     local spec = self.spec
+    -- A PRIVATE FRAME for the merchant and bank docks. Their show events are already
+    -- claimed by bare AceEvent registrations (Inventory.lua's BANKFRAME_OPENED handler,
+    -- which `/bbb` status and the collectors read as the registered callback), and a
+    -- fan-out registration re-asserts the AceEvent callback as the dispatcher — it
+    -- would take the event away from the file that holds it on every client where the
+    -- location sweep has not already adopted it. A frame of our own hears the event
+    -- beside them and takes nothing.
+    if spec.privateEvents then
+        if self.eventFrame == nil then
+            local create = _G.CreateFrame
+            if type(create) ~= "function" then return false end
+            local ok, frame = pcall(create, "Frame")
+            if not ok or type(frame) ~= "table" or type(frame.SetScript) ~= "function" then
+                return false
+            end
+            frame:SetScript("OnEvent", function(_, event)
+                local method = event == spec.showEvent and spec.showMethod
+                    or (event == spec.hideEvent and spec.hideMethod) or nil
+                local fn = method and BBB[method] or nil
+                if type(fn) == "function" then pcall(fn, BBB, event) end
+            end)
+            self.eventFrame = frame
+        end
+        local frame = self.eventFrame
+        local wired = pcall(frame.RegisterEvent, frame, spec.showEvent)
+        if spec.hideEvent ~= nil then pcall(frame.RegisterEvent, frame, spec.hideEvent) end
+        self.wired = wired and true or false
+        return self.wired
+    end
+    if type(BBB.AddEventListener) ~= "function" then return false end
     -- Each registration in its own pcall: `AddEventListener` ends in a bare AceEvent
     -- registration, which RAISES on an event the client does not publish, and a
     -- client missing the hide edge must not cost us the show edge.
@@ -2560,6 +2592,7 @@ function UI.Dock(id, spec)
             sectionsAt = type(spec.sectionsAt) == "function" and spec.sectionsAt or nil,
             statusTab = spec.statusTab == true,
             ownSurfaces = spec.ownSurfaces == true,
+            privateEvents = spec.privateEvents == true,
         },
         surfaces = {},
         -- The layout mode each built section was last handed (`applyLayout`).
@@ -2644,6 +2677,10 @@ function UI.MailDock()
     })
 end
 
+-- The merchant's and the bank's docks carry the local-first overhaul's surfaces
+-- (owner 2026-09-25): VendorHistory.lua's "this visit" and its warning, and
+-- Warehouse.lua's move list with the one press that works through it. Both hear
+-- their windows on a private frame (see `Dock:Init`).
 function UI.MerchantDock()
     return UI.Dock("merchant", {
         host = HOSTS.merchant,
@@ -2654,6 +2691,7 @@ function UI.MerchantDock()
         priority = UI.DOCK_PRIORITY,
         sections = { "vendor" },
         ownSurfaces = true,
+        privateEvents = true,
     })
 end
 
@@ -2667,6 +2705,7 @@ function UI.BankDock()
         priority = UI.DOCK_PRIORITY,
         sections = { "warehouse" },
         ownSurfaces = true,
+        privateEvents = true,
     })
 end
 
@@ -2743,5 +2782,30 @@ end
 function BBB:InitAHDock()
     local dock = UI.AHDock()
     if dock == nil then return false end
-    return dock:Init()
+    local wired = dock:Init()
+    self:InitLogisticsDocks()
+    return wired
+end
+
+-- The merchant and bank docks, each with the one surface its owning file builds.
+-- Feature-detected: a build without VendorHistory.lua or Warehouse.lua mounts no
+-- dock over that window, which is exactly what those windows had before. Answers
+-- how many were wired.
+function BBB:InitLogisticsDocks()
+    local wired = 0
+    for _, pair in ipairs({
+        { dock = UI.MerchantDock, surface = "VendorDockSurface", id = "vendor" },
+        { dock = UI.BankDock, surface = "WarehouseDockSurface", id = "warehouse" },
+    }) do
+        local build = self[pair.surface]
+        if type(build) == "function" then
+            local okEntry, entry = pcall(build, self)
+            local dock = pair.dock()
+            if okEntry and type(entry) == "table" and dock ~= nil then
+                dock:AddSurface(pair.id, entry)
+                if dock:Init() then wired = wired + 1 end
+            end
+        end
+    end
+    return wired
 end

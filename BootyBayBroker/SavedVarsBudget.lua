@@ -50,13 +50,22 @@
 --   5. each character's MAILBOX reading (Mail.lua's `entry.mail`), oldest reading
 --      first — local, never uploaded, and rebuilt the next time that character opens a
 --      mailbox. Its rows cost almost nothing in slots (item ids the name index already
---      pays for, small counts, and the mail-gold stamp's own value), so this rung is
---      last and drops a reading only where dropping it SAVES a slot: a reading whose
---      every literal lives elsewhere in the file would be lost for nothing.
+--      pays for, small counts, and the mail-gold stamp's own value), so this rung
+--      drops a reading only where dropping it SAVES a slot: a reading whose every
+--      literal lives elsewhere in the file would be lost for nothing;
+--   6. the in-game menus' RE-CREATABLE CACHES (the local-first overhaul, owner
+--      2026-09-25), each under the same saves-a-slot rule: the dashboard's
+--      per-character roll-ups and item snapshots (`global.dashboard.rollup` and
+--      `.items`, one packed string per character, rebuilt at that character's next
+--      login), then the remembered post terms per market (`global.auctioningTerms`,
+--      oldest market first), which the next post writes again.
 -- Then it STOPS. Characters (beyond that one re-creatable reading), locations, the Black
 -- Market, workflow receipts, the realm registry, the verify and record tables, profiles
--- and every consented upload table are never touched by this addon on its own; a file
--- still past the line is recorded as a BREACH and said out loud at the next login — the
+-- and every consented upload table are never touched by this addon on its own — and
+-- neither is anything the PLAYER wrote: the shopping lists (`global.shopping.lists`),
+-- the warehouse rules and the auctioning defaults (in the profile), which refuse a
+-- write past their own caps instead (Constants.lua's local-first block). A file still
+-- past the line is recorded as a BREACH and said out loud at the next login — the
 -- pre-existing overrun made visible on the one account that reaches it, rather than a
 -- silent loss.
 --
@@ -365,7 +374,39 @@ local function ladder(root, locale)
     end
     table.sort(mail, byStampThenOwner)
 
-    for _, rung in ipairs({ foreign, flat, packed, own, mail }) do
+    -- Rung 6: the menus' re-creatable caches. The dashboard's two per-character maps
+    -- by character key (a packed string carries no stamp the net can read), then the
+    -- remembered post terms by each market's own `at`, oldest first.
+    local caches = {}
+    local dashboard = rawget(global, "dashboard")
+    if type(dashboard) == "table" then
+        for _, store in ipairs({ "rollup", "items" }) do
+            local map = rawget(dashboard, store)
+            if type(map) == "table" then
+                local keys = {}
+                for key in next, map do keys[#keys + 1] = key end
+                table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+                for _, key in ipairs(keys) do
+                    caches[#caches + 1] = { parent = map, key = key, kind = "cache",
+                        store = store == "rollup" and "dashboardRollup" or "dashboardItems" }
+                end
+            end
+        end
+    end
+    local terms = {}
+    local remembered = rawget(global, "auctioningTerms")
+    if type(remembered) == "table" then
+        for key, market in next, remembered do
+            if type(market) == "table" then
+                terms[#terms + 1] = { parent = remembered, key = key, kind = "cache",
+                    store = "auctioningTerms", stamp = readingStamp(market) }
+            end
+        end
+    end
+    table.sort(terms, byStampThenKey)
+    for _, entry in ipairs(terms) do caches[#caches + 1] = entry end
+
+    for _, rung in ipairs({ foreign, flat, packed, own, mail, caches }) do
         for _, entry in ipairs(rung) do rungs[#rungs + 1] = entry end
     end
     return rungs
@@ -376,7 +417,13 @@ end
 local function entryTally(entry)
     local own = {}
     local value = rawget(entry.parent, entry.key)
-    if type(value) == "table" then tally(value, own) end
+    if type(value) == "table" then
+        tally(value, own)
+    elseif type(value) == "string" or (type(value) == "number" and value - value == 0) then
+        -- An entry that IS one literal (a menu cache's packed string) costs that
+        -- literal, beside its key.
+        own[value] = (own[value] or 0) + 1
+    end
     local key = entry.key
     if type(key) == "string" or (type(key) == "number" and key == key) then
         own[key] = (own[key] or 0) + 1
@@ -441,7 +488,7 @@ local function plan(root, safe)
     local result = { before = distinct, literals = distinct, drops = {} }
     if distinct <= safe then return result end
     for _, entry in ipairs(ladder(root, clientLocale())) do
-        if entry.kind == "mail" then
+        if entry.kind == "mail" or entry.kind == "cache" then
             -- Taken only where it saves a slot (the rung's own rule, header above), and
             -- measured BEFORE it is committed: an entry that is kept must leave the
             -- tally describing the file exactly as it will be written.
@@ -509,6 +556,8 @@ function SavedVarsBudget.Enforce(self, safe)
                     record.evictedScans = record.evictedScans + 1
                 elseif entry.kind == "mail" then
                     record.evictedMail = (record.evictedMail or 0) + 1
+                elseif entry.kind == "cache" then
+                    record.evictedCaches = (record.evictedCaches or 0) + 1
                 else
                     record.evictedNameLists = record.evictedNameLists + 1
                 end
@@ -517,13 +566,18 @@ function SavedVarsBudget.Enforce(self, safe)
                         kind = entry.kind,
                         -- A mailbox reading is named by its stamp alone: its key is the
                         -- same word on every character, and the character it belonged to
-                        -- is identity this record has no need to keep.
-                        key = entry.kind ~= "mail" and entry.key or nil,
+                        -- is identity this record has no need to keep. A menu cache is
+                        -- named by its store, for the same reason: its key is a
+                        -- character or a market.
+                        key = (entry.kind ~= "mail" and entry.kind ~= "cache") and entry.key
+                            or nil,
+                        store = entry.store,
                         shape = entry.shape,
                         rows = entry.rows,
                         scannedAt = entry.kind == "export" and entry.stamp or nil,
                         names = entry.kind == "itemNames" and entry.names or nil,
-                        at = entry.kind == "mail" and entry.stamp or nil,
+                        at = (entry.kind == "mail" or entry.kind == "cache") and entry.stamp
+                            or nil,
                     }
                 end
             end

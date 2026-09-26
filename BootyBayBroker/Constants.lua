@@ -2849,6 +2849,17 @@ BBB.LOCATIONS_WORK_BUDGET_MS = BBB.LOCATIONS_WORK_BUDGET_MS or 2
 -- non-positive cell resolves to ONE and never to zero: a family switched off by a
 -- typo would be the kill switch that already exists doing its job by accident,
 -- with nothing on screen to say which switch it was.
+--
+-- WOW FOREVER IS THE ONE RAISED CELL (owner 2026-09-25, the in-game local-first
+-- overhaul: "On Forever, whole batch per press after the owner's one-minute in-game
+-- check (IC24); one per press elsewhere"). One press there asks for the whole batch
+-- the queue row still wants and the bags cover — the crafting section hands the
+-- press that smaller number as its cast limit, and the press states it before it is
+-- pressed — so the cell is the queue row's own bound, CRAFT_QUEUE_MAX_QTY below, and
+-- never the number actually cast. The evidence it still owes is FOREVER-IC24 (one
+-- press, five casts, what interrupted it); `Actions.lua`'s evidence cell stays
+-- unverified until that is recorded, and a client refusal before then degrades the
+-- family to the guided row (ADDON_ACTION_BLOCKED → latch → guided).
 BBB.CRAFT_CASTS_PER_CONFIRM_UNRECORDED = 1
 BBB.CRAFT_CASTS_PER_CONFIRM_BY_FLAVOR = BBB.CRAFT_CASTS_PER_CONFIRM_BY_FLAVOR or {
     -- Era/SoD/HC — raised by ERA-IC24, in-client, on a live client.
@@ -2859,6 +2870,8 @@ BBB.CRAFT_CASTS_PER_CONFIRM_BY_FLAVOR = BBB.CRAFT_CASTS_PER_CONFIRM_BY_FLAVOR or
     Mists = 1,
     -- Retail — raised by RET-IC24, in-client, on a live client.
     Mainline = 1,
+    -- WoW Forever — the whole batch per press; FOREVER-IC24 is the check it owes.
+    Forever = 1000,
 }
 
 -- The ceiling recorded for one flavor, asked as a question about a client this
@@ -2933,3 +2946,95 @@ BBB.CRAFT_REVALIDATE_BUDGET_MS = BBB.CRAFT_REVALIDATE_BUDGET_MS or 8
 -- is slow, and reporting it as refused would mint economic evidence the server
 -- reconciles a real craft against.
 BBB.CRAFT_OBSERVE_TIMEOUT = BBB.CRAFT_OBSERVE_TIMEOUT or 15
+
+-- A BATCH keeps its window open for every cast it asked for: each cast past the first
+-- adds the recipe's own readable cast time, or this many seconds where the client
+-- answers none. Without it a five-cast batch on WoW Forever settled at fifteen seconds
+-- with the last casts still running, and the next press met the craft in flight.
+BBB.CRAFT_OBSERVE_PER_CAST = BBB.CRAFT_OBSERVE_PER_CAST or 5
+
+-- ── The crafting menu's figures (CraftQueue.lua) ────────────────────────────
+--
+-- The auction house's cut a profit figure assumes, in basis points: 5% on a faction
+-- or modern house, 15% on a neutral goblin house, which the row only assumes where
+-- the house open in front of the player positively reads as neutral
+-- (`BBB:IsNeutralAuctionHouse`). The row names the rate it used.
+BBB.CRAFT_AH_CUT_BPS = 500
+BBB.CRAFT_AH_CUT_NEUTRAL_BPS = 1500
+
+-- ── The local-first stores (owner 2026-09-25) ───────────────────────────────
+--
+-- The in-game menus work on their own (docs/superpowers/specs/2026-09-25-ingame-
+-- local-first-overhaul.md), so each keeps a little of the player's own state in the
+-- SavedVariables files. Every store below is BOUNDED here, billed in Collectors.lua's
+-- AGGREGATE BUDGET block (THE LOCAL-FIRST STORES) and gated by
+-- test_savedvars_budget.lua, and none of them crosses the wire: the helper reads no
+-- key it does not name (desktop/src-tauri/src/savedvars.rs).
+--
+-- TWO CLASSES, and the class decides what happens at a cap:
+--   * PLAYER-AUTHORED (lists, rules, queues, history, the player's own settings) is
+--     never evicted — not by its module and not by SavedVarsBudget.lua's logout
+--     ladder. A write past a cap is REFUSED with a sentence that says which cap.
+--   * RE-CREATABLE (roll-ups, remembered terms, recorded vendor prices, the known-
+--     recipe index) may be dropped: the module rebuilds it from what the game shows
+--     it next, and the account-wide ones are rungs on SavedVarsBudget.lua's ladder.
+
+-- Player-authored, account-wide: the shopping lists (`db.global.shopping.lists`,
+-- ShoppingLists.lua). Fifty lists, a hundred and fifty lines each — the website's own
+-- per-list default — and fifteen hundred lines in all.
+BBB.SHOPPING_LOCAL_LISTS_MAX = 50
+BBB.SHOPPING_LOCAL_LINES_PER_LIST_MAX = 150
+BBB.SHOPPING_LOCAL_LINES_TOTAL_MAX = 1500
+-- A line's quantity ("buy N") and a list name's length in BYTES (a UTF-8 name of
+-- accented or Cyrillic letters spends two a letter).
+BBB.SHOPPING_LOCAL_MAX_QTY = 99999
+BBB.SHOPPING_LOCAL_NAME_MAX_BYTES = 48
+
+-- The most copper a player may type into any local store — a cap, a floor, a fixed
+-- post price. It is the plan choke's own money ceiling (Bridge.lua's
+-- WORKFLOW_MAX_TASK_MONEY_COPPER, which gate 6 of BBB:LocalActionTask validates a
+-- local block under), so a figure a store accepts is one the action lane accepts too;
+-- test_shopping_lists.lua reads both declarations and holds them equal.
+BBB.LOCAL_MAX_MONEY_COPPER = 50000000000
+
+-- Player-authored, account-wide: the warehouse rules (`db.profile.warehouse`,
+-- Warehouse.lua).
+BBB.WAREHOUSE_MAX_RULES = 100
+
+-- Re-creatable, account-wide: the last price, stack size, stack count and duration the
+-- player posted an item at, per market (`db.global.auctioningTerms`, AHPost.lua).
+-- Least recently used first, within a market and across markets.
+BBB.AUCTIONING_TERMS_MAX_PER_MARKET = 300
+BBB.AUCTIONING_TERMS_MAX_MARKETS = 10
+
+-- Re-creatable, account-wide: the dashboard's per-character roll-up of gold and ledger
+-- days (`db.global.dashboard.rollup`) and the local item snapshot the items value is
+-- read from (`db.global.dashboard.items`), each ONE packed string per character,
+-- rebuilt from that character's own stores at its next login (Dashboard.lua).
+BBB.DASHBOARD_ROLLUP_MAX_CHARACTERS = 50
+BBB.DASHBOARD_ROLLUP_MAX_CHARS = 8192
+BBB.LOCAL_ITEMS_MAX_CHARACTERS = 50
+BBB.LOCAL_ITEMS_MAX_CHARS = 65536
+
+-- Player-authored, per character: the local craft queue
+-- (`BootyBayBrokerCharDB.craftQueue`, CraftQueue.lua). A row's quantity is held to
+-- the craft lane's own bound.
+BBB.CRAFT_QUEUE_MAX_ROWS = 100
+BBB.CRAFT_QUEUE_MAX_QTY = 1000
+
+-- Re-creatable, per character: the known-recipe index, one comma-joined key string per
+-- profession line (`BootyBayBrokerCharDB.craftKnown`, CraftQueue.lua) — the line and
+-- character caps the professions store already ships.
+BBB.CRAFT_KNOWN_MAX_LINES = BBB.PROFESSIONS_MAX_SKILL_LINES
+BBB.CRAFT_KNOWN_MAX_CHARS = BBB.PROFESSIONS_MAX_RECIPE_CHARS
+
+-- Re-creatable, per character: what a merchant charges for the reagents it sells,
+-- recorded at MERCHANT_SHOW (`BootyBayBrokerCharDB.vendorPrices`, VendorHistory.lua).
+BBB.VENDOR_PRICES_MAX = 300
+
+-- Player history, per character: what the player sold to a merchant
+-- (`BootyBayBrokerCharDB.vendorHistory`, VendorHistory.lua). History is never evicted:
+-- at the cap a new sale is not recorded, and the view says so.
+BBB.VENDOR_HISTORY_MAX = 1500
+BBB.VENDOR_HISTORY_MAX_NAMES = 400
+BBB.VENDOR_HISTORY_MAX_MERCHANTS = 64
