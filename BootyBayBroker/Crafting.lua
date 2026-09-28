@@ -2877,8 +2877,30 @@ end
 --- The sentence a state renders into the section's banner.
 function BBB:CraftBomStateText(state, total)
     if state == "no-recipes" then
+        -- The last capture refused because the game said the open window is another
+        -- player's book (CraftQueue.lua's record): say so, rather than ask for a click
+        -- that cannot help where that answer misfires over the player's own book.
+        local okRefusal, refusal = false, nil
+        if callable(self.CraftCaptureRefusal) then
+            okRefusal, refusal = pcall(self.CraftCaptureRefusal, self)
+        end
+        if okRefusal and type(refusal) == "table" then
+            return label("CRAFT_BOM_EMPTY_FOREIGN",
+                "the game marked the open profession window as another player's, so its"
+                    .. " recipes were not listed.")
+        end
+        -- WoW Forever, asked at call time: its Professions key opens an OVERVIEW that
+        -- lists no recipe and fires no profession event, and the recipes appear only
+        -- once the player clicks one, so its empty state names that click. (Inline, not
+        -- a helper: this file's main chunk is at Lua's 200-local ceiling.)
+        local ok, version = false, nil
+        if callable(self.GetGameVersion) then ok, version = pcall(self.GetGameVersion, self) end
+        if ok and version == "forever" then
+            return label("CRAFT_BOM_EMPTY_FOREVER",
+                "in the Professions window, click one of your professions once to list its recipes here.")
+        end
         return label("CRAFT_BOM_EMPTY",
-            "open a profession window once — the addon only sees what the game has shown it.")
+            "open one of your professions once to list its recipes here.")
     elseif state == "listing" then
         return BBB.FormatLabel("CRAFT_BOM_LISTING",
             "%d recipes seen in your profession windows.", tonumber(total) or 0)

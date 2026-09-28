@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction House companion. Supported realms get tooltip prices in game. SoD scans remain audit-only; Era and Hardcore uploads stay disabled (local gold and item-name capture only).
 ## Author: mize
-## Version: 0.34.0
+## Version: 0.35.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -365,6 +365,21 @@ Crafting.lua
 # resolved at CALL time. Wave 0 ships it as a header only, so the crafting lane edits
 # no manifest.
 CraftQueue.lua
+# The Blizzard profession-window overlay (owner 2026-09-26): cost, sell value, AH
+# cut and profit drawn inside the game's own profession windows. CraftOverlay.lua is
+# the shared core, CraftOverlayClassic.lua the TradeSkillFrame and CraftFrame adapter,
+# CraftOverlayModern.lua the ProfessionsFrame adapter. ALL FOUR flavors and
+# unannotated: each adapter hooks only a window its client loaded, so a client
+# without one pays for nothing, and none is a collector (no upload, no consent lane,
+# no server request).
+#
+# AFTER CraftQueue.lua, which is OWNERSHIP rather than a load-time dependency: the
+# core renders what that file computes, and every symbol either takes from the other
+# resolves at CALL time — which is also what makes the far side of Locales\enUS.lua
+# safe.
+CraftOverlay.lua
+CraftOverlayClassic.lua
+CraftOverlayModern.lua
 # The warehouse family's write half (MoveAdapter.lua): the six revalidation inputs,
 # one player-confirmed container move, and the settle wait that stands between one
 # confirmation and the next. ALL FOUR flavors — it is not a collector (no upload, no

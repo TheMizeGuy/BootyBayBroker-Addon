@@ -1013,20 +1013,20 @@ end
 
 -- WHETHER A WOW FOREVER RULESET READING THE CLIENT CANNOT GIVE CLOSES EVERY LANE.
 --
--- OFF UNTIL 0.34.0, by owner decision 2026-09-24: an absent `C_GameRules` or
--- `IsHardcoreActive`, a raising call and a non-boolean answer all read as a normal
--- ruleset, exactly as they did before this rule existed, so no live Forever lane
--- closes on an imperfect reading. WoW Forever launches on 2026-11-04 and Hardcore does
--- not open until after December, so the danger the strict rule guards against (a
--- Hardcore character keyed as normal) cannot arise before then, while a refusal on a
--- reading that is merely imperfect would close live lanes. A POSITIVE `true` still
--- keys `HC-` and re-keys the session, withdrawals included, with this switch off.
+-- OFF UNTIL THE HARDCORE RELEASE, by owner decision 2026-09-24 (still off in 0.34.0): an
+-- absent `C_GameRules` or `IsHardcoreActive`, a raising call and a non-boolean answer all
+-- read as a normal ruleset, exactly as they did before this rule existed, so no live
+-- Forever lane closes on an imperfect reading. WoW Forever launches on 2026-11-04 and
+-- Hardcore does not open until after December, so the danger the strict rule guards
+-- against (a Hardcore character keyed as normal) cannot arise before then, while a
+-- refusal on a reading that is merely imperfect would close live lanes. A POSITIVE `true`
+-- still keys `HC-` and re-keys the session, withdrawals included, with this switch off.
 --
--- ON (the strict rule) is the plan for 0.34.0, which opens Hardcore as a market of its
--- own: flip it with full Hardcore support, once the in-game check FOR-L05 has recorded
--- a clean boolean from a live client (`/bbb probe`'s `hardcore` cell). Everything it
--- governs stays in the tree and under test — `foreverRulesetPrefix`'s nil, the
--- unreadable status rows and the heal edge — rather than being deleted and rewritten.
+-- ON (the strict rule) is the plan for the Hardcore release, which opens Hardcore as a
+-- market of its own: flip it with full Hardcore support, once the in-game check FOR-L05
+-- has recorded a clean boolean from a live client (`/bbb probe`'s `hardcore` cell).
+-- Everything it governs stays in the tree and under test — `foreverRulesetPrefix`'s nil,
+-- the unreadable status rows and the heal edge — rather than being deleted and rewritten.
 -- Read at CALL time, so a test (or a later build) can switch it without a reload.
 BBB.FOREVER_RULESET_FAIL_CLOSED = false
 
@@ -1119,9 +1119,9 @@ end
 --
 -- AND FOREVER TAKES ITS OWN ARM: there a normal key opens the live lanes of a market
 -- whose scans are its canonical feed, so the reading is `foreverRulesetPrefix`'s. Until
--- 0.34.0 an unreadable reading still yields the base region there, as above (owner,
--- 2026-09-24); under the strict rule (`FOREVER_RULESET_FAIL_CLOSED`) it answers nil,
--- `GetRegionKey` shows the base spelling for it and `uploadRegionKey` refuses. Every
+-- the Hardcore release an unreadable reading still yields the base region there, as above
+-- (owner, 2026-09-24); under the strict rule (`FOREVER_RULESET_FAIL_CLOSED`) it answers
+-- nil, `GetRegionKey` shows the base spelling for it and `uploadRegionKey` refuses. Every
 -- other Classic client keeps the rule above, byte for byte.
 local function specialModePrefix()
     if not BBB.IS_CLASSIC then return "" end
@@ -1227,10 +1227,10 @@ function BBB:GetRegionKey()
         code = code or helperClientRegion()
     end
     -- Under the strict rule (`FOREVER_RULESET_FAIL_CLOSED`), a Forever ruleset this
-    -- client cannot read keeps the base spelling here, the display fallback this
-    -- accessor exists for; the upload accessor below refuses it, and the price path
-    -- resolves through that one (Bridge's `dataKey`). With the rule off, the default
-    -- until 0.34.0, such a reading is the base spelling on both accessors.
+    -- client cannot read keeps the base spelling here, the display fallback this accessor
+    -- exists for; the upload accessor below refuses it, and the price path resolves
+    -- through that one (Bridge's `dataKey`). With the rule off, the default until the
+    -- Hardcore release, such a reading is the base spelling on both accessors.
     return (specialModePrefix() or "") .. (code or "US")
 end
 
@@ -1315,10 +1315,11 @@ local function uploadRegionKey()
         code = helperClientRegion()
     end
     if not code then return nil end
-    -- Under the strict rule (`FOREVER_RULESET_FAIL_CLOSED`, off until 0.34.0) a Forever
-    -- ruleset this client cannot read is an unresolved identity, the same as an
-    -- unmapped region id: no upload region, so no lane (`foreverRulesetPrefix`). With
-    -- the rule off that reading is a normal ruleset, and this nil never comes.
+    -- Under the strict rule (`FOREVER_RULESET_FAIL_CLOSED`, off until the Hardcore
+    -- release) a Forever ruleset this client cannot read is an unresolved identity, the
+    -- same as an unmapped region id: no upload region, so no lane
+    -- (`foreverRulesetPrefix`). With the rule off that reading is a normal ruleset, and
+    -- this nil never comes.
     local prefix = specialModePrefix()
     if prefix == nil then return nil end
     return prefix .. code
@@ -1852,9 +1853,9 @@ end
 -- (`FOREVER_RULESET_FAIL_CLOSED`): `foreverRulesetPrefix` answers nil, which closes every
 -- upload lane through the nil `uploadRegionKey` answers for it. Published so a status
 -- surface names that refusal instead of blaming the region, the reason
--- `IsPublicTestClient` is published. With the rule off, the default until 0.34.0, an
--- unreadable reading is a normal ruleset, so this answers false and every surface that
--- asks stays silent, because nothing is closed.
+-- `IsPublicTestClient` is published. With the rule off, the default until the Hardcore
+-- release, an unreadable reading is a normal ruleset, so this answers false and every
+-- surface that asks stays silent, because nothing is closed.
 function BBB:ForeverRulesetUnreadable()
     if clientCall(self.GetGameVersion, self) ~= "forever" then return false end
     return foreverRulesetPrefix() == nil
@@ -1883,11 +1884,11 @@ end
 -- `ConfirmRulesetKey`, which also checks the session's own key).
 --
 -- TWO RETURNS: whether the key agrees, and whether a refusal is a CONTRADICTION — the
--- live reading names the other ruleset — rather than a reading this client cannot
--- take. Only a contradiction is evidence the session was keyed wrong, so only it resets
--- the session; under the strict rule (`FOREVER_RULESET_FAIL_CLOSED`) an unreadable
--- reading refuses the write and changes nothing else. With the rule off, the default
--- until 0.34.0, that reading is a normal ruleset and is compared like one.
+-- live reading names the other ruleset — rather than a reading this client cannot take.
+-- Only a contradiction is evidence the session was keyed wrong, so only it resets the
+-- session; under the strict rule (`FOREVER_RULESET_FAIL_CLOSED`) an unreadable reading
+-- refuses the write and changes nothing else. With the rule off, the default until the
+-- Hardcore release, that reading is a normal ruleset and is compared like one.
 --
 -- OFF FOREVER IT ALWAYS AGREES. Era's Hardcore and Season of Discovery prefixes keep the
 -- rule `specialModePrefix` states: a missed prefix there closes a lane, so no write

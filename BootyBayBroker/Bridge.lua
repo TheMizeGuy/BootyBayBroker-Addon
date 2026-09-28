@@ -286,7 +286,8 @@ end
 -- `ResetRulesetIdentity`). Under the strict rule (Constants.lua
 -- `FOREVER_RULESET_FAIL_CLOSED`) an UNREADABLE reading refuses the write and resets
 -- nothing, since it is no evidence the session was keyed wrong; with the rule off, the
--- default until 0.34.0, that reading is a normal ruleset and is checked like one.
+-- default until the Hardcore release, that reading is a normal ruleset and is checked
+-- like one.
 --
 -- Returns whether the write may proceed, and whether a refusal was a contradiction.
 -- Feature-detected at call time: a scoped copy of the addon table without the

@@ -1169,6 +1169,7 @@ local function craftReadOut(self)
         liveness = "absent",
         diagnostic = "absent",
         schematics = "absent",
+        capture = "absent",
     }
     local family = self.CraftReadFamily
     if type(family) == "function" then
@@ -1204,12 +1205,30 @@ local function craftReadOut(self)
                 banked.owner ~= nil and "present" or "absent")
         end
     end
+    -- Whether the crafting menu's walk of the open window was REFUSED as another
+    -- player's book this session, and on whose word: the evidence for a Crafting
+    -- menu that stays empty on a client (WoW Forever) where a "not yours" predicate
+    -- could misfire over the player's own book. `none` where the last capture went
+    -- ahead or none was asked for.
+    local refusalOf = self.CraftCaptureRefusal
+    if type(refusalOf) == "function" then
+        local ok, refusal = pcall(refusalOf, self)
+        if ok and type(refusal) == "table" then
+            out.capture = ("refused:%s/via:%s/line:%s/family:%s/rows:%s"):format(
+                token(refusal.read), token(refusal.via), token(refusal.line),
+                token(refusal.family), token(refusal.rows))
+        elseif ok then
+            out.capture = "none"
+        end
+    end
     return out
 end
 
--- The order the four cells print in, which is also the order they read in: the
--- verdict, what it was made of, why a fallback was taken, and what has been banked.
-local CRAFT_READ_OUT_CELLS = { "readFamily", "liveness", "diagnostic", "schematics" }
+-- The order the five cells print in, which is also the order they read in: the
+-- verdict, what it was made of, why a fallback was taken, what has been banked, and
+-- whether a walk of the open window was refused.
+local CRAFT_READ_OUT_CELLS = { "readFamily", "liveness", "diagnostic", "schematics",
+    "capture" }
 
 -- ── The WoW: Forever block ──────────────────────────────────────────────────
 --
@@ -1417,13 +1436,13 @@ end
 -- raised), `nil` (it answered nothing), or the answer's token.
 --
 -- THE HARDCORE READING IS WHY. Constants.lua keys a WoW Forever character `HC-` on
--- `IsHardcoreActive`. Until 0.34.0 a missing, raising or non-boolean call reads as a
--- normal ruleset (owner, 2026-09-24); the strict rule that closes every lane on it
--- instead (`FOREVER_RULESET_FAIL_CLOSED`) rests on the client's own documentation
--- rather than on a running client, and returns in 0.34.0 once this cell has recorded
--- a clean boolean from a running one (FOR-L05). `GetActiveGameMode` beside it names
--- the ruleset the documentation does not enumerate. Both are pure local reads of state
--- the client already holds.
+-- `IsHardcoreActive`. Until the Hardcore release a missing, raising or non-boolean call
+-- reads as a normal ruleset (owner, 2026-09-24); the strict rule that closes every lane
+-- on it instead (`FOREVER_RULESET_FAIL_CLOSED`) rests on the client's own documentation
+-- rather than on a running client, and returns in the Hardcore release once this cell has
+-- recorded a clean boolean from a running one (FOR-L05). `GetActiveGameMode` beside it
+-- names the ruleset the documentation does not enumerate. Both are pure local reads of
+-- state the client already holds.
 local function foreverRules(member)
     local rules = globalValue("C_GameRules")
     if rules == nil then return "no-namespace" end

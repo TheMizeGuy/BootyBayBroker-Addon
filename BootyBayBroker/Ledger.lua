@@ -573,21 +573,21 @@ end
 -- loading screen is not a market change; the same rule is what lets a store whose
 -- first row landed inside that window heal on a later touch.
 --
--- THE WOW FOREVER RULESET IS RE-READ AT BOTH ENDS (Bridge.lua `ConfirmRulesetKey`).
--- A market bound under a normal ruleset reading names the normal Forever market, and
--- the helper hands every unsent row the store's ONE market: so when the client later
--- reports Hardcore, the Hardcore sales recorded from then on would ship as normal
--- Forever sales. `marketFor` answers nil for a Hardcore identity (no wire flavour
--- carries one yet), which by the rule above leaves the stale binding standing — so the
--- binding already held is checked first and UNBOUND whenever the live reading does
--- not confirm it: on a contradiction, which also re-keys the session, and — under the
--- strict rule (Constants.lua `FOREVER_RULESET_FAIL_CLOSED`, off until 0.34.0) — on a
+-- THE WOW FOREVER RULESET IS RE-READ AT BOTH ENDS (Bridge.lua `ConfirmRulesetKey`). A
+-- market bound under a normal ruleset reading names the normal Forever market, and the
+-- helper hands every unsent row the store's ONE market: so when the client later reports
+-- Hardcore, the Hardcore sales recorded from then on would ship as normal Forever sales.
+-- `marketFor` answers nil for a Hardcore identity (no wire flavour carries one yet),
+-- which by the rule above leaves the stale binding standing — so the binding already held
+-- is checked first and UNBOUND whenever the live reading does not confirm it: on a
+-- contradiction, which also re-keys the session, and — under the strict rule
+-- (Constants.lua `FOREVER_RULESET_FAIL_CLOSED`, off until the Hardcore release) — on a
 -- reading that cannot be taken, which closes this lane with every other Forever lane
--- (Constants.lua `foreverRulesetPrefix`). The rows stay on this device, unsent,
--- exactly as a Hardcore character's rows do from login, and a later touch under a
--- reading that confirms a normal market binds it again. A binding about to be written
--- is refused on the same terms. Only a `forever` market carries the question; every
--- other flavour's binding is untouched.
+-- (Constants.lua `foreverRulesetPrefix`). The rows stay on this device, unsent, exactly
+-- as a Hardcore character's rows do from login, and a later touch under a reading that
+-- confirms a normal market binds it again. A binding about to be written is refused on
+-- the same terms. Only a `forever` market carries the question; every other flavour's
+-- binding is untouched.
 local function refreshMarket(self, store)
     local held = store.market
     if type(held) == "table" and held.gameVersion == "forever"

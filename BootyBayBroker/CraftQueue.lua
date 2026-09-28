@@ -34,6 +34,7 @@
 --                    BBB:CraftQuote(itemId, memo)   one item's unit figure
 --                    BBB:CraftQuotesUsable(memo)    whether this paint may show any
 --                    BBB:CraftRowMath(recipe, memo) cost, value, cut, profit
+--                    BBB:CraftMathForRecord(record, memo) the same, for one read recipe
 --                    BBB:CraftFigureText(fig)       the figure's source and age
 --                    BBB:CraftCutBps()              the auction-house cut assumed
 --                    BBB:CraftNoFiguresCause()      why a paint shows no figure
@@ -859,9 +860,10 @@ local FOREIGN_READS = {
     { name = "IsTradeSkillGuild" },
 }
 
---- Whether the open profession window shows someone else's recipes (a linked
---- profession, a guild view, an order window). Reads only.
-function BBB:CraftForeignWindow()
+--- The predicate that says the open profession window is not this character's own
+--- book, by its name as the client spells it ("C_TradeSkillUI.IsNPCCrafting",
+--- "IsTradeSkillLinked"), or nil where none says so. Reads only.
+function BBB:CraftForeignRead()
     for _, read in ipairs(FOREIGN_READS) do
         local fn
         if read.space ~= nil then
@@ -872,10 +874,49 @@ function BBB:CraftForeignWindow()
         end
         if callable(fn) then
             local answer = BBB.ClientCall(fn)
-            if answer == true or answer == 1 then return true end
+            if answer == true or answer == 1 then
+                return read.space ~= nil and (read.space .. "." .. read.name) or read.name
+            end
         end
     end
-    return false
+    return nil
+end
+
+--- Whether the open profession window shows someone else's recipes (a linked
+--- profession, a guild view, an order window). Reads only.
+function BBB:CraftForeignWindow()
+    return self:CraftForeignRead() ~= nil
+end
+
+-- THE LAST REFUSED CAPTURE, for the session. The menu's recipe index fills only from
+-- a walk of the player's OWN window, so a predicate above misfiring on a client this
+-- code has not been checked on (WoW Forever's own book) would leave the Crafting menu
+-- empty with nothing to say why. The refusal is kept here — which predicate said
+-- "not yours", on which line and family, how many rows the live walk held, and who
+-- asked (a window event or the overlay's nudge) — for `/bbb probe`'s craftread block
+-- and the menu's empty state; a capture that goes ahead clears it.
+local refusal = nil
+
+--- Record that a capture of the open window was refused because `read` (a
+--- `CraftForeignRead` name) says it is another player's; `via` names who asked.
+function BBB:CraftNoteCaptureRefused(read, via)
+    if type(read) ~= "string" or read == "" then return end
+    local family = nil
+    if callable(self.CraftReadFamily) then
+        local ok, answer = pcall(self.CraftReadFamily, self)
+        if ok and type(answer) == "string" then family = answer end
+    end
+    refusal = { read = read, via = type(via) == "string" and via or nil,
+        line = openLine(self), family = family,
+        rows = type(live.rows) == "table" and #live.rows or 0 }
+end
+
+--- The last refused capture this session as a copy — `{ read, via, line, family,
+--- rows }` — or nil where the last capture went ahead (or none was asked for).
+function BBB:CraftCaptureRefusal()
+    if refusal == nil then return nil end
+    return { read = refusal.read, via = refusal.via, line = refusal.line,
+        family = refusal.family, rows = refusal.rows }
 end
 
 --- The live row for `key` from any window walked this session, and its line.
@@ -909,7 +950,12 @@ end
 function BBB:CraftKnownCapture(event)
     if event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then return false end
     armCastWatch(self)
-    if self:CraftForeignWindow() then return false end
+    local foreign = self:CraftForeignRead()
+    if foreign ~= nil then
+        self:CraftNoteCaptureRefused(foreign, event)
+        return false
+    end
+    refusal = nil
     local restart = event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW"
     if not restart and live.done and type(live.rows) == "table" and #live.rows == 0 then
         restart = true
@@ -1141,6 +1187,47 @@ function BBB:CraftRowMath(recipe, memo)
         end
     end
     return out
+end
+
+--- One recipe RECORD (CraftSchematics.lua's `BBB:CraftReadRecipe`, the Blizzard
+--- window overlay's read) as `CraftRowMath`'s input, and its money for ONE craft:
+--- answers `math, input`, or nil where the record takes no figure at all — absent,
+--- not known to be learnt, or not a craft from a material list (`produces` "none").
+--- The math is `CraftRowMath`'s own table plus `produces` and `readable` from the
+--- record. Only an "item" record carries its product into the input: an enchant
+--- ("target") and a product the client did not name ("unknown") are costed and
+--- never valued, so neither can show a profit it does not have.
+function BBB:CraftMathForRecord(record, memo)
+    if type(record) ~= "table" or record.learned ~= true then return nil end
+    if record.produces == "none" then return nil end
+    local reagents = {}
+    for index, entry in ipairs(type(record.reagents) == "table" and record.reagents or {}) do
+        if type(entry) == "table" then
+            reagents[index] = { itemId = entry.itemId, qty = entry.qty,
+                alternatives = entry.alternatives, optional = entry.optional }
+        else
+            reagents[index] = {}
+        end
+    end
+    -- A list the reader said is NOT whole (a ninth required slot past the reagent
+    -- cap, a slot it could not read) is never a sum, however readable the entries it
+    -- did keep: one empty slot makes `CraftRowMath` leave the cost, and so the
+    -- profit, unset — the rule an unreadable legacy list already falls under.
+    if record.readable == false then reagents[#reagents + 1] = {} end
+    -- A product whose made count the client did not give is costed and never valued:
+    -- CraftRowMath would take one, and a multi-output recipe valued as one item shows
+    -- a wrong profit.
+    local input = {
+        reagents = reagents,
+        outputItemId = record.produces == "item" and record.qtyUnknown ~= true
+            and record.outputItemId or nil,
+        outputQty = record.outputQty,
+    }
+    local result = self:CraftRowMath(input, memo)
+    result.produces = record.produces
+    result.readable = record.readable ~= false
+    result.qtyUnknown = record.qtyUnknown == true
+    return result, input
 end
 
 -- ── The queue's bill of materials ───────────────────────────────────────────

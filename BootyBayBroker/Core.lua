@@ -380,6 +380,12 @@ function BBB:OnInitialize()
     -- at call time — so neither belongs behind OnEnable's consent branches. The wiring
     -- creates no frame; the bag line builds its own only when a bag window opens.
     step(self, "bags", self.InitBags)            -- Bags.lua
+    -- The profession-window overlay (CraftOverlay.lua), the third price surface of
+    -- this kind and wired beside the other two for the same reasons: every flavor, its
+    -- gates read at paint time, never behind a consent branch. It builds one private
+    -- ADDON_LOADED watcher only where a window adapter registered, and offers each
+    -- adapter the Blizzard profession UIs already loaded; the rest arrive on demand.
+    step(self, "craft overlay", self.InitCraftOverlay)  -- CraftOverlay.lua
     -- Realm/faction are reliable once the player logs in; record then for the helper.
     self:RegisterEvent("PLAYER_LOGIN", "RecordRealm")  -- Bridge.lua
     -- A Pandaren on the Wandering Isle is faction-NEUTRAL at PLAYER_LOGIN, and BOTH
@@ -628,13 +634,13 @@ end
 
 -- A ruleset reading that answers again after one that could not (Constants.lua
 -- `foreverRulesetPrefix` announces the edge). Under the strict rule
--- (`FOREVER_RULESET_FAIL_CLOSED`) WoW Forever fails closed on an unreadable reading,
--- so the one-shot steps that ran while it could not answer — the registry row, the
--- price settle, the collector wiring — refused, and nothing else re-runs them: the
--- reset does, against the reading that now answers. An edge that arrives before
--- OnEnable has wired once is held and consumed at its foot, the shape
--- `OnIdentitySettled` keeps for the build reading. With the rule off, the default
--- until 0.34.0, nothing refuses and the edge is never announced.
+-- (`FOREVER_RULESET_FAIL_CLOSED`) WoW Forever fails closed on an unreadable reading, so
+-- the one-shot steps that ran while it could not answer — the registry row, the price
+-- settle, the collector wiring — refused, and nothing else re-runs them: the reset does,
+-- against the reading that now answers. An edge that arrives before OnEnable has wired
+-- once is held and consumed at its foot, the shape `OnIdentitySettled` keeps for the
+-- build reading. With the rule off, the default until the Hardcore release, nothing
+-- refuses and the edge is never announced.
 local rulesetReadablePending = false
 
 function BBB:OnRulesetReadable()
@@ -1047,11 +1053,11 @@ end
 
 -- Whether this client is WoW Forever and cannot read its own ruleset (Constants.lua
 -- `ForeverRulesetUnreadable`). Under the strict rule (`FOREVER_RULESET_FAIL_CLOSED`)
--- every lane closes through the same nil upload region an unresolved region id
--- produces, and the two need different words: this one is not a region the player is
--- in, it is a ruleset the addon will not guess at, because a Hardcore character keyed
--- as normal Forever would write into the normal market. With the rule off, the
--- default until 0.34.0, this answers false and the rungs below stay silent.
+-- every lane closes through the same nil upload region an unresolved region id produces,
+-- and the two need different words: this one is not a region the player is in, it is a
+-- ruleset the addon will not guess at, because a Hardcore character keyed as normal
+-- Forever would write into the normal market. With the rule off, the default until the
+-- Hardcore release, this answers false and the rungs below stay silent.
 local function foreverRulesetUnreadable(self)
     if type(self.ForeverRulesetUnreadable) ~= "function" then return false end
     local ok, unreadable = pcall(self.ForeverRulesetUnreadable, self)

@@ -3134,8 +3134,16 @@ L["CRAFT_GATHER_NO_SELECTION"] = "select a row to tick it off."
 -- and this one is about a game that has never shown the addon a recipe at all. Two
 -- facts, two sentences, because a player who has opened a window once and closed
 -- it is in the first state and not the second.
-L["CRAFT_BOM_EMPTY"] =
-    "open a profession window once — the addon only sees what the game has shown it."
+L["CRAFT_BOM_EMPTY"] = "open one of your professions once to list its recipes here."
+-- WoW Forever's Professions key opens an overview that lists no recipe: the
+-- recipes appear once the player clicks a profession in that window.
+L["CRAFT_BOM_EMPTY_FOREVER"] =
+    "in the Professions window, click one of your professions once to list its recipes here."
+-- The last capture of the open window was refused because the game said it is
+-- another player's book (a linked profession, a guild view, a crafting order): the
+-- empty state says so rather than asking for a click that cannot help.
+L["CRAFT_BOM_EMPTY_FOREIGN"] = "the game marked the open profession window as another"
+    .. " player's, so its recipes were not listed."
 L["CRAFT_BOM_LISTING"] = "%d recipes seen in your profession windows."
 L["CRAFT_BOM_FOOTER"] = "%d recipes · %d you can make"
 L["CRAFT_BOM_SHORT"] = "short %s"
@@ -3926,6 +3934,34 @@ L["CRAFT_COL_QUEUED"] = "Queued"
 L["CRAFT_STATUS_READY_PART"] = "ready %d/%d"
 L["CRAFT_COL_PROFESSION"] = "Profession"
 L["CRAFT_PROFESSION_ALL"] = "All professions"
+-- The Blizzard profession-window overlay (CraftOverlay.lua, owner 2026-09-26): the
+-- figures drawn INSIDE the game's own profession windows. `CRAFT_OVERLAY_TITLE` heads
+-- the detail block so a player can tell the addon's lines from the game's — the
+-- addon's full name, never "BootyBay" alone, which in Classic is the neutral goblin
+-- auction house (a 15% cut) and would read as that house's prices. The three
+-- `CELL_` forms are a recipe row's compact figure — a profit, a loss (the minus is
+-- the loss's whole marker in a cell too narrow for the word) and, for a recipe that
+-- makes nothing to sell, its cost; `%s` is the rounded amount with its coin. The
+-- detail's own labels are the crafting menu's (`CRAFT_FIGURE_*`); `VALUE_MANY` is
+-- "Sells for" where one craft makes several, `%d` the count. The last five are the
+-- block's one-line notes: an enchant, a product or material list the game did not
+-- name, and why no figure shows (the scan case reuses `CRAFT_NO_PRICES`).
+L["CRAFT_OVERLAY_TITLE"] = "BootyBayBroker"
+L["CRAFT_OVERLAY_CELL_PROFIT"] = "+%s"
+L["CRAFT_OVERLAY_CELL_LOSS"] = "-%s"
+L["CRAFT_OVERLAY_CELL_COST"] = "cost %s"
+L["CRAFT_OVERLAY_VALUE_MANY"] = "Sells for · %d made"
+L["CRAFT_OVERLAY_COST_ONLY"] = "No item to sell: cost only."
+L["CRAFT_OVERLAY_OUTPUT_UNKNOWN"] = "The game did not name what this makes."
+L["CRAFT_OVERLAY_QTY_UNKNOWN"] = "The game did not say how many this makes: cost only."
+L["CRAFT_OVERLAY_MATS_UNREADABLE"] = "The game did not list what this takes."
+L["CRAFT_OVERLAY_NO_PRICES_OFF"] = "Prices are switched off in the addon."
+L["CRAFT_OVERLAY_NO_PRICES_NO_POOL"] = "This realm has no market prices."
+L["CRAFT_OVERLAY_NO_PRICES_NO_SCAN"] = "No market prices yet."
+-- Retail's quality tiers: the block's cost takes the cheapest priced tier of each
+-- material, which the form's own "Use Best Quality Reagents" allocation need not
+-- match, so the block says which it priced.
+L["CRAFT_OVERLAY_CHEAPEST_TIER"] = "Cost uses the cheapest quality of each material."
 
 
 -- ── overhaul: logistics ──

@@ -550,6 +550,68 @@ local function readModernSchematic(row, schematic)
     end
 end
 
+-- What a modern recipe MAKES, beyond the material list. Three kinds the price math
+-- treats differently, read off the recipe info and the schematic both clients
+-- publish (TradeSkillUITypesDocumentation.lua on the live and forever branches):
+--
+--   * an ENCHANT (the schematic's `recipeType` Enchant) is cast on gear chosen after
+--     it, so it has a cost and no product to sell — even where the client names a
+--     vellum scroll, which is a different recipe's worth. The schematic's type decides,
+--     as it does in Blizzard's own schematic form (`isEnchant` in
+--     ProfessionsRecipeSchematicFormMixin, forever and live branches), because
+--     `isEnchantingRecipe` may mark the Enchanting profession's ITEM recipes too — a
+--     rod, a wand, an oil — and those have a product to sell. The flag is read only
+--     where the schematic states no type;
+--   * a SALVAGE, GATHERING, DUMMY or RECRAFT recipe is not a craft from a material
+--     list at all, and no cost/value arithmetic describes it;
+--   * everything else makes an item.
+--
+-- The recipe-type values are the documented enum's, read off `Enum` where the client
+-- publishes it and taken from the documentation where it does not.
+local RECIPE_TYPE_FALLBACK = { Salvage = 2, Enchant = 3, Gathering = 4 }
+
+local function recipeTypeValue(name)
+    local enum = rawget(_G, "Enum")
+    local types = type(enum) == "table" and rawget(enum, "TradeskillRecipeType") or nil
+    local value = type(types) == "table" and rawget(types, name) or nil
+    if type(value) == "number" then return value end
+    return RECIPE_TYPE_FALLBACK[name]
+end
+
+local function modernKind(info, schematic)
+    if type(info) == "table" and (info.isSalvageRecipe == true
+        or info.isGatheringRecipe == true or info.isDummyRecipe == true
+        or info.isRecraft == true) then
+        return "none"
+    end
+    local recipeType = type(schematic) == "table" and schematic.recipeType or nil
+    if recipeType ~= nil and (recipeType == recipeTypeValue("Salvage")
+        or recipeType == recipeTypeValue("Gathering")) then
+        return "none"
+    end
+    local enchant
+    if recipeType ~= nil then
+        enchant = recipeType == recipeTypeValue("Enchant")
+    else
+        enchant = type(info) == "table" and info.isEnchantingRecipe == true
+    end
+    if enchant then return "target" end
+    return "item"
+end
+
+-- The product's item id where the schematic did not carry one. `outputItemID` is
+-- NILABLE on both modern clients, and the in-client check that would say how often a
+-- live schematic omits it (CRAFT-23 C-CS1) is still owed; Blizzard's own schematic
+-- form names the product through `GetRecipeOutputItemData`, whose `itemID` is nilable
+-- too and whose `hyperlink` is the other half. Only for a recipe that makes an item:
+-- an enchant's answer is not a thing this recipe sells.
+local function modernOutputFallback(api, row, kind)
+    if row.resultItemId or kind ~= "item" or not row.recipeID then return end
+    local output = BBB.ClientCall(api.GetRecipeOutputItemData, row.recipeID)
+    if type(output) ~= "table" then return end
+    row.resultItemId = readItemId(output.itemID) or itemIdFromLink(output.hyperlink)
+end
+
 local function readModernRows(result, api, ids, ceiling, first)
     local count = #ids
     if count > first + ceiling - 1 then count = first + ceiling - 1 end
@@ -570,7 +632,9 @@ local function readModernRows(result, api, ids, ceiling, first)
         else
             local row = { recipeID = id, family = "modern", learned = true,
                 name = type(info.name) == "string" and info.name or nil }
-            readModernSchematic(row, BBB.ClientCall(api.GetRecipeSchematic, id, false))
+            local schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
+            readModernSchematic(row, schematic)
+            modernOutputFallback(api, row, modernKind(info, schematic))
             assignKey(row)
             result.rows[#result.rows + 1] = row
         end
@@ -844,6 +908,201 @@ function BBB:CaptureCraftSchematics(options)
         section.schematicsOwner = characterKey
     end
     return result
+end
+
+-- ── One recipe, read where the player is looking ────────────────────────────
+--
+-- The Blizzard profession-window overlay (CraftOverlay.lua) prices the rows and the
+-- selected recipe of the window the player has open, so it needs ONE recipe by the
+-- address that window uses — a trade-skill index, a craft index, a recipe id — and
+-- not a walk. These readers are the walk's own row reads, unchanged, behind a public
+-- entry, and they are READ-ONLY: no store is written, no index remembered, nothing
+-- selected, filtered or expanded in the player's window.
+--
+-- THE RECORD, one shape for all three families:
+--   family        "legacy" | "craft" | "modern"
+--   ref           the address it was read at (the index, or the recipe id)
+--   name          the client's own recipe name, where it answered one
+--   recipeID      the spell id, where one resolves
+--   key           the schematic grammar's key (`s:` / `i:` / `n:`), where one resolves
+--   learned       true only where the character is known to have learnt it
+--   produces      "item" (it makes one), "target" (an enchant: cost, nothing to sell),
+--                 "unknown" (an item recipe whose product the client did not name),
+--                 "none" (not a craft from a material list: salvage, gathering, ...)
+--   outputItemId  the product's item id, for "item"
+--   outputQty     how many one craft makes at least, where the client said
+--   reagents      { { itemId, qty, alternatives?, name? } } — REQUIRED slots only
+--   readable      false where a required slot's item or quantity could not be read
+--   altVerb       the legacy list's verb for a row with no product ("Enchant")
+--
+-- nil, reason where there is no recipe at that address: "header" (a category row),
+-- "unreadable", "not_enchanting" (the separate craft window showing Beast Training),
+-- or "no_family" (the client publishes no such API).
+
+local function copyAlternatives(list)
+    if type(list) ~= "table" then return nil end
+    local out = {}
+    for index = 1, #list do out[index] = list[index] end
+    return out
+end
+
+local function recordFrom(row, ref)
+    local reagents = {}
+    for index, entry in ipairs(row.reagents or {}) do
+        reagents[index] = { itemId = entry.itemId, qty = entry.qty,
+            alternatives = copyAlternatives(entry.alternatives), name = entry.name }
+    end
+    return {
+        family = row.family, ref = ref, name = row.name, recipeID = row.recipeID,
+        key = row.key, learned = row.learned == true, produces = row.produces,
+        outputItemId = row.resultItemId, outputQty = row.resultQty,
+        qtyUnknown = row.qtyUnknown == true,
+        reagents = reagents,
+        readable = not (row.reagentsUnreadable or row.tooManyReagents),
+        altVerb = row.altVerb,
+    }
+end
+
+local function readLegacyRecipe(index)
+    local at = positiveId(index)
+    if not at then return nil, "unreadable" end
+    if type(_G.GetTradeSkillInfo) ~= "function" then return nil, "no_family" end
+    local ok, name, skillType, _, _, altVerb = BBB.ClientCallAll(_G.GetTradeSkillInfo, at)
+    if not ok or type(name) ~= "string" or name == "" then return nil, "unreadable" end
+    if skillType == "header" or skillType == "subheader" then return nil, "header" end
+    local row = { index = at, name = name, family = "legacy", learned = true }
+    local madeOk, minMade = BBB.ClientCallAll(_G.GetTradeSkillNumMade, at)
+    row.resultQty = madeOk and readQty(minMade) or nil
+    -- Every legacy trade skill window says how many one craft makes. Where this one
+    -- did not, the count is unknown, never one: a multi-output recipe valued as one
+    -- item would show a wrong profit.
+    if row.resultQty == nil then row.qtyUnknown = true end
+    row.resultItemId = itemIdFromLink(BBB.ClientCall(_G.GetTradeSkillItemLink, at))
+    row.recipeID = spellIdFromLink(BBB.ClientCall(_G.GetTradeSkillRecipeLink, at))
+    -- MoP Classic lists enchants in this window: a row with a verb and no item link
+    -- is cast on something, and a row with neither is a product the client did not
+    -- name — two different sentences, so two different words.
+    if type(altVerb) == "string" and altVerb ~= "" then row.altVerb = altVerb end
+    if row.resultItemId then
+        row.produces = "item"
+    elseif row.altVerb then
+        row.produces = "target"
+    else
+        row.produces = "unknown"
+    end
+    readLegacyReagents(row, at)
+    assignKey(row)
+    return recordFrom(row, at)
+end
+
+-- The separate craft window serves Enchanting AND hunter Beast Training on the
+-- oldest clients, and only one of the two is a recipe book: Blizzard's own CraftUI
+-- asks `CraftIsEnchanting()` before it draws a material list. Read the same way, and
+-- FAIL CLOSED — a client that does not answer has not said it is enchanting.
+local function craftIsEnchanting()
+    local answer = BBB.ClientCall(_G.CraftIsEnchanting)
+    return answer == true or answer == 1
+end
+
+local function readCraftRecipe(index)
+    local at = positiveId(index)
+    if not at then return nil, "unreadable" end
+    if type(_G.GetCraftInfo) ~= "function" then return nil, "no_family" end
+    if not craftIsEnchanting() then return nil, "not_enchanting" end
+    local ok, name, _, craftType = BBB.ClientCallAll(_G.GetCraftInfo, at)
+    if not ok or type(name) ~= "string" or name == "" then return nil, "unreadable" end
+    if craftType == "header" then return nil, "header" end
+    local row = { index = at, name = name, family = "craft", learned = true }
+    local link = BBB.ClientCall(_G.GetCraftItemLink, at)
+    row.resultItemId = itemIdFromLink(link)
+    if row.resultItemId then
+        row.produces = "item"
+        -- TBC's CraftUI reads `GetCraftNumMade` for its count; Vanilla's client has no
+        -- such function and its enchanting products (oils, wands, rods) are made one
+        -- at a time, so there the count stays unstated and the math's one is right.
+        -- Where the function exists and does not answer, the count is unknown.
+        if type(_G.GetCraftNumMade) == "function" then
+            local madeOk, minMade = BBB.ClientCallAll(_G.GetCraftNumMade, at)
+            row.resultQty = madeOk and readQty(minMade) or nil
+            if row.resultQty == nil then row.qtyUnknown = true end
+        end
+    else
+        row.produces = "target"
+        row.recipeID = spellIdFromLink(link)
+    end
+    readCraftReagents(row, at)
+    assignKey(row)
+    return recordFrom(row, at)
+end
+
+-- The recipe LEVEL a Retail recipe is read at, where the caller names one: the level
+-- the player picked in the schematic form's own dropdown, which Blizzard's form reads
+-- its schematic at (`ProfessionsUtil.GetRecipeSchematic(recipeID, isRecraft,
+-- self:GetCurrentRecipeLevel())`), so the block's quantities are the ones the form
+-- shows. A positive whole number or nothing: the list rows read the default level.
+local function recipeLevelOf(opts)
+    local level = type(opts) == "table" and tonumber(opts.recipeLevel) or nil
+    if level == nil or level ~= level or level < 1 or level ~= math.floor(level) then
+        return nil
+    end
+    return level
+end
+
+local function readModernRecipe(recipeID, opts)
+    local api = rawget(_G, "C_TradeSkillUI")
+    if type(api) ~= "table" or type(api.GetRecipeInfo) ~= "function" then
+        return nil, "no_family"
+    end
+    local id = readSpellId(recipeID)
+    if not id then return nil, "unreadable" end
+    local info = BBB.ClientCall(api.GetRecipeInfo, id)
+    if type(info) ~= "table" then return nil, "unreadable" end
+    local row = { recipeID = id, family = "modern",
+        name = type(info.name) == "string" and info.name ~= "" and info.name or nil,
+        -- Exactly true: an unreadable flag is not "learnt" (Retail lists recipes the
+        -- character does not know in the same window).
+        learned = info.learned == true }
+    local level = recipeLevelOf(opts)
+    local schematic
+    if level ~= nil then
+        schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false, level)
+    else
+        schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
+    end
+    readModernSchematic(row, schematic)
+    local kind = modernKind(info, schematic)
+    if kind == "target" or kind == "none" then
+        row.resultItemId = nil
+        row.produces = kind
+    else
+        modernOutputFallback(api, row, kind)
+        row.produces = row.resultItemId and "item" or "unknown"
+        -- `quantityMin` is a required schematic field; a product named with no count
+        -- (the field missing, or the schematic unread while the output data named the
+        -- item) is unknown, never one, as in the legacy and craft readers.
+        if row.produces == "item" and row.resultQty == nil then row.qtyUnknown = true end
+    end
+    assignKey(row)
+    return recordFrom(row, id)
+end
+
+local RECIPE_READERS = {
+    legacy = readLegacyRecipe,
+    craft = readCraftRecipe,
+    modern = readModernRecipe,
+}
+
+--- One recipe of the open profession window, by the address its family uses (a
+--- trade-skill index, a craft index, a recipe id), as the record described above —
+--- or nil and why. Reads only: nothing is stored, remembered or changed. `opts` is
+--- `{ recipeLevel = n }` for a modern recipe read at the level the player picked in
+--- the schematic form; the other families take none.
+function BBB:CraftReadRecipe(family, ref, opts)
+    local reader = RECIPE_READERS[family]
+    if reader == nil then return nil, "no_family" end
+    local ok, record, reason = pcall(reader, ref, opts)
+    if not ok then return nil, "unreadable" end
+    return record, reason
 end
 
 -- ── Accessors ───────────────────────────────────────────────────────────────
