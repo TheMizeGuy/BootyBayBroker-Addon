@@ -140,6 +140,9 @@ local REFUSALS = {
             "Enter a quantity from 1 to %d.", qtyMax())
     end,
     cap_invalid = function()
+        -- The chat form: this sentence reaches chat and the pane's header message,
+        -- whose untrusted sink strips a coin icon's escape. The editor's own hint
+        -- writes the ceiling in coins (UI/Shopping.lua's own.capRefusal).
         local most = BBB.FormatMoney and select(1, BBB:FormatMoney(moneyMax())) or ""
         return BBB.FormatLabel("SHOP_LIST_REFUSE_CAP",
             "Enter a max price above zero and no more than %s.", most or "")
@@ -508,6 +511,21 @@ end
 --- A counter every successful write bumps, for the surface's row memo. Session-only.
 function BBB:ShoppingLocalGeneration()
     return generation
+end
+
+--- Whether `copper` is a max price a line can hold: a whole amount above zero and no
+--- more than the store's own ceiling (ShoppingLocalCapCeiling). Answers true, or nil,
+--- the refusal word and its sentence. The editor asks BEFORE it saves, so a figure
+--- the store would refuse (or would read as "no max price", which is what a 0 is to a
+--- write) stays in the box with the sentence under it instead of being lost.
+function BBB:ShoppingLocalCheckCap(copper)
+    if positiveInt(copper, moneyMax()) == nil then return refuse("cap_invalid") end
+    return true
+end
+
+--- The most a line's max price may be, in copper.
+function BBB:ShoppingLocalCapCeiling()
+    return moneyMax()
 end
 
 -- ── List writes ─────────────────────────────────────────────────────────────

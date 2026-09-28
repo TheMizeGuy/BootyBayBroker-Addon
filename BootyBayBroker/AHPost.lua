@@ -1678,8 +1678,11 @@ function BBB:AHPostDiffText(diff)
         return BBB.FormatLabel("AH_POST_DIFF_SHORTFALL",
             "post %d instead of %d", diff.now or 0, diff.was or 0)
     elseif diff.kind == "price_moved" then
-        return BBB.FormatLabel("AH_POST_DIFF_PRICE_MOVED",
-            "the price moved to %d copper each", diff.now or 0)
+        -- In coins, as the difference row beside it draws the same figure: a raw
+        -- copper count ("1200 copper") is a number the player has to convert.
+        local ok, coins = pcall(BBB.FormatMoneyIcons, BBB, diff.now or 0)
+        return BBB.FormatLabel("AH_POST_DIFF_PRICE_MOVED", "the price moved to %s each",
+            (ok and type(coins) == "string") and coins or "")
     elseif diff.kind == "cap_reduced" then
         return BBB.FormatLabel("AH_POST_DIFF_CAP_REDUCED",
             "your posting cap allows %d more", diff.now or 0)
@@ -1726,6 +1729,10 @@ local ROW_TEXT = {
     cap_exceeded = function()
         return label("AH_POST_ROW_CAP_EXCEEDED",
             "your posting cap for this item is already full")
+    end,
+    -- A task-list row that has listed all its task asked for this visit (done).
+    task_listed = function()
+        return label("AH_POST_ROW_TASK_LISTED", "listed in full — nothing left to post")
     end,
 }
 
@@ -1808,6 +1815,11 @@ local observeEvents = false
 local foreignRefusals = 0
 local roundTripSeconds = 0
 local postCalls = 0
+-- What each plan task was SEEN to list this session, at one revision: taskUid ->
+-- `{ revision, qty, completed }`, the running total its results report as progress
+-- (settleAttempt). Evidence about listings rather than queue state, so a rebuild keeps
+-- it; a revised task starts again, and a reload (AHPostResetSession) forgets it.
+local listedTally = {}
 
 -- ── The arming window, DERIVED ──────────────────────────────────────────────
 
@@ -2127,12 +2139,35 @@ local function isLocalUid(uid)
     return type(uid) == "string" and uid:sub(1, #LOCAL_UID_PREFIX) == LOCAL_UID_PREFIX
 end
 
+-- How many units the row still means to post: its stack times its stack count, less
+-- what a plan row has already listed this visit. A bag row is re-derived from the
+-- bags after every post, so its shape is already what is left.
+local function leftQuantity(row)
+    local left = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
+    if not isLocalUid(row.taskUid) then left = left - (tonumber(row.posted) or 0) end
+    if left < 0 then left = 0 end
+    return left
+end
+
+-- Whether a task-list row has listed everything its task asked for this visit. Such a
+-- row is DONE (setState): no reading, focus, gate or press makes it postable again,
+-- because anything it listed now would be units the task never asked for.
+local function listedInFull(row)
+    return not isLocalUid(row.taskUid) and (tonumber(row.posted) or 0) > 0
+        and leftQuantity(row) <= 0
+end
+
 -- How many units one press on this row lists: one stack on the item paths (AUC-D5),
 -- the collapsed whole on a commodity (AUC-D9) — the client's own reading, where the
--- row has taken one.
+-- row has taken one — and NEVER more than the row has left: the last stack of a task
+-- that listed part of itself on a reduced post is the part still owed, and a commodity
+-- lists its remainder in one. `AHPostConfirm`'s check 6 caps the press it prepares to
+-- this same figure, so the bar, the deposit read and the post say one number.
 local function pressQuantity(row)
+    local left = leftQuantity(row)
+    if row.commodity == true then return left end
     local size = positiveInt(row.stackSize) or 0
-    if row.commodity == true then return size * (positiveInt(row.numStacks) or 1) end
+    if size > left then size = left end
     return size
 end
 
@@ -2164,16 +2199,6 @@ local function ageOf(at)
     return math.floor(now - at)
 end
 
--- How many units the row still means to post: its stack times its stack count, less
--- what a plan row has already listed this visit. A bag row is re-derived from the
--- bags after every post, so its shape is already what is left.
-local function leftQuantity(row)
-    local left = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
-    if not isLocalUid(row.taskUid) then left = left - (tonumber(row.posted) or 0) end
-    if left < 0 then left = 0 end
-    return left
-end
-
 local function rowModel(row)
     local model = {
         taskUid = row.taskUid,
@@ -2197,6 +2222,9 @@ local function rowModel(row)
         -- total beside the row's whole shape.
         pressQty = pressQuantity(row),
         leftQty = leftQuantity(row),
+        -- What a task-list row has listed this visit, which is what a row that is done
+        -- (listed in full) says on the bar in place of a press.
+        posted = not isLocalUid(row.taskUid) and tonumber(row.posted) or nil,
         -- The local source's own fields (nil on a plan row, bar `source`).
         source = isLocalUid(row.taskUid) and "local" or "plan",
         kind = row.kind,
@@ -2232,6 +2260,14 @@ local function rowModel(row)
     if row.live then
         local live = {}
         for key, value in pairs(row.live) do live[key] = value end
+        -- The figure describes the NEXT press, and a post since the reading changed
+        -- what that lists without a new reading: a task-list row's last stack is what
+        -- the task still owes. So its quantity and total are the press's as of now.
+        local quantity = pressQuantity(row)
+        if quantity > 0 and positiveInt(live.unitCopper) then
+            live.quantity = quantity
+            live.totalCopper = live.unitCopper * quantity
+        end
         -- How old the reading behind the live figure is, in whole seconds: the age a
         -- figure names beside its source ("lowest listing · 4 s ago").
         live.ageSeconds = ageOf(live.lowestAt)
@@ -2342,11 +2378,20 @@ function BBB:AHPostAbandon(taskUid)
 end
 
 setState = function(self, row, state, reason)
+    -- A task-list row that has listed all its task asked for is DONE whatever would
+    -- move it: a search answered after the last post, a focus or a rebuild's gates.
+    -- Any other state here is one a press could arm from, or one that blames the bags
+    -- or the house for a row with nothing left to post.
+    if listedInFull(row) then
+        state, reason = "done", "task_listed"
+        -- Nothing is left to accept a difference over, either.
+        row.diff = nil
+    end
     row.state = state
     row.reason = reason
     row.splitStranded = nil
     row.skipFigures = nil
-    if state == "blocked" then
+    if state == "blocked" or state == "done" then
         row.sentence = self:AHPostRowText(reason)
     elseif state == "deferred" then
         row.sentence = self:AHPostDeferText(reason)
@@ -2363,9 +2408,9 @@ setState = function(self, row, state, reason)
     if not (state == "deferred" and reason == "needs_price") then row.suggest = nil end
     -- A row that is WAITING still holds its units: it is queued, its stock is
     -- spoken for, and releasing here would let the row behind it arm against the
-    -- same stack while this one is only re-pricing. A row that is blocked or
-    -- skipped will not post at all, so its hold goes.
-    if state == "blocked" or state == "skipped" then releaseRow(row) end
+    -- same stack while this one is only re-pricing. A row that is blocked, skipped
+    -- or done will not post at all, so its hold goes.
+    if state == "blocked" or state == "skipped" or state == "done" then releaseRow(row) end
 end
 
 -- A bag row's figure is priced off the price sources as they stood when it was
@@ -3081,7 +3126,10 @@ end
 -- normal figure). Re-read at EVERY call, so a figure a price source produced goes the
 -- moment its window closes or the kill switch is off: it is never stored on the row.
 estimateFor = function(self, row)
-    if type(row) ~= "table" or row.state == "blocked" then return nil end
+    -- A row listed in full posts nothing more, so it prices nothing either.
+    if type(row) ~= "table" or row.state == "blocked" or row.state == "done" then
+        return nil
+    end
     local quote = quoteFor(self, row.itemId)
     local action, basis
     if isLocalUid(row.taskUid) then
@@ -3517,8 +3565,8 @@ applySnapshot = function(self, row, snap, fromSearch)
     -- into ONE call (AUC-D9), so a figure sized to one stack showed a fraction of the
     -- money the press moved. The commodity status is the client's own reading, taken
     -- live here exactly as the commit takes it — never the plan's — and contained,
-    -- because this runs inside a search answer's callback and walks the bags.
-    local quantity = row.stackSize
+    -- because this runs inside a search answer's callback and walks the bags. Either
+    -- way it is no more than a task-list row still owes (pressQuantity).
     local statusOk, status
     local known = nil
     if isLocalUid(row.taskUid) then known = commodityVerdicts[row.identity] end
@@ -3529,11 +3577,11 @@ applySnapshot = function(self, row, snap, fromSearch)
         statusOk, status = pcall(self.AHPostCommodityStatus, self, row.action.itemKey)
     end
     if statusOk and status == "commodity" then
-        quantity = row.stackSize * (positiveInt(row.numStacks) or 1)
         row.commodity = true
     elseif statusOk and status == "item" then
         row.commodity = false
     end
+    local quantity = pressQuantity(row)
     row.live = {
         lowestCopper = lowest,
         lowestScope = scope,
@@ -3792,12 +3840,27 @@ end
 -- refusal word where none did.
 function BBB:AHPostQueueBuild(opts)
     opts = opts or {}
+    -- EXCEPT WHAT THE PLAN'S ROWS LISTED THIS VISIT. The re-read tells a post that
+    -- went through by the bags, and bags that hold more of the item say nothing about
+    -- a task's own share: a task listed in full, re-minted with nothing listed, armed
+    -- again for its whole quantity ("Check live prices" beside a finished task listed
+    -- it twice). A post the client refused already gave its count back
+    -- (settleAttempt), so what carries is what went out. Only a task at the same
+    -- revision carries it: a revised task is a new ask.
+    local listed = {}
+    for _, row in ipairs(queue) do
+        if not isLocalUid(row.taskUid) and (tonumber(row.posted) or 0) > 0 then
+            listed[row.taskUid] = row
+        end
+    end
     queue, rowsByUid, reservations = {}, {}, {}
     buildRun = nil
     focusedUid = nil
 
     local plan = mintPlanRows(self, nil, false)
     for _, row in ipairs(plan) do
+        local was = listed[row.taskUid]
+        if was ~= nil and was.taskRevision == row.taskRevision then row.posted = was.posted end
         queue[#queue + 1] = row
         rowsByUid[row.taskUid] = row
     end
@@ -3842,6 +3905,11 @@ end
 function BBB:AHPostRowGates(row)
     local action = row.action
     if not action then return false end
+    -- A task listed in full this visit costs no search and holds no stock.
+    if listedInFull(row) then
+        setState(self, row, "done", "task_listed")
+        return false
+    end
 
     -- Every caged pet auctions as one item id, and the wire's key tuple has one id
     -- cell — so silence here would conflate species in the search, in the render
@@ -3897,6 +3965,11 @@ function BBB:AHPostRowGates(row)
         return true
     end
     row.have = anchor.total
+    -- What the task still owes, and so what its next stack is: a task that listed
+    -- part of itself this visit needs no more than that part, from the bags or the cap
+    -- (the press lists no more either, AHPostConfirm's check 6).
+    local wanted = leftQuantity(row)
+    local stack = math.min(action.stackSize, wanted)
 
     -- The account's own posting cap, reduced by what this character already has
     -- listed. The live read can only ever LOWER the compile-time allowance: both
@@ -3907,7 +3980,7 @@ function BBB:AHPostRowGates(row)
         local remaining = action.postCapQty - listed
         if remaining < 0 then remaining = 0 end
         row.capRemaining = remaining
-        if remaining < action.stackSize then
+        if remaining < stack then
             setState(self, row, "blocked", "cap_exceeded")
             return false
         end
@@ -3918,9 +3991,8 @@ function BBB:AHPostRowGates(row)
     -- failing revalidation with a shortfall the player did not cause.
     local key = identityKey(row.itemId, row.variant)
     local held = reservations[key] or 0
-    local wanted = action.stackSize * action.numStacks
     local free = row.have - held
-    if free < action.stackSize then
+    if free < stack then
         setState(self, row, "deferred", held > 0 and "reserved" or "not_priced")
         if held == 0 then setState(self, row, "blocked", "qty_short") end
         return false
@@ -3999,12 +4071,15 @@ function BBB:AHPostFocus(taskUid, opts)
     ensureSynced(self)
     local row = rowsByUid[taskUid]
     if not row then return false, "validation_failed" end
-    focusedUid = taskUid
     row.hold = nil
     row.armSpent = nil
-    if row.state == "blocked" or row.state == "skipped" then
+    -- A row that will not post takes no focus: the lane's focus is what
+    -- `AHPostQueueIdle` reads as work in flight, and a blocked, skipped or done row is
+    -- none, so the row the player last focused keeps it (or the queue stays idle).
+    if row.state == "blocked" or row.state == "skipped" or row.state == "done" then
         return false, row.reason
     end
+    focusedUid = taskUid
     -- `price = false` is a focus with nothing to search against — the auction house
     -- is shut and the list is a preview — so the row is selected and nothing else.
     if type(opts) == "table" and opts.price == false then return true, nil end
@@ -4033,7 +4108,8 @@ function BBB:AHPostPrewarm()
     for _, row in ipairs(queue) do
         if row.taskUid == focusedUid then
             seen = true
-        elseif seen and row.action and row.state ~= "blocked" and row.state ~= "skipped" then
+        elseif seen and row.action and row.state ~= "blocked" and row.state ~= "skipped"
+            and row.state ~= "done" then
             if row.state ~= "ready" or not rowFresh(self, row) then
                 searchRow(self, row, "P1", nil)
             end
@@ -4264,9 +4340,51 @@ settleAttempt = function(self)
         outcome, basis = "unknown", "confirm_time_unverified"
     end
 
+    row.outcome = outcome
+    -- A post the client refused after its call listed nothing, so the task-list row it
+    -- was counted against owes those units again: they are not "already listed" to a
+    -- later press or a rebuild (AHPostQueueBuild carries the count). An unknown keeps
+    -- its count, and the bar says to check the auctions.
+    if outcome == "failed" and (tonumber(row.notedQty) or 0) > 0 then
+        local owner = rowsByUid[row.taskUid]
+        if owner ~= nil and not isLocalUid(owner.taskUid) then
+            local done = owner.state == "done"
+            owner.posted = math.max(0, (tonumber(owner.posted) or 0) - row.notedQty)
+            syncDirty = true
+            if done and not listedInFull(owner) then
+                setState(self, owner, "deferred", "not_priced")
+            end
+        end
+        row.notedQty = nil
+    end
+
+    -- PROGRESS IS WHAT THE TASK HAS LISTED IN ALL, never this one post: a task of three
+    -- stacks of eight lists over three presses, and the server keeps the HIGHEST progress
+    -- it was told (spec 02, Wave 3 D16), so reporting each post's own 8 recorded 8 for a
+    -- task that had listed 24, never completed it, and let its next compile offer the
+    -- listed units again. Only a listing that was seen counts — the client's own event
+    -- or the owned list — never a refusal or a silence, and the total never passes the
+    -- request.
     local payload = { result = outcome }
+    local completes = false
     if outcome == "confirmed" or row.listed then
-        payload.progress = { qty = row.quantity }
+        local qty = tonumber(row.quantity) or 0
+        local want = tonumber(row.requestedQty)
+        local tally = nil
+        if type(row.taskUid) == "string" and not isLocalUid(row.taskUid) then
+            tally = listedTally[row.taskUid]
+            if tally == nil or tally.revision ~= row.taskRevision then
+                tally = { revision = row.taskRevision, qty = 0 }
+                listedTally[row.taskUid] = tally
+            end
+            tally.qty = tally.qty + qty
+            qty = tally.qty
+        end
+        if want ~= nil and qty > want then qty = want end
+        payload.progress = { qty = qty }
+        -- The task's own completion, ONCE, when that total meets the request.
+        completes = want ~= nil and qty >= want and not (tally and tally.completed)
+        if completes and tally then tally.completed = true end
     end
     receipt(self, "action_result_observed", row.taskUid, {
         payload = payload,
@@ -4303,10 +4421,9 @@ settleAttempt = function(self)
     end
 
     -- The task's own completion, once the plan's requested quantity is met by
-    -- observed progress. Never on an unobserved post: the server reads a
-    -- completion with no preceding result event as exact delivery.
-    if payload.progress and row.requestedQty
-        and row.quantity >= row.requestedQty then
+    -- observed progress (the running total above). Never on an unobserved post: the
+    -- server reads a completion with no preceding result event as exact delivery.
+    if completes then
         receipt(self, "task_completed", row.taskUid, {})
     end
 
@@ -4317,6 +4434,10 @@ settleAttempt = function(self)
         taskUid = row.taskUid,
         quantity = row.quantity,
         totalCopper = row.totalCopper,
+        -- The deposit the client answered for this very post, read at the click (on
+        -- the legacy house only once the stack was staged): the one moment a legacy
+        -- post's deposit is known, so the outcome carries it for the surface to say.
+        depositCopper = row.depositCopper,
     }
     attempt = nil
     return outcome
@@ -4377,10 +4498,15 @@ end
 
 -- A post call went out for this row: what it listed no longer waits in the bags for
 -- the row, and the bags' own rows are re-derived on the next read — the plan's hold
--- on its item shrank by exactly what the call listed.
-local function notePosted(row, quantity)
-    row.posted = (tonumber(row.posted) or 0) + (tonumber(quantity) or 0)
+-- on its item shrank by exactly what the call listed. The attempt watching the call
+-- keeps the count, so a post the client then refuses gives it back (settleAttempt);
+-- and a task-list row that has now listed all its task asked for is done.
+local function notePosted(self, row, quantity, pending)
+    quantity = tonumber(quantity) or 0
+    row.posted = (tonumber(row.posted) or 0) + quantity
+    if pending ~= nil then pending.notedQty = quantity end
     syncDirty = true
+    if listedInFull(row) then setState(self, row, "done", "task_listed") end
 end
 
 -- Remember the price, stack and duration this item was just posted at, per market
@@ -4439,6 +4565,12 @@ function BBB:AHPostConfirm(taskUid, opts)
     local row = rowsByUid[taskUid]
     if not row or not row.action then return false, "validation_failed" end
     if row.armSpent then return false, "needs_focus" end
+    -- A task listed in full this visit has nothing left to post: whatever a press
+    -- over it listed would be units the task never asked for.
+    if listedInFull(row) then
+        setState(self, row, "done", "task_listed")
+        return false, "task_listed"
+    end
 
     local localRow = isLocalUid(taskUid)
     local stamps, action = nil, nil
@@ -4501,7 +4633,8 @@ function BBB:AHPostConfirm(taskUid, opts)
     -- aged past the arming window is DISARMED here and nothing else happens: the
     -- NEXT click re-prices it, and the one after that posts. Three presses for a
     -- stale row, one for a warm one, and never a post at a price the player did not
-    -- just see.
+    -- just see. The auctioning surface asks for that re-price itself on this stop
+    -- (UI/Auctioning.lua `repriceFocused`), so its player's next press is the post.
     if row.state == "armed_stale" then
         row.crossed = nil
         searchRow(self, row, "P0", nil)
@@ -4546,6 +4679,32 @@ function BBB:AHPostConfirm(taskUid, opts)
     local stackSize = action.stackSize
     local numStacks = action.numStacks
     local wanted = stackSize * numStacks
+    -- The lane this post takes, derived live for the same reason `AHPostPrepare`
+    -- derives it: it decides what one press lists, and the plan may not answer it.
+    local commodity = nil
+    -- A task-list row asks the bags for what it has LEFT to post: what it listed this
+    -- visit is gone from the bags already (notePosted), so measuring them against the
+    -- whole task stopped every stack after the first on a false shortfall — "post 8
+    -- instead of 24" over bags holding exactly the sixteen still owed. A bag row is
+    -- re-derived from the bags after every post, so its shape is already what is left.
+    --
+    -- AND IT LISTS NO MORE THAN THAT (pressQuantity, which the bar and the deposit
+    -- read show): the last stack is the part still owed, and a commodity lists its
+    -- remainder in one call. A press that kept the task's own shape listed a whole
+    -- stack over four still owed, asked a commodity for its whole quantity again, and
+    -- was refused `qty_short` over bags holding exactly the remainder.
+    if not localRow then
+        wanted = wanted - (tonumber(row.posted) or 0)
+        if stackSize * numStacks > wanted then
+            commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
+            if commodity then
+                stackSize, numStacks = wanted, 1
+            else
+                if stackSize > wanted then stackSize = wanted end
+                numStacks = math.max(1, math.floor(wanted / stackSize))
+            end
+        end
+    end
     -- A row the bags made may post only what the plan's rows do not still hold, read
     -- NOW: a plan task wins its own quantity at the click as it did at the sizing.
     local available = anchor.total
@@ -4567,7 +4726,9 @@ function BBB:AHPostConfirm(taskUid, opts)
         -- reduction that kept the plan's `numStacks` asked for the ORIGINAL quantity
         -- again and was refused `qty_short` — the player pressing a button under a
         -- sentence promising a number the press could not post (BBB-430-114).
-        local commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
+        if commodity == nil then
+            commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
+        end
         local reduced = available
         if not commodity and reduced > stackSize then reduced = stackSize end
         -- The reduced post is the figure the difference NAMED, never a fresh read of
@@ -4669,6 +4830,8 @@ function BBB:AHPostConfirm(taskUid, opts)
         totalCopper = prepared.unitCopper
             * (prepared.commodity and prepared.quantity or prepared.stackSize),
         requestedQty = row.qty,
+        -- The revision the task's running total of listed units is kept for.
+        taskRevision = stamps and stamps.taskRevision or row.taskRevision,
         ownedBefore = ownedBefore or 0,
         at = (type(serverNow) == "number") and math.floor(serverNow) or nil,
         done = false,
@@ -4749,7 +4912,11 @@ function BBB:AHPostConfirm(taskUid, opts)
     end
 
     releaseRow(row)
-    notePosted(row, pending.quantity)
+    -- A post the client refused inside its own call, whose error closed the window
+    -- already, listed nothing.
+    if not (pending.done and pending.outcome == "failed") then
+        notePosted(self, row, pending.quantity, pending)
+    end
     rememberPost(self, row, prepared, action.durationCode)
     if stillOpen() then
         attempt.depositCopper = prepared.depositCopper
@@ -4861,7 +5028,9 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     -- on a fresh focus. Its units were released when it went blocked.
     row.armSpent = true
     setState(self, row, "ready", nil)
-    notePosted(row, held.quantity)
+    if not (pending ~= nil and pending.done and pending.outcome == "failed") then
+        notePosted(self, row, held.quantity, pending)
+    end
     -- A client that announced nothing still gets a deadline rather than an open
     -- window: silence closes at `unknown`, which is what a later reconciliation
     -- matches against.
@@ -4881,6 +5050,7 @@ function BBB:AHPostResetSession()
     mintedSequence, syncDirty = false, true
     localTerms = {}
     commodityVerdicts = {}
+    listedTally = {}
     return true
 end
 

@@ -103,6 +103,27 @@ UI.LIST_WHEEL_ROWS = 3
 UI.LIST_LEFT_GUTTER = 8
 UI.LIST_COLUMN_GAP = 4
 UI.LIST_RIGHT_GUTTER = 8
+-- The room a column that declares `lead = true` keeps in FRONT of it, on top of the
+-- gap, wherever the shown column before it is a right-aligned figure (a num or money
+-- cell, or `justify = "RIGHT"`). Four units between a figure's last digit and the
+-- first letter of the words after it read as one run: "- 2 – 12 h" as a negative
+-- range, "Unit Price from" as one heading.
+UI.LIST_FIGURE_LEAD = 8
+
+-- Whether a column's content ends at its right edge.
+function UI.ListColumnRightAligned(column)
+    if type(column) ~= "table" then return false end
+    return column.cell == "num" or column.cell == "money" or column.justify == "RIGHT"
+end
+
+-- The lead a column takes after `previous` (the shown column before it, or nil).
+function UI.ListColumnLead(column, previous)
+    if type(column) ~= "table" or column.lead ~= true or previous == nil then return 0 end
+    if UI.ListColumnRightAligned(column) or not UI.ListColumnRightAligned(previous) then
+        return 0
+    end
+    return UI.LIST_FIGURE_LEAD
+end
 
 -- THE SUBLINE (opt-in, `SetSubline`): a second line of small text under a row's
 -- cells, for a list too narrow for the columns that carry what a row IS — the
@@ -504,6 +525,17 @@ local function identityKey(list, id)
     return tostring(id)
 end
 
+-- THE HOVER FOLLOWS THE ROW, NOT THE SLOT. A wheel or a refresh rebinds the slot
+-- under a pointer that has not moved, and the client fires no OnEnter for that, so a
+-- hovered row whose id changed says its hover again (the tooltip now describes the
+-- item under the pointer), and a row that empties under it takes its tooltip away.
+-- Nothing is built: both scripts are the list's hoisted ones.
+local function rehover(list, row)
+    if not row._hovered or row._hoverId == row._id then return end
+    list._onRowLeave(row)
+    if row._visible ~= false then list._onRowEnter(row) end
+end
+
 local function blankRow(list, row)
     if row == nil then return end
     showRow(row)
@@ -512,6 +544,7 @@ local function blankRow(list, row)
     if row._blank then return end
     row._blank = true
     row._index, row._id = nil, nil
+    rehover(list, row)
     paintSelection(list, row, nil)
     local columns = list._columns
     local cells = row.cells
@@ -544,6 +577,7 @@ local function emptyRow(list, row)
     row._emptied = true
     row._blank = false
     row._index, row._id = nil, nil
+    rehover(list, row)
     paintSelection(list, row, nil)
     paintStripe(row, nil)
     local columns = list._columns
@@ -608,6 +642,7 @@ local function bindRow(list, row, index)
     pcall(bind, provider, row, index)
     list._binding = false
     if (list._dropped or 0) > 0 then hideDroppedCells(list, row) end
+    rehover(list, row)
 end
 
 -- ── The pool ────────────────────────────────────────────────────────────────
@@ -1411,7 +1446,8 @@ local function columnsEqual(a, b)
     for i = 1, #a do
         local left, right = a[i], b[i]
         if left.width ~= right.width or left.flex ~= right.flex
-            or left.min ~= right.min or left.priority ~= right.priority then
+            or left.min ~= right.min or left.priority ~= right.priority
+            or left.lead ~= right.lead or left.inset ~= right.inset then
             return false
         end
     end
@@ -1453,12 +1489,13 @@ local function followMeasuredWidths(list)
     return moved
 end
 
--- Four optional fields beyond the provider contract (spec section 2.2): `flex`
+-- Five optional fields beyond the provider contract (spec section 2.2): `flex`
 -- (at most one column takes the remaining width), `min` (the flex column's floor),
--- `priority` (1 never drops; a higher number drops first when the width runs out)
--- and `color` ("text.low" opts a column into the hover/selection repaint of rule
--- L1). A second `flex` column is read as fixed: two columns both taking "the
--- remainder" is a layout that has not decided which one the player sees more of.
+-- `priority` (1 never drops; a higher number drops first when the width runs out),
+-- `inset` (room before the column over the shared gap) and `color` ("text.low" opts
+-- a column into the hover/selection repaint of rule L1). A second `flex` column is
+-- read as fixed: two columns both taking "the remainder" is a layout that has not
+-- decided which one the player sees more of.
 local function normalizeColumns(columns)
     local out = {}
     local flexTaken = false
@@ -1492,7 +1529,12 @@ local function normalizeColumns(columns)
                 min = flex and (tonumber(column.min) or tonumber(column.width)
                     or DEFAULT_FLEX_MIN) or nil,
                 priority = priority,
+                -- Extra room before the column, over the one gap every column gets:
+                -- a right-justified figure beside a left-justified word reads as one
+                -- phrase at four units ("12 of 40 selected").
+                inset = (tonumber(column.inset) or 0) > 0 and tonumber(column.inset) or nil,
                 color = type(column.color) == "string" and column.color or nil,
+                lead = column.lead == true or nil,
             }
         end
     end
@@ -1543,14 +1585,18 @@ local function layoutColumns(list)
         local scrollbar = UI.SCROLLBAR_WIDTH or 12
         while true do
             local n, fixed, flexColumn = 0, 0, nil
+            local leads, previous = 0, nil
             for i = 1, #columns do
                 local column = columns[i]
                 if column.shown then
                     n = n + 1
                     if column.flex then flexColumn = column else fixed = fixed + column.width end
+                    leads = leads + UI.ListColumnLead(column, previous)
+                    previous = column
+                    fixed = fixed + (column.inset or 0)
                 end
             end
-            local gaps = n > 1 and (n - 1) * UI.LIST_COLUMN_GAP or 0
+            local gaps = (n > 1 and (n - 1) * UI.LIST_COLUMN_GAP or 0) + leads
             local available = width - UI.LIST_LEFT_GUTTER - gaps - UI.LIST_RIGHT_GUTTER
                 - scrollbar - reserve
             local fits
@@ -1578,9 +1624,12 @@ local function layoutColumns(list)
     end
     local x = UI.LIST_LEFT_GUTTER
     local dropped = 0
+    local previous = nil
     for i = 1, #columns do
         local column = columns[i]
         if column.shown then
+            x = x + UI.ListColumnLead(column, previous) + (column.inset or 0)
+            previous = column
             column.x = x
             x = x + column.w + UI.LIST_COLUMN_GAP
         else
@@ -1602,7 +1651,7 @@ end
 -- built at all. UI.StateModel lives in Window.lua, which loads after this file, so it
 -- is read at build time and feature-detected. An EMPTY model (`emptyState = {}`) is
 -- a deliberate, stated choice rather than an omission: the pane around the list
--- renders its own empty sentence, and the list's view shows only its muted glyph.
+-- renders its own empty sentence, and the list's view draws nothing over it.
 local function emptyStateFor(opts)
     if type(opts.emptyState) == "table" then return opts.emptyState end
     if opts.sectionId ~= nil and type(UI.StateModel) == "function" then
@@ -1715,6 +1764,9 @@ function UI.List(parent, opts)
         local list = row._list
         if list == nil then return end
         row._hovered = true
+        -- Which row the hover was said for, so a rebind under a still pointer can
+        -- tell it has to be said again (rehover).
+        row._hoverId = row._id
         if row.hover ~= nil and not row._blank then call(row.hover, "Show") end
         paintLowCells(list, row)
         if row._blank then return end

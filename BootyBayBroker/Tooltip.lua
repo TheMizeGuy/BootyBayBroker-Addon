@@ -424,6 +424,32 @@ local function addScanMetadataLine(tooltip, scanAt, now)
         0.6, 0.6, 0.6)
 end
 
+-- THE MARKET VALUE'S OWN AGE, when the row above credits the sweep. The metadata
+-- row describes the LEADING figure, and when that is the player's own scan the
+-- delivered market value beneath it has a different source and, usually, a very
+-- different age: a sweep ten minutes old above a market value observed two days ago
+-- read as one ten-minute-old pair. So this draw names that figure's age on a row of
+-- its own, in the delivered forms' own words: the item's observation on a continuous
+-- (WoW Forever) delivery, the observation or else the download stamp on a finite one.
+-- Static rather than ticking: the one ticker a tooltip carries belongs to the leading
+-- figure's row. A finite stamp that cannot be stated draws no row, as there.
+local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt,
+    deliveredContinuous)
+    local age
+    if deliveredContinuous then
+        age = itemAgeText(itemObservedAt, false)
+    else
+        local now = BBB:ServerNow()
+        if type(now) ~= "number" then return end
+        local stamp = priceAge(observedAt, now) or priceAge(downloadTime, now)
+        if not stamp then return end
+        age = BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", stamp)
+    end
+    if type(age) ~= "string" then return end
+    tooltip:AddLine(BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age),
+        0.6, 0.6, 0.6)
+end
+
 local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
     fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous)
     local now = BBB:ServerNow()
@@ -1016,6 +1042,10 @@ local function addPriceLine(tooltip, itemId, slotOf)
     windowSeen = true
     local itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
         fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous)
+    -- Two figures of two provenances: the delivered market value states its own age.
+    if fromScan and minBuyout and marketValue then
+        addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt, deliveredContinuous)
+    end
     -- Re-run the frame's own layout around what we just appended. On Classic the
     -- vendor sell price is not a text line: the client attaches a MoneyFrame with
     -- SetTooltipMoney, anchored relative to the tooltip's LAST LINE at that

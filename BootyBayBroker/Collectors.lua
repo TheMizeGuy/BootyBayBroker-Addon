@@ -1684,7 +1684,7 @@ function BBB:PrintBmahStatus()
         -- capture can ever happen is version AND region AND consent: InitBlackMarket
         -- returns at its first line when BmahCollectionAllowed is false, so no event
         -- is ever registered and the auctioneer visit yields nothing — on MoP KR, on
-        -- Retail CN, and on any supported realm while market sharing is off. Name
+        -- Retail CN, and on any supported realm while the market lane is closed. Name
         -- the axis that is actually closed, as /bbb status does (Core.lua). Region
         -- first: with no resolvable region nothing downstream is diagnosable.
         if not self:GetUploadRegionKey() then
@@ -1693,6 +1693,13 @@ function BBB:PrintBmahStatus()
         elseif not self:IsBmahUploadSupported() then
             self:Print(BBB.LocaleLabel("CMD_BMAH_REGION_CLOSED",
                 "the Black Market is not collected for this realm's region."))
+        elseif not self:MarketCollectionConsented() and self:CollectionPolicyUnwritten() then
+            -- No policy in AppData.lua at all: the app's sync is still to land, which
+            -- /bbb status and the scan refusals name the same way.
+            self:Print(BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
+                "the desktop app has not written its settings to this install yet (an addon"
+                .. " manager may have replaced AppData.lua) — /reload after the app's next sync")
+                .. ".")
         elseif not self:MarketCollectionConsented() then
             -- The SHARED sentence, not a twin of it. This state is the one
             -- STATUS_SCAN_SHARING_OFF already names for /bbb status, the panel and
@@ -1700,8 +1707,8 @@ function BBB:PrintBmahStatus()
             -- by the trailing period — which is exactly why the shared value carries
             -- none and the surfaces wanting a whole chat sentence add their own.
             self:Print(BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
-                "market sharing is off — enable it in the BootyBayBroker desktop app,"
-                .. " then /reload") .. ".")
+                "auction scans are not collected — open the BootyBayBroker desktop app and"
+                .. " follow its prompts, then /reload") .. ".")
         else
             self:Print(BBB.LocaleLabel("CMD_BMAH_EMPTY",
                 "no Black Market data captured yet — visit the Black Market auctioneer."))

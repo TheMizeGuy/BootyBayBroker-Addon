@@ -5940,9 +5940,17 @@ function BBB:StartScan(manual)
             if not region or not BBB:IsScanUploadSupported(region) then
                 self:Print(BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
                     "auction scan sharing is not available for this game version or region") .. ".")
+            elseif BBB:CollectionPolicyUnwritten() then
+                -- ScanStatusText's own discriminator: no policy in AppData.lua is the
+                -- app's sync still to land, not a signed-out app.
+                self:Print(BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
+                    "the desktop app has not written its settings to this install yet (an addon"
+                    .. " manager may have replaced AppData.lua) — /reload after the app's next sync")
+                    .. ".")
             else
                 self:Print(BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
-                    "market sharing is off — enable it in the BootyBayBroker desktop app, then /reload") .. ".")
+                    "auction scans are not collected — open the BootyBayBroker desktop app and"
+                    .. " follow its prompts, then /reload") .. ".")
             end
         end
         return

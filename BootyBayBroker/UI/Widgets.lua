@@ -1090,6 +1090,27 @@ function UI.MoneyText(parent, opts)
         return applyText(self, text)
     end
 
+    -- A SIGNED amount, for the figures that can be negative (a craft's profit is a
+    -- loss when it sells under cost): the magnitude through SetCopper's own formatter,
+    -- after a minus. The formatter refuses a negative, so a loss fell to the muted
+    -- glyph — the mark a row with NO price carries — and a losing recipe read exactly
+    -- like an unpriced one. The minus carries the sign on every ground and in every
+    -- colour vision; a caller on a panel ground may add a hue, a list row keeps its
+    -- text colour (Theme's rule L2).
+    function region:SetSignedCopper(copper)
+        local n = tonumber(copper)
+        if n == nil or n ~= n or n >= 0 then return self:SetCopper(copper) end
+        if self._content == "signed" and self._copper == copper then
+            return self._copperOk == true
+        end
+        local ok = self:SetCopper(-n)
+        self._content, self._copper = "signed", copper
+        if not ok then return false end
+        local fine, shown = call(self, "GetText")
+        if not fine or type(shown) ~= "string" then return false end
+        return applyText(self, "-" .. shown)
+    end
+
     function region:MoneyMode() return self._moneyMode end
 
     return region
@@ -1103,13 +1124,18 @@ end
 -- state it is in rather than the action it cannot perform, and the dismissal is
 -- OURS-ONLY (AuctionTab.lua:1883) because the shared GameTooltip may be carrying
 -- another addon's content by the time our OnLeave runs.
-local function drawTooltip(tip, owner, caption, bodyKey, bodyFallback, reasonFn)
+--
+-- THREE REGISTERS, one per slot: the head in the client's gold, the body — what the
+-- control does — in white, and the reason in orange, which is the greyed-control
+-- colour and says "this is why you cannot". A hint about what a click does is body,
+-- never reason.
+local function drawTooltip(tip, owner, caption, body, reasonFn)
     tip:SetOwner(owner, "ANCHOR_RIGHT")
     if type(caption) == "string" and caption ~= "" then
         tip:AddLine(caption, 1, 0.82, 0)
     end
-    if bodyKey ~= nil or bodyFallback ~= nil then
-        tip:AddLine(label(bodyKey, bodyFallback), 1, 1, 1, true)
+    if type(body) == "string" and body ~= "" then
+        tip:AddLine(body, 1, 1, 1, true)
     end
     local why = reasonFn and reasonFn()
     if type(why) == "string" and why ~= "" then
@@ -1140,13 +1166,25 @@ function UI.AttachTooltip(frame, opts)
     -- tooltip titled with the word it wore when it was built.
     local captionFn = type(opts.captionFn) == "function" and opts.captionFn or nil
     local bodyKey, bodyFallback = opts.bodyKey, opts.bodyFallback
+    -- The body as a RESOLVER, for a caller whose body is its own sentence (the
+    -- launcher's two hints): the (key, fallback) pair above is a shape the locale
+    -- scanner cannot read at a call site, a resolver holding its literal key is.
+    local bodyFn = type(opts.bodyFn) == "function" and opts.bodyFn or nil
     local reasonFn = type(opts.reasonFn) == "function" and opts.reasonFn or nil
+    -- A hover that exists only to say why a control is greyed: it draws nothing
+    -- while the reason resolver has nothing to say, where a tooltip would only repeat
+    -- the caption the player is already pointing at.
+    local reasonOnly = opts.reasonOnly == true and reasonFn ~= nil
     local ok = pcall(wire, frame, "OnEnter", function(self)
         local tip = _G.GameTooltip
         if type(tip) ~= "table" then return end
         if type(tip.SetOwner) ~= "function" or type(tip.AddLine) ~= "function"
             or type(tip.Show) ~= "function" then
             return
+        end
+        if reasonOnly then
+            local fine, why = pcall(reasonFn)
+            if not fine or type(why) ~= "string" or why == "" then return end
         end
         local head = caption
         if head == nil and captionFn ~= nil then
@@ -1156,7 +1194,15 @@ function UI.AttachTooltip(frame, opts)
         if head == nil and captionKey ~= nil then
             head = label(captionKey, captionFallback)
         end
-        pcall(drawTooltip, tip, self, head, bodyKey, bodyFallback, reasonFn)
+        local body
+        if bodyFn ~= nil then
+            local resolved, text = pcall(bodyFn)
+            if resolved and type(text) == "string" then body = text end
+        end
+        if body == nil and (bodyKey ~= nil or bodyFallback ~= nil) then
+            body = label(bodyKey, bodyFallback)
+        end
+        pcall(drawTooltip, tip, self, head, body, reasonFn)
     end)
     if not ok then return false end
     return (pcall(wire, frame, "OnLeave", hideOurTooltip))
@@ -1184,6 +1230,74 @@ local BUTTON_TEXT = {
     danger = "text.hi",
     ghost = "text.mid",
 }
+
+-- THE HOVER GROUND, per kind: a texture on the fill's own layer (BACKGROUND), so the
+-- border strips (BORDER), an icon (ARTWORK) and the caption (OVERLAY) all stay above
+-- it, shown by the button's own scripts while it is offered. The client's HIGHLIGHT
+-- layer would draw OVER the caption.
+--
+--   ghost      bg.hover, the ground a hovered nav row and list row already take.
+--   primary    accent.dim, the palette's pressed accent; accent.text on it is 4.83:1.
+--   secondary, danger   text.hi at 8 % over the fill, a lift that keeps the fill's
+--              hue (text.hi on the lifted danger fill stays 4.8:1).
+--
+-- `sublevel` places it inside BACKGROUND. A filled kind's hover is a veil OVER its
+-- fill (sublevel 1; the fill is at 0). A ghost has no fill, and its callers mark the
+-- SELECTED state with textures of their own on BACKGROUND at the default 0 — the
+-- nav rows' accent bar and fill, the tab bar's selection ground, the Dashboard's and
+-- the Ledger's range chips, Shopping's list-picker rows — so a ghost's hover goes
+-- UNDER them (-1): a selected row under the pointer keeps both marks, and an
+-- unselected one, whose marks are hidden or clear, still shows the hover.
+local BUTTON_HOVER = {
+    primary = { token = "accent.dim", sublevel = 1 },
+    secondary = { token = "text.hi", alpha = 0.08, sublevel = 1 },
+    danger = { token = "text.hi", alpha = 0.08, sublevel = 1 },
+    ghost = { token = "bg.hover", sublevel = -1 },
+}
+
+-- Shared by every button rather than built per button: both read the button they
+-- run on.
+--
+-- A BUTTON THAT ANSWERS NO CLICK OFFERS NEITHER THE HOVER NOR THE PRESS. A list's
+-- declared-unsortable header is an enabled button with its OnClick taken away, and a
+-- ground that lights up under the pointer plus a caption that moves under the press
+-- make it the inert-but-clickable-looking control UI/List.lua removes the click to
+-- avoid. The offer is read HERE rather than fixed at the build: a click can be bound
+-- after the build (the Logistics confirm is) and taken away again (a pooled header
+-- re-dressed for a declared-unsortable column), and the pointer is always on a
+-- button before it can press it. The press offset is written only when it changes.
+local function buttonHoverEnter(self)
+    local ok, click = call(self, "GetScript", "OnClick")
+    local clickable = ok and click ~= nil
+    if self._pressMoves ~= clickable then
+        self._pressMoves = clickable
+        call(self, "SetPushedTextOffset", clickable and 1 or 0, clickable and -1 or 0)
+    end
+    local ground = self.hoverTexture
+    if ground ~= nil and clickable and self:IsUIEnabled() then call(ground, "Show") end
+end
+
+local function buttonHoverLeave(self)
+    local ground = self.hoverTexture
+    if ground ~= nil then call(ground, "Hide") end
+end
+
+local function hoverGround(frame, kind)
+    local shape = BUTTON_HOVER[kind]
+    if shape == nil then return nil end
+    local texture = createTexture(frame, "BACKGROUND")
+    if not texture then return nil end
+    -- Where a client drew by creation order instead, the order agrees: the hover is
+    -- made after the fill and before any mark a caller adds.
+    call(texture, "SetDrawLayer", "BACKGROUND", shape.sublevel)
+    call(texture, "SetAllPoints", frame)
+    paintTexture(texture, shape.token, shape.alpha)
+    call(texture, "Hide")
+    local wire = type(frame.HookScript) == "function" and "HookScript" or "SetScript"
+    call(frame, wire, "OnEnter", buttonHoverEnter)
+    call(frame, wire, "OnLeave", buttonHoverLeave)
+    return texture
+end
 
 local DEFAULT_BUTTON_HEIGHT = 22
 
@@ -1213,7 +1327,13 @@ function UI.Button(parent, opts)
     anchor(frame, opts.point)
     if not native then
         frame.bgTexture = fillBackground(frame, BUTTON_FILL[kind])
+        frame.hoverTexture = hoverGround(frame, kind)
         frame.borderArm = applyThemeBorder(frame, "line.hard")
+        -- The press: the caption moves one unit down and right while the button is
+        -- held, as every client button's does, until a hover finds no click to offer
+        -- (buttonHoverEnter). A native template states its own.
+        call(frame, "SetPushedTextOffset", 1, -1)
+        frame._pressMoves = true
     end
 
     -- The caption region, if this client's button template gave it one. GetFontString
@@ -1375,6 +1495,8 @@ function UI.Button(parent, opts)
             self._reasonId, self._reasonKey = nil, nil
         else
             call(self, "Disable")
+            -- Greyed under the pointer: the hover ground goes with the offer.
+            if self.hoverTexture ~= nil then call(self.hoverTexture, "Hide") end
         end
         -- A NATIVE button greys itself: every Blizzard button template ships a
         -- disabled font and disabled textures that `Disable` above already swapped in.
@@ -1401,12 +1523,24 @@ function UI.Button(parent, opts)
         end)
     end
 
-    if opts.tooltipKey ~= nil or opts.tooltipFallback ~= nil then
-        UI.AttachTooltip(frame, {
+    -- A GREYED BUTTON SAYS WHY ON HOVER, whoever built it. The client fires no
+    -- OnEnter on a disabled button unless it is asked to (AuctionTab.lua's Scan and
+    -- Sync buttons learned that first), so every button asks; and a button built
+    -- without a tooltip of its own still carries a hover that states its reason while
+    -- it is greyed and draws nothing while it is offered. The hover is read through
+    -- the namespace and callability-checked: a build that lost it keeps the button.
+    call(frame, "SetMotionScriptsWhileDisabled", true)
+    if type(UI.AttachTooltip) == "function" then
+        local tooltip = {
             captionFn = function() return frame:GetText() end,
-            bodyKey = opts.tooltipKey, bodyFallback = opts.tooltipFallback,
             reasonFn = function() return frame:Reason() end,
-        })
+        }
+        if opts.tooltipKey ~= nil or opts.tooltipFallback ~= nil then
+            tooltip.bodyKey, tooltip.bodyFallback = opts.tooltipKey, opts.tooltipFallback
+        else
+            tooltip.reasonOnly = true
+        end
+        UI.AttachTooltip(frame, tooltip)
     end
 
     frame:Refresh()
@@ -1752,6 +1886,11 @@ end
 -- it, rather than the other way round: CheckButton's own setter is not on every
 -- client shape this addon supports, and a widget whose reading depends on an
 -- optional method answers nil on the clients that lack it.
+-- The client's own check mark, the art every Blizzard check box draws. The ok
+-- state's text glyph, "+", is the fallback for a frame that cannot make a texture:
+-- as the only mark it read as the Scale stepper's "+" two rows up in Settings.
+local CHECK_ART = "Interface\\Buttons\\UI-CheckBox-Check"
+
 function UI.CheckBox(parent, opts)
     opts = options(opts) or {}
     local size = type(opts.size) == "number" and opts.size or DEFAULT_ICON_SIZE
@@ -1761,6 +1900,12 @@ function UI.CheckBox(parent, opts)
     anchor(frame, opts.point)
     frame.box = fillBackground(frame, "bg.row")
     frame.borderArm = applyThemeBorder(frame, "line.hard")
+    frame.check = createTexture(frame, "ARTWORK")
+    if frame.check then
+        call(frame.check, "SetAllPoints", frame)
+        call(frame.check, "SetTexture", CHECK_ART)
+        call(frame.check, "Hide")
+    end
     frame.mark = UI.Label(frame, {
         font = "body", color = "accent",
         point = { "CENTER", frame, "CENTER", 0, 0 },
@@ -1784,7 +1929,9 @@ function UI.CheckBox(parent, opts)
         if self._checked == checked then return checked end
         self._checked = checked
         if clientSetChecked then pcall(clientSetChecked, self, checked) end
-        if self.mark then
+        if self.check then
+            call(self.check, checked and "Show" or "Hide")
+        elseif self.mark then
             applyText(self.mark, checked and stateGlyph("ok") or "")
         end
         return checked
@@ -2624,20 +2771,38 @@ function UI.StateView(parent, opts)
     })
     -- BOUNDED on both edges (A8-16): a state sentence runs to eighty-odd characters
     -- in English and further in translation, and it is shown in the 356-px dock as
-    -- well as the window. Pinned to the view's own width, two lines at most.
-    local sentenceTop = pad + themeRow("nav", 24)
+    -- well as the window. Pinned to the view's own width, two lines at most for the
+    -- reason; three for the next step, which nothing sits under and which carries the
+    -- longest sentence a view says (a first-run instruction, in German).
+    local rowStep = themeRow("nav", 24)
     frame.because = UI.Label(frame, {
         font = "body", color = "text.mid", wrap = true, maxLines = 2,
-        point = { { "TOPLEFT", frame, "TOPLEFT", pad, -sentenceTop },
-            { "TOPRIGHT", frame, "TOPRIGHT", -pad, -sentenceTop } },
     })
-    local nextTop = pad + 2 * themeRow("nav", 24)
     frame.nextStep = UI.Label(frame, {
-        font = "small", color = "text.low", wrap = true, maxLines = 2,
-        point = { { "TOPLEFT", frame, "TOPLEFT", pad, -nextTop },
-            { "TOPRIGHT", frame, "TOPRIGHT", -pad, -nextTop } },
+        font = "small", color = "text.low", wrap = true, maxLines = 3,
     })
     frame._generation = 0
+
+    -- The reason and the next step, a row under the title — or, for a view with NO
+    -- title in a muted variant, on the title's own row with no glyph beside it: a
+    -- muted "-" over an empty title slot is a stray dash, not a state. A danger glyph
+    -- is a signal of its own and keeps its row. LATCHED, so a Set that keeps the shape
+    -- re-anchors nothing.
+    local function placeRow(self, region, y)
+        if region == nil then return end
+        call(region, "ClearAllPoints")
+        call(region, "SetPoint", "TOPLEFT", self, "TOPLEFT", pad, -y)
+        call(region, "SetPoint", "TOPRIGHT", self, "TOPRIGHT", -pad, -y)
+    end
+    local function placeRows(self, compact)
+        if self._compact == compact then return end
+        self._compact = compact
+        if self.glyph then call(self.glyph, compact and "Hide" or "Show") end
+        local top = compact and pad or pad + rowStep
+        placeRow(self, self.because, top)
+        placeRow(self, self.nextStep, top + rowStep)
+    end
+    placeRows(frame, false)
 
     local function paintVariant(self, variant)
         local shape = STATE_VARIANTS[variant]
@@ -2675,6 +2840,9 @@ function UI.StateView(parent, opts)
         paintVariant(self, variant)
         setRow(self.title, model and model.titleResolver,
             model and model.titleKey, model and model.titleFallback)
+        local _, title = call(self.title, "GetText")
+        placeRows(self, STATE_VARIANTS[variant].muted
+            and (type(title) ~= "string" or title == ""))
         setRow(self.because, model and model.becauseResolver,
             model and model.becauseKey, model and model.becauseFallback)
         if variant == "unsupported" then
@@ -3547,10 +3715,16 @@ end
 --     later, and a new one is scheduled only for an EARLIER deadline, standing the
 --     old one down.
 --   * ONLY WHILE SHOWN: the owner's hide stands the pending callback down, and a
---     callback that wakes over a hidden owner does nothing.
+--     callback that wakes over a hidden owner does nothing. THE SHOW SETTLES WHAT THE
+--     HIDE LEFT OWED: a deadline that passed while the owner was hidden (or one the
+--     hide could not state) repaints on the show, and one still ahead is armed again.
+--     Without this a surface that does not re-read on every show of its own — the
+--     Dashboard, Crafting — brought a closed window's figures back on reopen, and a
+--     window reopened before its deadline lost the callback the hide stood down.
 --   * AN OPEN-ENDED SOURCE (WoW Forever's continuous delivery or sweep) has no
---     retraction event at all, so nothing is armed: an idle poll there would be the
---     ticker this exists to avoid. It is the ONLY state that arms nothing.
+--     retraction event, but its figures carry an age that keeps counting: it takes
+--     the coarse tick, never a C_Timer, so an open surface's ages move on every
+--     RETRACTION_TICK_SECONDS rather than freezing at the age of the paint.
 --   * EVERY OTHER STATE WITHOUT A TIMER FALLS TO THE COARSE TICK, as Bags.lua's line
 --     does: no C_Timer; a deadline the accessor could not state (`nil, false` is a
 --     transiently unreadable finite source, which Bridge.lua keeps on "that surface's
@@ -3576,6 +3750,7 @@ end
 local function standDownRetraction(state)
     if state.pending then state.pending.live = false end
     state.pending = nil
+    state.ticking = nil
     if state.ticker then call(state.ticker, "SetScript", "OnUpdate", nil) end
 end
 
@@ -3583,7 +3758,26 @@ end
 --- a surface that stops drawing prices while shown calls it.
 function UI.StandDownPriceRetraction(owner)
     local state = retractions[owner]
-    if state then standDownRetraction(state) end
+    if state then
+        standDownRetraction(state)
+        state.owed = nil
+    end
+end
+
+-- The server clock, or nil where it cannot answer a number (absent, raising, NaN).
+local function retractionNow()
+    if type(BBB.ServerNow) ~= "function" then return nil end
+    local ok, now = pcall(BBB.ServerNow, BBB)
+    if ok and type(now) == "number" and now == now then return now end
+    return nil
+end
+
+-- What the hide leaves owed: the pending callback's deadline, or `false` for a tick
+-- (whose deadline is unknown, or measured on every tick). nil when nothing was armed.
+local function owedAtHide(state)
+    if state.pending and state.pending.live then return state.pending.deadline end
+    if state.ticking then return state.ticking.deadline or false end
+    return nil
 end
 
 local function retractionState(owner)
@@ -3593,17 +3787,26 @@ local function retractionState(owner)
     retractions[owner] = state
     local wire = type(owner.HookScript) == "function" and "HookScript" or nil
     if wire then
-        call(owner, wire, "OnHide", function() standDownRetraction(state) end)
+        call(owner, wire, "OnHide", function()
+            local owed = owedAtHide(state)
+            if owed ~= nil then state.owed = { deadline = owed } end
+            standDownRetraction(state)
+        end)
+        -- A surface that re-reads on every show re-armed before this hook runs (its
+        -- own OnShow hook came first), which cleared `owed`; this settles the rest.
+        call(owner, wire, "OnShow", function()
+            local owed = state.owed
+            state.owed = nil
+            if not owed or type(state.repaint) ~= "function" then return end
+            local now = retractionNow()
+            if owed.deadline == false or now == nil or now >= owed.deadline then
+                pcall(state.repaint)
+            else
+                UI.ArmPriceRetraction(owner, state.repaint)
+            end
+        end)
     end
     return state
-end
-
--- The server clock, or nil where it cannot answer a number (absent, raising, NaN).
-local function retractionNow()
-    if type(BBB.ServerNow) ~= "function" then return nil end
-    local ok, now = pcall(BBB.ServerNow, BBB)
-    if ok and type(now) == "number" and now == now then return now end
-    return nil
 end
 
 -- The coarse tick. `deadline` is the window's end where one is known, nil where the
@@ -3622,6 +3825,7 @@ local function fallbackTick(owner, state, deadline)
     local ticker = state.ticker
     if not ticker then return false end
     local elapsed = 0
+    state.ticking = { deadline = deadline }
     return (call(ticker, "SetScript", "OnUpdate", function(self, delta)
         elapsed = elapsed + (tonumber(delta) or 0)
         if elapsed < UI.RETRACTION_TICK_SECONDS then return end
@@ -3631,6 +3835,7 @@ local function fallbackTick(owner, state, deadline)
             if now ~= nil and now < deadline then return end
         end
         call(self, "SetScript", "OnUpdate", nil)
+        state.ticking = nil
         if ownerShown(owner) and type(state.repaint) == "function" then
             pcall(state.repaint)
         end
@@ -3641,14 +3846,17 @@ function UI.ArmPriceRetraction(owner, repaint)
     if type(owner) ~= "table" or type(repaint) ~= "function" then return false end
     local state = retractionState(owner)
     state.repaint = repaint
+    -- A fresh arm supersedes whatever an earlier hide left owed.
+    state.owed = nil
     local deadline, openEnded
     if type(BBB.PriceSurfaceExpiresAt) == "function" then
         local ok, d, o = pcall(BBB.PriceSurfaceExpiresAt, BBB)
         if ok then deadline, openEnded = d, o end
     end
     if openEnded then
+        -- No deadline, but an age that keeps counting: the tick repaints it.
         standDownRetraction(state)
-        return false
+        return fallbackTick(owner, state, nil)
     end
     if type(deadline) ~= "number" or deadline ~= deadline then
         -- No deadline the accessor could state, for a surface that just drew: the
@@ -3758,14 +3966,24 @@ function UI.MoneyInput(parent, opts)
         return valid
     end
 
-    -- The box's own spelling of an amount: FormatMoney's chat form, which the parser
-    -- reads back to the same copper. Nil or false empties the box.
+    -- The box's own spelling of an amount: FormatMoney's chat form with its leading
+    -- zero denominations dropped, the rule every money figure in the addon keeps
+    -- (BBB:FormatMoneyIcons) — "12s 0c", never "0g 12s 0c" beside an echo reading
+    -- "12s 0c". Copper stays and an interior zero is never skipped, and the parser
+    -- reads every form back to the same copper. Nil or false empties the box.
     function box:SetCopper(copper)
         local text = ""
         if copper ~= nil and copper ~= false then
-            local ok, plain = pcall(BBB.FormatMoney, BBB, copper)
+            local ok, plain, _, gold, silver = pcall(BBB.FormatMoney, BBB, copper)
             if not ok or type(plain) ~= "string" then return false end
             text = plain
+            -- Only the three-denomination shape FormatMoney writes is trimmed; a unit
+            -- mark this pattern cannot split keeps the whole chat form, which still
+            -- parses.
+            local _, _, sd, su, cd, cu = plain:match("^(%d+)(%S*) (%d+)(%S*) (%d+)(%S*)$")
+            if cd ~= nil and gold == 0 then
+                text = (silver ~= 0) and (sd .. su .. " " .. cd .. cu) or (cd .. cu)
+            end
         end
         self:SetContents(text)
         self:Reparse()
@@ -4017,12 +4235,17 @@ end
 --
 -- The rule every price on a menu is held to: it names its source and its age. The
 -- words are the tooltip's own, from `BBB:PriceAgeText` (Bridge.lua), so a menu and
--- the tooltip under the same item say one thing. A continuous (WoW Forever) age
--- counts seconds, so while such a chip is SHOWN it refreshes once a second — the
--- tooltip's own updater, and stood down on hide or on the next quote. A chip handed
--- no quote, or a quote with no sentence to say, is empty.
+-- the tooltip under the same item say one thing — and they keep saying it while the
+-- menu stays open. A continuous (WoW Forever) age counts seconds, so while such a
+-- chip is VISIBLE it refreshes once a second, the tooltip's own updater; a finite
+-- age moves in minutes, so it is re-read every SOURCE_AGE_COARSE_SECONDS. Either
+-- chain ends when the chip is off screen or given its next quote, and the parent's
+-- show re-reads at once and starts the next. A chip handed no quote, or a quote with
+-- no sentence to say, is empty.
 --
 -- opts: point, width, font, color, figure ("market" for the market value's own age).
+UI.SOURCE_AGE_COARSE_SECONDS = 60
+
 function UI.SourceAgeChip(parent, opts)
     opts = options(opts) or {}
     local chip = UI.Label(parent, {
@@ -4045,16 +4268,40 @@ function UI.SourceAgeChip(parent, opts)
         return text, ticking
     end
 
+    -- On screen: the chip AND every frame above it, where the client can say so. A
+    -- chip whose window closed is still IsShown on its own flag.
+    local function visible(self)
+        local ok, shown = call(self, "IsVisible")
+        if not ok then ok, shown = call(self, "IsShown") end
+        return ok and shown == true
+    end
+
+    -- ONE chain per chip, latched by the generation: a new quote or a show starts a
+    -- new one and the old one dies at its next wake.
     local armTick
-    armTick = function(self, generation)
+    armTick = function(self, generation, ticking)
         local after = BBB.ClientAfter
         if type(after) ~= "function" then return end
-        after(1, function()
+        after(ticking and 1 or UI.SOURCE_AGE_COARSE_SECONDS, function()
             if self._generation ~= generation then return end
-            local ok, shown = call(self, "IsShown")
-            if not (ok and shown) then return end
-            local _, ticking = render(self)
-            if ticking then armTick(self, generation) end
+            if not visible(self) then return end
+            local text, again = render(self)
+            if text ~= nil then armTick(self, generation, again) end
+        end)
+    end
+
+    local function reread(self)
+        self._generation = (self._generation or 0) + 1
+        local text, ticking = render(self)
+        if text ~= nil then armTick(self, self._generation, ticking) end
+        return text
+    end
+
+    -- Hooked on the parent, because a font string runs no scripts of its own: the
+    -- window's show reaches every shown frame under it.
+    if type(parent) == "table" and type(parent.HookScript) == "function" then
+        call(parent, "HookScript", "OnShow", function()
+            if chip._quote ~= nil then reread(chip) end
         end)
     end
 
@@ -4063,10 +4310,7 @@ function UI.SourceAgeChip(parent, opts)
     function chip:SetQuote(quote, figure)
         if figure ~= nil then self._figure = figure end
         self._quote = quote
-        self._generation = (self._generation or 0) + 1
-        local text, ticking = render(self)
-        if ticking then armTick(self, self._generation) end
-        return text
+        return reread(self)
     end
 
     function chip:Text() return self._shown end
@@ -5240,9 +5484,17 @@ end
 --   diff panel  mounted ABOVE row 1, full width, 24 + 16 per field (<= 96)
 --
 -- When row 1 cannot also carry the context (the 356-px dock), the tertiaries move to
--- the far left of row 2 and the state line starts after them. The bar's height is
--- 48 plus the diff panel while one is shown, and a UI.Stack holding it is re-flowed
--- the moment that changes: the list above shrinks rather than the bar overlapping it.
+-- the far left of row 2 and the state line starts after them — or, where they leave
+-- the glyph and title less than they need, on a row of its own under them. The bar's
+-- height is 48 plus the diff panel while one is shown (plus that row, and the
+-- sentence's lines), and a UI.Stack holding it is re-flowed the moment that changes:
+-- the list above shrinks rather than the bar overlapping it.
+--
+-- A bar whose context YIELDS (`opts.contextYields`) gives the primary its whole
+-- caption and the item its whole name before any number: the numbers take what
+-- those two leave, each dropped whole rather than cut. For a surface that already
+-- shows every figure the bar would repeat, and whose primary is the only route to
+-- the action (Shopping, whose band draws the armed listing's count, each and total).
 --
 -- The bar RENDERS; it decides nothing. Which press is armed, when a review stands,
 -- when an outcome settles — all of that is the confirm machinery's, which writes
@@ -5256,7 +5508,9 @@ UI.ACTION_BAR_TERTIARY_MAX = 200
 -- that budgets its compact height statically, because its dock does not refit when a
 -- stop stands, adds this beside its diff reserve and holds. Where the legibility
 -- floor raised the face a step the two lines still fit (2 * 15.6) and only the
--- padding under them narrows.
+-- padding under them narrows. A state line moved to a row of its own (Layout) adds
+-- that row besides, so a surface budgeting statically takes the bar's own Height()
+-- where it is the larger.
 UI.ACTION_BAR_SENTENCE_RESERVE = 32
 local ACTION_BAR_ITEM_WIDTH = 180
 local ACTION_BAR_ITEM_MIN = 60
@@ -5336,6 +5590,7 @@ function UI.ActionBar(parent, opts)
     frame._diffHeight = 0
     frame._tertiaries = {}
     frame._moneyWidth = UI.MoneyColumnWidth()
+    frame._contextYields = opts.contextYields == true
 
     frame.diffPanel = UI.DiffPanel(frame, {
         layout = "bar",
@@ -5357,11 +5612,20 @@ function UI.ActionBar(parent, opts)
     -- to row 2 is still inside its parent's rectangle.
     frame.row1 = createFrame("Frame", frame)
     frame.row2 = createFrame("Frame", frame)
-    if not frame.row1 or not frame.row2 then return nil end
+    -- The state line's own row under row 2, shown only while the tertiaries moved
+    -- down to row 2 leave the state line less than it needs beside them.
+    frame.row3 = createFrame("Frame", frame)
+    if not frame.row1 or not frame.row2 or not frame.row3 then return nil end
     call(frame.row1, "SetHeight", rowHeight)
     call(frame.row2, "SetHeight", rowHeight)
     call(frame.row2, "SetPoint", "TOPLEFT", frame.row1, "BOTTOMLEFT", 0, 0)
     call(frame.row2, "SetPoint", "TOPRIGHT", frame.row1, "BOTTOMRIGHT", 0, 0)
+    call(frame.row3, "SetHeight", rowHeight)
+    call(frame.row3, "SetPoint", "TOPLEFT", frame.row2, "BOTTOMLEFT", 0, 0)
+    call(frame.row3, "SetPoint", "TOPRIGHT", frame.row2, "BOTTOMRIGHT", 0, 0)
+    call(frame.row3, "Hide")
+    frame._stateRow = frame.row2
+    frame._stateExtra = 0
 
     -- The four slots are anchor PARENTS the surface builds its presses into; the bar
     -- sizes and places them and never builds a press of its own.
@@ -5401,14 +5665,17 @@ function UI.ActionBar(parent, opts)
     -- the sentence. Hidden while idle or ready. The sentence takes up to TWO lines
     -- (item 9c) and the bar grows for them (LayoutSentence), so it is the BAR's
     -- child: its lines reach below row 2, and stay inside the bar that grew for them.
-    frame.badge = UI.Badge(frame.row2, { width = 16, state = "muted" })
-    frame.title = UI.Label(frame.row2, { font = "body", color = "text.hi" })
+    -- The glyph and the title are the bar's children for the same reason: the state
+    -- line can take a row of its own under row 2 (Layout).
+    frame.badge = UI.Badge(frame, { width = 16, state = "muted" })
+    frame.title = UI.Label(frame, { font = "body", color = "text.hi" })
     frame.sentence = UI.TextBlock(frame, { maxLines = 2, font = "small",
         color = "text.mid" })
     frame._sentenceExtra = 0
 
     function frame:Height()
-        return 2 * self._rowHeight + self._sentenceExtra + self._diffHeight
+        return 2 * self._rowHeight + self._stateExtra + self._sentenceExtra
+            + self._diffHeight
     end
     function frame:ContentHeight() return self:Height() end
     function frame:State() return self._kind end
@@ -5416,6 +5683,8 @@ function UI.ActionBar(parent, opts)
     function frame:Secondary() return self._secondary end
     function frame:Tertiaries() return self._tertiaries end
     function frame:TertiaryRow() return self._tertiaryRow end
+    -- The row the state line sits on: 2 beside the tertiaries, 3 on its own.
+    function frame:StateRow() return self._stateRow == self.row3 and 3 or 2 end
 
     -- Keep the bar's own height, and the stack around it, in step with the diff.
     local function reheight(self)
@@ -5479,7 +5748,14 @@ function UI.ActionBar(parent, opts)
         local item = self.contextItem
         local itemShown = item ~= nil and item._contextShown == true
         local room = width
-        if room ~= nil and itemShown then room = room - ACTION_BAR_ITEM_MIN - gap end
+        if room ~= nil and itemShown then
+            if self._contextYields then
+                -- The item's whole name first; the numbers in what it leaves.
+                room = room - math.min(itemNeed(self), room) - gap
+            else
+                room = room - ACTION_BAR_ITEM_MIN - gap
+            end
+        end
         local numbers = 0
         for _, handle in ipairs(CONTEXT_PRIORITY) do
             local element = self[handle]
@@ -5557,6 +5833,9 @@ function UI.ActionBar(parent, opts)
     -- than pushing the task's own item and total off the bar. Beside a secondary that
     -- already takes that room the minimum is out of reach whatever the primary does,
     -- so cutting the primary's word there would buy the context nothing.
+    --
+    -- A context that yields keeps only the item's floor from the primary: its numbers
+    -- give way before the primary's word does (LayoutContext drops them whole).
     local function measurePrimary(self, width, beside)
         local button = self._primary
         if button == nil then return 0 end
@@ -5566,7 +5845,9 @@ function UI.ActionBar(parent, opts)
         end
         local ceiling = UI.ACTION_BAR_PRESS_MAX
         if width ~= nil and contextLive(self) then
-            local room = width - gap - contextMinimum(self) - beside
+            local minimum = self._contextYields and ACTION_BAR_ITEM_MIN
+                or contextMinimum(self)
+            local room = width - gap - minimum - beside
             if room >= floor and room < ceiling then ceiling = room end
         end
         if ceiling < floor then ceiling = floor end
@@ -5674,17 +5955,33 @@ function UI.ActionBar(parent, opts)
         end
         self:LayoutContext(contextWidth)
 
-        -- The state line starts after tertiaries that moved down to it.
+        -- The state line starts after tertiaries that moved down to it — unless they
+        -- leave its glyph and title less than they need, and then it takes a row of
+        -- its own under them, from the bar's left edge. A title run past the bar's
+        -- right edge was drawn off the screen in the dock, which sits at its edge.
         local stateLeft = (not onRow1) and (tertiaryWidth + gap) or 0
-        local badgeWidth = 0
+        local badgeWidth = self.badge and (16 + themeSpace("xs", 2)) or 0
+        local ownRow = false
+        if stateLeft > 0 and width ~= nil and self.title ~= nil
+            and self._kind ~= "idle" and self._kind ~= "ready" then
+            ownRow = stateLeft + badgeWidth + UI.TextWidth(self.title, 0) > width
+        end
+        if ownRow then stateLeft = 0 end
+        self._stateRow = ownRow and self.row3 or self.row2
+        call(self.row3, ownRow and "Show" or "Hide")
+        local stateExtra = ownRow and self._rowHeight or 0
+        if self._stateExtra ~= stateExtra then
+            self._stateExtra = stateExtra
+            reheight(self)
+        end
         if self.badge then
-            badgeWidth = 16 + themeSpace("xs", 2)
             call(self.badge, "ClearAllPoints")
-            call(self.badge, "SetPoint", "LEFT", self.row2, "LEFT", stateLeft, 0)
+            call(self.badge, "SetPoint", "LEFT", self._stateRow, "LEFT", stateLeft, 0)
         end
         if self.title then
             call(self.title, "ClearAllPoints")
-            call(self.title, "SetPoint", "LEFT", self.row2, "LEFT", stateLeft + badgeWidth, 0)
+            call(self.title, "SetPoint", "LEFT", self._stateRow, "LEFT",
+                stateLeft + badgeWidth, 0)
         end
         if self.sentence then self:LayoutSentence(width, stateLeft + badgeWidth) end
         return true
@@ -5695,20 +5992,22 @@ function UI.ActionBar(parent, opts)
     -- block measured under the previous shape's anchors is re-fed that shape's width.
     local function anchorSentence(self, shape, beside, line)
         local sentence = self.sentence
+        -- The row the state line is on: row 2, or its own row under it.
+        local row = self._stateRow or self.row2
         call(sentence, "ClearAllPoints")
         if shape == "under" then
-            call(sentence, "SetPoint", "TOPLEFT", self.row2, "BOTTOMLEFT", 0, 0)
-            call(sentence, "SetPoint", "TOPRIGHT", self.row2, "BOTTOMRIGHT", 0, 0)
+            call(sentence, "SetPoint", "TOPLEFT", row, "BOTTOMLEFT", 0, 0)
+            call(sentence, "SetPoint", "TOPRIGHT", row, "BOTTOMRIGHT", 0, 0)
         elseif shape == "centred" then
-            -- One line, centred on row 2 exactly where the single line always sat.
-            call(sentence, "SetPoint", "LEFT", self.row2, "LEFT", beside, 0)
-            call(sentence, "SetPoint", "RIGHT", self.row2, "RIGHT", 0, 0)
+            -- One line, centred on the state row exactly where the single line sat.
+            call(sentence, "SetPoint", "LEFT", row, "LEFT", beside, 0)
+            call(sentence, "SetPoint", "RIGHT", row, "RIGHT", 0, 0)
         else
             -- Two lines beside the title: the first where a centred line would sit,
-            -- the second below row 2 in the room the bar grew for it.
+            -- the second below the state row in the room the bar grew for it.
             local top = -(self._rowHeight - line) / 2
-            call(sentence, "SetPoint", "TOPLEFT", self.row2, "TOPLEFT", beside, top)
-            call(sentence, "SetPoint", "TOPRIGHT", self.row2, "TOPRIGHT", 0, top)
+            call(sentence, "SetPoint", "TOPLEFT", row, "TOPLEFT", beside, top)
+            call(sentence, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, top)
         end
     end
 

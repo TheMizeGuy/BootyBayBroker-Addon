@@ -2898,6 +2898,21 @@ local function inboxHeld()
     return math.floor(number)
 end
 
+--- How many mails the character HAS, the client's second answer, or nil where it will
+--- not say. Read for what a surface says, never for what a walk addresses: the client
+--- holds at most its own inbox size (50, or 100 on the modern engine) and hands the
+--- rest over as mails are taken, so a player told "100 in your mailbox" with 160
+--- waiting was told the wrong thing (round-1 hunt LOGI-09).
+function BBB:MailInboxTotal()
+    local fn = _G.GetInboxNumItems
+    if not callable(fn) then return nil end
+    local ok, _, total = pcall(fn)
+    if not ok then return nil end
+    local number = tonumber(total)
+    if type(number) ~= "number" or number ~= number or number < 0 then return nil end
+    return math.floor(number)
+end
+
 -- One mail's header, in named fields. Positions from the client's own tuple:
 -- 3 sender, 4 subject, 5 money, 6 payment on delivery, 8 attachment count — each
 -- offset by one here because `pcall` puts its own boolean first.

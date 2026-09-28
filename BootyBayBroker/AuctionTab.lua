@@ -663,9 +663,10 @@ end
 --   * from there, row progress:
 --       inside the sprint, against SCAN_SPRINT_ROWS — the allowance a visit actually
 --       spends, which reaches its end in the ten seconds most visits last;
---       after it, against min(SCAN_MAX_ROWS, listingsTotal) — the CAP-HONEST
---       denominator, so full means "this sweep's slice is done; it carries on next
---       visit" rather than a quarter of a bar nobody can explain.
+--       after it, Core's share itself, against min(SCAN_MAX_ROWS, listingsTotal) —
+--       the CAP-HONEST denominator, so full means "this sweep's slice is done; it
+--       carries on next visit" rather than a quarter of a bar nobody can explain —
+--       drawn at the percentage the line prints, never re-anchored above it.
 --
 -- VISIT-SCOPED INPUTS, which is also what stops a restart from blanking the bar: a
 -- restart puts listingsTotal back to nil and the counts back to zero (Scanner.lua's
@@ -718,7 +719,19 @@ local function barFill(p, percent)
         -- nil is a share Core will not speak (nothing banked yet, or no honest
         -- denominator), which leaves the fill at the answer-landed anchor below — the
         -- bar's own claim, and a weaker one than a percentage.
-        share = (tonumber(percent) or 0) / 100
+        --
+        -- A SHARE CORE DID SPEAK IS THE FILL, UNANCHORED. The line prints this very
+        -- number beside the bar, and a bar anchored at BAR_ANSWERED drew "30%" as 44% of
+        -- its track — two readings of one sweep on one row. The phase anchors are for
+        -- the phases the line has no percentage for (asked, answered, the sprint, the
+        -- download wait, a restart); once it has one, the bar shows the same number.
+        local known = tonumber(percent)
+        if known ~= nil and known == known then
+            share = known / 100
+            if share < 0 then share = 0 end
+            if share > 1 then share = 1 end
+            return math.floor(share * 1000 + 0.5) / 1000
+        end
     end
     -- Defensive on both ends: a corrupted count must not paint a bar past its track or
     -- behind its start, and NaN fails `share == share`.
@@ -1400,12 +1413,14 @@ local function statusLines()
     local function add(entry) if entry then blocks[#blocks + 1] = entry end end
 
     -- The verdict, first, with the one thing the ship-default state never said. The
-    -- packaged AppData.lua writes no consent keys, so a fresh install renders
-    -- "sharing is off — enable it in the BootyBayBroker desktop app, then /reload" —
-    -- naming a prerequisite an addon-first installer (CurseForge, GitHub Releases)
-    -- does not have, with no pointer anywhere to where it comes from. It is where to
-    -- GET the app, the panel's one pointer at the site, and only in that state.
-    -- Constraint-safe by construction: it names no price.
+    -- packaged AppData.lua writes no consent keys, so a fresh install renders "the
+    -- desktop app has not written its settings to this install yet … /reload after
+    -- the app's next sync" (and a signed-out app "collection is off — open the
+    -- BootyBayBroker desktop app and follow its prompts, then /reload") — naming a
+    -- prerequisite an addon-first installer (CurseForge, GitHub Releases) does not
+    -- have, with no pointer anywhere to where it comes from. It is where to GET the app, the panel's one pointer at
+    -- the site, and only in those states. Constraint-safe by construction: it names
+    -- no price.
     add(block(verdictLine(),
         nothingConsented() and label("AH_TAB_APP_SOURCE",
             "the desktop app is at bootybaybroker.com") or nil))
@@ -1475,8 +1490,32 @@ end
 -- A progress table with no `waiting` in it falls to rung 3, which is the one that is
 -- true either way: that covers scanProgress's IDLE (a client with no accessor, or an
 -- accessor that raised) as well as a genuine give-up.
+-- The verdict rungs whose sentence can already say why the scan lane is shut, so the
+-- band under them would state the same cause a second time: Core's
+-- CollectionStatusText names its rung as a second return.
+--
+-- THE RUNG IS NOT ENOUGH ON ITS OWN. An unwritten policy is the verdict on plain
+-- Classic Era too, where the game version shuts the scan lane before any policy could
+-- open it: ScanStatusText answers "not available for this game version or region"
+-- there, a cause the verdict does not state, and silencing the band took the one
+-- sentence saying no sync will ever open that lane. So the band stands down only when
+-- the scan lane's own sentence IS the verdict's — both come from Core's ladders and
+-- the same locale key, so the two strings match exactly when they are one cause.
+local VERDICT_COVERS_SCAN = { policy_unwritten = true }
+
+local function verdictCoversScanLane(scanText)
+    if scanText == nil or not BBB.CollectionStatusText then return false end
+    local ok, text, rung = pcall(BBB.CollectionStatusText, BBB)
+    return ok and type(text) == "string" and VERDICT_COVERS_SCAN[rung] == true
+        and text == scanText
+end
+
 local function idleLine(p)
-    if scanLaneShut() then return scanStatusText() end
+    if scanLaneShut() then
+        local text = scanStatusText()
+        if verdictCoversScanLane(text) then return nil end
+        return text
+    end
     if neutralHouse() then return neutralText() end
     if p and p.waiting == "starting" then
         return label("AH_TAB_IDLE_AUTO",
@@ -1681,15 +1720,32 @@ end
 -- (UI.AHDock, Dock:Mode, Dock:Content) and writes nothing back; a dock that is not
 -- embedded, not built, or not there at all leaves the panel exactly as it shipped,
 -- which is also what the shell's kill switch produces. `statusDocked` bounds it to
--- one hand-over per session — the container would otherwise collect a second pair of
+-- one hand-over per mount — the container would otherwise collect a second pair of
 -- anchors on every refresh — and `statusHosted` is the build's own answer to whether
 -- the cells could be carried at all (see carry(): without SetParent the sub-tab
 -- cannot hide them, and a view it cannot hide must not be docked).
+--
+-- TWO-WAY, because the mount is the player's choice and can change between visits:
+-- Settings' "Keep a separate window" makes the next visit's dock a companion, which
+-- moves the whole content tree — the status slot with it — into its own chrome and
+-- hides that slot. A view still parented there is a view our tab can never show, so
+-- the latch is released by handing the view back to the panel, anchored the way
+-- buildPanel anchored it; the next embedded mount docks it again.
 local statusDocked = false
 local statusHosted = false
 
+local function releaseStatus(host)
+    if not pcall(host.SetParent, host, panel) then return end
+    if host.ClearAllPoints then pcall(host.ClearAllPoints, host) end
+    if host.SetPoint then
+        pcall(host.SetPoint, host, "TOPLEFT", panel, "TOPLEFT", 0, 0)
+        pcall(host.SetPoint, host, "BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0)
+    end
+    statusDocked = false
+end
+
 local function ensureStatusDocked()
-    if statusDocked or not statusHosted then return end
+    if not statusHosted then return end
     local host = panel and panel.status
     if type(host) ~= "table" or type(host.SetParent) ~= "function" then return end
     local shell = toolkit()
@@ -1698,6 +1754,10 @@ local function ensureStatusDocked()
     if not ok or type(dock) ~= "table" then return end
     if type(dock.Mode) ~= "function" or type(dock.Content) ~= "function" then return end
     local modeRead, mode = pcall(dock.Mode, dock)
+    if statusDocked then
+        if modeRead and mode ~= "embedded" then releaseStatus(host) end
+        return
+    end
     -- The embedded mount is the only one that carries this panel: the companion mount
     -- is the surface a client with no panel at all gets, and there is nothing of ours
     -- in the auction frame for it to host.
@@ -1735,6 +1795,27 @@ end
 local BODY_REFRESH_TICKS = 5
 local bodyCooldown = 0
 
+-- The body's row cap for what the band is showing RIGHT NOW: the rows above the band
+-- while any of its three occupants is up, and the band's own rows too while none is
+-- (BODY_OPEN_MAX_LINES says when that is and why it cannot jump). Read off the band's
+-- regions rather than re-derived from the states that fill them, so the body can never
+-- fold into a row something else is drawing. Latched, like the body's text.
+local function fitBodyToBand()
+    local body = panel and panel.body
+    if type(body) ~= "table" or type(body.SetMaxLines) ~= "function" then return end
+    local open = true
+    for _, region in ipairs({ panel.progress, panel.idle, panel.hint }) do
+        if type(region) == "table" and type(region.IsShown) == "function"
+            and region:IsShown() then
+            open = false
+            break
+        end
+    end
+    local cap = open and panel._bodyOpenCap or panel._bodyCap
+    if type(cap) ~= "number" or panel._bodyCapApplied == cap then return end
+    if pcall(body.SetMaxLines, body, cap) then panel._bodyCapApplied = cap end
+end
+
 -- `p` is optional so a caller that already read the scanner (the ticker) does not
 -- read it twice; every other call site just wants the panel brought up to date.
 local function refreshPanel(p, percent, force)
@@ -1742,8 +1823,9 @@ local function refreshPanel(p, percent, force)
     -- FIRST, and outside everything below: the dock mounts at fan-out priority 40
     -- and this file's own handler runs at 20, so the sub-tab that carries this view
     -- does not exist yet on the visit that builds the panel. The hand-over is
-    -- latched, so this is three type checks a tick once it has happened, and it is
-    -- pcall'd because a refresh that died here would cost the panel every cell —
+    -- latched, so once it has happened this is one read of the dock's mode a tick
+    -- (the release edge), and it is pcall'd because a refresh that died here would
+    -- cost the panel every cell —
     -- the one thing a presentation change must not be able to do.
     pcall(ensureStatusDocked)
     p = p or scanProgress()
@@ -1805,6 +1887,9 @@ local function refreshPanel(p, percent, force)
         bodyCooldown = bodyCooldown - 1
     end
     refreshProgress(p, percent)
+    -- AFTER the band, which is what it reads. pcall'd for the reason the hand-over at
+    -- the top is: a presentation step that raised must not cost the buttons below.
+    pcall(fitBodyToBand)
     if panel.scanButton then
         -- Disabled while a sweep is live: StartScan would only refuse ("a scan is
         -- already running"), and an in-flight crawl is exactly when a player is most
@@ -1993,6 +2078,17 @@ local BODY_MAX_LINES = math.floor((-BAND_TOP + BODY_SPACING) / (LINE_BOX + BODY_
 -- whose glyphs run wider than the column's 71-glyph budget assumes — Cyrillic's do.
 -- Four rows from the band's top end 56 px down, well clear of the footer rule.
 local IDLE_MAX_LINES = 4
+-- The body's cap while the band SHOWS NOTHING: the rows above the band plus the band's
+-- own reserved rows, down to where its tallest occupant (the idle sentence's four
+-- rows) would end — 14 rows, 248 px, still clear of the footer rule. The band is empty
+-- exactly where the verdict already names why the scan lane is shut (an install whose
+-- AppData.lua carries no policy yet), and there the verdict is the panel's longest:
+-- the policy sentence plus the app-source line fill all eleven rows at the column's
+-- full width in Spanish, so the badge's hanging indent tipped them past the cap. No
+-- sweep can start in that state (the lane is shut until a /reload), so the band never
+-- takes its rows back from under the body.
+local BODY_OPEN_MAX_LINES = math.floor((-BAND_TOP + IDLE_MAX_LINES * LINE_BOX + BODY_SPACING)
+    / (LINE_BOX + BODY_SPACING))
 local BAR_WIDTH = 240
 local BAR_HEIGHT = 10
 -- The buttons: a floor, the padding a caption gets past it, and the gutter between
@@ -2029,6 +2125,10 @@ local HOLDINGS_MAX_LINES = math.floor(
 -- The state badge's box. Glyph-only (see refreshBadge), so it is one square of the
 -- compact row height rather than a pill sized to a word.
 local BADGE_BOX = 16
+-- The left column's hanging indent where the badge stands in front of it: the badge's
+-- box and one gap of the panel's 4-px scale. The body keeps its column's right edge,
+-- so the gutter and the right column do not move.
+local BODY_INDENT = BADGE_BOX + 4
 
 -- One panel cell.
 --
@@ -2315,11 +2415,17 @@ local function buildPanel(af)
         -- FOLDING, up to BODY_MAX_LINES rows (see its comment): a line longer than
         -- the column takes a second row and pushes the blocks under it down, into
         -- the space the band's fixed offset keeps free for exactly that.
+        --
+        -- INDENTED where the state badge stands in front of it (see the badge's
+        -- cell below): the badge mirrors the verdict this body's first line carries,
+        -- so it sits at the start of that line rather than in a corner of its own.
+        local indent = (status and shell and type(shell.Badge) == "function")
+            and BODY_INDENT or 0
         local body = cell(frame, {
             font = "small", color = "text.hi", layer = "ARTWORK",
-            justify = "LEFT", width = COLUMN_WIDTH, wrap = true,
+            justify = "LEFT", width = COLUMN_WIDTH - indent, wrap = true,
             maxLines = BODY_MAX_LINES,
-            point = { "TOPLEFT", host, "TOPLEFT", 0, 0 },
+            point = { "TOPLEFT", host, "TOPLEFT", indent, 0 },
         }, "GameFontHighlightSmall")
         if body then
             if body.SetJustifyV then body:SetJustifyV("TOP") end
@@ -2329,6 +2435,9 @@ local function buildPanel(af)
             if not carry(body, status) then statusHosted = false end
         end
         frame.body = body
+        -- Both of the body's caps, for the refresh that picks between them
+        -- (fitBodyToBand), which runs above the constants' definitions.
+        frame._bodyCap, frame._bodyOpenCap = BODY_MAX_LINES, BODY_OPEN_MAX_LINES
 
         local holdings = cell(frame, {
             font = "small", color = "text.hi", layer = "ARTWORK",
@@ -2733,15 +2842,17 @@ local function buildPanel(af)
         frame.statusFooter = footer
     end
 
-    -- The state pill, opposite the two buttons on the same row: the panel's verdict
-    -- at a glance, in the corner a status chip belongs in. Glyph and hue only — see
+    -- The state pill, IN FRONT OF THE VERDICT it mirrors: the body's first line, in
+    -- the hanging indent the body keeps for it. It used to stand in the panel's
+    -- bottom-right corner, opposite the buttons, where a lone red "x" some 700 px
+    -- from its sentence read as a close button. Glyph and hue only — see
     -- refreshBadge for why it carries no word — and set to its state by the body's
     -- own refresh rather than here, so it is never a build-time snapshot of a
     -- consent table the player can change.
     if status and shell and type(shell.Badge) == "function" then
         local built, badge = pcall(shell.Badge, status, {
             width = BADGE_BOX, height = BADGE_BOX,
-            point = { "BOTTOMRIGHT", status, "BOTTOMRIGHT", -RULE_INSET, RULE_INSET },
+            point = { "TOPLEFT", status, "TOPLEFT", 0, 0 },
         })
         if built and type(badge) == "table" then frame.stateBadge = badge end
     end
@@ -2937,6 +3048,34 @@ local function onTabClicked(clicked)
     scheduleRefresh(p)
 end
 
+-- The x offset our tab takes off the previous tab's right edge: the rhythm the row is
+-- ACTUALLY drawn at, read off the two tabs before ours (the same reading
+-- UI/AHDock.lua's `tabRowGap` takes of the modern row). Blizzard anchors each of its
+-- own legacy tabs 15 px back over the one before (Blizzard_AuctionUI.xml, Tab2 and
+-- Tab3 at x=-15), so the caps overlap; a tab at -8 sat 7 px right of that rhythm and
+-- left a gap in the row's art. A reading wider than a tab is a row that is not laid
+-- out yet (or wrapped) and is refused, so Blizzard's own -15 stands.
+local TAB_ROW_OVERLAP = 15
+
+local function edge(frame, method)
+    if type(frame) ~= "table" or type(frame[method]) ~= "function" then return nil end
+    local ok, value = pcall(frame[method], frame)
+    if not ok or type(value) ~= "number" or value ~= value then return nil end
+    return value
+end
+
+local function tabRowGap(index)
+    local before = _G["AuctionFrameTab" .. (index - 2)]
+    local previous = _G["AuctionFrameTab" .. (index - 1)]
+    local right, left = edge(before, "GetRight"), edge(previous, "GetLeft")
+    local width = edge(previous, "GetWidth")
+    if right and left and width and width > 0 then
+        local gap = left - right
+        if gap >= -width and gap <= width then return gap end
+    end
+    return -TAB_ROW_OVERLAP
+end
+
 -- Build once per session, lazily, on the first auction-house visit that can carry
 -- a tab. `deferred` marks the single retry so a missing AuctionFrame cannot arm an
 -- unbounded chain.
@@ -3052,7 +3191,7 @@ local function ensureTab(deferred)
     if button.SetText then button:SetText(caption) end
     local previous = _G["AuctionFrameTab" .. (index - 1)]
     if previous and button.SetPoint then
-        button:SetPoint("TOPLEFT", previous, "TOPRIGHT", -8, 0)
+        button:SetPoint("TOPLEFT", previous, "TOPRIGHT", tabRowGap(index), 0)
     end
     -- Sizes the button to its caption, which is what keeps a fourth tab inside the
     -- legacy frame's three-tab art. Short caption, deliberately.

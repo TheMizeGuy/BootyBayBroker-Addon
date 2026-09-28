@@ -486,13 +486,22 @@ end
 -- so section 4.2 permits them, and they are what makes a cap legible instead of
 -- mysterious.
 --
--- `rows` is the read rows, own rows included, and `opts` is `{ capCopper, qty }`.
--- The answer is the eligible rows ranked cheapest first, the over-cap rows beside
--- them, and — where a product could not be formed exactly — the refusal word
--- instead of both.
+-- `rows` is the read rows, own rows included, and `opts` is `{ capCopper, qty,
+-- maxTotalCopper }`, `qty` the quantity still wanted. The answer is the eligible rows
+-- ranked cheapest first, the over-cap rows beside them, and — where a product could
+-- not be formed exactly — the refusal word instead of both.
+--
+-- `maxTotalCopper` is a plan's ceiling on the WHOLE purchase, which the buy lane
+-- refuses past (AHBuy.lua check 8). A stack whose buyout breaks it is over the cap
+-- however cheap each unit is, so it ranks with the over-cap rows, marked
+-- `overCeiling`, rather than being armed for a press that must refuse it. A commodity
+-- row is a price tier, not a purchase: what the purchase pays is the FILL, the wanted
+-- units swept across the tiers at or under the cap cheapest first (AHBuy.lua's
+-- `solveCommodityFill`), so the ceiling holds against that fill instead.
 function BBB:AHSearchRank(rows, opts)
     opts = opts or {}
     local cap = tonumber(opts.capCopper)
+    local ceiling = tonumber(opts.maxTotalCopper)
     local wanted = math.max(0, tonumber(opts.qty) or 0)
     local eligible, overCap = {}, {}
     for index, entry in ipairs(rows or {}) do
@@ -506,7 +515,11 @@ function BBB:AHSearchRank(rows, opts)
         else
             if cap and not productSafe(cap, count) then return nil, nil, "client_error" end
             entry.order = orderKey(entry, index)
-            if cap and buyout > cap * count then
+            local overUnit = cap ~= nil and buyout > cap * count
+            local overCeiling = ceiling ~= nil and entry.commodity ~= true
+                and buyout > ceiling
+            entry.overCeiling = (overCeiling and not overUnit) or nil
+            if overUnit or overCeiling then
                 entry.overCap = true
                 overCap[#overCap + 1] = entry
             else
@@ -551,6 +564,38 @@ function BBB:AHSearchRank(rows, opts)
         end
         return a.order < b.order
     end)
+    -- THE COMMODITY FILL AGAINST THE CEILING. Over the tiers read, the fill is the
+    -- least the lane's own can cost: the lane sweeps these tiers and any the read did
+    -- not reach, cheapest first, for the same units. A fill past the ceiling is one
+    -- no press can pay, so every tier ranks over the cap with it, marked, and nothing
+    -- arms. A tier's buyout is its unit times its quantity exactly (the reader forms
+    -- it that way), so the division is exact.
+    if ceiling ~= nil then
+        local left = wanted > 0 and wanted or math.huge
+        local fill, tiers = 0, {}
+        for _, entry in ipairs(eligible) do
+            if entry.commodity == true then
+                tiers[#tiers + 1] = entry
+                if left > 0 then
+                    local take = math.min(entry.count, left)
+                    fill = fill + (entry.buyoutCopper / entry.count) * take
+                    left = left - take
+                end
+            end
+        end
+        if #tiers > 0 and fill > ceiling then
+            local kept = {}
+            for _, entry in ipairs(eligible) do
+                if entry.commodity == true then
+                    entry.overCap, entry.overCeiling = true, true
+                    overCap[#overCap + 1] = entry
+                else
+                    kept[#kept + 1] = entry
+                end
+            end
+            eligible = kept
+        end
+    end
     table.sort(overCap, function(a, b)
         local left = a.buyoutCopper * b.count
         local right = b.buyoutCopper * a.count
@@ -633,6 +678,11 @@ function BBB:AHSearchOutcomeText(result)
     if type(result) ~= "table" then return nil end
     if not result.soldOut then return nil end
     local bidOnly = tonumber(result.bidOnlyCount) or 0
+    if bidOnly == 1 then
+        return BBB.FormatLabel("AH_SEARCH_SOLD_OUT_BID_ONLY_ONE",
+            "nothing at or below your cap (%d bid-only listing not shown — guided"
+            .. " buying buys at buyout)", bidOnly)
+    end
     if bidOnly > 0 then
         return BBB.FormatLabel("AH_SEARCH_SOLD_OUT_BID_ONLY",
             "nothing at or below your cap (%d bid-only listings not shown — guided"
@@ -841,6 +891,7 @@ local function completeSearch(self, search)
 
     local eligible, overCap, rankReason = self:AHSearchRank(rows, {
         capCopper = search.capCopper, qty = search.qty,
+        maxTotalCopper = search.maxTotalCopper,
     })
     if rankReason then return finish(self, search, false, nil, rankReason) end
 
@@ -862,7 +913,20 @@ local function completeSearch(self, search)
     -- listing even though we read part of it. A sample that matched NOTHING proves
     -- nothing at all — our item may simply sit past the window — which is §9.3
     -- step 8's second clause and the reason `matched > 0` is in this condition.
+    --
+    -- A PLAN'S CEILING BREAKS THAT ORDER. The sort ranks by what each unit costs, the
+    -- ceiling rules a stack out by what the whole stack costs, so a smaller stack past
+    -- the window — dearer each, cheaper in all — can still fit both. A sample holding
+    -- a row the ceiling alone ruled out says nothing of the rows it did not read.
+    local ceilingRuledOut = false
+    for _, entry in ipairs(overCap) do
+        if entry.overCeiling then
+            ceilingRuledOut = true
+            break
+        end
+    end
     local sampleSpeaksForTheMarket = search.sortPinned and sorted and search.matched > 0
+        and not ceilingRuledOut
     local soldOut = #eligible == 0 and search.shapeProven
         and (whole or sampleSpeaksForTheMarket)
 
@@ -1089,8 +1153,8 @@ end
 -- filtered client-side by item id even under `exactMatch` — an exact match is a
 -- NAME match, and suffix variants share a name by construction.
 --
--- The `request` is `{ itemId, suffixId?, variant?, capCopper?, qty?, band?, family?,
--- taskUid?, onDone? }`. Answers whether a search started, and the refusal word
+-- The `request` is `{ itemId, suffixId?, variant?, capCopper?, maxTotalCopper?, qty?,
+-- band?, family?, taskUid?, onDone? }`. Answers whether a search started, and the refusal word
 -- where none did.
 function BBB:AHSearchLegacy(request)
     local search = request.__search
@@ -1637,6 +1701,7 @@ function BBB:AHSearch(request)
     local search = {
         itemId = tonumber(request.itemId),
         capCopper = tonumber(request.capCopper),
+        maxTotalCopper = tonumber(request.maxTotalCopper),
         qty = tonumber(request.qty),
         band = request.band or "P0",
         family = request.family,

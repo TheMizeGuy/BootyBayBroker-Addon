@@ -604,7 +604,23 @@ local function bagLineEnabled(addon)
     return preference.enabled and true or false
 end
 
--- The rendered line, or nil when there is nothing this client may say.
+-- The same line for the row INSIDE the backpack: the label, the figure and the
+-- unpriced count each on a line of their own (`|n`). That row wraps at 154 px on the
+-- separate backpack (163 on Classic's strip), narrower than the one-line form, and a
+-- word wrap broke the figure itself — "48g 20s 0" above, the copper coin below. With
+-- the three parts stacked every money figure stays whole on its own line. `figure`
+-- goes where BAG_TOTAL_LABEL's "%s" is, after a break; the space before the break is
+-- dropped, and so is the count's joining space.
+local function stackedLine(figure, count)
+    local text = BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBay · bag value: %s", "|n" .. figure)
+    text = text:gsub("[ \t]+|n", "|n")
+    if count then text = text .. "|n" .. (count:gsub("^%s+", "")) end
+    return text
+end
+
+-- The rendered line, or nil when there is nothing this client may say. A SECOND
+-- return is the same line stacked for the row inside the backpack (stackedLine); the
+-- one-line form is the one the line hangs beneath a bag with.
 --
 -- TOTAL BY CONSTRUCTION. The container walk reads client APIs any addon in the chain
 -- may have hooked, and this is called from frame scripts the client runs with errors
@@ -656,7 +672,8 @@ function BBB:BagValueText()
         else
             none = BBB.FormatLabel("BAG_NONE_PRICED_MANY", "no prices for %d items", carried)
         end
-        return BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBay · bag value: %s", none)
+        return BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBay · bag value: %s", none),
+            stackedLine(none)
     end
     -- The same callability posture carriedValue takes with GetPriceRow and
     -- FormatMoney: `FormatMoneyIcons` is a namespace field, this runs from frame
@@ -670,12 +687,14 @@ function BBB:BagValueText()
     -- this suffix, one priced item beside twenty absent ones reads as the value of
     -- the whole bag. The count discloses only aggregate local coverage — never names,
     -- item ids or market rows — and stays behind the same open-window walk above.
+    local count
     if unpriced == 1 then
-        line = line .. BBB.FormatLabel("BAG_UNPRICED_ONE", " (%d item unpriced)", unpriced)
+        count = BBB.FormatLabel("BAG_UNPRICED_ONE", " (%d item unpriced)", unpriced)
     elseif unpriced > 1 then
-        line = line .. BBB.FormatLabel("BAG_UNPRICED_MANY", " (%d items unpriced)", unpriced)
+        count = BBB.FormatLabel("BAG_UNPRICED_MANY", " (%d items unpriced)", unpriced)
     end
-    return line
+    if count then line = line .. count end
+    return line, stackedLine(text, count)
 end
 
 -- ── The line itself ─────────────────────────────────────────────────────────
@@ -1370,11 +1389,11 @@ end
 -- Re-parented on every draw because the anchor can change between draws (see
 -- bagAnchor). Parenting is what makes the line vanish with the window it belongs to
 -- even on a path that never dispatched OnHide.
-local function place(frame, anchor, inside, text)
+local function place(frame, anchor, inside, text, stacked)
     if inside then
         local fs = footText(frame)
         if fs then
-            useText(frame, fs, text)
+            useText(frame, fs, stacked or text)
             if layoutFooter(frame, anchor, false) then return end
         end
     end
@@ -1481,7 +1500,8 @@ local function drawInstant()
     return frameTime, serverNow
 end
 
--- The figure walked in THIS instant while the line is up, or nil.
+-- The figure walked in THIS instant while the line is up, or nil — in both of its
+-- forms (BagValueText's two returns).
 local function reusableText(frame)
     if not lastDraw or not isShown(frame) then return nil end
     local frameTime, serverNow = drawInstant()
@@ -1489,7 +1509,7 @@ local function reusableText(frame)
         or serverNow ~= lastDraw.serverNow then
         return nil
     end
-    return lastDraw.text
+    return lastDraw.text, lastDraw.stacked
 end
 
 -- Recompute and draw, or hide. The ONE render path: every trigger funnels through
@@ -1508,16 +1528,17 @@ refresh = function(force)
     if not anchor then return hideLine(true) end
     local frame = ensureLine()
     if not (frame and frame.text) then return end
-    local text = not force and reusableText(frame) or nil
+    local text, stacked
+    if not force then text, stacked = reusableText(frame) end
     local walked = text == nil
     if walked then
-        text = BBB:BagValueText()
+        text, stacked = BBB:BagValueText()
         if not text then return hideLine() end
         local frameTime, serverNow = drawInstant()
-        lastDraw = frameTime and { text = text, frameTime = frameTime, serverNow = serverNow }
-            or nil
+        lastDraw = frameTime and { text = text, stacked = stacked, frameTime = frameTime,
+            serverNow = serverNow } or nil
     end
-    place(frame, anchor, inside, text)
+    place(frame, anchor, inside, text, stacked)
     if type(frame.Show) == "function" then pcall(frame.Show, frame) end
     if walked then armRetraction(frame) end
 end

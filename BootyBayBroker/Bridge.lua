@@ -2804,6 +2804,15 @@ local function drawableCopper(cell)
     return math.floor(copper)
 end
 
+-- Item ids that stand for MANY items, so no figure keyed by the id alone describes
+-- the one a player holds. Every caged battle pet lists and sits in a bag slot as the
+-- Pet Cage, 82800, with its species only in the link (#174; AHSearch.lua's
+-- AH_SEARCH_VARIANT_ITEM_IDS is the search's side of the same fact): the cheapest
+-- listing of ANY pet was pricing a rare one. GetPriceRow and GetField answer for
+-- these as for an item neither source lists, so the tooltip draws no row, the bag
+-- line counts them unpriced and the menus' quote carries no figure.
+local UNPRICEABLE_ITEM_IDS = { [82800] = true }
+
 -- WHICH source's min buyout this item draws, and whether it came from the sweep.
 --
 -- PER ITEM AND PER FIGURE, and the granularity is the decision: a sweep of a large
@@ -3028,21 +3037,31 @@ end
 -- no bucket, no fields and no delivered stamps to answer with.  A caller keys
 -- "is anything open" on the explicit `deliveredOpen` / `scanOpen` trailing flags:
 -- a continuous source deliberately has no expiry stamp to use as a presence proxy.
+--
+-- AN ITEM NO FIGURE CAN DESCRIBE answers like an item neither source lists: the
+-- window returns stand and the row and the buyout are nil (see UNPRICEABLE_ITEM_IDS).
 function BBB:GetPriceRow(itemId)
     local bucket = currentBucket(self)
     local scanBuyout, scanAt, scanEndsAt, scanOpen, scanContinuous = scanSource(self, itemId)
+    local unpriceable = UNPRICEABLE_ITEM_IDS[itemId] == true
+    if unpriceable then scanBuyout = nil end
     if not bucket then
         if not scanOpen then return nil end
         local buyout = arbitrateBuyout(self, nil, itemId, scanBuyout, scanAt)
         return nil, nil, nil, nil, nil, buyout, buyout ~= nil, scanAt, scanEndsAt,
             false, true, nil, false, scanContinuous and true or false
     end
-    local buyout, fromScan = arbitrateBuyout(self, bucket, itemId, scanBuyout, scanAt)
+    local buyout, fromScan, row = nil, false, nil
+    if not unpriceable then
+        buyout, fromScan = arbitrateBuyout(self, bucket, itemId, scanBuyout, scanAt)
+        row = bucket.rows[itemId]
+    end
     local deliveredContinuous = continuousDelivery(self, bucket)
-    local itemObservedAt = deliveredContinuous and deliveredItemStamp(self, bucket, itemId) or nil
+    local itemObservedAt = not unpriceable and deliveredContinuous
+        and deliveredItemStamp(self, bucket, itemId) or nil
     local expiresAt = nil
     if not deliveredContinuous then expiresAt = bucket.expiresAt end
-    return bucket.rows[itemId], bucket.fields, expiresAt, bucket.downloadTime,
+    return row, bucket.fields, expiresAt, bucket.downloadTime,
         bucket.observedAt, buyout, fromScan, scanAt, scanEndsAt, true,
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
         scanContinuous and true or false
@@ -3050,6 +3069,7 @@ end
 
 -- Value of a named column for an item on the current realm, or nil.
 function BBB:GetField(itemId, fieldName)
+    if UNPRICEABLE_ITEM_IDS[itemId] then return nil end
     local bucket = currentBucket(self)
     if not bucket then return nil end
     local row = bucket.rows[itemId]
@@ -3511,8 +3531,20 @@ end
 -- call here to fail. `:0:0:2:0` is the size-and-offset form Blizzard's own money
 -- frames use (0 height/width means "match the line's font size", the 2-pixel x
 -- offset is what keeps the icon off the digits).
+--
+-- GOLD IS DIGIT-GROUPED, in the client's own separator (Constants.lua's
+-- `BBB.GroupDigits`), the rule the menus' money cells already follow
+-- (`UI.CompactMoney`): "1,181g" on the bag line and the tooltip read "1181g" beside a
+-- window that wrote the same balance grouped. Only here, the DISPLAY form:
+-- FormatMoney's text is written back into money boxes and read by ParseMoneyText,
+-- which takes a comma but not a German ".", so its digits stay ungrouped.
 local function coin(value, denomination)
-    return ("%d|TInterface\\MoneyFrame\\UI-%sIcon:0:0:2:0|t"):format(value, denomination)
+    local digits = ("%d"):format(value)
+    if denomination == "Gold" and value >= 1000 and type(BBB.GroupDigits) == "function" then
+        local ok, grouped = pcall(BBB.GroupDigits, digits)
+        if ok and type(grouped) == "string" then digits = grouped end
+    end
+    return ("%s|TInterface\\MoneyFrame\\UI-%sIcon:0:0:2:0|t"):format(digits, denomination)
 end
 
 -- Money as an icon-bearing string THE ADDON builds, from the denominations
@@ -4063,8 +4095,8 @@ function BBB:PrintWorkflowTasks()
     local status = workflowPlanStatus(self)
     if status == "none" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_NONE",
-            "no task list is on this device — create one at bootybaybroker.com;"
-            .. " the desktop app delivers it, and /reload picks it up"))
+            "no task list is on this device — /reload after the desktop app"
+            .. " delivers one"))
         return
     end
     if status == "expired" then
@@ -5021,6 +5053,33 @@ local function workflowActionFamily(self, kind, block)
     return families[1]
 end
 
+-- A task's block and its record in the resident plan, or nil for either. The ONE
+-- index of the side table: the choke below and the identity half it shares its
+-- block with (`WorkflowTaskIdentity`) both read it through here.
+local function workflowTaskEntry(plan, taskUid)
+    local block = workflowActionBlocks[taskUid]
+    for _, candidate in ipairs(plan.tasks) do
+        if candidate.taskUid == taskUid then return block, candidate end
+    end
+    return block, nil
+end
+
+-- Gate 6, memoized: the shape does not change while a plan is resident, and the
+-- walk is the expensive half of the choke. ONE verdict per task for every reader
+-- here, so the action block and its identity half cannot disagree about whether a
+-- block validated.
+local function workflowActionShapeOk(plan, record, block, taskUid)
+    local verdict = workflowActionVerdicts[taskUid]
+    if verdict == nil then
+        local ceiling = WORKFLOW_MAX_TASK_MONEY_COPPER
+        local echoed = plan.limits and plan.limits.maxTaskMoneyCopper
+        if type(echoed) == "number" and echoed < ceiling then ceiling = echoed end
+        verdict = validateWorkflowActionBlock(record.kind, block, ceiling) and "ok" or "failed"
+        workflowActionVerdicts[taskUid] = verdict
+    end
+    return verdict == "ok"
+end
+
 -- The validated `action` block for `taskUid`, as a fresh per-call copy, once
 -- every eligibility gate passes -- or nil and the `task_blocked` reason.
 --
@@ -5052,14 +5111,7 @@ function BBB:WorkflowActionTask(taskUid)
     local plan = currentWorkflowPlan(self)
     if not plan then return refuseAction("plan_stale") end
 
-    local block = workflowActionBlocks[taskUid]
-    local record
-    for _, candidate in ipairs(plan.tasks) do
-        if candidate.taskUid == taskUid then
-            record = candidate
-            break
-        end
-    end
+    local block, record = workflowTaskEntry(plan, taskUid)
 
     if block == nil then
         -- The uid names a row this build will not arm, and the two ways that
@@ -5171,17 +5223,10 @@ function BBB:WorkflowActionTask(taskUid)
     -- Gate 5.
     if not workflowFrameOpen(family) then return refuseAction("house_closed") end
 
-    -- Gate 6, memoized: the shape does not change while a plan is resident, and
-    -- the walk is the expensive half of this function.
-    local verdict = workflowActionVerdicts[taskUid]
-    if verdict == nil then
-        local ceiling = WORKFLOW_MAX_TASK_MONEY_COPPER
-        local echoed = plan.limits and plan.limits.maxTaskMoneyCopper
-        if type(echoed) == "number" and echoed < ceiling then ceiling = echoed end
-        verdict = validateWorkflowActionBlock(record.kind, block, ceiling) and "ok" or "failed"
-        workflowActionVerdicts[taskUid] = verdict
+    -- Gate 6, memoized (`workflowActionShapeOk`).
+    if not workflowActionShapeOk(plan, record, block, taskUid) then
+        return refuseAction("validation_failed")
     end
-    if verdict ~= "ok" then return refuseAction("validation_failed") end
 
     -- Gate 6b.
     if record.kind == "post" and workflowDurationHours(self, block.durationCode) == nil then
@@ -5196,6 +5241,74 @@ end
 --- the same number gate 6b resolved rather than resolving a second one.
 function BBB:WorkflowActionDurationHours(code)
     return workflowDurationHours(self, code)
+end
+
+-- ── A task's identity half, readable with its window shut ────────────────────
+--
+-- WHAT A ROW IS, without what it may DO. The choke above hands a block out only once
+-- every gate passes, so a list painted while the family's window is shut (the
+-- mailbox, the merchant, a profession window) or while the craft family is latched
+-- was handed nothing and could not say which item, how many, for whom or which
+-- recipe the task is about: a mail task read "Qty -" with an empty For cell, and a
+-- craft task "loading... · 0/0" with its materials gone from the Materials tab. Those
+-- words are what the row IS, never what it costs, and the task list already lists
+-- the row, so they are answered here from the same validated block under gate 1 (a
+-- readable plan) and gate 6 (the block validated) and none of the others: this arms
+-- nothing and names no adapter family. The gates still decide what can be ACTED on —
+-- every press reaches its task through `WorkflowActionTask`, never through this.
+--
+-- NO MONEY, BY SHAPE: the answer is built from a closed list of identity fields, so a
+-- money leaf at any depth (a legend, a cap, a `cancel_scan` item's `min` beside its
+-- `k`) has no path out through here, whatever a later schema adds to a block.
+local WORKFLOW_IDENTITY = {
+    -- Scalars, copied as they are.
+    fields = { "itemKey", "qty", "direction", "recipient", "from", "to", "method",
+        "moveUid", "outputItemKey", "outputQtyPerCraft", "coverageIncomplete" },
+    -- The recipe object, and the two lists of objects, each cut to the keys named.
+    recipe = { "spellId", "profession" },
+    lists = { reagents = { "k", "q", "o", "s", "ql" }, items = { "k", "q" } },
+}
+
+function WORKFLOW_IDENTITY.pick(node, keys)
+    local out = {}
+    for _, key in ipairs(keys) do
+        local value = node[key]
+        if value ~= nil and type(value) ~= "table" then out[key] = value end
+    end
+    return out
+end
+
+--- A plan task's IDENTITY: `{ kind, itemKey?, qty?, direction?, recipient?, from?,
+--- to?, method?, moveUid?, outputItemKey?, outputQtyPerCraft?, coverageIncomplete?,
+--- recipe? = { spellId?, profession? }, reagents? = { { k, q, o?, s?, ql? } },
+--- items? = { { k, q? } } }` — or nil where the plan is unreadable, the task carries no
+--- action block, or its block failed validation. A fresh copy per call, with no money
+--- key at any depth, answered whatever the task's window, scope or family switch say.
+function BBB:WorkflowTaskIdentity(taskUid)
+    if type(taskUid) ~= "string" then return nil end
+    local plan = currentWorkflowPlan(self)
+    if not plan then return nil end
+    local block, record = workflowTaskEntry(plan, taskUid)
+    if block == nil or record == nil then return nil end
+    if not workflowActionShapeOk(plan, record, block, taskUid) then return nil end
+    local out = WORKFLOW_IDENTITY.pick(block, WORKFLOW_IDENTITY.fields)
+    out.kind = record.kind
+    if type(block.recipe) == "table" then
+        out.recipe = WORKFLOW_IDENTITY.pick(block.recipe, WORKFLOW_IDENTITY.recipe)
+    end
+    for name, keys in pairs(WORKFLOW_IDENTITY.lists) do
+        local list = block[name]
+        if type(list) == "table" then
+            local copy = {}
+            for index = 1, #list do
+                local entry = list[index]
+                copy[index] = type(entry) == "table" and WORKFLOW_IDENTITY.pick(entry, keys)
+                    or {}
+            end
+            out[name] = copy
+        end
+    end
+    return out
 end
 
 --- A LOCAL action block — one a menu built in game from the player's own list, rule

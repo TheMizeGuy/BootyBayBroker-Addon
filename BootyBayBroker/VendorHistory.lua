@@ -661,14 +661,19 @@ local function recordSale(self, sale)
         while #session > BUYBACK_WINDOW do table.remove(session, 1) end
     end
     if visit ~= nil then
-        visit.sales[#visit.sales + 1] = { index = index, itemId = sale.itemId,
-            qty = sale.qty, total = sale.total, bound = sale.bound, name = sale.name }
+        local made = { index = index, itemId = sale.itemId, qty = sale.qty,
+            total = sale.total, bound = sale.bound, name = sale.name,
+            entryName = sale.entryName }
+        visit.sales[#visit.sales + 1] = made
         visit.proceeds = visit.proceeds + sale.total
         if index == nil and why == "full" then visit.unrecorded = visit.unrecorded + 1 end
         local warning = not sale.bound and self:VendorSaleWarning(sale.itemId, sale.qty,
             sale.total) or nil
         if warning ~= nil then
             warning.name = sale.name
+            -- The sale it is about, so a buyback of that sale takes the warning with
+            -- it (round-1 hunt LOGI-06).
+            warning.sale = made
             visit.warnings[#visit.warnings + 1] = warning
             if callable(self.Print) then
                 local text = self:VendorWarningText(warning, true)
@@ -727,7 +732,15 @@ local function flagBoughtBack(store, index)
     if row == nil or hasFlag(row.flags, FLAG_BOUGHT_BACK) then return false end
     row.flags = withFlag(row.flags, FLAG_BOUGHT_BACK)
     store.rows[index] = packRow(row)
-    if visit ~= nil then visit.boughtBack = visit.boughtBack + 1 end
+    if visit ~= nil then
+        visit.boughtBack = visit.boughtBack + 1
+        -- This visit's own sale of that row stops counting as sold, and its warning
+        -- stops asking the player to buy back what they just did (round-1 hunt
+        -- LOGI-06).
+        for _, sale in ipairs(visit.sales) do
+            if sale.index == index then sale.boughtBack = true end
+        end
+    end
     return true
 end
 
@@ -743,6 +756,18 @@ local function markBoughtBack(entry)
         if entryNamesSale(entry, sale) and flagBoughtBack(store, sale.index) then
             table.remove(session, i)
             return true
+        end
+    end
+    -- A sale this visit made that the full history could not keep has no row to
+    -- flag, and is still this visit's sale bought back.
+    if visit ~= nil then
+        for i = #visit.sales, 1, -1 do
+            local sale = visit.sales[i]
+            if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale) then
+                sale.boughtBack = true
+                visit.boughtBack = visit.boughtBack + 1
+                return true
+            end
         end
     end
     if takeFrom(inherited, entry) then
@@ -1228,19 +1253,27 @@ end
 
 --- The visit in progress, or the last one this session: `open`, `merchant`, `sales`
 --- (this visit's proved sales, oldest first; `index` is nil on one the history could
---- not keep), `proceeds`, `boughtBack`, `unconfirmed` (units that left the bags and
---- could not be proved sold), `unrecorded` (proved sales a full history refused) and
---- `warnings` (as they stood at each sale: a surface re-values them before showing
---- any). nil before the first merchant this session.
+--- not keep, `boughtBack` true on one the player bought back), `proceeds` (every
+--- sale's, bought back or not), `boughtBack`, `unconfirmed` (units that left the bags
+--- and could not be proved sold), `unrecorded` (proved sales a full history refused)
+--- and `warnings` (as they stood at each sale, the bought-back sales' left out: a
+--- surface re-values them before showing any). nil before the first merchant this
+--- session.
 function BBB:VendorVisit()
     if visit == nil then return nil end
     local sales = {}
     for i, sale in ipairs(visit.sales) do
         sales[i] = { index = sale.index, itemId = sale.itemId, qty = sale.qty,
-            total = sale.total, bound = sale.bound, name = sale.name }
+            total = sale.total, bound = sale.bound, name = sale.name,
+            boughtBack = sale.boughtBack == true }
     end
+    -- A warning whose sale was bought back is no longer this visit's to say.
     local warnings = {}
-    for i, warning in ipairs(visit.warnings) do warnings[i] = warning end
+    for _, warning in ipairs(visit.warnings) do
+        if not (type(warning.sale) == "table" and warning.sale.boughtBack) then
+            warnings[#warnings + 1] = warning
+        end
+    end
     return {
         open = visit.open, merchant = visit.merchant, sales = sales,
         proceeds = visit.proceeds, boughtBack = visit.boughtBack,
@@ -1513,15 +1546,42 @@ local RANGES = {
     { id = "all", key = "VENDOR_RANGE_ALL", text = TEXT.rangeAll, seconds = nil },
 }
 
--- The time a sale is shown with: the player's own clock, as the ledger shows its
--- rows, and the relative age where the client has no date formatter.
-local WHEN_FORMAT = "%m-%d %H:%M"
+-- The time a sale is shown with: the player's own clock, its day in the player's own
+-- language — the Dashboard's short date, each month a locale key holding the whole
+-- date, day included — and the relative age where the client has no date formatter.
+-- A bare "09-04" read as 9 April to every reader whose dates put the day first
+-- (round-1 hunt LOCALE-07). The keys are the Dashboard's (UI/ViewDashboard.lua), and
+-- each resolver carries its literal key and fallback, the shape the locale scanner
+-- reads.
+local MONTH_DAY = {
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_JAN", "Jan %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_FEB", "Feb %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_MAR", "Mar %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_APR", "Apr %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_MAY", "May %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_JUN", "Jun %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_JUL", "Jul %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_AUG", "Aug %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_SEP", "Sep %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_OCT", "Oct %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_NOV", "Nov %s", day) end,
+    function(day) return BBB.FormatLabel("UI_DASH_DATE_DEC", "Dec %s", day) end,
+}
+
+local function formatDate(format, at)
+    local fn = _G.date
+    if not callable(fn) then return nil end
+    local ok, text = pcall(fn, format, at)
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return nil
+end
 
 local function whenText(self, at)
-    local fn = _G.date
-    if callable(fn) then
-        local ok, text = pcall(fn, WHEN_FORMAT, at)
-        if ok and type(text) == "string" and text ~= "" then return text end
+    local month = tonumber(formatDate("%m", at))
+    local day, clock = formatDate("%d", at), formatDate("%H:%M", at)
+    local render = month and MONTH_DAY[month]
+    if render and day and clock then
+        return render(day) .. " " .. clock
     end
     if callable(self.ScanAgeText) then
         local ok, text = pcall(self.ScanAgeText, self, at)
@@ -1530,16 +1590,6 @@ local function whenText(self, at)
     return nil
 end
 
--- The source-and-age words for the figures on screen (`figures` holds each one's
--- `{ quote, basis }`): `text, ticking, single`.
---
--- `single` is true where every figure came from ONE reading — the same source and the
--- same stamp — and `text` is then that reading's sentence. Otherwise `text` names, for
--- each kind of source on screen, the age of its OLDEST figure, so every figure shown
--- is at most that old and from a source the words name. Readings are told apart by
--- their stamps, never by comparing rendered words: a WoW Forever age counts seconds
--- and every item carries its own, so two figures would never read alike. `ticking` is
--- true where any of the words is such a counting age.
 local function ageSummary(self, figures)
     local groups, order = {}, {}
     local firstStamp, single = nil, true
@@ -1664,9 +1714,13 @@ end
 -- right-aligned amount. The merchant cell names the merchant; where it stood is in
 -- the sentence under the list, which has the room.
 local HISTORY_COLUMNS = {
-    { key = "when", titleKey = "VENDOR_COL_WHEN", titleFallback = "When", width = 70,
+    -- Wide enough for the longest short date the shipped languages print with its
+    -- clock (the Russian "04 сент. 12:33", 76 units).
+    { key = "when", titleKey = "VENDOR_COL_WHEN", titleFallback = "When", width = 84,
         cell = "text", sortable = true },
-    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 110, sortable = true },
+    -- The item gives the date its room (its icon and hover name it), so the Note
+    -- column that marks a sale bought back does not drop at the window's default size.
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 96, sortable = true },
     { key = "merchant", titleKey = "VENDOR_COL_MERCHANT", titleFallback = "Merchant",
         width = 136, cell = "text", priority = 3 },
     { key = "note", titleKey = "VENDOR_COL_NOTE", titleFallback = "Note", width = 80,
@@ -1850,10 +1904,13 @@ function BBB:VendorHistoryBuildPane(parent, opts)
     end
     pane:Add(chipRow, { height = rowHeight })
 
-    -- The summary band: what was sold for, and what it would fetch now.
-    pane.band = UI.TextBlock(host, { maxLines = 2, font = "body", color = "text.hi" })
+    -- The summary band: what was sold for, what it would fetch now, and the sales
+    -- bought back it leaves out. Three lines, so a narrowed window keeps the last.
+    pane.band = UI.TextBlock(host, { maxLines = 3, font = "body", color = "text.hi" })
     pane:Add(pane.band, { measure = true })
-    pane.source = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.low" })
+    -- Three lines: the oldest-figure sentence ends on the age, and the French,
+    -- Spanish and Russian ones need a third line to keep it (round-1 hunt LOCALE-03).
+    pane.source = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.low" })
     pane:Add(pane.source, { measure = true })
 
     pane.list = UI.List(host, {
@@ -2107,9 +2164,11 @@ function BBB:VendorHistoryBuildPane(parent, opts)
 
         -- The band: the sales that stand. A sale bought back is listed, marked, and
         -- counted nowhere — neither in the money made nor in what it would fetch.
-        local sold, items, auction, standing, standingPriced = 0, 0, 0, 0, 0
+        local sold, items, auction, standing, standingPriced, back = 0, 0, 0, 0, 0, 0
         for _, row in ipairs(rows) do
-            if not row.boughtBack then
+            if row.boughtBack then
+                back = back + 1
+            else
                 standing = standing + 1
                 sold = sold + row.totalCopper
                 items = items + row.qty
@@ -2119,35 +2178,41 @@ function BBB:VendorHistoryBuildPane(parent, opts)
                 end
             end
         end
+        local band = nil
         if BBB.VENDOR_HISTORY_ENABLED == false then
-            say(pane.band, TEXT.off())
+            band = TEXT.off()
         elseif #rows == 0 then
-            say(pane.band, owner:VendorHistorySummary().held > 0 and TEXT.emptyRange() or nil)
+            band = owner:VendorHistorySummary().held > 0 and TEXT.emptyRange() or nil
         elseif standing == 1 then
             local only = nil
             for _, row in ipairs(rows) do
                 if not row.boughtBack then only = row end
             end
-            local band = BBB.FormatLabel("VENDOR_BAND_SOLD_ONE", "Sold %s x%d for %s.",
+            band = BBB.FormatLabel("VENDOR_BAND_SOLD_ONE", "Sold %s x%d for %s.",
                 only.name or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "item %d", only.itemId),
                 only.qty, coins(owner, sold) or "?")
             if standingPriced > 0 then
                 band = band .. " " .. BBB.FormatLabel("VENDOR_BAND_AUCTION_ONE",
                     "On the auction house it would fetch %s now.", coins(owner, auction) or "?")
             end
-            say(pane.band, band)
         elseif standing > 1 then
-            local band = BBB.FormatLabel("VENDOR_BAND_SOLD", "Sold %d items in %d sales for %s.",
+            band = BBB.FormatLabel("VENDOR_BAND_SOLD", "Sold %d items in %d sales for %s.",
                 items, standing, coins(owner, sold) or "?")
             if standingPriced > 0 then
                 band = band .. " " .. BBB.FormatLabel("VENDOR_BAND_AUCTION",
                     "On the auction house they would fetch %s now (%d of %d sales priced).",
                     coins(owner, auction) or "?", standingPriced, standing)
             end
-            say(pane.band, band)
-        else
-            say(pane.band, nil)
         end
+        -- The sales the list shows and the band leaves out, said: the title row counts
+        -- every listed sale, and "8 sales" over "in 7 sales" told the player nothing
+        -- about the one missing (round-1 hunt LOGI-16).
+        if back > 0 and BBB.VENDOR_HISTORY_ENABLED ~= false then
+            local note = BBB.FormatLabel("VENDOR_BOUGHT_BACK_NOT_COUNTED",
+                "Bought back, not counted: %d.", back)
+            band = band ~= nil and (band .. " " .. note) or note
+        end
+        say(pane.band, band)
         local ticking = paintSource()
         -- The foot.
         local summary = owner:VendorHistorySummary()
@@ -2301,7 +2366,9 @@ local function buildDock(self, container)
     })
     container.provider = makeWorthProvider()
     if container.list then stack:Add(container.list, { fill = true, min = 22 + 2 * 20 }) end
-    container.source = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.low" })
+    -- Three lines in the dock's 356 units: the oldest-figure sentence ends on the age,
+    -- which two lines cut in French, Spanish and Russian (round-1 hunt LOCALE-03).
+    container.source = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.low" })
     stack:Add(container.source, { measure = true })
     local foot = UI.Frame(host, { height = rowHeight })
     container.foot = foot
@@ -2357,23 +2424,41 @@ local function buildDock(self, container)
 
     local function paint()
         local visit = owner:VendorVisit()
+        -- The sales that stand: one the player bought back is not sold, and is counted
+        -- beside the line instead (round-1 hunt LOGI-06).
+        local standing, back, kept = {}, 0, 0
+        for _, sale in ipairs(visit and visit.open and visit.sales or {}) do
+            if sale.boughtBack then
+                back = back + 1
+            else
+                standing[#standing + 1] = sale
+                kept = kept + sale.total
+            end
+        end
         local line
-        if visit ~= nil and visit.open and #visit.sales == 1 then
-            local sale = visit.sales[1]
+        if #standing == 1 then
+            local sale = standing[1]
             line = BBB.FormatLabel("VENDOR_DOCK_VISIT_ONE",
                 "This visit: sold %s x%d for %s.",
                 sale.name or itemFacts(sale.itemId)
                     or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "item %d", sale.itemId),
-                sale.qty, coins(owner, visit.proceeds) or "?")
-        elseif visit ~= nil and visit.open and #visit.sales > 1 then
+                sale.qty, coins(owner, kept) or "?")
+        elseif #standing > 1 then
             local items = 0
-            for _, sale in ipairs(visit.sales) do items = items + sale.qty end
+            for _, sale in ipairs(standing) do items = items + sale.qty end
             line = BBB.FormatLabel("VENDOR_DOCK_VISIT",
-                "This visit: sold %d items in %d sales for %s.", items, #visit.sales,
-                coins(owner, visit.proceeds) or "?")
+                "This visit: sold %d items in %d sales for %s.", items, #standing,
+                coins(owner, kept) or "?")
+        elseif back > 0 then
+            line = label("VENDOR_DOCK_VISIT_ALL_BACK",
+                "This visit: you bought back everything you sold.")
         else
             line = label("VENDOR_DOCK_VISIT_NONE",
                 "Nothing sold at this merchant yet; your sales are recorded as you make them.")
+        end
+        if back > 0 and #standing > 0 then
+            line = line .. " " .. BBB.FormatLabel("VENDOR_BOUGHT_BACK_NOT_COUNTED",
+                "Bought back, not counted: %d.", back)
         end
         -- A sale the full history could not keep is still this visit's, and the line
         -- that counts it says so.

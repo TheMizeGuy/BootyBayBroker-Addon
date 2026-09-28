@@ -101,7 +101,10 @@ end
 -- The title row's right-hand meta: the range on screen and how many rows it holds.
 -- The retention count stays the footer's, so the two never say one number twice.
 local function metaText(rangeText, rows)
-    return BBB.FormatLabel("UI_LEDGER_META", "%s · %d row(s)", rangeText, rows)
+    if rows == 1 then
+        return BBB.FormatLabel("UI_LEDGER_META_ONE", "%s · %d row", rangeText, rows)
+    end
+    return BBB.FormatLabel("UI_LEDGER_META_MANY", "%s · %d rows", rangeText, rows)
 end
 
 -- The search box's own placeholder. The shared one ("search, or shift-click an item
@@ -265,7 +268,8 @@ local CLASS_TEXT = {
     end,
     purchases = function()
         return label("UI_LEDGER_MISSING_PURCHASES",
-            "no purchase has been recorded yet — Buy next records each purchase.")
+            "no purchase has been recorded yet — an auction-house purchase is recorded"
+            .. " when you buy it or open its invoice mail.")
     end,
     fees = function()
         return label("UI_LEDGER_MISSING_FEES",
@@ -310,12 +314,21 @@ local function movedText(inQty, outQty)
 end
 
 local function charOverflowText(count)
-    return BBB.FormatLabel("UI_LEDGER_WHO_MORE", "and %d more character(s)", count)
+    if count == 1 then
+        return BBB.FormatLabel("UI_LEDGER_WHO_MORE_ONE", "and %d more character", count)
+    end
+    return BBB.FormatLabel("UI_LEDGER_WHO_MORE_MANY", "and %d more characters", count)
 end
 
+-- The count reads in its own number ("1 row of 500", "6 rows of 500").
 local function retentionText(days, rows, capacity)
-    return BBB.FormatLabel("UI_LEDGER_FOOTER_RETENTION",
-        "%d row(s) of %d kept here; an acknowledged row is dropped after %d days.",
+    if rows == 1 then
+        return BBB.FormatLabel("UI_LEDGER_FOOTER_RETENTION_ONE",
+            "%d row of %d kept here; an acknowledged row is dropped after %d days.",
+            rows, capacity, days)
+    end
+    return BBB.FormatLabel("UI_LEDGER_FOOTER_RETENTION_MANY",
+        "%d rows of %d kept here; an acknowledged row is dropped after %d days.",
         rows, capacity, days)
 end
 
@@ -1034,16 +1047,29 @@ end
 
 -- ── Painting ────────────────────────────────────────────────────────────────
 
+-- The mark a summary cell carries for a class no row has ever carried (rule 3 at the
+-- head of this file): its "not recorded yet" line says why, and a 0 beside it would
+-- claim the client looked and found nothing.
+local function unrecordedText() return "—" end
+
 local function paintSummary()
     local band = view.summary
     if band == nil then return false end
     local figures = view.figures or {}
+    local seen = view.classesSeen or {}
+    local anySeen = seen.sales or seen.purchases or seen.fees
     for i = 1, #SUMMARY_ORDER do
         local key = SUMMARY_ORDER[i]
         local cell = band.cells[key]
         if cell ~= nil then
             local copper = figures[key]
-            if type(copper) == "number" then
+            -- Net is recorded once any of the three classes it is made of is.
+            local unrecorded = not view.unreadable
+                and ((key == "net" and not anySeen) or (key ~= "net" and not seen[key]))
+            if unrecorded then
+                put(cell.value, "SetResolver", unrecordedText)
+                clear(cell.sign)
+            elseif type(copper) == "number" then
                 if copper < 0 then
                     put(cell.value, "SetCopper", -copper)
                     put(cell.sign, "SetResolver", netDownText)
@@ -1719,6 +1745,38 @@ function BBB:SetLedgerItem(itemKey)
     paintItemPanel()
     paintHint()
     layoutSection()
+    return true
+end
+
+-- A burst of admissions (a mailbox of invoices opened at once) is one repaint.
+local NOTIFY_DEBOUNCE = 1
+local notifyPending = false
+
+local function shownNow()
+    local ok, shown = call(view.container, "IsVisible")
+    return ok and shown == true
+end
+
+--- A ledger row was admitted (Ledger.lua). A section on screen repaints on a short
+--- debounce, so a sale booked while the player reads it appears without a section
+--- switch. A hidden section repaints nothing: its activation reads the store again
+--- when it is next shown.
+function BBB:NotifyLedgerView()
+    if view.container == nil or not shownNow() then return false end
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then
+        return self:RefreshLedgerView()
+    end
+    if notifyPending then return false end
+    notifyPending = true
+    local ok = pcall(timer.After, NOTIFY_DEBOUNCE, function()
+        notifyPending = false
+        if view.container ~= nil and shownNow() then BBB:RefreshLedgerView() end
+    end)
+    if not ok then
+        notifyPending = false
+        return self:RefreshLedgerView()
+    end
     return true
 end
 

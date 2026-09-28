@@ -227,6 +227,64 @@ function BBB:CraftRefusalText(code)
     return nil
 end
 
+-- ── The stops that have a sentence of their own ─────────────────────────────
+--
+-- The wire word is what a receipt carries, and three stops share one generic word
+-- (`revalidation_diff`, `insufficient_materials`) while naming facts a player acts on
+-- differently. So the SENTENCE a stop shows is chosen by the condition that raised
+-- it, and the word it records is unchanged:
+--
+--   0  the client's list no longer names the row: a search or a collapsed category
+--      in the game's own window narrows that list, and the generic "something moved"
+--      sent the player to re-check numbers that had not moved — a Review press
+--      repeated it for ever;
+--   8  a recipe with a quality or optional slot: this lane cannot pass a chosen tier
+--      to the game's craft call, so every press stops, and the generic sentence said
+--      nothing about why or where the craft can be made;
+--   9  a material the bags do not hold enough of: the difference strip showed
+--      "Quantity 4 -> 1" on a recipe of two materials, without naming which.
+local STOP_TEXT = {
+    [0] = function()
+        return label("CRAFT_BLOCKED_ROW_NOT_LISTED",
+            "the profession window is not listing this recipe; clear its search or open"
+                .. " its category.")
+    end,
+    [8] = function()
+        return label("CRAFT_BLOCKED_UNPINNED_SLOT",
+            "this recipe has a material choice (a quality or an optional material); craft"
+                .. " it in the game's profession window.")
+    end,
+    [9] = function(diff)
+        local itemId = tonumber(tostring(diff.field or ""):match("^i:(%d+)"))
+        local name = nil
+        if itemId ~= nil and type(BBB.CraftReagentName) == "function" then
+            local ok, text = pcall(BBB.CraftReagentName, BBB, { itemId = itemId })
+            if ok and type(text) == "string" and text ~= "" then name = text end
+        end
+        -- An item the client has not named yet leaves the generic sentence standing:
+        -- "you carry 1 loading..." names nothing.
+        if name == label("CRAFT_ITEM_PENDING", "loading...") then name = nil end
+        if name == nil or tonumber(diff.was) == nil or tonumber(diff.now) == nil then
+            return nil
+        end
+        return BBB.FormatLabel("CRAFT_BLOCKED_MATERIAL_SHORT",
+            "you carry %d %s; this craft needs %d.", tonumber(diff.now), name,
+            tonumber(diff.was))
+    end,
+}
+
+--- The sentence one stop shows: the condition's own where it has one (`STOP_TEXT`
+--- above), the wire word's otherwise. `diff` is a revalidation's
+--- `{ condition, field, was, now }`, or nil.
+function BBB:CraftStopText(reason, diff)
+    local entry = type(diff) == "table" and STOP_TEXT[diff.condition] or nil
+    if entry ~= nil then
+        local ok, text = pcall(entry, diff)
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
+    return self:CraftRefusalText(reason)
+end
+
 -- ── Small guards ────────────────────────────────────────────────────────────
 
 local function callable(value) return type(value) == "function" end
@@ -824,23 +882,52 @@ end
 -- whose allowed set is not exactly one item id — a quality tier, an optional or a
 -- finishing slot — makes one recipe several distinct costs, and `craftingReagents`
 -- is deliberately not passed, which is legal ONLY because this condition refuses
--- every recipe with one.
+-- every recipe with one. The second return says whether the client answered at all
+-- (a schematic with its slot list): nil with `false` is a read that said nothing,
+-- which the surfaces' memo below must not keep as "no slot".
 local function unpinnedSlot(spellId)
     local ns = rawget(_G, "C_TradeSkillUI")
     if type(ns) ~= "table" or not callable(ns.GetRecipeSchematic) or spellId == nil then
-        return nil
+        return nil, false
     end
     local schematic = clientRead(ns.GetRecipeSchematic, spellId, false)
-    if type(schematic) ~= "table" then return nil end
+    if type(schematic) ~= "table" then return nil, false end
     local slots = schematic.reagentSlotSchematics
-    if type(slots) ~= "table" then return nil end
+    if type(slots) ~= "table" then return nil, false end
     for index = 1, #slots do
         local slot = slots[index]
         local allowed = type(slot) == "table" and slot.reagents or nil
-        if type(allowed) ~= "table" or #allowed ~= 1 then return index end
-        if type(slot) == "table" and slot.required == false then return index end
+        if type(allowed) ~= "table" or #allowed ~= 1 then return index, true end
+        if type(slot) == "table" and slot.required == false then return index, true end
     end
-    return nil
+    return nil, true
+end
+
+-- The surfaces' reading of condition 8 BEFORE any click: a recipe with a slot the
+-- player chooses a quality or an optional material for stops every press at
+-- condition 8, so the crafting menu stands its rows down — greyed, out of the ready
+-- counts, the bar saying where it can be made — rather than arming a press that can
+-- only stop. Memoized per spell for the session, because a recipe's slots are its
+-- definition and the menu asks once per queued row per paint; the click's own
+-- condition 8 re-reads the client every time. Only a read the client ANSWERED is
+-- kept: a schematic it could not give yet is asked for again on the next paint,
+-- rather than standing for "no choice" for the rest of the session.
+local slottedRecipes = {}
+
+--- The first slot of `spellId`'s recipe this lane cannot pin (a quality tier, an
+--- optional or a finishing slot), or nil where every slot names one item or the
+--- client publishes no schematic read.
+function BBB:CraftUnpinnedSlot(spellId)
+    local id = positiveInt(spellId)
+    if id == nil then return nil end
+    local held = slottedRecipes[id]
+    if held == nil then
+        local slot, answered = unpinnedSlot(id)
+        if not answered then return nil end
+        held = slot or false
+        slottedRecipes[id] = held
+    end
+    return held or nil
 end
 
 -- ── Progress, per task, kept across a reload ────────────────────────────────
@@ -1860,9 +1947,11 @@ function BBB:CraftTaskCanRun(task)
     if not callable(self.ActionFamilyEnabled) then return false, "adapter_unsupported" end
     local ok, enabled = pcall(self.ActionFamilyEnabled, self, FAMILY)
     if not ok or enabled ~= true then return false, "adapter_disabled" end
-    local resolved, reason = revalidate(self, { taskUid = uid, taskRevision = revision,
+    local resolved, reason, diff = revalidate(self, { taskUid = uid, taskRevision = revision,
         castLimit = limit })
-    if resolved == nil then return false, reason end
+    -- A refusal's diff rides out as a FOURTH return, so the arm can say the stop's own
+    -- sentence (`BBB:CraftStopText`) rather than only its wire word's.
+    if resolved == nil then return false, reason, nil, diff end
     -- The resolved batch rides out as a THIRD return rather than as a second call:
     -- the confirm pane states the batch it will make (ES-CRAFT-25) and this is the
     -- pass that computed it. Additive, so the two-value callers are unaffected.
@@ -1891,8 +1980,8 @@ function BBB:CraftLocalCanRun(request)
     if not callable(self.ActionFamilyEnabled) then return false, "adapter_unsupported" end
     local ok, enabled = pcall(self.ActionFamilyEnabled, self, FAMILY)
     if not ok or enabled ~= true then return false, "adapter_disabled" end
-    local resolved, reason = revalidate(self, asLocal(request))
-    if resolved == nil then return false, reason end
+    local resolved, reason, diff = revalidate(self, asLocal(request))
+    if resolved == nil then return false, reason, nil, diff end
     -- The resolved batch rides out as a THIRD return, as `CraftTaskCanRun`'s does, so
     -- a press can state the batch it will make from the pass that computed it.
     return true, nil, resolved
@@ -2348,7 +2437,8 @@ local function performFor(record)
         return true
     end
     local word = type(result.refusal) == "table" and result.refusal.reason or nil
-    setReasonText(record, BBB:CraftRefusalText(word))
+    local diff = type(result.refusal) == "table" and result.refusal.diff or nil
+    setReasonText(record, BBB:CraftStopText(word, diff))
     if word == "action_blocked" or word == "action_forbidden" then
         return false, "refused_by_client"
     end
@@ -2392,7 +2482,10 @@ local function buildPress(record, panel, spec)
     local ok, button = pcall(UI.ConfirmButton, panel, {
         family = FAMILY,
         mechanism = mechanism,
-        caption = "CRAFT_NEXT",
+        -- The queue's presses craft its NEXT row; the Recipes tab's crafts the recipe
+        -- on screen and says so in its own word (`BBB:CraftPressCaption`).
+        caption = spec.captionKey == nil and "CRAFT_NEXT" or nil,
+        key = spec.captionKey, fallback = spec.captionFallback,
         width = spec.width or 150,
         point = spec.point,
         -- THE GUIDED FALLBACK, DECLARED AT BUILD, because the mechanism is a
@@ -2416,7 +2509,7 @@ local function buildPress(record, panel, spec)
                 record.prepared = resolved
                 return true
             end
-            setReasonText(record, BBB:CraftRefusalText(reason))
+            setReasonText(record, BBB:CraftStopText(reason, diff))
             -- A refusal AT THE CLICK is a receipt (spec 05 §5.7: a precondition
             -- fails => `task_blocked`), where the same refusal at an arm or a paint
             -- is the surface asking a question and mints nothing. The local lane's
@@ -2539,7 +2632,21 @@ function BBB:CraftMountLocalConfirm(panel, point, lane)
         point = point or { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 8 },
         buttonKey = "craftLocal", reasonKey = "craftLocalReason",
         batchKey = lane == "queue" and "craftBatch" or nil,
+        captionKey = lane ~= "queue" and "CRAFT_PRESS_CRAFT" or nil,
+        captionFallback = lane ~= "queue" and "Craft" or nil,
     })
+end
+
+--- The caption a lane's press carries at rest: "Craft next" over the queue (the
+--- plan's lane and the player's own rows), "Craft" on the Recipes tab, whose press
+--- crafts the recipe on screen rather than the next of anything. Spelled at a resolver
+--- so the locale scanner reads the key beside its fallback; the press is handed the
+--- same pair through its opts.
+function BBB:CraftPressCaption(lane)
+    if lane == "queue" and type(UI.ConfirmCaption) == "function" then
+        return UI.ConfirmCaption("CRAFT_NEXT")
+    end
+    return label("CRAFT_PRESS_CRAFT", "Craft")
 end
 
 --- Arm the affordance for the row the pane is painting. Never triggers a click.
@@ -2556,9 +2663,9 @@ function BBB:CraftArmConfirm(row)
     -- batch line and the request the button carries, so the number the pane states
     -- and the number the click asks the client for are ONE number.
     local limit = positiveInt(row.casts)
-    local ok, reason, resolved = self:CraftTaskCanRun({ taskUid = row.taskUid,
+    local ok, reason, resolved, diff = self:CraftTaskCanRun({ taskUid = row.taskUid,
         taskRevision = row.revision, castLimit = limit })
-    setReasonText(confirm, ok and nil or self:CraftRefusalText(reason))
+    setReasonText(confirm, ok and nil or self:CraftStopText(reason, diff))
     setBatchText(confirm, ok and resolved and batchLine(resolved.casts) or nil)
     if not callable(confirm.button.SetContext) then return false end
     local armed = pcall(confirm.button.SetContext, confirm.button, {
@@ -2581,8 +2688,8 @@ function BBB:CraftArmLocalConfirm(request, lane)
     if record.button == nil then return false end
     if type(request) ~= "table" then return self:CraftDisarmLocalConfirm(lane) end
     record.prepared = nil
-    local ok, reason, resolved = self:CraftLocalCanRun(request)
-    setReasonText(record, ok and nil or self:CraftRefusalText(reason))
+    local ok, reason, resolved, diff = self:CraftLocalCanRun(request)
+    setReasonText(record, ok and nil or self:CraftStopText(reason, diff))
     -- The batch this press makes, where the lane's host carries a batch line (the
     -- queue's does; the Recipes tab states its batch in its own stepper line).
     setBatchText(record, ok and resolved and batchLine(resolved.casts) or nil)
@@ -2655,10 +2762,15 @@ BBB.CRAFT_SLASH_WORDS = {
 function BBB:CraftSlashCommand(arg)
     if not callable(self.Print) then return false end
     if arg == "reset" then
-        local standing, was = self:CraftClearLatch()
+        -- The reason the latch held is the choke's refusal word (`action_blocked` or
+        -- `action_forbidden`, refusalVerdict's only two), and it was printed as that
+        -- token. Both mean one thing to a player — the game refused a craft call —
+        -- so the sentence says that and carries no token.
+        local standing = self:CraftClearLatch()
         if standing then
-            self:Print(BBB.FormatLabel("CRAFT_LATCH_CLEARED",
-                "the craft latch is cleared; it was set by %s.", tostring(was)))
+            self:Print(label("CRAFT_LATCH_CLEARED",
+                "crafting is allowed again; the game had refused a craft call"
+                .. " this session."))
         else
             self:Print(label("CMD_CRAFT_LATCH_NONE",
                 "the craft family is not latched."))
@@ -2723,9 +2835,12 @@ function BBB:CraftSlashCommand(arg)
         if okState and type(answer) == "table" then state = answer.level end
     end
     self:Print(BBB.FormatLabel("CMD_CRAFT_ADAPTER", "adapter: %s", tostring(state)))
+    -- The latch in the refusal's own words, with the command that lifts it, rather
+    -- than the refusal word the choke recorded.
     if latched then
-        self:Print(BBB.FormatLabel("CMD_CRAFT_LATCH",
-            "the craft family is latched off: %s.", tostring(latchReason)))
+        self:Print(label("CRAFT_BLOCKED_LATCHED",
+            "the game refused a craft call this session; type /bbb craft reset to"
+            .. " allow another."))
     end
     return true
 end

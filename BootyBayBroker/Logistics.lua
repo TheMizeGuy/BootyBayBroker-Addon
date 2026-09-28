@@ -283,7 +283,8 @@ local DIFF_OF_BLOCK = {
     validation_failed = "revalidation_raised",
     wrong_realm = "realm_changed",
     wrong_character = "realm_changed",
-    house_closed = "listing_gone",
+    -- `house_closed` maps to nothing: a shut bank, mailbox or merchant is a window
+    -- to open, and "that listing is no longer there" names an auction nobody had.
     client_refused = "revalidation_raised",
     action_forbidden = "revalidation_raised",
     action_blocked = "revalidation_raised",
@@ -884,6 +885,15 @@ local function rowRecord(self, task)
         progress = task.progress,
         blocked = action == nil,
     }
+    -- A row the choke refused is still a task about an item, a quantity and a
+    -- recipient: with the mailbox or the merchant shut it read "Qty -" and an empty
+    -- For cell. Its identity half comes from the plan's own validated block
+    -- (`WorkflowTaskIdentity`), which carries no money and arms nothing — the row
+    -- stays blocked, and the press stays the choke's to allow.
+    if action == nil and type(self.WorkflowTaskIdentity) == "function" then
+        local ok, identity = pcall(self.WorkflowTaskIdentity, self, task.taskUid)
+        if ok and type(identity) == "table" then action = identity end
+    end
     if action ~= nil then
         -- Identity and quantity only. `itemKey`, `qty`, the endpoints, the
         -- recipient, the method: all of them are what the row IS, and none of
@@ -972,6 +982,28 @@ end
 -- note line; one number, rewritten on every read.
 local coveredPlanMoves = 0
 
+-- A plan move whose bank leg cannot be read waits on the bank, exactly as a rule's
+-- move does (`WarehouseLocalMoves`). The choke names no window for a move — a bank
+-- leg is the move adapter's to state — so the leg is read the way the adapter reads
+-- it at prepare and inside the click (`BBB:MoveEndpoint`): shut only on its own
+-- `house_closed`, never on a frame a bag addon may hide. Without it a plan move read
+-- "ready" away from the bank and the Move all click stopped on "that listing is no
+-- longer there" (round-1 hunt LOGI-02). The row keeps everything the choke handed
+-- it, so its key — the moveUid its tick is stored under — does not change with the
+-- bank. `shut` memoizes one answer per endpoint for the read.
+local function bankLegShut(self, row, shut)
+    for _, place in ipairs({ row.from, row.to }) do
+        if type(place) == "string" and place ~= "bags" then
+            if shut[place] == nil then
+                local containers, why = warehouseAsk(self, "MoveEndpoint", place)
+                shut[place] = containers == nil and why == "house_closed"
+            end
+            if shut[place] then return true end
+        end
+    end
+    return false
+end
+
 function BBB:LogisticsRows(sectionId)
     local wanted = KIND_OF_SECTION[sectionId]
     if wanted == nil then return nil, 0 end
@@ -985,15 +1017,23 @@ function BBB:LogisticsRows(sectionId)
             if #local_ == 0 and not hasLocalRules(self) then return nil, 0 end
             return local_, 0
         end
-        local merged, covered = {}, 0
+        local merged, covered, shut = {}, 0, {}
         for _, row in ipairs(local_) do merged[#merged + 1] = row end
         local governed = #planRows > 0 and governedItems(self) or nil
         for _, row in ipairs(planRows) do
-            if row.itemKey ~= nil and governed ~= nil
+            -- A move refused for another market or character is that one's task:
+            -- this character's rule does nothing for it, so it is never "left to your
+            -- own rule". It stays, blocked, saying whose it is (RV-LOGI-02).
+            local elsewhere = row.blocked
+                and (row.reason == "wrong_realm" or row.reason == "wrong_character")
+            if row.itemKey ~= nil and governed ~= nil and not elsewhere
                 and coveredByRule(self, row.itemKey, governed) then
                 covered = covered + 1
             else
                 row.origin = "plan"
+                if not row.blocked and bankLegShut(self, row, shut) then
+                    row.blocked, row.reason = true, "house_closed"
+                end
                 merged[#merged + 1] = row
             end
         end
@@ -1137,7 +1177,7 @@ local STATE_TEXT = {
     end,
     ["no-sync-lane"] = function()
         return label("LOGISTICS_NO_SYNC_LANE",
-            "this version of WoW has no character sync lane, so no task list can be built for it.")
+            "task lists are not available on this version of WoW.")
     end,
     ["adapter-off"] = function()
         return label("LOGISTICS_ADAPTER_DISABLED", "this action is switched off in the addon.")
@@ -1319,7 +1359,8 @@ local COLLECT_COLUMNS = {
         priority = 2 },
     { key = "what", titleId = "WHAT", cell = "text", flex = true, min = 140,
         sortable = true },
-    { key = "state", titleId = "STATE", width = 104, cell = "badge" },
+    -- Wider than a plan list's state: a queued cash-on-delivery mail says both.
+    { key = "state", titleId = "STATE", width = 136, cell = "badge" },
 }
 
 -- The captions this pane's controls carry, published through `UI.LogisticsCaption`
@@ -1385,6 +1426,9 @@ local COLLECT_TEXT = {
     queuedRow = function() return label("LOGISTICS_COLLECT_ROW_QUEUED", "queued") end,
     waitingRow = function() return label("LOGISTICS_COLLECT_ROW_WAITING", "waiting") end,
     takingRow = function() return label("LOGISTICS_COLLECT_ROW_TAKING", "collecting") end,
+    queuedCodRow = function()
+        return label("LOGISTICS_COLLECT_ROW_QUEUED_COD", "queued, on delivery")
+    end,
     nothingArmed = function()
         return label("LOGISTICS_COLLECT_NOTHING_ARMED",
             "queue a mail first — nothing is waiting on a confirmation.")
@@ -1393,7 +1437,7 @@ local COLLECT_TEXT = {
 
 -- An inbox row's state, as a glyph and one word (rule L2: the word is neutral in a
 -- row, the glyph carries the hue). The badge takes a (key, fallback) pair; the
--- resolvers above are the scanner's spelling of the same four keys.
+-- resolvers above are the scanner's spelling of the same five keys.
 local COLLECT_ROW_STATE = {
     queued = { tone = "ok", key = "LOGISTICS_COLLECT_ROW_QUEUED", fallback = "queued",
         word = COLLECT_TEXT.queuedRow },
@@ -1403,6 +1447,8 @@ local COLLECT_ROW_STATE = {
         fallback = "waiting", word = COLLECT_TEXT.waitingRow },
     taking = { tone = "info", key = "LOGISTICS_COLLECT_ROW_TAKING",
         fallback = "collecting", word = COLLECT_TEXT.takingRow },
+    queuedCod = { tone = "warn", key = "LOGISTICS_COLLECT_ROW_QUEUED_COD",
+        fallback = "queued, on delivery", word = COLLECT_TEXT.queuedCodRow },
 }
 
 -- ── The words a section's rows and bar render ───────────────────────────────
@@ -1895,34 +1941,37 @@ local COLUMNS = {
         { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
             priority = 2 },
     },
+    -- The other three the same way (round-1 hunt LOGI-13): a right-aligned count
+    -- before a left-aligned word read "20 Bankalt-Atiesh" and "5 mill", and the
+    -- headers "QtyFor" and "QtyKind".
     mail = {
         { key = "item", titleId = "ITEM", cell = "text", flex = true, min = 140,
             sortable = true },
-        { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
-            priority = 2 },
         { key = "for", titleId = "FOR", width = 128, cell = "text", sortable = true,
             priority = 3 },
         { key = "state", titleId = "STATE", width = 104, cell = "badge" },
+        { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
+            priority = 2 },
     },
     vendor = {
         { key = "item", titleId = "ITEM", cell = "text", flex = true, min = 140,
             sortable = true },
-        { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
-            priority = 2 },
         { key = "action", titleId = "ACTION", width = 72, cell = "text", sortable = true,
             priority = 3 },
         { key = "state", titleId = "STATE", width = 104, cell = "badge" },
+        { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
+            priority = 2 },
     },
     destroy = {
         { key = "item", titleId = "ITEM", cell = "text", flex = true, min = 140,
             sortable = true },
-        { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
-            priority = 2 },
         { key = "kind", titleId = "KIND", width = 84, cell = "text", sortable = true,
             priority = 3 },
         { key = "progress", titleId = "PROGRESS", width = 72, cell = "text",
             priority = 3 },
         { key = "state", titleId = "STATE", width = 104, cell = "badge" },
+        { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
+            priority = 2 },
     },
 }
 
@@ -2145,9 +2194,13 @@ local function makeCollectProvider()
             -- The STATE cell is a word, never a figure: `on delivery` is what a COD
             -- row says about itself, and the copper it will cost is beside the
             -- confirmation rather than in a column.
+            -- A queued COD mail keeps saying it costs gold (round-1 hunt LOGI-08):
+            -- queued, it read exactly like the free mails around it.
             local state = "waiting"
             if row.taking then
                 state = "taking"
+            elseif row.armed and row.cod then
+                state = "queuedCod"
             elseif row.armed then
                 state = "queued"
             elseif row.cod then
@@ -2632,7 +2685,16 @@ function BBB:RefreshMailCollect()
     if view.meta ~= nil then
         local meta = view.metaBase
         if capable and #rows > 0 then
-            local inbox = BBB.FormatLabel("LOGISTICS_META_INBOX", "%d in your mailbox", #rows)
+            -- The character's own count where the client holds fewer than it has
+            -- (round-1 hunt LOGI-09): the rest arrive as mails are collected.
+            local total = ask(self, "MailInboxTotal")
+            local inbox
+            if type(total) == "number" and total > #rows then
+                inbox = BBB.FormatLabel("LOGISTICS_META_INBOX_OF", "%d of %d in your mailbox",
+                    #rows, total)
+            else
+                inbox = BBB.FormatLabel("LOGISTICS_META_INBOX", "%d in your mailbox", #rows)
+            end
             meta = meta ~= nil
                 and BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", meta, inbox) or inbox
         end
@@ -3225,6 +3287,11 @@ local function standDown(view, primary, kind, sentenceFn)
     if primary ~= nil then
         call(primary, "Disarm")
         call(primary, "SetUIEnabled", false)
+        -- A guided row's "let the addon try the button" goes with it: beside a row
+        -- that cannot be worked at all ("this version never sends gold", "the game
+        -- offers no way to do that from a button") it offered a fix no button makes
+        -- (round-1 hunt LOGI-15). The next row the press arms shows it again.
+        call(primary.tryMechanism, "Hide")
     end
     if view.bar ~= nil then
         view.bar:SetState(kind or "disarmed", { becauseResolver = sentenceFn })
@@ -4319,10 +4386,25 @@ local function observeGuided(self, view)
     return true
 end
 
+-- The section's nav badge, re-read while the window is on screen. The badge reads the
+-- plan and the host windows rather than this section's frames, so it moves while the
+-- player looks at another section — and a section never opened has no repaint to carry
+-- it. The shell re-reads every badge as the window opens.
+local function announceBadge(sectionId)
+    if type(UI.RefreshSectionBadge) ~= "function" or type(UI.WindowFrame) ~= "function" then
+        return
+    end
+    local ok, win = pcall(UI.WindowFrame)
+    if ok and onScreen(win) then pcall(UI.RefreshSectionBadge, sectionId) end
+end
+
 observeFn = function()
     observePending = false
     for _, sectionId in ipairs(SECTIONS) do
         local view = views[sectionId]
+        -- Read before the section's own look clears it: the badge follows the event
+        -- whether or not the section was ever built.
+        local concerned = view ~= nil and view.looks
         if view ~= nil and view.container ~= nil then
             -- A settle or a player's own finished drag is news to its section
             -- whichever event carried it; otherwise only the sections an event
@@ -4350,6 +4432,10 @@ observeFn = function()
                     view.dirty = true
                 end
             end
+        end
+        if concerned then
+            view.looks = nil
+            announceBadge(sectionId)
         end
     end
 end
@@ -4705,6 +4791,11 @@ for i = 1, #SECTIONS do
         return true
     end
     entry.badge = function()
+        -- The first badge read is the window's first build: from then on the host
+        -- windows' events re-read this badge (`observeFn`), so it follows a mailbox
+        -- opening while the player looks at another section. A player who never
+        -- opens the window arms no listener.
+        ensureObserveListener()
         -- One walk here too, for the reason the refresh states: the badge is
         -- recomputed on every section selection and on every state pin.
         local rows = BBB:LogisticsRows(sectionId)

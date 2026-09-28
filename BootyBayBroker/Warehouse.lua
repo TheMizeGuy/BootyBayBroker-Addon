@@ -931,16 +931,24 @@ end
 
 -- ── The Rules tab ───────────────────────────────────────────────────────────
 
+-- The editor's built widths, each the floor its measured caption may widen.
+local EDITOR_POLICY_WIDTH, EDITOR_NEW_WIDTH, EDITOR_SAVE_WIDTH = 200, 90, 100
+local EDITOR_STEPPER_WIDTH, EDITOR_LABEL_GAP, EDITOR_PRESS_PAD = 104, 8, 12
+
 -- The columns. Heads the shared catalog does not carry are declared twice, as the
 -- ledger's are (UI/ViewLedger.lua says why): the (key, fallback) pair here for the
 -- list, and the resolver in TEXT above for the locale scanner.
 -- The words first and the figures last, so a left-aligned phrase never sits against
--- a right-aligned amount.
+-- a right-aligned amount. Rule and For are as wide as the longest of their words the
+-- shipped languages print for a plain rule (the French "fill bags to 40 from bank",
+-- the Portuguese "every character"), so a rule's "(off)" is not the part cut; the
+-- item, whose icon and hover name it, gives up the width (round-1 hunt LOGI-04 and
+-- LOCALE-15).
 local RULE_COLUMNS = {
-    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 120, sortable = true },
-    { key = "rule", titleKey = "WAREHOUSE_COL_RULE", titleFallback = "Rule", width = 200,
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 100, sortable = true },
+    { key = "rule", titleKey = "WAREHOUSE_COL_RULE", titleFallback = "Rule", width = 236,
         cell = "text", priority = 2 },
-    { key = "scope", titleKey = "WAREHOUSE_COL_SCOPE", titleFallback = "For", width = 104,
+    { key = "scope", titleKey = "WAREHOUSE_COL_SCOPE", titleFallback = "For", width = 116,
         cell = "text", priority = 6 },
     { key = "bags", titleKey = "WAREHOUSE_COL_BAGS", titleFallback = "Bags", width = 44,
         cell = "num", justify = "RIGHT", priority = 3 },
@@ -1105,7 +1113,7 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
         items[#items + 1] = { id = choice.id, key = choice.key, fallback = choice.text() }
     end
     editor.policy = callable(UI.Dropdown) and UI.Dropdown(editor, {
-        width = 200, items = items, selected = "keep_bags",
+        width = EDITOR_POLICY_WIDTH, items = items, selected = "keep_bags",
         point = { "TOPRIGHT", editor, "TOPRIGHT", 0, 0 },
         onSelect = function() if pane.PaintEditor then pane:PaintEditor() end end,
     }) or nil
@@ -1122,7 +1130,8 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
     })
     if editor.countLabel then editor.countLabel:SetResolver(TEXT.count) end
     editor.count = callable(UI.Stepper) and UI.Stepper(editor, {
-        min = 0, max = MAX_KEEP, step = 1, value = 20, width = 104, height = rowHeight,
+        min = 0, max = MAX_KEEP, step = 1, value = 20, width = EDITOR_STEPPER_WIDTH,
+        height = rowHeight,
         point = { "TOPLEFT", editor, "TOPLEFT", 46, second },
         onChange = function() if pane.PaintEditor then pane:PaintEditor() end end,
     }) or nil
@@ -1137,20 +1146,20 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
     })
     if editor.mineLabel then editor.mineLabel:SetResolver(TEXT.thisCharacter) end
     editor.new = UI.Button(editor, {
-        kind = "ghost", width = 90, height = rowHeight,
+        kind = "ghost", width = EDITOR_NEW_WIDTH, height = rowHeight,
         key = "WAREHOUSE_NEW_RULE", fallback = TEXT.newRule(),
         point = { "TOPRIGHT", editor, "TOPRIGHT", 0, second },
         onClick = function() pane:Edit(nil, true) end,
     })
     editor.save = UI.Button(editor, {
-        kind = "primary", width = 100, height = rowHeight,
+        kind = "primary", width = EDITOR_SAVE_WIDTH, height = rowHeight,
         key = "WAREHOUSE_ADD_RULE", fallback = TEXT.addRule(),
         point = { "TOPRIGHT", editor, "TOPRIGHT", -94, second },
         onClick = function() pane:Save() end,
     })
     -- The third row, only for a rule that brings items to the bags: how many to leave
-    -- in the bank however many the bags want. Its label is its own width, so a longer
-    -- translation pushes the stepper along rather than under it.
+    -- in the bank however many the bags want. Its stepper lines up with the count's,
+    -- past the wider of the two labels (`layoutEditor`).
     local third = second - (rowHeight + 4)
     editor.bankKeepLabel = UI.Label(editor, {
         font = "body", color = "text.mid",
@@ -1158,7 +1167,8 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
     })
     if editor.bankKeepLabel then editor.bankKeepLabel:SetResolver(TEXT.bankKeep) end
     editor.bankKeep = callable(UI.Stepper) and UI.Stepper(editor, {
-        min = 0, max = MAX_KEEP, step = 1, value = 0, width = 104, height = rowHeight,
+        min = 0, max = MAX_KEEP, step = 1, value = 0, width = EDITOR_STEPPER_WIDTH,
+        height = rowHeight,
         point = { "LEFT", editor.bankKeepLabel or editor, editor.bankKeepLabel and "RIGHT"
             or "LEFT", 8, 0 },
         onChange = function() if pane.PaintEditor then pane:PaintEditor() end end,
@@ -1167,11 +1177,80 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
     pane.editorSpec = { height = twoRows }
     pane:Add(editor, pane.editorSpec)
 
-    -- The editor takes its third row only while the chosen policy reads a bank floor.
-    local function sizeEditor(pulls)
+    -- The editor measured in the language it speaks (round-1 hunt LOGI-04): the two
+    -- steppers line up one gap past the WIDER of their two labels, so a long "Count"
+    -- never runs under the minus press; the box follows the count; and the dropdown
+    -- and the two presses are as wide as their widest caption, never under the
+    -- widths they were built with. Re-run on every paint, since the save press's
+    -- caption changes between Add rule and Save rule.
+    local function need(region, floor)
+        local w = math.ceil(UI.TextWidth(region, 0))
+        if w <= 0 then return floor end
+        return math.max(floor, w + 2 * EDITOR_PRESS_PAD)
+    end
+    local function place(frame, x, y)
+        if frame == nil then return end
+        call(frame, "ClearAllPoints")
+        call(frame, "SetPoint", "TOPLEFT", editor, "TOPLEFT", x, y)
+    end
+    -- Answers whether the box took the row below the count's (RV-LOGI-01): at the
+    -- window's 720-unit floor the presses grown to their captions leave the count's
+    -- row too little room for the box's words in most languages, and "another
+    -- character" — the one word that explains the lock — ran under the save press.
+    -- Below, the box follows the bank floor's stepper where that row shows, and
+    -- starts the row where it does not.
+    local function layoutEditor(pulls)
+        local labels = math.max(UI.TextWidth(editor.countLabel, 0),
+            UI.TextWidth(editor.bankKeepLabel, 0))
+        local column = math.ceil(labels) + EDITOR_LABEL_GAP
+        place(editor.count, column, second)
+        place(editor.bankKeep, column, third)
+        local boxX = column + EDITOR_STEPPER_WIDTH + 12
+        local policy = editor.policy
+        if policy ~= nil then
+            local width = EDITOR_POLICY_WIDTH
+            for _, row in ipairs(policy.popup and policy.popup.rows or {}) do
+                width = need(row.caption, width)
+            end
+            call(policy, "SetWidth", width)
+            call(policy.popup, "SetWidth", width)
+            for _, row in ipairs(policy.popup and policy.popup.rows or {}) do
+                call(row, "SetWidth", width)
+            end
+            if editor.drop ~= nil then
+                call(editor.drop, "ClearAllPoints")
+                call(editor.drop, "SetPoint", "TOPLEFT", editor, "TOPLEFT", 0, 0)
+                call(editor.drop, "SetPoint", "TOPRIGHT", editor, "TOPRIGHT", -(width + 6), 0)
+            end
+        end
+        local newWidth = need(editor.new and editor.new.caption, EDITOR_NEW_WIDTH)
+        local saveWidth = need(editor.save and editor.save.caption, EDITOR_SAVE_WIDTH)
+        call(editor.new, "SetWidth", newWidth)
+        call(editor.save, "SetWidth", saveWidth)
+        if editor.save ~= nil then
+            call(editor.save, "ClearAllPoints")
+            call(editor.save, "SetPoint", "TOPRIGHT", editor, "TOPRIGHT", -(newWidth + 4), second)
+        end
+        -- The box (20), the gap to its words (6) and the words, left of the save press
+        -- by a label gap. An editor not laid out yet (no width) keeps the count's row.
+        local width = callable(editor.GetWidth) and tonumber(editor:GetWidth()) or 0
+        local words = math.ceil(UI.TextWidth(editor.mineLabel, 0))
+        local room = width - newWidth - 4 - saveWidth - EDITOR_LABEL_GAP
+        local below = width > 0 and boxX + 26 + words > room
+        if below then
+            place(editor.mine, pulls and boxX or 0, third - 1)
+        else
+            place(editor.mine, boxX, second - 1)
+        end
+        return below
+    end
+
+    -- The editor takes its third row while the chosen policy reads a bank floor, or
+    -- while the box's words need a row of their own (`layoutEditor`).
+    local function sizeEditor(pulls, boxBelow)
         call(editor.bankKeepLabel, pulls and "Show" or "Hide")
         call(editor.bankKeep, pulls and "Show" or "Hide")
-        local height = pulls and threeRows or twoRows
+        local height = (pulls or boxBelow) and threeRows or twoRows
         if pane.editorSpec.height ~= height then
             pane.editorSpec.height = height
             call(editor, "SetHeight", height)
@@ -1217,6 +1296,13 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
         return button
     end
     local function selected() return state.editing and owner:WarehouseRule(state.editing) or nil end
+    -- The rule in the editor is ANOTHER character's: limited to a character, and not
+    -- this one. Its box is locked and names that, because the box can only say "this
+    -- character" — saving it ticked would rewrite the alt's rule onto whoever edits it.
+    local function editingOther()
+        local rule = selected()
+        return rule ~= nil and rule.char ~= nil and not rule.here
+    end
     local function shift(delta)
         local rule = selected()
         if rule == nil then return end
@@ -1245,16 +1331,43 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
     end)
     pane:Add(buttons, { height = rowHeight })
 
-    -- The editor's fields as the player set them.
+    -- The editor's fields as the player set them. Whose rule it is travels only when
+    -- the player changed the box: an untouched box keeps the rule's stored character,
+    -- and another character's rule never takes the box's reading at all.
     local function fields()
         local policy = editor.policy and editor.policy:Selected() or "keep_bags"
+        local mine = editor.mine and editor.mine:GetChecked() or false
+        local thisCharacter = mine
+        if state.editing ~= nil and (editingOther() or mine == state.loadedMine) then
+            thisCharacter = nil
+        end
         return {
             item = state.item, pol = policy,
             n = POLICY_COUNTED[policy] and (editor.count and editor.count:GetValue() or 0) or 0,
             bankKeep = POLICY_PULLS[policy]
                 and (editor.bankKeep and editor.bankKeep:GetValue() or 0) or 0,
-            thisCharacter = editor.mine and editor.mine:GetChecked() or false,
+            thisCharacter = thisCharacter,
         }
+    end
+
+    -- The box for the rule in the editor: this character's own words and a click
+    -- that works, or — for another character's rule — locked, ticked and saying so.
+    local function paintMine()
+        local other = editingOther()
+        if editor.mineLabel then
+            editor.mineLabel:SetResolver(other and TEXT.scopeOther or TEXT.thisCharacter)
+        end
+        call(editor.mine, "EnableMouse", not other)
+        call(editor.mine, "SetAlpha", other and 0.5 or 1)
+        if other and editor.mine then
+            editor.mine:SetChecked(true)
+        elseif state.mineLocked and state.editing == nil and editor.mine then
+            -- Off the alt's rule and onto a new one: its tick was never this
+            -- character's choice.
+            editor.mine:SetChecked(false)
+        end
+        state.mineLocked = other
+        return other
     end
 
     local function paintPresses()
@@ -1286,7 +1399,8 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
         local counted = POLICY_COUNTED[f.pol] and true or false
         call(editor.count, counted and "Show" or "Hide")
         call(editor.countLabel, counted and "Show" or "Hide")
-        sizeEditor(POLICY_PULLS[f.pol] and true or false)
+        state.pulls = POLICY_PULLS[f.pol] and true or false
+        local other = paintMine()
         if state.refusal ~= nil then
             say(pane.status, state.refusal)
         elseif f.item == nil then
@@ -1296,7 +1410,13 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
             local inBags, inBank = owner:WarehouseHeld(f.item)
             local name = BBB.SafeEcho(itemTitle(f.item), 64)
             local sentence
-            if inBank == nil and POLICY_PULLS[f.pol] then
+            if other then
+                -- This character's bags and bank say nothing about what the rule
+                -- moves for the character who follows it.
+                sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_OTHER",
+                    "%s: %s. Another character follows this rule, so it moves nothing here.",
+                    name, owner:WarehousePolicyText(preview) or "")
+            elseif inBank == nil and POLICY_PULLS[f.pol] then
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_BANK_SHUT",
                     "%s: %s. Open your bank to see what that would bring to your bags.",
                     name, owner:WarehousePolicyText(preview) or "")
@@ -1308,8 +1428,18 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
             end
             say(pane.status, sentence)
         end
+        -- After the box's words and the save press's caption are this paint's own:
+        -- where the box sits is measured from both.
+        sizeEditor(state.pulls, layoutEditor(state.pulls))
         call(pane, "Reflow")
     end
+
+    -- A resized window moves the room the count's row has, so the box's row is decided
+    -- again at the new width; the paint's own words and caption stand.
+    hook(editor, "OnSizeChanged", function()
+        if state.pulls == nil then return end
+        if sizeEditor(state.pulls, layoutEditor(state.pulls)) then call(pane, "Reflow") end
+    end)
 
     --- An item handed to the editor (dropped or shift-clicked): the rule this character
     --- already follows for it is selected, or a new rule starts with it.
@@ -1332,12 +1462,16 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
         state.refusal = nil
         local rule = id and owner:WarehouseRule(id) or nil
         state.editing = rule and rule.id or nil
+        state.loadedMine = nil
         if rule ~= nil then
             state.item = rule.item
             if editor.policy and rule.pol then editor.policy:Select(rule.pol) end
             if editor.count then editor.count:SetValue(rule.n or 0, true) end
             if editor.bankKeep then editor.bankKeep:SetValue(rule.bankKeep or 0, true) end
             if editor.mine then editor.mine:SetChecked(rule.char ~= nil) end
+            -- What the box said when the rule loaded: `fields` sends the rule's scope
+            -- only once the player changes it.
+            state.loadedMine = rule.char ~= nil
             if editor.drop and rule.item then
                 call(editor.drop, "SetContents", itemTitle(rule.item))
             end
@@ -1570,6 +1704,18 @@ local function runEndSentence(self, state)
     end
     if reason == "revalidation_diff" and type(state.diff) == "table" then
         local field = type(state.diff.fields) == "table" and state.diff.fields[1] or nil
+        -- The step the run stopped on names the item that moved, where the client
+        -- has its name: a list of several items otherwise leaves the player to guess
+        -- which one to look at (round-1 hunt LOGI-12).
+        local step = type(state.steps) == "table" and state.steps[state.index] or nil
+        local id = type(step) == "table" and type(step.itemKey) == "string"
+            and tonumber(step.itemKey:match("^i:(%d+)")) or nil
+        local name = id and itemName(id) or nil
+        if field and field.key == "qty" and name ~= nil then
+            return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED_NAMED",
+                "your %s changed while the list worked (%s wanted, now %s); press Move all to go on.",
+                BBB.SafeEcho(name, 64), tostring(field.was), tostring(field.now))
+        end
         if field and field.key == "qty" then
             return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED",
                 "your bags changed while the list worked (%s wanted, now %s); press Move all to go on.",
@@ -1623,7 +1769,8 @@ local RUN_REFUSED = { action_forbidden = true, action_blocked = true }
 --- `opts.steps()` answers the list the host SHOWS, re-read at the click — the whole
 --- section's by default (`WarehouseRunSteps()`), the rules' alone for the dock — and
 --- the host paints the press with that same list, so what the player reviewed is what
---- the click compares against and runs.
+--- the click compares against and runs. `opts.note(resolver)`, where given, is where the
+--- summary of that list is said instead of the bar's context note (nil clears it).
 --- Answers the press: `button`, `stop`, and `Paint(steps)` for each repaint.
 function BBB:WarehouseRunPress(bar, opts)
     opts = type(opts) == "table" and opts or {}
@@ -1668,6 +1815,7 @@ function BBB:WarehouseRunPress(bar, opts)
         press.said = {
             kind = state.status == "done" and "done"
                 or (RUN_REFUSED[state.reason] and "refused" or "disarmed"),
+            reason = state.reason,
             because = sentence,
         }
         -- The host hears the end first, so the sentence can stand on whatever it
@@ -1682,9 +1830,39 @@ function BBB:WarehouseRunPress(bar, opts)
         refresh()
     end
 
+    -- Whether any bank leg of `steps` reads shut, the way the move adapter reads it
+    -- (`BBB:MoveEndpoint`'s own `house_closed`).
+    local function bankLegShut(steps)
+        for _, step in ipairs(steps or {}) do
+            for _, place in ipairs({ step.from, step.to }) do
+                if type(place) == "string" and place ~= BAGS then
+                    local containers, why = ask(owner, "MoveEndpoint", place)
+                    if containers == nil and why == "house_closed" then return true end
+                end
+            end
+        end
+        return false
+    end
+
+    -- A shut bank met at the click is a STATE to wait out, not a difference: the
+    -- press stands down under the bank's own sentence (the outcome below) instead of
+    -- a review of "that listing is no longer there", which is the auction house's
+    -- word and names nothing a move had (round-1 hunt LOGI-02).
+    local function bankShutAtClick(ctx)
+        press.said = { kind = "disarmed", reason = "house_closed", because = function()
+            return ask(owner, "MoveRefusalText", "house_closed") or TEXT.nothingToMove()
+        end }
+        press.standDown = true
+        return false, { reason = "revalidation_raised", fields = {}, context = ctx }
+    end
+
     local function revalidate(ctx)
+        press.standDown = nil
         local fresh = currentSteps()
         if stepSignature(fresh) ~= stepSignature(ctx and ctx.steps) then
+            -- The list emptied because the bank shut under it, not because the bags
+            -- moved: its rows now wait on the bank.
+            if bankLegShut(ctx and ctx.steps) then return bankShutAtClick(ctx) end
             local was = stepTotals(ctx and ctx.steps)
             local now = stepTotals(fresh)
             return false, { reason = "qty_changed",
@@ -1697,11 +1875,11 @@ function BBB:WarehouseRunPress(bar, opts)
             or { taskUid = first.taskUid }
         local prepared, word = owner:MovePrepare(request)
         if prepared == nil then
-            press.said = { kind = "disarmed", because = function()
+            if word == "house_closed" then return bankShutAtClick(ctx) end
+            press.said = { kind = "disarmed", reason = word, because = function()
                 return ask(owner, "MoveRefusalText", word) or TEXT.nothingToMove()
             end }
-            return false, { reason = word == "house_closed" and "listing_gone"
-                or "revalidation_raised", fields = {}, context = ctx }
+            return false, { reason = "revalidation_raised", fields = {}, context = ctx }
         end
         local _, stacks = stepTotals(fresh)
         press.deadline = math.max(10, stacks * (math.floor(BBB.StoredBound(
@@ -1746,6 +1924,16 @@ function BBB:WarehouseRunPress(bar, opts)
         stages = { { perform = perform, deadlineFn = function()
             return press.deadline or 10
         end } },
+        -- The widget has entered review by the time it reports `blocked`; a shut bank
+        -- takes that review back down under its own sentence.
+        outcome = function(_, result)
+            if result ~= "blocked" or not press.standDown then return end
+            press.standDown = nil
+            call(press.button, "Disarm")
+            call(press.button, "SetUIEnabled", false)
+            local said = press.said
+            if said ~= nil then bar:SetState(said.kind, { becauseResolver = said.because }) end
+        end,
         onRefresh = refresh,
         onMechanismChanged = function()
             if callable(opts.onMechanismChanged) then pcall(opts.onMechanismChanged) end
@@ -1778,11 +1966,60 @@ function BBB:WarehouseRunPress(bar, opts)
     })
     call(press.stop, "Hide")
 
+    -- What the press will move, said where the host wants it: the bar's one-line
+    -- context note by default, or — for a host whose bar leaves that note too little
+    -- room (the bank dock, round-1 hunt LOGI-11) — the host's own block, handed the
+    -- resolver, or nil to clear it.
+    local function sayNote(resolver)
+        if callable(opts.note) then
+            pcall(opts.note, resolver)
+        elseif resolver ~= nil then
+            bar:SetContext({ noteResolver = resolver })
+        else
+            bar:ClearContext()
+        end
+    end
+
+    -- A run that stood down on a STATE says so only while that state holds: a bank
+    -- open again, or combat over, is a list to press again, and its sentence would
+    -- otherwise stand under an armed press until the next run (round-1 hunt LOGI-05).
+    -- Every other ending keeps its sentence until the next run says another.
+    local function saidStillHolds(said, steps)
+        if said == nil then return false end
+        if said.reason == "house_closed" then
+            return bankLegShut(#steps > 0 and steps or { { from = BAGS, to = BANK } })
+        end
+        if said.reason == "in_combat" then
+            local fn = _G.InCombatLockdown
+            if not callable(fn) then return true end
+            local ok, fighting = pcall(fn)
+            return not ok or fighting and true or false
+        end
+        return true
+    end
+
+    -- Whether the list this press runs has moves waiting on a shut bank: the rules'
+    -- own (`WarehouseLocalMoves`), and — for the window's list, which carries the
+    -- plan's moves too — any section row waiting on the bank.
+    local function waitsOnBank()
+        local rows, info = owner:WarehouseLocalMoves()
+        if type(info) == "table" and not info.bankOpen and #rows > 0 then return true end
+        if callable(opts.steps) then return false end
+        for _, row in ipairs(ask(owner, "LogisticsRows", "warehouse") or {}) do
+            if type(row) == "table" and row.blocked and row.reason == "house_closed" then
+                return true
+            end
+        end
+        return false
+    end
+
     --- Paint the press for the list as it reads now: a run still working keeps its
     --- press pending and offers Stop; an empty list offers nothing and says so; any
     --- other list is armed with exactly the steps the player is looking at.
     --- `paintOpts.bannerSaysBank`: the host's banner already tells the player to open
     --- the bank, so a list waiting on it leaves the bar without a second sentence.
+    --- `paintOpts.listSaysEmpty`: the host's empty list says why nothing is listed, so
+    --- an empty list leaves the bar idle (a run's own ending still speaks).
     function press:Paint(steps, paintOpts)
         local bar = self.bar
         local button = self.button
@@ -1792,7 +2029,7 @@ function BBB:WarehouseRunPress(bar, opts)
         if working then
             if bar:Secondary() ~= self.stop then bar:SetSecondary(self.stop) end
             call(self.stop, "Show")
-            bar:SetContext({ noteResolver = function() return runSummary(state.steps) end })
+            sayNote(function() return runSummary(state.steps) end)
             bar:SetState("pending", { becauseResolver = function() return runProgress(state) end })
             return
         end
@@ -1801,16 +2038,23 @@ function BBB:WarehouseRunPress(bar, opts)
         local phase = call(button, "Phase")
         if phase == "pending" or phase == "blizzard_confirm" then return end
         if phase == "review" and stepSignature(steps) == self.reviewed then return end
+        if self.said ~= nil and not saidStillHolds(self.said, steps) then self.said = nil end
         if #steps == 0 then
             call(button, "Disarm")
             call(button, "SetUIEnabled", false)
-            bar:ClearContext()
+            sayNote(nil)
             local said = self.said
             local because = said and said.because or nil
+            if because == nil and type(paintOpts) == "table" and paintOpts.listSaysEmpty then
+                -- The host's empty list already says why there is nothing to press (the
+                -- bank dock's): the bar stays quiet rather than say it a second time
+                -- (round-1 hunt LOGI-17).
+                bar:SetState("idle")
+                return
+            end
             if because == nil then
-                -- Moves the rules want, waiting on a shut bank, are not "nothing".
-                local rows, info = owner:WarehouseLocalMoves()
-                if type(info) == "table" and not info.bankOpen and #rows > 0 then
+                -- Moves waiting on a shut bank are not "nothing".
+                if waitsOnBank() then
                     if type(paintOpts) == "table" and paintOpts.bannerSaysBank then
                         bar:SetState("idle")
                         return
@@ -1827,7 +2071,7 @@ function BBB:WarehouseRunPress(bar, opts)
         self.reviewed = stepSignature(steps)
         call(button, "SetContext", { steps = steps, asOf = frameNow() })
         call(button, "SetUIEnabled", true)
-        bar:SetContext({ noteResolver = function() return runSummary(steps) end })
+        sayNote(function() return runSummary(steps) end)
         local said = self.said
         if said ~= nil then bar:SetState(said.kind, { becauseResolver = said.because }) end
     end
@@ -1911,9 +2155,10 @@ local function buildDock(self, container)
     container.head = UI.TextBlock(host, { maxLines = 2, font = "body", color = "text.mid" })
     stack:Add(container.head, { measure = true })
     -- The empty list says what the last paint found: moves waiting on a bank this
-    -- client cannot read yet, or bags and bank that already match the rules.
+    -- client cannot read yet, or bags and bank that already match the rules. No
+    -- title: the dock's own tab already says Warehouse (round-1 hunt LOGI-17).
     container.list = UI.List(host, {
-        emptyState = { titleResolver = TEXT.dockTab, becauseResolver = function()
+        emptyState = { becauseResolver = function()
             if container.waitsOnBank then
                 return ask(owner, "MoveRefusalText", "house_closed") or TEXT.dockNothing()
             end
@@ -1922,6 +2167,11 @@ local function buildDock(self, container)
     })
     container.provider = makeDockProvider()
     if container.list then stack:Add(container.list, { fill = true, min = 22 + 2 * 20 }) end
+    -- What Move all will move, on two lines of its own: the bar's context note is one
+    -- line beside a 150-unit press, which the German, Spanish, Portuguese and Russian
+    -- summaries run past (round-1 hunt LOGI-11).
+    container.summary = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
+    stack:Add(container.summary, { measure = true })
     container.bar = UI.ActionBar(host, { family = "move" })
     if container.bar then stack:Add(container.bar, { measure = true }) end
     local rowHeight = themeRow("header", 22)
@@ -1984,6 +2234,9 @@ local function buildDock(self, container)
             container.press = owner:WarehouseRunPress(container.bar, {
                 steps = dockSteps,
                 onRefresh = function() container:Repaint() end,
+                note = function(resolver)
+                    say(container.summary, resolver and resolver() or nil)
+                end,
             })
         end
         if container.press ~= nil then
@@ -1994,6 +2247,7 @@ local function buildDock(self, container)
                 -- window's Moves tab, which follows each drag.
                 call(container.press.button, "Disarm")
                 call(container.press.button, "SetUIEnabled", false)
+                say(container.summary, nil)
                 container.bar:SetState("guided", { becauseResolver = function()
                     return ask(owner, "MoveGuidedText")
                 end })
@@ -2001,7 +2255,7 @@ local function buildDock(self, container)
                 if container.bar:Primary() ~= container.press.button then
                     container.bar:SetPrimary(container.press.button)
                 end
-                container.press:Paint(steps)
+                container.press:Paint(steps, { listSaysEmpty = true })
             end
         end
         call(stack, "Reflow")

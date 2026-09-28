@@ -1291,8 +1291,8 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
     local status = state.status
     if status == "none" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_NONE",
-            "no task list is on this device — create one at bootybaybroker.com;"
-            .. " the desktop app delivers it, and /reload picks it up"))
+            "no task list is on this device — /reload after the desktop app"
+            .. " delivers one"))
         return
     end
     if status == "expired" then

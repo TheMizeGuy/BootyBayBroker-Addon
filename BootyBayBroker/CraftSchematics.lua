@@ -475,6 +475,10 @@ local function readLegacyRows(result, ceiling, first)
             row.resultQty = madeOk and readQty(minMade) or nil
             row.resultItemId =
                 itemIdFromLink(BBB.ClientCall(_G.GetTradeSkillItemLink, index))
+            -- A product the client named with no made count: the menu costs it and
+            -- never values it as one (the overlay's own reader says the same), because
+            -- a five-flask recipe valued as one flask shows a wrong profit.
+            if row.resultQty == nil and row.resultItemId ~= nil then row.qtyUnknown = true end
             row.recipeID =
                 spellIdFromLink(BBB.ClientCall(_G.GetTradeSkillRecipeLink, index))
             readLegacyReagents(row, index)
@@ -634,7 +638,13 @@ local function readModernRows(result, api, ids, ceiling, first)
                 name = type(info.name) == "string" and info.name or nil }
             local schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
             readModernSchematic(row, schematic)
-            modernOutputFallback(api, row, modernKind(info, schematic))
+            local kind = modernKind(info, schematic)
+            modernOutputFallback(api, row, kind)
+            -- `quantityMin` is a required schematic field; a product named with no
+            -- count is costed and never valued as one (`readModernRecipe`'s rule).
+            if kind == "item" and row.resultItemId ~= nil and row.resultQty == nil then
+                row.qtyUnknown = true
+            end
             assignKey(row)
             result.rows[#result.rows + 1] = row
         end
@@ -693,6 +703,17 @@ local function readCraftRows(result, ceiling, first)
             row.resultItemId = itemIdFromLink(link)
             if row.resultItemId then
                 row.produces = "item"
+                -- TBC's CraftUI reads `GetCraftNumMade` for its count, and a count it
+                -- does not give is unknown (costed, never valued as one); Vanilla's
+                -- client has no count to give and its window makes one. Stated, so a
+                -- stored row's empty count always means "not given".
+                if type(_G.GetCraftNumMade) == "function" then
+                    local madeOk, minMade = BBB.ClientCallAll(_G.GetCraftNumMade, index)
+                    row.resultQty = madeOk and readQty(minMade) or nil
+                    if row.resultQty == nil then row.qtyUnknown = true end
+                else
+                    row.resultQty = 1
+                end
             else
                 row.produces = "target"
                 row.recipeID = spellIdFromLink(link)

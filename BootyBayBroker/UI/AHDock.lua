@@ -544,8 +544,17 @@ local function scanLaneShut()
             "auction scan sharing is not available for this game version or region"
     end
     if ask("ScanCollectionAllowed", region) ~= true then
+        -- WHICH closed state, as `Core.lua`'s `ScanStatusText` asks it: an AppData.lua
+        -- carrying no policy at all (an addon manager's clean copy) closes the lane while
+        -- the app is signed in, so "sign in" would be advice the player cannot act on.
+        if ask("CollectionPolicyUnwritten") == true then
+            return "STATUS_POLICY_UNWRITTEN",
+                "the desktop app has not written its settings to this install yet (an addon"
+                    .. " manager may have replaced AppData.lua) — /reload after the app's next sync"
+        end
         return "STATUS_SCAN_SHARING_OFF",
-            "market sharing is off — enable it in the BootyBayBroker desktop app, then /reload"
+            "auction scans are not collected — open the BootyBayBroker desktop app and"
+                .. " follow its prompts, then /reload"
     end
     return nil
 end
@@ -564,6 +573,43 @@ end
 local function neutralText()
     return label("SCANMSG_NEUTRAL_HOUSE", "this is a neutral auction house, a market of"
         .. " its own that this addon does not scan — use your faction's auction house.")
+end
+
+-- The server-clock instant THIS visit began, stamped at the dock's show edge
+-- (`BBB:OnAuctionDockShow`). The lane's own AUCTION_HOUSE_SHOW listener runs earlier
+-- in the same dispatch (priority 10 against the dock's 40) and may already have opened
+-- this visit's record, so a visit in flight at the edge moves the stamp back to its
+-- own start: that record is this visit's, whichever second the two reads landed in.
+local visitSince = nil
+
+local function markVisit()
+    local now = tonumber(ask("ServerNow"))
+    if type(ask("ReplicateScanState")) == "table" then
+        local last = ask("ReplicateLastVisit")
+        local started = type(last) == "table" and tonumber(last.visitStartedAt) or nil
+        if started ~= nil and (now == nil or started < now) then now = started end
+    end
+    visitSince = now
+end
+
+-- Is the lane's last verdict this house's to show? `scanner.lastVisit` is account-wide
+-- and outlives the session, and with automatic scanning off (or inside the allowance)
+-- a visit opens no record — so a fresh visit still holds whatever the last auctioneer
+-- ANYWHERE left behind: another realm's "scan complete", days old, over "no scan saved
+-- for this auction house yet". A verdict stands only for the house it was reached at
+-- (the record's own `key`, spelled as the lane spells it), and only while it is this
+-- market's freshest reading: reached during this visit, or inside the allowance window
+-- where the lane asks for nothing new (the rule `Scanner.lua`'s OnAuctionHouseShow
+-- keeps for the legacy verdict).
+local function verdictIsThisVisits(last)
+    if type(last) ~= "table" then return false end
+    local region = ask("GetUploadRegionKey")
+    local realm = ask("GetRealmKey")
+    if type(region) ~= "string" or type(realm) ~= "string" then return false end
+    if last.key ~= region .. "/" .. realm then return false end
+    local started = tonumber(last.visitStartedAt)
+    if started ~= nil and visitSince ~= nil and started >= visitSince then return true end
+    return replicateWait() ~= nil
 end
 
 -- The phase, as one sentence: what this auction house is doing for the player RIGHT
@@ -604,7 +650,7 @@ local function scanPhaseText()
     -- visited, and the question at a neutral auctioneer is why nothing runs HERE.
     if neutralHouse() then return neutralText() end
     local last = ask("ReplicateLastVisit")
-    local reason = type(last) == "table" and last.stopReason or nil
+    local reason = verdictIsThisVisits(last) and last.stopReason or nil
     if reason == "replicate-complete" then
         return label("UI_DOCK_SCAN_DONE", "scan complete")
     elseif reason == "replicate-refused" then
@@ -974,11 +1020,13 @@ local SCAN_SURFACE = {
             end,
         })
 
-        -- THREE LINES for the phase: the scanner's neutral-house refusal is the longest
-        -- sentence this cell carries and folds to three at this width, and a cap of two
-        -- would cut the one instruction it gives (which house to use instead).
+        -- FIVE LINES for the phase: the longest sentence this cell carries is the
+        -- unwritten-policy wait (`scanLaneShut`'s STATUS_POLICY_UNWRITTEN), four lines
+        -- in English at this width and five in German, and a lower cap cuts the one
+        -- instruction at its end (the /reload after the app's next sync). The
+        -- scanner's neutral-house refusal folds to three.
         view.phase = UI.Label(container, {
-            font = "body", width = width, wrap = true, maxLines = 3, point = anchorTop,
+            font = "body", width = width, wrap = true, maxLines = 5, point = anchorTop,
         })
         if view.phase then pcall(view.phase.SetResolver, view.phase, scanPhaseText) end
 
@@ -1847,43 +1895,204 @@ end
 -- whole of what sits there.
 local CORNER_FRAMES = { "MinimapCluster", "Minimap" }
 
-local function cornerBottom(dockLeft)
+-- The bottom of a visible frame whose x-range meets the dock's column, or nil.
+local function bottomInColumn(frame, dockLeft, dockRight)
+    if frame == nil or call(frame, "IsVisible") ~= true then return nil end
+    local left, right, bottom = hostEdges(frame)
+    if left == nil or type(bottom) ~= "number" then return nil end
+    if right <= dockLeft or left >= dockRight then return nil end
+    return bottom
+end
+
+-- The LOWEST bottom edge the corner's residents reach in the dock's column: the
+-- minimap cluster (or the minimap, where the client publishes no cluster) and the
+-- launcher on its ring, which a player may drag below the minimap's own box.
+local function cornerBottom(dockLeft, dockRight)
+    local lowest = nil
     for _, name in ipairs(CORNER_FRAMES) do
-        local frame = frameOrNil(_G[name])
-        if frame ~= nil and call(frame, "IsVisible") == true then
-            local left, right, bottom = hostEdges(frame)
-            if left ~= nil and type(bottom) == "number" and right > dockLeft then
-                return bottom
+        local bottom = bottomInColumn(frameOrNil(_G[name]), dockLeft, dockRight)
+        if bottom ~= nil then lowest = bottom break end
+    end
+    local launcher = type(UI.LauncherFrame) == "function" and frameOrNil(UI.LauncherFrame())
+        or nil
+    local own = bottomInColumn(launcher, dockLeft, dockRight)
+    if own ~= nil and (lowest == nil or own < lowest) then lowest = own end
+    return lowest
+end
+
+-- The host's own close control, which sits in its top-right corner: the modern house's
+-- `CloseButton` (the portrait-frame family's parentKey) or the legacy house's
+-- `AuctionFrameCloseButton` (its name plus "CloseButton"), measured where either
+-- answers. A host that publishes neither is given a close row HOST_CLOSE_ROW tall
+-- across its right HOST_CLOSE_ROW units — the size of Blizzard's own close art.
+-- READ ONLY, like every reading of the host here. Answers the button's bottom edge
+-- when its x-range meets the dock's column, and nil when it does not.
+local HOST_CLOSE_ROW = 32
+
+local function closeBottom(host, dockLeft, dockRight)
+    local button = frameOrNil(field(host, "CloseButton"))
+    if button == nil then
+        local name = call(host, "GetName")
+        if type(name) == "string" then button = frameOrNil(_G[name .. "CloseButton"]) end
+    end
+    if button ~= nil then
+        -- A close button the host hides is nothing to keep clear of.
+        if call(button, "IsVisible") ~= true then return nil end
+        local left, right, bottom = hostEdges(button)
+        if left ~= nil and type(bottom) == "number" then
+            if right <= dockLeft or left >= dockRight then return nil end
+            return bottom
+        end
+    end
+    local _, right, _, top = hostEdges(host)
+    if right == nil or type(top) ~= "number" then return nil end
+    if right <= dockLeft or right - HOST_CLOSE_ROW >= dockRight then return nil end
+    return top - HOST_CLOSE_ROW
+end
+
+-- The legacy house's ACTION ROW, at the other end of its right column. Each of its
+-- three panes (Browse, Bids, Auctions) ends in a row of Blizzard's buttons — Bid,
+-- Buyout, Cancel Auction — hung off that pane's own Close button, which
+-- Blizzard_AuctionUI.xml anchors BOTTOMRIGHT (66, 14) of a 758 x 447 pane: a 22-tall
+-- row whose top stands ACTION_ROW_RISE above the frame's bottom and which runs from
+-- the pane's left to that Close button's right edge. At a 1024-wide UI the overlap
+-- rung's column meets it, and Buyout and Cancel Auction have no key that stands in
+-- for them the way Escape stands in for the X.
+--
+-- EVERY PANE COUNTS, SHOWN OR NOT: Blizzard shows one at a time and the dock does not
+-- move when the player changes tab, so a row hidden now is the row under the dock a
+-- click later. A Close button the client cannot measure is placed where the XML puts
+-- it. READ ONLY. Answers the highest row top that meets the dock's column, and nil
+-- where the host publishes none of the three (the modern house).
+local ACTION_ROW_CLOSERS = { "BrowseCloseButton", "BidCloseButton", "AuctionsCloseButton" }
+local ACTION_ROW_RISE = 14 + 22
+
+local function actionRowTop(host, dockLeft)
+    local highest, unmeasured = nil, false
+    for _, name in ipairs(ACTION_ROW_CLOSERS) do
+        local button = frameOrNil(_G[name])
+        if button ~= nil then
+            local left, right, _, top = hostEdges(button)
+            if left == nil or type(top) ~= "number" then
+                unmeasured = true
+            elseif right > dockLeft and (highest == nil or top > highest) then
+                highest = top
             end
         end
     end
-    return nil
+    if highest == nil and unmeasured then
+        local _, _, bottom = hostEdges(host)
+        if type(bottom) == "number" then highest = bottom + ACTION_ROW_RISE end
+    end
+    return highest
 end
 
--- The overlap rung's top edge, as the (negative) offset below UIParent's top: level
--- with the host's own top, so the dock reads as docked on the window it overlaps;
--- lowered past the minimap where the two would meet AND the dock still ends within the
--- host's own height — below that edge hang the host's tab row and our toggle beside
--- it, and covering those is the worse trade; and raised again only as far as keeping
--- its bottom on screen demands.
-local function clampOffset(host, width, height)
+-- Does the host's bottom tab row — Blizzard's tabs (the modern `Tabs` array, or the
+-- legacy house's named `<name>Tab<i>` buttons, ours included) and our toggle where it
+-- follows that row — reach into the dock's column? Only then is the host's bottom edge
+-- a limit on the overlap rung: a dock over the row would take the player's tab clicks.
+-- A row that cannot be measured is assumed to reach, which is the rule this rung kept
+-- before it measured anything.
+local function tabRowReaches(dock, host, dockLeft)
+    local widest, measured = nil, false
+    local function note(tab)
+        tab = frameOrNil(tab)
+        if tab == nil or call(tab, "IsShown") ~= true then return end
+        local _, right = hostEdges(tab)
+        if right == nil then return end
+        measured = true
+        if widest == nil or right > widest then widest = right end
+    end
+    local tabs = field(host, "Tabs")
+    if type(tabs) == "table" then
+        for i = 1, #tabs do note(tabs[i]) end
+    end
+    -- The legacy row is published by NAME, contiguously from 1; the first gap ends it.
+    local name = call(host, "GetName")
+    if type(name) == "string" then
+        for i = 1, 16 do
+            local tab = _G[name .. "Tab" .. i]
+            if tab == nil then break end
+            note(tab)
+        end
+    end
+    if dock.toggleAfterTab == true then note(dock.toggle) end
+    if not measured then return true end
+    return widest > dockLeft
+end
+
+-- The overlap rung's top edge, as the (negative) offset below UIParent's top.
+--
+-- CLEAR OF THE CORNER'S CONTROLS FIRST. At a 1024-wide UI the rung's column is the
+-- screen's right 380 units, which is where the host's own close button, the minimap
+-- and the launcher on its ring all live; a dock drawn level with the host's top took
+-- the clicks of all three. So the dock starts below the lowest of them that meets its
+-- column — the host's close button, the minimap cluster, the launcher — and never
+-- above the host's own top, as long as it still ends on screen, one gap above the
+-- legacy house's action row where that row meets its column (a dock over it would
+-- take Buyout and Cancel Auction), and, where the host's tab row reaches its column,
+-- within the host's own height (a dock over that row would take the player's tab
+-- clicks instead).
+--
+-- Where that does not fit — a surface whose hard minimum is taller than the room under
+-- them, or on the legacy house at 1024 wide any surface taller than the room between
+-- the minimap and the action row — the rung keeps its older placement: level with the
+-- host's top, lowered past the minimap only where the dock still ends within the
+-- host's height and above the action row, and raised again only as far as keeping its
+-- bottom on screen demands. Over the X is the lesser trade there: Escape stands in for
+-- it, and nothing stands in for Buyout.
+local function clampOffset(dock, host, width, height)
     local gap = UI.DOCK_COMPANION_GAP
     local screenWidth, screenHeight = screenSize()
     if screenWidth == nil or screenHeight == nil then return -gap end
+    local dockRight = screenWidth - gap
+    local dockLeft = dockRight - width
     local down = gap
     local _, _, bottom, top = hostEdges(host)
     if type(top) == "number" then down = math.max(gap, screenHeight - top) end
-    local corner = cornerBottom(screenWidth - gap - width)
+    local corner = cornerBottom(dockLeft, dockRight)
+    local row = actionRowTop(host, dockLeft)
+
+    local clear = down
+    local close = closeBottom(host, dockLeft, dockRight)
+    if close ~= nil then clear = math.max(clear, screenHeight - close + gap) end
+    if corner ~= nil then clear = math.max(clear, screenHeight - corner + gap) end
+    local floor = screenHeight - gap
+    if type(bottom) == "number" and tabRowReaches(dock, host, dockLeft) then
+        floor = math.min(floor, screenHeight - bottom)
+    end
+    if row ~= nil then floor = math.min(floor, screenHeight - row - gap) end
+    if clear + height <= floor then return -clear end
+
     if corner ~= nil then
         local under = screenHeight - corner + gap
         local limit = type(bottom) == "number" and (screenHeight - bottom)
             or (screenHeight - gap)
+        if row ~= nil then limit = math.min(limit, screenHeight - row - gap) end
         if under > down and under + height <= limit then down = under end
     end
     if down + height > screenHeight - gap then
         down = math.max(gap, screenHeight - gap - height)
     end
     return -down
+end
+
+-- A column's vertical offset from the host's top. A column that must rise to keep its
+-- bottom on screen rises (`riseToFit`); otherwise one whose x-range meets the minimap
+-- or the launcher on its ring — the legacy house's column at 1366 wide ends inside
+-- the minimap's box — starts one gap below the lowest of them, as the overlap rung
+-- does, wherever its bottom still ends on screen. `left`/`right` are the column's
+-- edges in UIParent's units (nil where the host could not be measured).
+local function columnOffset(host, left, right, height)
+    local rise = riseToFit(host, height)
+    if rise ~= 0 or left == nil or right == nil then return rise end
+    local corner = cornerBottom(left, right)
+    local _, _, _, top = hostEdges(host)
+    if corner == nil or type(top) ~= "number" then return 0 end
+    local gap = UI.DOCK_COMPANION_GAP
+    local drop = top - (corner - gap)
+    if drop <= 0 or top - drop - height < gap then return 0 end
+    return -drop
 end
 
 -- Place the companion: lay the selected surface out COMPACT, measure it, climb the
@@ -1938,9 +2147,14 @@ local function anchorCompanion(dock, host)
             call(frame, "SetPoint", "BOTTOMLEFT", host, "TOPLEFT", 0, gap)
         end
     elseif side == "right" then
-        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", gap, riseToFit(host, height))
+        local _, right = hostEdges(host)
+        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", gap,
+            columnOffset(host, right and (right + gap), right and (right + gap + width),
+                height))
     elseif side == "left" then
-        call(frame, "SetPoint", "TOPRIGHT", host, "TOPLEFT", -gap, riseToFit(host, height))
+        local left = hostEdges(host)
+        call(frame, "SetPoint", "TOPRIGHT", host, "TOPLEFT", -gap,
+            columnOffset(host, left and (left - gap - width), left and (left - gap), height))
     else
         -- None of the four fits: overlap, inside UIParent's own right edge rather than
         -- half off screen. The chrome is toplevel and raised on show, so it draws over
@@ -1949,7 +2163,7 @@ local function anchorCompanion(dock, host)
         -- row of dock the surface does not need is a row of the house hidden.
         if hardMinimum then height = need end
         call(frame, "SetPoint", "TOPRIGHT", _G.UIParent, "TOPRIGHT", -gap,
-            clampOffset(host, width, height))
+            clampOffset(dock, host, width, height))
     end
     call(frame, "SetWidth", width)
     call(frame, "SetHeight", height)
@@ -1975,10 +2189,35 @@ end
 -- entries are not frames is an ordinary thing to meet (a harness double, another
 -- addon's bookkeeping under the same field) and `SetPoint` against a non-frame
 -- raises.
+--
+-- THE ROW IS MEASURED BEFORE THE NAME IS TRUSTED. A tab-adding auction addon leaves
+-- its own tabs in `Tabs` after Blizzard's three, so `AuctionsTab` is the last of
+-- Blizzard's tabs but not the last tab drawn: a toggle anchored to it lands on the
+-- first foreign tab, one level above it, and takes its clicks. The rightmost SHOWN
+-- tab by its measured right edge is the one a fourth tab follows; the name, then the
+-- array's order, answer only where no edge can be read (a row not laid out yet).
+local function rightmostShownTab(tabs)
+    local best, bestRight = nil, nil
+    for i = 1, #tabs do
+        local tab = frameOrNil(tabs[i])
+        if tab ~= nil and call(tab, "IsShown") == true then
+            local right = call(tab, "GetRight")
+            if type(right) == "number" and (bestRight == nil or right >= bestRight) then
+                best, bestRight = tab, right
+            end
+        end
+    end
+    return best
+end
+
 local function lastHostTab(host)
+    local tabs = field(host, "Tabs")
+    if type(tabs) == "table" then
+        local measured = rightmostShownTab(tabs)
+        if measured ~= nil then return measured end
+    end
     local named = frameOrNil(field(host, "AuctionsTab"))
     if named ~= nil then return named end
-    local tabs = field(host, "Tabs")
     if type(tabs) ~= "table" then return nil end
     for i = #tabs, 1, -1 do
         local tab = frameOrNil(tabs[i])
@@ -2307,9 +2546,11 @@ local function mount(dock, host)
         -- the panel's reserved region is the window here and a second frame around our
         -- tree inside it would be a window inside a window.
         if dock.panel then call(dock.panel, "Hide") end
-        dock.selected = "status"
-        if content.tabBar then pcall(content.tabBar.Select, content.tabBar, "status") end
-        selectTab(dock, "status")
+        -- The sub-tab the player last picked, as the companion branch below keeps it:
+        -- Status only on the first visit of the session, when nothing was picked yet.
+        local wanted = dock.selected or "status"
+        if content.tabBar then pcall(content.tabBar.Select, content.tabBar, wanted) end
+        selectTab(dock, wanted)
         call(content, "Show")
     else
         dock.mode = "companion"
@@ -2718,6 +2959,9 @@ end
 function BBB:OnAuctionDockShow()
     local dock = UI.AHDock()
     if dock == nil then return false end
+    -- The visit's start, for the scan section's verdict (`verdictIsThisVisits`); ahead
+    -- of the mount, whose first paint already asks.
+    markVisit()
     local mode = dock:Open()
     -- BRING THE SCAN SECTION CURRENT AT EVERY VISIT. Its frames are built once and the
     -- lane's own announcement repaints them from then on, so the ONE moment they can

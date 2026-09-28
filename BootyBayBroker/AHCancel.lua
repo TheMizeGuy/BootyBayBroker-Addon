@@ -1515,7 +1515,7 @@ local BLOCK_TEXT = {
     end,
     receipt_queue_full = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_RECEIPT_QUEUE_FULL",
-            "reload to send your auction history before cancelling more")
+            "your cancel log is full — /reload before cancelling more")
     end,
 }
 

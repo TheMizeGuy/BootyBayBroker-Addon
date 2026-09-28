@@ -1237,7 +1237,8 @@ end
 ---            carried = <BBB:CraftCarried() reading>,
 ---            stored = { [itemId] = { bank = n, alts = n } },
 ---            memo = <a CraftQuoteMemo> }
---- answers `{ lines = { { itemId, need, bags, bank, alts, short, figure, shortCost } },
+--- answers `{ lines = { { itemId, pricedId, need, bags, bank, alts, short, figure,
+--- shortCost } },
 --- total, unpriced, short }`. A quality slot's other tiers count toward what the
 --- player HAS; the line is named by the slot's own item. `short` is what the player
 --- holds nowhere on the account — what a shopping list should buy.
@@ -1288,10 +1289,13 @@ function BBB:CraftNeeds(opts)
         end
         local short = line.need - bags - bank - alts
         if short < 0 then short = 0 end
-        local figure = slotFigure(self, memo, { itemId = line.itemId,
+        local figure, pricedId = slotFigure(self, memo, { itemId = line.itemId,
             alternatives = { unpack(line.tiers, 2) } })
-        local entry = { itemId = line.itemId, need = line.need, bags = bags, bank = bank,
-            alts = alts, short = short, figure = figure }
+        -- `pricedId` is the tier the figure priced (the cheapest of a quality slot's),
+        -- so a shopping hand-off buys the item "To buy" costed rather than the slot's
+        -- first tier at another price.
+        local entry = { itemId = line.itemId, pricedId = pricedId, need = line.need,
+            bags = bags, bank = bank, alts = alts, short = short, figure = figure }
         if short > 0 then
             out.short = out.short + 1
             if figure ~= nil then

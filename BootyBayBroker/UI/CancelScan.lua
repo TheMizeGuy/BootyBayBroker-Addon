@@ -169,8 +169,9 @@ function TEXT.wrongScope()
         "these cancel tasks belong to another character or realm.")
 end
 
+-- No direction: the list is ABOVE the bar in every mount, never to its left.
 function TEXT.pick()
-    return label("AUC_CANCEL_PICK", "pick a listing on the left to cancel it.")
+    return label("AUC_CANCEL_PICK", "pick a listing to cancel it.")
 end
 
 function TEXT.scanning()
@@ -244,7 +245,9 @@ local VERDICT_BADGE = {
     within_threshold = { "muted", "AUC_VERDICT_CLOSE", "within threshold" },
     above_min = { "muted", "AUC_VERDICT_AT_FLOOR", "at your floor" },
     not_expiring = { "muted", "AUC_VERDICT_NOT_EXPIRING", "not expiring" },
-    unavailable = { "danger", "AUC_VERDICT_UNCHECKED", "not checked" },
+    -- MUTED, as pane 1 of the Auctioning section draws the same word: a listing the
+    -- sweep could not check is a gap in the reading, not a fault the player caused.
+    unavailable = { "muted", "AUC_VERDICT_UNCHECKED", "not checked" },
     skipped = { "muted", "AUC_CANCEL_SKIPPED", "left alone" },
 }
 
@@ -289,6 +292,9 @@ local function scannedText(done, total)
 end
 
 local function budgetText(remaining)
+    if remaining == 1 then
+        return BBB.FormatLabel("AUC_STATUS_BUDGET_LEFT_ONE", "%d search left", remaining)
+    end
     return BBB.FormatLabel("AUC_STATUS_BUDGET_LEFT", "%d searches left", remaining)
 end
 
@@ -296,8 +302,23 @@ local function selectedText(count)
     return BBB.FormatLabel("AUC_CANCEL_SELECTED", "%d to cancel", count)
 end
 
+-- How old the licensed lowest is, in the words every age on the auctioning surfaces
+-- takes: the same three keys and the same breaks as UI/Auctioning.lua's `ageWords`,
+-- so "0 s ago" here and on the row beside it in pane 2 are one spelling, not two
+-- ("read 0s ago" against "0 s ago"). The verb stays, so the age still reads as the
+-- lowest's reading rather than as the cost notice's beside it.
+local function ageWords(seconds)
+    local n = math.floor(tonumber(seconds) or 0)
+    if n < 0 then n = 0 end
+    if n < 60 then return BBB.FormatLabel("AUC_AGE_SECONDS", "%d s ago", n) end
+    if n < 3600 then
+        return BBB.FormatLabel("AUC_AGE_MINUTES", "%d min ago", math.floor(n / 60))
+    end
+    return BBB.FormatLabel("AUC_AGE_HOURS", "%d h ago", math.floor(n / 3600))
+end
+
 local function lowestAgeText(seconds)
-    return BBB.FormatLabel("AUC_CANCEL_LOWEST_AGE", "read %ds ago", seconds)
+    return BBB.FormatLabel("AUC_CANCEL_LOWEST_AGE", "read %s", ageWords(seconds))
 end
 
 local function metaText(first, second)
@@ -764,6 +785,13 @@ end
 -- market's lowest and the count — both of which the armed row's detail line and the
 -- action bar still carry. The player's own price and the verdict never drop: they
 -- are what the list is for. Money columns take the one measured money width (A8-5).
+--
+-- The time left keeps a LEAD after a figure (`UI.LIST_FIGURE_LEAD`): the market's
+-- lowest ends flush right and the time left starts flush left, and at the shared 4-px
+-- gap the muted dash of an unlicensed lowest and "2 – 12 h" read as a negative range.
+-- The verdict takes none: it opens on its own coloured glyph, and in the 356-px column
+-- the item is already at its floor, so eight more units there would push the verdict
+-- past the row's edge.
 local COLUMNS = {
     { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 100,
       sortable = false },
@@ -774,7 +802,7 @@ local COLUMNS = {
     { key = "lowest", cell = "money", titleKey = "AUC_COL_LOWEST",
       titleFallback = "Lowest", priority = 3, sortable = false },
     { key = "timeLeft", cell = "text", titleId = "TIME_LEFT", width = 82, priority = 4,
-      sortable = false },
+      sortable = false, lead = true },
     { key = "verdict", cell = "badge", titleId = "REASON", width = 110,
       sortable = false },
 }
@@ -822,13 +850,17 @@ local function declaredListWidth(columns)
     local gutter = tonumber(UI.LIST_LEFT_GUTTER) or 8
     local gap = tonumber(UI.LIST_COLUMN_GAP) or 4
     local width = gutter
+    local lead = type(UI.ListColumnLead) == "function" and UI.ListColumnLead or nil
     for index, column in ipairs(columns) do
         local w = column.width
         if w == nil and column.flex then w = column.min end
         if w == nil and column.cell == "money" and type(UI.MoneyColumnWidth) == "function" then
             w = UI.MoneyColumnWidth()
         end
-        if index > 1 then width = width + gap end
+        if index > 1 then
+            width = width + gap
+            if lead ~= nil then width = width + lead(column, columns[index - 1]) end
+        end
         width = width + (tonumber(w) or 0)
     end
     return width + (tonumber(UI.LIST_RIGHT_GUTTER) or 8)
@@ -1183,11 +1215,34 @@ local function stateResolver(state)
     end
 end
 
-local function listEmptyText()
-    local fn = stateResolver(BBB:CancelScanState())
+-- The states whose sentence the ACTION BAR already says (paintView's state line): the
+-- waits, and the two that stand the press down. The list's empty view carries its
+-- title alone there, so one sentence is not drawn twice, one pane apart.
+local BAR_SPEAKS = { reading = true, scanning = true, throttled = true,
+    budget_spent = true, rescan = true }
+
+local function listEmptyText(view)
+    local state = BBB:CancelScanState()
+    if BAR_SPEAKS[state] and type(view) == "table" and type(view.bar) == "table" then
+        return ""
+    end
+    local fn = stateResolver(state)
     local ok, text = pcall(fn)
     if ok and type(text) == "string" then return text end
     return ""
+end
+
+-- The empty view's TITLE, which it lacked: a lone muted glyph over a sentence read as
+-- a surface that failed to draw. Every word here already exists for the same state on
+-- another surface, bar the sweep's own.
+local function listEmptyTitle()
+    local state = BBB:CancelScanState()
+    if state == "ah_closed" then return label("AUC_TITLE_CLOSED", "Auction house closed") end
+    if state == "scanning" or state == "throttled" then
+        return label("AUC_CANCEL_TITLE_SCANNING", "Checking your listings")
+    end
+    if state == "reading" then return label("UI_STATE_LOADING_TITLE", "Reading") end
+    return label("UI_STATE_EMPTY_TITLE", "Nothing here yet")
 end
 
 local function buildView(container, host)
@@ -1228,7 +1283,10 @@ local function buildView(container, host)
 
     pane.list = UI.List(pane, {
         height = UI.CANCEL_SCAN_LIST_HEIGHT,
-        emptyState = { becauseResolver = listEmptyText },
+        emptyState = {
+            titleResolver = listEmptyTitle,
+            becauseResolver = function() return listEmptyText(view) end,
+        },
         point = {
             { "TOPLEFT", pane, "TOPLEFT", 0, -rowHeight },
             { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 },
@@ -1239,14 +1297,21 @@ local function buildView(container, host)
         -- selection on every click. The ids are `provider:idFor`'s stringified
         -- owned-list indices, which the lane takes back as numbers.
         onSelectionChanged = function(list)
+            -- The paint drawing the queue's own default proposal is not a choice.
+            if view.drawingSelection then return end
             local id
             if type(list) == "table" and type(list.Selection) == "function" then
                 local ok, ids = pcall(list.Selection, list)
                 if ok and type(ids) == "table" then id = ids[1] end
             end
             local at = id ~= nil and tonumber(id) or nil
-            -- The mirror below re-states a selection the list already shows.
-            if at == selected then return end
+            -- The mirror below re-states a selection the list already shows. A click
+            -- that took the drawn default off the list changed nothing the press is
+            -- armed for, so the default is drawn again on the next frame.
+            if at == selected then
+                if at == nil then scheduleRefresh() end
+                return
+            end
             selectRow(at, true)
         end,
     })
@@ -1266,16 +1331,44 @@ local function buildView(container, host)
     -- each under its own label, and how old the lowest is. Labelled, where the
     -- action bar's context line is not: two unlabelled prices side by side are prices
     -- the player has to guess the owner of.
+    --
+    -- TWO ROWS IN THE COMPACT MOUNT. The 356-px dock's list cuts item names short and
+    -- drops its Qty column, and its action bar has no room left for the context that
+    -- names the item: the armed press there never said which listing it would cancel.
+    -- So the compact detail LEADS with the armed listing — its item and its count — on
+    -- a row of its own above the prices (`paintDetailItem`). The price row hangs off the
+    -- detail's BOTTOM, so it sits where it always did in the one-row wide mount.
     local detail = UI.Frame(stackHost, { height = UI.CANCEL_SCAN_DETAIL_HEIGHT })
     view.detail = detail
     pane.detail = detail
     if detail ~= nil then
+        local row = UI.CANCEL_SCAN_DETAIL_HEIGHT
+        detail.qty = UI.Label(detail, {
+            font = "small", color = "text.hi",
+            point = { "RIGHT", detail, "TOPRIGHT", 0, -row / 2 },
+        })
+        detail.qtyLabel = UI.Label(detail, {
+            font = "small", color = "text.mid",
+            point = { "RIGHT", detail.qty or detail, detail.qty and "LEFT" or "TOPRIGHT",
+                -themeSpace("sm", 4), 0 },
+        })
+        detail.item = UI.ItemCell(detail, {
+            size = themeRow("compact", 16), interactive = false, mouse = false,
+            point = {
+                { "LEFT", detail, "TOPLEFT", 0, -row / 2 },
+                { "RIGHT", detail.qtyLabel or detail, detail.qtyLabel and "LEFT" or "TOPRIGHT",
+                    -themeSpace("md", 8), 0 },
+            },
+        })
+        call(detail.item, "Hide")
+        call(detail.qtyLabel, "Hide")
+        call(detail.qty, "Hide")
         -- The two figures are sized to their own text rather than to the measured
         -- column width: this is a line, not a table, and a cell reserving room for the
         -- widest money string would push the second figure off a 356-px dock.
         detail.yourPriceLabel = UI.Label(detail, {
             font = "small", color = "text.mid",
-            point = { "LEFT", detail, "LEFT", 0, 0 },
+            point = { "LEFT", detail, "BOTTOMLEFT", 0, row / 2 },
         })
         detail.yourPrice = UI.MoneyText(detail, {
             mode = "table", justify = "LEFT",
@@ -1294,7 +1387,7 @@ local function buildView(container, host)
             maxLines = 1, font = "small", color = "text.mid",
             point = {
                 { "LEFT", detail.lowest or detail, "RIGHT", themeSpace("md", 8), 0 },
-                { "RIGHT", detail, "RIGHT", 0, 0 },
+                { "RIGHT", detail, "BOTTOMRIGHT", 0, UI.CANCEL_SCAN_DETAIL_HEIGHT / 2 },
             },
         })
     end
@@ -1347,7 +1440,8 @@ local function buildView(container, host)
     view.listSpec = { fill = true, min = rowHeight + UI.CANCEL_SCAN_LIST_HEIGHT }
     stack:Add(pane, view.listSpec)
     if detail ~= nil then
-        stack:Add(detail, { height = UI.CANCEL_SCAN_DETAIL_HEIGHT, gap = "md" })
+        view.detailSpec = { height = UI.CANCEL_SCAN_DETAIL_HEIGHT, gap = "md" }
+        stack:Add(detail, view.detailSpec)
     end
     if bar ~= nil then stack:Add(bar, { measure = true, gap = "sm" }) end
 
@@ -1397,6 +1491,50 @@ local function clearBarContext(bar)
     clearMoney(bar.contextUnit)
     clearMoney(bar.contextTotal)
     call(bar.contextNote, "Clear")
+end
+
+-- The detail line's height for a mount: its price row, and in the compact mount the
+-- armed listing's own row above it (see the detail's construction in `buildView`).
+local function detailHeight(mode)
+    local row = UI.CANCEL_SCAN_DETAIL_HEIGHT
+    if mode == "compact" then return 2 * row end
+    return row
+end
+
+local function applyDetailHeight(view)
+    if type(view.detailSpec) ~= "table" then return false end
+    local height = detailHeight(view.mode)
+    if view.detailSpec.height == height then return false end
+    view.detailSpec.height = height
+    return true
+end
+
+-- The armed listing's own row, compact mount only: its item and its count, in the
+-- words the list's own Qty column uses. Cleared rather than hidden alone, like every
+-- other region here, so a walk of the tree never reads a listing the bar is not armed
+-- for.
+local function paintDetailItem(view, model)
+    local detail = view.detail
+    if type(detail) ~= "table" then return end
+    local shown = model ~= nil and view.mode == "compact"
+    if shown then
+        if type(detail.item) == "table" and type(detail.item.SetItem) == "function" then
+            detail.item:SetItem(model.itemId)
+        end
+        setResolver(detail.qtyLabel, COLUMN_TEXT.qty)
+        local count = math.floor(tonumber(model.count) or 0)
+        setResolver(detail.qty, function() return tostring(count) end)
+    else
+        if type(detail.item) == "table" and type(detail.item.SetItem) == "function" then
+            detail.item:SetItem(nil)
+        end
+        clearLabel(detail.qtyLabel)
+        clearLabel(detail.qty)
+    end
+    local method = shown and "Show" or "Hide"
+    call(detail.item, method)
+    call(detail.qtyLabel, method)
+    call(detail.qty, method)
 end
 
 local function clearDetail(detail)
@@ -1504,8 +1642,12 @@ local function paintView(view)
     local state = BBB:CancelScanState()
     local lane = laneState()
 
-    -- The head: how far the sweep got and what is left of the visit's searches.
-    if ROW_BEARING_STATES[state] or state == "rescan" then
+    -- The head: how far the sweep got and what is left of the visit's searches. WHILE
+    -- it runs too, once it knows how many listings it is checking: the rows are held
+    -- back until the sweep settles, and a head left blank beside them was the one
+    -- place a player could have watched it move.
+    local sweeping = lane.running == true and (tonumber(lane.total) or 0) > 0
+    if ROW_BEARING_STATES[state] or state == "rescan" or sweeping then
         local scanned = tonumber(lane.scanned) or 0
         local total = tonumber(lane.total) or 0
         local _, _, remaining = ask("WorkflowSearchBudget")
@@ -1526,12 +1668,22 @@ local function paintView(view)
     call(pane.list, "SetProvider", provider)
 
     -- The surface's own selection, drawn on the list once when it came from outside.
+    -- AND THE ROW THE PRESS IS ARMED FOR WHEN NOBODY PICKED ONE: an unselected queue
+    -- arms its own first proposal, and a list that highlighted nothing left "Cancel
+    -- next" pointing at a listing the player could not see. Drawn only: the player's
+    -- selection (`selected`) stays nil, so a skip or a rescan moves the default on.
     local list = pane.list
     if type(list) == "table" and type(list.SetSelection) == "function" then
         local ids = list:Selection()
         local want = selected ~= nil and tostring(selected) or nil
+        if want == nil and ROW_BEARING_STATES[state] then
+            local default = armableRow()
+            if default ~= nil then want = tostring(default.index) end
+        end
         if ids[1] ~= want or #ids > (want ~= nil and 1 or 0) then
-            list:SetSelection(want ~= nil and { want } or {})
+            view.drawingSelection = true
+            pcall(list.SetSelection, list, want ~= nil and { want } or {})
+            view.drawingSelection = false
         end
         if view.mirror and want ~= nil then
             local index = nil
@@ -1611,6 +1763,7 @@ local function paintView(view)
         end
         if type(detail) == "table" then
             call(detail, "Show")
+            paintDetailItem(view, model)
             setResolver(detail.yourPriceLabel, COLUMN_TEXT.yourPrice)
             if type(detail.yourPrice) == "table" then
                 detail.yourPrice:SetCopper(model.ownUnitCopper)
@@ -1639,6 +1792,7 @@ local function paintView(view)
             view.contextKey = nil
             clearBarContext(bar)
         end
+        paintDetailItem(view, nil)
         clearDetail(detail)
     end
 
@@ -1695,6 +1849,7 @@ local function paintView(view)
         bar:ClearDiff()
     end
 
+    applyDetailHeight(view)
     view.listSpec.min = themeRow("nav", 24) + ((view.stack:Height() or 0) > 0
         and (themeRow("header", 22) + 3 * themeRow(nil, 20))
         or UI.CANCEL_SCAN_LIST_HEIGHT)
@@ -1750,7 +1905,7 @@ local function compactNeed(container)
         local ok, h = pcall(bar.Height, bar)
         if ok and type(h) == "number" and h > barHeight then barHeight = h end
     end
-    return listFloor + themeSpace("md", 8) + UI.CANCEL_SCAN_DETAIL_HEIGHT
+    return listFloor + themeSpace("md", 8) + detailHeight("compact")
         + themeSpace("sm", 4) + barHeight
 end
 
@@ -1778,6 +1933,7 @@ local entry = {
         if view == nil then return false end
         if mode ~= "compact" and mode ~= "wide" then mode = nil end
         view.mode = mode
+        applyDetailHeight(view)
         if view.stack ~= nil then view.stack:Reflow() end
         return true
     end,

@@ -868,12 +868,32 @@ function BBB:AHBuyRefusalText(reason, detail)
         return BBB.FormatLabel("AH_BUY_OVER_DELIVERY",
             "this buys %d; you asked for %d more", count, remaining)
     elseif reason == "cap_exceeded" then
+        -- The plan's ceiling on the whole purchase (check 8's `maxTotal`, and the
+        -- commodity quote held to it) names both figures: a ceiling is not a cap that
+        -- moved, and the player cannot tell which cap was broken without them.
+        if type(detail) == "table" and detail.field == "maxTotal" then
+            local cost, ceiling = moneyText(self, detail.now), moneyText(self, detail.was)
+            if cost and ceiling then
+                return BBB.FormatLabel("AH_BUY_CAP_EXCEEDED_TOTAL",
+                    "this costs %s, more than the %s you set for the whole purchase",
+                    cost, ceiling)
+            end
+        end
         return BBB.LocaleLabel("AH_BUY_CAP_EXCEEDED",
             "that costs more than your cap allows")
     elseif reason == "cap_stale" then
         return BBB.LocaleLabel("AH_BUY_CAP_STALE",
             "your cap has not been refreshed lately — check it before you buy")
     elseif reason == "insufficient_funds" then
+        -- The cost against the purse where the refusal carries both (check 9 names
+        -- the total as `was` and the money as `now`): "not enough gold" with neither
+        -- figure leaves the player to work out by how much.
+        local cost = type(detail) == "table" and moneyText(self, detail.was) or nil
+        local purse = type(detail) == "table" and moneyText(self, detail.now) or nil
+        if cost and purse then
+            return BBB.FormatLabel("AH_BUY_INSUFFICIENT_FUNDS_NAMED",
+                "this costs %s and you have %s", cost, purse)
+        end
         return BBB.LocaleLabel("AH_BUY_INSUFFICIENT_FUNDS",
             "you do not have enough gold for this")
     elseif reason == "copper_precision_unsupported" then
@@ -929,7 +949,7 @@ function BBB:AHBuyRefusalText(reason, detail)
             "there is no purchase waiting to be confirmed")
     elseif reason == "receipt_queue_full" then
         return BBB.LocaleLabel("AH_BUY_RECEIPT_QUEUE_FULL",
-            "reload to send your purchase history before buying more")
+            "your purchase log is full — /reload before buying more")
     elseif reason == "awaiting_client_confirmation" then
         return BBB.LocaleLabel("AH_BUY_AWAITING_CONFIRMATION",
             "the last purchase is still being confirmed — press again in a moment")

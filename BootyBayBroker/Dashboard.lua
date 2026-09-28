@@ -1566,24 +1566,39 @@ local function ledgerBlock(range, chars)
     block.unreadable = block.status == "unreadable" or nil
 
     -- THE FLOW BARS PARTITION THE RANGE: a day of hours one bar an hour, three days in
-    -- six-hour bars, a week in day-long bars, a month one bar a day. Grouped from the
-    -- same buckets the totals are summed from, so the bars always add up to the
-    -- Sold and Spent figures under them.
+    -- the local day's six-hour quarters, a week in local days, a month one bar a day.
+    -- Grouped from the same buckets the totals are summed from, so the bars always add
+    -- up to the Sold and Spent figures under them. A grouped bar is a block of the
+    -- player's OWN clock (BBB.LocalBlockIndex, GoldSeries.lua), not `per` hours counted
+    -- from the range's first: counted from there, a week's bar ran from the current
+    -- hour to the same hour the next day, so it straddled two dates, stood half across
+    -- the midnight labels, and its hover named only its first hour. The range's two
+    -- ends are then part-blocks, and `spans` says how many buckets each bar holds.
     local per = FLOW_GROUP[range.id] or 1
-    local flow = { sales = {}, spent = {}, starts = {}, seconds = range.seconds,
+    local flow = { sales = {}, spent = {}, starts = {}, spans = {}, seconds = range.seconds,
         labelUtc = range.labelUtc, per = per, buckets = range.buckets }
-    local bars = math.ceil(range.buckets / per)
-    for bar = 1, bars do
-        local s, d = 0, 0
-        for k = 1, per do
-            local i = (bar - 1) * per + k
-            if i <= range.buckets then
-                s = s + block.buckets.sales[i]
-                d = d + block.buckets.spent[i]
-            end
+    local localBlock = BBB.LocalBlockIndex
+    local blockSeconds = per * range.seconds
+    local function blockOf(i)
+        if per <= 1 then return i end
+        local at = (range.first + i - 1) * range.seconds
+        if type(localBlock) == "function" then
+            local ok, index = pcall(localBlock, at, blockSeconds)
+            if ok and type(index) == "number" then return index end
         end
-        flow.sales[bar], flow.spent[bar] = s, d
-        flow.starts[bar] = range.first + (bar - 1) * per
+        return math.floor(at / blockSeconds)
+    end
+    local bar, key = 0, nil
+    for i = 1, range.buckets do
+        local k = blockOf(i)
+        if bar == 0 or k ~= key then
+            bar, key = bar + 1, k
+            flow.sales[bar], flow.spent[bar], flow.spans[bar] = 0, 0, 0
+            flow.starts[bar] = range.first + i - 1
+        end
+        flow.sales[bar] = flow.sales[bar] + block.buckets.sales[i]
+        flow.spent[bar] = flow.spent[bar] + block.buckets.spent[i]
+        flow.spans[bar] = flow.spans[bar] + 1
     end
     block.flow = flow
 

@@ -2116,15 +2116,25 @@ BBB.LIBS_MISSING_MESSAGE = "|cffff5555BootyBayBroker:|r embedded libraries missi
 -- itself rather than doing nothing (or raising) when a player reaches for the one
 -- affordance the TOC advertised.
 --
+-- THE CLICK TOGGLES THE WINDOW, as the minimap launcher's left click and the key
+-- binding do: the compartment is one of the ways into the window UI/Window.lua
+-- names, and a click that printed the status block to chat was a door that opened
+-- onto the wrong room. `BBB_ToggleWindow` (UI/Window.lua, published at that file's
+-- scope) is resolved at call time, and it answers false when no window showed or
+-- hid — the shell's kill switch, a client that refused CreateFrame — which falls
+-- back to the status block this click always printed. `/bbb status` still prints it.
+--
 -- pcall'd whole: this runs from Blizzard's own UI code rather than from a slash
 -- handler, and a raise inside somebody else's OnClick is theirs to explain.
 _G.BBB_OnAddonCompartmentClick = function()
     pcall(function()
-        if BBB.OnSlashCommand then
-            BBB:OnSlashCommand("status")
-        else
+        if not BBB.OnSlashCommand then
             print(BBB.LIBS_MISSING_MESSAGE)
+            return
         end
+        local toggle = rawget(_G, "BBB_ToggleWindow")
+        if type(toggle) == "function" and toggle() then return end
+        BBB:OnSlashCommand("status")
     end)
 end
 
@@ -2514,13 +2524,20 @@ function BBB:WorkflowUndisplayableText(state)
     -- beside a blocked count would say one row twice.
     local unreadable = hidden - blocked
     if unreadable > 0 then
-        lines[#lines + 1] = BBB.FormatLabel("CMD_TASKS_UNDISPLAYABLE",
-            "%d row(s) need a newer addon version to display", unreadable)
+        lines[#lines + 1] = unreadable == 1
+            and BBB.FormatLabel("CMD_TASKS_UNDISPLAYABLE_ONE",
+                "%d row needs a newer addon version to display", unreadable)
+            or BBB.FormatLabel("CMD_TASKS_UNDISPLAYABLE",
+                "%d rows need a newer addon version to display", unreadable)
     end
     if blocked > 0 then
-        lines[#lines + 1] = BBB.FormatLabel("CMD_TASKS_BLOCKED",
-            "%d task(s) carry an action this addon version could not verify, so they"
-                .. " are not shown", blocked)
+        lines[#lines + 1] = blocked == 1
+            and BBB.FormatLabel("CMD_TASKS_BLOCKED_ONE",
+                "%d task carries an action this addon version could not verify, so it"
+                    .. " is not shown", blocked)
+            or BBB.FormatLabel("CMD_TASKS_BLOCKED",
+                "%d tasks carry an action this addon version could not verify, so they"
+                    .. " are not shown", blocked)
     end
     return lines
 end
@@ -2637,8 +2654,11 @@ function BBB:PrintWorkflowQueues()
         end
         local dropped = receipts and tonumber(receipts.overflow) or 0
         if dropped > 0 then
-            self:Print("  " .. BBB.FormatLabel("CMD_TASKS_RECEIPT_OVERFLOW",
-                "%d task receipt(s) were dropped because the queue was full", dropped))
+            self:Print("  " .. (dropped == 1
+                and BBB.FormatLabel("CMD_TASKS_RECEIPT_OVERFLOW_ONE",
+                    "%d task receipt was dropped because the queue was full", dropped)
+                or BBB.FormatLabel("CMD_TASKS_RECEIPT_OVERFLOW",
+                    "%d task receipts were dropped because the queue was full", dropped)))
         end
     else
         self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_RECEIPT_UNREADABLE",
@@ -2652,14 +2672,21 @@ function BBB:PrintWorkflowQueues()
             tonumber(ledger.capacity) or 0))
         local lost = tonumber(ledger.overflowLost) or 0
         if lost > 0 then
-            self:Print("  " .. BBB.FormatLabel("CMD_TASKS_LEDGER_OVERFLOW",
-                "%d row(s) were dropped because the queue was full", lost))
+            self:Print("  " .. (lost == 1
+                and BBB.FormatLabel("CMD_TASKS_LEDGER_OVERFLOW_ONE",
+                    "%d row was dropped because the queue was full", lost)
+                or BBB.FormatLabel("CMD_TASKS_LEDGER_OVERFLOW",
+                    "%d rows were dropped because the queue was full", lost)))
         end
         local unkeyable = tonumber(ledger.unkeyable) or 0
         if unkeyable > 0 then
-            self:Print("  " .. BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE",
-                "%d invoice(s) were seen but not recorded:"
-                .. " the game gives no server time", unkeyable))
+            self:Print("  " .. (unkeyable == 1
+                and BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE_ONE",
+                    "%d invoice was seen but not recorded:"
+                    .. " the game gives no server time", unkeyable)
+                or BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE",
+                    "%d invoices were seen but not recorded:"
+                    .. " the game gives no server time", unkeyable)))
         end
     else
         self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_LEDGER_UNREADABLE",

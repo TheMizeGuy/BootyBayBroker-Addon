@@ -149,8 +149,13 @@ end
 --   L2. A state WORD takes the state's hue on a panel or window ground only; inside a
 --       list row the word is `text.hi` and the glyph alone carries the hue, because
 --       `danger` on bg.row is 4.33:1 — enough for a glyph (3:1), not for small text.
+--
+-- EVERY GROUND IS OPAQUE, the window's included. It was drawn at 0.94, and the content
+-- well has no ground of its own, so the Blizzard window behind ours (the auction
+-- house's captions, its red close button) showed through every section; the contrast
+-- figures above were measured against the solid hex, which only an opaque ground is.
 local PALETTE = {
-    ["bg.window"]   = { hex = "#14161A", a = 0.94 },  -- window ground
+    ["bg.window"]   = { hex = "#14161A" },            -- window ground
     ["bg.panel"]    = { hex = "#1B1E24" },            -- section panels, sidebar
     ["bg.row"]      = { hex = "#22262E" },            -- list row, even
     ["bg.rowAlt"]   = { hex = "#1E222A" },            -- list row, odd

@@ -63,7 +63,9 @@ local SECTION_ID = "dashboard"
 local GAP = 8            -- between cards
 local PAD = 10           -- inside a card
 local HEADER_H = 26
-local KPI_H = 74
+local KPI_H = 74         -- a KPI tile at its shortest; taller where a sub wraps to 3
+local KPI_SUB_Y = 46     -- where a tile's sub line starts
+local KPI_SUB_PAD = 6    -- under the sub's last line
 local TITLE_H = 18
 local ROW_H = 20
 local LINE_H = 18
@@ -78,6 +80,9 @@ local TOP_ROWS = 5
 local TODO_ROWS = 5
 local CHAR_ROWS = 10
 local SCOPE_ROWS = 16
+-- The scope button and its picker at their narrowest; both grow to hold their names.
+local SCOPE_MIN_W = 150
+local POPUP_MIN_W = 180
 local TRIO_LINES = 4
 local TRIO_H = PAD + TITLE_H + 8 + TODO_ROWS * ROW_H + LINE_H + PAD
 -- Under this canvas width the page is one column: the KPIs go two by two and every
@@ -180,7 +185,7 @@ local TEXT = {
     end,
     statusTitle = function() return label("UI_DASH_STATUS_TITLE", "Prices and sync") end,
     prices = function() return label("UI_DASH_STATUS_PRICES", "Prices") end,
-    lastScan = function() return label("UI_DASH_STATUS_SCAN", "Last scan") end,
+    lastScan = function() return label("UI_DASH_STATUS_SCAN", "Your last scan") end,
     app = function() return label("UI_DASH_STATUS_APP", "Desktop app") end,
     taskList = function() return label("UI_DASH_STATUS_TASKS", "Task list") end,
     noneOpen = function() return label("UI_DASH_STATUS_NONE_OPEN", "none open") end,
@@ -208,15 +213,38 @@ local TEXT = {
     dash = function() return "—" end,
 }
 
+-- A count reads in its own number: "1 character", never "1 character(s)".
 local function charsText(n)
-    return BBB.FormatLabel("UI_DASH_KPI_CHARS", "%d character(s)", n)
+    if n == 1 then return BBB.FormatLabel("UI_DASH_KPI_CHARS_ONE", "%d character", n) end
+    return BBB.FormatLabel("UI_DASH_KPI_CHARS_MANY", "%d characters", n)
 end
 
--- A percentage change: one decimal, or two when one would round a real move to 0.0.
+-- The client's decimal mark: its DECIMAL_SEPERATOR (Blizzard's own spelling), else the
+-- locale table's, else ".". Read at call time, the way BBB.DigitGroupSeparator reads
+-- the grouping mark: a "." decimal beside a "." thousands mark (deDE, itIT, ptBR) read
+-- "+1.4%" as fourteen. A value carrying a digit, or none at all, is not a mark.
+local function decimalMark()
+    local mark = rawget(_G, "DECIMAL_SEPERATOR")
+    if type(mark) ~= "string" or mark == "" or #mark > 4 or mark:find("%d") then
+        mark = label("UI_DASH_DECIMAL_MARK", ".")
+    end
+    if type(mark) ~= "string" or mark == "" or #mark > 4 or mark:find("%d") then return "." end
+    return mark
+end
+
+-- A percentage change: one decimal, or two when one would round a real move to 0.0,
+-- written with the client's own decimal mark.
 local function pctText(pct)
     local magnitude = pct < 0 and -pct or pct
-    if magnitude > 0 and magnitude < 0.05 then return ("%+.2f%%"):format(pct) end
-    return ("%+.1f%%"):format(pct)
+    local text
+    if magnitude > 0 and magnitude < 0.05 then
+        text = ("%+.2f%%"):format(pct)
+    else
+        text = ("%+.1f%%"):format(pct)
+    end
+    local mark = decimalMark()
+    if mark ~= "." then text = text:gsub("%.", (mark:gsub("%%", "%%%%")), 1) end
+    return text
 end
 
 -- An amount inside a sentence, in plain text and short: "3g", "12g 50s" — the zero
@@ -272,7 +300,10 @@ local function unpricedText(n)
 end
 
 local function notHereText(n)
-    return BBB.FormatLabel("UI_DASH_VALUE_NOT_HERE_N", "%d character(s) not priced here", n)
+    if n == 1 then
+        return BBB.FormatLabel("UI_DASH_VALUE_NOT_HERE_N_ONE", "%d character not priced here", n)
+    end
+    return BBB.FormatLabel("UI_DASH_VALUE_NOT_HERE_N_MANY", "%d characters not priced here", n)
 end
 
 local function oldestText(age)
@@ -287,8 +318,10 @@ local function scopeMoreText(n)
     return BBB.FormatLabel("UI_DASH_SCOPE_MORE", "… %d more", n)
 end
 
+-- The roster's tail, in `/bbb characters`'s own words (Collectors.lua).
 local function moreText(n)
-    return BBB.FormatLabel("UI_DASH_ROSTER_MORE", "… and %d more character(s)", n)
+    if n == 1 then return BBB.FormatLabel("CMD_CHAR_MORE_ONE", "… and %d more character", n) end
+    return BBB.FormatLabel("CMD_CHAR_MORE_MANY", "… and %d more characters", n)
 end
 
 local function planText(sequence, deadline)
@@ -444,7 +477,15 @@ local function setValue(region, text)
     return setText(region, function() return text end)
 end
 
-local function textWidth(region)
+-- The width a label's text takes. With `at`, read with the label widened to `at` first
+-- and left there for the caller to size: a client may bound the reading by the label's
+-- own width, and a string read at the width the last layout gave it never reads wider
+-- than that, so whatever is sized from the reading could never grow.
+local function textWidth(region, at)
+    if at ~= nil and type(region) == "table" then
+        call(region, "SetWidth", at)
+        region._pw = at
+    end
     local ok, w = call(region, "GetStringWidth")
     if not ok or type(w) ~= "number" or w ~= w or w < 0 then return 0 end
     return w
@@ -532,6 +573,59 @@ local function goldMark(copper)
     if type(BBB.GroupDigits) == "function" then gold = BBB.GroupDigits(gold) end
     if copper < 0 then gold = "-" .. gold end
     return gold
+end
+
+-- A KPI figure, written so it fits its tile. The exact amount in table money where it
+-- fits; where it is wider than the tile (a Retail balance in the tens of millions,
+-- the change of an account at the gold cap), the whole gold alone — the same string
+-- cut after its gold coin, so the silver and copper are dropped, never rounded up —
+-- and the exact amount is the tile's hover. `layout` fits it once the tile has its
+-- width (fitFigure).
+local function wholeGoldOf(text)
+    if type(text) ~= "string" then return nil end
+    return text:match("^(.-UI%-GoldIcon.-|t)")
+end
+
+local function setFigure(tile, copper, signed, size)
+    if type(tile) ~= "table" then return end
+    local text = nil
+    if type(copper) == "number" then
+        text = signed and signedString(copper, size) or moneyString(copper, size)
+    end
+    tile.figureCopper = text and copper or nil
+    tile.figureSigned = signed and true or nil
+    tile.figureFull, tile.figureShort = text, wholeGoldOf(text)
+    tile.shortened = false
+    if text == nil then
+        setText(tile.figure, TEXT.dash)
+    else
+        setValue(tile.figure, text)
+    end
+end
+
+local function fitFigure(tile, width)
+    if type(tile) ~= "table" or tile.figureFull == nil then return end
+    setValue(tile.figure, tile.figureFull)
+    tile.shortened = false
+    if tile.figureShort ~= nil and tile.figureShort ~= tile.figureFull then
+        -- Read at twice the tile's room, then given the room: read at the room itself,
+        -- a client that bounds the reading by the label's width never finds the
+        -- figure wider than its tile.
+        local need = textWidth(tile.figure, 2 * width)
+        call(tile.figure, "SetWidth", width)
+        tile.figure._pw = width
+        if need > width then
+            setValue(tile.figure, tile.figureShort)
+            tile.shortened = true
+        end
+    end
+end
+
+-- The exact amount a shortened figure stands for, sized for a hover line.
+local function exactFigure(tile, size)
+    if type(tile) ~= "table" or not tile.shortened or tile.figureCopper == nil then return nil end
+    if tile.figureSigned then return signedString(tile.figureCopper, size) end
+    return moneyString(tile.figureCopper, size)
 end
 
 -- ── Dates ───────────────────────────────────────────────────────────────────
@@ -654,6 +748,30 @@ end
 
 -- ── The header ──────────────────────────────────────────────────────────────
 
+-- A character's name as a list shows it: " · realm" after it only where the list
+-- spans more than one realm. Beside a WoW Forever first-and-last name the realm is
+-- what ran a picker row and the table's name column out of room, and a realm every
+-- row shares tells the player nothing.
+local function sharesOneRealm(chars)
+    local realm = nil
+    for _, c in ipairs(chars or {}) do
+        if c.realm ~= nil then
+            if realm == nil then
+                realm = c.realm
+            elseif c.realm ~= realm then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function listedName(c, oneRealm)
+    local name = tostring(c.name or c.key)
+    if c.realm and not oneRealm then name = name .. " · " .. tostring(c.realm) end
+    return name
+end
+
 local function selectWindowSection(id)
     local win = view.window
     if type(win) ~= "table" or type(win.Select) ~= "function" then return false end
@@ -729,6 +847,17 @@ local function buildHeader(surface)
     return header
 end
 
+-- The picker hangs under the scope button with its right edge on the button's, and
+-- never past the page's left edge however wide its rows made it.
+local function placePopup(header)
+    local popup = header.popup
+    if popup == nil or header._scopeX == nil then return end
+    local popupW = popup.width or POPUP_MIN_W
+    local x = header._scopeX + (header._scopeW or SCOPE_MIN_W) - popupW
+    if x < 0 then x = 0 end
+    place(popup, view.surface, x, HEADER_H, popupW)
+end
+
 -- ── The KPI strip ───────────────────────────────────────────────────────────
 
 local function buildTile(surface, captionResolver)
@@ -739,10 +868,12 @@ local function buildTile(surface, captionResolver)
     place(tile.caption, tile, PAD, 8)
     tile.figure = newLabel(tile, "numLarge", "text.hi", "LEFT")
     place(tile.figure, tile, PAD, 24)
-    -- Two lines at most: a translated "since" line or a sentence saying why no figure
-    -- stands runs past one line of a quarter-width tile.
-    tile.sub = newLabel(tile, "small", "text.low", "LEFT", { wrap = true, maxLines = 2 })
-    place(tile.sub, tile, PAD, 46)
+    -- Three lines at most: a translated "since" line or a sentence saying why no figure
+    -- stands runs past one line of a quarter-width tile, and WoW Forever's value line
+    -- (its oldest price's age, then how many items no price reaches) past two in
+    -- German or Russian. The strip grows to the tallest sub it holds (`layout`).
+    tile.sub = newLabel(tile, "small", "text.low", "LEFT", { wrap = true, maxLines = 3 })
+    place(tile.sub, tile, PAD, KPI_SUB_Y)
     return tile
 end
 
@@ -866,14 +997,102 @@ local function buildFlowCard(surface)
     return card
 end
 
+-- A count with its thousands grouped the way every money column groups them.
+local function countText(n)
+    local text = tostring(math.floor(n))
+    if type(BBB.GroupDigits) == "function" then
+        local ok, grouped = pcall(BBB.GroupDigits, text)
+        if ok and type(grouped) == "string" then text = grouped end
+    end
+    return text
+end
+
+-- An item that was both sold and bought in the range: its Qty cell carries both
+-- counts, and its hover names which is which, in the Ledger's own kind words.
+local function topRowTooltip(row)
+    local sold, bought = row.soldQty or 0, row.boughtQty or 0
+    if sold <= 0 or bought <= 0 then return end
+    local tip = _G.GameTooltip
+    if type(tip) ~= "table" then return end
+    local owned = false
+    if type(tip.GetOwner) == "function" then
+        local ok, owner = pcall(tip.GetOwner, tip)
+        owned = ok and owner == row.item
+    end
+    if not owned then
+        if type(tip.SetOwner) ~= "function" then return end
+        pcall(tip.SetOwner, tip, row.item, "ANCHOR_RIGHT")
+    end
+    tipLine(tip, KIND_TEXT.sale_invoice_observed(), countText(sold))
+    tipLine(tip, KIND_TEXT.purchase_observed(), countText(bought))
+    if type(tip.Show) == "function" then pcall(tip.Show, tip) end
+end
+
+-- Whether a character key is the character playing, read off the painted model.
+local function isPlaying(key)
+    local model = view.model
+    for _, c in ipairs(type(model) == "table" and model.characters or {}) do
+        if c.key == key then return c.current == true end
+    end
+    return false
+end
+
+-- A trade row's press: the Ledger, drilled into that item. The Ledger holds only the
+-- character playing's rows, so only a row of theirs opens it (another character's
+-- row names its character on its hover instead, and the press stays here). The
+-- drill key is the Ledger's own (Ledger.lua `itemKeyOf`): the item's name, else its id.
+local function openLedgerOn(itemName, itemId)
+    if not selectWindowSection("ledger") then return false end
+    local key = itemName
+    if (type(key) ~= "string" or key == "") and itemId ~= nil then key = "i:" .. tostring(itemId) end
+    if key ~= nil and type(BBB.SetLedgerItem) == "function" then
+        pcall(BBB.SetLedgerItem, BBB, key)
+    end
+    return true
+end
+
+-- The hover line naming another character's row (its name off disk, escaped).
+local function otherCharacterLine(item, key)
+    if key == nil or isPlaying(key) or type(BBB.SafeEcho) ~= "function" then return end
+    local name = nil
+    local model = view.model
+    for _, c in ipairs(type(model) == "table" and model.characters or {}) do
+        if c.key == key then name = c.name or c.key end
+    end
+    name = name and BBB.SafeEcho(tostring(name), 64) or nil
+    if type(name) ~= "string" then return end
+    local tip = _G.GameTooltip
+    if type(tip) ~= "table" then return end
+    local owned = false
+    if type(tip.GetOwner) == "function" then
+        local ok, owner = pcall(tip.GetOwner, tip)
+        owned = ok and owner == item
+    end
+    if not owned then
+        if type(tip.SetOwner) ~= "function" then return end
+        pcall(tip.SetOwner, tip, item, "ANCHOR_RIGHT")
+    end
+    tipLine(tip, TEXT.colCharacter(), name)
+    if type(tip.Show) == "function" then pcall(tip.Show, tip) end
+end
+
 local function buildTopCard(surface)
     local card = newCard(surface, TEXT.topTitle)
     if card == nil then return nil end
     card.rows = {}
     for i = 1, TOP_ROWS do
         local row = {}
+        -- The Ledger drilled into the item, where the character playing traded it
+        -- (only their own rows carry the item's name into the model).
         row.item = UI.ItemCell(card, { size = 16, width = 160, height = ROW_H,
-            onClick = function() selectWindowSection("ledger") end })
+            onClick = function()
+                local top = row.top
+                if top == nil or top.itemName == nil then return end
+                openLedgerOn(top.itemName, top.itemId)
+            end })
+        if row.item ~= nil then
+            call(row.item, "HookScript", "OnEnter", function() topRowTooltip(row) end)
+        end
         row.qty = newLabel(card, "num", "text.mid", "RIGHT", { width = 44 })
         row.value = newLabel(card, "num", "text.hi", "RIGHT", { width = 120 })
         card.rows[i] = row
@@ -921,7 +1140,16 @@ local function buildRecentCard(surface)
         paint(row.stripe, themeColor(i % 2 == 0 and "bg.rowAlt" or "bg.row"))
         row.when = newLabel(card, "small", "text.mid", "LEFT", { width = 72 })
         row.item = UI.ItemCell(card, { size = 16, width = 200, height = ROW_H,
-            onClick = function() selectWindowSection("ledger") end })
+            onClick = function()
+                local entry = row.entry
+                if entry == nil or not isPlaying(entry.character) then return end
+                openLedgerOn(entry.itemName, entry.itemId)
+            end })
+        if row.item ~= nil then
+            call(row.item, "HookScript", "OnEnter", function(self)
+                if row.entry ~= nil then otherCharacterLine(self, row.entry.character) end
+            end)
+        end
         row.kind = newLabel(card, "small", "text.mid", "LEFT", { width = 90 })
         row.qty = newLabel(card, "num", "text.mid", "RIGHT", { width = 40 })
         row.amount = newLabel(card, "num", "text.hi", "RIGHT", { width = 120 })
@@ -941,7 +1169,9 @@ local function buildLines(card, count, valueFont, wrapValues)
     card.lines = {}
     for i = 1, count do
         local line = {
-            name = newLabel(card, "body", "text.mid", "LEFT"),
+            -- A name folds to a second line rather than being cut where a translation
+            -- is longer than the room its value leaves ("Настольное приложение").
+            name = newLabel(card, "body", "text.mid", "LEFT", { wrap = true, maxLines = 2 }),
             value = newLabel(card, valueFont or "num", "text.hi", "RIGHT",
                 wrapValues and { wrap = true, maxLines = 2 } or nil),
         }
@@ -1031,9 +1261,20 @@ end
 
 -- ── Painting ────────────────────────────────────────────────────────────────
 
--- Defined with the layout below: the gold chart re-lays its own card once its axis
--- marks are written, because the axis column is as wide as the widest of them.
-local layoutGold
+-- Defined with the layout below: each chart re-lays its own card once its scale
+-- marks are written, because the scale column is as wide as the widest of them.
+local layoutGold, layoutFlow
+
+-- One of the flow chart's two scale marks, the largest bar each way: whole gold, or
+-- silver and copper for a range whose trading never reached a gold (a 35s sale drew
+-- a "0g" mark over a bar standing its full height).
+local function flowMark(copper)
+    local magnitude = copper < 0 and -copper or copper
+    if magnitude >= 10000 then return goldMark(copper) end
+    local text = plainMoney(magnitude)
+    if text == nil then return nil end
+    return (copper < 0 and "-" or "") .. text
+end
 
 -- The ticks one chart's time axis carries: `{ index, text }` with index 0-based into
 -- the drawn buckets. Hours: every 1, 2, 3, 4, 6 or 12 hours on the player's own clock
@@ -1096,12 +1337,13 @@ end
 -- centred on its bucket, pulled inside the plot at either end, and one that would
 -- touch the label before it left out. Measured by its own text, not by the widget
 -- box, so a short date at the left edge does not crowd out the next midnight.
--- Answers how many labels were placed.
-local function placeTimeLabels(card, labels, series, n, left, top, width)
+-- `ticks`, where the caller has its own (a week of day bars names each bar), replaces
+-- the round times. Answers how many labels were placed.
+local function placeTimeLabels(card, labels, series, n, left, top, width, ticks)
     for i = 1, #labels do setText(labels[i], nil) end
     if n < 1 or width <= 0 then return 0 end
     local colW = width / n
-    local ticks = timeTicks(series, n, math.max(2, math.floor(width / 90) + 1))
+    ticks = ticks or timeTicks(series, n, math.max(2, math.floor(width / 90) + 1))
     local used, lastRight = 0, nil
     for _, tick in ipairs(ticks) do
         local xl = labels[used + 1]
@@ -1113,7 +1355,9 @@ local function placeTimeLabels(card, labels, series, n, left, top, width)
         local lo, hi, x, justify = center - w / 2, center + w / 2, center - 40, "CENTER"
         if lo < left then
             lo, hi, x, justify = left, left + w, left, "LEFT"
-        elseif hi > left + width then
+        elseif hi > left + width or center + 40 > left + width + PAD then
+            -- Pulled in where the text would leave the plot, or where its 80-unit
+            -- box would leave the card (a label centred on a short last bar).
             lo, hi, x, justify = left + width - w, left + width, left + width - 80, "RIGHT"
         end
         if lastRight == nil or lo >= lastRight + 8 then
@@ -1215,11 +1459,7 @@ local function paintKpis(model)
 
     -- Gold now.
     if tiles.gold then
-        if type(gold.now) == "number" then
-            setMoney(tiles.gold.figure, gold.now, big)
-        else
-            setText(tiles.gold.figure, TEXT.dash)
-        end
+        setFigure(tiles.gold, gold.now, false, big)
         -- Gold now counts the mailbox's gold too, so the tile says how much of it is
         -- there: the Characters table beside it keeps the two in separate columns.
         local mail = gold.state ~= "error" and tonumber(gold.mail) or 0
@@ -1247,7 +1487,7 @@ local function paintKpis(model)
     -- The change over the range.
     if tiles.change then
         if type(gold.change) == "number" then
-            setSigned(tiles.change.figure, gold.change, big)
+            setFigure(tiles.change, gold.change, true, big)
             local day = gold.startBucket and bucketStamp(gold.series, gold.startBucket) or nil
             if day and type(gold.pct) == "number" then
                 setValue(tiles.change.sub, sinceText(pctText(gold.pct), day))
@@ -1257,7 +1497,7 @@ local function paintKpis(model)
                 setText(tiles.change.sub, nil)
             end
         else
-            setText(tiles.change.figure, TEXT.dash)
+            setFigure(tiles.change, nil)
             setText(tiles.change.sub, gold.state == "error" and TEXT.unreadable or TEXT.noHistory)
         end
     end
@@ -1267,17 +1507,17 @@ local function paintKpis(model)
     if tiles.profit then
         local reason = ledgerReason(ledger)
         if reason == nil and type(ledger.net) == "number" then
-            setSigned(tiles.profit.figure, ledger.net, big)
+            setFigure(tiles.profit, ledger.net, true, big)
             setValue(tiles.profit.sub, tradesText(ledger.soldCount or 0, ledger.boughtCount or 0))
         else
-            setText(tiles.profit.figure, TEXT.dash)
+            setFigure(tiles.profit, nil)
             setText(tiles.profit.sub, reason)
         end
     end
     -- The item value, with its source and age, or the sentence saying why not.
     if tiles.value then
         if items.state == "ok" and type(items.total) == "number" then
-            setMoney(tiles.value.figure, items.total, big)
+            setFigure(tiles.value, items.total, false, big)
             local parts = {}
             parts[#parts + 1] = valueAgeText(items)
             local unpriced = tonumber(items.unpriced) or 0
@@ -1286,7 +1526,7 @@ local function paintKpis(model)
             if notHere > 0 then parts[#parts + 1] = notHereText(notHere) end
             setValue(tiles.value.sub, #parts > 0 and table.concat(parts, " · ") or nil)
         else
-            setText(tiles.value.figure, TEXT.dash)
+            setFigure(tiles.value, nil)
             setText(tiles.value.sub, valueReason(items))
         end
     end
@@ -1492,8 +1732,15 @@ local function paintFlow(model)
         setText(card.feesValue, TEXT.dash)
     end
     if plot == nil then return end
+    -- THE MARKS FIRST, then the geometry, the gold chart's order: the scale column is
+    -- as wide as its wider mark ("-194,318g" was cut in a fixed 44), so the plot beside
+    -- it cannot be sized until they are written.
+    local drawable = reason == nil and n > 0 and (maxUp > 0 or maxDown > 0)
+    setValue(card.markUp, (drawable and maxUp > 0) and flowMark(maxUp) or nil)
+    setValue(card.markDown, (drawable and maxDown > 0) and flowMark(-maxDown) or nil)
+    if card._pw then layoutFlow(card, card._pw) end
     local width, height = plot._pw or 0, plot._ph or FLOW_PLOT_H
-    if reason ~= nil or n == 0 or (maxUp == 0 and maxDown == 0) or width <= 0 then
+    if not drawable or width <= 0 then
         for i = 1, FLOW_BARS do show(plot.up[i], false); show(plot.down[i], false) end
         show(plot.zero, false)
         setText(card.markUp, nil)
@@ -1518,13 +1765,28 @@ local function paintFlow(model)
     place(plot.zero, plot, 0, zeroY, width, 1)
     show(plot.zero, true)
     record.zeroY = zeroY
-    local slot = width / n
-    local barW = math.max(1, math.floor(slot * 0.7))
+    -- EACH BAR STANDS OVER THE TIME IT HOLDS: a bar is a block of the player's own
+    -- clock (Dashboard.lua's ledgerBlock), so the range's two ends are part-blocks,
+    -- and a bar's slot is its share of the range's buckets rather than an even share
+    -- of the bars. The round-time labels under the plot then fall on bar edges.
+    local per = tonumber(flow.per) or 1
+    local buckets = tonumber(flow.buckets) or n * per
+    if buckets < 1 then buckets = n end
+    local colW = width / buckets
+    local first = flow.starts and flow.starts[1] or 0
+    local edges = record.edges or {}
+    record.edges = edges
     local shown = 0
     for i = 1, FLOW_BARS do
         local up, down = plot.up[i], plot.down[i]
         if i <= n then
-            local x = (i - 1) * slot + (slot - barW) / 2
+            local span = (flow.spans and flow.spans[i]) or per
+            local offset = (flow.starts and flow.starts[i] or (first + (i - 1) * per)) - first
+            local slotW = span * colW
+            local barW = math.max(1, math.floor(slotW * 0.7))
+            local x = offset * colW + (slotW - barW) / 2
+            edges[i] = edges[i] or {}
+            edges[i].x, edges[i].w = offset * colW, slotW
             local s = sales[i] or 0
             if s > 0 and maxUp > 0 then
                 local h = math.max(1, s / maxUp * upRoom)
@@ -1553,16 +1815,28 @@ local function paintFlow(model)
         end
     end
     record.shown = shown
-    record.slot = slot
-    setValue(card.markUp, maxUp > 0 and goldMark(maxUp) or nil)
-    setValue(card.markDown, maxDown > 0 and goldMark(-maxDown) or nil)
+    record.slot = width / n
+    record.columnWidth = colW
     -- The bars partition the range in time, so the gold chart's round times stand
-    -- under them at their own instants, whatever each bar spans.
-    local per = tonumber(flow.per) or 1
-    local axis = { seconds = flow.seconds, firstBucket = flow.starts and flow.starts[1],
-        labelUtc = flow.labelUtc }
-    record.labels = placeTimeLabels(card, card.xlabels, axis, tonumber(flow.buckets) or n * per,
-        card._plotLeft or 0, (card._plotTop or 0) + height + 3, width)
+    -- under them at their own instants, whatever each bar spans — except a week of
+    -- day bars, where each date names the bar that IS that date, under its middle (a
+    -- part-day end of under half a day goes unnamed rather than crowd its neighbour).
+    local axis = { seconds = flow.seconds, firstBucket = first, labelUtc = flow.labelUtc }
+    local seconds = tonumber(flow.seconds) or 0
+    local ticks = nil
+    if per * seconds >= 86400 and seconds < 86400 then
+        ticks = {}
+        for i = 1, n do
+            local span = (flow.spans and flow.spans[i]) or per
+            if span * seconds >= 43200 then
+                local offset = flow.starts[i] - first
+                ticks[#ticks + 1] = { index = offset + span / 2 - 0.5,
+                    text = shortDate(flow.starts[i] * seconds, false) }
+            end
+        end
+    end
+    record.labels = placeTimeLabels(card, card.xlabels, axis, buckets,
+        card._plotLeft or 0, (card._plotTop or 0) + height + 3, width, ticks)
 end
 
 local function kindText(row)
@@ -1593,10 +1867,21 @@ local function paintTop(model)
                 pcall(row.item.SetItem, row.item, item.itemId)
                 show(row.item, true)
             end
-            local qty = (item.soldQty or 0) > 0 and item.soldQty or item.boughtQty
-            setValue(row.qty, (qty and qty > 0) and ("x" .. math.floor(qty)) or nil)
+            -- Sold and bought, both where both happened: one alone beside a net that
+            -- came from the other ("Thorium Bar x2  -181,834g" after buying 1,005)
+            -- misread the row. Sold first, as the Ledger's kind words on the hover say.
+            local sold, bought = item.soldQty or 0, item.boughtQty or 0
+            row.soldQty, row.boughtQty, row.top = sold, bought, item
+            local qty = nil
+            if sold > 0 and bought > 0 then
+                qty = countText(sold) .. " / " .. countText(bought)
+            elseif sold > 0 or bought > 0 then
+                qty = "x" .. countText(sold > 0 and sold or bought)
+            end
+            setValue(row.qty, qty)
             setSigned(row.value, item.net or 0, numberSize("num"))
         else
+            row.soldQty, row.boughtQty, row.top = nil, nil, nil
             show(row.item, false)
             setText(row.qty, nil)
             setText(row.value, nil)
@@ -1621,6 +1906,7 @@ local function paintRecent(model)
         for _, region in ipairs({ row.when, row.kind, row.qty, row.amount, row.stripe }) do
             show(region, entry ~= nil)
         end
+        row.entry = entry
         if entry ~= nil then
             shown = shown + 1
             setValue(row.when, whenText(entry.at, model.now))
@@ -1797,6 +2083,7 @@ local function paintChars(model)
     local shown = 0
     local sumGold, sumMail, sumItems = 0, 0, 0
     local anyMail = false
+    local oneRealm = sharesOneRealm(chars)
     for i = 1, CHAR_ROWS do
         local row = card.rows[i]
         local c = chars[i]
@@ -1804,9 +2091,7 @@ local function paintChars(model)
         show(row.name, row.used)
         if c ~= nil then
             shown = shown + 1
-            local name = c.name or c.key
-            if c.realm then name = tostring(name) .. " · " .. tostring(c.realm) end
-            setUntrusted(row.name, name)
+            setUntrusted(row.name, listedName(c, oneRealm))
             if type(c.gold) == "number" then setMoney(row.gold, c.gold, num) else setText(row.gold, TEXT.dash) end
             if type(c.mail) == "number" then
                 setMoney(row.mail, c.mail, num)
@@ -1923,7 +2208,16 @@ end
 local function layoutTop(card, width)
     local inner = width - 2 * PAD
     local valueW = moneyColumn() + 10
+    -- As wide as the widest count it holds ("200 / 1,005"), never under 44 and never
+    -- over a quarter of the card, so the item names keep the most of it. Each count
+    -- is read at that quarter, not at the width the last layout gave it (textWidth).
+    local most = math.max(44, math.floor(inner / 4))
     local qtyW = 44
+    for i = 1, TOP_ROWS do
+        local w = math.ceil(textWidth(card.rows[i].qty, most)) + 4
+        if w > qtyW then qtyW = w end
+    end
+    qtyW = math.min(qtyW, most)
     local nameW = inner - valueW - qtyW - 8
     local y = PAD + TITLE_H + 8
     for i = 1, TOP_ROWS do
@@ -1940,8 +2234,19 @@ local function layoutTop(card, width)
     place(card.note, card, PAD, PAIR_H - PAD - 2 * LINE_H, inner)
 end
 
-local function layoutFlow(card, width)
-    local markW = 44
+layoutFlow = function(card, width)
+    -- The scale column is as wide as its wider mark, measured after the marks are in
+    -- (the way the gold chart's axis is), never under 44 and never over a third of
+    -- the card. Each mark is read at that third, not at the width the last layout
+    -- gave it (textWidth).
+    local most = math.floor(width / 3)
+    local markW = 0
+    for _, mark in ipairs({ card.markUp, card.markDown }) do
+        local w = textWidth(mark, most)
+        if w > markW then markW = w end
+    end
+    markW = math.min(math.max(44, math.ceil(markW) + 2), most)
+    card._markW = markW
     local plotLeft = PAD + markW + 4
     local plotW = width - plotLeft - PAD
     local plotTop = PAD + TITLE_H + 6
@@ -1968,13 +2273,22 @@ end
 
 layoutGold = function(card, width)
     -- The axis column is as wide as its widest mark, measured after the marks are in.
+    -- Each mark is read at the card's width, not at the width the last layout gave it
+    -- (textWidth), and then given the column's, the width paintGold places it at.
+    local marks = card.plot and card.plot.marks or {}
     local axisW = 0
     for i = 1, GRID_LINES do
-        local w = textWidth(card.plot and card.plot.marks[i])
+        local w = textWidth(marks[i], width)
         if w > axisW then axisW = w end
     end
     axisW = math.max(40, math.ceil(axisW) + 8)
     card._axisW = axisW
+    for i = 1, GRID_LINES do
+        if marks[i] ~= nil then
+            call(marks[i], "SetWidth", axisW - 6)
+            marks[i]._pw = axisW - 6
+        end
+    end
     local plotLeft = PAD + axisW
     local plotW = width - plotLeft - PAD
     local plotTop = PAD + TITLE_H + 6
@@ -1989,7 +2303,17 @@ local function layoutRecent(card, width, narrow)
     local whenW, kindW, qtyW = 72, narrow and 76 or 110, 40
     local amountW = moneyColumn() + 10
     local itemW = inner - whenW - kindW - qtyW - amountW - 16
-    if card.open then place(card.open, card, width - PAD - 96, PAD - 2, 96, 20) end
+    if card.open then
+        -- As wide as its caption and a little room, measured at up to half the card:
+        -- a fixed 96 cut "Kassenbuch öffnen" in the middle of a word.
+        local most = math.floor(inner / 2)
+        call(card.open.text, "SetWidth", most)
+        card.open.text._pw = most
+        local openW = math.min(most, math.max(96, math.ceil(textWidth(card.open.text)) + 12))
+        place(card.open, card, width - PAD - openW, PAD - 2, openW, 20)
+        call(card.open.text, "SetWidth", openW - 4)
+        card.open.text._pw = openW - 4
+    end
     local headY = PAD + TITLE_H + 6
     local x = PAD
     local cols = {
@@ -2022,17 +2346,39 @@ local function layoutRecent(card, width, narrow)
     return y + PAD
 end
 
+-- The widest a line's value may take; a wrapping value (a price's source and age)
+-- folds at it, and a short one (a count, one money figure) takes only its own width.
+local LINE_VALUE_SHARE = 0.62
+local NAME_MIN_W = 40
+
 local function layoutLines(card, width)
     local inner = width - 2 * PAD
+    local share = math.floor(inner * LINE_VALUE_SHARE)
     local y = PAD + TITLE_H + 8
     for i = 1, #card.lines do
         local line = card.lines[i]
-        local valueW = math.floor(inner * 0.62)
+        -- A short name ("Prices") leaves its value more than the share: the rest of the
+        -- line, so a price's age reads on one line where it fits on one.
+        call(line.name, "SetWidth", inner)
+        line.name._pw = inner
+        -- Never the whole line: the name keeps a width of its own even beside a long
+        -- value or none (a width of 0 is no bound at all to the client).
+        local cap = math.min(inner - NAME_MIN_W - 4,
+            math.max(share, inner - math.ceil(textWidth(line.name)) - 4))
+        -- THE VALUE IS MEASURED, AND THE NAME TAKES THE REST: a fixed share left a
+        -- translated name ("Verkauft im Zeitraum", "Настольное приложение") cut at 72
+        -- units beside a one-digit count with 150 units free. Measured at the cap, so
+        -- a client that bounds the reading by the region's own width still answers
+        -- the whole string up to it.
+        call(line.value, "SetWidth", cap)
+        line.value._pw = cap
+        local need = math.ceil(textWidth(line.value))
+        local valueW = need > 0 and math.min(cap, need + 2) or share
         place(line.name, card, PAD, y + 1, inner - valueW - 4)
         place(line.value, card, PAD + inner - valueW, y, valueW)
-        -- A value that wrapped pushes the next line down by the height it drew past
-        -- one line; a one-line value keeps the card's steady rhythm.
-        local drawn = textHeight(line.value)
+        -- A value or a name that wrapped pushes the next line down by the height it
+        -- drew past one line; one-line pairs keep the card's steady rhythm.
+        local drawn = math.max(textHeight(line.value), textHeight(line.name))
         y = y + LINE_H + ((drawn > LINE_H) and (math.ceil(drawn) - LINE_H + 4) or 0)
     end
     place(card.empty, card, PAD, PAD + TITLE_H + 8, inner)
@@ -2125,17 +2471,36 @@ local function layout()
     if header ~= nil then
         place(header, surface, 0, y, width, HEADER_H)
         place(header.title, header, 0, 4)
+        local chipW, chipsW = {}, 0
+        for i = 1, #RANGES do
+            local chip = header.chips[i]
+            if chip then
+                chipW[i] = math.max(44, math.ceil(textWidth(chip.text)) + 16)
+                chipsW = chipsW + chipW[i] + 2
+            end
+        end
         local x = width
         if header.scope then
-            x = x - 150
-            place(header.scope, header, x, 2, 150, 22)
-            if header.popup then place(header.popup, surface, x - 30, HEADER_H, 180) end
+            -- As wide as the name it carries (a WoW Forever first-and-last name), up
+            -- to the room the title and the chips leave, never under 150. The name is
+            -- read at that room: read at the width the last layout gave it, a client
+            -- that bounds the reading by the label's width never grows the button.
+            local room = width - math.ceil(textWidth(header.title)) - 12 - chipsW - 10
+            local need = math.ceil(textWidth(header.scope.text,
+                math.max(SCOPE_MIN_W, room) - 18)) + 18
+            local scopeW = math.max(SCOPE_MIN_W, math.min(need, room))
+            x = x - scopeW
+            place(header.scope, header, x, 2, scopeW, 22)
+            call(header.scope.text, "SetWidth", scopeW - 18)
+            header.scope.text._pw = scopeW - 18
+            header._scopeX, header._scopeW = x, scopeW
+            placePopup(header)
         end
         x = x - 10
         for i = #RANGES, 1, -1 do
             local chip = header.chips[i]
             if chip then
-                local w = math.max(44, math.ceil(textWidth(chip.text)) + 16)
+                local w = chipW[i]
                 x = x - w
                 place(chip, header, x, 2, w, 22)
                 call(chip.text, "SetWidth", w)
@@ -2150,17 +2515,35 @@ local function layout()
     local order = { tiles.gold, tiles.change, tiles.profit, tiles.value }
     local perRow = narrow and 2 or 4
     local tileW = math.floor((width - (perRow - 1) * GAP) / perRow)
+    -- The widths first, then the height: every tile stands as tall as the tallest sub
+    -- in the strip needs, never under KPI_H, so a third wrapped line is drawn rather
+    -- than cut and the four tiles keep one height.
+    local kpiH = KPI_H
+    for _, tile in ipairs(order) do
+        if tile then
+            call(tile.figure, "SetWidth", tileW - 2 * PAD)
+            fitFigure(tile, tileW - 2 * PAD)
+            call(tile.sub, "SetWidth", tileW - 2 * PAD)
+            call(tile.caption, "SetWidth", tileW - 2 * PAD)
+            -- Never past the sub's own three-line cap: a longer sentence is cut there
+            -- (with its ellipsis) rather than growing the strip without end.
+            local okLine, lineH = call(tile.sub, "GetLineHeight")
+            if not okLine or type(lineH) ~= "number" or lineH <= 0 then lineH = 13 end
+            -- Two lines are what KPI_H was drawn for; only a third grows the strip.
+            local subH = math.min(textHeight(tile.sub), 3 * lineH)
+            if subH > 2 * lineH + 0.5 then
+                local need = math.ceil(KPI_SUB_Y + subH + KPI_SUB_PAD)
+                if need > kpiH then kpiH = need end
+            end
+        end
+    end
     for i, tile in ipairs(order) do
         local col = (i - 1) % perRow
         local rowIndex = math.floor((i - 1) / perRow)
-        place(tile, surface, col * (tileW + GAP), y + rowIndex * (KPI_H + GAP), tileW, KPI_H)
-        if tile then
-            call(tile.figure, "SetWidth", tileW - 2 * PAD)
-            call(tile.sub, "SetWidth", tileW - 2 * PAD)
-            call(tile.caption, "SetWidth", tileW - 2 * PAD)
-        end
+        place(tile, surface, col * (tileW + GAP), y + rowIndex * (kpiH + GAP), tileW, kpiH)
     end
-    y = y + (narrow and 2 or 1) * (KPI_H + GAP)
+    view.kpiHeight = kpiH
+    y = y + (narrow and 2 or 1) * (kpiH + GAP)
 
     -- The gold chart, the whole width.
     if view.gold then
@@ -2301,17 +2684,38 @@ local function hoverGold(index)
     setValue(card.readout, (stamp and (stamp .. "   ") or "") .. (money or ""))
 end
 
+-- What one flow bar covers, in the hover's words: an hour or a day bucket by its own
+-- stamp, a day bar by its date, a quarter-day bar by its date and its two clock
+-- times ("Sep 02 06:00–12:00"), a part-block by the hours it actually holds.
+local function flowStamp(flow, index)
+    local start = flow.starts and flow.starts[index]
+    if start == nil then return nil end
+    local seconds = tonumber(flow.seconds) or 0
+    local per = tonumber(flow.per) or 1
+    local span = (flow.spans and flow.spans[index]) or per
+    if per <= 1 or seconds <= 0 or seconds >= 86400 then return bucketStamp(flow, start) end
+    local from = start * seconds
+    local day = shortDate(from, false)
+    if per * seconds >= 86400 then return day end
+    local a, b = clock(from), clock(from + span * seconds)
+    if day and a and b then return day .. " " .. a .. "–" .. b end
+    return bucketStamp(flow, start)
+end
+
 local function hoverFlow(index)
     local card = view.flow
     local record = view.plots.flow
     local flow = record.series
     if card == nil or type(flow) ~= "table" then return end
     local plot = card.plot
+    local edge = record.edges and record.edges[index]
     local slot = record.slot or 1
+    local x, w = (index - 1) * slot, slot
+    if edge ~= nil then x, w = edge.x, edge.w end
     view.hover = { chart = "flow", index = index }
-    place(plot.cursor, plot, math.floor((index - 1) * slot), 0, math.max(1, math.floor(slot)), plot._ph or FLOW_PLOT_H)
+    place(plot.cursor, plot, math.floor(x), 0, math.max(1, math.floor(w)), plot._ph or FLOW_PLOT_H)
     show(plot.cursor, true)
-    local stamp = flow.starts and flow.starts[index] and bucketStamp(flow, flow.starts[index]) or nil
+    local stamp = flowStamp(flow, index)
     local size = numberSize("small")
     local up = signedString(flow.sales[index] or 0, size)
     local down = signedString(-(flow.spent[index] or 0), size)
@@ -2339,8 +2743,19 @@ local function hoverTick(frame, elapsed)
         local record = view.plots.flow
         local slot = record.slot
         if type(slot) ~= "number" or slot <= 0 or (record.points or 0) <= 0 then return end
-        local index = math.floor(x / slot) + 1
-        if index < 1 or index > record.points then return end
+        -- The bar whose slot the cursor is over: slots are each bar's share of the
+        -- range's time, so they are uneven where the range ends in part-blocks.
+        local index = nil
+        local edges = record.edges
+        if type(edges) == "table" and edges[1] ~= nil then
+            for i = 1, record.points do
+                local edge = edges[i]
+                if edge and x >= edge.x and x < edge.x + edge.w then index = i break end
+            end
+        else
+            index = math.floor(x / slot) + 1
+        end
+        if index == nil or index < 1 or index > record.points then return end
         if view.hover and view.hover.chart == "flow" and view.hover.index == index then return end
         hoverFlow(index)
     end
@@ -2361,11 +2776,19 @@ end
 
 -- ── Tooltips ────────────────────────────────────────────────────────────────
 
+-- A tile whose figure was cut to its whole gold: the exact amount on the hover.
+local function figureTooltip(tip, tile, caption)
+    local exact = exactFigure(tile, numberSize("small"))
+    if exact == nil then return false end
+    tipLine(tip, caption(), exact)
+    return true
+end
+
 local function goldTooltip(tip)
     local model = view.model
     if type(model) ~= "table" then return false end
-    tipLine(tip, TEXT.kpiGold())
     local size = numberSize("small")
+    tipLine(tip, TEXT.kpiGold(), exactFigure(view.tiles and view.tiles.gold, size))
     for _, c in ipairs(model.characters or {}) do
         if type(c.gold) == "number" then
             local name = BBB.SafeEcho and BBB.SafeEcho(c.name or c.key, 64) or nil
@@ -2386,8 +2809,8 @@ local function valueTooltip(tip)
     local model = view.model
     local items = type(model) == "table" and model.items or nil
     if type(items) ~= "table" or items.state ~= "ok" then return false end
-    tipLine(tip, TEXT.kpiValue())
     local size = numberSize("small")
+    tipLine(tip, TEXT.kpiValue(), exactFigure(view.tiles and view.tiles.value, size))
     for _, part in ipairs({ "bags", "bank", "auctions", "mail" }) do
         local info = items.parts and items.parts[part]
         if info ~= nil then
@@ -2552,6 +2975,12 @@ local function buildSection(container, win)
     }
     hookTooltip(view.tiles.gold, goldTooltip)
     hookTooltip(view.tiles.value, valueTooltip)
+    hookTooltip(view.tiles.change, function(tip)
+        return figureTooltip(tip, view.tiles.change, TEXT.kpiChange)
+    end)
+    hookTooltip(view.tiles.profit, function(tip)
+        return figureTooltip(tip, view.tiles.profit, TEXT.kpiProfit)
+    end)
     view.gold = buildGoldCard(surface)
     view.flow = buildFlowCard(surface)
     view.top = buildTopCard(surface)
@@ -2593,6 +3022,13 @@ local function buildSection(container, win)
         view.heardHeight = (h and h > 0 and h == h) and h or nil
         BBB:ScheduleDashboardRefresh("resize", RESIZE_DEBOUNCE, true)
     end)
+    -- The picker is a transient dropdown: the page going out of sight (the window
+    -- closed, whether or not the shell also deactivates the section) closes it, so a
+    -- reopened window does not come back with it hanging over the tiles.
+    call(container, "HookScript", "OnHide", function()
+        local popup = view.header and view.header.popup
+        if popup then call(popup, "Hide") end
+    end)
     if type(UI.OnThemeChange) == "function" then pcall(UI.OnThemeChange, themeListener) end
     return true
 end
@@ -2626,8 +3062,8 @@ local function armRetraction(model)
     if container == nil then return end
     local items = type(model.items) == "table" and model.items or {}
     if items.state == "ok" and type(UI.ArmPriceRetraction) == "function" then
-        -- Armed only where a window can close: an open-ended source (WoW Forever's
-        -- continuous delivery) has no deadline and arms nothing.
+        -- A window that can close arms its deadline; an open-ended source (WoW
+        -- Forever's continuous delivery) arms the coarse tick, so its ages move.
         local ok, armed = pcall(UI.ArmPriceRetraction, container,
             function() BBB:RefreshDashboardView() end)
         view.retractionArmed = ok and armed == true
@@ -2637,6 +3073,40 @@ local function armRetraction(model)
         end
         view.retractionArmed = false
     end
+end
+
+-- Defined with the notices below.
+local notice
+
+-- The task list's own deadline: the To do card names the list "good until" its
+-- expiry and counts the Tasks section's ready rows, and both are wrong the moment it
+-- passes. One timer per plan, armed at its expiry, never a poll: the page repaints
+-- through the same notice a recorded balance takes (hidden, it waits for its next
+-- showing).
+local function armPlanExpiry(model)
+    local todo = type(model.todo) == "table" and model.todo or {}
+    local plan = type(todo.plan) == "table" and todo.plan or {}
+    local at = tonumber(plan.expiresAt)
+    local timer = _G.C_Timer
+    if plan.status ~= "active" or at == nil or type(timer) ~= "table"
+        or type(timer.After) ~= "function" then
+        return false
+    end
+    local key = tostring(plan.sequence) .. ":" .. tostring(at)
+    if view.planExpiryFor == key then return false end
+    local okNow, now = false, nil
+    if type(BBB.ServerNow) == "function" then okNow, now = pcall(BBB.ServerNow, BBB) end
+    if not okNow or type(now) ~= "number" or now ~= now then return false end
+    view.planExpiryFor = key
+    -- A second past it: the plan reads expired once the clock has reached it.
+    local delay = math.max(0, at - now + 1)
+    local ok = pcall(timer.After, delay, function()
+        if view.planExpiryFor ~= key then return end
+        view.planExpiryFor = nil
+        notice("plan")
+    end)
+    if not ok then view.planExpiryFor = nil end
+    return ok
 end
 
 -- ── The published surface ───────────────────────────────────────────────────
@@ -2650,6 +3120,7 @@ function BBB:RefreshDashboardView()
     view.scope = model.scope
     local painted = pcall(paintAll, model)
     armRetraction(model)
+    armPlanExpiry(model)
     view.paints = (view.paints or 0) + 1
     return painted
 end
@@ -2695,7 +3166,7 @@ local function visible()
     return ok and shown == true
 end
 
-local function notice(slot)
+notice = function(slot)
     if view.container == nil then return false end
     if not visible() then
         view.dirty = true
@@ -2715,6 +3186,9 @@ function BBB:NotifyDashboardItems() return notice("items") end
 function BBB:SetDashboardRange(id)
     if type(id) ~= "string" or RANGE_BY_ID[id] == nil then return false end
     if view.range == id then return false end
+    -- A press elsewhere on the header closes the picker, as a pick does.
+    local popup = view.header and view.header.popup
+    if popup then call(popup, "Hide") end
     view.range = id
     if type(self.StoreDashboardView) == "function" then self:StoreDashboardView("range", id) end
     if view.container ~= nil then self:RefreshDashboardView() end
@@ -2740,6 +3214,7 @@ end
 -- roll-up keeps up to fifty, and the poorest (the bank and mule alts) sort last.
 local function fillScopePicker(popup, chars, first)
     local rows = popup.rows or {}
+    local oneRealm = sharesOneRealm(chars)
     local slots = #rows - 1
     local paging = #chars > slots
     local perPage = paging and (slots - 1) or slots
@@ -2770,9 +3245,7 @@ local function fillScopePicker(popup, chars, first)
             local c = chars[first + i - 2]
             if c ~= nil and i - 1 <= perPage then
                 row.scopeKey = c.key
-                local name = tostring(c.name or c.key)
-                if c.realm then name = name .. " · " .. tostring(c.realm) end
-                setUntrusted(row.text, name)
+                setUntrusted(row.text, listedName(c, oneRealm))
                 call(row, "Show")
                 used = i
             else
@@ -2782,6 +3255,28 @@ local function fillScopePicker(popup, chars, first)
         end
     end
     call(popup, "SetHeight", used * ROW_H + 8)
+    -- AS WIDE AS ITS WIDEST ROW, never under the 180 it was built at and never past
+    -- the page: a fixed 160-unit row cut every WoW Forever first-and-last name and
+    -- its realm. Measured at the widest the page allows, so the reading is whole.
+    local most = math.max(POPUP_MIN_W, math.floor((view.canvasWidth or 676) - 8))
+    local widest = 0
+    for i = 1, used do
+        local text = rows[i] and rows[i].text
+        if text ~= nil then
+            call(text, "SetWidth", most - 24)
+            local w = textWidth(text)
+            if w > widest then widest = w end
+        end
+    end
+    local popupW = math.min(most, math.max(POPUP_MIN_W, math.ceil(widest) + 26))
+    popup.width = popupW
+    call(popup, "SetWidth", popupW)
+    popup._pw = popupW
+    for i = 1, #rows do
+        call(rows[i], "SetWidth", popupW - 8)
+        call(rows[i].text, "SetWidth", popupW - 20)
+    end
+    if view.header ~= nil then placePopup(view.header) end
 end
 
 --- Open or close the scope picker, filled with the characters in this economy.
@@ -2836,7 +3331,17 @@ function BBB:DashboardPlotState(id)
     if record == nil then return nil end
     local card = id == "gold" and view.gold or view.flow
     local plot = card and card.plot
+    -- Each flow bar's slot, left edge and width in plot units: a copy.
+    local slots = nil
+    if id == "flow" and type(record.edges) == "table" then
+        slots = {}
+        for i = 1, record.points or 0 do
+            local edge = record.edges[i]
+            if edge then slots[i] = { x = edge.x, w = edge.w } end
+        end
+    end
     return {
+        slots = slots,
         points = record.points or 0, shown = record.shown or 0, hidden = record.hidden or 0,
         redraws = record.redraws or 0, min = record.min, max = record.max,
         axisMin = record.axisMin, axisMax = record.axisMax, step = record.step,

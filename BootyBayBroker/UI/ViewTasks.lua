@@ -136,8 +136,8 @@ local TEXT = {
     -- `/bbb tasks`'s own four sentences, read here so the two cannot drift.
     none = function()
         return label("CMD_TASKS_NONE",
-            "no task list is on this device — create one at bootybaybroker.com;"
-            .. " the desktop app delivers it, and /reload picks it up")
+            "no task list is on this device — /reload after the desktop app"
+            .. " delivers one")
     end,
     expired = function()
         return label("CMD_TASKS_EXPIRED",
@@ -642,10 +642,54 @@ local function planKey()
         tostring(state.expiresAt), invalidations)
 end
 
+-- ── The plan's own deadline ─────────────────────────────────────────────────
+--
+-- A task list expires at its `expiresAt` whether or not anything else moves, and a
+-- list left saying "ready" past it sends the player to tasks the choke now refuses
+-- (the badge with it). So ONE timer is armed at the resident plan's expiry, never a
+-- poll: it repaints a section on screen, marks a hidden one dirty for its next
+-- showing, and refreshes the nav badge either way. Armed wherever the rows are read
+-- (a paint, or the badge's own read), once per plan.
+local expiry = { armedFor = nil }
+
+local function armExpiry()
+    local state = ask("WorkflowPlanState") or {}
+    if state.status ~= "active" then return false end
+    local at = tonumber(state.expiresAt)
+    local now = ask("ServerNow")
+    local timer = _G.C_Timer
+    if at == nil or type(now) ~= "number" or now ~= now
+        or type(timer) ~= "table" or type(timer.After) ~= "function" then
+        return false
+    end
+    local key = tostring(state.planSequence) .. ":" .. tostring(at)
+    if expiry.armedFor == key then return false end
+    expiry.armedFor = key
+    -- One second past the deadline: the plan reads "expired" once the clock has
+    -- reached it, and a timer that woke a frame early would repaint it as active.
+    local delay = at - now + 1
+    if delay < 0 then delay = 0 end
+    local ok = pcall(timer.After, delay, function()
+        if expiry.armedFor ~= key then return end
+        expiry.armedFor = nil
+        if view.container ~= nil and call(view.container, "IsVisible") == true then
+            BBB:TasksViewRefresh()
+            return
+        end
+        view.dirty = true
+        if type(UI.RefreshSectionBadge) == "function" then
+            pcall(UI.RefreshSectionBadge, SECTION_ID)
+        end
+    end)
+    if not ok then expiry.armedFor = nil end
+    return ok
+end
+
 local function currentRows()
     local key = planKey()
     if cached.key ~= key then
         cached.key, cached.rows = key, readRows()
+        armExpiry()
     end
     return cached.rows
 end
@@ -687,8 +731,10 @@ function BBB:TasksViewRefresh()
     local ok, painted = pcall(paint)
     view.painting = false
     view.dirty = not ok
-    -- The rows just read are the badge's too.
+    -- The rows just read are the badge's too, and the plan they came from arms its
+    -- expiry.
     cached.key, cached.rows = planKey(), view.rows
+    armExpiry()
     if type(UI.RefreshSectionBadge) == "function" then
         pcall(UI.RefreshSectionBadge, SECTION_ID)
     end

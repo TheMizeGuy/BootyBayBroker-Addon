@@ -732,7 +732,12 @@ function Block:Slot(index)
     call(slot.value, "SetJustifyH", "RIGHT")
     call(slot.value, "SetWordWrap", false)
     call(slot.source, "SetJustifyH", "LEFT")
-    call(slot.source, "SetWordWrap", false)
+    -- WRAPPED: a source is the tooltip's own sentence, and the scan-fresh wording at a
+    -- two-digit age ("oldest price: from your scan · last scanned 40 m 0 s ago") runs
+    -- past the modern block's 240 in English and every translation past the legacy
+    -- block's 270 — cut to "…", it lost the "ago" or the whole age. It folds under its
+    -- figure instead, and the line takes the height it measures (`layFigure`).
+    call(slot.source, "SetWordWrap", true)
     call(slot.note, "SetJustifyH", "LEFT")
     call(slot.note, "SetWordWrap", true)
     self.slots[index] = slot
@@ -779,7 +784,10 @@ local function layFigure(block, slot, line, y, bare, row)
     if not bare and type(line.source) == "string" and line.source ~= "" then
         call(slot.source, "SetText", line.source)
         put(slot.source, block.frame, BLOCK.INDENT, y - lineHeight, width - BLOCK.INDENT)
-        height = height + BLOCK.SOURCE
+        -- As tall as it folds to, and never under the one line it always had.
+        local sourceHeight = textHeight(slot.source, BLOCK.SOURCE)
+        if sourceHeight < BLOCK.SOURCE then sourceHeight = BLOCK.SOURCE end
+        height = height + sourceHeight
     else
         call(slot.source, "SetText", "")
         call(slot.source, "Hide")

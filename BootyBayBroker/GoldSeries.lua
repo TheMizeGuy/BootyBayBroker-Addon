@@ -252,6 +252,23 @@ function BBB.LocalDayIndex(at)
     return bucketIndex(SCALE_BY_NAME.day, at)
 end
 
+--- The player's local block of `seconds` an instant falls in: a local day for 86400
+--- (the day index above), a quarter of the local day for 21600. The Dashboard groups
+--- its hourly sales-and-purchases bars on these, so a week's bar is a date the player
+--- reads rather than the 24 hours before the current hour. Same offset, same instant
+--- rule as the day scale. Answers nil for anything that is not a finite number of
+--- seconds, or a block that is not a positive number of them.
+function BBB.LocalBlockIndex(at, seconds)
+    if type(at) ~= "number" or at ~= at or at == math.huge or at == -math.huge then
+        return nil
+    end
+    if type(seconds) ~= "number" or seconds ~= seconds or seconds <= 0
+        or seconds == math.huge then
+        return nil
+    end
+    return math.floor((at + utcOffset(at)) / seconds)
+end
+
 -- ── Validity ────────────────────────────────────────────────────────────────
 
 -- The wire's own Copper: a non-negative safe integer. The NaN and infinity clauses

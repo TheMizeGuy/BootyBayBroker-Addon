@@ -110,6 +110,10 @@ UI.AUCTIONING_CONFIRM_HEIGHT = 104
 -- The detail line's own height: one row of the focused row's attributed figures.
 UI.AUCTIONING_DETAIL_HEIGHT = 20
 
+-- Where the detail line's text starts under the top of its band, so its first line
+-- sits centred in the band's first 20 units, level with the deposit beside it.
+UI.AUCTIONING_DETAIL_NOTE_INSET = 3
+
 -- One line of the focused bag row's editor (a press's own height and a hair).
 UI.AUCTIONING_EDITOR_LINE = 24
 
@@ -131,12 +135,14 @@ UI.AUCTIONING_MY_COLUMNS = { "item", "qty", "timeLeft", "status" }
 UI.AUCTIONING_QUEUE_COLUMNS = { "item", "have", "qty", "unit", "total", "source",
     "duration", "state" }
 
--- The four words a listing of the player's own may carry in pane 1. `undercut` and
+-- The five words a listing of the player's own may carry in pane 1. `undercut` and
 -- `lowest` come from the CURRENT cancel-scan run and from nowhere else — a verdict
 -- with no in-flight evaluation behind it is not a number we may render — while
 -- `expiring` is read off the player's own time-left band, which is their own
--- listing's own fact rather than anything about the market.
-UI.AUCTIONING_OWN_STATUSES = { "undercut", "lowest", "expiring", "unknown" }
+-- listing's own fact rather than anything about the market, and `sold` off the
+-- client's own sale status: a sold row stays in the owned list until its money is
+-- mailed, and it is not a listing any more.
+UI.AUCTIONING_OWN_STATUSES = { "undercut", "lowest", "expiring", "unknown", "sold" }
 
 -- Every section state pane 2 can be in. CLOSED, because an unenumerated `reason`
 -- string is how invariant 9's fail-visible rule becomes a blank panel.
@@ -198,6 +204,13 @@ local function themeSpace(token, fallback)
     return fallback
 end
 
+-- A frame's own width, or 0 where it has none to give.
+local function widthOf(region)
+    if type(region) ~= "table" or type(region.GetWidth) ~= "function" then return 0 end
+    local ok, w = pcall(region.GetWidth, region)
+    return (ok and type(w) == "number") and w or 0
+end
+
 -- The frame clock, `GetTime` FIRST, AND THAT ORDER IS LOAD-BEARING. This instant
 -- crosses a file boundary: `UI/Widgets.lua`'s freshness belt reads `GetTime` and
 -- nothing else, so a reading stamped with `GetTimePreciseSec` and measured with
@@ -251,9 +264,12 @@ function TEXT.closedTitle()
 end
 
 -- The deposit a legacy house has not priced yet: it reads the deposit for the item
--- IN ITS SELL SLOT, so before a post stages the stack there is no figure to show.
+-- IN ITS SELL SLOT, so before a post stages the stack there is no figure to show —
+-- and the press stages, reads, posts and empties the slot in one click, so no paint
+-- ever sees one. Said in the player's words (not "staging"); the figure itself is
+-- said on the listing's outcome line (postOutcomeSentence).
 function TEXT.depositAtStaging()
-    return label("AUC_DEPOSIT_AT_STAGING", "deposit shown at staging")
+    return label("AUC_DEPOSIT_AT_STAGING", "deposit charged when it lists")
 end
 
 -- The section states, one sentence each. `ready` has none: a queue that is ready
@@ -365,6 +381,7 @@ local OWN_STATUS_TEXT = {
     lowest = function() return label("AUC_OWNED_LOWEST", "lowest") end,
     expiring = function() return label("AUC_OWNED_EXPIRING", "expiring") end,
     unknown = function() return label("AUC_OWNED_UNKNOWN", "not checked") end,
+    sold = function() return label("AUC_OWNED_SOLD", "sold") end,
 }
 
 --- The chip one of the player's own listings renders, or nil outside the set.
@@ -383,6 +400,7 @@ local OWN_STATUS_BADGE = {
     lowest = { "ok", "AUC_OWNED_LOWEST", "lowest" },
     expiring = { "warn", "AUC_OWNED_EXPIRING", "expiring" },
     unknown = { "muted", "AUC_OWNED_UNKNOWN", "not checked" },
+    sold = { "ok", "AUC_OWNED_SOLD", "sold" },
 }
 
 -- The post queue's row words: the ROW's own state as one short word under its
@@ -399,6 +417,9 @@ local ROW_WORD = {
     -- or nothing prices it and it waits for the player's own figure.
     checking = function() return label("AUC_ROW_CHECKING", "checking") end,
     needs_price = function() return label("AUC_ROW_NEEDS_PRICE", "needs price") end,
+    -- A task-list row that has listed all its task asked for: the word a settled post
+    -- says, since that is what every one of its posts did.
+    done = function() return label("AH_POST_OUTCOME_CONFIRMED", "listed") end,
 }
 
 local ROW_BADGE = {
@@ -409,6 +430,7 @@ local ROW_BADGE = {
     blocked = { "danger", "AUC_ROW_BLOCKED", "blocked" },
     checking = { "info", "AUC_ROW_CHECKING", "checking" },
     needs_price = { "warn", "AUC_ROW_NEEDS_PRICE", "needs price" },
+    done = { "ok", "AH_POST_OUTCOME_CONFIRMED", "listed" },
 }
 
 --- The word a queue row's state renders as, or nil for a state outside the set.
@@ -525,8 +547,20 @@ local function pricedText(done, total)
     return BBB.FormatLabel("AUC_STATUS_PRICED", "priced %d of %d", done, total)
 end
 
+-- A count of one takes its noun's one form ("1 search left", never "1 searches
+-- left"): its own key, so a translator words it for their language, and a literal
+-- key at each call so the locale scan sees both.
 local function budgetText(remaining)
+    if remaining == 1 then
+        return BBB.FormatLabel("AUC_STATUS_BUDGET_LEFT_ONE", "%d search left", remaining)
+    end
     return BBB.FormatLabel("AUC_STATUS_BUDGET_LEFT", "%d searches left", remaining)
+end
+
+-- What an away-from-the-house preview lists.
+local function itemsText(items)
+    if items == 1 then return BBB.FormatLabel("AUC_STATUS_ITEMS_ONE", "%d item", items) end
+    return BBB.FormatLabel("AUC_STATUS_ITEMS", "%d items", items)
 end
 
 -- Two counters on one meta line, joined by the separator every meta line here uses.
@@ -538,13 +572,6 @@ end
 
 local function durationText(hours)
     return BBB.FormatLabel("AUC_DURATION_HOURS", "%d h", hours)
-end
-
--- The focused row's provenance, as one line: the legend entry's name, how old the
--- reading behind it is, and how long the auction runs. The first two come from the
--- plan's own legend; the hours are the row's own duration.
-local function sourceLine(name, minutes)
-    return BBB.FormatLabel("AUC_CONFIRM_SOURCE", "%s · %dm ago", name, minutes)
 end
 
 -- A price source's age sentence, in the tooltip's own words (`BBB:PriceAgeText`), or
@@ -569,6 +596,25 @@ local function ageWords(seconds)
         return BBB.FormatLabel("AUC_AGE_MINUTES", "%d min ago", math.floor(n / 60)), false
     end
     return BBB.FormatLabel("AUC_AGE_HOURS", "%d h ago", math.floor(n / 3600)), false
+end
+
+-- An instant on the server clock, as the same words: a plan legend entry's `asOf`,
+-- the last post the player made. ONE spelling of an age on this surface — "15m ago"
+-- beside "0 s ago" on the next line read as two different clocks — with the stated
+-- unknown where the instant cannot be read.
+local function sinceWords(at)
+    local now = ask("ServerNow")
+    at = tonumber(at)
+    if type(now) ~= "number" or at == nil or at ~= at or at <= 0 then
+        return label("AUC_SOURCE_AGE_UNKNOWN", "age unknown"), false
+    end
+    return ageWords(now - at)
+end
+
+-- The focused row's provenance, as one line: the legend entry's name and how old the
+-- reading behind it is, both from the plan's own legend.
+local function sourceLine(name, asOf)
+    return BBB.FormatLabel("AUC_CONFIRM_SOURCE", "%s · %s", name, sinceWords(asOf))
 end
 
 -- The figure a row shows, and the line that names where it came from and how old it
@@ -612,19 +658,15 @@ local function figureSource(model)
             return BBB.FormatLabel("AUC_SOURCE_MARKET", "market value · %s", age), tick
         end
         if basis == "last" then
-            local ok, age = pcall(BBB.ScanAgeText, BBB, estimate.at)
-            return BBB.FormatLabel("AUC_SOURCE_LAST", "last posted · %s",
-                (ok and type(age) == "string") and age or ""), nil
+            local age, fast = sinceWords(estimate.at)
+            return BBB.FormatLabel("AUC_SOURCE_LAST", "last posted · %s", age),
+                fast and "fast" or "slow"
         end
         if basis == "plan" and model.taskUid ~= nil then
             local name, asOf = BBB:AuctioningSource(model.taskUid)
             if type(name) == "string" then
-                local now = BBB:ServerNow()
-                local minutes = 0
-                if type(now) == "number" and type(asOf) == "number" and now > asOf then
-                    minutes = math.floor((now - asOf) / 60)
-                end
-                return sourceLine(name, minutes), nil
+                local _, fast = sinceWords(asOf)
+                return sourceLine(name, asOf), fast and "fast" or "slow"
             end
         end
         return nil
@@ -672,6 +714,15 @@ local function clearMoney(region)
     end
     region:SetCopper(nil)
     return true
+end
+
+-- Whether the player is typing in a stepper's box: a paint then leaves its figure
+-- alone, and the box commits what was typed when it lets go (UI.Stepper).
+local function stepperFocused(stepper)
+    local box = type(stepper) == "table" and stepper.box or nil
+    if type(box) ~= "table" then return false end
+    local ok, focused = pcall(function() return box:HasFocus() end)
+    return ok and focused and true or false
 end
 
 -- ── Module state ────────────────────────────────────────────────────────────
@@ -882,6 +933,9 @@ end
 --- the word its own time left gives it. Reading every proposal as "undercut" labelled
 --- an expiring listing "undercut" and counted it in the header's undercut total.
 local function ownStatus(row, verdicts)
+    -- A sale the client has not mailed yet: money on its way, never a listing to
+    -- check, undercut or let expire.
+    if tonumber(row.saleStatus) == 1 then return "sold" end
     local scanned = verdicts[row.index]
     local verdict = scanned and scanned.verdict or nil
     if verdict == "propose" then
@@ -1149,11 +1203,14 @@ local function advanceAfterPost(uid)
         if model.taskUid == uid then at = index break end
     end
     local current = at and rows[at] or nil
-    -- The same row, where what is left of it still makes a stack: a bag row's free
-    -- count, or a plan row's own share of the bags.
+    -- The same row, where what is left of it still makes its next press: a bag row's
+    -- free count, or a plan row's own share of the bags, against what that press lists
+    -- (a task's last stack is the part it still owes).
     if current ~= nil and postable(current) then
         local left = tonumber(current.bagShare) or 0
-        if left >= (tonumber(current.stackSize) or math.huge) then
+        local press = tonumber(current.pressQty)
+        if press == nil or press < 1 then press = tonumber(current.stackSize) or math.huge end
+        if left >= press then
             moveFocus(uid, false)
             return true
         end
@@ -1219,6 +1276,41 @@ function BBB:AuctioningConfirmClient()
     return true, nil
 end
 
+-- ── The post the next press lists ───────────────────────────────────────────
+--
+-- THE BAR SHOWS THE POST THE NEXT PRESS LISTS, never the row's whole shape: one stack
+-- on the item paths (AUC-D5), so "20 (x2)" beside one stack's total read as the price
+-- of all forty; a commodity's collapsed quantity (one quantity, never stacks: AUC-D9);
+-- the post the client is holding for its second press; the reduced post a latched
+-- shortfall offers. Each carries its own total from the lane, and the detail line says
+-- which stack of the row a press lists (stackOfText). The deposit beside it is read for
+-- this same post, so the two figures on screen describe one listing.
+--
+-- Answers the quantity, the unit and the total, and the held post where the client is
+-- holding one.
+local function pressPost(row)
+    local live = type(row.live) == "table" and row.live or nil
+    local unit = live and live.unitCopper or nil
+    local total = live and live.totalCopper or nil
+    local quantity = tonumber(row.pressQty) or tonumber(row.stackSize) or 0
+    local held = row.reason == "awaiting_client_confirmation"
+        and type(row.pending) == "table" and row.pending or nil
+    local diff = type(row.diff) == "table" and row.diff or nil
+    if held ~= nil then
+        quantity = held.quantity
+        unit, total = held.unitCopper, held.totalCopper
+    elseif diff ~= nil and diff.kind == "shortfall" and diff.totalCopper ~= nil then
+        quantity = diff.now
+        total = diff.totalCopper
+    elseif live ~= nil and live.quantity ~= nil then
+        quantity = live.quantity
+    elseif row.state == "done" then
+        -- No press is left on a task listed in full: the bar names what it listed.
+        quantity = tonumber(row.posted) or 0
+    end
+    return quantity, unit, total, held
+end
+
 -- ── The deposit, for the focused row alone ──────────────────────────────────
 
 -- The three wire duration codes, in the order the ladder ranks them. Named here
@@ -1263,7 +1355,8 @@ end
 -- the sell slot), for a figure only the press about to be made needs.
 function BBB:AuctioningDeposit(taskUid)
     local row = taskUid ~= nil and ask("AHPostRow", taskUid) or nil
-    if type(row) ~= "table" then return nil end
+    -- A task listed in full has no press left to charge a deposit for.
+    if type(row) ~= "table" or row.state == "done" then return nil end
     local hours = tonumber(row.durationHours)
     if hours == nil then return nil end
     local index = nil
@@ -1280,18 +1373,25 @@ function BBB:AuctioningDeposit(taskUid)
         local verdict = ask("AHPostCommodityStatus", { itemID = row.itemId })
         commodity = verdict == "commodity"
     end
-    local quantity = tonumber(row.qty) or tonumber(row.stackSize) or 1
-    -- A bag row's deposit is the next press's: one stack on the item paths, the
-    -- collapsed whole on a commodity — the quantity its live figure is sized to.
-    if row.source == "local" and type(row.live) == "table" and tonumber(row.live.quantity) then
-        quantity = tonumber(row.live.quantity)
-    end
+    -- THE DEPOSIT OF THE POST THE BAR SHOWS (pressPost), for a task-list row and a bag
+    -- row alike, and in the context the lane's own commit reads it in: the modern
+    -- house prices that quantity, and the legacy one that one stack — its size, ONE
+    -- stack, and the stack's total as both prices, which is what Blizzard's own sell
+    -- frame hands `GetAuctionDeposit`. Sized to the row's whole shape, a three-stack
+    -- task's deposit was three posts' beside a press that lists one.
+    local quantity, unit = pressPost(row)
+    quantity = math.floor(tonumber(quantity) or 0)
+    if quantity < 1 then quantity = 1 end
+    local stackTotal = tonumber(unit) and math.floor(tonumber(unit) * quantity) or nil
     local deposit, why = ask("AHPostDeposit", {
         durationIndex = index,
-        stacks = tonumber(row.numStacks) or 1,
         item = row.itemId,
         quantity = quantity,
         commodity = commodity,
+        stackSize = quantity,
+        numStacks = 1,
+        bid = stackTotal,
+        buyout = stackTotal,
     })
     if type(deposit) ~= "number" then
         return nil, (type(why) == "string" and why) or nil
@@ -1307,13 +1407,37 @@ end
 -- its id rather than an empty cell — and why the plan's website-authored title
 -- never reaches a row.
 
+-- A LEFT-ALIGNED TEXT COLUMN AFTER A RIGHT-ALIGNED FIGURE TAKES THE LIST'S LEAD
+-- (`lead = true`, UI.LIST_FIGURE_LEAD). With the one column gap between them the two
+-- read as one run — "10 over 8 h", "Unit Price from", a "-" dash beside a "- queued"
+-- badge.
 local MY_COLUMNS = {
     { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 120,
       sortable = false },
     { key = "qty", cell = "num", titleId = "QTY", width = 40, sortable = false,
       justify = "RIGHT" },
     { key = "timeLeft", cell = "text", titleId = "TIME_LEFT", width = 86, priority = 2,
+      sortable = false, lead = true },
+    { key = "status", cell = "badge", titleId = "STATUS", width = 96, sortable = false },
+}
+
+-- PANE 1 IN THE DOCK'S COLUMN (AUCT-14). The wide set needs 382 units against the
+-- column's 356, so the listing's time left — the one column that says how long it
+-- still runs — was the one dropped, while the item took 184. The compact set gives
+-- the name a narrower floor and the count a narrower cell, so the time left stays
+-- beside it wherever the column's width holds the four (a translation whose words
+-- run longer still drops it first, as the wide set does, rather than cut every name).
+-- The floor is an icon and about 84 px of name — "Light Leather" whole in the
+-- client's font. At 84 it was the icon and 64 px, so French, Italian and Spanish,
+-- whose Time left words measure wider, kept the time left and cut every name to "Light
+-- Leath…" (RV-AUCT-03); English keeps 112 here and so the time left.
+local MY_COMPACT_COLUMNS = {
+    { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 104,
       sortable = false },
+    { key = "qty", cell = "num", titleId = "QTY", width = 32, sortable = false,
+      justify = "RIGHT" },
+    { key = "timeLeft", cell = "text", titleId = "TIME_LEFT", width = 86, priority = 2,
+      sortable = false, lead = true },
     { key = "status", cell = "badge", titleId = "STATUS", width = 96, sortable = false },
 }
 
@@ -1325,7 +1449,9 @@ local MY_COLUMNS = {
 local TIME_LEFT_FLOOR = 86
 local timeLeftProbe = nil
 
-local function sizeTimeLeftColumn()
+-- One hidden label in the body font the cells and the column heads draw in, made once:
+-- what the columns sized from their own words are measured with.
+local function columnProbe()
     if timeLeftProbe == nil then
         timeLeftProbe = false
         local create = _G.CreateFrame
@@ -1337,6 +1463,11 @@ local function sizeTimeLeftColumn()
             end
         end
     end
+    return timeLeftProbe
+end
+
+local function sizeTimeLeftColumn()
+    columnProbe()
     local width = TIME_LEFT_FLOOR
     if timeLeftProbe then
         local widest = 0
@@ -1348,8 +1479,10 @@ local function sizeTimeLeftColumn()
         local need = math.ceil(widest + 2 * themeSpace("sm", 4))
         if need > width then width = need end
     end
-    for _, column in ipairs(MY_COLUMNS) do
-        if column.key == "timeLeft" then column.width = width end
+    for _, set in ipairs({ MY_COLUMNS, MY_COMPACT_COLUMNS }) do
+        for _, column in ipairs(set) do
+            if column.key == "timeLeft" then column.width = width end
+        end
     end
     return width
 end
@@ -1429,6 +1562,12 @@ end
 --- Pane 1's persistent provider, for the harness and for the list.
 function BBB:MyAuctionRows() return refillMy() end
 
+-- The dock's column's pane 1: the same rows, cache and bind over the compact column
+-- set (MY_COMPACT_COLUMNS). A list keeps the provider it is handed, so each mount is
+-- handed the one for its shape (paintMyPane).
+local myCompactProvider = setmetatable({ columns = MY_COMPACT_COLUMNS },
+    { __index = myProvider })
+
 -- ── Pane 2's provider ───────────────────────────────────────────────────────
 
 -- The columns and their drop order (spec 2026-09-22 section 3.4): the item takes the
@@ -1451,11 +1590,13 @@ local QUEUE_COLUMNS = {
     { key = "total", cell = "money", titleKey = "AUC_COL_TOTAL",
       titleFallback = "Total", priority = 9, sortable = false },
     { key = "source", cell = "text", titleKey = "AUC_COL_SOURCE",
-      titleFallback = "Price from", width = 250, priority = 6, sortable = false },
+      titleFallback = "Price from", width = 250, priority = 6, sortable = false,
+      lead = true },
     { key = "duration", cell = "text", titleKey = "AUC_COL_DURATION",
       titleFallback = "Time", width = 44, priority = 10, sortable = false,
       justify = "RIGHT" },
-    { key = "state", cell = "badge", titleId = "STATE", width = 110, sortable = false },
+    { key = "state", cell = "badge", titleId = "STATE", width = 110, sortable = false,
+      lead = true },
 }
 
 -- The list's own horizontal rhythm over a column set at its widest: every column
@@ -1466,6 +1607,7 @@ local function declaredListWidth(columns, skip)
     local gap = tonumber(UI.LIST_COLUMN_GAP) or 4
     local width = gutter
     local counted = 0
+    local previous = nil
     for _, column in ipairs(columns) do
         if not (skip and skip[column.key]) then
             local w = column.width
@@ -1475,6 +1617,11 @@ local function declaredListWidth(columns, skip)
             end
             if counted > 0 then width = width + gap end
             counted = counted + 1
+            -- The list's own lead after a figure, as its layout counts it.
+            if type(UI.ListColumnLead) == "function" then
+                width = width + UI.ListColumnLead(column, previous)
+            end
+            previous = column
             width = width + (tonumber(w) or 0)
         end
     end
@@ -1495,14 +1642,91 @@ local QUEUE_COMPACT_COLUMNS = {
       sortable = false },
     { key = "unit", cell = "money", titleKey = "AUC_COL_UNIT", titleFallback = "Unit",
       priority = 5, sortable = false },
-    { key = "state", cell = "badge", titleId = "STATE", width = 96, sortable = false },
+    { key = "state", cell = "badge", titleId = "STATE", width = 96, sortable = false,
+      lead = true },
 }
+
+-- THE SHORT COLUMNS ARE AS WIDE AS THEIR OWN HEADS. A fixed 56 units cut "Dans les
+-- sacs" (69), "In den Taschen" and "Nelle borse" to "Nelle bo…" over a count of two
+-- digits, the dock's 32-unit count column cut "Menge", and the window's 44-unit
+-- duration "Duración". Measured once when a mount is built, in the head's own font,
+-- each column's declared width its floor.
+--
+-- AND THE STATE COLUMNS ARE AS WIDE AS THEIR WIDEST WORD. A badge is its glyph, a
+-- hair and its word in the small font; in the dock's column its 96 fixed units were
+-- room the item name needed once a figure's lead took its own (the "Light Leather" a
+-- translated time-left column had already narrowed), so there the badge columns take
+-- their words' width and no more (the declared 96 their ceiling, which no word here
+-- outgrew before), and in the window and the legacy well the declared width stays
+-- their floor.
+local badgeProbe = nil
+
+local function badgeWidth(words)
+    if badgeProbe == nil then
+        badgeProbe = false
+        local host = type(timeLeftProbe) == "table" and timeLeftProbe:GetParent() or nil
+        if host ~= nil then badgeProbe = UI.Label(host, { font = "small" }) or false end
+    end
+    if not badgeProbe then return nil end
+    local glyph, word = 0, 0
+    for _, mark in ipairs({ "+", "-", "!", "x", "?" }) do
+        badgeProbe:SetUntrusted(mark)
+        glyph = math.max(glyph, UI.TextWidth(badgeProbe, 0))
+    end
+    for _, resolver in pairs(words) do
+        badgeProbe:SetResolver(resolver)
+        word = math.max(word, UI.TextWidth(badgeProbe, 0))
+    end
+    return math.ceil(2 * themeSpace("xs", 2) + glyph + word + 2 * themeSpace("sm", 4))
+end
+
+local function sizeCountColumns()
+    local probe = columnProbe()
+    if not probe then return false end
+    for _, pair in ipairs({ { QUEUE_COLUMNS, "have" }, { QUEUE_COLUMNS, "qty" },
+        { QUEUE_COLUMNS, "duration" }, { MY_COLUMNS, "qty" },
+        { MY_COMPACT_COLUMNS, "qty" } }) do
+        for _, column in ipairs(pair[1]) do
+            if column.key == pair[2] then
+                column._floor = column._floor or column.width
+                probe:SetResolver(COLUMN_TEXT[pair[2]])
+                local need = math.ceil(UI.TextWidth(probe, 0) + 2 * themeSpace("sm", 4))
+                column.width = math.max(column._floor, need)
+            end
+        end
+    end
+    local rowWords, ownWords = badgeWidth(ROW_WORD), badgeWidth(OWN_STATUS_TEXT)
+    for _, spec in ipairs({ { QUEUE_COMPACT_COLUMNS, "state", rowWords, true },
+        { QUEUE_COLUMNS, "state", rowWords, false },
+        { MY_COMPACT_COLUMNS, "status", ownWords, true },
+        { MY_COLUMNS, "status", ownWords, false } }) do
+        for _, column in ipairs(spec[1]) do
+            if column.key == spec[2] and spec[3] ~= nil then
+                column._floor = column._floor or column.width
+                probe:SetResolver(COLUMN_TEXT[spec[2]])
+                local head = math.ceil(UI.TextWidth(probe, 0) + 2 * themeSpace("sm", 4))
+                local need = math.max(spec[3], head)
+                column.width = spec[4] and math.min(column._floor, need)
+                    or math.max(column._floor, need)
+            end
+        end
+    end
+    return true
+end
 
 -- The row cache holds every column's string and the subline's: the declared keys
 -- are the cache's typo net, so the line is declared beside the columns.
 local QUEUE_CACHE_KEYS = {}
 for _, column in ipairs(QUEUE_COLUMNS) do QUEUE_CACHE_KEYS[#QUEUE_CACHE_KEYS + 1] = column end
-QUEUE_CACHE_KEYS[#QUEUE_CACHE_KEYS + 1] = { key = "sub" }
+-- The subline and its shorter forms, least needed fragment dropped first
+-- (sublineParts), and the source line alone.
+for _, key in ipairs({ "sub", "sub2", "sub3", "sub4", "subSource" }) do
+    QUEUE_CACHE_KEYS[#QUEUE_CACHE_KEYS + 1] = { key = key }
+end
+
+-- The shorter forms a compact row's subline falls back to, in order, where the whole
+-- line does not fit its width (queueProvider:bind).
+local SUB_SHORTER = { "sub2", "sub3", "sub4" }
 
 local function newQueueCache()
     if type(UI.RowCache) ~= "function" then return nil end
@@ -1560,9 +1784,36 @@ function queueProvider:bind(row, index)
         local badge = ROW_BADGE[rowBadgeKey(model)] or ROW_BADGE.deferred
         cells.state:SetState(badge[1], badge[2], badge[3])
     end
-    -- The compact list's second line (the list builds it only where it is on).
-    if row.subline ~= nil and type(row.subline.SetUntrusted) == "function" then
-        row.subline:SetUntrusted(self.cache:Get(index, "sub") or "")
+    -- The row's second line (the list builds it only where it is on), in this shape's
+    -- own form: the compact line, or the source line alone (subSource).
+    local subline = row.subline
+    if subline ~= nil and type(subline.SetUntrusted) == "function" then
+        local key = self.sublineKey or "sub"
+        local full = self.cache:Get(index, key) or ""
+        -- WHOLE FRAGMENTS, NEVER A CUT ONE. The compact line joins where the figure
+        -- came from and its age, the bag count, the stack and the duration, and a
+        -- fixed width cut it mid-fragment — "… · 24 h · 40 i…", the bag count shown
+        -- nowhere else in the dock. Where the whole line is wider than its row, the
+        -- least needed fragment goes first (sublineParts) until it fits. Latched on
+        -- the line and the width, so a re-bind measures nothing.
+        local width = widthOf(subline)
+        if row._subFull ~= full or row._subWidth ~= width or row._subShown == nil then
+            local shown = full
+            subline:SetUntrusted(full)
+            if key == "sub" and width > 0 and UI.TextWidth(subline, 0) > width then
+                for _, shorter in ipairs(SUB_SHORTER) do
+                    local text = self.cache:Get(index, shorter) or ""
+                    if text ~= "" and text ~= shown then
+                        shown = text
+                        subline:SetUntrusted(text)
+                        if UI.TextWidth(subline, 0) <= width then break end
+                    end
+                end
+            end
+            row._subFull, row._subWidth, row._subShown = full, width, shown
+        else
+            subline:SetUntrusted(row._subShown)
+        end
     end
     -- RULE 2. A row's cells read its live figure where it has one and its ESTIMATE —
     -- the quote's figure, which the lane re-reads at every call — where it does not;
@@ -1579,8 +1830,34 @@ end
 -- The compact mount's provider: the same rows, cache and bind over the compact
 -- column set. A list keeps the provider it is handed, so each mount is handed the
 -- one for its shape (paintView).
-local compactProvider = setmetatable({ columns = QUEUE_COMPACT_COLUMNS },
+local compactProvider = setmetatable({ columns = QUEUE_COMPACT_COLUMNS, sublineKey = "sub" },
     { __index = queueProvider })
+
+-- THE WINDOW'S BAGS LIST NAMES EACH FIGURE'S SOURCE ON THE ROW'S SECOND LINE. The
+-- source column was a fixed 250 units, and a translated source and its age run to 330
+-- ("sotto il compralo subito minimo · ultima scansione 4 h 0 m fa") where the other
+-- columns leave no more: the cut fell at the end, on the age, so every priced row's
+-- figure stood with no age at all. The window has the height for two lines a row, so
+-- its list takes the wide set without that column and says the source and its age in
+-- full under the item — the compact list's own shape, with every figure's column kept.
+-- The legacy auction frame's well keeps the column: at 296 units it has no height to
+-- give.
+local QUEUE_WINDOW_COLUMNS = {}
+for _, column in ipairs(QUEUE_COLUMNS) do
+    if column.key ~= "source" then QUEUE_WINDOW_COLUMNS[#QUEUE_WINDOW_COLUMNS + 1] = column end
+end
+
+local windowProvider = setmetatable({ columns = QUEUE_WINDOW_COLUMNS,
+    sublineKey = "subSource" }, { __index = queueProvider })
+
+-- Which of the three list shapes a mount takes: the dock's column (`compact`), the
+-- legacy well (`wide`, and any dock mount the dock has not laid out yet), or the
+-- window's section.
+local function listShape(view)
+    if view.mode == "compact" then return "compact" end
+    if view.mode == "wide" or view.kind ~= "window" then return "wide" end
+    return "window"
+end
 
 -- The unit and total a row's money cells render: the live figure where the row has
 -- one, else the estimate, else nothing.
@@ -1652,19 +1929,29 @@ local function rowStateText(model)
 end
 
 -- A row's subline: where its figure came from and how old it is (or, with no figure,
--- what the row is waiting on), the stack shape, the duration and the bag count — the
--- wide list's four text columns, in one line of small type.
-local function sublineText(model, source, stackSize, numStacks, hours, have)
-    local text = source
-    if text == nil and model.state ~= "ready" then text = rowStateText(model) end
-    local function join(more)
-        if more == nil or more == "" then return end
-        text = (text ~= nil and text ~= "") and metaText(text, more) or more
+-- what the row is waiting on), the bag count, the stack shape and the duration — the
+-- wide list's four text columns, in one line of small type, in the order a narrow
+-- row gives them up: the duration first (the editor and the detail line carry it for
+-- the focused row), then the stack shape, then the bag count, which the dock shows
+-- nowhere else. The source and its age never go: they are the figure's attribution.
+-- Answers the whole line, its three shorter forms and the lead alone.
+local function sublineParts(lead, stackSize, numStacks, hours, have)
+    if lead == "" then lead = nil end
+    local parts = { lead,
+        have ~= nil and BBB.FormatLabel("AUC_SUB_HAVE", "%d in bags", have) or nil,
+        stackSize > 0 and quantityText(stackSize, numStacks) or nil,
+        hours ~= nil and durationText(hours) or nil }
+    local function upTo(last)
+        local text = nil
+        for i = 1, last do
+            local more = parts[i]
+            if more ~= nil and more ~= "" then
+                text = text ~= nil and metaText(text, more) or more
+            end
+        end
+        return text or ""
     end
-    if stackSize > 0 then join(quantityText(stackSize, numStacks)) end
-    if hours ~= nil then join(durationText(hours)) end
-    if have ~= nil then join(BBB.FormatLabel("AUC_SUB_HAVE", "%d in bags", have)) end
-    return text or ""
+    return upTo(4), upTo(3), upTo(2), upTo(1)
 end
 
 -- A plan row's mark. Its terms are the task list's, so it opens no editor, and it can
@@ -1717,14 +2004,16 @@ local function refillQueue()
         local hours = tonumber(model.durationHours)
         local source, tick = figureSource(model)
         if tick == "fast" or (tick == "slow" and ticking == nil) then ticking = tick end
-        local sub = sublineText(model, source, stackSize, numStacks, hours, have)
-        source = source or ""
-        -- A plan row says so where the figure's source is named, in both widths.
+        -- A plan row says so where the figure's source is named, in every shape.
         local tag = planTag(model)
+        local lead = source
+        if lead == nil and model.state ~= "ready" then lead = rowStateText(model) end
         if tag ~= nil then
-            source = source ~= "" and metaText(tag, source) or tag
-            sub = sub ~= "" and metaText(tag, sub) or tag
+            lead = (lead ~= nil and lead ~= "") and metaText(tag, lead) or tag
         end
+        local sub, sub2, sub3, sub4 = sublineParts(lead, stackSize, numStacks, hours, have)
+        source = source or ""
+        if tag ~= nil then source = source ~= "" and metaText(tag, source) or tag end
         local held = queueProvider.memo[index]
         if held == nil or held.stackSize ~= stackSize or held.numStacks ~= numStacks
             or held.have ~= have or held.hours ~= hours or held.source ~= source
@@ -1739,6 +2028,10 @@ local function refillQueue()
                 hours ~= nil and durationText(hours) or "")
             queueProvider.cache:Set(index, "source", source)
             queueProvider.cache:Set(index, "sub", sub)
+            queueProvider.cache:Set(index, "sub2", sub2)
+            queueProvider.cache:Set(index, "sub3", sub3)
+            queueProvider.cache:Set(index, "sub4", sub4)
+            queueProvider.cache:Set(index, "subSource", sub4)
         end
     end
     for index = #rows + 1, (queueProvider.memoCount or 0) do
@@ -1952,7 +2245,9 @@ local function buildQueuePane(view, host)
         -- paintView) snaps the list again without waiting for the stack to move.
         self._sizeW, self._sizeH = width, h or self._sizeH
         if self.list ~= nil and h ~= nil then
-            local listHeight = h - rowHeight
+            -- Under the head, which takes a second line where its counters need one
+            -- (fitQueueHead).
+            local listHeight = h - (self._headHeight or rowHeight)
             if listHeight < 0 then listHeight = 0 end
             local pitch = themeRow(nil, 20)
             if call(self.list, "HasSubline") == true then
@@ -2304,8 +2599,11 @@ local function commitMoneyRule(field, box)
 end
 
 local function buildRulesControls(rules)
+    -- Each caption may fold onto a second line, which layoutRules asks of it only where
+    -- the pane is too narrow for the caption and its control side by side.
     local function labelFor(resolver)
-        local region = UI.Label(rules, { font = "small", color = "text.mid" })
+        local region = UI.Label(rules, { font = "small", color = "text.mid",
+            wrap = true, maxLines = 2 })
         setResolver(region, resolver)
         return region
     end
@@ -2357,7 +2655,9 @@ local function buildRulesControls(rules)
         selected = "medium",
         onSelect = function(id) commitRule("durationCode", id) end,
     })
-    rules.note = UI.TextBlock(rules, { maxLines = 3, font = "small", color = "text.mid" })
+    -- Five lines: the panel holds pane 2's whole height and nothing sits under the
+    -- note, so a translation that needs four (itIT) is not cut at three.
+    rules.note = UI.TextBlock(rules, { maxLines = 5, font = "small", color = "text.mid" })
 end
 
 local function buildRules(view)
@@ -2400,6 +2700,13 @@ end
 -- do not, each row's control at the end of its column's widest caption.
 UI.AUCTIONING_RULES_TWO_COLUMNS = 620
 
+-- What a money rule's echo is given beside its box when its figure is narrower: a
+-- figure the player then types does not push past the pane's edge.
+UI.AUCTIONING_RULES_ECHO_FLOOR = 56
+
+-- The narrowest a caption is folded to before the control column stops moving left.
+UI.AUCTIONING_RULES_CAPTION_FLOOR = 60
+
 local function layoutRules(rules, width)
     if type(rules) ~= "table" then return end
     local line = UI.AUCTIONING_EDITOR_LINE
@@ -2423,12 +2730,49 @@ local function layoutRules(rules, width)
     end
     local w = tonumber(width) or 0
     local columns = w >= UI.AUCTIONING_RULES_TWO_COLUMNS and 2 or 1
-    local captions = { 0, 0 }
+    local colWidth = columns == 2 and math.floor(w / 2) or w
+    -- BOUNDED BY THE PANE. Each column's controls start after its widest caption, and
+    -- an unbounded caption put them past the pane's edge where a translation (ruRU,
+    -- itIT, frFR) or a larger text scale ran long: the silver echo off the dock and the
+    -- floor's "+" off the screen, where no click reaches it. So the caption column
+    -- takes what the widest control and its echo leave, and a caption longer than that
+    -- folds onto a second line, the rows standing taller to hold it.
+    local captions, controls = { 0, 0 }, { 0, 0 }
     for index, row in ipairs(rows) do
         local col = columns == 2 and ((index % 2 == 1) and 1 or 2) or 1
         if row[1] ~= nil then
             local measured = UI.TextWidth(row[1], 0)
             if measured > captions[col] then captions[col] = measured end
+            local need = widthOf(row[2])
+            if row[3] ~= nil then
+                need = need + gap
+                    + math.max(UI.TextWidth(row[3], 0), UI.AUCTIONING_RULES_ECHO_FLOOR)
+            end
+            if need > controls[col] then controls[col] = need end
+        end
+    end
+    local folded = false
+    for col = 1, columns do
+        local room = colWidth - controls[col] - gap - wide
+        room = math.max(room, UI.AUCTIONING_RULES_CAPTION_FLOOR)
+        if captions[col] > room then
+            captions[col] = room
+            folded = true
+        end
+        -- Whole units, rounded UP: a width a fraction under the text folds it.
+        captions[col] = math.ceil(captions[col])
+    end
+    -- Two lines of the small font and a little air, where a caption folds.
+    if folded then line = line + themeSpace("sm", 4) + 2 end
+    for index, row in ipairs(rows) do
+        local col = columns == 2 and ((index % 2 == 1) and 1 or 2) or 1
+        if row[1] ~= nil then
+            call(row[1], "SetWidth", math.max(1, captions[col]))
+        elseif row[3] ~= nil then
+            -- The vendor floor's caption follows its box and folds at the column's
+            -- edge like the others.
+            local room = colWidth - widthOf(row[2]) - gap
+            if room > 0 then call(row[3], "SetWidth", math.floor(room)) end
         end
     end
     local colX = { 0, math.floor(w / 2) }
@@ -2575,8 +2919,14 @@ local function paintRules(view)
             end
         end
     end
-    if type(rules.floor) == "table" then pcall(rules.floor.SetValue, rules.floor, defaults.floorPercent, true) end
-    if type(rules.ceiling) == "table" then pcall(rules.ceiling.SetValue, rules.ceiling, defaults.ceilingPercent, true) end
+    -- Never under the player's own cursor, as the money boxes above.
+    for _, pair in ipairs({ { rules.floor, defaults.floorPercent },
+        { rules.ceiling, defaults.ceilingPercent } }) do
+        local stepper = pair[1]
+        if type(stepper) == "table" and not stepperFocused(stepper) then
+            pcall(stepper.SetValue, stepper, pair[2], true)
+        end
+    end
     if type(rules.vendor) == "table" then pcall(rules.vendor.SetChecked, rules.vendor, defaults.vendorFloor) end
     if type(rules.duration) == "table" then pcall(rules.duration.Select, rules.duration, defaults.durationCode) end
     painting = false
@@ -2611,8 +2961,10 @@ local function buildDetail(view, host)
         mode = "table", justify = "LEFT",
         point = { "LEFT", detail.depositLabel or detail, "RIGHT", themeSpace("sm", 4), 0 },
     })
+    -- Two lines where one does not hold it: a translated source, its age and the
+    -- "is cheaper" verdict ran past one line in the dock's column and were cut.
     detail.note = UI.TextBlock(detail, {
-        maxLines = 1, font = "small", color = "text.mid",
+        maxLines = 2, font = "small", color = "text.mid",
     })
     return detail
 end
@@ -2637,9 +2989,24 @@ local STOP_CODES = {
     needs_price = true,
 }
 
--- The outcome sentences a settled post carries, in the lane's own words.
-local function postOutcomeSentence(outcome)
-    return function() return ask("AHPostOutcomeText", outcome) or "" end
+-- The outcome sentences a settled post carries, in the lane's own words. A listing
+-- says what its deposit came to where the lane read one at the click (`record` is
+-- the lane's outcome): on the legacy house that read is the first moment the figure
+-- exists, since the press stages, reads, posts and empties the sell slot in one click.
+local function postOutcomeSentence(outcome, record)
+    local deposit = outcome == "confirmed" and type(record) == "table"
+        and tonumber(record.depositCopper) or nil
+    return function()
+        local text = ask("AHPostOutcomeText", outcome) or ""
+        if deposit ~= nil then
+            local ok, coins = pcall(BBB.FormatMoneyIcons, BBB, deposit)
+            if ok and type(coins) == "string" then
+                text = metaText(text, BBB.FormatLabel("AUC_OUTCOME_DEPOSIT", "deposit %s",
+                    coins))
+            end
+        end
+        return text
+    end
 end
 
 -- The bar a press is mounted on, or nil.
@@ -2669,6 +3036,22 @@ local function warningLine(record)
     end
 end
 
+-- AN AGED READING IS RE-READ, NEVER LEFT STANDING. The lane's arming window (AHPost.lua
+-- check 4, about eleven seconds) is shorter than the press's own belt (thirty), so a
+-- press clicked between the two stops on `price_stale` with the row marked
+-- `armed_stale` — and a press past the belt stands stale with "refresh the list, then
+-- press again." on it. The lane waits for a fresh reading in both, so the surface asks
+-- for one: the focused row is searched again (the lane's own focus, which searches a
+-- row that is not fresh), the bar's "re-checking the price." is then what is
+-- happening, and the next paint arms Post over the new figure. A SEARCH, which is
+-- guidance: the post is still the player's next click.
+local function repriceFocused(uid)
+    if uid == nil or uid ~= selected or not visitOpen then return false end
+    ask("AHPostFocus", uid)
+    scheduleRefresh()
+    return true
+end
+
 -- One press's outcome callback. `attempted` opens the watch the paint settles from;
 -- a review (`blocked`) is a stop the bar already shows; everything else is an
 -- ENDING, and an ending on a row is kept on the bar until the player moves on.
@@ -2693,6 +3076,7 @@ local function postOutcome(pressRef)
         end
         if postWatch ~= nil and postWatch.press == press then postWatch = nil end
         if result == "failed" and STOP_CODES[code] then
+            if code == "price_stale" then repriceFocused(uid) end
             scheduleRefresh()
             return
         end
@@ -2773,7 +3157,15 @@ local function mountPostConfirms(view)
         -- to a widget through an opts field is not a resolver call).
         guided = { instructionId = "GENERIC" },
         outcome = postOutcome(function() return post end),
+        -- The stale press's own click: the reading it stood over is re-read.
+        onRefresh = function(ctx) repriceFocused(ctx and ctx.taskUid) end,
         revalidate = function(ctx)
+            -- A figure the player typed and has not committed is committed FIRST: a
+            -- WoW edit box keeps the keyboard across a click on a button, so the box
+            -- could read 5 beside a press armed over the stack of 20 it would list.
+            -- Letting go commits it (commitTerms), the row's terms move, and the lane's
+            -- check 1 stops this click; the next paint arms the press over them.
+            releaseEditorFocus()
             local row = ask("AHPostRow", ctx and ctx.taskUid)
             if type(row) ~= "table" then return false, { reason = "plan_stale" } end
             -- A latched difference is drawn, both figures, in the bar's diff panel
@@ -2828,7 +3220,12 @@ local function mountPostConfirms(view)
         -- and `post` is guided on the legacy house.
         guided = { instructionId = "GENERIC" },
         outcome = postOutcome(function() return accept end),
+        -- A stale acceptance is re-read like the Post press, and a fresh reading
+        -- retires the difference it drew (AHPost.lua `priceRow`): the checks run again.
+        onRefresh = function(ctx) repriceFocused(ctx and ctx.taskUid) end,
         revalidate = function(ctx)
+            -- A typed figure commits first, as on the Post press.
+            releaseEditorFocus()
             local row = ask("AHPostRow", ctx and ctx.taskUid)
             if type(row) ~= "table" then return false, { reason = "plan_stale" } end
             -- The latch is the whole precondition. A difference that healed on its
@@ -2987,6 +3384,104 @@ end
 --- Whether pane 1 is unfolded over the editor, for the harness.
 function BBB:AuctioningMyAuctionsExpanded() return myExpanded end
 
+-- What the detail line's band takes beyond its one line: the second line of a note
+-- that needs two (placeNote), measured, or nothing.
+local function detailNoteExtra(view)
+    local detail = view.detail
+    local note = type(detail) == "table" and detail.note or nil
+    if note == nil or type(note.ContentHeight) ~= "function" then return 0 end
+    local ok, h = pcall(note.ContentHeight, note)
+    if not ok or type(h) ~= "number" or h <= 0 then return 0 end
+    local top = tonumber(detail._noteTop) or UI.AUCTIONING_DETAIL_NOTE_INSET
+    local extra = math.ceil(top + h + UI.AUCTIONING_DETAIL_NOTE_INSET
+        - UI.AUCTIONING_DETAIL_HEIGHT)
+    return extra > 0 and extra or 0
+end
+
+-- The second line pane 2's head takes where its counters do not fit beside its title
+-- and its rules press: one line of the small font.
+UI.AUCTIONING_HEAD_SECOND_LINE = 14
+
+-- PANE 2'S COUNTERS NEVER SHRINK BELOW THEMSELVES. They sat between the title and the
+-- rules press on one line, and where a translation lengthened the three (frFR, deDE,
+-- and "Zurück zu deinen Gegenständen" with the rules open) they were squeezed to
+-- "2 pr…" or to nothing at all. Where the one line cannot hold all three at their own
+-- widths, the counters take a second line under the title, and the list and the
+-- rules move down by it. Measured on every relayout, so a shape or a text change
+-- that makes room puts them back.
+local function fitQueueHead(view)
+    local pane = view.queuePane
+    if type(pane) ~= "table" or pane.counts == nil then return false end
+    local rowHeight = themeRow("nav", 24)
+    local md = themeSpace("md", 8)
+    local width = widthOf(pane)
+    local text = call(pane.counts, "GetText")
+    local two = false
+    if width > 0 and type(text) == "string" and text ~= "" then
+        local toggle = pane.rulesToggle
+        local toggleWidth = (toggle ~= nil and call(toggle, "IsShown") == true)
+            and widthOf(toggle) or 0
+        local need = UI.TextWidth(pane.title, 0) + md + UI.TextWidth(pane.counts.text, 0)
+        if toggleWidth > 0 then need = need + md + toggleWidth end
+        two = need > width
+    end
+    if pane._twoLineHead == two then return two end
+    pane._twoLineHead = two
+    local head = rowHeight + (two and UI.AUCTIONING_HEAD_SECOND_LINE or 0)
+    pane._headHeight = head
+    call(pane.counts, "ClearAllPoints")
+    if two then
+        call(pane.counts, "SetPoint", "TOPLEFT", pane, "TOPLEFT", 0, -rowHeight)
+        call(pane.counts, "SetPoint", "TOPRIGHT", pane, "TOPRIGHT", 0, -rowHeight)
+        call(pane.counts.text, "SetJustifyH", "LEFT")
+    else
+        call(pane.counts, "SetPoint", "LEFT", pane.title or pane,
+            pane.title and "RIGHT" or "TOPLEFT", md, 0)
+        if pane.rulesToggle ~= nil then
+            call(pane.counts, "SetPoint", "RIGHT", pane.rulesToggle, "LEFT", -md, 0)
+        else
+            call(pane.counts, "SetPoint", "RIGHT", pane, "TOPRIGHT", 0, -rowHeight / 2)
+        end
+        call(pane.counts.text, "SetJustifyH", "RIGHT")
+    end
+    for _, region in ipairs({ pane.list, pane.rules }) do
+        if region ~= nil then
+            local top = region == pane.rules and (head + themeSpace("sm", 4)) or head
+            call(region, "ClearAllPoints")
+            call(region, "SetPoint", "TOPLEFT", pane, "TOPLEFT", 0, -top)
+            call(region, "SetPoint", "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0)
+        end
+    end
+    if pane._sizeH ~= nil then pane:SetListSize(pane._sizeW, pane._sizeH) end
+    return two
+end
+
+-- The fewest bag rows pane 2 keeps under an open editor before pane 1 folds for it in
+-- a mount that is not the dock's column.
+UI.AUCTIONING_QUEUE_ROWS_UNDER_EDITOR = 3
+
+-- Whether a mount other than the dock's column is too short to hold pane 1 unfolded
+-- over an open editor: what pane 2 would keep with pane 1 at its rows, the detail at
+-- the editor's lines and the bar at its height is under its header and
+-- UI.AUCTIONING_QUEUE_ROWS_UNDER_EDITOR rows. A height the client has not reported
+-- is not tight.
+local function tightUnderEditor(view, stack, rowHeight)
+    local h = stack:Height()
+    if type(h) ~= "number" or h <= 0 then return false end
+    local header, row = themeRow("header", 22), themeRow(nil, 20)
+    local mine = rowHeight + header + myRows(h, view.mode) * row
+    local detail = UI.AUCTIONING_DETAIL_HEIGHT
+        + (view.editorLines or 1) * UI.AUCTIONING_EDITOR_LINE + detailNoteExtra(view)
+    local bar = 2 * themeRow("bar", 24)
+    if type(view.bar) == "table" and type(view.bar.Height) == "function" then
+        local ok, measured = pcall(view.bar.Height, view.bar)
+        if ok and type(measured) == "number" and measured > 0 then bar = measured end
+    end
+    local gaps = themeSpace("md", 8) + 2 * themeSpace("sm", 4)
+    local left = h - mine - detail - bar - gaps
+    return left < rowHeight + header + UI.AUCTIONING_QUEUE_ROWS_UNDER_EDITOR * row
+end
+
 local function relayout(view)
     local stack = view.stack
     if type(stack) ~= "table" then return false end
@@ -2998,17 +3493,61 @@ local function relayout(view)
     -- three-row window on the bags, one of them cut in half over the editor. There
     -- pane 1 folds to its head — its title and its counters, which still say what is
     -- posted and undercut — and its press unfolds it on the player's word.
-    local foldable = pane ~= nil and view.myHasRows == true and view.mode == "compact"
-        and view.editorShown == true
+    --
+    -- AND SO DOES ANY MOUNT TOO SHORT FOR BOTH. The legacy auction frame's well is
+    -- about 296 units tall: pane 1 at its two rows, pane 2's floor, the editor's two
+    -- lines and the bar came to 304, so the bar's sentence sat on the well's bottom
+    -- border and the bags list the player works held two rows (tightUnderEditor).
+    local foldable = pane ~= nil and view.myHasRows == true and view.editorShown == true
+        and (view.mode == "compact" or tightUnderEditor(view, stack, rowHeight))
     local folded = foldable and not myExpanded
     paintMyToggle(pane, foldable, folded)
     if pane ~= nil and pane.list ~= nil and view.myHasRows == true then
         call(pane.list, folded and "Hide" or "Show")
     end
+    -- Pane 2's floor: generous where the section's height is not known yet, and two
+    -- rows where it is, so the smallest mount (the legacy auction frame's well) keeps
+    -- the bar inside the section even with a difference standing.
+    local known = type(stack:Height()) == "number" and stack:Height() > 0
+    local listRow = themeRow(nil, 20)
+    if listShape(view) ~= "wide" then
+        listRow = listRow + (tonumber(UI.LIST_SUBLINE_HEIGHT) or 14)
+    end
+    fitQueueHead(view)
+    local queueHead = (view.queuePane and view.queuePane._headHeight) or rowHeight
+    view.queueSpec.min = queueHead + (known
+        and (themeRow("header", 22) + 2 * listRow)
+        or UI.AUCTIONING_QUEUE_HEIGHT)
+    -- The detail: its line or two, and the editor's lines over it while a bag row is
+    -- focused (paintEditor decides the count from the width it is painted at).
+    local detailHeight = 0
+    if view.detailSpec ~= nil then
+        local lines = view.editorShown and (view.editorLines or 1) or 0
+        detailHeight = UI.AUCTIONING_DETAIL_HEIGHT
+            + lines * UI.AUCTIONING_EDITOR_LINE + detailNoteExtra(view)
+        view.detailSpec.height = detailHeight
+    end
     if folded then
         height = rowHeight
     elseif pane ~= nil and pane.list ~= nil and pane.list:IsShown() then
         local rows = myRows(stack:Height(), view.mode)
+        -- NEVER PAST THE STACK. Unfolded over an open editor, pane 1's rows are what
+        -- the stack leaves after pane 2's floor, the detail and the bar — at least one:
+        -- a translated head or a detail line on two lines otherwise pushed the bar
+        -- under the dock's bottom edge.
+        if known then
+            local bar = 2 * themeRow("bar", 24)
+            if type(view.bar) == "table" and type(view.bar.Height) == "function" then
+                local ok, measured = pcall(view.bar.Height, view.bar)
+                if ok and type(measured) == "number" and measured > 0 then bar = measured end
+            end
+            local room = stack:Height() - view.queueSpec.min - detailHeight - bar
+                - themeSpace("md", 8) - 2 * themeSpace("sm", 4)
+                - rowHeight - themeRow("header", 22)
+            local fit = math.floor(room / themeRow(nil, 20))
+            if fit < 1 then fit = 1 end
+            if fit < rows then rows = fit end
+        end
         local listHeight = themeRow("header", 22) + rows * themeRow(nil, 20)
         height = rowHeight + listHeight
         if view.myListHeight ~= listHeight then
@@ -3022,28 +3561,13 @@ local function relayout(view)
         height = rowHeight + noteHeight
     end
     view.mySpec.height = height
-    -- Pane 2's floor: generous where the section's height is not known yet, and two
-    -- rows where it is, so the smallest mount (the legacy auction frame's well) keeps
-    -- the bar inside the section even with a difference standing.
-    local known = type(stack:Height()) == "number" and stack:Height() > 0
-    local listRow = themeRow(nil, 20)
-    if view.mode == "compact" then listRow = listRow + (tonumber(UI.LIST_SUBLINE_HEIGHT) or 14) end
-    view.queueSpec.min = rowHeight + (known
-        and (themeRow("header", 22) + 2 * listRow)
-        or UI.AUCTIONING_QUEUE_HEIGHT)
-    -- The detail: its one line, and the editor's lines over it while a bag row is
-    -- focused (paintEditor decides the count from the width it is painted at).
-    if view.detailSpec ~= nil then
-        local lines = view.editorShown and (view.editorLines or 1) or 0
-        view.detailSpec.height = UI.AUCTIONING_DETAIL_HEIGHT
-            + lines * UI.AUCTIONING_EDITOR_LINE
-    end
     return stack:Reflow()
 end
 
 local function buildView(container, host)
     local view = { container = container, host = host, mode = nil, dirty = true }
     sizeTimeLeftColumn()
+    sizeCountColumns()
     local stack = UI.Stack(container, {
         gap = 0,
         point = {
@@ -3124,7 +3648,7 @@ local function paintMyPane(view)
     if type(pane) ~= "table" then return false end
     local state = BBB:MyAuctionsState()
     local rows = myProvider.rows
-    call(pane.list, "SetProvider", myProvider)
+    call(pane.list, "SetProvider", view.mode == "compact" and myCompactProvider or myProvider)
     view.myHasRows = state == "ready" and #rows > 0
     if state ~= "ready" or #rows == 0 then
         -- No rows: the list steps aside for one sentence, and pane 2 takes the room.
@@ -3138,11 +3662,13 @@ local function paintMyPane(view)
     call(pane.note, "Clear")
     call(pane.note, "Hide")
     call(pane.list, "Show")
-    local undercut = 0
+    -- What is posted is what is still listed: a sold row is in the list until its
+    -- money is mailed, and counting it said "2 posted" over one listing.
+    local undercut, posted = 0, 0
     for _, model in ipairs(rows) do
         if model.status == "undercut" then undercut = undercut + 1 end
+        if model.status ~= "sold" then posted = posted + 1 end
     end
-    local posted = #rows
     setResolver(pane.counts, function() return postedText(posted, undercut) end)
     return true
 end
@@ -3155,9 +3681,7 @@ local function paintQueueHead(pane, state, status, compact)
         local counts
         if state == "ah_closed" then
             -- A preview counts what it lists; ready and blocked are about a visit.
-            counts = function()
-                return BBB.FormatLabel("AUC_STATUS_ITEMS", "%d items", items)
-            end
+            counts = function() return itemsText(items) end
         elseif state == "building" then
             local done = tonumber(status.searched) or 0
             local total = tonumber(status.toSearch) or tonumber(status.ceiling) or 0
@@ -3407,11 +3931,13 @@ local function paintEditor(view, row)
     call(editor.accept, offered ~= nil and "Show" or "Hide")
     if offered ~= nil then call(editor.accept, "Refresh") end
     setResolver(editor.stackLabel, commodity and EDIT_TEXT.quantity or EDIT_TEXT.stack)
-    if type(editor.stack) == "table" then
+    -- The two steppers, like the price box, are never rewritten under the player's own
+    -- cursor: the list repaints once a second while an age counts seconds.
+    if type(editor.stack) == "table" and not stepperFocused(editor.stack) then
         pcall(editor.stack.SetRange, editor.stack, 1, tonumber(row.stackCap) or 1)
         pcall(editor.stack.SetValue, editor.stack, tonumber(row.stackSize) or 1, true)
     end
-    if type(editor.stacks) == "table" and not commodity then
+    if type(editor.stacks) == "table" and not commodity and not stepperFocused(editor.stacks) then
         pcall(editor.stacks.SetRange, editor.stacks, 1, tonumber(row.stacksCap) or 1)
         pcall(editor.stacks.SetValue, editor.stacks, tonumber(row.numStacks) or 1, true)
     end
@@ -3450,19 +3976,58 @@ local function offerText(offer)
 end
 
 -- Put the detail's one line after `anchor` (or at the line's start) and say `line`.
-local function placeNote(detail, anchor, line)
+--
+-- The line's band starts under the editor's lines. The text sits beside the deposit
+-- where one line there holds it; where it does not, it takes the full width under
+-- the deposit, up to two lines. relayout grows the band by what it takes
+-- (detailNoteExtra, from `detail._noteTop`).
+local function placeNote(view, detail, anchor, line)
     local note = detail.note
-    call(note, "ClearAllPoints")
-    call(note, "SetPoint", "LEFT", anchor or detail, anchor and "RIGHT" or "BOTTOMLEFT",
-        anchor and themeSpace("md", 8) or 0, anchor and 0 or UI.AUCTIONING_DETAIL_HEIGHT / 2)
-    call(note, "SetPoint", "RIGHT", detail, "BOTTOMRIGHT", 0, UI.AUCTIONING_DETAIL_HEIGHT / 2)
+    local bandTop = view.editorShown and (view.editorLines or 1) * UI.AUCTIONING_EDITOR_LINE
+        or 0
+    call(detail.depositLabel, "ClearAllPoints")
+    call(detail.depositLabel, "SetPoint", "LEFT", detail, "TOPLEFT", 0,
+        -(bandTop + UI.AUCTIONING_DETAIL_HEIGHT / 2))
     if line ~= nil then setResolver(note, line) else call(note, "Clear") end
+    local x = 0
+    if anchor ~= nil then
+        x = UI.TextWidth(detail.depositLabel, 0)
+        if anchor == detail.deposit then
+            x = x + themeSpace("sm", 4) + UI.TextWidth(detail.deposit, 0)
+        end
+        if x > 0 then x = math.ceil(x + themeSpace("md", 8)) end
+    end
+    local top = UI.AUCTIONING_DETAIL_NOTE_INSET
+    local width = widthOf(detail)
+    if x > 0 and width > 0 and UI.TextWidth(note.text, 0) > width - x then
+        -- Under the deposit, from the band's left edge.
+        x = 0
+        top = UI.AUCTIONING_DETAIL_HEIGHT - UI.AUCTIONING_DETAIL_NOTE_INSET
+    end
+    detail._noteTop = top
+    call(note, "ClearAllPoints")
+    call(note, "SetPoint", "TOPLEFT", detail, "TOPLEFT", x, -(bandTop + top))
+    call(note, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", 0, -(bandTop + top))
+    -- The block folds at the width it now has.
+    if type(note.Fit) == "function" then pcall(note.Fit, note) end
+end
+
+-- In the dock's column, whose bar shows the total alone: the post the press lists
+-- as its quantity and unit price ("20 × 1g 50s"), from the same figures the bar
+-- shows (pressPost). Nil where the row carries no unit figure.
+local function pressLine(row)
+    local quantity, unit = pressPost(row)
+    quantity = tonumber(quantity)
+    if quantity == nil or quantity < 1 or tonumber(unit) == nil then return nil end
+    local ok, coins = pcall(BBB.FormatMoneyIcons, BBB, unit)
+    if not ok or type(coins) ~= "string" then return nil end
+    return BBB.FormatLabel("AUC_DETAIL_POST", "%d × %s", quantity, coins)
 end
 
 -- The detail for the focused row: the editor over a bag row, then one line — deposit
 -- and provenance for a row carrying the lane's figure, the estimate's own source for a
 -- row showing one, and the row's own sentence for one that is not postable.
-local function paintDetail(view, row, name, minutes)
+local function paintDetail(view, row, name, asOf)
     local detail = view.detail
     if type(detail) ~= "table" then return end
     if row == nil then
@@ -3514,7 +4079,7 @@ local function paintDetail(view, row, name, minutes)
             end
             sentence = withPlan(sentence)
         end
-        placeNote(detail, nil, function() return sentence end)
+        placeNote(view, detail, nil, function() return sentence end)
         return
     end
     local deposit, why = queueProvider.deposit, queueProvider.depositWhy
@@ -3534,31 +4099,43 @@ local function paintDetail(view, row, name, minutes)
         end
         anchor = detail.depositLabel
     end
-    -- The live figure's provenance: a plan row's legend entry and its age, or — for a
-    -- row the bags made — the reading itself ("lowest listing now · 4 s ago", "your
-    -- price"), then the auction's duration, then the warning a typed price carries
-    -- when a competing listing is cheaper.
+    -- The live figure's provenance — the reading that set it ("lowest listing · 4 s
+    -- ago", "your price"), for a task-list row as for a bag row, since the list's own
+    -- source column names that reading and one figure has one source — then the
+    -- auction's duration, then the warning a typed price carries when a competing
+    -- listing is cheaper. Only a task-list figure nobody else's listing moved is the
+    -- task list's own normal price, and that one names the legend entry and its age.
     local source
-    if row.source == "local" then
+    if row.source == "plan" and live.basis == "normal" and type(name) == "string" then
+        source = sourceLine(name, asOf)
+    else
         source = figureSource(row)
-    elseif type(name) == "string" then
-        source = sourceLine(name, minutes or 0)
     end
     -- The press lists one stack of several (AUC-D5): the line says which, so the
     -- bar's total beside it reads as that stack's rather than the row's. A held post
     -- and a standing difference carry their own quantity on the bar.
     local stackOf = (row.pending == nil and row.diff == nil) and stackOfText(row) or nil
-    local text
-    if source ~= nil then
-        text = withHours(source)
-        if live.cheaperCopper ~= nil then text = metaText(text, cheaperText(live.cheaperCopper)) end
-    elseif hours ~= nil then
-        text = durationText(hours)
+    -- THE ORDER A NARROW LINE KEEPS. Where the terms come from, then — in the dock's
+    -- column, whose bar has room for the total alone — the post the press lists, then
+    -- the figure's source and age and the warning a typed price carries, and only
+    -- then which stack it is and the duration, which the editor states too. The line
+    -- takes two lines where one does not hold it (relayout grows the band), so a
+    -- translation keeps the age and the "is cheaper" verdict rather than losing them
+    -- to the cut at the end.
+    local parts = {}
+    local function add(part)
+        if part ~= nil and part ~= "" then parts[#parts + 1] = part end
     end
-    if stackOf ~= nil then text = text ~= nil and metaText(stackOf, text) or stackOf end
-    if planTerms ~= nil then text = withPlan(text) end
+    add(planTerms)
+    if view.mode == "compact" then add(pressLine(row)) end
+    add(source)
+    if source ~= nil and live.cheaperCopper ~= nil then add(cheaperText(live.cheaperCopper)) end
+    add(stackOf)
+    if hours ~= nil then add(durationText(hours)) end
+    local text = nil
+    for _, part in ipairs(parts) do text = text ~= nil and metaText(text, part) or part end
     local line = text ~= nil and function() return text end or nil
-    placeNote(detail, anchor, line)
+    placeNote(view, detail, anchor, line)
 end
 
 -- The section's own line on the bar, for whatever the primary press is not saying.
@@ -3577,6 +4154,13 @@ local function sectionLine(bar, state, row)
     end
     if phase == "armed" and call(primary, "Mechanism") == "player-executes" then
         return false
+    end
+    -- The posting rules have taken the list's place: nothing on the bar is about them,
+    -- and "pick an item" over a panel with no items on it is an instruction the player
+    -- cannot follow.
+    if rulesOpen then
+        bar:SetState("idle")
+        return true
     end
     if row ~= nil and type(row.diff) == "table" then
         local latched = row.diff
@@ -3635,8 +4219,10 @@ local function sectionLine(bar, state, row)
             or STATE_TEXT.needs_price_typed })
         return true
     end
-    -- Rows waiting for a reading, and none focused and priced: what to do next.
-    if state == "choose" and primary == nil then
+    -- Rows waiting for a reading, or priced and ready, and none focused: what to do
+    -- next. A ready list with nothing picked drew an idle bar with no press and no
+    -- word, and the Post press only arrives with a pick.
+    if primary == nil and (state == "choose" or (state == "ready" and row == nil)) then
         bar:SetState("guided", { becauseResolver = STATE_TEXT.choose })
         return true
     end
@@ -3666,7 +4252,8 @@ local function settlePost()
     if outcome.outcome == "confirmed" or outcome.basis == "confirm_time_unverified" then
         call(press, "Settle", "confirmed")
         if bar ~= nil then
-            bar:SetState("done", { becauseResolver = postOutcomeSentence("confirmed") })
+            bar:SetState("done", {
+                becauseResolver = postOutcomeSentence("confirmed", outcome) })
         end
     elseif outcome.outcome == "failed" then
         call(press, "Settle", "failed", outcome.reasonCode or "client_error")
@@ -3715,7 +4302,8 @@ local function reconcilePost()
     if outcome.outcome == "confirmed" or outcome.basis == "confirm_time_unverified" then
         if clear ~= nil then pcall(clear, pending.taskUid) end
         if bar ~= nil then
-            bar:SetState("done", { becauseResolver = postOutcomeSentence("confirmed") })
+            bar:SetState("done", {
+                becauseResolver = postOutcomeSentence("confirmed", outcome) })
         end
         advanceFrom = pending.taskUid
         scheduleRefresh()
@@ -3734,7 +4322,13 @@ end
 -- secondary while nothing on the bar posts, a tertiary beside a press that does) and
 -- the client's own second press.
 local function paintPresses(bar, state, row, primary)
+    -- NOT WHILE THE QUEUE IS BEING PRICED. A build resets the queue whatever it holds
+    -- (AHPostQueueBuild), so "Check live prices" pressed beside "priced 1 of 6" threw
+    -- away every reading already taken and spent the visit's shared search budget on
+    -- them again. The press comes back when the wait ends. Nor over the posting rules,
+    -- which have taken the list's place: there is no list on screen to price.
     local buildable = not ROWLESS_STATES[state] and not DISARMED_STATES[state]
+        and not WAIT_STATES[state] and not rulesOpen
     -- The client's second press is offered only where the bar arms at all: over a
     -- house the player has left, in combat or with posting off, "Confirm the post"
     -- would be a live call on a state that disarms everything else.
@@ -3783,39 +4377,12 @@ local function paintBar(view, state)
 
     -- The context line and the detail line, for the focused row alone: the task's
     -- own item and quantity, and the lane's live figure where the row carries one.
-    local name, asOf, minutes = nil, nil, 0
+    local name, asOf = nil, nil
     if row ~= nil then
         name, asOf = BBB:AuctioningSource(uid)
-        if type(name) == "string" then
-            local now = ask("ServerNow")
-            if type(now) == "number" and type(asOf) == "number" and now > asOf then
-                minutes = math.floor((now - asOf) / 60)
-            end
-        end
-        local live = type(row.live) == "table" and row.live or nil
-        local unit = live and live.unitCopper or nil
-        local total = live and live.totalCopper or nil
-        -- THE BAR SHOWS THE POST THE NEXT PRESS LISTS, never the row's whole shape:
-        -- one stack on the item paths (AUC-D5), so "20 (x2)" beside one stack's total
-        -- read as the price of all forty; a commodity's collapsed quantity (one
-        -- quantity, never stacks: AUC-D9); the post the client is holding for its
-        -- second press; the reduced post a latched shortfall offers. Each carries its
-        -- own total from the lane, and the detail line says which stack of the row a
-        -- press lists (stackOfText). What is shown for a held post is what its press
-        -- hands back.
-        local quantity = tonumber(row.pressQty) or tonumber(row.stackSize) or 0
-        local held = row.reason == "awaiting_client_confirmation"
-            and type(row.pending) == "table" and row.pending or nil
-        local diff = type(row.diff) == "table" and row.diff or nil
-        if held ~= nil then
-            quantity = held.quantity
-            unit, total = held.unitCopper, held.totalCopper
-        elseif diff ~= nil and diff.kind == "shortfall" and diff.totalCopper ~= nil then
-            quantity = diff.now
-            total = diff.totalCopper
-        elseif live ~= nil and live.quantity ~= nil then
-            quantity = live.quantity
-        end
+        -- The post the next press lists (pressPost). What is shown for a held post is
+        -- what its press hands back.
+        local quantity, unit, total, held = pressPost(row)
         if held ~= nil then
             shownHeld = { taskUid = uid, quantity = held.quantity,
                 unitCopper = held.unitCopper }
@@ -3838,7 +4405,7 @@ local function paintBar(view, state)
         view.contextKey = nil
         clearBarContext(bar)
     end
-    paintDetail(view, row, name, minutes)
+    paintDetail(view, row, name, asOf)
 
     -- Arm the primary, on the mount the player is looking at, against the reading the
     -- bar is showing (never the arm: the belt bounds the figure's age).
@@ -3914,14 +4481,16 @@ local function paintView(view)
     local status = queueState()
     paintMyPane(view)
     paintQueueHead(pane, state, status, view.mode == "compact")
-    -- The compact mount's own column set and its rows' second line (see
-    -- QUEUE_COMPACT_COLUMNS); a mount whose shape changed is handed the other.
-    local compact = view.mode == "compact"
-    if call(pane.list, "SetSubline", compact) == true and pane._sizeH ~= nil then
+    -- Each shape's own column set, and the second line the compact list and the
+    -- window's list carry (QUEUE_COMPACT_COLUMNS, QUEUE_WINDOW_COLUMNS); a mount whose
+    -- shape changed is handed its own.
+    local shape = listShape(view)
+    if call(pane.list, "SetSubline", shape ~= "wide") == true and pane._sizeH ~= nil then
         -- The rows changed height under a pane that did not: whole rows again.
         pane:SetListSize(pane._sizeW, pane._sizeH)
     end
-    call(pane.list, "SetProvider", compact and compactProvider or queueProvider)
+    call(pane.list, "SetProvider", (shape == "compact" and compactProvider)
+        or (shape == "window" and windowProvider) or queueProvider)
     paintBar(view, state)
     paintRules(view)
     relayout(view)
@@ -4072,11 +4641,27 @@ local entry = {
     tabFallback = "Auctioning",
 }
 
+-- The one entry, registered twice, with a build that says WHICH host a mount is in:
+-- the window's list takes its own shape (listShape), and a dock mount the dock has not
+-- laid out yet takes the legacy well's rather than the window's.
+local function entryFor(kind)
+    local out = {}
+    for key, value in pairs(entry) do out[key] = value end
+    out.build = function(container, host)
+        local view = buildView(container, host)
+        if view == nil then return false end
+        view.kind = kind
+        BBB:AuctioningRefresh()
+        return true
+    end
+    return out
+end
+
 if type(UI.RegisterSection) == "function" then
-    pcall(UI.RegisterSection, SECTION_ID, entry)
+    pcall(UI.RegisterSection, SECTION_ID, entryFor("window"))
 end
 if type(UI.RegisterDockSurface) == "function" then
-    pcall(UI.RegisterDockSurface, SECTION_ID, entry)
+    pcall(UI.RegisterDockSurface, SECTION_ID, entryFor("dock"))
 end
 
 -- ── The events this surface listens to ──────────────────────────────────────

@@ -217,7 +217,7 @@ local TEXT = {
     colourTritan = function() return label("UI_SETTINGS_COLOUR_TRITAN", "Tritanopia") end,
     access = function()
         return label("UI_SETTINGS_ACCESS",
-            "every state also carries a glyph, so none of these settings is needed"
+            "Every state also carries a glyph, so none of these settings is needed"
             .. " to read one.")
     end,
     minimap = function() return label("UI_SETTINGS_MINIMAP", "Show the minimap button") end,
@@ -228,12 +228,13 @@ local TEXT = {
     dockCompanion = function()
         return label("UI_SETTINGS_DOCK_COMPANION", "Keep a separate window")
     end,
+    help = function() return label("UI_SETTINGS_HELP", "Help") end,
     diagnostics = function()
         return label("UI_SETTINGS_DIAG", "What this version of WoW does without")
     end,
     auctionHouse = function()
         return label("UI_SETTINGS_AH",
-            "the shopping, auctioning and cancel lists move to the auction house"
+            "The shopping, auctioning and cancel lists move to the auction house"
             .. " while it is open.")
     end,
     slash = function()
@@ -242,7 +243,7 @@ local TEXT = {
     end,
     keybinding = function()
         return label("UI_SETTINGS_KEYBINDING",
-            "assign a key in the game menu's Key Bindings panel, under BootyBayBroker.")
+            "Assign a key in the game menu's Key Bindings panel, under BootyBayBroker.")
     end,
     probe = function()
         return label("UI_SETTINGS_PROBE",
@@ -767,35 +768,34 @@ local function refusedNext()
     return nil
 end
 
+-- `empty` HAS NO SHARED NEXT STEP. The only step every section could share was "lists
+-- are built on the site", and no menu sends the player to the site to build something
+-- (owner 2026-09-25): a section with an in-game next step passes its own.
 local STATE_TEXT = {
     empty = {
         title = function() return label("UI_STATE_EMPTY_TITLE", "Nothing here yet") end,
         because = function()
-            return label("UI_STATE_EMPTY_BECAUSE", "there is nothing on this list.")
-        end,
-        next = function()
-            return label("UI_STATE_EMPTY_NEXT",
-                "lists are built on the site and reach the game on the next sync.")
+            return label("UI_STATE_EMPTY_BECAUSE", "There is nothing on this list.")
         end,
     },
     loading = {
         title = function() return label("UI_STATE_LOADING_TITLE", "Reading") end,
         because = function()
             return label("UI_STATE_LOADING_BECAUSE",
-                "this is being read from what the game already knows.")
+                "This is being read from what the game already knows.")
         end,
         next = function()
             return label("UI_STATE_LOADING_NEXT",
-                "it gives up on its own if it takes too long.")
+                "It gives up on its own if it takes too long.")
         end,
     },
     error = {
         title = function() return label("UI_STATE_ERROR_TITLE", "That could not be read") end,
         because = function()
-            return label("UI_STATE_ERROR_BECAUSE", "the addon could not read what it needed.")
+            return label("UI_STATE_ERROR_BECAUSE", "The addon could not read what it needed.")
         end,
         next = function()
-            return label("UI_STATE_ERROR_NEXT", "sync from the app, then /reload.")
+            return label("UI_STATE_ERROR_NEXT", "Sync from the app, then /reload.")
         end,
     },
     unsupported = {
@@ -804,7 +804,7 @@ local STATE_TEXT = {
         end,
         because = function()
             return label("UI_STATE_UNSUPPORTED_BECAUSE",
-                "this version of WoW does not offer what this needs, or the addon does"
+                "This version of WoW does not offer what this needs, or the addon does"
                 .. " not ship it yet.")
         end,
     },
@@ -821,49 +821,78 @@ local STATE_TEXT = {
 local SECTION_EMPTY = {
     dashboard = function()
         return label("UI_SECTION_EMPTY_DASHBOARD",
-            "nothing has been recorded for this character yet.")
+            "Nothing has been recorded for this character yet.")
     end,
     tasks = function()
-        return label("UI_SECTION_EMPTY_TASKS", "no tasks are waiting.")
+        return label("UI_SECTION_EMPTY_TASKS", "No tasks are waiting.")
     end,
     shopping = function()
-        return label("UI_SECTION_EMPTY_SHOPPING", "nothing is on your shopping list yet.")
+        return label("UI_SECTION_EMPTY_SHOPPING", "Nothing is on your shopping list yet.")
     end,
     auctioning = function()
-        return label("UI_SECTION_EMPTY_AUCTIONING", "nothing is queued to post.")
+        return label("UI_SECTION_EMPTY_AUCTIONING", "Nothing is queued to post.")
     end,
     cancel = function()
-        return label("UI_SECTION_EMPTY_CANCEL", "you have nothing posted on this realm.")
+        return label("UI_SECTION_EMPTY_CANCEL", "You have nothing posted on this realm.")
     end,
     crafting = function()
-        return label("UI_SECTION_EMPTY_CRAFTING", "nothing is in the craft queue.")
+        return label("UI_SECTION_EMPTY_CRAFTING", "Nothing is in the craft queue.")
     end,
     mail = function()
         return label("UI_SECTION_EMPTY_MAIL",
-            "your mailbox has nothing this list is waiting for.")
+            "Your mailbox has nothing this list is waiting for.")
     end,
     vendor = function()
-        return label("UI_SECTION_EMPTY_VENDOR", "nothing is queued for a vendor.")
+        return label("UI_SECTION_EMPTY_VENDOR", "Nothing is queued for a vendor.")
     end,
     warehouse = function()
         return label("UI_SECTION_EMPTY_WAREHOUSE",
-            "nothing needs moving between your bags and banks.")
+            "Nothing needs moving between your bags and banks.")
     end,
     destroy = function()
-        return label("UI_SECTION_EMPTY_DESTROY", "nothing is queued to be destroyed.")
+        return label("UI_SECTION_EMPTY_DESTROY", "Nothing is queued to be destroyed.")
     end,
     ledger = function()
         return label("UI_SECTION_EMPTY_LEDGER",
-            "nothing has been recorded on this character yet.")
+            "Nothing has been recorded on this character yet.")
     end,
     settings = function()
-        return label("UI_SECTION_EMPTY_SETTINGS", "there is nothing to set here yet.")
+        return label("UI_SECTION_EMPTY_SETTINGS", "There is nothing to set here yet.")
     end,
 }
 
+-- How the auction house dock is mounted right now: "embedded" in our tab of the
+-- legacy AuctionFrame, "companion" as its own window beside the house, or nil where
+-- no dock answers. Read off the dock at call time, never remembered here, because the
+-- mount is re-decided on every visit (the player's Settings choice, the house's
+-- generation).
+local function heldMount()
+    local byId = UI.DockById
+    if type(byId) ~= "function" then return nil end
+    local ok, dock = pcall(byId, "auction")
+    if not ok or type(dock) ~= "table" or type(dock.Mode) ~= "function" then return nil end
+    local okMode, mode = pcall(dock.Mode, dock)
+    if not okMode then return nil end
+    return mode
+end
+
 -- The hand-off sentence, and it is this file's rather than the dock's: the dock
--- names its own tab, this names the hole the tab left behind in the window.
+-- names its own tab, this names the hole the tab left behind in the window. It says
+-- WHERE the list is, in the words on the thing the player clicks to reach it — our
+-- tab's caption on the legacy house, the dock toggle's on the modern one — because a
+-- player looking at Blizzard's Browse tab is not looking at the list, and "open in
+-- the auction house" alone named no place they could find it.
 local function heldByDockText()
+    local mount = heldMount()
+    if mount == "embedded" then
+        return BBB.FormatLabel("UI_STATE_HELD_TAB",
+            "This list is open on the %s tab of the auction house.",
+            label("AH_TAB_LABEL", "BootyBay"))
+    elseif mount == "companion" then
+        return BBB.FormatLabel("UI_STATE_HELD_WINDOW",
+            "This list is open in the %s window beside the auction house.",
+            label("UI_DOCK_IN_AH", "BootyBayBroker"))
+    end
     return label("UI_STATE_EMPTY_IN_AH",
         "this list is open in the auction house window right now.")
 end
@@ -913,11 +942,11 @@ function UI.StateModel(variant, sectionId)
     }
     if variant == "empty" then
         if dockHeld[sectionId] then
+            -- The list is not empty, it is somewhere else: the section's own word as
+            -- the title, rather than "Nothing here yet" over a sentence saying the
+            -- list is open.
+            if NAV_BY_ID[sectionId] then model.titleResolver = NAV_BY_ID[sectionId].text end
             model.becauseResolver = heldByDockText
-            -- No next step: the list is not empty, it is open in the auction
-            -- house, so "lists are built on the site" would only be the site named
-            -- again under a list the player already has (owner 2026-09-25).
-            model.nextResolver = nil
         elseif SECTION_EMPTY[sectionId] then
             model.becauseResolver = SECTION_EMPTY[sectionId]
         end
@@ -1425,9 +1454,13 @@ local function buildSidebar(win)
     for i = 1, #NAV do
         local entry = NAV[i]
         if entry.group then
+            -- AT THE FOOT OF ITS SLOT, `xs` over the first row it names: a header is a
+            -- caption for the rows below it, and anchored at the slot's top it sat
+            -- flush under the row above and read as that row's caption.
             local header = UI.Label(win.sidebar, {
                 font = "small", color = "text.low",
-                point = { "TOPLEFT", win.sidebar, "TOPLEFT", pad, -offset },
+                point = { "BOTTOMLEFT", win.sidebar, "TOPLEFT", pad,
+                    -(offset + rowHeight - themeSpace("xs", 2)) },
             })
             if header then
                 header:SetResolver(entry.text)
@@ -1533,6 +1566,30 @@ local function buildContent(win)
     anchorContent(win)
 end
 
+-- The grip's picture: the client's own size grabber, the art at the chat frame's
+-- corner, in its three states. A caption-less ghost button drawn in four 1-px edges
+-- read as an unticked check box beside the status bar; this is the corner a player
+-- already knows means "drag to resize".
+local GRIP_ART = {
+    up = "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up",
+    highlight = "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight",
+    down = "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down",
+}
+
+-- One texture over the whole grip. REGIONS rather than the Button's own
+-- Set*Texture setters, so the picture is the same frame tree on every client and in
+-- the render harness: the HIGHLIGHT draw layer is the one the client shows only under
+-- the mouse. A client that refuses a texture keeps the grip's drag and loses only
+-- that picture.
+local function gripTexture(grip, layer, path)
+    if type(grip.CreateTexture) ~= "function" then return nil end
+    local ok, texture = pcall(grip.CreateTexture, grip, nil, layer)
+    if not ok or type(texture) ~= "table" then return nil end
+    call(texture, "SetTexture", path)
+    call(texture, "SetAllPoints", grip)
+    return texture
+end
+
 -- The resize grip, and the one client divergence this file cannot hide.
 -- SetMinResize was RETIRED when SetResizeBounds arrived, so BOTH are real client
 -- shapes and a client with neither is a real third: there the window ships fixed
@@ -1554,16 +1611,27 @@ local function buildGrip(win)
     -- unit to spare above and below.
     local size = UI.WINDOW_HIT_TARGET
     local host = win.statusBar or win
-    win.grip = UI.Button(host, {
-        kind = "ghost", width = size, height = size,
+    -- A plain Button with no border and no fill: the art below is the whole picture.
+    win.grip = UI.Frame(host, {
+        kind = "Button", width = size, height = size,
         point = { "BOTTOMRIGHT", host, "BOTTOMRIGHT", -1, 1 },
     })
     if not win.grip then return end
-    call(win.grip, "RegisterForDrag", "LeftButton")
-    call(win.grip, "SetScript", "OnDragStart", function()
+    local grip = win.grip
+    call(grip, "EnableMouse", true)
+    grip.art = gripTexture(grip, "ARTWORK", GRIP_ART.up)
+    grip.hover = gripTexture(grip, "HIGHLIGHT", GRIP_ART.highlight)
+    local function pressed(down)
+        if grip.art then call(grip.art, "SetTexture", down and GRIP_ART.down or GRIP_ART.up) end
+    end
+    call(grip, "SetScript", "OnMouseDown", function() pressed(true) end)
+    call(grip, "SetScript", "OnMouseUp", function() pressed(false) end)
+    call(grip, "RegisterForDrag", "LeftButton")
+    call(grip, "SetScript", "OnDragStart", function()
         pcall(win.StartSizing, win, "BOTTOMRIGHT")
     end)
-    call(win.grip, "SetScript", "OnDragStop", function()
+    call(grip, "SetScript", "OnDragStop", function()
+        pressed(false)
         pcall(win.StopMovingOrSizing, win)
         win:PersistGeometry(true)
     end)
@@ -1718,6 +1786,35 @@ local function stepper(panel, resolver, onClick)
     return button
 end
 
+-- WHETHER THE AUCTION-HOUSE CHOICE MEANS ANYTHING HERE. The dock embeds only into
+-- our tab of the LEGACY AuctionFrame (AuctionTab.lua's reserved region), so where that
+-- tab does not ship (Retail, WoW Forever) or the realm runs the modern house (MoP
+-- Classic 5.5.4, where Blizzard never creates the legacy frame), both answers give the
+-- same separate window and the row would be a switch wired to nothing. Asked at build
+-- time through the one generation discriminator every UI consumer inherits.
+local function dockChoiceOffered()
+    if type(BBB.AuctionPanelDock) ~= "function" then return false end
+    if type(BBB.AuctionGeneration) ~= "function" then return false end
+    local ok, generation = pcall(BBB.AuctionGeneration, BBB)
+    return ok and generation == "legacy"
+end
+
+-- A dock choice made while the auction house is open reaches the dock NOW rather than
+-- at the next visit: the dock re-mounts through its own show edge, which reads the
+-- stored choice. Away from the house there is nothing mounted to move, and the choice
+-- waits in the profile.
+local function remountOpenDock()
+    if type(UI.DockById) ~= "function" then return false end
+    local ok, dock = pcall(UI.DockById, "auction")
+    if not ok or type(dock) ~= "table" or type(dock.Host) ~= "function"
+        or type(dock.Open) ~= "function" then
+        return false
+    end
+    local okHost, host = pcall(dock.Host, dock)
+    if not okHost or call(host, "IsVisible") ~= true then return false end
+    return (pcall(dock.Open, dock))
+end
+
 -- A sentence in a panel: a bounded, wrapping block (UI.TextBlock) whose width is the
 -- panel's, so it folds inside the panel rather than running past it (A8-16).
 local function sentence(panel, resolver, color)
@@ -1862,9 +1959,18 @@ local function layoutAuctioningPanel(section, width)
     return y + pad
 end
 
--- The help lines, in the order they read. The last three are statements about THIS
--- client and exist only while true.
-local HELP_LINES = { "ah", "slash", "binding", "probe", "noEscape", "noMinimap", "themeNotes" }
+-- The help lines, in the order they read: how to reach the window and what it does,
+-- true on every client.
+local HELP_LINES = { "ah", "slash", "binding", "probe" }
+-- Statements about THIS client, each shown only while true, under their own
+-- "does without" heading that shows only while one of them does.
+local WITHOUT_LINES = { "noEscape", "noMinimap", "themeNotes" }
+
+-- The theme notes a player can actually see. The border note is not one: where the
+-- client moved the frame backdrop onto BackdropTemplate the theme draws the same
+-- one-pixel edge as four strips, identical on screen (UI/Theme.lua's `Theme.border`),
+-- so reporting it told every modern client it was missing something it was not.
+local UNSEEN_THEME_NOTES = { UI_THEME_FALLBACK_BORDER = true }
 
 local function layoutHelpPanel(section, width)
     local panel = section.help
@@ -1872,18 +1978,26 @@ local function layoutHelpPanel(section, width)
     local gapY = themeSpace("sm", 4)
     local rowH = themeRow("nav", 24)
     local y = pad
+    local function lines(names)
+        for _, name in ipairs(names) do
+            local block = panel[name]
+            if block and call(block, "IsShown") == true then
+                block:SetTextWidth(width - 2 * pad)
+                call(block, "ClearAllPoints")
+                call(block, "SetPoint", "TOPLEFT", panel, "TOPLEFT", pad, -y)
+                call(block, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -pad, -y)
+                local h = block:ContentHeight()
+                if h > 0 then y = y + h + gapY end
+            end
+        end
+    end
     placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
     y = y + rowH
-    for _, name in ipairs(HELP_LINES) do
-        local block = panel[name]
-        if block and call(block, "IsShown") == true then
-            block:SetTextWidth(width - 2 * pad)
-            call(block, "ClearAllPoints")
-            call(block, "SetPoint", "TOPLEFT", panel, "TOPLEFT", pad, -y)
-            call(block, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -pad, -y)
-            local h = block:ContentHeight()
-            if h > 0 then y = y + h + gapY end
-        end
+    lines(HELP_LINES)
+    if panel.without and call(panel.without, "IsShown") == true then
+        placeAt(panel.without, "LEFT", panel, pad, y + rowH / 2)
+        y = y + rowH
+        lines(WITHOUT_LINES)
     end
     return y + pad
 end
@@ -1907,28 +2021,41 @@ local function refreshHelp(section)
             call(block, "Hide")
         end
     end
-    toggle(help.noEscape, UI.EscapeUnavailable(), TEXT.noEscape)
-    toggle(help.noMinimap, UI.LauncherUnavailable(), UI.LauncherUnavailableText)
+    local noEscape = UI.EscapeUnavailable() and true or false
+    local noMinimap = UI.LauncherUnavailable() and true or false
+    toggle(help.noEscape, noEscape, TEXT.noEscape)
+    toggle(help.noMinimap, noMinimap, UI.LauncherUnavailableText)
+    local themeText
     if help.themeNotes then
-        -- The theme's own record of which degraded arm this client took. Already a
-        -- resolved locale string, and routed through the untrusted setter anyway: it
-        -- is the one string on this surface this file did not author.
-        local text
+        -- The theme's own record of which degraded arm this client took, less the
+        -- arms a player cannot see. Already a resolved locale string, and routed
+        -- through the untrusted setter anyway: it is the one string on this surface
+        -- this file did not author.
         local t = theme()
         if t and type(t.diagnostics) == "function" then
             local ok, notes = pcall(t.diagnostics)
-            if ok and type(notes) == "table" and notes[1] and notes[1].text then
-                text = notes[1].text
+            if ok and type(notes) == "table" then
+                for i = 1, #notes do
+                    local note = notes[i]
+                    if type(note) == "table" and not UNSEEN_THEME_NOTES[note.key]
+                        and type(note.text) == "string" then
+                        themeText = note.text
+                        break
+                    end
+                end
             end
         end
-        if text ~= nil then
-            help.themeNotes:SetUntrusted(text)
+        if themeText ~= nil then
+            help.themeNotes:SetUntrusted(themeText)
             call(help.themeNotes, "Show")
         else
             help.themeNotes:Clear()
             call(help.themeNotes, "Hide")
         end
     end
+    -- The heading goes with its lines, text and all, for the reason `toggle` clears:
+    -- a hidden region still holds its string, and a frame walk reads it.
+    toggle(help.without, noEscape or noMinimap or themeText ~= nil, TEXT.diagnostics)
 end
 
 local function buildSettings(win, host)
@@ -1952,8 +2079,10 @@ local function buildSettings(win, host)
 
     section.scaleLabel = UI.Label(panel, { font = "body", color = "text.mid" })
     if section.scaleLabel then section.scaleLabel:SetResolver(TEXT.scale) end
+    -- Each press names itself, so the window keeps it under the pointer that pressed
+    -- it (win:NudgeScale).
     section.scaleDown = stepper(panel, TEXT.scaleDown,
-        function() win:NudgeScale(-UI.WINDOW_SCALE_STEP) end)
+        function() win:NudgeScale(-UI.WINDOW_SCALE_STEP, section.scaleDown) end)
     -- Rendered as a PERCENTAGE of the shipped size: 1.15 is a number a player has to
     -- interpret and 115 is one they can compare against the client's own UI scale
     -- slider.
@@ -1961,7 +2090,7 @@ local function buildSettings(win, host)
         font = "num", color = "text.hi", justify = "CENTER", width = 40,
     })
     section.scaleUp = stepper(panel, TEXT.scaleUp,
-        function() win:NudgeScale(UI.WINDOW_SCALE_STEP) end)
+        function() win:NudgeScale(UI.WINDOW_SCALE_STEP, section.scaleUp) end)
 
     section.density = choiceRow(panel, "density", TEXT.density, {
         { id = "regular", text = TEXT.densityRegular },
@@ -1983,10 +2112,12 @@ local function buildSettings(win, host)
     section.minimap = checkControl(panel, TEXT.minimap, not state.minimapHide,
         function(on) win:SetMinimapShown(on) end)
 
-    section.dock = choiceRow(panel, "dock", TEXT.dock, {
-        { id = "auto", text = TEXT.dockAuto },
-        { id = "companion", text = TEXT.dockCompanion },
-    }, state.dockMount, function(id) win:SetDockMount(id) end)
+    if dockChoiceOffered() then
+        section.dock = choiceRow(panel, "dock", TEXT.dock, {
+            { id = "auto", text = TEXT.dockAuto },
+            { id = "companion", text = TEXT.dockCompanion },
+        }, state.dockMount, function(id) win:SetDockMount(id) end)
+    end
 
     section.reset = UI.Button(panel, {
         kind = "secondary", caption = "RESET_POSITION", width = 140,
@@ -2029,13 +2160,16 @@ local function buildSettings(win, host)
 
     -- ── The help panel: how to reach this window, and what this client does
     -- without. Every line is a locale key, because a shell that wrote a literal here
-    -- would be a shell nobody could translate.
-    local help = titledPanel(canvas, TEXT.diagnostics)
+    -- would be a shell nobody could translate. Titled as help, because that is what
+    -- its four standing lines are; the does-without heading is its own, over the
+    -- client's differences, and shows only while there is one.
+    local help = titledPanel(canvas, TEXT.help)
     if help then
         help.ah = sentence(help, TEXT.auctionHouse, "text.mid")
         help.slash = sentence(help, TEXT.slash, "text.mid")
         help.binding = sentence(help, TEXT.keybinding, "text.mid")
         help.probe = sentence(help, TEXT.probe, "text.mid")
+        help.without = UI.Label(help, { font = "body", color = "text.mid" })
         -- STATED, NOT SILENT. A client with no UISpecialFrames closes this window by
         -- its button alone, a client with no `Minimap` has no minimap button, and a
         -- difference the player cannot see is a difference they will report as a bug.
@@ -2096,6 +2230,51 @@ holdSection("settings", {
         return panel
     end,
 })
+
+-- ── Keeping a pressed control where the pointer is ──────────────────────────
+
+-- A region's positive, finite effective scale, or 1 where the client will not say.
+local function effectiveScaleOf(region)
+    if type(region) ~= "table" or type(region.GetEffectiveScale) ~= "function" then
+        return 1
+    end
+    local ok, value = pcall(region.GetEffectiveScale, region)
+    if not ok or type(value) ~= "number" or value <= 0 or value ~= value then return 1 end
+    return value
+end
+
+-- Where a region's centre is on the SCREEN: its centre in its own units times its
+-- effective scale, the one space two scales can be compared in. nil where the client
+-- will not answer a centre, and then nothing below moves the window.
+local function screenCenter(region)
+    if type(region) ~= "table" or type(region.GetCenter) ~= "function" then return nil end
+    local ok, x, y = pcall(region.GetCenter, region)
+    if not ok or type(x) ~= "number" or type(y) ~= "number" or x ~= x or y ~= y then
+        return nil
+    end
+    local scale = effectiveScaleOf(region)
+    return x * scale, y * scale
+end
+
+-- Move the window by however far `region` drifted from the screen point (x0, y0).
+-- An anchor offset is in the window's own units, so the screen distance is divided
+-- by its effective scale; the anchor points stay the ones the window already had.
+local function keepOnScreen(win, region, x0, y0)
+    local x1, y1 = screenCenter(region)
+    if x1 == nil then return false end
+    local dx, dy = x0 - x1, y0 - y1
+    if dx == 0 and dy == 0 then return false end
+    if type(win.GetPoint) ~= "function" or (tonumber(call(win, "GetNumPoints")) or 0) < 1 then
+        return false
+    end
+    local ok, point, _, relPoint, x, y = pcall(win.GetPoint, win, 1)
+    if not ok or not ANCHOR_POINTS[point] then return false end
+    local scale = effectiveScaleOf(win)
+    call(win, "ClearAllPoints")
+    call(win, "SetPoint", point, _G.UIParent, ANCHOR_POINTS[relPoint] and relPoint or point,
+        (tonumber(x) or 0) + dx / scale, (tonumber(y) or 0) + dy / scale)
+    return win:PersistGeometry(true)
+end
 
 -- ── Building the window ─────────────────────────────────────────────────────
 
@@ -2321,9 +2500,17 @@ local function buildWindow()
         return scale
     end
 
-    function win:NudgeScale(delta)
+    -- `pressed` is the control that asked, and it STAYS UNDER THE POINTER. A scale
+    -- change rescales the window about its own anchor, so a stepper away from that
+    -- anchor moved with it: one press of "-" at 1024x768 left the stepper 4.3 units
+    -- from the pointer that pressed it, and the second press missed. The window's
+    -- offset moves by what the press moved the control, then is stored like a drag.
+    function win:NudgeScale(delta, pressed)
         local st = UI.WindowState()
-        return self:SetWindowScale(st.scale + (tonumber(delta) or 0), true)
+        local x0, y0 = screenCenter(pressed)
+        local scale = self:SetWindowScale(st.scale + (tonumber(delta) or 0), true)
+        if x0 ~= nil then keepOnScreen(self, pressed, x0, y0) end
+        return scale
     end
 
     function win:SidebarExpanded() return sidebarExpanded(self) end
@@ -2355,6 +2542,7 @@ local function buildWindow()
     function win:SetDockMount(id)
         local mount = enumField(id, DOCK_MOUNTS, "auto")
         UI.SaveWindowState({ dockMount = mount }, true)
+        remountOpenDock()
         self:RefreshSettings()
         return mount
     end
@@ -2414,6 +2602,36 @@ local function buildWindow()
         end
         return out
     end
+
+    -- THE WINDOW'S OWN SHOW AND HIDE ARE SECTION EDGES TOO. Escape, the Close press,
+    -- `/bbb` and the launcher close and reopen the window without a section change, so
+    -- a section that refreshes in its `activate` (the Dashboard's figures, the Ledger's
+    -- rows) reopened on the numbers of its last selection until the player clicked a
+    -- nav row. Closing stands the open section down; reopening activates it again and
+    -- re-reads every badge, because a count moves while nobody is looking. The
+    -- `activated` latch makes both idempotent: the build's own selection is followed
+    -- by a show that finds the section already active, and a redundant show fires
+    -- nothing. Hooked where the client can hook, so no script of the frame's own is
+    -- replaced.
+    --
+    -- ONLY THE WINDOW'S OWN HIDE IS A CLOSE. The client fires OnHide on every shown
+    -- descendant of a frame that hides, so Alt+Z, a cinematic and the barber shop
+    -- (UIParent hiding) reach this hook with the window still open — its own shown
+    -- flag still set — and standing the section down there cost Crafting its
+    -- selected task and armed queue, Logistics its row, the Ledger its drill-down.
+    -- The window comes back on UIParent's show exactly as it was, and the OnShow
+    -- below is already a no-op for a section that was never stood down.
+    local hook = type(win.HookScript) == "function" and "HookScript" or "SetScript"
+    call(win, hook, "OnHide", function(self)
+        if self:IsShown() then return end
+        local record = sectionRecord(self, self._section, false)
+        if record ~= nil then deactivateSection(record) end
+    end)
+    call(win, hook, "OnShow", function(self)
+        local record = sectionRecord(self, self._section, false)
+        if record ~= nil then activateSection(record) end
+        self:RefreshBadges()
+    end)
 
     buildTitleBar(win)
     buildStatusBar(win)
@@ -2603,11 +2821,11 @@ local LAUNCHER_ICON = "Interface\\AddOns\\BootyBayBroker\\Media\\MinimapIcon.tga
 -- fallbacks, for the reason the TEXT table above takes the same shape.
 local LAUNCHER_TEXT = {
     open = function()
-        return label("UI_LAUNCHER_HINT_OPEN", "left-click to open the BootyBayBroker window.")
+        return label("UI_LAUNCHER_HINT_OPEN", "Left-click to open the BootyBayBroker window.")
     end,
     more = function()
         return label("UI_LAUNCHER_HINT_MORE",
-            "right-click for its settings, and drag it around the minimap.")
+            "Right-click for its settings, and drag it around the minimap.")
     end,
 }
 
@@ -2615,11 +2833,11 @@ local launcher = nil
 local launcherUnavailable = false
 
 -- BOTH HINTS IN ONE REGION, joined by a newline that a FontString renders as a line
--- break. `UI.AttachTooltip` offers two RESOLVER-shaped slots — the head and the
--- reason — and its third takes a (key, fallback) PAIR, which is the shape the TEXT
--- table's note above explains the locale scanner cannot read: a key handed through
--- that pair would ship orphaned with its fallback unchecked against the shipped
--- value. Two sentences through one resolver keeps both keys checked.
+-- break, through `UI.AttachTooltip`'s BODY resolver: what a click does is the body,
+-- drawn white, never the reason slot, whose orange says why a control is greyed. A
+-- resolver rather than the (key, fallback) pair, which is the shape the TEXT table's
+-- note above explains the locale scanner cannot read: a key handed through that pair
+-- would ship orphaned with its fallback unchecked against the shipped value.
 local function launcherHints()
     return LAUNCHER_TEXT.open() .. "\n" .. LAUNCHER_TEXT.more()
 end
@@ -2823,7 +3041,7 @@ local function buildLauncherButton(map)
     -- like every other cross-file read here: a build whose UI files failed to load
     -- keeps the button and the two clicks, and loses only the hover.
     if type(UI.AttachTooltip) == "function" then
-        UI.AttachTooltip(button, { captionFn = TEXT.title, reasonFn = launcherHints })
+        UI.AttachTooltip(button, { captionFn = TEXT.title, bodyFn = launcherHints })
     end
     return button
 end

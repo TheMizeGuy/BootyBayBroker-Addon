@@ -1687,7 +1687,8 @@ local function runSnapshot()
     local steps = {}
     for i, step in ipairs(run.steps) do
         steps[i] = { key = step.key, itemKey = step.itemKey, from = step.from, to = step.to,
-            qty = step.qty, remaining = step.remaining, origin = step.origin }
+            qty = step.qty, stacks = step.stacks, remaining = step.remaining,
+            origin = step.origin }
     end
     return {
         status = run.status, reason = run.reason, diff = run.diff,
@@ -1805,10 +1806,15 @@ local function startRun(self, context)
             and (type(step.localKey) == "string" or type(step.taskUid) == "string") then
             local qty = math.max(0, math.floor(tonumber(step.qty) or 0))
             if qty > 0 then
+                -- How many stacks the reviewed row said it was, carried so a surface
+                -- counting the run's steps says the number the player reviewed rather
+                -- than one per row (round-1 hunt LOGI-07). Display only: the run moves
+                -- stack by stack whatever it says.
+                local stacks = math.floor(tonumber(step.stacks) or 1)
                 steps[#steps + 1] = {
                     key = step.key, localKey = step.localKey, taskUid = step.taskUid,
                     itemKey = step.itemKey, from = step.from, to = step.to,
-                    qty = qty, remaining = qty,
+                    qty = qty, stacks = stacks >= 1 and stacks or 1, remaining = qty,
                     origin = type(step.localKey) == "string" and "local" or "plan",
                 }
             end
@@ -1834,8 +1840,9 @@ end
 --- stack inside that click, and continue on each stack's own settle.
 ---
 --- `context.steps` is the list the player REVIEWED, in order: each
---- `{ key, itemKey, from, to, qty, localKey | taskUid }`, where `qty` is how many
---- that row moves in all (a rule's route) or the plan task's own quantity.
+--- `{ key, itemKey, from, to, qty, stacks?, localKey | taskUid }`, where `qty` is how
+--- many that row moves in all (a rule's route) or the plan task's own quantity, and
+--- `stacks` how many stacks the row said that was (display only).
 --- `context.onResult(answer)` hears the click's own answer (the first stack's
 --- commit), `context.onStep(state)` each stack issued and settled, and
 --- `context.onEnd(state)` the run's end: `status` "done" or "stopped", and a stop's
