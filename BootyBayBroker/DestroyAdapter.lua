@@ -651,6 +651,80 @@ local function taskRecord(self, uid)
     return nil
 end
 
+-- ── What a task has already destroyed, kept across a reload ─────────────────
+--
+-- A task's `qty` spans several casts, and what they destroyed is counted here. The
+-- count was a file-local for the session, and the plan resident after a /reload is
+-- the SAME plan, its own progress fixed until the site recompiles: "mill 5 herbs",
+-- milled and reloaded, read "0 of 5" and was offered at full quantity again — a
+-- destructive action presented as work still to do. So it is PERSISTED the way
+-- `VendorAdapter.lua`'s buy arm and `CraftAdapter.lua` persist theirs, and what counts
+-- is the larger of the plan's own `progress.qty` (what the server has receipts for)
+-- and this record (what the plan cannot know yet) — never their sum, which counted a
+-- recompiled plan's progress twice.
+--
+-- The PER-CHARACTER file, because the casts are this character's. One entry per
+-- task, reset by a new revision, and bounded by the resident plan: an entry whose
+-- task the plan no longer carries is dropped on the next write.
+local PROGRESS_SV_GLOBAL = "BootyBayBrokerCharDB"
+
+local function progressStore(create)
+    local db = rawget(_G, PROGRESS_SV_GLOBAL)
+    if type(db) ~= "table" then
+        if not create then return nil end
+        db = {}
+        _G[PROGRESS_SV_GLOBAL] = db
+    end
+    local store = db.destroyProgress
+    if type(store) ~= "table" then
+        if not create then return nil end
+        store = {}
+        db.destroyProgress = store
+    end
+    return store
+end
+
+-- What counts against a task: this character's own record under the task's
+-- revision, or the plan's own count where that is larger.
+local function destroyedSoFar(uid, record)
+    local revision = type(record) == "table" and record.revision or nil
+    local done = 0
+    local store = progressStore(false)
+    local entry = store and store[uid] or nil
+    if type(entry) == "table" and entry.revision == revision then
+        done = boundedInt(entry.qty, 0, 1000000) or 0
+    end
+    local progress = type(record) == "table" and record.progress or nil
+    local planned = type(progress) == "table" and boundedInt(progress.qty, 0, 1000000) or 0
+    if planned > done then done = planned end
+    return done
+end
+
+-- Book `qty` more against a task and answer its new running total.
+local function recordDestroyed(self, uid, qty)
+    local record = taskRecord(self, uid)
+    local total = destroyedSoFar(uid, record) + qty
+    local store = progressStore(true)
+    if store == nil then return total end
+    store[uid] = { revision = type(record) == "table" and record.revision or nil, qty = total }
+    local live = {}
+    if callable(self.WorkflowTasks) then
+        local ok, tasks = pcall(self.WorkflowTasks, self)
+        if ok and type(tasks) == "table" then
+            for i = 1, #tasks do
+                local task = tasks[i]
+                if type(task) == "table" and type(task.taskUid) == "string" then
+                    live[task.taskUid] = true
+                end
+            end
+        end
+    end
+    for key in pairs(store) do
+        if key ~= uid and not live[key] then store[key] = nil end
+    end
+    return total
+end
+
 -- The player's own "skip always" list, read through a feature-detected accessor so
 -- the story that lands `/bbb logistics ignored` changes nothing here.
 local function locallyIgnored(self, action)
@@ -714,11 +788,11 @@ end
 --
 -- All three are per SESSION and none is saved: a saved selection would let
 -- yesterday's numbers be confirmed by today's click, and a saved latch would make
--- a client's one refusal permanent across a patch that lifted it.
+-- a client's one refusal permanent across a patch that lifted it. What a task has
+-- destroyed is the one fact that IS saved (the progress block above).
 local selection = nil
 local flight = nil
 local latched = false
-local sessionDestroyed = {}
 
 -- The player's own finished casts, by spell: a running count and when, so a guided
 -- hand-off can ask whether ITS spell was cast since it was armed, and recently.
@@ -984,6 +1058,14 @@ local function revalidate(self, uid, previous)
     local containers = carriedContainers()
     local minStack = boundedInt(action.minStack, 1, 1000) or 1
 
+    -- What the task still wants, before any stack is read (the progress block above).
+    -- A task destroyed in full is not offered again: the plan resident until the next
+    -- sync still lists it, and that plan is what is out of date.
+    local record = taskRecord(self, uid)
+    local requested = boundedInt(action.qty, 1, 1000000) or minStack
+    local done = destroyedSoFar(uid, record)
+    if done >= requested then return refuse("plan_stale", diffFor("plan_stale")) end
+
     -- The stack, at the SLOT the confirmation was armed against where there is one.
     -- That order matters: the task's item may still exist elsewhere in the bags
     -- while the slot the player was SHOWN now holds something else, and destroying
@@ -1053,14 +1135,6 @@ local function revalidate(self, uid, previous)
         end
         source = found
     end
-
-    local record = taskRecord(self, uid)
-    local planProgress = 0
-    if record and type(record.progress) == "table" then
-        planProgress = math.max(0, math.floor(tonumber(record.progress.qty) or 0))
-    end
-    local requested = boundedInt(action.qty, 1, 1000000) or minStack
-    local done = planProgress + (sessionDestroyed[uid] or 0)
 
     return {
         action = action,
@@ -1252,17 +1326,16 @@ function BBB:DestroyConfirmText(prepared)
         facts.inputValue, facts.margin)
 end
 
---- What the player has destroyed against this task: the plan's own count plus this
---- session's confirmed casts.
+--- What the player has destroyed against this task: the plan's own count, or this
+--- character's saved running total where that is larger (the progress block above).
 function BBB:DestroyProgress(taskUid)
     if type(taskUid) ~= "string" then return nil end
     local record = taskRecord(self, taskUid)
-    local planProgress, requested = 0, 0
+    local requested = 0
     if record and type(record.progress) == "table" then
-        planProgress = math.max(0, math.floor(tonumber(record.progress.qty) or 0))
         requested = math.max(0, math.floor(tonumber(record.progress.requestedQty) or 0))
     end
-    return { qty = planProgress + (sessionDestroyed[taskUid] or 0), requestedQty = requested }
+    return { qty = destroyedSoFar(taskUid, record), requestedQty = requested }
 end
 
 --- The progress sentence, with its own plural forms: "1 stack" and "12 stacks" are
@@ -1658,10 +1731,10 @@ function BBB:DestroySettleOutcome(prepared)
         return outcome, detail
     end
     local destroyed = math.max(0, math.floor((detail and detail.destroyed) or 0))
-    if outcome == "confirmed" then
-        sessionDestroyed[prepared.taskUid] =
-            (sessionDestroyed[prepared.taskUid] or 0) + destroyed
-    end
+    -- Whether the task had been done before this cast, so a completion is recorded
+    -- ONCE, on the cast that reached its quantity.
+    local before = self:DestroyProgress(prepared.taskUid)
+    if outcome == "confirmed" then recordDestroyed(self, prepared.taskUid, destroyed) end
     local progress = self:DestroyProgress(prepared.taskUid)
     local details = {
         planSequence = prepared.planSequence,
@@ -1675,7 +1748,8 @@ function BBB:DestroySettleOutcome(prepared)
     -- A task completes when every cast it asked for is done, not when one is: the
     -- quantity bounds the work and the confirmation bounds the permission.
     if outcome == "confirmed" and progress ~= nil
-        and progress.requestedQty > 0 and progress.qty >= progress.requestedQty then
+        and progress.requestedQty > 0 and progress.qty >= progress.requestedQty
+        and (before == nil or before.qty < progress.requestedQty) then
         receipt(self, "task_completed", {
             planSequence = prepared.planSequence,
             deviceRef = prepared.deviceRef,

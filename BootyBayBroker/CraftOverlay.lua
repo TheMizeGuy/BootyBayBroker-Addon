@@ -1068,9 +1068,10 @@ end
 -- events. WoW Forever's Professions key opens an OVERVIEW that lists no recipe and
 -- fires none of them, and the owner's saved files after a Forever session held no
 -- index at all — so the modern adapter calls this whenever the game's own recipe
--- list is on screen, and it starts the walk the event path would have: only where no
--- walk has read the open line yet (or the last one found the list still empty), never
--- over another player's window, and at most once a second while nothing changed.
+-- list is on screen, and it starts the walks the event path would have (the menu's,
+-- and the professions lane's where it is granted): only where no walk has read the
+-- open line yet (or the last one found the list still empty), never over another
+-- player's window, and at most once a second while nothing changed.
 
 local NUDGE_SECONDS = 1
 local nudged = { line = nil, at = nil }
@@ -1133,5 +1134,12 @@ function BBB:CraftKnownNudge()
     end
     nudged.line, nudged.at = open, at
     local ok, answered = pcall(self.CraftKnownCapture, self, "TRADE_SKILL_LIST_UPDATE")
+    -- The consented professions lane observes the same click: the window event that
+    -- would have reached it never fires here either (Professions.lua
+    -- `CaptureProfessionsNudged`, which asks its own consent). Only where the menu's
+    -- walk went ahead, so a window refused above is refused for both.
+    if ok and answered == true and callable(self.CaptureProfessionsNudged) then
+        pcall(self.CaptureProfessionsNudged, self)
+    end
     return ok and answered == true
 end

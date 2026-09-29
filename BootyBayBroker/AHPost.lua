@@ -474,9 +474,31 @@ local function containerReader()
     }
 end
 
--- The number of bags to walk. The carried bags only: a post stages out of the bags
--- the auction house can reach, and the bank is not one of them.
-local MAX_BAG_INDEX = 5
+-- The bags to walk: the CARRIED ones only — the backpack, the equipped bag slots and
+-- the reagent bag where the client has one — because a post stages out of the bags
+-- the auction house can reach, and the bank is not one of them. Derived from the
+-- client's own NUM_BAG_SLOTS through Containers.lua's bounds, the way Locations.lua's
+-- carried walk is, never a literal: a walk to container 5 read the first BANK bag on
+-- Vanilla, TBC and Mists (readable while the bank is open), and anchored a post on a
+-- stack the sell slot cannot take. Container 5 is the reagent bag only where the
+-- client has one.
+local function carriedBags()
+    local containers = BBB.Containers
+    local bagSlotCount = type(containers) == "table" and containers.bagSlotCount or nil
+    local count = callable(bagSlotCount) and bagSlotCount(_G.NUM_BAG_SLOTS) or 4
+    local bags = { 0 }
+    for i = 1, count do bags[#bags + 1] = i end
+    if type(containers) == "table" and callable(containers.hasReagentBag)
+        and containers.hasReagentBag() then
+        -- The enum's type at both depths: any addon in the chain can assign `Enum`.
+        local enum = _G.Enum
+        local bagIndex = type(enum) == "table" and enum.BagIndex or nil
+        local published = type(bagIndex) == "table" and callable(containers.containerIndex)
+            and containers.containerIndex(bagIndex.ReagentBag) or nil
+        bags[#bags + 1] = published or (count + 1)
+    end
+    return bags
+end
 
 -- The variant the link names, or nil plus `false` when the client's own link cannot
 -- be read. An itemID-only match is never the answer: on random-suffix greens and
@@ -508,7 +530,7 @@ local function anchorSlot(itemId, variant, want)
     local fit, fitCount = nil, nil
     local need = positiveInt(want)
     local unreadable = false
-    for bag = 0, MAX_BAG_INDEX do
+    for _, bag in ipairs(carriedBags()) do
         local slots = reader.slots(bag)
         if slots > 0 then
             for slot = 1, slots do
@@ -1550,6 +1572,12 @@ BBB.AH_POST_AWAIT_TIMEOUT = BBB.AH_POST_AWAIT_TIMEOUT or 60
 -- saved file without limit.
 BBB.AH_ACTION_LOG_MAX = BBB.AH_ACTION_LOG_MAX or 200
 
+-- How many task revisions the saved running totals carry (`ahActions.listed`). Every
+-- revision the player posted against leaves one row, so without a bound the saved
+-- file grows with every posting day; a row the resident plan still carries is never
+-- the one dropped (pruneTallies).
+BBB.AH_POST_LISTED_MAX = BBB.AH_POST_LISTED_MAX or 200
+
 -- Whether row N+1's search is issued while the player confirms row N. Default on:
 -- it is what makes the arming gate a cache hit rather than a round trip, and it is
 -- a P1 request, so a focus or a confirm-time re-price preempts it.
@@ -1567,6 +1595,9 @@ BBB.AH_POST_ROW_STATES = { "ready", "deferred", "blocked", "skipped", "armed_sta
 BBB.AH_POST_DEFER_REASONS = {
     "not_priced", "reserved", "item_data_pending", "scan_running", "budget_spent",
     "price_stale",
+    -- A capped task-list row with no read of this character's own auctions this visit:
+    -- its posting cap is measured against that read, never against nothing.
+    "owned_unread",
     -- A row the bags made that nothing prices — no price source, no price posted
     -- before and nobody else selling it — waits for the player to type one.
     "needs_price",
@@ -1640,6 +1671,10 @@ local DEFER_TEXT = {
     end,
     price_stale = function()
         return label("AH_POST_DEFER_PRICE_STALE", "re-checking the price")
+    end,
+    owned_unread = function()
+        return label("AH_POST_DEFER_OWNED_UNREAD",
+            "reading your auctions to check your posting cap")
     end,
     needs_price = function()
         return label("AH_POST_DEFER_NEEDS_PRICE",
@@ -1815,10 +1850,14 @@ local observeEvents = false
 local foreignRefusals = 0
 local roundTripSeconds = 0
 local postCalls = 0
--- What each plan task was SEEN to list this session, at one revision: taskUid ->
--- `{ revision, qty, completed }`, the running total its results report as progress
--- (settleAttempt). Evidence about listings rather than queue state, so a rebuild keeps
--- it; a revised task starts again, and a reload (AHPostResetSession) forgets it.
+-- When this visit to the auction house began, on the frame clock the owned read is
+-- stamped with (OnAHPostShow): a read stamped before it is an earlier visit's, and the
+-- posting cap is never measured against one (listedQuantity).
+local visitStartedAt = nil
+-- What each plan task was SEEN to list, at one revision: `uid@revision` ->
+-- `{ qty, completed, at }`, the running total its results report as progress
+-- (settleAttempt). The saved store holds it (tallyRows); this table stands in only
+-- where that store cannot be read, and a reload (AHPostResetSession) forgets it.
 local listedTally = {}
 
 -- ── The arming window, DERIVED ──────────────────────────────────────────────
@@ -2025,6 +2064,7 @@ local function actionStore(self)
         store.generation = generation
         store.ordinal = 0
         store.pending = {}
+        store.listed = nil
     end
     if type(store.pending) ~= "table" then store.pending = {} end
     if type(store.ordinal) ~= "number" then store.ordinal = 0 end
@@ -2045,7 +2085,9 @@ function BBB:AHPostRememberPending(row)
         ordinal = store.ordinal,
         taskUid = row.taskUid,
         itemId = row.itemId,
-        qty = row.qty,
+        -- The attempt (AHPostConfirm) spells its quantity `quantity`; read as `qty`
+        -- alone, every row the lane itself wrote lost it.
+        qty = row.quantity or row.qty,
         totalCopper = row.totalCopper,
         at = row.at,
     }
@@ -2147,6 +2189,19 @@ local function leftQuantity(row)
     if not isLocalUid(row.taskUid) then left = left - (tonumber(row.posted) or 0) end
     if left < 0 then left = 0 end
     return left
+end
+
+-- How many of `total` units in the bags a row may list. A task-list row leaves the
+-- units its operation keeps (`keepQty`) where they are: a press measured against the
+-- whole bag listed the kept units too, and nothing on the bar said so. A bag row keeps
+-- nothing back: it is sized from the bags as they stand.
+local function postableUnits(row, total)
+    local units = tonumber(total) or 0
+    if not isLocalUid(row.taskUid) and type(row.action) == "table" then
+        units = units - (tonumber(row.action.keepQty) or 0)
+    end
+    if units < 0 then units = 0 end
+    return units
 end
 
 -- Whether a task-list row has listed everything its task asked for this visit. Such a
@@ -2447,12 +2502,19 @@ local function sweepRunning(self)
 end
 
 -- This character's own listed quantity of one item, from the cancel lane's shared
--- owned read (§9.2 step 2 — ONE read serves both lanes). Absent, the cap check has
--- nothing to reduce by and says so rather than guessing.
+-- owned read (§9.2 step 2 — ONE read serves both lanes). Nil where there is no read OF
+-- THIS VISIT: none yet (the visit's first read has not landed), or one stamped before
+-- the visit began, which cannot know what was listed since. Nil is never zero: a cap
+-- measured against nothing let a character that already had its cap listed post past
+-- it, so both callers wait for the read instead (awaitOwnedRead).
 local function listedQuantity(self, itemId)
     if not callable(self.AHOwnedSnapshot) then return nil end
     local ok, snapshot = pcall(self.AHOwnedSnapshot, self)
     if not ok or type(snapshot) ~= "table" then return nil end
+    if type(visitStartedAt) == "number" and type(snapshot.at) == "number"
+        and snapshot.at < visitStartedAt then
+        return nil
+    end
     local total = 0
     for _, row in ipairs(snapshot.rows or {}) do
         if row.itemId == itemId and row.saleStatus ~= 1 then
@@ -2460,6 +2522,20 @@ local function listedQuantity(self, itemId)
         end
     end
     return total
+end
+
+-- A capped task-list row with no owned read of this visit WAITS for one: deferred
+-- `owned_unread`, and the read asked for through the cancel lane's reader (its refusals
+-- are all "a read is already coming", or a client that cannot read, where the row stays
+-- waiting rather than guessing). The read's own completion gates the row again
+-- (BBB:OnAHPostOwnedRefreshed); nothing here arms a timer.
+local function awaitOwnedRead(self, row)
+    setState(self, row, "deferred", "owned_unread")
+    -- A waiting row offers no difference to accept: a latch accepted at the press that
+    -- stopped here would re-arm its acceptance over a row that cannot post. The re-price
+    -- the read brings draws again whatever difference still stands.
+    row.diff = nil
+    if callable(self.AHOwnedRead) then pcall(self.AHOwnedRead, self, {}) end
 end
 
 -- The normalized action block the adapter half takes: money as NUMBERS (the wire's
@@ -2480,9 +2556,19 @@ local function normalizeAction(action)
     if minUnit == nil then return nil, "validation_failed" end
     return {
         itemKey = { itemId = itemId, variant = variant, battlePetSpeciesID = pet },
+        -- The block's own `variant`, as the wire sent it, for the search's identity
+        -- rule (AHSearchIdentityRefusal): an item level or a bonus list names a
+        -- version of the item as surely as a suffix does, and no search here can
+        -- address one.
+        variantBlock = type(action.variant) == "table" and action.variant or nil,
         stackSize = stackSize,
         numStacks = tonumber(action.numStacks) or 1,
         qty = tonumber(action.qty) or stackSize,
+        -- The units the operation holds back in the bags (spec 02 §5.4: the addon
+        -- posts `min(qty, available - keepQty, ...)`). The compiled `qty` already had
+        -- it taken off the bags the server saw, which are a reload stale, so the live
+        -- bags are measured against it again at every gate and every press.
+        keepQty = positiveInt(tonumber(action.keepQty)) or 0,
         durationCode = action.durationCode,
         character = action.character,
         postCapQty = tonumber(action.postCapQty),
@@ -2747,7 +2833,12 @@ local function rememberTerms(self, itemId, variant, unit, stackSize, numStacks, 
         entry = { terms = {} }
         store[market] = entry
     end
-    entry.terms[identityKey(itemId, variant)] = ("%d,%d,%d,%s,%d")
+    -- `%.0f`, never `%d` (issue #484, Ledger.lua's `token`): PUC 5.1's `%d` casts
+    -- through a C `long`, 32 bits on Windows WoW, so a price of 214,748g or more was
+    -- written negative and `parseTerms` never read it back. Every cell here is a
+    -- positive whole number, so no -0 reaches the spelling; and a string an older build
+    -- wrote with `%d` below 2^31 is the same digits, so it still parses.
+    entry.terms[identityKey(itemId, variant)] = ("%.0f,%.0f,%.0f,%s,%.0f")
         :format(unit, stackSize, numStacks, durationCode, now)
     entry.at = now
     local perMarket = math.max(1, math.floor(tonumber(BBB.AUCTIONING_TERMS_MAX_PER_MARKET) or 300))
@@ -2820,7 +2911,7 @@ local function bagGroups(self)
     if not reader then return groups, order end
     local memo = {}
     local never = callable(self.SlotNeverListable) and self.SlotNeverListable or nil
-    for bag = 0, MAX_BAG_INDEX do
+    for _, bag in ipairs(carriedBags()) do
         local slots = reader.slots(bag)
         for slot = 1, slots do
             local id, count, link, isBound = reader.info(bag, slot)
@@ -3451,6 +3542,13 @@ local function priceRow(self, row, ok, result, reason)
         row.throttled = true
         return setState(self, row, "deferred", "not_priced")
     end
+    -- Nor is a search that lost its slot to a newer one — another row's focus, the
+    -- pre-warm, a cancel scan or a purchase. Nothing was read and nothing refused: the
+    -- row waits to be priced on its next focus, where a block took the focus away from
+    -- it for the rest of the visit, saying the game had refused a post.
+    if not ok and callable(self.AHSearchPreempted) and self:AHSearchPreempted(reason) then
+        return setState(self, row, "deferred", "not_priced")
+    end
     if state == "unavailable" then
         -- A bag row keeps the reading as one that could not be taken: nothing it says
         -- about the market is known, so the row asks for a price — and a price the
@@ -3462,7 +3560,14 @@ local function priceRow(self, row, ok, result, reason)
             row.snap = { state = "unavailable", reason = reason, at = frameClock() }
             return applySnapshot(self, row, row.snap, true)
         end
-        return setState(self, row, "blocked", "client_refused")
+        setState(self, row, "blocked", "client_refused")
+        -- The search's own sentence where it has one ("this item has variants the
+        -- auction house search cannot tell apart"): the wire word stays the block's,
+        -- and "the game refused this post" named a post nobody made.
+        local said = callable(self.AHSearchRefusalText) and self:AHSearchRefusalText(reason)
+            or nil
+        if type(said) == "string" then row.sentence = said end
+        return
     end
 
     local lowest, scope, cold = lowestOf(state == "empty" and nil or result)
@@ -3629,6 +3734,13 @@ local function searchRow(self, row, band, done)
     row.throttled = nil
     local started = self:AHSearch({
         itemId = row.itemId,
+        -- The row's variant goes with its id, so the search's one identity rule
+        -- ("one rule, one word, both lanes") runs for a post too: a legacy query for
+        -- the base name matches no suffixed listing at all, and read as an empty
+        -- house it priced a random-suffix item at its normal figure beside cheaper
+        -- listings of the very same suffix.
+        suffixId = row.variant,
+        variant = type(row.action) == "table" and row.action.variantBlock or nil,
         qty = row.stackSize,
         band = band or "P1",
         family = "post",
@@ -3637,11 +3749,18 @@ local function searchRow(self, row, band, done)
         onDone = function(searchOk, result, searchReason)
             if handled then return end
             handled = true
-            if startedAt and frameClock() then
+            -- A pre-empted search tells its caller it did not run, so nothing chained
+            -- behind it (the build's next row, a focus's pre-warm) starts a search that
+            -- would take the slot straight back; its time measures no round trip.
+            local preempted = not searchOk and callable(self.AHSearchPreempted)
+                and self:AHSearchPreempted(searchReason)
+            if startedAt and frameClock() and not preempted then
                 self:AHPostObserveRoundTrip(frameClock() - startedAt)
             end
             priceRow(self, row, searchOk, result, searchReason)
-            if done then done(true, nil) end
+            if done then
+                if preempted then done(false, searchReason) else done(true, nil) end
+            end
         end,
     })
     if not started and not handled then
@@ -3697,8 +3816,11 @@ buildNext = function(self)
     -- token rate rather than the refresh rate.
     searchRow(self, row, "P0b", function(ran)
         if not ran then
-            -- The shared rule refused. Every remaining row inherits the same
-            -- state, and no timer retries: reopening the auction house is next.
+            -- The shared rule refused, or another search took the slot (the row is
+            -- then waiting, `not_priced`). Every remaining row inherits the same
+            -- state, and no timer retries: reopening the auction house, or a focus
+            -- on the row, is next — a build that searched on would take the slot
+            -- back from the search that just took it.
             for index = buildRun.index, #buildRun.rows do
                 setState(self, buildRun.rows[index], row.state, row.reason)
             end
@@ -3708,6 +3830,118 @@ buildNext = function(self)
         end
         buildNext(self)
     end)
+end
+
+-- ── What each task has listed (db.global.ahActions.listed) ──────────────────
+--
+-- A task's running total of listed units, per task revision, IN THE SAVED STORE: the
+-- server keeps the highest progress it was told (spec 02, Wave 3 D16), so a total
+-- that restarted at a `/reload` reported 8 for a task that had listed 24 and never
+-- completed it, and the row minted after the reload offered the whole task again.
+--
+-- THE PLAN'S OWN `progress.qty` IS NOT THAT TOTAL. The server keeps one progress figure
+-- per task uid, across every revision: a recompile for the units still owed bumps the
+-- revision and leaves the figure where it was, so a task that asked for 24 and listed
+-- 16 comes back at revision 2 asking for 8 with progress 16. Read as "listed at this
+-- revision", that figure marked the new ask listed in full: its 8 were never offered
+-- and the task never completed. So what a row offers, and when its task completes,
+-- come from this device's saved total alone; the plan's figure is only the floor of
+-- the progress a result REPORTS (settleAttempt), which never tells the server less
+-- than it already holds.
+
+local function tallyKey(taskUid, revision)
+    return tostring(taskUid) .. "@" .. tostring(revision)
+end
+
+-- The saved totals, or the session table where the store cannot be read (no account
+-- generation). `create` makes the saved table on first use; a read never does, so a
+-- player who never posts a task carries none.
+local function tallyRows(self, create)
+    local store = actionStore(self)
+    if store == nil then return listedTally end
+    if type(store.listed) ~= "table" then
+        if not create then return nil end
+        store.listed = {}
+    end
+    return store.listed
+end
+
+-- What this device saw one task list at one revision: its saved total, and nothing
+-- the plan says (see above).
+local function listedSoFar(self, taskUid, revision)
+    local rows = tallyRows(self, false)
+    local held = rows and rows[tallyKey(taskUid, revision)] or nil
+    return type(held) == "table" and tonumber(held.qty) or 0
+end
+
+-- The plan's own progress for one task at one revision, or 0: the floor of what a
+-- result reports, never of what a row offers.
+local function planProgress(self, taskUid, revision)
+    if not callable(self.WorkflowTasks) then return 0 end
+    local ok, tasks = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" then return 0 end
+    for _, task in ipairs(tasks) do
+        if type(task) == "table" and task.taskUid == taskUid
+            and task.revision == revision then
+            return type(task.progress) == "table" and tonumber(task.progress.qty) or 0
+        end
+    end
+    return 0
+end
+
+-- Hold the saved totals to AH_POST_LISTED_MAX rows, oldest `at` first (an undated row
+-- before any dated one, ties by key), never `keep` and never a row the resident plan
+-- still carries: dropping that one would let a finished task be offered again, the
+-- reload hole the store closes. A caller that cannot read the plan drops nothing.
+local function pruneTallies(self, rows, keep)
+    local cap = math.max(1, math.floor(BBB.StoredBound(BBB.AH_POST_LISTED_MAX, 200)))
+    local count = 0
+    for _ in pairs(rows) do count = count + 1 end
+    if count <= cap or not callable(self.WorkflowTasks) then return end
+    local ok, tasks = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" then return end
+    local resident = {}
+    for _, task in ipairs(tasks) do
+        if type(task) == "table" then
+            resident[tallyKey(task.taskUid, task.revision)] = true
+        end
+    end
+    local candidates = {}
+    for key, row in pairs(rows) do
+        if key ~= keep and not resident[key] then
+            local at = type(row) == "table" and tonumber(row.at) or nil
+            if at ~= nil and (at ~= at or at >= math.huge) then at = nil end
+            candidates[#candidates + 1] = { key = key, at = at }
+        end
+    end
+    table.sort(candidates, function(a, b)
+        if a.at ~= b.at then
+            if a.at == nil then return true end
+            if b.at == nil then return false end
+            return a.at < b.at
+        end
+        return tostring(a.key) < tostring(b.key)
+    end)
+    for _, entry in ipairs(candidates) do
+        if count <= cap then break end
+        rows[entry.key] = nil
+        count = count - 1
+    end
+end
+
+-- One task's running total to add a listing to, created at nothing on its first
+-- listing at this revision.
+local function tallyFor(self, taskUid, revision)
+    local rows = tallyRows(self, true)
+    local key = tallyKey(taskUid, revision)
+    local tally = rows[key]
+    if type(tally) ~= "table" then
+        tally = { qty = 0 }
+        rows[key] = tally
+    end
+    tally.at = termsNow(self)
+    if rows ~= listedTally then pruneTallies(self, rows, key) end
+    return tally
 end
 
 -- The plan's `post` tasks as queue rows, in the plan's own display order.
@@ -3773,6 +4007,10 @@ local function mintPlanRows(self, keep, lazy)
                         row.stackSize = action.stackSize
                         row.numStacks = action.numStacks
                         row.qty = row.qty or action.qty
+                        -- What the task has listed at this revision already, in an
+                        -- earlier visit or before a reload: the row offers the rest.
+                        local listed = listedSoFar(self, task.taskUid, task.revision)
+                        if listed > 0 then row.posted = listed end
                         local _, hours = self:AHPostDuration(action.durationCode)
                         row.durationHours = type(hours) == "number" and hours or nil
                         if lazy then setState(self, row, "deferred", "not_priced") end
@@ -3860,7 +4098,10 @@ function BBB:AHPostQueueBuild(opts)
     local plan = mintPlanRows(self, nil, false)
     for _, row in ipairs(plan) do
         local was = listed[row.taskUid]
-        if was ~= nil and was.taskRevision == row.taskRevision then row.posted = was.posted end
+        if was ~= nil and was.taskRevision == row.taskRevision
+            and (tonumber(was.posted) or 0) > (tonumber(row.posted) or 0) then
+            row.posted = was.posted
+        end
         queue[#queue + 1] = row
         rowsByUid[row.taskUid] = row
     end
@@ -3870,18 +4111,30 @@ function BBB:AHPostQueueBuild(opts)
 
     -- The pre-search gates, in one pass and in the queue's order, so the reservation
     -- ledger is filled by the rows the player sees first.
-    local searchable = {}
+    local searchable, awaiting = {}, false
     for _, row in ipairs(queue) do
         if row.action then
             local resolved = self:AHPostRowGates(row)
             if resolved then searchable[#searchable + 1] = row end
+            if row.state == "deferred" and row.reason == "owned_unread" then
+                awaiting = true
+            end
         end
     end
-    if #searchable == 0 then return false, "no_items" end
 
     local _, _, remaining = self:WorkflowSearchBudget()
     local ceiling = math.max(0, math.floor(tonumber(BBB.AH_QUEUE_BUILD_MAX_ITEMS) or 40))
     if type(remaining) == "number" and remaining < ceiling then ceiling = remaining end
+
+    if #searchable == 0 then
+        if not awaiting then return false, "no_items" end
+        -- Nothing to search YET: every row that could post is waiting for this visit's
+        -- owned read. The build is kept, idle, so the read's arrival walks those rows
+        -- as this press asked (resumeAwaitingRead).
+        buildRun = { rows = {}, index = 1, searched = 0, ceiling = ceiling,
+            running = false, reason = "owned_unread" }
+        return false, "owned_unread"
+    end
 
     buildRun = {
         rows = searchable,
@@ -3964,7 +4217,8 @@ function BBB:AHPostRowGates(row)
         row.reservedUnits = reserve
         return true
     end
-    row.have = anchor.total
+    -- What the bags hold for this task, less what its operation keeps back.
+    row.have = postableUnits(row, anchor.total)
     -- What the task still owes, and so what its next stack is: a task that listed
     -- part of itself this visit needs no more than that part, from the bags or the cap
     -- (the press lists no more either, AHPostConfirm's check 6).
@@ -3974,9 +4228,13 @@ function BBB:AHPostRowGates(row)
     -- The account's own posting cap, reduced by what this character already has
     -- listed. The live read can only ever LOWER the compile-time allowance: both
     -- owned-read paths are this character's own list, and the client exposes no
-    -- account-wide one.
+    -- account-wide one. With no read of this visit yet the row waits for one.
     if action.postCapQty ~= nil then
-        local listed = listedQuantity(self, row.itemId) or 0
+        local listed = listedQuantity(self, row.itemId)
+        if listed == nil then
+            awaitOwnedRead(self, row)
+            return false
+        end
         local remaining = action.postCapQty - listed
         if remaining < 0 then remaining = 0 end
         row.capRemaining = remaining
@@ -4091,8 +4349,10 @@ function BBB:AHPostFocus(taskUid, opts)
     end
     local needsPrice = row.state ~= "ready" or not rowFresh(self, row)
     if needsPrice then
-        searchRow(self, row, "P0", function()
-            if BBB.AH_POST_PREWARM_ENABLED then BBB:AHPostPrewarm() end
+        -- No pre-warm behind a search that lost its slot: the search that took it is
+        -- the player's newer one, and the next row's would take it back.
+        searchRow(self, row, "P0", function(ran)
+            if ran and BBB.AH_POST_PREWARM_ENABLED then BBB:AHPostPrewarm() end
         end)
         return true, nil
     end
@@ -4263,11 +4523,46 @@ local function observeHandler(self, event, first)
     end
 end
 
---- The cancel lane's owned read was just STORED (`AHCancel.lua`'s completion
---- handler calls this after it keeps a read). Checked, never taken as the answer: a
---- list that moved without the attempt's exact figures in it is somebody else's
---- fact, and the window stays open for its deadline.
-function BBB:OnAHPostOwnedRefreshed()
+-- The rows that were waiting for this read (`owned_unread`) are gated again now that
+-- it is stored, each from nothing: its old hold is released first, so the gates reserve
+-- it once. A row that passes is priced the way it would have been had the read been
+-- there: the focused one searches as a focus does, the rest join the build that is
+-- walking the queue (or the one that finished it). A build that stopped for any other
+-- reason stays stopped — its rows wait `not_priced` for a focus — because searching on
+-- would take the query slot back from whatever stopped it. Only a search, never a post.
+local function resumeAwaitingRead(self)
+    local resumed = {}
+    for _, row in ipairs(queue) do
+        if row.state == "deferred" and row.reason == "owned_unread" and row.action then
+            releaseRow(row)
+            setState(self, row, "deferred", "not_priced")
+            if self:AHPostRowGates(row) then resumed[#resumed + 1] = row end
+        end
+    end
+    if #resumed == 0 then return end
+    local build = buildRun
+    local walking = build ~= nil and (build.running or build.reason == "complete"
+        or build.reason == "owned_unread")
+    for _, row in ipairs(resumed) do
+        if row.taskUid == focusedUid then
+            searchRow(self, row, "P0", function(ran)
+                if ran and BBB.AH_POST_PREWARM_ENABLED then BBB:AHPostPrewarm() end
+            end)
+        elseif walking then
+            build.rows[#build.rows + 1] = row
+        end
+    end
+    if walking and not build.running and build.index <= #build.rows then
+        build.running = true
+        build.reason = nil
+        buildNext(self)
+    end
+end
+
+-- Whether the post being watched is now in the stored read: checked, never taken as
+-- the answer — a list that moved without the attempt's exact figures in it is somebody
+-- else's fact, and the window stays open for its deadline.
+local function observeOwnedRead(self)
     if not attempt or attempt.done then return end
     if attempt.awaiting then
         -- The client is holding this post back for a second player press, so
@@ -4280,6 +4575,14 @@ function BBB:OnAHPostOwnedRefreshed()
         attempt.listed = true
         settleAttempt(self)
     end
+end
+
+--- The cancel lane's owned read was just STORED (`AHCancel.lua`'s completion
+--- handler calls this after it keeps a read): the watched post is matched against it,
+--- then the rows that were waiting for it to measure their cap are gated again.
+function BBB:OnAHPostOwnedRefreshed()
+    observeOwnedRead(self)
+    resumeAwaitingRead(self)
 end
 
 local function armObserver(self)
@@ -4365,23 +4668,26 @@ settleAttempt = function(self)
     -- listed units again. Only a listing that was seen counts — the client's own event
     -- or the owned list — never a refusal or a silence, and the total never passes the
     -- request.
+    --
+    -- The REPORT never falls below the progress the plan already carries (held to the
+    -- request, as the total is); the task's COMPLETION is this revision's own total
+    -- meeting its ask, never a figure the plan carried over from an earlier revision
+    -- (see `listedSoFar`).
     local payload = { result = outcome }
     local completes = false
     if outcome == "confirmed" or row.listed then
         local qty = tonumber(row.quantity) or 0
         local want = tonumber(row.requestedQty)
         local tally = nil
+        local reported = qty
         if type(row.taskUid) == "string" and not isLocalUid(row.taskUid) then
-            tally = listedTally[row.taskUid]
-            if tally == nil or tally.revision ~= row.taskRevision then
-                tally = { revision = row.taskRevision, qty = 0 }
-                listedTally[row.taskUid] = tally
-            end
-            tally.qty = tally.qty + qty
+            tally = tallyFor(self, row.taskUid, row.taskRevision)
+            tally.qty = (tonumber(tally.qty) or 0) + qty
             qty = tally.qty
+            reported = math.max(qty, planProgress(self, row.taskUid, row.taskRevision))
         end
-        if want ~= nil and qty > want then qty = want end
-        payload.progress = { qty = qty }
+        if want ~= nil and reported > want then reported = want end
+        payload.progress = { qty = reported }
         -- The task's own completion, ONCE, when that total meets the request.
         completes = want ~= nil and qty >= want and not (tally and tally.completed)
         if completes and tally then tally.completed = true end
@@ -4464,19 +4770,30 @@ end
 -- retires the press the client was holding, and the row re-checks its figure before
 -- anything is posted again. A client with no clock leaves the wait to the press —
 -- closing it at once would drop the auction that press lists outside any window.
+--
+-- `retireHeld` is that retirement, shared with the Post press on another row: the
+-- held attempt closes at `unknown` (nothing of it was listed, and nothing can be once
+-- its press is gone) and its row stops offering "Confirm the post". `keepState` is a
+-- row whose own press is about to open the next attempt, and is left where it is.
+local function retireHeld(self, pending, keepState)
+    if pending == nil or pending.done or not pending.awaiting then return false end
+    if attempt == pending then settleAttempt(self) end
+    local row = rowsByUid[pending.taskUid]
+    if row ~= nil and row.awaitingConfirmation then
+        row.awaitingConfirmation = nil
+        row.pendingPost = nil
+        if not keepState then setState(self, row, "armed_stale", "price_stale") end
+    end
+    return true
+end
+
 local function armAwaitDeadline(pending)
     local timer = _G.C_Timer
     if type(timer) ~= "table" or not callable(timer.After) then return false end
     return pcall(timer.After,
         math.max(0, tonumber(BBB.AH_POST_AWAIT_TIMEOUT) or 60), function()
-            if attempt ~= pending or pending.done or not pending.awaiting then return end
-            settleAttempt(BBB)
-            local row = rowsByUid[pending.taskUid]
-            if row ~= nil and row.awaitingConfirmation then
-                row.awaitingConfirmation = nil
-                row.pendingPost = nil
-                setState(BBB, row, "armed_stale", "price_stale")
-            end
+            if attempt ~= pending then return end
+            retireHeld(BBB, pending)
         end)
 end
 
@@ -4706,11 +5023,14 @@ function BBB:AHPostConfirm(taskUid, opts)
         end
     end
     -- A row the bags made may post only what the plan's rows do not still hold, read
-    -- NOW: a plan task wins its own quantity at the click as it did at the sizing.
+    -- NOW: a plan task wins its own quantity at the click as it did at the sizing. A
+    -- task-list row may post only what its operation does not keep back, read NOW too.
     local available = anchor.total
     if localRow then
         available = available - (planHolds()[row.identity] or 0)
         if available < 0 then available = 0 end
+    else
+        available = postableUnits(row, available)
     end
     if available < wanted then
         -- What a reduced post would actually LIST, and it is a figure PER LANE.
@@ -4731,6 +5051,13 @@ function BBB:AHPostConfirm(taskUid, opts)
         end
         local reduced = available
         if not commodity and reduced > stackSize then reduced = stackSize end
+        -- A reduction to nothing is no post at all: the bags hold none this row may
+        -- list (every unit there is one its operation keeps, or one the plan's rows
+        -- hold), and a difference offering "post 0" is a press that could list nothing.
+        if reduced < 1 then
+            setState(self, row, "blocked", "qty_short")
+            return false, "qty_short"
+        end
         -- The reduced post is the figure the difference NAMED, never a fresh read of
         -- the bags: bags that moved under a standing difference are a new difference,
         -- drawn and confirmed on its own press.
@@ -4742,10 +5069,6 @@ function BBB:AHPostConfirm(taskUid, opts)
         -- `commodity and (stackSize * numStacks) or stackSize` computes exactly the
         -- number the diff named rather than multiplying it back up.
         numStacks = 1
-        if stackSize < 1 then
-            setState(self, row, "blocked", "qty_short")
-            return false, "qty_short"
-        end
     elseif opts.acceptDiff == true and type(row.diff) == "table"
         and row.diff.kind == "shortfall" then
         -- The shortfall healed under its own acceptance: the bags hold the whole ask
@@ -4759,9 +5082,16 @@ function BBB:AHPostConfirm(taskUid, opts)
         return false, "revalidation_diff"
     end
 
-    -- Check 7. The cap, re-read live and only ever downwards.
+    -- Check 7. The cap, re-read live and only ever downwards — and never against no
+    -- read at all: a row priced without its gates (a pre-warm) reaches this press with
+    -- none, and it stops and waits for the read rather than posting past a cap the
+    -- character may already have listed.
     if action.postCapQty ~= nil then
-        local listed = listedQuantity(self, row.itemId) or 0
+        local listed = listedQuantity(self, row.itemId)
+        if listed == nil then
+            awaitOwnedRead(self, row)
+            return false, "owned_unread"
+        end
         local remaining = action.postCapQty - listed
         if remaining < 0 then remaining = 0 end
         local previous = row.capRemaining or remaining
@@ -4809,6 +5139,14 @@ function BBB:AHPostConfirm(taskUid, opts)
 
     local token, armReason = self:ArmAction("post", prepared)
     if not token then return false, armReason or "validation_failed" end
+
+    -- A post the client is still holding for its second press is retired before this
+    -- one opens: the lane watches one attempt at a time, and one replaced unsettled
+    -- kept its "Confirm the post" (at a figure priced minutes ago, outside any
+    -- observation window) and never recorded an outcome for the attempt it wrote.
+    if attempt ~= nil and not attempt.done and attempt.awaiting then
+        retireHeld(self, attempt, attempt.taskUid == taskUid)
+    end
 
     -- The attempt receipt goes out BEFORE the protected call, because after it the
     -- only honest thing to say is "we do not know": it is the record that an
@@ -4986,9 +5324,10 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     -- The final revalidation this press owes: the slot the post was made against
     -- still holds this row's item and variant, and the bags still hold the quantity
     -- the client will list at that variant (it runs through the backpack past the one
-    -- slot). A stack moved between the presses is a post the client would confirm
-    -- against something else, and one that shrank is a post it would list short or
-    -- fail, so either stops and says so — nothing is called.
+    -- slot) over what the row's operation keeps back. A stack moved between the
+    -- presses is a post the client would confirm against something else, and one that
+    -- shrank is a post it would list short, fail, or list out of the kept units, so
+    -- either stops and says so — nothing is called.
     local stop = nil
     if not locationHolds(tuple[1], row.itemId, row.variant) then
         stop = "item_absent"
@@ -4996,7 +5335,7 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
         local anchor, anchorReason = anchorSlot(row.itemId, row.variant)
         if anchor == nil then
             stop = anchorReason or "item_absent"
-        elseif anchor.total < held.quantity then
+        elseif postableUnits(row, anchor.total) < held.quantity then
             stop = "qty_short"
         end
     end
@@ -5072,6 +5411,9 @@ function BBB:OnAHPostShow()
     queue, rowsByUid, reservations = {}, {}, {}
     buildRun, focusedUid = nil, nil
     commodityVerdicts = {}
+    -- An owned read stamped before this moment is the last visit's, and the cap waits
+    -- for this visit's (listedQuantity).
+    visitStartedAt = frameClock()
     -- The next read mints the plan's rows and walks the bags afresh. The player's own
     -- terms are not the queue's, and survive the visit.
     mintedSequence, syncDirty = false, true

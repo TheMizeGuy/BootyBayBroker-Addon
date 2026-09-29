@@ -1638,13 +1638,36 @@ local function stepTotals(steps)
     return qty, stacks
 end
 
+-- What a plan row still wants moved and about how many stacks that is. The site sends
+-- a plan task as ONE route over as many stacks as it takes, so its step is what the
+-- task still wants (`BBB:MoveProgress`: its quantity less what has landed, a /reload
+-- included) rather than its whole quantity, and its stack count is read off the
+-- source's largest stack where the source is open. `largest` caches that read per
+-- place for one build.
+local function planStepQty(self, row, largest)
+    local qty = math.floor(tonumber(row.qty))
+    local progress = ask(self, "MoveProgress", row.taskUid)
+    if type(progress) == "table" then qty = qty - (tonumber(progress.qty) or 0) end
+    if qty <= 0 then return 0, 1 end
+    local place = row.from
+    if largest[place] == nil then
+        largest[place] = ask(self, "MoveEndpointStock", place) or false
+    end
+    local stock = largest[place]
+    local held = stock and stock.byKey and stock.byKey[row.itemKey] or nil
+    local size = held and tonumber(held.largest) or 0
+    if size <= 0 then return qty, 1 end
+    return qty, math.max(1, math.ceil(qty / size))
+end
+
 -- The steps a press can work out of `rows`, in their own order. A row waiting on the
--- bank, one the player skips, and a plan row finished this session are left out. A
--- step carries what a list shows of it (`title`, `itemId`, `ruleId`) beside what the
--- run needs, so a surface can list exactly the steps its press runs.
+-- bank, one the player skips, and a plan row finished (ticked this session, or moved
+-- in full) are left out. A step carries what a list shows of it (`title`, `itemId`,
+-- `ruleId`) beside what the run needs, so a surface can list exactly the steps its
+-- press runs.
 local function stepsFrom(self, rows)
     local sequence = ask(self, "LogisticsPlanSequence")
-    local steps = {}
+    local steps, largest = {}, {}
     for _, row in ipairs(rows or {}) do
         local usable = type(row) == "table" and not row.blocked
             and type(row.itemKey) == "string" and (tonumber(row.qty) or 0) > 0
@@ -1653,12 +1676,18 @@ local function stepsFrom(self, rows)
         if usable and row.origin ~= "local" and ask(self, "LogisticsTicked", row.key, sequence) then
             usable = false
         end
+        local qty, stacks = nil, row.stacks or 1
+        if usable then
+            qty = math.floor(tonumber(row.qty))
+            if type(row.localKey) ~= "string" then qty, stacks = planStepQty(self, row, largest) end
+            usable = qty > 0
+        end
         if usable then
             steps[#steps + 1] = {
                 key = row.key, localKey = row.localKey,
                 taskUid = row.localKey == nil and row.taskUid or nil,
                 itemKey = row.itemKey, from = row.from, to = row.to,
-                qty = math.floor(tonumber(row.qty)), stacks = row.stacks or 1,
+                qty = qty, stacks = stacks,
                 title = row.title, itemId = row.itemId, ruleId = row.ruleId,
             }
         end

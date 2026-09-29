@@ -94,6 +94,17 @@ BBB.AH_BUY_INVOICE_MATCH_WINDOW = BBB.AH_BUY_INVOICE_MATCH_WINDOW or 48 * 60 * 6
 -- until the player takes it, and a forgotten claim is a purchase booked twice.
 BBB.AH_BUY_CLAIM_RETENTION = BBB.AH_BUY_CLAIM_RETENTION or 31 * 24 * 60 * 60
 
+-- How far apart two readings of ONE buyer invoice's expiry may fall and still be the
+-- same mail (`isConsumed`). `daysLeft` is coarse, so a re-read drifts a little; a
+-- separate purchase's invoice was sent at another time. Two of Mail.lua's 300-second
+-- identity buckets: its own match adopts one bucket either side for the same drift.
+BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE = BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE or 10 * 60
+
+-- How long an auction-house mail sits before it expires: thirty days (the matrix,
+-- section 5.3). A buyer invoice's expiry less this is when it was SENT, which is
+-- what ties it to the purchase it confirms (`takeBooked`).
+BBB.AH_BUY_INVOICE_LIFETIME = BBB.AH_BUY_INVOICE_LIFETIME or 30 * 24 * 60 * 60
+
 -- Past `capMaxAgeSeconds` the confirm affordance needs a SECOND explicit press;
 -- past this multiple of it the button disarms outright (section 9.6 check 8a).
 BBB.AH_BUY_CAP_STALE_HARD_MULTIPLIER = BBB.AH_BUY_CAP_STALE_HARD_MULTIPLIER or 2
@@ -137,6 +148,10 @@ local REFUSALS = {
     -- Check 4, in the three shapes the choke and the coordinator answer.
     "adapter_disabled", "adapter_unsupported", "ah_closed", "combat",
     "wrong_generation", "unsupported_client",
+    -- Check 4's other half: the block the choke handed out is one the server
+    -- compiled `blocked` (spec 04 section 5.4: no quantity, no cap, or a cap it
+    -- could not resolve). It renders and it never arms.
+    "not_buyable",
     -- Check 4a: the task's own key names a variant no read this lane makes can tell
     -- apart — the search's own word for the same fact.
     "item_key_ambiguous",
@@ -586,10 +601,17 @@ local function solveCommodityFill(self, itemId, capCopper, remaining, frozen)
         if a.unit ~= b.unit then return a.unit < b.unit end
         return a.at < b.at
     end)
+    -- NEVER "every eligible unit". A purchase with no remainder to solve for and no
+    -- quantity already frozen is refused rather than sized to the whole house: that
+    -- is a number no player configured (`BBB:AHBuyRemaining` bounds a task that
+    -- declares none by its block, so this arm is the structural stop behind it).
+    if frozen == nil and remaining == nil then
+        return nil, "client_error", { field = "quantity" }
+    end
     local target = eligible
     if frozen ~= nil then
         target = frozen
-    elseif remaining ~= nil and remaining < target then
+    elseif remaining < target then
         target = remaining
     end
     if target <= 0 then return nil, "nothing_remaining", { remaining = remaining or 0 } end
@@ -767,11 +789,20 @@ end
 --
 -- `task` is a record from `BBB:WorkflowTasks()`; the answer is the remaining
 -- quantity, and nil where the task declares none.
-function BBB:AHBuyRemaining(task)
+--
+-- `action`, where the caller holds the task's validated block, is the FAIL-CLOSED
+-- half: a task that declares no quantity is bounded by the block's own `qty` rather
+-- than by nothing. Unbounded, the commodity solve took every eligible unit on the
+-- house as the quantity to buy, and the addressed lanes bought stack after stack
+-- with no remainder ever reaching zero.
+function BBB:AHBuyRemaining(task, action)
     if type(task) ~= "table" then return nil end
     local requested = tonumber(task.requestedQty)
     if requested == nil and type(task.progress) == "table" then
         requested = tonumber(task.progress.requestedQty)
+    end
+    if requested == nil and type(action) == "table" then
+        requested = tonumber(action.qty)
     end
     if requested == nil then return nil end
     local planQty = 0
@@ -822,8 +853,26 @@ function BBB:AHBuyRefusalText(reason, detail)
         return BBB.LocaleLabel("AH_BUY_DISABLED",
             "guided buying is turned off")
     elseif reason == "adapter_unsupported" or reason == "unsupported_client" then
+        -- A bid is a mode no lane here places, which is not "buying is not supported":
+        -- the same task at buyout would be.
+        if type(detail) == "table" and detail.field == "mode" then
+            return BBB.LocaleLabel("AH_BUY_BID_UNSUPPORTED",
+                "this task asks for a bid, and guided buying buys only at buyout")
+        end
         return BBB.LocaleLabel("AH_BUY_UNSUPPORTED",
             "buying is not supported here")
+    elseif reason == "not_buyable" then
+        -- One sentence per diagnosis the server names, because each has its own
+        -- cure; a reason this build does not know says only that nothing arms.
+        local why = type(detail) == "table" and detail.blocked or nil
+        if why == "no_qty_configured" then
+            return BBB.LocaleLabel("AH_BUY_NOT_BUYABLE_QTY",
+                "this task sets no quantity, so nothing is bought for it")
+        elseif why == "no_cap_configured" or why == "cap_unresolved" then
+            return BBB.LocaleLabel("AH_BUY_NOT_BUYABLE_CAP",
+                "this task has no max price to buy under, so nothing is bought for it")
+        end
+        return BBB.LocaleLabel("AH_BUY_NOT_BUYABLE", "nothing can be bought for this task")
     elseif reason == "ah_closed" then
         return BBB.LocaleLabel("AH_BUY_AH_CLOSED", "open the auction house first")
     elseif reason == "combat" then
@@ -998,6 +1047,29 @@ end
 function BBB:AHBuyTryAgainText()
     return BBB.LocaleLabel("AH_BUY_TRY_AGAIN",
         "I checked my bags and mail — try again")
+end
+
+-- How many bytes of a stored character name the sentence below renders. Room for a
+-- WoW Forever name, which is a first and a last name; anything longer came from a
+-- hand-edited saved file.
+local UNCONFIRMED_ELSEWHERE_NAME_MAX = 48
+
+--- State (d)'s sentence where the attempt holding the task is ANOTHER character's at
+--- this market (`BBB:AHBuyRenderState` says why it holds): whose purchase the task
+--- waits on, and where it is settled. Nothing on this character can settle it, so
+--- no press goes with it. `character` is the attempt's own stored name.
+function BBB:AHBuyUnconfirmedElsewhereText(character)
+    -- From the saved file, so a stray `|` escape is stripped before it renders.
+    local name = type(character) == "string"
+        and BBB.SafeEcho(character, UNCONFIRMED_ELSEWHERE_NAME_MAX) or ""
+    if name == "" then
+        return BBB.LocaleLabel("AH_BUY_UNCONFIRMED_ELSEWHERE_UNNAMED",
+            "waiting on another character's purchase we could not confirm"
+            .. " — check that character's bags and mail")
+    end
+    return BBB.FormatLabel("AH_BUY_UNCONFIRMED_ELSEWHERE",
+        "waiting on a purchase by %s we could not confirm"
+        .. " — check that character's bags and mail", name)
 end
 
 -- ── The registry entry ──────────────────────────────────────────────────────
@@ -1215,7 +1287,7 @@ planInputs = function(self, request, uid)
     local okScope, inScope, axis = false, nil, nil
     if callable(self.MatchesWorkflowScope) then
         okScope, inScope, axis = pcall(self.MatchesWorkflowScope, self,
-            task.scopeKind, task.scopeValue)
+            task.scopeKind, task.scopeValue, task.scopeGameVersion)
     end
     if not okScope or inScope ~= true then
         if okScope and (axis == "realm" or axis == "character") then
@@ -1233,10 +1305,17 @@ planInputs = function(self, request, uid)
                 { field = axis, was = task.scopeValue, now = now }
         end
         if okScope and axis == "game_version" then
+            -- `was` is the game version the task named that this client is not: its
+            -- own `scopeGameVersion` where that is what disagreed (a realm or
+            -- character key is never a version), else a game-version scope's value.
             local okVersion, version = guarded(self.WorkflowScopeGameVersion, self)
+            if not okVersion then version = nil end
+            local was = task.scopeValue
+            if task.scopeGameVersion ~= nil and task.scopeGameVersion ~= version then
+                was = task.scopeGameVersion
+            end
             return nil, "not_available_here",
-                { field = "game_version", was = task.scopeValue,
-                  now = okVersion and version or nil }
+                { field = "game_version", was = was, now = version }
         end
         return nil, "not_available_here", { field = "scope", was = task.scopeKind }
     end
@@ -1264,6 +1343,24 @@ planInputs = function(self, request, uid)
         return nil, CHOKE_REFUSALS[blocked] or "client_error", { blocked = blocked }
     end
     if family ~= "buy" then return nil, "client_error", { blocked = "wrong_family" } end
+    -- A block the server compiled `blocked` is a task that RENDERS and has no Buy
+    -- affordance (spec 04 section 5.4), and the server relies on exactly that: a line
+    -- with no quantity compiles `qty = 1` as a placeholder beside a resolved cap, so
+    -- an armed press here bought against a number nobody configured. The choke
+    -- admits the field and hands the block out, so the refusal is this lane's.
+    if action.blocked ~= nil then
+        local why = type(action.blocked) == "table" and action.blocked.reason or nil
+        return nil, "not_buyable", { field = "blocked", blocked = why }
+    end
+
+    -- A task whose remainder is spent has nothing left to buy, on every lane and
+    -- before any row is read — the local lane's L3 twin. Left to check 7, a stack
+    -- against a remainder of 0 read as an over-delivery the player could acknowledge,
+    -- and the acknowledged press bought another stack for a finished task.
+    local remaining = self:AHBuyRemaining(task, action)
+    if remaining ~= nil and remaining <= 0 then
+        return nil, "nothing_remaining", { remaining = 0 }
+    end
 
     return {
         lane = "plan",
@@ -1273,7 +1370,7 @@ planInputs = function(self, request, uid)
         taskRevision = task.revision,
         planSequence = state.planSequence,
         deviceRef = state.deviceRef,
-        remaining = self:AHBuyRemaining(task),
+        remaining = remaining,
     }
 end
 
@@ -1378,6 +1475,15 @@ end
 sharedChecks = function(self, request, uid, row, inputs)
     local action, family = inputs.action, inputs.family
     local isPlan = inputs.lane == "plan"
+
+    -- The purchase MODE, which every lane here spends as a buyout: the legacy
+    -- `PlaceAuctionBid` and the modern `PlaceBid` are both handed the row's whole
+    -- buyout, and a commodity fill has no bid at all. The wire admits `bid` (spec 02),
+    -- so a block asking for one would have paid the full buyout for a task that meant
+    -- to bid. Refused, with its own sentence, until a lane places a bid.
+    if action.mode ~= nil and action.mode ~= "buyout" then
+        return nil, "adapter_unsupported", { field = "mode", was = action.mode }
+    end
 
     -- Check 4a. The item the TASK names, read off its own key rather than trusted to
     -- the search that ranked the row. A random-suffix key names ONE variant, and no
@@ -1885,6 +1991,56 @@ local function rememberPending(self, row)
     rows[#rows + 1] = row
 end
 
+-- Book `count` more units against a PLAN task and answer its new running total, and
+-- the total it stood at before them.
+--
+-- THE TOTAL STARTS FROM WHAT ALREADY COUNTS: the larger of the resident plan's own
+-- figure for this revision and this store's row, the same maximum
+-- `BBB:AHBuyRemaining` reads — so a purchase on top of units the plan already says
+-- were bought (another device's, or this one's before a reload) adds to them rather
+-- than restarting from this session's zero.
+--
+-- AND THE TOTAL IS WHAT A RECEIPT REPORTS. The server keeps the HIGHEST progress it
+-- is told (spec 02, Wave 3 D16; the backend's `ADVANCE_TASK_PROGRESS_SQL` is
+-- `GREATEST(stored, reported)`), so a task bought as two stacks of twenty that
+-- reported 20 and 20 stayed at 20 of 40 on the site, in every later plan's progress,
+-- and in the remainder any device without this row then offered again. AHPost.lua
+-- and VendorAdapter.lua report their running totals for the same reason.
+local function bookProgress(self, taskUid, revision, count)
+    local key = progressKey(taskUid, revision)
+    local rows = progressTable(self)
+    local held = rows and rows[key]
+    local before = type(held) == "table" and tonumber(held.qty) or 0
+    local task = taskRecord(self, taskUid)
+    if type(task) == "table" and task.revision == revision
+        and type(task.progress) == "table" then
+        local planned = tonumber(task.progress.qty) or 0
+        if planned > before then before = planned end
+    end
+    local total = before + (tonumber(count) or 0)
+    if rows then
+        local okNow, now = guarded(self.ServerNow, self)
+        rows[key] = { qty = total, at = okNow and now or nil }
+        pruneProgress(self, rows, key)
+    end
+    return total, before
+end
+
+-- The task's own completion, ONCE: on the purchase that carried its running total
+-- across the quantity the plan asked for. A pre-attempt display affordance never
+-- reaches the counter (see BBB:AHBuyRemaining), so a completion here always has
+-- purchases behind it.
+local function completeIfReached(self, row, requested, total, before)
+    requested = tonumber(requested)
+    if requested == nil or total < requested or before >= requested then return end
+    receipt(self, "task_completed", {
+        planSequence = row.planSequence,
+        taskUid = row.taskUid,
+        taskRevision = row.taskRevision,
+        deviceRef = row.deviceRef,
+    })
+end
+
 -- Close the outstanding attempt's window and record what happened.
 --
 -- Called by the window's own deadline, and published so a surface (and a test)
@@ -1945,35 +2101,18 @@ settleAttempt = function(self)
         -- quantity a success event happened to carry and never a bag delta —
         -- inferring one from bags is prohibited by the spec in those words,
         -- because mail delivery, stack merging and concurrent loot all move bags.
-        local rows = nil
         if isLocal then
             if callable(self.ShoppingLocalRecordBought) then
                 pcall(self.ShoppingLocalRecordBought, self, row.taskUid, row.count)
             end
         else
-            details.payload = { result = "confirmed", progress = { qty = row.count } }
+            -- Booked FIRST, so the result row carries the task's running total
+            -- (`bookProgress` says why the server needs the total, not this count).
+            local total, before = bookProgress(self, row.taskUid, row.taskRevision,
+                row.count)
+            details.payload = { result = "confirmed", progress = { qty = total } }
             receipt(self, "action_result_observed", details)
-            rows = progressTable(self)
-        end
-        if rows then
-            local key = progressKey(row.taskUid, row.taskRevision)
-            local held = rows[key]
-            local qty = (type(held) == "table" and tonumber(held.qty) or 0) + row.count
-            local okNow, now = guarded(self.ServerNow, self)
-            rows[key] = { qty = qty, at = okNow and now or nil }
-            pruneProgress(self, rows, key)
-            -- The completion trigger: accumulated progress reached the quantity
-            -- the plan asked for. A pre-attempt display affordance never reaches
-            -- this counter (see BBB:AHBuyRemaining), so a completion here always
-            -- has purchases behind it.
-            if row.requestedQty and qty >= row.requestedQty then
-                receipt(self, "task_completed", {
-                    planSequence = row.planSequence,
-                    taskUid = row.taskUid,
-                    taskRevision = row.taskRevision,
-                    deviceRef = row.deviceRef,
-                })
-            end
+            completeIfReached(self, row, row.requestedQty, total, before)
         end
         -- The ledger evidence, on the `ledger` lane and through its own admission
         -- gate, independently of the receipt above (ruling D-B.2). The client
@@ -2017,23 +2156,31 @@ settleAttempt = function(self)
             }, (okNow and type(now) == "number") and math.floor(now) or nil)
         end
     elseif outcome == "failed" then
-        -- `client_error` is the shipped `action_result_observed` vocabulary's word
-        -- for "the client refused"; the SPECIFIC fact (`action_blocked` versus
-        -- `action_forbidden`) travels on the `task_blocked` row beside it, which
-        -- is the vocabulary that carries both. Neither row names a family: this is
-        -- a fact about ONE attempt, not about the whole lane, so the family-wide
-        -- dedupe must not fold it.
+        -- TWO FAILURES, TWO SHAPES ON THE WIRE. A refused CALL is `client_error` in
+        -- the `action_result_observed` vocabulary, and the SPECIFIC fact
+        -- (`action_blocked` versus `action_forbidden`) travels on the `task_blocked`
+        -- row beside it, which is the vocabulary that carries both. A purchase the
+        -- client ACCEPTED and then reported failed (the commodity lane's own event)
+        -- is not a refusal: it settles `failed` / `unknown_failure` on the result row
+        -- alone (spec 02, as the craft lane settles a cast the client fails), because
+        -- `unknown_failure` is no `task_blocked` word and the receipt store refused
+        -- that row, so the site heard only a mislabelled refusal. Neither row names a
+        -- family: this is a fact about ONE attempt, not about the whole lane, so the
+        -- family-wide dedupe must not fold it.
         if not isLocal then
+            local refused = failure == "protection_refused"
             details.payload = { result = "failed" }
-            details.reasonCode = "client_error"
+            details.reasonCode = refused and "client_error" or wireReason
             receipt(self, "action_result_observed", details)
-            receipt(self, "task_blocked", {
-                planSequence = row.planSequence,
-                taskUid = row.taskUid,
-                taskRevision = row.taskRevision,
-                deviceRef = row.deviceRef,
-                reasonCode = wireReason,
-            })
+            if refused then
+                receipt(self, "task_blocked", {
+                    planSequence = row.planSequence,
+                    taskUid = row.taskUid,
+                    taskRevision = row.taskRevision,
+                    deviceRef = row.deviceRef,
+                    reasonCode = wireReason,
+                })
+            end
         end
     else
         -- UNKNOWN IS NOT ZERO: no `progress` field at all, and the attempt stays
@@ -2058,6 +2205,10 @@ settleAttempt = function(self)
             -- to another's task.
             planSequence = row.planSequence,
             deviceRef = row.deviceRef,
+            -- The quantity the task asked for, frozen with the rest, so the invoice
+            -- that confirms this attempt hours later can say whether it completed
+            -- the task without reading a plan that has likely moved on.
+            requestedQty = (not isLocal) and row.requestedQty or nil,
             itemId = row.itemId,
             itemName = row.itemName,
             count = row.count,
@@ -2903,16 +3054,47 @@ end
 
 -- ── Render state (section 9.6's four states) ────────────────────────────────
 
+-- Whether an outstanding attempt was made at THIS market. A row written before the
+-- field existed makes no claim about where it was made, so it counts as here.
+local function pendingIsThisMarket(held, realmKey)
+    return held.realmFaction == nil or held.realmFaction == realmKey
+end
+
+-- Whether an outstanding attempt is THIS client's: made on this character at this
+-- market. `pending` is account-wide, and so are the player's own lists, whose line
+-- keys are the same on every character — while the evidence that settles an
+-- attempt (its bags, its mailbox, its buyer invoice) is the one character's that
+-- made it. The invoice match scopes by the same two fields, and a row written
+-- before they existed makes no claim about whose it was, so it counts as here.
+local function pendingIsHere(held, realmKey, character)
+    return pendingIsThisMarket(held, realmKey)
+        and (held.character == nil or held.character == character)
+end
+
 --- The attempts whose window closed at `unknown`, oldest first, as fresh records.
-function BBB:AHBuyPending()
+--- `opts.here = true` keeps only this character's at this market: the only ones
+--- state (d)'s "I checked" press may retire. `opts.market = true` keeps every
+--- character's at this market: the ones that hold a task in state (d).
+function BBB:AHBuyPending(opts)
     local out = {}
     local rows = pendingTable(self)
     if type(rows) ~= "table" then return out end
-    for index, held in ipairs(rows) do
-        if type(held) == "table" then
+    local here = type(opts) == "table" and opts.here == true
+    local market = type(opts) == "table" and opts.market == true
+    local realmKey, character
+    if here or market then
+        local okRealm, key = guarded(self.GetRealmKey, self)
+        realmKey = (okRealm and type(key) == "string") and key or nil
+        local who = BBB:GetPlayerName()
+        character = type(who) == "string" and who or nil
+    end
+    for _, held in ipairs(rows) do
+        if type(held) == "table"
+            and (not here or pendingIsHere(held, realmKey, character))
+            and (not market or pendingIsThisMarket(held, realmKey)) then
             local copy = {}
             for key, value in pairs(held) do copy[key] = value end
-            out[index] = copy
+            out[#out + 1] = copy
         end
     end
     return out
@@ -2925,11 +3107,23 @@ end
 -- re-arming normally lets the player pay twice for something they may already
 -- have bought.
 --
+-- HELD BY THE MARKET, RETIRED BY THE CHARACTER. An attempt an alt made at this
+-- market holds the task here too: nothing is booked for it until its buyer invoice
+-- is read in that alt's mailbox, so the remainder still counts its units, and the
+-- ten checks never read this table — this state is the only thing between the
+-- player and paying for them twice. But state (d)'s one press retires the attempt,
+-- and only the character that made it can check its bags and mail: an alt's press
+-- used to delete another character's row, whose buyer invoice then matched
+-- nothing and whose purchase was never credited. So the press reads this
+-- character's attempts alone (`AHBuyPending({ here = true })`), and a surface
+-- shows another character's hold with no press at all. An attempt at another
+-- market holds nothing here: it bought on another auction house.
+--
 -- Asked of `taskUid`, with `opts` carrying `{ searched = boolean }` where the
 -- caller knows whether a search has run.
 function BBB:AHBuyRenderState(taskUid, opts)
     if type(taskUid) ~= "string" or taskUid == "" then return "idle" end
-    for _, held in ipairs(self:AHBuyPending()) do
+    for _, held in ipairs(self:AHBuyPending({ market = true })) do
         if held.taskUid == taskUid then return "unconfirmed" end
     end
     if type(opts) == "table" and opts.searched == true then return "active" end
@@ -3037,17 +3231,21 @@ local invoiceFrame = nil
 -- Two bounded arrays, both pruned by `AH_BUY_CLAIM_RETENTION` and capped at
 -- `AH_BUY_PENDING_MAX`, oldest first:
 --
---   consumed — the buyer invoices already turned into a booking, as `{ digest, at }`.
---              Keyed on the mail's own `(sender, subject, itemName, count, bid)`
---              — matrix section 6.4's rule, never on a `messageIndex`, because taking
---              or deleting a mail renumbers every later one — and stored as a DIGEST
---              of it, so no mail text reaches the account-wide saved file.
+--   consumed — the buyer invoices already turned into a booking, as `{ digest,
+--              expiry, realmFaction, character, at }`. The digest is of the mail's own
+--              `(sender, subject, itemName, count, bid)` — matrix section 6.4's rule,
+--              never a `messageIndex`, because taking or deleting a mail renumbers
+--              every later one — so no mail text reaches the account-wide saved file;
+--              `expiry` is the mail's own expiry instant, and the character and market
+--              are whose mailbox it was read in (`isConsumed` says why all three).
 --   booked   — purchases this lane booked when their own window confirmed them, as
 --              `{ itemName, count, buyoutCopper, realmFaction, character, at }`: the
 --              invoice for each is still to come, and it is already booked.
 --              `buyoutCopper` is what the purchase cost in total — the name is the
 --              stored field's, kept so rows a previous version saved still match —
 --              and it is compared against the invoice's `bid`, the amount paid.
+--              `at` is when it was bought, which dates the invoice that can be its
+--              own (`sentForBooking`).
 local function claimTables(self)
     local store = shoppingStore(self)
     if not store then return nil, nil end
@@ -3091,19 +3289,130 @@ local function digestOf(text)
     return tostring(a) .. ":" .. tostring(b)
 end
 
-local function isConsumed(self, digest)
+-- The instant a mail expires, from its header's `daysLeft`, or nil where either
+-- reading is missing or out of contract. `daysLeft` counts down from a FIXED instant,
+-- so the instant is stable across reads while `daysLeft` is not — the same reason
+-- Mail.lua derives its own identity from it.
+local function invoiceExpiry(now, daysLeft)
+    local days = tonumber(daysLeft)
+    if not now or not days or days ~= days or days < 0 or days >= math.huge then
+        return nil
+    end
+    return now + math.floor(days * 86400)
+end
+
+-- Could a mail expiring at `expiry` have been sent by `at`: the invoice of a purchase
+-- booked at `at`, or the mail a mark with no expiry of its own was written at `at` for?
+--
+-- A BUYER INVOICE IS SENT WHEN THE PURCHASE IS MADE, so its expiry less the mail's
+-- lifetime says when it was bought, however late it is read. A booked row is kept
+-- for the whole retention, because its invoice may sit unread that long; matched on
+-- its four cells alone it then took ANY later invoice with the same cells. That
+-- happens whenever the mark answers for the row's own invoice instead of the row:
+-- two identical purchases a minute apart are one mark (`isConsumed`), so the second
+-- row is never taken, and it waited to claim the next identical purchase — one the
+-- player made by hand days later, which then neither lane booked. A mark is dated
+-- the same way: it was written when its mail was READ, so that mail was sent before.
+--
+-- AN UPPER BOUND ONLY, and a wide one: sent no later than the invoice match window
+-- after `at`, plus the mark's tolerance. The window stands in for the delivery delay
+-- and for a `daysLeft` whose resolution no client documents (spec 06, O5); a mail
+-- that lives less than thirty days only reads as sent EARLIER, which the bound lets
+-- through. What it refuses is a mail sent days after `at`. A missing reading on
+-- either side does not tell the two apart, so it matches: the direction that books
+-- a purchase once rather than twice.
+local function sentForBooking(at, expiry)
+    at = tonumber(at)
+    if at == nil or expiry == nil then return true end
+    local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
+    local window = math.max(0,
+        BBB.StoredBound(BBB.AH_BUY_INVOICE_MATCH_WINDOW, 48 * 60 * 60))
+    local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
+    return expiry - lifetime <= at + window + tolerance
+end
+
+-- Was a mail expiring at `expiry` sent no earlier than a purchase booked at `at` could
+-- have sent it? The booked row's side of the question only: a mark is written when its
+-- mail is READ, so its mail may have been sent any time before, but a booked
+-- purchase's invoice is sent when the purchase is made. Without this bound an older
+-- identical invoice still in the mailbox (a hand purchase of the same stack, days
+-- earlier) took the new purchase's booking, and the new purchase's own invoice then
+-- matched nothing and was booked a second time by the mail lane. The same window
+-- and tolerance as the upper bound, so a lifetime a little under thirty days still
+-- matches the purchase's own mail.
+local function sentAfterBooking(at, expiry)
+    at = tonumber(at)
+    if at == nil or expiry == nil then return true end
+    local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
+    local window = math.max(0,
+        BBB.StoredBound(BBB.AH_BUY_INVOICE_MATCH_WINDOW, 48 * 60 * 60))
+    local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
+    return expiry - lifetime >= at - window - tolerance
+end
+
+-- Is this mail one this lane already turned into a booking?
+--
+-- THE SAME MAIL, NOT THE SAME FIVE CELLS. The question is asked again on every inbox
+-- read while the invoice sits unread, which is all the mark is for. Keyed on the five
+-- cells alone it answered "ours" for 31 days to every later invoice that shared them
+-- — a second stack of the same item bought by hand at the same price, on this
+-- character or any alt — and that purchase was booked by neither lane. So a mark
+-- matches a mail only when:
+--   * the digest of the five cells agrees;
+--   * the expiry agrees within `AH_BUY_INVOICE_EXPIRY_TOLERANCE`, which is how a
+--     separate purchase differs (its mail was sent at another time), while a re-read
+--     of the same mail drifts by no more than the coarse `daysLeft` allows — Mail.lua
+--     adopts one 300-second bucket either side for the same drift;
+--   * it was read in this character's mailbox, at this market.
+-- A field either side cannot state (a caller that read no expiry, a realm key the
+-- client would not give) does not tell the two apart, so it matches: what every mark
+-- meant before, and the direction that books a purchase once rather than twice.
+--
+-- A MARK THAT STATES NO EXPIRY IS DATED BY WHEN IT WAS WRITTEN. Every mark 0.35.1
+-- wrote is `{ digest, at }` alone, so matched as a wildcard it went on swallowing a
+-- later hand purchase with the same five cells, on any character, for the whole
+-- retention after the upgrade. Its mail was already in the mailbox at `at`, so a mail
+-- sent more than the invoice match window after that (`sentForBooking`) is another
+-- purchase — every one made two days after the upgrade at the latest. Dated rather
+-- than dropped early: its own mail may still sit unread, and a mark forgotten while
+-- it does is a purchase the mail lane books a second time.
+--
+-- THE TRADE THAT REMAINS: two identical purchases whose invoices expire within the
+-- tolerance of each other are one mark, so the second stays with whoever holds its
+-- attempt (state (d) for a guided one) rather than being credited twice. Where both
+-- were booked in their own windows, the second booked row outlives its invoice, and
+-- `sentForBooking` keeps it from claiming a purchase made days later.
+local function isConsumed(self, mail)
     local consumed = claimTables(self)
     if not consumed then return false end
+    local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
     for _, row in ipairs(consumed) do
-        if type(row) == "table" and row.digest == digest then return true end
+        if type(row) == "table" and row.digest == mail.digest
+            and (row.realmFaction == nil or mail.realmKey == nil
+                or row.realmFaction == mail.realmKey)
+            and (row.character == nil or mail.character == nil
+                or row.character == mail.character) then
+            local held = tonumber(row.expiry)
+            if held == nil then
+                if sentForBooking(row.at, mail.expiry) then return true end
+            elseif mail.expiry == nil or math.abs(held - mail.expiry) <= tolerance then
+                return true
+            end
+        end
     end
     return false
 end
 
-local function markConsumed(self, digest, now)
+local function markConsumed(self, mail, now)
     local consumed = claimTables(self)
     if not consumed then return end
-    consumed[#consumed + 1] = { digest = digest, at = now }
+    consumed[#consumed + 1] = {
+        digest = mail.digest,
+        expiry = mail.expiry,
+        realmFaction = mail.realmKey,
+        character = mail.character,
+        at = now,
+    }
     pruneClaims(consumed, now)
 end
 
@@ -3122,23 +3431,32 @@ end
 
 -- The oldest booked purchase this invoice belongs to, taken off the list — or false.
 -- Scoped like the pending match: an alt's mailbox, or the other faction's market,
--- never answers for this one.
-local function takeBooked(self, itemName, count, paid, now, realmKey, character)
+-- never answers for this one; and dated by the mail's own expiry (`sentForBooking`).
+local function takeBooked(self, itemName, count, paid, now, realmKey, character, expiry)
     local _, booked = claimTables(self)
     if not booked then return false end
     pruneClaims(booked, now)
+    -- Of the rows this mail could be the invoice of, the one bought nearest to when the
+    -- mail was sent: two identical purchases a day apart each keep their own invoice.
+    local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
+    local sent = expiry and (expiry - lifetime) or nil
+    local best, bestGap
     for index, held in ipairs(booked) do
         if held.itemName == itemName
             and tonumber(held.count) == count
             and tonumber(held.buyoutCopper) == paid
-            and (held.realmFaction == nil or held.realmFaction == realmKey)
-            and (held.character == nil or held.character == character)
+            and pendingIsHere(held, realmKey, character)
+            and sentForBooking(held.at, expiry)
+            and sentAfterBooking(held.at, expiry)
         then
-            table.remove(booked, index)
-            return true
+            local at = tonumber(held.at)
+            local gap = (sent and at) and math.abs(sent - at) or math.huge
+            if best == nil or gap < bestGap then best, bestGap = index, gap end
         end
     end
-    return false
+    if best == nil then return false end
+    table.remove(booked, best)
+    return true
 end
 
 -- One mail's identity, or nil where a component is missing. A key that dropped a
@@ -3147,12 +3465,14 @@ end
 -- THE CONSERVATIVE END OF ONE TRADE, stated because the cost is real. Two mails
 -- identical in all five components — two stacks of the same item won at the same
 -- price from the same seller, whose subjects the client composes identically —
--- share one key, so the second confirms nothing and its attempt rests in section
--- 9.6's state (d) until the player presses "I checked". Distinguishing them would
--- need an occurrence ordinal within the walk (which is what `Mail.lua`'s own
--- observation key carries), and an ordinal shifts the moment the first of the pair
--- is collected — which is the direction that credits a purchase TWICE. An
--- unconfirmed attempt costs a press; a double credit costs a wrong ledger.
+-- share one key, and the mark (`isConsumed`) tells them apart only by their expiry.
+-- Two sent within its tolerance of each other are one mark, so the second confirms
+-- nothing and its attempt rests in section 9.6's state (d) until the player presses
+-- "I checked". Distinguishing them would need an occurrence ordinal within the walk
+-- (which is what `Mail.lua`'s own observation key carries), and an ordinal shifts
+-- the moment the first of the pair is collected — which is the direction that
+-- credits a purchase TWICE. An unconfirmed attempt costs a press; a double credit
+-- costs a wrong ledger.
 --
 -- THE MONEY COMPONENT IS `bid`, the cell the match compares. On the legacy house a
 -- claimed invoice's `bid` equals its `buyout` (guided buying buys at buyout), so every
@@ -3228,10 +3548,9 @@ local function matchPending(self, itemName, count, paid, now, realmKey, characte
         if held.itemName == itemName
             and tonumber(held.count) == count
             and tonumber(held.buyoutCopper) == paid
-            -- A row written before these fields existed carries no claim about
-            -- whose attempt it was, so it is not refused on one.
-            and (held.realmFaction == nil or held.realmFaction == realmKey)
-            and (held.character == nil or held.character == character)
+            -- The same scope state (d) reads (`pendingIsHere`): an alt's mailbox,
+            -- or the other faction's market, never confirms this attempt.
+            and pendingIsHere(held, realmKey, character)
         then
             return held, index
         end
@@ -3258,17 +3577,27 @@ local function confirmFromInvoice(self, held, index, count, paid)
             pcall(self.ShoppingLocalRecordBought, self, held.taskUid, count)
         end
     else
+        -- BOOKED AGAINST THE TASK, exactly as an in-window confirmation is. The
+        -- invoice is this purchase's only confirmation on the legacy house, and one
+        -- that reached the receipt and the ledger but not the task's own count left
+        -- the remainder where it was: after the next /reload (which clears the
+        -- surface's unknown latch) the same units were offered, and bought, again.
+        -- The count is the quantity the INVOICE states, which is the only quantity
+        -- anything outside this addon has confirmed. Never a bag delta: mail
+        -- delivery, stack merging and concurrent loot all move bags, and the spec
+        -- prohibits inferring a quantity from them in those words.
+        local total, before = bookProgress(self, held.taskUid, held.taskRevision, count)
         receipt(self, "action_result_observed", {
             planSequence = held.planSequence,
             taskUid = held.taskUid,
             taskRevision = held.taskRevision,
             deviceRef = held.deviceRef,
-            -- The quantity the INVOICE states, which is the only quantity anything
-            -- outside this addon has confirmed. Never a bag delta: mail delivery,
-            -- stack merging and concurrent loot all move bags, and the spec
-            -- prohibits inferring a quantity from them in those words.
-            payload = { result = "confirmed", progress = { qty = count } },
+            payload = { result = "confirmed", progress = { qty = total } },
         })
+        -- Against the quantity the attempt was made for, frozen on the pending row
+        -- when the window closed: a row an older build wrote carries none, and
+        -- claims no completion.
+        completeIfReached(self, held, held.requestedQty, total, before)
     end
 
     if callable(self.RecordLedgerObservation) then
@@ -3295,15 +3624,15 @@ end
 --      and books nothing more;
 --   3. one that confirms an attempt still outstanding is ours, and is booked NOW.
 --
--- Anything else is not ours. Answers exactly true or false.
-local function claimInvoice(self, invoiceType, sender, subject, itemName, count, paid)
+-- Anything else is not ours. Answers exactly true or false. `daysLeft` is the mail
+-- header's own, which dates the mail (`isConsumed` says why that matters).
+local function claimInvoice(self, invoiceType, sender, subject, itemName, count, paid,
+                            daysLeft)
     if invoiceType ~= "buyer" then return false end
     count, paid = tonumber(count), tonumber(paid)
     if not count or not paid then return false end
     local key = invoiceKey(sender, subject, itemName, count, paid)
     if not key then return false end
-    local digest = digestOf(key)
-    if isConsumed(self, digest) then return true end
 
     local okRealm, realmKey = guarded(self.GetRealmKey, self)
     realmKey = (okRealm and type(realmKey) == "string") and realmKey or nil
@@ -3312,13 +3641,19 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
     local okNow, now = guarded(self.ServerNow, self)
     now = (okNow and type(now) == "number" and now > 0) and math.floor(now) or nil
 
-    if takeBooked(self, itemName, count, paid, now, realmKey, who) then
-        markConsumed(self, digest, now)
+    -- The mail as the mark knows it: what it says, when it expires, and whose
+    -- mailbox it is in.
+    local mail = { digest = digestOf(key), expiry = invoiceExpiry(now, daysLeft),
+        realmKey = realmKey, character = who }
+    if isConsumed(self, mail) then return true end
+
+    if takeBooked(self, itemName, count, paid, now, realmKey, who, mail.expiry) then
+        markConsumed(self, mail, now)
         return true
     end
     local held, index = matchPending(self, itemName, count, paid, now, realmKey, who)
     if held then
-        markConsumed(self, digest, now)
+        markConsumed(self, mail, now)
         invoiceMatches = invoiceMatches + 1
         confirmFromInvoice(self, held, index, count, paid)
         return true
@@ -3328,13 +3663,14 @@ end
 
 --- Whether the guided-buying lane owns this BUYER invoice — booked it already, or
 --- books it now — so the mail lane books nothing for it. `invoice` is the mail
---- lane's own reading: `{ invoiceType, itemName, count, bid, sender, subject }`,
---- where `bid` is the invoice's amount paid. Answers exactly `true` or `false`, and
---- never raises into the caller's walk.
+--- lane's own reading: `{ invoiceType, itemName, count, bid, sender, subject,
+--- daysLeft }`, where `bid` is the invoice's amount paid and `daysLeft` the header's
+--- (it dates the mail, so a later identical purchase is not taken for this one).
+--- Answers exactly `true` or `false`, and never raises into the caller's walk.
 function BBB:AHBuyClaimsInvoice(invoice)
     if type(invoice) ~= "table" then return false end
     local ok, claimed = pcall(claimInvoice, self, invoice.invoiceType, invoice.sender,
-        invoice.subject, invoice.itemName, invoice.count, invoice.bid)
+        invoice.subject, invoice.itemName, invoice.count, invoice.bid, invoice.daysLeft)
     return ok and claimed == true
 end
 
@@ -3360,13 +3696,16 @@ local function sweepInvoices(self)
     for i = 1, walk do
         if #rows == 0 then return end
         invoiceReads = invoiceReads + 1
-        local headerOk, _, _, sender, subject = BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
+        -- The header's seventh return is `daysLeft`, which dates the mail for the mark.
+        local headerOk, _, _, sender, subject, _, _, daysLeft =
+            BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
         local invoiceType, itemName, count, paid = readInvoice(i)
         -- `buyer` and nothing else: a sale of ours is not a purchase, and a
         -- `seller_temp_invoice` is a placeholder the ledger's own producer counts
         -- and books nowhere. The claim is the same one the mail lane asks.
         if headerOk and invoiceType == "buyer" then
-            claimInvoice(self, invoiceType, sender, subject, itemName, count, paid)
+            claimInvoice(self, invoiceType, sender, subject, itemName, count, paid,
+                daysLeft)
         end
     end
 end

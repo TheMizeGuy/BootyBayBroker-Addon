@@ -448,11 +448,27 @@ end
 -- scan-fresh price map inside the same pass — the shape `Scanner.lua` states at
 -- `noteUniqueItem` and `noteScanPrice`: one table lookup per banked row, never a
 -- second walk of the finished set.
+--
+-- THE PRICE IS NOTED FIRST, for a row the ceiling below refuses as well as for one it
+-- banks. The replicate is in the client's own order, not sorted by price, so the rows
+-- that fit under the cap are a PREFIX of the market, and a minimum over the prefix is
+-- not an item's cheapest buyout wherever a cheaper listing sits past it. The scan-fresh
+-- source would publish that figure, and Bridge's arbitration lets it replace the
+-- delivered min buyout because it is newer. The cap bounds what the file holds; the
+-- map is the lowest unit buyout of every listing the lane read.
 local function bankRow(row)
+    local itemID, unit = row[1], row[3]
+    -- Only a POSITIVE unit price is a price. A bid-only row is banked below and
+    -- priced by nothing, which is the same rule `recordScanPrice` applies.
+    if unit > 0 then
+        local held = visit.priceMap[itemID]
+        if held == nil or unit < held then visit.priceMap[itemID] = unit end
+    end
     local rows = visit.rows
     -- THE CEILING IS APPLIED HERE, at the one site every banked row passes through,
-    -- and not at the read pass alone. The read (`readRows`) stops at the cap, but the
-    -- rows it QUEUED before reaching it are banked later by the retry — so a
+    -- and not at the read pass alone. The read (`readRows`) queues rows past the cap for
+    -- their prices only, and the rows it QUEUED before reaching it are banked later by
+    -- the retry — so a
     -- market larger than the cap with unresolved rows in the first `cap` listings used
     -- to settle with `cap + <however many the client answered late>` rows, and nothing
     -- downstream re-applies the bound (`StoreExport` does not, and `PruneExports`
@@ -487,16 +503,9 @@ local function bankRow(row)
     -- requires before it takes them.
     local packer = visit.packer
     if packer then packer:add(row[1], row[2], row[3], row[4], row[5]) end
-    local itemID, unit = row[1], row[3]
     if not visit.seenIds[itemID] then
         visit.seenIds[itemID] = true
         visit.uniqueCount = visit.uniqueCount + 1
-    end
-    -- Only a POSITIVE unit price is a price. A bid-only row is banked above and
-    -- priced by nothing, which is the same rule `recordScanPrice` applies.
-    if unit > 0 then
-        local held = visit.priceMap[itemID]
-        if held == nil or unit < held then visit.priceMap[itemID] = unit end
     end
 end
 
@@ -630,7 +639,13 @@ local function settle(stopReason, complete)
         scanType = "getAll",
         startedAt = current.startedAt,
         manual = current.manual,
-        priceMap = current.priceMap,
+        -- EMPTY, NOT THE MAP, when an edge left the tail past the cap unread: the map is
+        -- then the minimum over a slice of the market (`readRows`), which the scan-fresh
+        -- source would publish over the delivered min buyout as the newer reading. An
+        -- empty map is also the envelope's summary, which the login rebuild reads as
+        -- "this sweep priced nothing" rather than re-deriving the slice from the rows.
+        -- The rows themselves are stored as always.
+        priceMap = current.tailUnread and {} or current.priceMap,
         -- The rows already packed as they banked (nil under a helper that reads only
         -- the flat shape), so the store does not pack the market a second time.
         packer = current.packer,
@@ -668,6 +683,12 @@ local function settleRead()
     -- whole market.
     if not visit then return end
     if visit.truncated then
+        -- A CAPPED VISIT PRICES THE WHOLE MARKET OR NOTHING. Its price map claims every
+        -- listing the read reached, so a row still unresolved when the retry gave up is
+        -- a listing it never priced, and it may be an item's cheapest: publishing the
+        -- rest would show that item dearer than the market, newer than the delivered
+        -- figure it then overrides. The rows the cap admits are stored all the same.
+        if visit.tailPendingCount > 0 then visit.tailUnread = true end
         settle("replicate-row-cap", false)
         return
     end
@@ -803,10 +824,13 @@ end
 -- the other path skips; `visit.pendingCount` is the live count both keep. A row read
 -- with no item id at all (the client answered nothing, or raised) has no bucket and is
 -- re-read by the backstop pass alone.
-local function queuePending(index, itemID)
-    local entry = { index = index, itemID = itemID }
+local function queuePending(index, itemID, tail)
+    local entry = { index = index, itemID = itemID, tail = tail or nil }
     visit.pending[#visit.pending + 1] = entry
     visit.pendingCount = visit.pendingCount + 1
+    -- A row read past the cap is owed only its PRICE: it can never reach the full
+    -- export, so it is counted apart and never reported as a row the market lost.
+    if tail then visit.tailPendingCount = visit.tailPendingCount + 1 end
     if itemID then
         local bucket = visit.pendingByItem[itemID]
         if not bucket then
@@ -826,6 +850,7 @@ local function retryEntry(entry, info, timeLeftAt)
     if not row then return false end
     entry.done = true
     visit.pendingCount = visit.pendingCount - 1
+    if entry.tail then visit.tailPendingCount = visit.tailPendingCount - 1 end
     bankRow(row)
     return true
 end
@@ -875,6 +900,7 @@ local function refuseItem(itemID)
         if not entry.done then
             entry.done = true
             refused = refused + 1
+            if entry.tail then visit.tailPendingCount = visit.tailPendingCount - 1 end
         end
     end
     if refused == 0 then return end
@@ -904,14 +930,16 @@ local function armResolveTick(forGeneration)
     -- The client would not take the timer, so there is no backstop and no way back
     -- here. Settle on what is banked rather than hold the visit open for an event
     -- that may never arrive.
+    if visit.tailPendingCount > 0 then visit.tailUnread = true end
     settle("replicate-unresolved", false)
     return false
 end
 
 -- Settle, or wait for one more pass. The single place the two bounds are applied, so
 -- the event path and the timer path cannot come to disagree about when the retry is
--- over.
-finishOrWait = function()
+-- over. `final` is the session ending (OnReplicatePlayerLogout): no pass can come after
+-- it, so the bound counts as spent.
+finishOrWait = function(final)
     if not visit then return end
     local outstanding = visit.pendingCount
     if outstanding == 0 then
@@ -919,12 +947,22 @@ finishOrWait = function()
         settleRead()
         return
     end
-    if visit.passes >= RESOLVE_MAX_PASSES or resolveDeadlineReached() then
+    if final or visit.passes >= RESOLVE_MAX_PASSES or resolveDeadlineReached() then
         -- The bound is spent. What it cost is RECORDED rather than swallowed: the
         -- count of rows the client never resolved is the difference between "this
         -- market has 400 listings" and "we read 400 of the 402 it advertised", and
         -- nothing downstream can recover it from the row array.
-        visit.unresolved = outstanding
+        -- A row past the cap the client never answered leaves the price map short of
+        -- the market it claims, so the visit publishes no price (`settleRead`); it is
+        -- not a row the file lost, so only the rows under the cap are reported.
+        local tail = visit.tailPendingCount
+        if tail > 0 then visit.tailUnread = true end
+        if outstanding - tail == 0 then
+            visit.unresolved = 0
+            settleRead()
+            return
+        end
+        visit.unresolved = outstanding - tail
         settle("replicate-unresolved", false)
         return
     end
@@ -943,8 +981,21 @@ end
 -- tunables are the legacy lane's own, read raw: the pace tiers do not run on this lane
 -- (decision 3), so there is no tier to scale them by.
 --
--- One turn from `visit.readCursor`. Answers true once every advertised listing has
--- been read (or the cap refused the rest), false when the turn's budget ran out first.
+-- One turn from `visit.readCursor`. Answers true once the read is over: every
+-- advertised listing has been read (those past the cap for their price alone), or an
+-- unbounded read spent its tail allowance past the cap (below). False when the turn's
+-- budget ran out first.
+--
+-- AN UNBOUNDED READ PRICES ONLY A BOUNDED TAIL. The edges that finish a read in one
+-- handler (`completeReadNow`: an AUCTION_HOUSE_CLOSED or PLAYER_LOGOUT mid-read, and a
+-- client that refuses the next turn's timer) read up to the cap as they always did,
+-- and past it at most a quarter of the cap more, for the price alone. Reading on to the
+-- market's end was every remaining listing inside that one handler: about 100,000
+-- reads on a 120,000-listing MoP realm closed 20,000 rows in. A market just past the
+-- cap (the measured 41,302 against 40,000) still fits. One that does not leaves its
+-- tail unread, and the visit then publishes no price at all (`tailUnread`, read by
+-- `settle`): the rows it did price are a slice of a market in the client's order, and
+-- a slice minimum is not an item's cheapest (`bankRow`).
 local function readRows()
     local info = houseCall("GetReplicateItemInfo")
     local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
@@ -954,20 +1005,37 @@ local function readRows()
     if type(clock) ~= "function" then clock = nil end
     local startedAt = clock and clock()
     local unbounded = visit.readUnbounded
+    local tailAllowance = math.floor(visit.rowCap / 4)
+    local tailRead = 0
     local processed = 0
     -- Replicate indexes are zero-based, unlike Lua's output arrays: `readLast` is the
     -- numeric for loop's own limit (count - 1), so the walk visits exactly the indices
     -- `for index = 0, count - 1` did, a fractional or unreadable count included.
     while visit.readCursor <= visit.readLast do
-        if #visit.rows >= visit.rowCap then
-            -- The read pass's own cap site, and it is a DIFFERENT loss from the one
-            -- `bankRow` records: this is the listings never looked at, that one is the
-            -- rows looked at and refused. Both truncate the export, so both raise the
-            -- same flag rather than each inventing a reason of its own.
-            visit.truncated = true
-            return true
-        end
-        if not unbounded then
+        -- The read pass's own cap site. A listing read with the export already full
+        -- cannot reach the file, so the visit is truncated, whichever way the row then
+        -- goes: `bankRow` refuses a resolved one from the export (after pricing it),
+        -- and one the client has not cached is queued like any other, because its
+        -- price is still owed: the settle withholds the visit's prices while any
+        -- queued row stays unresolved (`settleRead`).
+        --
+        -- THE READ GOES ON PAST THE CAP ALL THE SAME, and only for the price. It used to
+        -- stop here, so the price map was the minimum over a prefix of the market in the
+        -- client's order (see `bankRow`), and on a MoP realm past the 40,000-row cap
+        -- that was every visit. Reading on costs the rest of the market in the same
+        -- bounded turns, which is the read a Forever market up to its own cap already
+        -- takes. An unbounded read reads on only as far as its tail allowance (above).
+        local pastCap = #visit.rows >= visit.rowCap
+        if pastCap then visit.truncated = true end
+        if unbounded then
+            if pastCap then
+                if tailRead >= tailAllowance then
+                    visit.tailUnread = true
+                    return true
+                end
+                tailRead = tailRead + 1
+            end
+        else
             if processed >= rowBudget then return false end
             -- Sampled every other row, as the legacy extract samples the same clock:
             -- a C call per row is the cost the budget exists to bound.
@@ -984,7 +1052,7 @@ local function readRows()
         if row then
             bankRow(row)
         elseif not resolved then
-            queuePending(index, itemID)
+            queuePending(index, itemID, pastCap)
         end
     end
     return true
@@ -1051,6 +1119,7 @@ readTurn = function(forGeneration)
     if not ok then
         if visit and visit.generation == forGeneration then
             visit.unresolved = math.max(0, (tonumber(visit.listingsSeen) or 0) - #visit.rows)
+            if visit.tailPendingCount > 0 then visit.tailUnread = true end
             settle("replicate-unresolved", false)
         end
         return
@@ -1071,7 +1140,8 @@ end
 -- turn will come. A /reload fires AUCTION_HOUSE_CLOSED as the UI tears down and takes
 -- every armed timer with it, and a logout ends the session outright — so the rest of
 -- the read happens at that edge or never, and a read in one event (which this lane
--- was) never had the window at all. One hitch, only on a visit closed mid-read.
+-- was) never had the window at all. One hitch, only on a visit closed mid-read, and
+-- bounded past the cap by `readRows`' tail allowance.
 local function completeReadNow()
     if not visit or not visit.read or visit.readFinished then return end
     visit.readUnbounded = true
@@ -1281,11 +1351,16 @@ local function beginVisit(manual)
         -- than left nil so the field is part of the visit's declared shape: a reader
         -- of this table should not have to know that "absent" means "whole".
         truncated = false,
+        -- Raised by `readRows` when an unbounded read spent its tail allowance past the
+        -- cap before the market's end, read by `settle`: this visit's prices are a slice.
+        tailUnread = false,
         rows = {},
         -- The resolve queue and its per-item index; see queuePending.
         pending = {},
         pendingByItem = {},
         pendingCount = 0,
+        -- How many of `pendingCount` were read past the cap, owed only their price.
+        tailPendingCount = 0,
         -- Items the client refused to load, in the order it said so (refuseItem).
         refusedItems = {},
         wanted = {},
@@ -1422,9 +1497,25 @@ end
 -- The session is ending: a read still owed turns finishes now (completeReadNow).
 -- Through the fan-out, beside Scanner.lua's own logout settle and the collectors'
 -- flushes — AceEvent binds one handler per event, so never a RegisterEvent.
+--
+-- AND A READ THAT HAS FINISHED SETTLES NOW, if the bounded resolve retry still holds it
+-- open. A cold item cache leaves some listings waiting on the client, and the retry's
+-- one-second passes are timers, which a /reload or logout takes with the UI — while
+-- completeReadNow covers only a read still owed turns. So a /reload inside those few
+-- seconds, which is the usual way a player hands a scan to the helper, used to leave
+-- every banked row in memory to die with the session: on Forever, where the scan is the
+-- feed, the whole observation was lost and the fifteen-minute allowance spent. One last
+-- pass banks whatever the client can answer by now, and the rest settle as the
+-- incomplete sweep they are (`replicate-unresolved`, never complete), through the same
+-- decision the retry's own bounds reach, so StoreExport's rules for an incomplete
+-- export apply unchanged.
 function BBB:OnReplicatePlayerLogout()
     if not replicateLaneSupported() then return end
     completeReadNow()
+    if visit and visit.readFinished then
+        sweepPending()
+        finishOrWait(true)
+    end
 end
 
 -- The market arrived. Read it ONCE: the client may fire this event again for the

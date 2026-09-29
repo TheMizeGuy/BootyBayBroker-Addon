@@ -116,11 +116,15 @@ local SHIPPED_WORK_BUDGET_MS = 2
 local SHIPPED_MAX_SWEEP_RESTARTS = 3
 local SHIPPED_MAX_IDS_PER_LINE = 4000
 
--- Text bounds, in BYTES, for the two client-answered strings that reach the store.
--- Character identity is 64 UTF-16 units on the wire; four bytes per unit admits
--- every UTF-8 spelling without teaching this Lua 5.1 client an encoder.
-local MAX_LINE_NAME_BYTES = 48
+-- The character name's text bound, in BYTES. Character identity is 64 UTF-16 units
+-- on the wire; four bytes per unit admits every UTF-8 spelling.
 local MAX_CHARACTER_BYTES = 256
+
+-- A skill line's name, in the wire's own ruler: `ProfessionLineSchema.name` is
+-- `planText(48)`, 48 UTF-16 units, and the helper drops a longer one rather than cut
+-- it (savedvars.rs `MAX_PROFESSION_LINE_NAME_UNITS`). Counted in units, not bytes: a
+-- byte bound of 48 cut a ruRU name at 24 letters, well inside what the wire takes.
+local MAX_LINE_NAME_UNITS = 48
 
 -- A recipe key's own ceiling: `s:` or `i:` plus a ten-digit id.
 local MAX_RECIPE_KEY_BYTES = 12
@@ -250,6 +254,33 @@ local function boundedText(value, limit)
     local safe = BBB.SafeEcho and BBB.SafeEcho(value, limit) or value
     if safe == nil or safe == "" then return nil end
     return safe
+end
+
+-- How many UTF-16 units a UTF-8 string is: one per code point, two for one past the
+-- Basic Multilingual Plane (a four-byte sequence), which is how the helper and the
+-- server count it. A continuation byte (0x80..0xBF) starts nothing.
+local function utf16Units(text)
+    local units = 0
+    for i = 1, #text do
+        local byte = text:byte(i)
+        if byte < 0x80 or byte >= 0xC0 then
+            units = units + (byte >= 0xF0 and 2 or 1)
+        end
+    end
+    return units
+end
+
+-- A skill line's name as the wire carries it — WHOLE, or not at all. Answers the
+-- name, or nil and `true` where the client answered one the wire cannot carry (over
+-- the bound, or holding a NUL or an escape), which a caller must not read as "the
+-- client named no line": a shortened or edited name is a different profession, and a
+-- nameless legacy line is matched on its source alone (`findLine`).
+local function lineName(value)
+    if type(value) ~= "string" or value == "" then return nil end
+    if utf16Units(value) > MAX_LINE_NAME_UNITS or value:find("[%z|]") then
+        return nil, true
+    end
+    return value
 end
 
 -- The wire's (flavour, region) pair for this client, through the door `Ledger.lua`
@@ -704,9 +735,8 @@ end
 -- ── Line rows ───────────────────────────────────────────────────────────────
 
 -- One row per skill line. Matched on the client's own id where it answers one, and
--- otherwise on the SOURCE alone — which is not a shortcut but the client's own
--- property: a legacy window shows ONE skill line at a time and, with no line-name
--- getter published, two of them are genuinely indistinguishable from here.
+-- otherwise on the source and the NAME the window answers. A window that answers
+-- neither is not attributed to any row (`ensureLine`).
 --
 -- An id-less window that NAMES its line adopts the ENUMERATED row of that name when
 -- no id-less row of its own matches (A4-5). MoP Classic enumerates its lines through
@@ -730,7 +760,14 @@ local function findLine(store, source, id, name)
     return nil
 end
 
+-- A window that answers NEITHER an id nor a name gets no line: a shut modern window
+-- (whose enumeration outlives the close), a legacy one whose getter would not answer.
+-- Such a row is one the helper drops (the wire requires a name), and a store holding
+-- only that row went up as `lines: []`, which the service refuses for the whole batch;
+-- matched instead on its source alone, it would hand the walk whichever line the
+-- store already holds, named or not.
 local function ensureLine(store, source, id, name)
+    if id == nil and name == nil then return nil end
     local line = findLine(store, source, id, name)
     if line then
         line.source = source
@@ -775,7 +812,7 @@ local function enumeratedLines()
         if info then
             local answered, name, _, rank, maxRank, _, _, skillLine = pcall(info, index)
             if answered then
-                row.name = boundedText(name, MAX_LINE_NAME_BYTES)
+                row.name = lineName(name)
                 row.rank = positiveInteger(rank)
                 row.maxRank = positiveInteger(maxRank)
                 row.id = positiveInteger(skillLine)
@@ -802,6 +839,21 @@ end
 local function readerAvailable(self)
     return type(self.CaptureCraftSchematics) == "function"
         and type(self.CraftReadFamily) == "function"
+end
+
+-- ANOTHER PLAYER'S BOOK IS NOT THIS CHARACTER'S. A profession linked in chat, a
+-- guild's view and a crafting-order window all list recipes in the same window this
+-- lane walks, with the other player's rank on them, and a legacy line keyed by name
+-- would have REPLACED this character's own. The crafting menu's walk refuses them
+-- through one predicate (CraftQueue.lua `CraftForeignWindow`), and this lane asks the
+-- same one, at CALL time since CraftQueue.lua loads later. A predicate that raises
+-- has not said the window is ours; one this build does not carry leaves the question
+-- to the client reads it would have made, which is the answer it had before.
+local function foreignWindow(self)
+    local read = self.CraftForeignWindow
+    if type(read) ~= "function" then return false end
+    local ok, foreign = pcall(read, self)
+    return not ok or foreign == true
 end
 
 -- The refusal counters that mean AN INDEX PRODUCED NO ROW, which is the only
@@ -913,9 +965,10 @@ local function legacySample()
         end
         tokens[i] = token
     end
-    -- The collapsed-header count is not separately readable on this client, and it
-    -- moves the ROW COUNT when it changes — which is why the count is sampled with
-    -- the filters rather than beside them.
+    -- A header collapsed or expanded while the walk runs moves the ROW COUNT, which is
+    -- why the count is sampled with the filters rather than beside them. A header that
+    -- was already shut is no count change at all; the reader says whether each header
+    -- it walked past was expanded (`collapsedHeaders`, read in `readWindow`).
     local counter = callable(rawget(_G, "GetNumTradeSkills"))
     local rows = counter and tonumber(ask(counter)) or nil
     if rows == nil or rows ~= rows then
@@ -955,10 +1008,15 @@ local lastSweep = { turns = 0, restarts = 0, rowsWalked = 0, rowsPerTurnMax = 0,
 
 local runTurn, scheduleTurn
 
+-- Whether the window a step was planned on is still the one the client shows —
+-- defined with the line reads below, which it asks.
+local onPlannedWindow
+
 local function newFamilyState()
     return { cursor = 1, keys = {}, seen = {}, qty = {}, unpinned = {},
         unlearnt = 0, truncated = false, ended = false, unreadable = nil,
-        first = nil, last = nil, startSample = nil, endSample = nil }
+        first = nil, last = nil, startSample = nil, endSample = nil,
+        collapsed = false }
 end
 
 -- One row the reader answered, offered to the line being assembled. A row whose
@@ -976,6 +1034,9 @@ local function acceptRow(sweep, step, row)
     local qty = positiveInteger(row.resultQty)
     if qty then state.qty[key] = qty end
     if row.hasUnpinnedSlot then state.unpinned[key] = true end
+    -- A heal step has no line of its own (`planFamilies`): what it walks is only the
+    -- keys to take back off the others, and a pet's cooldown belongs on none of them.
+    if not step.line then return end
     -- A dropped cooldown lands on the WALK's own truncation rather than straight
     -- on the line: `writeLine` rewrites `line.truncated` from this state when the
     -- family finishes, so a flag set on the line here would be overwritten by the
@@ -1010,7 +1071,7 @@ local function viewFor(step)
     if not first or not last then return "unknown" end
     if first.key ~= last.key then return "unknown" end
     if not first.readable or not last.readable then return "unknown" end
-    if first.filtered then return "filtered" end
+    if first.filtered or state.collapsed then return "filtered" end
     return "unfiltered"
 end
 
@@ -1065,9 +1126,96 @@ local function writeLine(sweep, step, view)
     line.observedAt = sweep.now
 end
 
+-- ── The Beast Training heal ─────────────────────────────────────────────────
+--
+-- WHAT AN EARLIER BUILD STORED OFF A HUNTER'S BEAST TRAINING WINDOW (PAIR-06). The
+-- craft gate (`craftWindowIsEnchanting`) stops new captures of it, and nothing
+-- re-captures what is already on disk: a "Beast Training" line of pet abilities
+-- stayed a profession the helper sent on every upload, and the abilities a walk ADDED
+-- to the Enchanting line, where the window named no line of its own, stayed there,
+-- because a craft walk only ever adds (`viewFor`) and no later Enchanting walk takes
+-- anything off. Both are healed from the Beast Training window itself, the one place
+-- the client SAYS a Craft window is not Enchanting (`craftWindowRefused`): the line it
+-- names is dropped, and every key it lists comes off every craft line. A key that
+-- window lists is a pet ability and never an enchant, so the Enchanting line keeps
+-- every recipe it has, its name, its rank and its stamp.
+
+-- A stored comma string without the refused keys, whether any came off, and how many
+-- tokens stay. `keyOf` reads a token's key: the token itself in `recipes` and `slots`,
+-- the key before the count in `qty`.
+local function withoutRefused(text, refused, keyOf)
+    local kept, removed = {}, false
+    for _, token in ipairs(splitKeys(text)) do
+        local key = keyOf(token)
+        if key ~= nil and refused[key] then
+            removed = true
+        else
+            kept[#kept + 1] = token
+        end
+    end
+    return table.concat(kept, ","), removed, #kept
+end
+
+local function tokenKey(token) return token end
+local function qtyKey(token) return token:match("^([si]:%d+):%d+$") end
+
+-- Take the keys a Beast Training window listed off every craft line, with the
+-- annotations and cooldowns that name them. Nothing else on a line moves: a line
+-- that held none of them is left exactly as it was.
+local function stripRefusedKeys(store, keys)
+    if type(store) ~= "table" or type(store.lines) ~= "table" then return end
+    local refused, any = {}, false
+    for _, key in ipairs(keys) do
+        refused[key] = true
+        any = true
+    end
+    if not any then return end
+    for _, line in ipairs(store.lines) do
+        if type(line) == "table" and line.source == "craft" then
+            local recipes, removed, count = withoutRefused(line.recipes, refused, tokenKey)
+            if removed then
+                line.recipes = recipes
+                line.recipeCount = count
+            end
+            local qty, qtyRemoved = withoutRefused(line.qty, refused, qtyKey)
+            if qtyRemoved then line.qty = qty end
+            local slots, slotsRemoved = withoutRefused(line.slots, refused, tokenKey)
+            if slotsRemoved then line.slots = slots end
+            if type(line.cooldowns) == "table" then
+                for i = #line.cooldowns, 1, -1 do
+                    local row = line.cooldowns[i]
+                    local spellId = type(row) == "table" and positiveInteger(row.spellId)
+                    if spellId and refused["s:" .. tostring(spellId)] then
+                        table.remove(line.cooldowns, i)
+                    end
+                end
+                -- The shape the line had before the pet's row was ever recorded.
+                if #line.cooldowns == 0 then line.cooldowns = nil end
+            end
+        end
+    end
+end
+
+-- Drop the id-less craft line the refused window names. A window that names no line
+-- drops nothing here, and its keys still come off through the heal step.
+local function dropRefusedCraftLine(store, name)
+    if name == nil then return end
+    for i = #store.lines, 1, -1 do
+        local line = store.lines[i]
+        if type(line) == "table" and line.source == "craft" and line.id == nil
+            and line.name == name then
+            table.remove(store.lines, i)
+        end
+    end
+end
+
 local function finishFamily(sweep, step, forcedView)
     local state, line = step.state, step.line
-    if line then
+    if step.heal then
+        -- A heal step lands no line: what it walked comes off the others, a subset
+        -- as honest as the whole, since every key it read came off the refused window.
+        stripRefusedKeys(sweep.store, state.keys)
+    elseif line then
         if state.cursor > 1 or #state.keys > 0 then
             writeLine(sweep, step, forcedView or viewFor(step))
             sweep.view = line.view
@@ -1213,6 +1361,16 @@ local function readWindow(sweep, step, allowance)
     if state.first == nil then state.first = enumerated end
     state.last = enumerated
 
+    -- A COLLAPSED HEADER narrows the legacy list the way a filter does — the recipes
+    -- under it are simply not rows while it is shut — and no filter read reports it,
+    -- so a window with every header collapsed read as a complete, empty recipe book
+    -- and replaced the line with nothing. The reader reports each shut header its
+    -- walk met (`collapsedHeaders`), from the expansion flag of the very read that
+    -- found it a header, and a walk that met one may only add.
+    if step.family == "legacy" and (tonumber(result.collapsedHeaders) or 0) > 0 then
+        state.collapsed = true
+    end
+
     local covered = coveredRows(result)
     state.cursor = state.cursor + covered
     if covered < window then
@@ -1237,12 +1395,25 @@ runTurn = function(sweep)
     local spent = 0
 
     local reads = 0
+    local moved = false
     while sweep.index <= #sweep.plan do
         local step = sweep.plan[sweep.index]
         if not step.walk or step.state.ended then
             finishFamily(sweep, step)
         else
             if spent >= ceiling then break end
+            -- THE WINDOW MOVED TO ANOTHER LINE between two turns. A client switching
+            -- professions fires no close, and the next read would walk the NEW
+            -- window's rows onto the line this step was planned for — and, the view
+            -- sampled on one window from end to end, land them as `unfiltered` over
+            -- the old line's whole recipe set. Asked before every read, so every row
+            -- the step holds came from its own line; the walk then stops the way a
+            -- close stops it, keeping what it read additively. A window that became
+            -- another player's (a link clicked mid-walk) stops it the same way.
+            if foreignWindow(sweep.owner) or not onPlannedWindow(step) then
+                moved = true
+                break
+            end
             -- EVERY TURN READS AT LEAST ONCE. A turn that consults the clock, finds
             -- the budget already gone and reschedules has made no progress — and a
             -- client whose profiling clock charges more than the whole budget per
@@ -1263,6 +1434,10 @@ runTurn = function(sweep)
     if spent > sweep.rowsPerTurnMax then sweep.rowsPerTurnMax = spent end
     sweep.rowsWalked = sweep.rowsWalked + spent
 
+    if moved then
+        closeSweep(sweep)
+        return false
+    end
     if sweep.index > #sweep.plan then
         finishSweep(sweep)
         return false
@@ -1334,11 +1509,12 @@ local function modernLineIdentity()
             end)
             if ok then
                 id = positiveInteger(id)
-                name = boundedText(name, MAX_LINE_NAME_BYTES)
+                -- A name the wire cannot carry leaves the id-keyed line nameless,
+                -- which the helper drops and reports as a truncated recipe set.
+                name = lineName(name)
                 if id or name then
                     return id, name, positiveInteger(rank), positiveInteger(maxRank),
-                        positiveInteger(parentId),
-                        boundedText(parentName, MAX_LINE_NAME_BYTES)
+                        positiveInteger(parentId), (lineName(parentName))
                 end
             end
         end
@@ -1380,13 +1556,15 @@ end
 -- not a profession, and a line named by it would be a phantom row.
 local UNKNOWN_LINE = "UNKNOWN"
 
--- A legacy or craft window's `name, rank, maxRank` triple, bounded.
+-- A legacy or craft window's `name, rank, maxRank` triple, bounded, and a fourth
+-- answer that is true where the client named a line the wire cannot carry
+-- (`lineName`).
 local function lineTriple(lineOf)
     if not lineOf then return nil, nil, nil end
     local ok, name, rank, maxRank = pcall(lineOf)
     if not ok or name == UNKNOWN_LINE then return nil, nil, nil end
-    return boundedText(name, MAX_LINE_NAME_BYTES), positiveInteger(rank),
-        positiveInteger(maxRank)
+    local carried, uncarried = lineName(name)
+    return carried, positiveInteger(rank), positiveInteger(maxRank), uncarried
 end
 
 -- The open legacy window's own line, and the rank pair behind it where the client
@@ -1403,6 +1581,66 @@ end
 -- helper drops (A4-2).
 local function craftLineIdentity()
     return lineTriple(callable(rawget(_G, "GetCraftDisplaySkillLine")))
+end
+
+-- The Craft window serves Enchanting AND a hunter's Beast Training on the oldest
+-- clients, and only the first is a recipe book: walked, a pet's abilities uploaded as
+-- `s:` recipe keys on a "Beast Training" line — or, where the client named no line,
+-- on the character's id-less Enchanting line. Blizzard's own CraftUI asks
+-- `CraftIsEnchanting()` before it draws a material list, and CraftSchematics.lua's
+-- one-recipe read refuses the other window the same way (`not_enchanting`). FAIL
+-- CLOSED: a client that does not answer has not said this is Enchanting.
+local function craftWindowIsEnchanting()
+    local answer = ask(callable(rawget(_G, "CraftIsEnchanting")))
+    return answer == true or answer == 1
+end
+
+-- Whether the open Craft window SAYS it is not Enchanting, which the heal needs before
+-- it deletes anything (`stripRefusedKeys`). Not the gate's negation: a predicate that
+-- raises, or one this client does not publish, fails the gate closed and has still
+-- said nothing about the window, so it heals nothing. The oldest clients answer `1`
+-- or nil, later ones a boolean; asked only while the window lists rows.
+local function craftWindowRefused()
+    local read = callable(rawget(_G, "CraftIsEnchanting"))
+    if not read then return false end
+    local ok, answer = pcall(read)
+    return ok and answer ~= true and answer ~= 1
+end
+
+-- WHICH WINDOW a family's step walks, as one comparable token: the line the client
+-- names for it now. Taken when the step is planned and asked again before each read
+-- and on each window event, because a sweep binds its rows to the line it planned
+-- for while the client can switch the window to another profession under it — and a
+-- switch fires no close. The rank pair is left out, since a skill-up is the same
+-- line; a client that names no line answers the same empty token each time, which is
+-- the one case where two lines are genuinely indistinguishable from here.
+local function windowToken(family)
+    if family == "modern" then
+        local id, name = modernLineIdentity()
+        return "modern:" .. tostring(id) .. ":" .. tostring(name)
+    end
+    if family == "legacy" then return "legacy:" .. tostring((legacyLineIdentity())) end
+    if family == "craft" then
+        -- Beast Training in the same window is another window, named or not.
+        if not craftWindowIsEnchanting() then return "craft!" end
+        return "craft:" .. tostring((craftLineIdentity()))
+    end
+    return nil
+end
+
+onPlannedWindow = function(step)
+    return windowToken(step.family) == step.window
+end
+
+-- Whether every family this sweep still walks, or already walked, is on the window it
+-- was planned on. The window events ask it: a line the player opened after a family
+-- finished is a window this plan never covered, so it ends the sweep as surely as one
+-- that moved under a family still walking.
+local function sweepOnPlannedWindows(sweep)
+    for _, step in ipairs(sweep.plan) do
+        if step.walk and not onPlannedWindow(step) then return false end
+    end
+    return true
 end
 
 local function planFamilies(self, store, sawListUpdate)
@@ -1433,38 +1671,55 @@ local function planFamilies(self, store, sawListUpdate)
                 line.unreadable = "learned"
             end
             plan[#plan + 1] = { family = "modern", line = line,
-                walk = detail.modernLive and true or false, state = newFamilyState() }
+                walk = detail.modernLive and true or false, state = newFamilyState(),
+                window = windowToken("modern") }
         end
     end
 
+    -- A legacy or craft window keys its line by NAME, so one whose name the wire
+    -- cannot carry (`lineName`) writes no line at all rather than a nameless one,
+    -- which findLine would match to whatever id-less line the store holds. The line
+    -- the character has is then missing, and the store says its set is incomplete.
     if detail.legacyLive then
-        local name, rank, maxRank = legacyLineIdentity()
+        local name, rank, maxRank, uncarried = legacyLineIdentity()
+        if uncarried then store.truncated = true end
         -- A line a family ahead of this one is already WALKING this sweep is that
         -- family's to write: the name adoption in findLine would otherwise hand one
         -- row to two walks, and the second would overwrite what the first stored.
-        local existing = findLine(store, "legacy", nil, name)
+        local existing = not uncarried and findLine(store, "legacy", nil, name) or nil
         local walked = false
         for _, step in ipairs(plan) do
             if existing ~= nil and step.line == existing and step.walk then walked = true end
         end
-        local line = not walked and ensureLine(store, "legacy", nil, name) or nil
+        local line = not walked and not uncarried and ensureLine(store, "legacy", nil, name)
+            or nil
         if line then
             if rank then line.rank = rank end
             if maxRank then line.maxRank = maxRank end
             plan[#plan + 1] = { family = "legacy", line = line, walk = true,
-                state = newFamilyState() }
+                state = newFamilyState(), window = windowToken("legacy") }
         end
     end
 
-    if detail.craftLive then
-        local name, rank, maxRank = craftLineIdentity()
-        local line = ensureLine(store, "craft", nil, name)
+    -- Only an Enchanting window: Beast Training shares the Craft API and is no
+    -- profession (`craftWindowIsEnchanting`).
+    if detail.craftLive and craftWindowIsEnchanting() then
+        local name, rank, maxRank, uncarried = craftLineIdentity()
+        if uncarried then store.truncated = true end
+        local line = not uncarried and ensureLine(store, "craft", nil, name) or nil
         if line then
             if rank then line.rank = rank end
             if maxRank then line.maxRank = maxRank end
             plan[#plan + 1] = { family = "craft", line = line, walk = true,
-                state = newFamilyState() }
+                state = newFamilyState(), window = windowToken("craft") }
         end
+    elseif detail.craftLive and craftWindowRefused() then
+        -- The window that says it is not Enchanting heals what an earlier build
+        -- stored off it (the Beast Training heal): the line it names goes now, and a
+        -- step with no line of its own walks it for the keys to take off the rest.
+        dropRefusedCraftLine(store, (craftLineIdentity()))
+        plan[#plan + 1] = { family = "craft", line = nil, walk = true, heal = true,
+            state = newFamilyState(), window = windowToken("craft") }
     end
     return plan, detail
 end
@@ -1510,6 +1765,10 @@ function BBB:CaptureProfessions(hint)
     local ok, generation = pcall(self.CollectionGeneration, self)
     if not ok or generation == nil then return false end
 
+    -- Another player's window is never this character's recipe book (`foreignWindow`),
+    -- so it is refused before anything is written: no identity, no stamp, no line.
+    if foreignWindow(self) then return false end
+
     -- An unstampable observation is not an observation: every row on this wire is
     -- ordered by the server clock, and a client that publishes none writes nothing
     -- rather than a record nothing can place in time.
@@ -1543,6 +1802,18 @@ function BBB:CaptureProfessions(hint)
     -- generation rotation.
     store.truncated = nil
 
+    -- A row with neither an id nor a name is none this capture would write
+    -- (`ensureLine`), and one an earlier build wrote is never matched again once the
+    -- window names itself, so it would ride along on every upload for the rest of the
+    -- generation — dropped by the helper each time, and each time marking the
+    -- character's recipe set incomplete.
+    for i = #store.lines, 1, -1 do
+        local line = store.lines[i]
+        if type(line) ~= "table" or (line.id == nil and line.name == nil) then
+            table.remove(store.lines, i)
+        end
+    end
+
     -- The enumeration FIRST, so a line the player has never opened exists as a row
     -- with `observedAt = nil` before any panel capture merges into it.
     local enumerated = enumeratedLines()
@@ -1562,10 +1833,13 @@ function BBB:CaptureProfessions(hint)
     local sawListUpdate = type(hint) == "table" and hint.sawListUpdate and true or false
     local plan, detail = planFamilies(self, store, sawListUpdate)
 
-    if #plan == 0 and not craftingApiPresent(detail) and store.linesKnown == nil then
-        -- Nothing on this client could answer anything at all. Leave no store behind
-        -- rather than an empty one: an empty store and "this client has no crafting
-        -- API" are different facts, and only the second one is true here.
+    if (#plan == 0 and not craftingApiPresent(detail) and store.linesKnown == nil)
+        or #store.lines == 0 then
+        -- Nothing on this client could answer anything at all, or nothing it answered
+        -- named a line: a shut window with no enumeration, or one that named nothing.
+        -- Leave no store behind rather than an empty one stamped as a capture: an
+        -- empty store is not "this character knows no recipes", and the helper would
+        -- send it as `lines: []`, which the service refuses for the whole batch.
         local db = _G[PROFESSIONS_SV_GLOBAL]
         if type(db) == "table" then db.professions = nil end
         return false
@@ -1749,10 +2023,11 @@ end
 --- A profession window said something. The crafting menu's own index first, then
 --- this lane's capture where it is consented.
 ---
---- THREE ROUTES, because a walk in flight makes the same event mean something
---- different: a window that closed ends the walk with what it has, a list that
---- moved makes it start again (bounded), and anything else on an idle client is a
---- fresh observation.
+--- FOUR ROUTES, because a walk in flight makes the same event mean something
+--- different: a window that closed ends the walk with what it has, a window that now
+--- shows another line ends it the same way and observes the new one afresh, a list
+--- that moved on the same line makes it start again (bounded), and anything else on
+--- an idle client is a fresh observation.
 function BBB:OnProfessionsPanelEvent(event)
     -- The in-game menu's index, whatever this lane's consent says (the header's last
     -- paragraph). Feature-detected and contained: a raise there must not cost this
@@ -1765,9 +2040,36 @@ function BBB:OnProfessionsPanelEvent(event)
         closeSweep(activeSweep)
         return
     end
+    -- A profession switch is a SHOW or a list update with no close before it. The
+    -- walk's rows belong to the line it planned for, so a restart there would read
+    -- the new window onto the old line; it lands what it walked instead, and the
+    -- capture below plans the new window as its own line. Another player's window
+    -- ends it the same way, and the capture below refuses to plan that one.
+    if activeSweep and (foreignWindow(self) or not sweepOnPlannedWindows(activeSweep)) then
+        closeSweep(activeSweep)
+    end
     if activeSweep then
         noteListMoved(self)
         return
     end
     self:CaptureProfessions({ sawListUpdate = event == "TRADE_SKILL_LIST_UPDATE" })
+end
+
+--- The profession overlay's nudge (CraftOverlay.lua `CraftKnownNudge`), for a window
+--- that fires no event at all: WoW Forever's Professions key opens an overview, and a
+--- profession clicked in it lists its recipes with no TRADE_SKILL_* event, so the
+--- events above never reach this lane there and a granted lane uploaded nothing while
+--- the crafting menu listed every recipe. The overlay asks when it sees the game's own
+--- recipe list on screen; this observes that window the way a window event would.
+---
+--- The nudge says the list is on screen, not that it moved, so a walk already in
+--- flight on the open window is left to finish rather than restarted, and one whose
+--- window moved is closed first, as the events do. Answers whether a capture started.
+function BBB:CaptureProfessionsNudged()
+    if not self:ProfessionsSyncAllowed() then return false end
+    if activeSweep and (foreignWindow(self) or not sweepOnPlannedWindows(activeSweep)) then
+        closeSweep(activeSweep)
+    end
+    if activeSweep then return false end
+    return self:CaptureProfessions() == true
 end

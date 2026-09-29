@@ -178,9 +178,10 @@ BBB.CRAFT_QUEUE_STATES = STATES
 -- family's own switch is off, so no row can arm), `done` (every craft the task asked
 -- for is counted — the plan's receipts or this character's record — so no press is
 -- offered over it; the plan still lists it until the next sync drops it), and
--- `elsewhere` (a row of the player's own made in the separate enchanting window of
--- Vanilla and TBC, which the craft lane cannot press: a planning row whose materials
--- still count, never armed).
+-- `elsewhere` (a recipe the craft lane cannot press, from the player's own queue or
+-- the plan's: one made in the separate enchanting window of Vanilla and TBC, an
+-- enchant cast on a target, or one with a quality slot — a planning row whose
+-- materials still count, never armed).
 --
 -- `on cooldown` is deliberately NOT here. The `craft` action carries no cooldown
 -- field (spec 05 section 5.4) because the server drops a cooldown-blocked entry
@@ -335,28 +336,34 @@ local function professionName(value)
     return nil
 end
 
+-- The second answer is the window's expansion CHILD line where Retail names it apart
+-- from the window (`BBB:CraftOpenLineNames`). A plan task names the line its recipe
+-- was captured on, which is that child there, so a plan row is on the open window
+-- when it names either; the player's own rows key by the first alone.
 local function openProfession()
-    if not callable(BBB.CraftOpenLine) then return nil end
-    local ok, name = pcall(BBB.CraftOpenLine, BBB)
+    local read = callable(BBB.CraftOpenLineNames) and BBB.CraftOpenLineNames
+        or BBB.CraftOpenLine
+    if not callable(read) then return nil end
+    local ok, name, child = pcall(read, BBB)
     if not ok then return nil end
-    return professionName(name)
+    name = professionName(name)
+    if name == nil then return nil end
+    return name, professionName(child)
 end
 
 --- Which profession's window this client currently has open, or nil where no
 --- client read answers. Published so the section's banner and the queue's own
 --- ordering read one answer rather than two.
 function BBB:CraftOpenProfession()
-    return openProfession()
+    return (openProfession())
 end
 
 -- ── The carried container walk ──────────────────────────────────────────────
 --
 -- One walk per paint. Both container generations, feature-detected in falling
--- order of currency, and the CARRIED bags only: a craft consumes what is in the
--- player's bags, and the bank is a prerequisite the solver already turned into a
--- `move` task.
-local MAX_BAG_INDEX = 5
-
+-- order of currency, and the CARRIED bags only (CraftSchematics.lua's
+-- `BBB:CraftCarriedBags`): a craft consumes what is in the player's bags, and the
+-- bank is a prerequisite the solver already turned into a `move` task.
 local function containerReader()
     local ns = _G.C_Container
     if type(ns) == "table" and callable(ns.GetContainerNumSlots)
@@ -405,7 +412,8 @@ function BBB:CraftCarried()
     if not reader then return out end
     out.readable = true
     local parser = BBB.Containers and BBB.Containers.ParseItemLink
-    for bag = 0, MAX_BAG_INDEX do
+    local bags = callable(self.CraftCarriedBags) and self:CraftCarriedBags() or { 0 }
+    for _, bag in ipairs(bags) do
         local slots = reader.slots(bag)
         -- A client-answered count that bounds a `for` is shape-checked before use:
         -- `tonumber` hands `1/0` straight back and `for i = 1, inf` never ends.
@@ -899,7 +907,7 @@ end
 --- One row record for the queue. Identity, quantity and state, with NO money key
 --- at all: tier (i) of the fence above is a property of this table's SHAPE, so a
 --- queued row cannot render a figure it was never handed.
-local function rowRecord(self, task, carried, open)
+local function rowRecord(self, task, carried, open, openChild)
     local action, reason = nil, nil
     if callable(self.WorkflowActionTask) then
         local ok, a, r = pcall(self.WorkflowActionTask, self, task.taskUid)
@@ -1008,7 +1016,7 @@ local function rowRecord(self, task, carried, open)
         local mine = false
         if callable(self.MatchesWorkflowScope) then
             local ok, matches = pcall(self.MatchesWorkflowScope, self, task.scopeKind,
-                task.scopeValue)
+                task.scopeValue, task.scopeGameVersion)
             mine = ok and matches == true
         end
         if mine and task.assignedCharacter ~= nil then
@@ -1026,7 +1034,8 @@ local function rowRecord(self, task, carried, open)
         row.status = "done"
     elseif open == nil then
         row.status = "no-window"
-    elseif type(row.profession) == "string" and row.profession ~= open then
+    elseif type(row.profession) == "string" and row.profession ~= open
+        and row.profession ~= openChild then
         row.status = "wrong-profession"
     elseif row.waiting then
         -- The right window is open and the choke still refuses (the latch, or a
@@ -1041,6 +1050,13 @@ local function rowRecord(self, task, carried, open)
     -- adapter's condition 8, so the row stands down as the player's own does.
     if (row.status == "ready" or row.status == "short") and self:CraftRowSlotted(row) then
         row.slotted = true
+        row.status = "elsewhere"
+    end
+    -- An enchant, cast on gear the player picks after the call: every press would stop
+    -- at the adapter's condition 7, so the row stands down as the player's own row for
+    -- the same recipe does — made in the game's own window, out of the ready counts.
+    if (row.status == "ready" or row.status == "short") and self:CraftRowTargetBound(row) then
+        row.produces = "target"
         row.status = "elsewhere"
     end
     row.key = row.taskUid
@@ -1065,7 +1081,7 @@ function BBB:CraftQueueRows(carried)
     if not ok or type(tasks) ~= "table" then return nil, 0 end
 
     if type(carried) ~= "table" then carried = self:CraftCarried() end
-    local open = openProfession()
+    local open, openChild = openProfession()
     local rows, skipped = {}, 0
     for index = 1, #tasks do
         local task = tasks[index]
@@ -1074,7 +1090,7 @@ function BBB:CraftQueueRows(carried)
         elseif task.kind ~= QUEUE_KIND then
             skipped = skipped + 1
         else
-            rows[#rows + 1] = rowRecord(self, task, carried, open)
+            rows[#rows + 1] = rowRecord(self, task, carried, open, openChild)
         end
     end
 
@@ -1082,9 +1098,12 @@ function BBB:CraftQueueRows(carried)
     -- remaining professions by name, then the plan's own topological
     -- `displayOrder` inside each. `table.sort` is not stable, so the taskUid is
     -- the final tie-break and the order is total.
+    local function onOpen(name)
+        return open ~= nil and name ~= nil and (name == open or name == openChild)
+    end
     table.sort(rows, function(a, b)
-        local aOpen = (open ~= nil and a.profession == open) and 0 or 1
-        local bOpen = (open ~= nil and b.profession == open) and 0 or 1
+        local aOpen = onOpen(a.profession) and 0 or 1
+        local bOpen = onOpen(b.profession) and 0 or 1
         if aOpen ~= bOpen then return aOpen < bOpen end
         local aName = a.profession or ""
         local bName = b.profession or ""
@@ -1892,6 +1911,8 @@ local function paintPane(self, row)
                 "some of these materials sit where we have not looked."))
         elseif row.slotted then
             panel.because:SetUntrusted(self:CraftPressText("slotted"))
+        elseif row.status == "elsewhere" then
+            panel.because:SetUntrusted(self:CraftPressText("elsewhere"))
         elseif row.status == "wrong-profession" or row.status == "no-window" then
             panel.because:SetUntrusted(self:CraftRowStatusText(row.status))
         elseif row.status == "short" then
@@ -2323,29 +2344,32 @@ do
                 if qty ~= qty then qty = 0 end
                 if qty < 0 then qty = 0 end
                 if qty > MAX_GATHER_PROGRESS_QTY then qty = MAX_GATHER_PROGRESS_QTY end
-                -- `unknown` is the honest word while the need is unmet — the outcome
-                -- is not settled — and `confirmed` is what a row that closed reports.
-                local result = row.done and "confirmed" or "unknown"
+                -- `confirmed`, with the count, whether or not it meets the need: what
+                -- the bags hold is an observed fact, and the server keeps the largest
+                -- count it is told (spec 02, Wave 3 D16). `unknown` is the wire's word
+                -- for an INTERRUPTION (D15), on which the server stamps
+                -- `interrupted_at`: an unmet checklist row reported with it had every
+                -- later plan call a gather task nobody interrupted interrupted.
+                -- Whether the row is settled is `task_completed`'s to say, below.
                 -- NOTHING HAPPENED IS NOT PROGRESS: a row first seen at zero and not
                 -- ticked has no observation to carry, and a receipt per gather task
                 -- per plan saying "you have none" would spend the queue on silence.
                 local worth = state ~= nil or qty > 0 or row.done == true
-                -- The OBSERVATION changed when either half of it did: the count the
-                -- bags answer, or whether that count settles the row. A paint that
-                -- moved neither writes nothing, which is what keeps a list the player
-                -- is scrolling from minting a receipt per frame.
-                if worth and (state == nil or state.qty ~= qty or state.result ~= result) then
+                -- The OBSERVATION changed when the count the bags answer did. A paint
+                -- that moved nothing writes nothing, which is what keeps a list the
+                -- player is scrolling from minting a receipt per frame.
+                if worth and (state == nil or state.qty ~= qty) then
                     if emitReceipt(self, "action_result_observed", {
                         planSequence = snapshot.planSequence,
                         deviceRef = snapshot.deviceRef,
                         taskUid = row.taskUid,
                         taskRevision = row.revision,
-                        payload = { result = result, progress = { qty = qty } },
+                        payload = { result = "confirmed", progress = { qty = qty } },
                     }) then
                         emitted = emitted + 1
                     end
                     state = state or {}
-                    state.qty, state.result = qty, result
+                    state.qty = qty
                     gatherProgress.seen[mark] = state
                 end
                 if row.done and state ~= nil and not state.completed then
@@ -2750,6 +2774,10 @@ local function bomRecord(key, source, carried, line)
         -- legacy write addresses the trade-skill list, and the Craft API's own write is
         -- display-only (spec 05 section 9.7). A stored row carries none.
         family = line and source.family or nil,
+        -- What the recipe MAKES, where the walk classified it (CraftSchematics.lua's
+        -- `legacyProduces`): a "target" row is an enchant cast on gear chosen after
+        -- it, which no craft press can make. The store never holds one.
+        produces = source.produces,
         reagents = {},
         need = 0, met = 0, short = 0,
         readable = true,
@@ -2829,6 +2857,7 @@ local function recipeRecord(key, liveRow, liveLine, held, carried)
                 stored.clientName = row.clientName
                 stored.line, stored.index = row.line, row.index
                 stored.family = row.family
+                stored.produces = row.produces
             end
             row = stored
         end
@@ -3268,9 +3297,13 @@ local function bomPositions(self, wanted, uncapped)
         list[#list + 1] = entry
     end
 
-    -- ONE account-wide store per location, whoever looked at it. The largest
-    -- reading is the most recently complete one; summing two characters' readings
-    -- of one bank would invent stock.
+    -- ONE account-wide store per location and scope, whoever looked at it, holding
+    -- what its NEWEST reading saw. Every character's record keeps its own reading of
+    -- the one container, taken at that character's last visit, so the largest of
+    -- them is as likely an alt's week-old count of stock since withdrawn — counted
+    -- again in the bags that now carry it, and "Shop missing" under-bought by it.
+    -- Summing two readings of one bank would invent stock. A newer block that did
+    -- not observe the container is no reading and replaces nothing.
     local shared = {}
     for key, record in pairs(stored) do
         if type(record) == "table" and type(record.blocks) == "table" then
@@ -3280,22 +3313,27 @@ local function bomPositions(self, wanted, uncapped)
             local reachable = not mine and holder ~= nil and mailable(key)
             for _, block in ipairs(record.blocks) do
                 local where = type(block) == "table" and block.loc or nil
-                local eligible = LOCATIONS.SHARED[where]
-                    or (mine and LOCATIONS.WITHDRAW[where])
-                    or (reachable and LOCATIONS.RETRIEVE[where])
-                if eligible then
+                if LOCATIONS.SHARED[where] then
+                    if LOCATIONS.OBSERVING[block.cov] then
+                        local scope = where .. "/" .. tostring(block.scope or "")
+                        local at = tonumber(block.at) or tonumber(record.at) or 0
+                        local newest = shared[scope]
+                        if newest == nil or at > newest.at
+                            or (at == newest.at
+                                and tostring(key) > tostring(newest.key)) then
+                            local seen = {}
+                            bomBlockQty(block, wanted, seen)
+                            shared[scope] = { at = at, key = key, where = where,
+                                seen = seen }
+                        end
+                    end
+                elseif (mine and LOCATIONS.WITHDRAW[where])
+                    or (reachable and LOCATIONS.RETRIEVE[where]) then
                     local seen = {}
                     bomBlockQty(block, wanted, seen)
                     for itemId, qty in pairs(seen) do
                         if qty > 0 then
-                            if LOCATIONS.SHARED[where] then
-                                local held = shared[where]
-                                if held == nil then
-                                    held = {}
-                                    shared[where] = held
-                                end
-                                if (held[itemId] or 0) < qty then held[itemId] = qty end
-                            elseif mine then
+                            if mine then
                                 add(itemId, { kind = "withdraw", location = where,
                                     qty = qty })
                             else
@@ -3308,9 +3346,11 @@ local function bomPositions(self, wanted, uncapped)
             end
         end
     end
-    for where, held in pairs(shared) do
-        for itemId, qty in pairs(held) do
-            add(itemId, { kind = "withdraw", location = where, qty = qty })
+    for _, reading in pairs(shared) do
+        for itemId, qty in pairs(reading.seen) do
+            if qty > 0 then
+                add(itemId, { kind = "withdraw", location = reading.where, qty = qty })
+            end
         end
     end
 
@@ -4286,8 +4326,11 @@ local function paintBomDetail(self, rows)
     -- lane cannot craft from that window — its write addresses the trade-skill list,
     -- and the Craft API's own is display-only (spec 05 section 9.7) — so neither the
     -- quantity stepper nor the press is offered, rather than a craft that could only
-    -- ever stop, and the bar says where the recipe is made.
-    local elsewhere = row.family == "craft"
+    -- ever stop, and the bar says where the recipe is made. An enchant MoP Classic
+    -- lists in the trade-skill window is the same recipe in another list, and so is
+    -- one a modern schematic types: the call would put it on the cursor for the
+    -- player's gear rather than make anything (`CraftRowTargetBound`, condition 7).
+    local elsewhere = row.family == "craft" or self:CraftRowTargetBound(row)
 
     if not elsewhere then
         setShown(panel.stepper, true)
@@ -4413,11 +4456,14 @@ local function localQueueRecord(self, entry, carried, open)
     -- The separate enchanting window's recipe (the Craft API, Vanilla and TBC): the
     -- craft lane cannot press it (its write addresses the trade-skill list, and the
     -- Craft API's own is display-only), so the row stays a PLANNING row — its
-    -- materials still count on the Materials tab — and is never offered a press.
+    -- materials still count on the Materials tab — and is never offered a press. So
+    -- does an enchant MoP Classic lists in the trade-skill window (`produces`
+    -- "target"), or a modern schematic types (`CraftRowTargetBound`): the call would
+    -- cast it on the player's gear rather than make it.
     if row.family == nil then row.family = lineFamily(self, row.professionLine) end
     if not row.readable then
         row.status = "blocked"
-    elseif row.family == "craft" then
+    elseif row.family == "craft" or self:CraftRowTargetBound(row) then
         row.status = "elsewhere"
     elseif open == nil then
         row.status = "no-window"
@@ -5314,6 +5360,18 @@ function BBB:CraftRowSlotted(row)
     return ok and slot ~= nil
 end
 
+--- Whether a row's recipe is cast on a target (an enchant) rather than made — the
+--- adapter's condition 7, read before any press. The walk's own `produces` answers
+--- first; otherwise the adapter's reading of the write family. False where neither
+--- can say.
+function BBB:CraftRowTargetBound(row)
+    if type(row) ~= "table" then return false end
+    if row.produces == "target" then return true end
+    if not callable(self.CraftCastsOnTarget) then return false end
+    local ok, bound = pcall(self.CraftCastsOnTarget, self, row.spellId, row.outputItemId)
+    return ok and bound == true
+end
+
 local function unknownText() return BBB:CraftPressText("unknown") end
 
 -- ── What a lane holds for the row on screen ─────────────────────────────────
@@ -6091,11 +6149,12 @@ local function paintQueueBars(self, rows, queueRow)
             standDownLane(self, "queue", "done", function()
                 return self:CraftPressText("done")
             end)
-        elseif planRow.slotted then
-            -- A quality or optional slot this lane cannot fill: no press, and the bar
-            -- says where the craft can be made.
+        elseif planRow.status == "elsewhere" then
+            -- A quality or optional slot this lane cannot fill, or an enchant cast on
+            -- a target: no press, and the bar says where the craft can be made.
+            local word = planRow.slotted and "slotted" or "elsewhere"
             standDownLane(self, "queue", "guided", function()
-                return self:CraftPressText("slotted")
+                return self:CraftPressText(word)
             end)
         elseif laneHeld("queue", planRow.taskUid) then
             held = standDownLane(self, "queue", "unknown", unknownText)

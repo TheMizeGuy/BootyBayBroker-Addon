@@ -1169,15 +1169,12 @@ local function specialModePrefix()
     -- unaffected: SoD runs wow_classic_era, so it reports 1xxxx and passes. A SILENT
     -- one loses the prefix, which CLOSES its lane for the outage (this file's own
     -- rule, stated above `specialModePrefix`: a missed prefix closes a lane, it never
-    -- redirects one into a foreign pool) — and if it then heals, the registry row it
-    -- wrote under the base region stays beside the prefixed one it writes next, in a
-    -- table that is append-only apart from PruneRealms' cap.
+    -- redirects one into a foreign pool). The realm registry leaves no base-region row
+    -- behind: Bridge.lua's `RecordRealm` writes nothing until the build is read.
     --
-    -- That orphan is the price, and it is the cheap side of the trade. A base-region
-    -- Era row maps to no pool at all (`wire_price_version("classic-era", "US")` is
-    -- None), so it is inert; the row this gate prevents — `SoD-US` over a TBC sweep —
-    -- maps to `sod-classic` and puts TBC data in the Season of Discovery pool, which
-    -- nothing client-side can take back.
+    -- That closed lane is the price, and it is the cheap side of the trade: the key
+    -- this gate prevents — `SoD-US` over a TBC sweep — maps to `sod-classic` and puts
+    -- TBC data in the Season of Discovery pool, which nothing client-side can take back.
     --
     -- The TYPE at every depth, the same rule HAS_MODERN_TOOLTIP states above and for
     -- the same reason one level closer to the player: GetRegionKey is the FIRST

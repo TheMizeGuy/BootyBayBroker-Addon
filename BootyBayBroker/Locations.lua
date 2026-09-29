@@ -792,16 +792,63 @@ local function walkWarbandBank(self, block, at, budget, liveness, resume)
         resume)
 end
 
+-- ── An owned listing's end of life ──────────────────────────────────────────
+--
+-- OwnedAuctions.lua re-reads the owner list only at an auction house, so a listing
+-- that expired or sold while the player was away stays an ACTIVE row until the next
+-- visit — while its items come home in the mailbox, or its money does. The band it
+-- was read in bounds how long it could still have run from that reading: Medium ends
+-- within 2 h, Long within 12 h (or the client's own Long edge, where that is later),
+-- and Very Long within 48 h, the longest listing any house offers. Band 1 is Short,
+-- but it is also the value the ledger stores for a row that stated no band
+-- (OwnedAuctions.lua `clampBand`), so it takes the 48-hour ceiling, as does any band
+-- that does not read. Past its ceiling a listing has certainly ended.
+local OWNED_BAND_CEILING_SECONDS = { [2] = 2 * 3600, [3] = 12 * 3600 }
+local LONGEST_LISTING_SECONDS = 48 * 3600
+
+--- Whether an owned listing read at `readAt` in time-left `band` (1..4) has certainly
+--- ended by `now`, both in server seconds. False wherever either clock does not read:
+--- a listing is ended only on evidence. The one rule for every reader of the ledger —
+--- this file's auctions block and the Dashboard's item value and listings count.
+function BBB.OwnedAuctionEnded(band, readAt, now)
+    readAt, now = tonumber(readAt), tonumber(now)
+    if readAt == nil or now == nil or readAt ~= readAt or now ~= now then return false end
+    local elapsed = now - readAt
+    if elapsed <= OWNED_BAND_CEILING_SECONDS[2] then return false end
+    band = tonumber(band)
+    local ceiling = OWNED_BAND_CEILING_SECONDS[band] or LONGEST_LISTING_SECONDS
+    if elapsed <= ceiling then return false end
+    if band == 3 and type(BBB.AuctionLongBandEdgeHours) == "function" then
+        local ok, hours = pcall(BBB.AuctionLongBandEdgeHours)
+        hours = ok and tonumber(hours) or nil
+        if hours ~= nil and hours == hours and hours <= 48 and elapsed <= hours * 3600 then
+            return false
+        end
+    end
+    return true
+end
+
 -- The auction block reads the ledger OwnedAuctions.lua already banked. No new
 -- query — the owner list is a server request with its own debounce and its own
 -- visit gate, and a location sweep issuing one would be a second, unpaced caller
 -- on the same slot. Base keys only, by construction: the stored 6-tuple carries no
 -- variant field, so a variant here would be invented rather than read.
-local function walkAuctions(self, block, key, budget)
+--
+-- A ledger banked under another collection generation is not this grant's to carry,
+-- the mail block's rule. The login sweep runs before any collector has replaced the
+-- previous era's character record (EnsureCharacterEntry), so without it the new
+-- generation's first location record relabelled the old era's listings as its own.
+--
+-- The block keeps the READING's clock, and holds the listings that could still be at
+-- the house at `now`, the sweep's own clock: one past its end of life
+-- (`BBB.OwnedAuctionEnded`) is in the mailbox or sold, and the site counts this
+-- block's stock toward a restock floor beside the mail block that reads it there.
+local function walkAuctions(self, block, key, generation, now, budget)
     local characters = self:GlobalTable("characters")
     local entry = characters and key and characters[key]
     local auctions = type(entry) == "table" and entry.auctions or nil
-    if type(auctions) ~= "table" or type(auctions.entries) ~= "table" then
+    if type(auctions) ~= "table" or type(auctions.entries) ~= "table"
+        or entry.collectionGeneration ~= generation then
         markUnobserved(block, "not_observed")
         return true
     end
@@ -812,7 +859,13 @@ local function walkAuctions(self, block, key, budget)
     end
     local accumulator = newAccumulator(budget.remaining)
     for _, row in ipairs(auctions.entries) do
-        if type(row) == "table" then
+        -- A SOLD row is money on its way to the mailbox, not an item at the house
+        -- (Dashboard.lua and AHCancel.lua read it the same way). The wire's `{k,q}`
+        -- carries no status, and the site counts this block's stock toward a
+        -- restock floor, so a sold stack counted here was stock the account no
+        -- longer has, until the next visit replaced the ledger.
+        if type(row) == "table" and tonumber(row[6]) ~= 1
+            and not BBB.OwnedAuctionEnded(row[5], at, now) then
             local itemId = safeInteger(row[1], 1, MAX_ITEM_ID)
             local quantity = safeInteger(row[2], 1, PG_INT4_MAX)
             if itemId and quantity then
@@ -916,7 +969,7 @@ local WALKS = {
             function() return state.bankOpen end, ctx)
     end,
     auctions = function(self, ctx, block)
-        return walkAuctions(self, block, ctx.key, ctx.budget)
+        return walkAuctions(self, block, ctx.key, ctx.generation, ctx.at, ctx.budget)
     end,
     mail = function(self, ctx, block)
         return walkMail(self, block, ctx.key, ctx.generation, ctx.budget)

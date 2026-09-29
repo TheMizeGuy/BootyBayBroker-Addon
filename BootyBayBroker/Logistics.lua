@@ -378,22 +378,23 @@ end
 -- empty saved table spends the account file's constant-table budget on a setting
 -- that does not exist.
 --
--- BOUNDED TWICE, and a full list EVICTS rather than refusing. The store is saved
--- data the account file carries for as long as the install lives, so it has a cap
--- per market and a cap in markets:
+-- BOUNDED TWICE, and a full list REFUSES with a sentence rather than evicting. The
+-- store is saved data the account file carries for as long as the install lives, so
+-- it has a cap per market and a cap in markets:
 --   * `LOGISTICS_MAX_IGNORED` skips per market — the plan's own action-task ceiling
 --     (`maxActionTasks`), so a full market already covers every row one plan could
 --     send it;
 --   * `LOGISTICS_MAX_IGNORED_MARKETS` markets. Sixteen at 200 is 3,200 keys, inside
 --     the 5,000-slot literal bound the program's SavedVariables acceptance sets for
 --     one table.
--- Each row stores the SEQUENCE it was written at (`ignoredSeq` is the counter, beside
--- the store), so "oldest" is a stored fact rather than a guess. A full market lets
--- its oldest skip go to take the player's newest press, and the store lets the market
--- written longest ago go to take a new one. Nothing announces an eviction: the row
--- simply stops being skipped, which is a state every section renders anyway — a
--- refusal would have made the newest press, the one the player is looking at, the
--- one that did not happen.
+-- Every skip is one the player pressed, and what the player wrote is never evicted
+-- (owner 2026-09-25, the local-first overhaul's "Still binding" rule): a press past
+-- either cap is refused and the press says so (`BBB:LogisticsIgnoredRefusalText`).
+-- This store used to let a full market's oldest skip go, and a new market take the
+-- slot of the one written longest ago, and nothing announced it: an item the player
+-- had skipped simply started rendering again. Each row stores the SEQUENCE it was
+-- written at (`ignoredSeq` is the counter, beside the store), which orders nothing
+-- now but marks a row as a skip.
 BBB.LOGISTICS_MAX_IGNORED = BBB.LOGISTICS_MAX_IGNORED or 200
 BBB.LOGISTICS_MAX_IGNORED_MARKETS = BBB.LOGISTICS_MAX_IGNORED_MARKETS or 16
 
@@ -472,7 +473,7 @@ local function stampOf(value)
 end
 
 -- The newest stamp a market's rows carry (0 for none, -1 for a market that is not a
--- table at all): what "written longest ago" compares when the store lets one go.
+-- table at all), so the next write's sequence is past every one already stored.
 local function marketStamp(rows)
     if type(rows) ~= "table" then return -1 end
     local newest = 0
@@ -481,23 +482,6 @@ local function marketStamp(rows)
         if stamp ~= nil and stamp > newest then newest = stamp end
     end
     return newest
-end
-
--- The oldest key of a map ordered by `rank`, ties broken by the key itself so every
--- client lets the same entry go. An entry `rank` cannot place goes first: it carries
--- no player choice to keep. `keep` is never chosen.
-local function oldestEntry(map, rank, keep)
-    local victim, victimRank = nil, nil
-    for key, value in pairs(map) do
-        if key ~= keep then
-            local r = rank(value) or -1
-            if victimRank == nil or r < victimRank
-                or (r == victimRank and tostring(key) < tostring(victim)) then
-                victim, victimRank = key, r
-            end
-        end
-    end
-    return victim
 end
 
 local function entryCount(map)
@@ -530,10 +514,11 @@ function BBB:LogisticsIgnoredList()
 end
 
 --- Skip `itemKey` always, or stop skipping it. Returns true, or false plus a closed
---- word (`invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`) — the shape
---- `BBB:AllowMailRecipient` answers in, because the two are the same kind of local
---- list and a surface reading both should not need two vocabularies. A full market is
---- not a refusal: its oldest skip makes room (the block comment above says why).
+--- word (`invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`, `full`,
+--- `markets_full`) — the shape `BBB:AllowMailRecipient` answers in, because the two
+--- are the same kind of local list and a surface reading both should not need two
+--- vocabularies. A full market, and a new market past the store's bound, are refused
+--- and nothing already skipped is dropped (the block comment above says why).
 function BBB:SetLogisticsIgnored(itemKey, on)
     local key = ignoredKey(itemKey)
     if key == nil then return false, "invalid_key" end
@@ -555,34 +540,80 @@ function BBB:SetLogisticsIgnored(itemKey, on)
     if store == nil then return false, "store_unreadable" end
     local rows = store[scope]
     if type(rows) ~= "table" then
+        -- A market the store does not hold yet takes one of its market slots.
+        local markets = math.max(1,
+            math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED_MARKETS) or 16))
+        if entryCount(store) >= markets then return false, "markets_full" end
         rows = {}
         store[scope] = rows
     end
-    -- A key already skipped keeps its place in the order: pressing it again is not a
-    -- newer choice about it.
+    -- A key already skipped keeps its stamp: pressing it again is not a newer choice
+    -- about it.
     if stampOf(rows[key]) ~= nil then return true end
-    local cap = math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED) or 200))
-    local count = entryCount(rows)
-    while count >= cap do
-        local victim = oldestEntry(rows, stampOf, nil)
-        if victim == nil then break end
-        rows[victim] = nil
-        count = count - 1
+    -- What the market holds of the player's skips; a value that marks no skip holds
+    -- no choice of theirs and takes no slot.
+    local skips = 0
+    for _, value in pairs(rows) do
+        if stampOf(value) ~= nil then skips = skips + 1 end
     end
+    local cap = math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED) or 200))
+    if skips >= cap then return false, "full" end
     local stamp = math.max(math.floor(tonumber(section.ignoredSeq) or 0),
         marketStamp(rows)) + 1
     rows[key] = stamp
     section.ignoredSeq = stamp
-    local markets = math.max(1,
-        math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED_MARKETS) or 16))
-    local held = entryCount(store)
-    while held > markets do
-        local victim = oldestEntry(store, marketStamp, scope)
-        if victim == nil then break end
-        store[victim] = nil
-        held = held - 1
-    end
     return true
+end
+
+--- Stop skipping what `/bbb logistics unskip` names, on this market: an item key as
+--- the skip list prints it (`i:2589`, `i:2589:12` for a suffix variant), the same
+--- without its `i:`, a shift-clicked item link (its base item), or `all` for the whole
+--- list. The skip row's own undo reaches only an item the resident plan still sends,
+--- so a skip for one no later plan carries could never be removed that way, and a
+--- full list refused every new skip for good. Answers how many skips went (or false
+--- and `SetLogisticsIgnored`'s closed word), then the key it read, so a sentence
+--- names the item as the list prints it rather than as it was typed.
+function BBB:UnskipLogistics(word)
+    if type(word) ~= "string" then return false, "invalid_key" end
+    if word == "all" then
+        local scope = ignoredScope(self)
+        if scope == nil then return false, "no_scope" end
+        local count = #self:LogisticsIgnoredList()
+        local section = ignoredSection(self)
+        if count == 0 or section == nil or type(section.ignored) ~= "table" then
+            return false, "not_ignored"
+        end
+        section.ignored[scope] = nil
+        return count
+    end
+    local key = word
+    local linked = key:match("item:(%d+)")
+    if linked ~= nil then
+        key = "i:" .. linked
+    elseif key:match("^%d") then
+        key = "i:" .. key
+    end
+    local ok, why = self:SetLogisticsIgnored(key, false)
+    if not ok then return false, why, key end
+    return 1, nil, key
+end
+
+--- The sentence for a refusal `SetLogisticsIgnored` answers when the player's own
+--- press could not be kept, or nil for a word that needs none. Each names the command
+--- that makes room, which needs no plan row. Resolved at call time
+--- (`Locales\enUS.lua` loads after this file).
+function BBB:LogisticsIgnoredRefusalText(word)
+    if word == "full" then
+        return BBB.FormatLabel("LOGISTICS_SKIP_FULL",
+            "this market's skip list already holds %d items; stop skipping one first with /bbb logistics unskip.",
+            math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED) or 200)))
+    end
+    if word == "markets_full" then
+        return BBB.FormatLabel("LOGISTICS_SKIP_MARKETS_FULL",
+            "skip lists are already kept for %d markets; clear one with /bbb logistics unskip all while playing on that market.",
+            math.max(1, math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED_MARKETS) or 16)))
+    end
+    return nil
 end
 
 -- ── The plan choke (property 2) ─────────────────────────────────────────────
@@ -799,6 +830,19 @@ function BBB:LogisticsAdmitSections(raw)
             if type(scope) == "table" and scope.character ~= nil
                 and textOk(scope.character, MAX_CHARACTER_TEXT_BYTES) then
                 record.character = scope.character
+            end
+            -- The rest of the scope, for a reader that has to know whose section this
+            -- is: the site solves each governed scope on its own and promises loop
+            -- freedom only inside one, so MoveAdapter.lua's loop check reads the
+            -- sections that take in THIS character and no other realm's or alt's.
+            if type(scope) == "table" then
+                record.scope = {
+                    gameVersion = textOk(scope.gameVersion, 32) and scope.gameVersion or nil,
+                    region = textOk(scope.region, 8) and scope.region or nil,
+                    realmFaction = textOk(scope.realmFaction, 96) and scope.realmFaction
+                        or nil,
+                    character = record.character,
+                }
             end
             dropped = admitArray(section.coverage, admitCoverage, budget,
                 record.coverage, dropped)
@@ -1554,6 +1598,11 @@ local BAR_TEXT = {
     sold = function(count)
         return BBB.FormatLabel("LOGISTICS_OUTCOME_SOLD", "%d sold; this list moves on.",
             count)
+    end,
+    -- A sale short of its task: what is left, as a lot short of a purchase says it.
+    soldPart = function(left, want)
+        return BBB.FormatLabel("LOGISTICS_OUTCOME_SOLD_PART",
+            "sold; %d of %d still to sell.", left, want)
     end,
     notSold = function()
         return label("LOGISTICS_OUTCOME_NOT_SOLD",
@@ -3047,9 +3096,9 @@ local function contextFor(self, view, row, prepared, family)
         unit, total = tonumber(prepared.unitCopper), tonumber(prepared.totalCopper)
     end
     local note = nil
-    if view.sectionId == "warehouse" and type(prepared) == "table"
-        and prepared.origin == "local" then
-        -- A rule's row is every stack of its route; the press moves the next one.
+    if view.sectionId == "warehouse" and type(prepared) == "table" then
+        -- A rule's row is every stack of its route, and so is a plan task's (the site
+        -- sends one route over as many stacks as it takes); the press moves the next.
         qty = tonumber(prepared.qty) or qty
     end
     if view.sectionId == "warehouse" then
@@ -3065,11 +3114,14 @@ local function contextFor(self, view, row, prepared, family)
         end
     elseif view.sectionId == "vendor" then
         if family == "vendor_sell" then
+            -- The task's running total: what it had sold before this row's reading,
+            -- and what has left the bags since.
             local sold = 0
             if type(prepared) == "table" then
+                sold = math.max(0, math.floor(tonumber(prepared.done) or 0))
                 local outcome, detail = ask(self, "VendorSellObserve", prepared)
                 if outcome ~= nil and type(detail) == "table" then
-                    sold = math.max(0, math.floor(tonumber(detail.sold) or 0))
+                    sold = sold + math.max(0, math.floor(tonumber(detail.sold) or 0))
                 end
             end
             note = BBB.FormatLabel("LOGISTICS_NOTE_SELL", "sell · %d of %d done",
@@ -3685,7 +3737,19 @@ local function paintBar(self, view, row, sequence)
         ask(self, "VendorSellBindMark", primary, {
             prepared = prepared,
             onResult = function(outcome, detail)
-                if outcome == "confirmed" then
+                -- The task's running total (`VendorSellRecord` leaves it on the
+                -- record): the site sends a sell task's whole surplus as one quantity,
+                -- and a sale short of it is progress. The row stays, and its next
+                -- reading is taken over the bags as the sale left them.
+                local progress = type(prepared.progress) == "table" and prepared.progress
+                    or nil
+                local want = progress and tonumber(progress.requestedQty) or 0
+                local total = progress and tonumber(progress.qty) or 0
+                if outcome == "confirmed" and want > 0 and total < want then
+                    remember(view, row.taskUid, "done", function()
+                        return BAR_TEXT.soldPart(want - total, want)
+                    end)
+                elseif outcome == "confirmed" then
                     local sold = type(detail) == "table" and tonumber(detail.sold) or 0
                     self:SetLogisticsTick(row.key, true, sequence)
                     view.advanceFrom = row.key
@@ -4219,6 +4283,15 @@ local function vendorBuyComplete(prepared)
     return want > 0 and (tonumber(progress.qty) or 0) >= want
 end
 
+-- Whether a settled plan move finished its task, on the same measure: a plan task is
+-- a route over as many stacks as it takes, and `MoveSettleOutcome` leaves the running
+-- total on the record. A record without one (a rule's move, never ticked) is one
+-- stack and complete.
+local function moveComplete(prepared)
+    if type(prepared) ~= "table" or type(prepared.progress) ~= "table" then return true end
+    return vendorBuyComplete(prepared)
+end
+
 -- The sentence a settled vendor lot leaves on the state line: bought, and — where the
 -- lot fell short of its task — how many are still to buy.
 local function vendorBuySentence(prepared)
@@ -4321,6 +4394,8 @@ local function settleFlight(self, view)
                 and progress.qty >= progress.requestedQty
         elseif flight.family == "vendor_buy" then
             complete = vendorBuyComplete(flight.prepared)
+        elseif flight.family == "move" then
+            complete = moveComplete(flight.prepared)
         end
         local ruled = type(flight.prepared) == "table" and flight.prepared.origin == "local"
         if complete and flight.rowKey ~= nil and not ruled then
@@ -4374,6 +4449,10 @@ local function observeGuided(self, view)
         -- total against the quantity it asks for.
         complete = vendorBuyComplete(baseline.prepared)
         sentence = vendorBuySentence(baseline.prepared)
+    elseif family == "move" then
+        -- A plan task's route, on the same measure: the stack the player dragged may
+        -- be one of several.
+        complete = moveComplete(baseline.prepared)
     end
     remember(view, baseline.ident or baseline.taskUid, "done", sentence)
     -- A rule's route stays on the list until the rule wants nothing more, which the
@@ -4664,7 +4743,15 @@ local function buildSection(self, sectionId, container, win)
                 local row = view.provider and view.armedKey
                     and view.provider:RowFor(view.armedKey) or nil
                 local item = soleItem(row)
-                if item ~= nil then self:SetLogisticsIgnored(item, true) end
+                if item ~= nil then
+                    -- A press past the list's bound is refused, and the player is told
+                    -- so in the chat window, where the list itself reads out (`/bbb
+                    -- logistics ignored`): the row stays unskipped, which alone would
+                    -- look like a press that did nothing.
+                    local ok, why = self:SetLogisticsIgnored(item, true)
+                    local sentence = (not ok) and self:LogisticsIgnoredRefusalText(why) or nil
+                    if sentence ~= nil then ask(self, "Print", sentence) end
+                end
                 self:RefreshLogisticsSection(sectionId)
             end,
         })

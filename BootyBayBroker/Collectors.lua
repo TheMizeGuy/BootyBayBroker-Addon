@@ -195,14 +195,21 @@ local ADDON_NAME, BBB = ...
 -- SHOPPING_MARKS_MAX = 500 task rows each under that same rule, every row stamped with
 -- its write: at most 3,002 / 1,501 each, and 1,500 and 1,001 slots), the markets
 -- behind mailAllowedRecipients (MailAdapter.lua, MAIL_ALLOWED_RECIPIENT_MARKETS_MAX =
--- 20 markets of 24 names, least recently written first: at most 1,042 / 521 and 1,000
--- slots) and the logistics skip list in `db.profile` (Logistics.lua,
--- LOGISTICS_MAX_IGNORED_MARKETS = 16 markets of LOGISTICS_MAX_IGNORED = 200 skips,
--- oldest first: at most 6,436 / 3,218 and 6,418 slots, every key and write stamp
--- distinct) and the receipt store's delivered-acknowledgement marks
+-- 20 markets of 24 names, refusing a write past either cap rather than dropping one:
+-- at most 1,042 / 521 and 1,000 slots) and the logistics skip list in `db.profile`
+-- (Logistics.lua, LOGISTICS_MAX_IGNORED_MARKETS = 16 markets of LOGISTICS_MAX_IGNORED
+-- = 200 skips, refused past either cap: at most 6,436 / 3,218 and 6,418 slots, every
+-- key and write stamp distinct) and the receipt store's delivered-acknowledgement marks
 -- (WorkflowReceipts.lua, MAX_WORKFLOW_ACK_MARKS = 200 task ids keyed to the revision
 -- answered, dropped with their task from the resident plan: at most 402 / 201 and 401
--- slots). None of them is in the totals, and the 85 % gate's headroom covers them.
+-- slots). Also unbilled, each bounded where it lives: the three identity cells every
+-- AHBuy consumed mark now carries (the mail's expiry, realm-faction key and character,
+-- under that store's own cap and 31-day retention), the receipt store's one
+-- reclaimed-prior-refs memo string, and the per-character ledger store's storeRef,
+-- owner and legacyUploadedThru (three values per character file). The flat-shape
+-- replicate price summary is bounded by the market's distinct items, not SCAN_MAX_ROWS:
+-- a capped read now prices items past the rows it keeps. None of them is in the totals,
+-- and the 85 % gate's headroom covers them.
 -- (The location store's key cap holds per RECORD across sweeps since Locations.lua's
 -- fitToKeyCap, so the 3,000 a character billed above is what it holds.)
 --
@@ -456,12 +463,16 @@ local ADDON_NAME, BBB = ...
 -- (support/savedvars_budget.lua's `localFirstStores`). Each figure is standalone, its
 -- entry key included: an upper bound on what the store adds to its file. A `player`
 -- store is never evicted and refuses a write past its caps; a `cache` is re-creatable.
+-- Beside them, billed the same way, the post lane's own `bookkeeping` (AHPost.lua's
+-- pending log and running totals, AH_ACTION_LOG_MAX and AH_POST_LISTED_MAX rows): not
+-- the player's and not re-creatable, bounded by that lane and never a rung.
 --
 --   store                     file       class    slots     values / fields       bytes
 --   global.shopping.lists     account    player   1,713      2,062 / 1,806      131,140
 --   profile.warehouse         account    player     765      2,508 / 1,304       32,751
 --   profile.auctioning        account    player      17         18 / 9              268
 --   global.auctioningTerms    account    cache    6,023      6,062 / 3,031      208,031
+--   global.ahActions          account    bookk.   1,814      4,210 / 2,205       68,429
 --   global.dashboard          account    cache      153        206 / 103      3,690,572
 --   profile.dashboard         account    player       5          6 / 3               96
 --   craftQueue                character  player     332        906 / 503         11,249
@@ -471,12 +482,13 @@ local ADDON_NAME, BBB = ...
 --
 -- WITH THEM, file by file. The per-character file is 17,215 slots (6.6 %), 22,893 /
 -- 20,020 nodes and 1,085,746 B (6.5 % of the stated 16 MiB): inside every gate. The
--- account-wide file gains 10,862 / 6,256 nodes and 4,062,858 B — WoW Forever's is
--- 4,218,012 values under an old helper (52.7 %) and 3,376,502 under a new one, and
--- 94,602,666 B under a new helper (56.4 % of the desktop's read cap): inside both gates.
--- On ceiling 1 the account-wide addition is 8,676 slots, 2,500 of them the player's own
--- (never dropped) and 6,176 re-creatable caches the logout net drops LAST
--- (SavedVarsBudget.lua's rung 6); the pre-existing overrun above is unchanged in kind.
+-- account-wide file gains 15,072 / 8,461 nodes and 4,131,287 B — WoW Forever's is
+-- 4,222,222 values under an old helper (52.8 %) and 3,380,712 under a new one, and
+-- 94,671,095 B under a new helper (56.4 % of the desktop's read cap): inside both gates.
+-- On ceiling 1 the account-wide addition is 10,490 slots, 2,500 of them the player's own
+-- (never dropped), 6,176 re-creatable caches the logout net drops LAST
+-- (SavedVarsBudget.lua's rung 6) and 1,814 the post lane's bookkeeping, which it never
+-- drops; the pre-existing overrun above is unchanged in kind.
 -- These figures sit BESIDE the file totals itemized in the ceiling-2 block, never in
 -- them: desktop/src-tauri/src/savedvars.rs's parity test generates the file those
 -- totals name, and the helper reads none of these keys.

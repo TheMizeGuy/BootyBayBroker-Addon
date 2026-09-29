@@ -1730,6 +1730,30 @@ local function characterParts(c)
             end
         end
     end
+    -- A LISTING PAST ITS END OF LIFE is no longer at the house. The owner list is
+    -- re-read only at an auction house, so an expired listing stayed an active row
+    -- while its items came home in the mailbox — valued twice, the listing plus the
+    -- mail — and one that sold since valued its items beside the money in the gold
+    -- tile.
+    -- Ended by the rule the auctions location block applies (Locations.lua
+    -- `BBB.OwnedAuctionEnded`), and dropped from a copy: the session's own reading
+    -- is what the snapshot packs, and it stays the reading it was.
+    local listings = parts.auctions
+    local ended = BBB.OwnedAuctionEnded
+    if listings ~= nil and type(ended) == "function" then
+        local now, live, dropped = serverNow(), {}, false
+        for _, row in ipairs(listings.rows or {}) do
+            local ok, over = pcall(ended, row[4], listings.at, now)
+            if ok and over == true then
+                dropped = true
+            else
+                live[#live + 1] = row
+            end
+        end
+        if dropped then
+            parts.auctions = { at = listings.at, rows = live, partial = listings.partial }
+        end
+    end
     return parts
 end
 

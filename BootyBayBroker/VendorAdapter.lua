@@ -487,10 +487,11 @@ local function bagIndex(api, containers)
     return { byKey = byKey, byId = byId }
 end
 
--- The best bag slot for `key`: the largest matching stack, which is also the only
--- one that can satisfy the row on its own — ONE tick is one stack, so a row no
--- single stack covers is short rather than split across two, and the refusal says so
--- instead of crediting half of it.
+-- The best bag slot for `key`: the largest matching stack, the one the row points the
+-- player at. The row wants `qty` sold in all and the player sells stack by stack in
+-- Blizzard's window, so it is covered by everything the bags carry of the key and
+-- short only when all of it together falls under `qty` — and the refusal says so
+-- rather than pointing at a stack that cannot finish the task.
 --
 -- The two miss reports are separate on purpose: a link this build's parser cannot
 -- name is a different refusal from an absent item, and telling a player their cloth
@@ -498,7 +499,7 @@ end
 local function anchorFrom(index, key, qty)
     local held = index.byKey[key]
     local seen = held and held.largest or nil
-    local best = (seen ~= nil and seen.count >= qty) and seen or nil
+    local best = (seen ~= nil and held.total >= qty) and seen or nil
     local id = itemIdOf(key)
     local other = (id ~= nil) and index.byId[id] or nil
     -- The variant miss is only ever consulted when NO stack of the wanted key was
@@ -603,7 +604,7 @@ local function taskRecord(self, uid)
     return nil
 end
 
--- ── What a buy task has already bought, kept across a reload ────────────────
+-- ── What a task has already bought or sold, kept across a reload ────────────
 --
 -- A merchant caps one purchase (`GetMerchantItemMaxStack`), so a task bigger than
 -- that cap is several presses, one lot each. A press that re-read the WHOLE quantity
@@ -611,6 +612,11 @@ end
 -- on the next press: a task for four bought six over three presses. So the buy arm
 -- counts what the task has bought, buys at most what it still wants, and completes it
 -- once, when the count reaches the task's own quantity.
+--
+-- The sell arm counts the same way. The site sends a sell task's WHOLE surplus as
+-- one quantity, never split by stack, so a surplus of 40 over two stacks of 20 is
+-- sold a stack at a time in Blizzard's window, each "mark sold" books what left the
+-- bags, and the task completes once, when the sales reach its quantity.
 --
 -- PERSISTED, which closes the reload hole `CraftAdapter.lua` and `AHBuy.lua` close
 -- the same way: a /reload flushes the receipts, but the plan resident after it is the
@@ -621,31 +627,33 @@ end
 --
 -- The PER-CHARACTER file, because the purchase is this character's and the
 -- account-wide file is already past its constant budget (`CraftAdapter.lua` says the
--- same). One entry per task, reset by a new revision, and bounded by the resident
--- plan: an entry whose task the plan no longer carries is dropped on the next write.
+-- same). One store per arm (`BOUGHT`, `SOLD`), one entry per task, reset by a new
+-- revision, and bounded by the resident plan: an entry whose task the plan no longer
+-- carries is dropped on the next write.
 local PROGRESS_SV_GLOBAL = "BootyBayBrokerCharDB"
+local BOUGHT, SOLD = "vendorBuyProgress", "vendorSellProgress"
 
-local function progressStore(create)
+local function progressStore(create, arm)
     local db = rawget(_G, PROGRESS_SV_GLOBAL)
     if type(db) ~= "table" then
         if not create then return nil end
         db = {}
         _G[PROGRESS_SV_GLOBAL] = db
     end
-    local store = db.vendorBuyProgress
+    local store = db[arm]
     if type(store) ~= "table" then
         if not create then return nil end
         store = {}
-        db.vendorBuyProgress = store
+        db[arm] = store
     end
     return store
 end
 
 -- What counts against a task: this character's own record under `revision`, or the
 -- plan's own count where that is larger.
-local function boughtSoFar(uid, revision, record)
+local function doneSoFar(arm, uid, revision, record)
     local done = 0
-    local store = progressStore(false)
+    local store = progressStore(false, arm)
     local entry = store and store[uid] or nil
     if type(entry) == "table" and entry.revision == revision then
         done = positive(entry.qty) or 0
@@ -659,10 +667,10 @@ end
 -- Book `qty` more against a task and answer its new running total. The total starts
 -- from what already counts (the plan's figure included), so a character whose own
 -- record is empty does not re-buy what the plan already says was bought.
-local function recordBought(self, uid, revision, qty)
+local function recordDone(self, arm, uid, revision, qty)
     local record = taskRecord(self, uid)
-    local total = boughtSoFar(uid, revision, record) + qty
-    local store = progressStore(true)
+    local total = doneSoFar(arm, uid, revision, record) + qty
+    local store = progressStore(true, arm)
     if store == nil then return total end
     store[uid] = { revision = revision, qty = total }
     local live = {}
@@ -939,9 +947,16 @@ local function sellResolve(self, uid, index)
     if not merchantOpen() then return refuse("house_closed", diffFor("house_closed")) end
 
     local qty = math.max(1, math.floor(tonumber(action.qty) or 1))
+    -- WHAT THE TASK STILL WANTS SOLD (the progress block above). A task this
+    -- character has already sold in full is not offered again: the plan resident until
+    -- the next sync still lists it, and that plan is what is out of date.
+    local record = taskRecord(self, uid)
+    local done = doneSoFar(SOLD, uid, record and record.revision or nil, record)
+    local remaining = qty - done
+    if remaining <= 0 then return refuse("plan_stale", diffFor("plan_stale")) end
     local containers = carriedContainers()
     index = index or bagIndex(api, containers)
-    local source, seen, unreadable, variant = anchorFrom(index, action.itemKey, qty)
+    local source, seen, unreadable, variant = anchorFrom(index, action.itemKey, remaining)
     if source == nil then
         if seen == nil then
             -- A slot holding the same base id whose link this build cannot name is
@@ -964,7 +979,7 @@ local function sellResolve(self, uid, index)
                 diffFor("item_absent", { field("item", action.itemKey, nil, "item") }))
         end
         return refuse("qty_short", diffFor("qty_short", {
-            field("qty", qty, seen.count, "qty"),
+            field("qty", remaining, carriedFrom(index, action.itemKey), "qty"),
         }))
     end
     -- A locked slot is a stack the server has not finished answering for, and a
@@ -1005,6 +1020,8 @@ local function sellResolve(self, uid, index)
     return {
         index = index,
         qty = qty,
+        done = done,
+        remaining = remaining,
         itemKey = action.itemKey,
         itemId = itemIdOf(action.itemKey),
         itemName = itemName,
@@ -1047,26 +1064,41 @@ local function buybackRow(index)
     return row
 end
 
--- The slot holding the sale this row named, or nil. IDENTITY FIRST, position second,
--- and the order matters because the position is a hypothesis: the capability matrix
--- records the buy-back trio without a fetched page, so which end of the list the
--- newest sale sits at is not documented. Where the client answers with an item id
--- (Retail's own getter) that id decides; where it does not, the name does; and only
--- if neither matches does this fall back to the highest slot, walking DOWN from it so
--- the newest match wins.
-local function buybackMatch(itemId, itemName, held)
+-- The sale this row named, as the slots the window GAINED since the reading record it,
+-- or nil. BY IDENTITY ONLY: where the client answers with an item id (Retail's own
+-- getter) that id decides, and where it does not, the name does. There is no positional
+-- fallback. It used to take the newest slot whatever it held, so a grey item sold
+-- beside a task whose stack left the bags some other way booked the task's item at the
+-- grey's price; a slot that names no sale of this item prices nothing, and the
+-- observation falls back to the item's own value exactly as it does on a client with no
+-- buy-back read at all.
+--
+-- EVERY gained slot that names the item counts, not only the newest. A surplus spans
+-- stacks and one Mark as sold may follow several sales, one slot each, so the newest
+-- slot alone booked two stacks' worth of Linen at one stack's price. The gained slots
+-- are the top `held - heldBefore`, where Blizzard's own merchant frame reads the newest
+-- sale; the answer is `{ index, price, quantity }`, the index the newest match's and the
+-- price nil when any matched slot will not say what the vendor paid.
+local function buybackSale(itemId, itemName, heldBefore, held)
     local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.VENDOR_BUYBACK_WINDOW, 12)))
-    local floor = math.max(1, held - ceiling + 1)
-    local newest = nil
+    local floor = math.max(1, heldBefore + 1, held - ceiling + 1)
+    local sale = nil
     for index = held, floor, -1 do
         local row = buybackRow(index)
-        if row ~= nil then
-            newest = newest or row
-            if itemId ~= nil and row.itemId ~= nil and row.itemId == itemId then return row end
-            if row.itemId == nil and itemName ~= nil and row.name == itemName then return row end
+        local matched = row ~= nil and (
+            (itemId ~= nil and row.itemId ~= nil and row.itemId == itemId)
+            or (row.itemId == nil and itemName ~= nil and row.name == itemName))
+        if matched then
+            if sale == nil then sale = { index = row.index, price = 0, quantity = 0 } end
+            sale.quantity = sale.quantity + row.quantity
+            if sale.price ~= nil and row.price ~= nil then
+                sale.price = sale.price + row.price
+            else
+                sale.price = nil
+            end
         end
     end
-    return newest
+    return sale
 end
 
 --- The buy-back window as the player can still undo it: the client's own slots,
@@ -1224,7 +1256,11 @@ function BBB:VendorSellPrepare(request)
         itemKey = resolved.itemKey,
         itemId = resolved.itemId,
         itemName = resolved.itemName,
+        -- The task's own quantity, what it had sold before this reading, and what it
+        -- still wanted then (the progress block above).
         qty = resolved.qty,
+        done = resolved.done,
+        remaining = resolved.remaining,
         source = { bag = resolved.source.bag, slot = resolved.source.slot,
                    count = resolved.source.count },
         expectedUnitCopper = resolved.expectedUnitCopper,
@@ -1253,20 +1289,31 @@ function BBB:VendorSellObserve(prepared)
     if sold <= 0 then return "unknown", { sold = 0 } end
 
     local detail = { sold = sold }
-    -- The buy-back slot is Blizzard's own record of what it just bought from the
-    -- player, so it is both the confirmation and the price: the slot's price is what
-    -- the vendor paid. Where the read is absent the bag diff still confirms the
+    -- The buy-back slots are Blizzard's own record of what it just bought from the
+    -- player, so they are both the confirmation and the price: the slots' prices are
+    -- what the vendor paid. Where the read is absent the bag diff still confirms the
     -- sale and the item's own value prices it.
     local heldBefore = prepared.before and prepared.before.buyback or nil
     local held = buybackCount()
     if held ~= nil and heldBefore ~= nil and held > heldBefore then
-        local row = buybackMatch(prepared.itemId, prepared.itemName, held)
-        if row ~= nil then
-            detail.buybackIndex = row.index
-            detail.proceeds = row.price
-            if row.price ~= nil and row.quantity and row.quantity > 0
-                and row.price % row.quantity == 0 then
-                detail.unitCopper = row.price / row.quantity
+        local sale = buybackSale(prepared.itemId, prepared.itemName, heldBefore, held)
+        if sale ~= nil then
+            detail.buybackIndex = sale.index
+            local unit = nil
+            if sale.price ~= nil and sale.quantity > 0 and sale.price % sale.quantity == 0 then
+                unit = sale.price / sale.quantity
+            end
+            if sale.price ~= nil and sale.quantity == sold then
+                detail.proceeds = sale.price
+                detail.unitCopper = unit
+            elseif unit ~= nil then
+                -- The gained slots do not account for everything that left the bags: a
+                -- full window pushed its oldest slot out as a sale landed, so the count
+                -- grew by less than the sales. The slots still say what the vendor pays
+                -- a unit, and the bag diff is the sale's evidence, so it is priced at
+                -- that unit times what was sold rather than at the slots' own sum.
+                detail.unitCopper = unit
+                detail.proceeds = unit * sold
             end
         end
     end
@@ -1284,9 +1331,11 @@ function BBB:VendorSellObserve(prepared)
 end
 
 -- Record the sale the player performed. The sell row's control is a NON-ACTION
--- verb and this is what it runs: an observation, its two receipts and one ledger
--- row. It performs no client call, and nothing here begins the next row. Answers
--- the outcome word it recorded, with the observation's detail beside it.
+-- verb and this is what it runs: an observation, its result receipt (and the
+-- completion, on the sale that reaches the task's quantity) and one ledger row. It
+-- performs no client call, and nothing here begins the next row. Answers the outcome
+-- word it recorded, with the observation's detail beside it; a confirmed record also
+-- carries the task's running total as `prepared.progress`.
 function BBB:VendorSellRecord(prepared)
     if type(prepared) ~= "table" then return "unknown" end
     if prepared.recorded then return prepared.recorded, prepared.recordedDetail end
@@ -1307,14 +1356,28 @@ function BBB:VendorSellRecord(prepared)
     end
 
     local sold = math.max(1, math.floor(detail.sold or 0))
-    details.payload = { result = "confirmed", progress = { qty = sold } }
+    -- The task's running total, and whether this sale is the one that reached it (the
+    -- progress block above). The wire keeps `progress_qty = max(stored, reported)`, so
+    -- a sale reports the TOTAL after it rather than its own size, exactly as a
+    -- purchase's lot does.
+    local wanted = positive(prepared.qty) or 0
+    local before = doneSoFar(SOLD, prepared.taskUid, prepared.taskRevision,
+        taskRecord(self, prepared.taskUid))
+    local total = recordDone(self, SOLD, prepared.taskUid, prepared.taskRevision, sold)
+    local reached = wanted > 0 and before < wanted and total >= wanted
+    prepared.progress = { qty = total, requestedQty = wanted }
+    details.payload = { result = "confirmed", progress = { qty = total } }
     receipt(self, "action_result_observed", details)
-    receipt(self, "task_completed", {
-        planSequence = prepared.planSequence,
-        deviceRef = prepared.deviceRef,
-        taskUid = prepared.taskUid,
-        taskRevision = prepared.taskRevision,
-    })
+    -- ONCE, on the sale that reached the task's quantity: a stack short of it is
+    -- progress, and one after it is not a second completion.
+    if reached then
+        receipt(self, "task_completed", {
+            planSequence = prepared.planSequence,
+            deviceRef = prepared.deviceRef,
+            taskUid = prepared.taskUid,
+            taskRevision = prepared.taskRevision,
+        })
+    end
     prepared.ledgered = ledgerRow(self, "vendor_sale_observed", {
         itemId = prepared.itemId,
         itemName = prepared.itemName,
@@ -1379,7 +1442,7 @@ local function buyResolve(self, uid)
     -- that plan is what is out of date.
     local record = taskRecord(self, uid)
     local revision = record and record.revision or nil
-    local done = boughtSoFar(uid, revision, record)
+    local done = doneSoFar(BOUGHT, uid, revision, record)
     local remaining = qty - done
     if remaining <= 0 then return refuse("plan_stale", diffFor("plan_stale")) end
 
@@ -1919,9 +1982,9 @@ function BBB:VendorBuySettle(prepared)
     local wanted = positive(prepared.qty) or 0
     local reached = false
     if outcome == "confirmed" then
-        local before = boughtSoFar(prepared.taskUid, prepared.taskRevision,
+        local before = doneSoFar(BOUGHT, prepared.taskUid, prepared.taskRevision,
             taskRecord(self, prepared.taskUid))
-        local total = recordBought(self, prepared.taskUid, prepared.taskRevision, bought)
+        local total = recordDone(self, BOUGHT, prepared.taskUid, prepared.taskRevision, bought)
         reached = wanted > 0 and before < wanted and total >= wanted
         prepared.progress = { qty = total, requestedQty = wanted }
         details.payload = { result = "confirmed", progress = { qty = total } }
@@ -1987,7 +2050,7 @@ function BBB:VendorBuyProgress(taskUid)
         requested = positive(record.progress.requestedQty)
     end
     return {
-        qty = boughtSoFar(taskUid, record.revision, record),
+        qty = doneSoFar(BOUGHT, taskUid, record.revision, record),
         requestedQty = requested or 0,
     }
 end

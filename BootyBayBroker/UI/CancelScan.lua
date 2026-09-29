@@ -113,10 +113,10 @@ local function call(object, method, a, b, c, d, e)
     return value
 end
 
-local function ask(name, a, b)
+local function ask(name, a, b, c)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
-    local ok, value, second, third = pcall(fn, BBB, a, b)
+    local ok, value, second, third = pcall(fn, BBB, a, b, c)
     if not ok then return nil end
     return value, second, third
 end
@@ -453,7 +453,8 @@ end
 -- beta's `Classic Beta PvP 2` does), a character key, a game version.
 local function inScope(task)
     if type(task) ~= "table" or task.kind ~= "cancel_scan" then return false end
-    if ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue) ~= true then
+    if ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
+        task.scopeGameVersion) ~= true then
         return false
     end
     if task.assignedCharacter ~= nil then
@@ -595,6 +596,10 @@ function BBB:CancelScanState()
     -- queue after one is not "nothing is undercut": it is a sweep that has to run
     -- again for the rest, and the lane says exactly that.
     if #rows == 0 and why == "rescan_required" then return "rescan" end
+    -- A sweep that YIELDED its search to another (a purchase, a post, the player's
+    -- own focus) before it checked anything: the press is what to do, not a claim
+    -- that nothing is undercut. With rows checked it is a partial scan like any other.
+    if #rows == 0 and ask("AHSearchPreempted", why) == true then return "unscanned" end
     -- No sweep behind an empty list yet: the press is what to do, not a claim that
     -- nothing is undercut.
     if #rows == 0 and (tonumber(state.total) or 0) == 0

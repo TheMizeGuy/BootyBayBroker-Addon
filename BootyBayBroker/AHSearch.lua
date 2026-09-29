@@ -12,7 +12,7 @@
 -- collector refresh signal (SHARED CONTEXT invariant 6). That is the whole reason
 -- this file loads on all five clients while `Scanner.lua` loads on four, and
 -- `addon/tests/test_ah_search.lua`'s zero-scan-store / zero-upload assertions are
--- the enforcing artifact `.coderabbit.yaml`'s `classic-only-scan-path` carve-out
+-- the enforcing artifact `CLAUDE.md`'s `classic-only-scan-path` carve-out
 -- names.
 --
 -- ── WHAT THIS FILE IS ACTUALLY GUARDING ─────────────────────────────────────
@@ -161,6 +161,20 @@ end
 local function refusalFor(self, reason)
     if REFUSAL_SET[reason] then return reason end
     return coordinatorReason(self, reason) or "adapter_disabled"
+end
+
+-- The coordinator's words for a search that LOST ITS SLOT: a newer search took it
+-- (this file's one-at-a-time rule and the coordinator's band preemption both say
+-- `task_changed`), the plan it served was replaced, or its surface went away.
+local PREEMPTED = { task_changed = true, plan_replaced = true, surface_hidden = true }
+
+--- Whether a refusal word says the search was pre-empted rather than answered or
+--- refused. Nothing about the market, the item or the client is known from one: the
+--- caller that lost the slot waits to be asked again, and starts no search of its own
+--- from inside the callback, because that search would take the slot straight back
+--- from the one that just took it.
+function BBB:AHSearchPreempted(reason)
+    return PREEMPTED[reason] == true
 end
 
 -- Why a task with rows was skipped anyway, and the distinction is the whole of

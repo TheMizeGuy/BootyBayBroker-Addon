@@ -60,8 +60,11 @@
 --      login), then the remembered post terms per market (`global.auctioningTerms`,
 --      oldest market first), which the next post writes again.
 -- Then it STOPS. Characters (beyond that one re-creatable reading), locations, the Black
--- Market, workflow receipts, the realm registry, the verify and record tables, profiles
--- and every consented upload table are never touched by this addon on its own — and
+-- Market, workflow receipts, the post lane's own bookkeeping (`global.ahActions`: its
+-- unresolved attempts and each task revision's running total of listed units, bounded
+-- oldest-first by that lane and rebuilt by nothing, so a drop would re-offer a task
+-- already listed), the realm registry, the verify and record tables, profiles and every
+-- consented upload table are never touched by this addon on its own — and
 -- neither is anything the PLAYER wrote: the shopping lists (`global.shopping.lists`),
 -- the warehouse rules and the auctioning defaults (in the profile), which refuse a
 -- write past their own caps instead (Constants.lua's local-first block). A file still

@@ -439,6 +439,9 @@ local function readModernOwned()
         if itemId and itemId > 0 and count and count > 0 then
             rows[#rows + 1] = ownedEntry({ index = index, itemId = itemId,
                 count = count, buyout = row.buyoutAmount, bid = row.bidAmount,
+                -- The row's own link, which names its random suffix: the worklist
+                -- matches a suffixed task by it on this house as on the legacy one.
+                link = type(row.itemLink) == "string" and row.itemLink or nil,
                 -- The collector's own derivation, seconds first, on the wire's 1..4
                 -- scale (`OwnedAuctions.lua` OwnedAuctionTimeLeftBand), so the two
                 -- readers agree and nothing downstream holds two scales. Looked up at
@@ -727,6 +730,17 @@ end
 -- Swept, it spent one of the visit's targeted searches, came back "not checked" under
 -- an `expiring` rule, and under `all` or `below_min` was proposed as a cancel the
 -- player could never make. It is left off the worklist, and so out of the queue.
+--
+-- THE LINK IS READ BY THE ADDON'S ONE PARSER (Containers.lua's ParseItemLink, which
+-- the post lane's variantOf reads too), never by a pattern of its own: the client
+-- writes an empty field for a zero, so the suffix is the SEVENTH payload field, and a
+-- pattern that took the third read a gem slot — nil on the live client's link, so a
+-- suffixed task matched none of the player's listings. A link the parser cannot
+-- represent (a bonus-id list) refuses a suffixed key, as an absent link does.
+--
+-- Each work item carries the suffix its search is asked with: the listing's own where
+-- its link names one, else the key's. A suffixed listing is a version of the item the
+-- search cannot address by the base id (AHSearchIdentityRefusal), whatever the key.
 local function buildWorklist(action, rows)
     local wanted, order = {}, {}
     for _, entry in ipairs(action.items or {}) do
@@ -737,19 +751,27 @@ local function buildWorklist(action, rows)
             if #wanted[id] == 1 then order[#order + 1] = id end
         end
     end
+    local parser = BBB.Containers and BBB.Containers.ParseItemLink
     local work = {}
     for _, row in ipairs(rows) do
         local candidates = (row.saleStatus ~= 1) and wanted[row.itemId] or nil
+        local variant, readable = nil, false
+        if candidates ~= nil and type(row.link) == "string" and callable(parser) then
+            local id
+            id, variant, readable = parser(row.link)
+            readable = id ~= nil and readable == true
+        end
         for _, candidate in ipairs(candidates or {}) do
             local matched = false
             if candidate.suffix == nil then
                 matched = true
-            elseif type(row.link) == "string" then
-                local suffix = tonumber(row.link:match("item:%d+:%d*:(%-?%d+)"))
-                matched = suffix == candidate.suffix
+            elseif readable then
+                matched = variant == candidate.suffix
             end
             if matched then
-                work[#work + 1] = { row = row, item = candidate.entry }
+                local suffixId = candidate.suffix
+                if readable then suffixId = variant end
+                work[#work + 1] = { row = row, item = candidate.entry, suffixId = suffixId }
                 break
             end
         end
@@ -836,13 +858,25 @@ local function stopScan(self, reason, blocked)
     rebuildQueue()
 end
 
--- One resolved item: the search's answer turned into a verdict and a risk.
-local function resolveItem(self, work, lowest, lowestAt, unavailable)
+-- One resolved item: the search's answer turned into a verdict and a risk. `known` is
+-- the lowest listing whose owner the client named (lowestOf).
+--
+-- A PROPOSAL ONLY A COLD ROW MAKES IS NOT MADE. A row whose owner cell the client has
+-- not cached could not be own-excluded, so it may be this account's own listing (an
+-- alt whose name is not cached yet) — spec 03's `owner_unknown`, which the post lane
+-- refuses to undercut. A cancel proposed against it forfeits a deposit to undercut
+-- ourselves, so where the listings with a named owner would not propose, the listing
+-- "could not be checked".
+local function resolveItem(self, work, lowest, lowestAt, unavailable, known)
     local verdict
     if unavailable then
         verdict = "unavailable"
     else
         verdict = self:AHCancelVerdict(work.row, scan.rule, work.item, lowest)
+        if verdict == "propose" and known ~= lowest
+            and self:AHCancelVerdict(work.row, scan.rule, work.item, known) ~= "propose" then
+            verdict = "unavailable"
+        end
     end
     scan.resolved[#scan.resolved + 1] = {
         taskUid = scan.taskUid,
@@ -859,28 +893,43 @@ local function resolveItem(self, work, lowest, lowestAt, unavailable)
         order = #scan.resolved + 1,
         fingerprint = fingerprintOf(work.row),
         auctionId = work.row.auctionId,
-        -- The VARIANT the task's own item key named, carried rather than re-parsed:
-        -- the worklist already matched this row against that key, and the repost
-        -- lineage has to hand the freed units to a post task for the same version of
-        -- the same item.
-        variant = select(2, parseItemKey(work.item and work.item.k)),
+        -- The VARIANT of the listing, carried rather than re-parsed: the worklist read
+        -- it off the listing's own link (the key's where the link names none), and
+        -- the repost lineage has to hand the freed units to a post task for the same
+        -- version of the same item.
+        variant = work.suffixId,
     }
     if verdict == "propose" then scan.proposed = scan.proposed + 1 end
     if verdict == "unavailable" then scan.unavailable = scan.unavailable + 1 end
     rebuildQueue()
 end
 
--- The per-unit minimum of the competing listings the search returned. `rows` is
--- already own-excluded, bid-only-excluded and ranked by unit price, so the head IS
--- the minimum; nothing here re-ranks it.
-local function lowestOf(result)
-    if type(result) ~= "table" then return nil end
-    local head = result.rows and result.rows[1]
-    if type(head) ~= "table" then return nil end
-    local count = countOf(head.count) or 0
-    local buyout = countOf(head.buyoutCopper)
+-- One listing's per-unit price, or nil for one that states no usable figure.
+local function unitOf(row)
+    if type(row) ~= "table" then return nil end
+    local count = countOf(row.count) or 0
+    local buyout = countOf(row.buyoutCopper)
     if count <= 0 or buyout == nil then return nil end
     return math.floor(buyout / count)
+end
+
+-- The per-unit minimum of the competing listings the search returned, and the lowest
+-- of those whose owner the client named. `rows` is already own-excluded,
+-- bid-only-excluded and ranked by unit price, so the head IS the minimum and the first
+-- row with its owner read is the named minimum; nothing here re-ranks them. A row with
+-- `hasAllInfo` false (the legacy read's cold row) is the one the exclusion could not
+-- judge (resolveItem).
+local function lowestOf(result)
+    if type(result) ~= "table" or type(result.rows) ~= "table" then return nil, nil end
+    local lowest = unitOf(result.rows[1])
+    if lowest == nil then return nil, nil end
+    for _, row in ipairs(result.rows) do
+        if type(row) == "table" and row.hasAllInfo ~= false then
+            local unit = unitOf(row)
+            if unit ~= nil then return lowest, unit end
+        end
+    end
+    return lowest, nil
 end
 
 sweepNext = function(self)
@@ -909,6 +958,10 @@ sweepNext = function(self)
     local handled = false
     local started = self:AHSearch({
         itemId = work.row.itemId,
+        -- The listing's variant goes with its id, so the search's one identity rule
+        -- runs for a cancel too: a base-name read of a suffixed listing compares it
+        -- with every version of the item, or on the legacy house with none at all.
+        suffixId = work.suffixId,
         qty = work.row.count,
         -- P1, not P0: a "Buy next" or a post confirmation preempts the sweep rather
         -- than queueing behind it.
@@ -916,17 +969,32 @@ sweepNext = function(self)
         family = "cancel",
         taskUid = scan.taskUid,
         runToken = scan.runToken,
-        onDone = function(ok, result, _reason)
+        onDone = function(ok, result, reason)
             if handled then return end
             handled = true
             if not scan or not scan.running then return end
+            -- A search that lost its slot (a purchase, a post, the player's own focus)
+            -- read nothing, so its listing is neither checked nor "could not be
+            -- checked": the sweep YIELDS, with the item unresolved and the cursor on
+            -- it, and the next scan resumes there. Searching on from inside this
+            -- callback would take the slot straight back from the search that took it.
+            if not ok and callable(self.AHSearchPreempted)
+                and self:AHSearchPreempted(reason) then
+                return stopScan(self, reason)
+            end
             if ok then
-                resolveItem(self, work, lowestOf(result), frameClock(), false)
+                local lowest, known = lowestOf(result)
+                resolveItem(self, work, lowest, frameClock(), false, known)
             else
                 -- A refused query is not an empty market, and `own_auction_only` is
                 -- not a refusal at all in this lane's terms: it means every listing
                 -- for the item is ours, which is a genuine "nobody else is selling".
-                if _reason == "own_auction_only" then
+                -- A listing the search cannot address (a version of the item it cannot
+                -- tell apart) is still decided by every rule that does not read the
+                -- market: only the undercut rule's verdict needs the lowest.
+                local undercut = type(scan.rule) == "table" and scan.rule.kind == "undercut"
+                if reason == "own_auction_only"
+                    or (reason == "item_key_ambiguous" and not undercut) then
                     resolveItem(self, work, nil, frameClock(), false)
                 else
                     resolveItem(self, work, nil, nil, true)
@@ -2247,17 +2315,32 @@ local function purse()
     return countOf(money)
 end
 
--- Is the attempt's listing still on the player's own list? Compared on the identity
--- tuple rather than on the index, because after a cancel every later index shifted —
--- the very reason the queue is rebuilt rather than re-indexed.
-local function listingGone(row)
-    if type(ownedSnapshot) ~= "table" then return false end
+-- How many of the player's own listings in the stored read carry this identity tuple,
+-- or nil where nothing has been read.
+local function fingerprintMatches(fingerprint)
+    if type(ownedSnapshot) ~= "table" then return nil end
+    local matches = 0
     for _, owned in ipairs(ownedSnapshot.rows or {}) do
-        if fingerprintDiff(row.fingerprint, fingerprintOf(owned)) == nil then
-            return false
+        if fingerprintDiff(fingerprint, fingerprintOf(owned)) == nil then
+            matches = matches + 1
         end
     end
-    return true
+    return matches
+end
+
+-- Is the attempt's listing gone from the player's own list? Compared on the identity
+-- tuple rather than on the index, because after a cancel every later index shifted —
+-- the very reason the queue is rebuilt rather than re-indexed.
+--
+-- FEWER LISTINGS WITH THE TUPLE THAN AT THE CLICK, never "none left": a bulk poster's
+-- listings are identical by construction (twenty stacks of twenty at one price), so
+-- cancelling one of two left a match standing and the cancel was never observed — no
+-- `cancel_observed`, no completion, no repost. The post lane counts its own listing
+-- the same way (matchingOwned against the count before its call).
+local function listingGone(row)
+    local now = fingerprintMatches(row.fingerprint)
+    if now == nil then return false end
+    return now < (tonumber(row.matchesBefore) or 1)
 end
 
 -- The deposit the server handed back, inferred from the purse across the window and
@@ -2534,6 +2617,10 @@ function BBB:AHCancelConfirm(taskUid, opts)
         totalCopper = prepared.totalCopper,
         auctionId = prepared.auctionId,
         fingerprint = prepared.fingerprint,
+        -- How many of the player's listings carry the tuple before the call: the
+        -- window closes on one FEWER (listingGone), which is how one of several
+        -- identical stacks is seen to go.
+        matchesBefore = fingerprintMatches(prepared.fingerprint),
         moneyBefore = purse(),
         done = false,
     }

@@ -105,13 +105,14 @@ end
 -- starts faction-Neutral on the Wandering Isle and picks a side mid-session — a
 -- shipped MoP Classic state RecordRealm's own Neutral refusal (below) exists for.
 -- So the memo is filled ONLY from a post-PLAYER_LOGIN caller (SettlePrices /
--- RecordRealm), only once the client can actually name its realm and region for
--- real, and on Classic only once the character has a real side. Each refusal closes
+-- RecordRealm), only once the client can actually name its realm, region and build
+-- for real, and on Classic only once the character has a real side. Each refusal closes
 -- a way the memo could outlive its input: a load-time cache would freeze the display
 -- spelling (the divergence the deferred decode above exists to survive),
 -- GetRealmName's "UnknownRealm" placeholder would outlive the loading screen that
 -- produced it, GetRegionKey's "US" fallback would outlive a region API that answered
--- nothing, and "<Realm>-Neutral" would outlive the faction pick. Anything refused
+-- nothing, a key shaped without the build reading would outlive the build's answer,
+-- and "<Realm>-Neutral" would outlive the faction pick. Anything refused
 -- falls through to a live computation, so the memo is an optimization and never a
 -- source of truth.
 local sessionDataKey
@@ -138,6 +139,20 @@ local function primeDataKey(self)
     -- throwing C_Seasons probe answers "US" on both sides and passes here. That
     -- axis lives in Constants.lua, not in this refusal set.
     if not self:GetUploadRegionKey() then return nil end
+    -- The BUILD half. The key's SHAPE is decided by the client's build reading, not only
+    -- its spelling: whether a faction suffix follows the realm (`IS_CLASSIC`, which a
+    -- WoW Forever client answering MAINLINE holds false until its build is read) and
+    -- whether a `SoD-` or `HC-` prefix leads the region (Constants.lua
+    -- `specialModePrefix`, which asks the version). A client that has not named its
+    -- build yet (a supported state: Constants.lua `currentInterface` re-asks, and
+    -- Core's `OnIdentitySettled` re-runs the login steps when it answers) therefore
+    -- computes a key the desktop never wrote — "US/Thunderstrike" for the helper's
+    -- "US/Thunderstrike-Alliance" — and memoizing it released every chunk in the file
+    -- as if identity had resolved. Asked through GetGameVersion, which re-asks the
+    -- client while the reading is missing, so the memo field read after it is the
+    -- answer that ask produced.
+    self:GetGameVersion()
+    if BBB.INTERFACE == nil then return nil end
     -- Retail is unaffected: its key carries no faction suffix, so a neutral
     -- Pandaren there already points at the one valid bucket.
     if self.IS_CLASSIC then
@@ -261,8 +276,9 @@ end
 -- region half carries the `HC-` prefix, and the pool memo caches a success that
 -- `HasPricePool` answers from that same prefix — so a WoW Forever ruleset reading that
 -- changes after login would keep this session pricing, and re-settling, the market it
--- first read. Published for Core's `ResetRulesetIdentity`, the one caller; both memos
--- refill on the next lookup exactly as they do at login.
+-- first read. The pool memo can equally cache a success the build's fallback reading
+-- answered. Published for Core's `ResetRulesetIdentity` and `OnIdentitySettled`; both
+-- memos refill on the next lookup exactly as they do at login.
 function BBB:ResetPriceIdentity()
     sessionDataKey = nil
     pricePoolEligible = false
@@ -512,12 +528,14 @@ local function applyPrices(key, payload)
         -- so it is the age of the FRESHEST figure in this payload, not of any
         -- particular item. Every row is at least this old and some may be older, so
         -- a surface rendering it under one item's price errs in the REASSURING
-        -- direction for that item. Tolerable because the lanes that fill this file
-        -- collect a realm in one uniform sweep (TSM, Blizzard hourly), which makes
-        -- the spread ~0 in practice — but a future lane that merged sources of
-        -- different ages would make the gap real, and this is the field that would
-        -- go quietly wrong. There is no per-row capture instant on the wire to
-        -- prefer instead.
+        -- direction for that item. The spread is NOT ~0, and this comment used to say
+        -- it was. The Retail route serves each item's latest hourly row from the last
+        -- 14 days, so an item nobody listed for ten days rides under an observedAt of
+        -- about an hour; and a TSM-fed Classic chunk carries the service's COLLECTION
+        -- instant, which says nothing about when TSM last scanned the house. Only a
+        -- WoW Forever continuous chunk carries a per-row instant (`itemObservedAt`
+        -- below); a finite chunk has none on the wire to prefer, so the fix is the
+        -- server's: ship per-item stamps on the finite routes too.
         --
         -- OPTIONAL, and its absence is the ordinary shape rather than a fault:
         -- the desktop emits it only when the server sent one, so every chunk
@@ -612,8 +630,9 @@ end
 -- "v2", one naming none is "v1". A helper that has never asked about the two
 -- lanes emits neither key and stays v2, exactly as a pre-tasks helper stayed v1.
 --
--- The upload WATERMARKS (`receiptsUploadedThrough`, `ledgerUploadedThrough`,
--- and the professions twin a later helper may add) are deliberately NOT in the
+-- The upload WATERMARKS (`receiptsUploadedThrough`, `ledgerStoresUploadedThrough`,
+-- the `ledgerUploadedThrough` an older helper wrote, and the professions twin a
+-- later helper may add) are deliberately NOT in the
 -- tuple, and the exclusion is load-bearing rather than an oversight. They are
 -- evidence of what the helper has already SENT, not policy: the helper's own
 -- fingerprint cannot see them either (savedvars.rs), so a batch acknowledgement
@@ -674,10 +693,10 @@ end
 --
 -- EVIDENCE, NEVER AUTHORIZATION. Nothing here opens a lane, and no consent
 -- predicate reads one: a device that has never been granted the ledger lane can
--- still be told what it once sent. The lane keys are the ones the helper's
--- renderer writes today (`receiptsUploadedThrough`, `ledgerUploadedThrough`)
--- plus the professions twin, so the reader exists on the day that key first
--- ships rather than a release later.
+-- still be told what it once sent. The lane keys are `receiptsUploadedThrough`,
+-- the device-wide `ledgerUploadedThrough` an older helper renders (the ledger lane
+-- now reads its per-store map below instead), and the professions twin, so the
+-- reader exists on the day that key first ships rather than a release later.
 --
 -- FAIL CLOSED WHOLE-STAMP: a ref that is not the server's lowercase-hex
 -- varchar(32), or an ordinal or generation outside the shared exact-integer
@@ -713,18 +732,91 @@ local function uploadedThroughStamp(raw)
     }
 end
 
+-- THE REFS BEFORE THE RENEWAL (`receiptsUploadedThroughPriorRefs`). The stamp above
+-- names the device's CURRENT origin ref, and a queue reclaims only rows captured
+-- under the ref a stamp names, so every row captured under the ref in force before
+-- the ~30-day token renewal was never covered by any stamp: a protected residue that
+-- grew with each renewal until the plan's money surfaces refused to arm. The helper
+-- now also renders one stamp per earlier ref still holding rows in a store that reads
+-- the file, each resolved under the same per-store cap as the current one, as a list
+-- of at most eight (savedvars.rs `MAX_RECEIPT_PRIOR_REF_STAMPS`). Each entry is a
+-- whole stamp on the terms above, and the LIST fails closed whole: an entry that is
+-- not a stamp, a key that is not a position, or a list longer than the renderer ever
+-- writes is not the renderer's output, so the list reads as empty and reclaims
+-- nothing. Only the receipts lane carries one. The list is kept under `priorRefs`
+-- beside the lane stamps, a key `BBB:UploadedThrough` never answers for.
+
+-- The LEDGER lane's acknowledgements, one per per-character store:
+-- `ledgerStoresUploadedThrough = {generation = G, stores = {[storeRef] = ordinal}}`.
+--
+-- The single `ledgerUploadedThrough` above cannot serve that lane. Every character's
+-- store counts its capture ordinals from 1, and one value rendered into every
+-- `AppData.lua` told an alt whose rows no helper had sent that they were acknowledged
+-- up to another character's ordinal — so they aged out and overflowed as "uploaded".
+-- Each store names itself with its own `storeRef` (Ledger.lua), the helper keys each
+-- acknowledgement by it, and a store reads only its own. `BBB:UploadedThrough("ledger")`
+-- still reads the old key for what an older helper writes; the ledger no longer asks it.
+--
+-- Fail closed PER ENTRY: an entry whose ref or ordinal is out of shape is dropped, and
+-- the store it names reads as acknowledged by nothing. The generation, the table and
+-- the entry count are the whole map's, so any of them out of shape drops it all — the
+-- helper renders at most 256 entries (upload_ledger.rs
+-- `MAX_RENDERED_LEDGER_STORE_STAMPS`), so a longer map is not one it wrote. A `storeRef`
+-- is sixteen lowercase hex characters (Ledger.lua `LEDGER_STORE_REF_BYTES`). Both bounds
+-- are spelled inside `applyAppInfoWatermarks` rather than as locals of this file's main
+-- chunk, which sits close to Lua's 200-local ceiling.
+local ledgerStoreWatermarks = nil
+
 local function applyAppInfoWatermarks(payload)
-    local stamps = {}
+    local stamps = { priorRefs = {} }
     for lane, key in pairs(APP_INFO_UPLOAD_LANES) do
         stamps[lane] = uploadedThroughStamp(payload[key])
     end
+    -- Positions 1..8 and nothing else, each a whole stamp: n integer keys in that
+    -- range, every one of 1..n present, is exactly the list 1..n with no hole.
+    local raw = payload.receiptsUploadedThroughPriorRefs
+    if type(raw) == "table" then
+        local prior, count = {}, 0
+        for key in pairs(raw) do
+            count = count + 1
+            if type(key) ~= "number" or key < 1 or key > 8 or key % 1 ~= 0 then
+                prior = nil
+            end
+        end
+        for index = 1, prior and count or 0 do
+            prior[index] = uploadedThroughStamp(raw[index])
+            if prior[index] == nil then
+                prior = nil
+                break
+            end
+        end
+        stamps.priorRefs.receipts = prior
+    end
     appInfoWatermarks = stamps
+
+    ledgerStoreWatermarks = nil
+    local rawStores = payload.ledgerStoresUploadedThrough
+    if type(rawStores) ~= "table" or not validSafeInteger(rawStores.generation)
+        or type(rawStores.stores) ~= "table" then
+        return
+    end
+    local stores, count = {}, 0
+    for storeRef, ordinal in pairs(rawStores.stores) do
+        count = count + 1
+        if count > 256 then return end
+        if type(storeRef) == "string" and #storeRef == 16
+            and storeRef:find("^[0-9a-f]+$") and validSafeInteger(ordinal) then
+            stores[storeRef] = ordinal
+        end
+    end
+    ledgerStoreWatermarks = { generation = rawStores.generation, stores = stores }
 end
 
 -- The named lane's acknowledgement, as a FRESH table per call so a consumer
 -- cannot mutate the resident stamp, or nil when the helper acknowledged nothing
 -- this lane can use. The lane names are `receipts`, `ledger` and `professions`.
 function BBB:UploadedThrough(lane)
+    if APP_INFO_UPLOAD_LANES[lane] == nil then return nil end
     local stamp = appInfoWatermarks[lane]
     if type(stamp) ~= "table" then return nil end
     return {
@@ -732,6 +824,33 @@ function BBB:UploadedThrough(lane)
         captureOrdinal = stamp.captureOrdinal,
         generation = stamp.generation,
     }
+end
+
+-- The named lane's acknowledgements for its origin refs BEFORE the current one, as a
+-- fresh list of fresh stamps (each shaped like `BBB:UploadedThrough`'s answer), or nil
+-- when the helper rendered none this lane can use. Only `receipts` answers.
+function BBB:UploadedThroughPriorRefs(lane)
+    local stamps = appInfoWatermarks.priorRefs and appInfoWatermarks.priorRefs[lane]
+    if type(stamps) ~= "table" then return nil end
+    local out = {}
+    for index, stamp in ipairs(stamps) do
+        out[index] = {
+            deviceRef = stamp.deviceRef,
+            captureOrdinal = stamp.captureOrdinal,
+            generation = stamp.generation,
+        }
+    end
+    return out
+end
+
+-- One ledger store's acknowledgement, `{captureOrdinal, generation}`, as a FRESH table,
+-- or nil when the helper acknowledged nothing for the store `storeRef` names.
+function BBB:LedgerStoreUploadedThrough(storeRef)
+    local held = ledgerStoreWatermarks
+    if type(held) ~= "table" or type(storeRef) ~= "string" then return nil end
+    local ordinal = held.stores[storeRef]
+    if ordinal == nil then return nil end
+    return { captureOrdinal = ordinal, generation = held.generation }
 end
 
 -- ── Why the last policy was refused (issue #385) ─────────────────────────────
@@ -1130,15 +1249,27 @@ local WORKFLOW_IDENTITY_RULE = "v2"
 -- One number, deterministically. NEVER tostring: %.14g corrupts about two
 -- thirds of the 48-bit generation space (validGeneration's header), and the
 -- serialized payload carries generations and sequences. Integral values in the
--- exact-double range render through %d; the junk shapes a hand-edited file can
--- carry (NaN, infinities, fractions) each get one fixed spelling so identity
--- stays a function of the value alone.
-local function canonicalNumber(v)
+-- exact-double range render through `%.0f`, NEVER `%d` (issue #484, the reason
+-- Ledger.lua's `token` gives): PUC 5.1's `%d` casts through a C `long`, 32 bits on
+-- Windows builds, so every integer of 2^31 or more (every 48-bit generation, a
+-- 300,000g cap) spelled -2147483648 and two plans differing only there collided
+-- into one identity. Zero is spelled by hand because `%.0f` writes -0 as "-0" where
+-- `%d` wrote "0", and inside the 32-bit range the two conversions otherwise agree,
+-- so no identity an older build stored for an ordinary plan moves. The junk shapes
+-- a hand-edited file can carry (NaN, infinities, fractions) each get one fixed
+-- spelling so identity stays a function of the value alone.
+--
+-- `legacy` reproduces the older builds' `%d` spelling, on this client, for the one
+-- re-key the equal-sequence comparison performs (see the floor step in
+-- applyWorkflowPlan) and for nothing else.
+local function canonicalNumber(v, legacy)
     if v ~= v then return "nan" end
     if v == math.huge then return "inf" end
     if v == -math.huge then return "-inf" end
     if v == math.floor(v) and v > -2 ^ 53 and v < 2 ^ 53 then
-        return ("%d"):format(v)
+        if legacy then return ("%d"):format(v) end
+        if v == 0 then return "0" end
+        return ("%.0f"):format(v)
     end
     return ("%.17g"):format(v)
 end
@@ -1150,7 +1281,7 @@ end
 -- SOMETHING deterministic (and validation refuses the payload on shape long
 -- before its identity matters). Non-string/number keys fold to one token —
 -- unorderable, and nothing the renderer can produce.
-local function canonicalInto(parts, value, depth)
+local function canonicalInto(parts, value, depth, legacy)
     local kind = type(value)
     if kind == "table" then
         if depth >= 8 then
@@ -1172,19 +1303,19 @@ local function canonicalInto(parts, value, depth)
         table.sort(stringKeys)
         parts[#parts + 1] = "t{"
         for _, key in ipairs(numberKeys) do
-            parts[#parts + 1] = "[" .. canonicalNumber(key) .. "]="
-            canonicalInto(parts, value[key], depth + 1)
+            parts[#parts + 1] = "[" .. canonicalNumber(key, legacy) .. "]="
+            canonicalInto(parts, value[key], depth + 1, legacy)
         end
         for _, key in ipairs(stringKeys) do
             parts[#parts + 1] = "[" .. #key .. ":" .. key .. "]="
-            canonicalInto(parts, value[key], depth + 1)
+            canonicalInto(parts, value[key], depth + 1, legacy)
         end
         if exotic > 0 then parts[#parts + 1] = "!key;" end
         parts[#parts + 1] = "}"
     elseif kind == "string" then
         parts[#parts + 1] = "s" .. #value .. ":" .. value .. ";"
     elseif kind == "number" then
-        parts[#parts + 1] = "n" .. canonicalNumber(value) .. ";"
+        parts[#parts + 1] = "n" .. canonicalNumber(value, legacy) .. ";"
     elseif kind == "boolean" then
         parts[#parts + 1] = value and "b1;" or "b0;"
     else
@@ -1205,10 +1336,10 @@ end
 -- `string.byte` call into locals rather than one call per byte, which answers the
 -- same h1/h2 and allocates nothing (a table per block trips the decode's churn
 -- ceiling in test_ui_perf): measured on a 2 MB plan, ~59 ms -> ~28 ms on PUC-Rio
--- and ~80 ms -> ~62 ms on LuaJIT's interpreter.
-local function workflowPlanIdentity(payload)
+-- and ~80 ms -> ~62 ms on LuaJIT's interpreter. `legacy` is canonicalNumber's.
+local function workflowPlanIdentity(payload, legacy)
     local parts = {}
-    canonicalInto(parts, payload, 0)
+    canonicalInto(parts, payload, 0, legacy)
     local text = table.concat(parts)
     local byte = string.byte
     local h1, h2 = 0, 0
@@ -1637,6 +1768,18 @@ local function workflowTaskRecord(raw, schemaVersion)
             or #raw.scopeValue > MAX_WORKFLOW_SCOPE_VALUE_BYTES) then
         return nil
     end
+    -- The game version the task was compiled for, where the plan names one: a
+    -- vocabulary token (`mop-classic`, `classic_era`), so the helper's own admission
+    -- rule — 1..32 bytes of letters, digits, `_` and `-` — at any schema version.
+    -- Optional at every version because a helper or a server that predates it sends
+    -- none, and the scope then compares as it always has (`MatchesWorkflowScope`).
+    local scopeGameVersion = raw.scopeGameVersion
+    if scopeGameVersion ~= nil
+        and (type(scopeGameVersion) ~= "string" or #scopeGameVersion == 0
+            or #scopeGameVersion > MAX_WORKFLOW_IDENT_BYTES
+            or not scopeGameVersion:find("^[%w_%-]+$")) then
+        return nil
+    end
     if not validSafeInteger(raw.revision) then return nil end
     if not validSafeInteger(raw.listId) then return nil end
     if not workflowCount(raw.priority) then return nil end
@@ -1684,6 +1827,7 @@ local function workflowTaskRecord(raw, schemaVersion)
         body = raw.body,
         scopeKind = raw.scopeKind,
         scopeValue = raw.scopeValue,
+        scopeGameVersion = scopeGameVersion,
         requestedQty = raw.requestedQty,
         priority = raw.priority,
         displayOrder = raw.displayOrder,
@@ -1801,7 +1945,16 @@ local function applyWorkflowPlan(self, payload)
     -- so it is computed only where it is read: this equal-sequence comparison, and
     -- the floor persisted at the foot of this function. A refused chunk and a legacy
     -- acceptance pay nothing.
-    local identity, identityBytes = nil, 0
+    --
+    -- THE ONE RE-KEY. canonicalNumber's spelling of an integer of 2^31 or more moved
+    -- from `%d` to `%.0f` (issue #484), so on a client whose `%d` wraps, a floor an
+    -- older build stored names the WRAPPED spelling of the very plan resident now.
+    -- Refusing that plan would leave the player with none until the next sequence
+    -- advance, so a stored identity that equals this payload's identity in the old
+    -- spelling is accepted once and re-keyed to the new one below. That reading is
+    -- computed only after the new one missed, and on a client whose `%d` does not
+    -- wrap the two spellings agree, so it adds nothing there.
+    local identity, identityBytes, rekeyIdentity = nil, 0, false
     if sequence == nil then
         if g.workflowPlanSequenceFloor ~= nil then
             return recordWorkflowPlanFault("sequence_regression", nil, payload.deviceRef)
@@ -1813,8 +1966,11 @@ local function applyWorkflowPlan(self, payload)
         if sequence == floor then
             identity, identityBytes = workflowPlanIdentity(payload)
             if g.workflowPlanSemanticTuple ~= identity then
-                return recordWorkflowPlanFault("sequence_regression", sequence,
-                    payload.deviceRef)
+                if g.workflowPlanSemanticTuple ~= workflowPlanIdentity(payload, true) then
+                    return recordWorkflowPlanFault("sequence_regression", sequence,
+                        payload.deviceRef)
+                end
+                rekeyIdentity = true
             end
         end
     end
@@ -1909,10 +2065,10 @@ local function applyWorkflowPlan(self, payload)
     end
     for _, raw in ipairs(rawTasks) do
         cost.nodes = cost.nodes + 1
-        -- The row contract's own field set: eleven checks every version has run
-        -- (uid, kind, scopeKind, title, body, scopeValue, revision, listId,
-        -- priority, displayOrder, requestedQty) plus schema 3's three.
-        cost.fields = cost.fields + (isV3 and 14 or 11)
+        -- The row contract's own field set: twelve checks every version runs
+        -- (uid, kind, scopeKind, title, body, scopeValue, scopeGameVersion, revision,
+        -- listId, priority, displayOrder, requestedQty) plus schema 3's three.
+        cost.fields = cost.fields + (isV3 and 15 or 12)
         local record = workflowTaskRecord(raw, payload.schemaVersion)
         if not record then
             malformed = malformed + 1
@@ -2066,6 +2222,10 @@ local function applyWorkflowPlan(self, payload)
         g.workflowPlanFloorDeviceRef = deviceRef
         g.workflowPlanFloorGeneration = generation
     end
+    -- The re-key the floor step admitted (the old spelling of this same payload):
+    -- only now that the chunk has validated, and only the identity — the floor's
+    -- sequence, ref and generation are the ones it already holds.
+    if rekeyIdentity then g.workflowPlanSemanticTuple = identity end
     -- The acceptance seam, AFTER every acceptance effect (plan resident,
     -- fault cleared, floor raised) so the observer reads settled state.
     -- pcall'd of its own accord rather than inheriting LoadData's: a
@@ -2686,20 +2846,24 @@ local MAX_COPPER = 10 ^ 12
 
 -- When the delivered bucket's data was read, or nil when it cannot say.
 --
--- `observedAt` when it survives validation and `downloadTime` otherwise, which is
--- the preference addMetadataLine already renders the AGE by and for the same
--- reason: they are different instants, the first is when the MARKET was observed
--- and the second when the desktop FETCHED it, and each arrives independently so
--- one being corrupt says nothing about the other.
+-- `observedAt` and nothing else. The age row falls back to `downloadTime`
+-- (addMetadataLine), and that is right for a sentence about age: it is the one stamp
+-- the chunk still carries. It is wrong for arbitration, because the two are different
+-- instants — `observedAt` is when the MARKET was observed and `downloadTime` when the
+-- desktop FETCHED the payload — and on the Classic lane that fetch always follows the
+-- upload of the sweep that earned the window. Counted as an observation, it made a
+-- chunk with no observation stamp (an older helper, or one whose stamp the renderer
+-- dropped as out of contract) the newer reading of every item it carried, however old
+-- its data. Without `observedAt` the delivery cannot prove it is newer, so it yields
+-- (arbitrateBuyout's provable-beats-unprovable rule).
 --
--- Held to `validExpiry`'s shape, which is not a pun on the name: all three are the
--- same class of value — a positive SAFE integer of epoch seconds, carried verbatim
--- from a file anyone can edit — and this one decides which of two sources a player
--- reads, so `1/0` (fresher than every stamp for ever) is exactly as inadmissible
--- here as it is there.
+-- Held to `validExpiry`'s shape, which is not a pun on the name: both are the same
+-- class of value — a positive SAFE integer of epoch seconds, carried verbatim from a
+-- file anyone can edit — and this one decides which of two sources a player reads,
+-- so `1/0` (fresher than every stamp for ever) is exactly as inadmissible here as it
+-- is there.
 local function deliveredStamp(bucket)
     if validExpiry(bucket.observedAt) then return bucket.observedAt end
-    if validExpiry(bucket.downloadTime) then return bucket.downloadTime end
     return nil
 end
 
@@ -2823,7 +2987,8 @@ local UNPRICEABLE_ITEM_IDS = { [82800] = true }
 --
 -- THE NEWER READING WINS when both hold it, because that is the whole claim a price
 -- makes. Two refusals shape the comparison. A delivered bucket that can state no
--- stamp yields to a sweep that can — provable beats unprovable, the direction every
+-- OBSERVATION stamp (deliveredStamp: the fetch instant is not one) yields to a sweep
+-- that can — provable beats unprovable, the direction every
 -- other refusal in this lane takes — and a sweep with no stateable stamp cannot
 -- outrank a delivery that has one, which the choke in Scanner.lua already
 -- guarantees by never opening without one.
@@ -2941,13 +3106,28 @@ function BBB:SettlePrices()
     -- there — "US/UnknownRealm-Alliance" — matches nothing the desktop wrote. Every
     -- component of the key is refused the same way, region included: a key whose
     -- region half came from the display fallback is a spelling this client is not
-    -- in, so it is no more "resolved" than the placeholder realm beside it.
+    -- in, so it is no more "resolved" than the placeholder realm beside it, and so is
+    -- a key shaped before the client named its build.
     -- Wiping unconditionally therefore discarded every chunk in the file for the
     -- whole session, leaving currentBucket's documented lazy fallback with nothing
     -- to decode and only a /reload to recover it. Holding the stash costs one
     -- undecoded string per realm until the next lookup settles identity, which is
     -- what the residency invariant above already budgets for.
-    if key then pendingPrices = {} end
+    if not key then return end
+    -- ONE CHUNK SURVIVES THE RELEASE ON WoW FOREVER: this realm under the other
+    -- ruleset. A resolved key there can still be CORRECTED after login — a client that
+    -- reports Hardcore at login and a normal ruleset later re-settles under the normal
+    -- key (Core.lua `ResetRulesetIdentity`), and the normal market's chunk was the one
+    -- this release had just thrown away, so the session drew no delivered price until a
+    -- /reload. The ruleset moves only between the two spellings `HC-` makes, so holding
+    -- that twin — at most one string — is all a correction can need.
+    local twin, held
+    if self:GetGameVersion() == "forever" then
+        twin = key:match("^HC%-(.+)$") or ("HC-" .. key)
+        held = pendingPrices[twin]
+    end
+    pendingPrices = {}
+    if held ~= nil then pendingPrices[twin] = held end
 end
 
 -- Residency of the price index — which keys are decoded and resident, which are
@@ -3749,22 +3929,19 @@ end
 -- AND ON THE IDENTITY SETTLE, which is the caller this row cannot do without.
 -- `gameVersion` below is the ONLY authority the desktop has for a Classic install's
 -- price keys, and the three callers above all fire at LOAD — inside the window in
--- which a client that cannot name its build keys as classic-era. Being a keyed
--- upsert does not help there: idempotence is not re-invocation, and nothing re-ran
--- this. So Core re-runs it on the nil-to-answer edge (BBB:OnIdentitySettled), and the
--- row the desktop reads at the logout flush carries the version the client actually
--- is rather than the one it could not deny.
+-- which a client that cannot name its build keys as classic-era. So this writes
+-- nothing until the build is read (below), and Core re-runs it on the nil-to-answer
+-- edge (BBB:OnIdentitySettled): the row the desktop reads at the logout flush carries
+-- the version the client actually is rather than the one it could not deny.
 --
--- The KEY has the same exposure and only PART of it is closed: a reading that changes
--- the region prefix writes a SECOND row rather than overwriting this one, and this
--- table is append-only apart from PruneRealms' cap. Constants.lua's season probe
--- refuses on a client that named nothing, which closes the direction that matters —
--- a false `SoD-` can no longer be minted over a silent TBC or MoP client. The reverse
--- direction is left open on purpose: a genuine SoD client that was silent writes a
--- base-region row and then, on the heal, the prefixed one beside it. That orphan maps
--- to no pool and costs one of the 50 slots; the row the gate prevents would have put
--- TBC auction data in the Season of Discovery pool. The full trade is argued at the
--- gate itself.
+-- The KEY has the same exposure, which is why the wait covers the whole row rather
+-- than re-recording its version: a reading that changes the key writes a SECOND row
+-- rather than overwriting this one, and this table is append-only apart from
+-- PruneRealms' cap. A silent WoW Forever client (Retail until its build says otherwise)
+-- keyed "US/<Realm>" as `retail`, which plans Retail prices into a Forever install,
+-- and a silent Season of Discovery client keyed its base region. The other keys a
+-- silent client can mint (the upload region itself) are kept from a false `SoD-` by
+-- Constants.lua's season probe, which refuses on a client that named nothing.
 function BBB:RecordRealm()
     if not (self.db and self.db.global) then return end
     -- THE RULESET RE-CHECK, AHEAD OF THE PRIME, because the prime below overwrites the
@@ -3781,6 +3958,16 @@ function BBB:RecordRealm()
     -- the consent/capability returns below, since the price path is a separate axis
     -- from the registry and must not inherit the registry's gates.
     primeDataKey(self)
+    -- NOTHING IS WRITTEN UNTIL THE CLIENT HAS NAMED ITS BUILD, on the rule primeDataKey
+    -- states for the price memo: the reading shapes this row's KEY (the faction suffix,
+    -- and the `SoD-`/`HC-` region prefix) as well as its `gameVersion`, and a row written
+    -- inside the silence stays in this table beside the one the heal writes. A WoW
+    -- Forever client, Retail until its build says otherwise, left "US/<Realm>" as
+    -- `retail`, and the helper plans Retail keys from any such row. Asked through
+    -- GetGameVersion, which re-asks the client; Core's `OnIdentitySettled` re-runs this
+    -- function on the answer.
+    self:GetGameVersion()
+    if BBB.INTERFACE == nil then return end
     -- Every other capture path re-asks consent at capture time (Scanner, BlackMarket,
     -- Collectors:EnsureCharacterEntry); this one wrote unconditionally, so
     -- region/realm/faction plus a refreshed lastSeen kept accruing after the player
@@ -5020,7 +5207,21 @@ end
 --- build does not know, refused because a row whose scope cannot be compared may
 --- belong to another realm entirely). `assignedCharacter` is the caller's second
 --- question and is not answered here.
-function BBB:MatchesWorkflowScope(scopeKind, scopeValue)
+---
+--- `scopeGameVersion` is the task record's own `scopeGameVersion`, the game version
+--- the plan compiled it for, and every caller passes it. A realm key does not name a
+--- game version (Classic Era and the MoP Classic realms share names such as Mankrik
+--- and Pagle), and the helper writes ONE account plan into every install, so a
+--- `realm_faction` or `character` task compiled for one game version matched a
+--- same-named realm of another and armed there at the other game's caps (WFLOW-03).
+--- Where the task names a version, this client must be that version or the answer is
+--- "game_version", whatever the scope kind; where it names none (a plan from a server
+--- or helper that predates the field), the scope compares as it always has.
+function BBB:MatchesWorkflowScope(scopeKind, scopeValue, scopeGameVersion)
+    if scopeGameVersion ~= nil then
+        local own = ownScopeGameVersion(self)
+        if own == nil or own ~= scopeGameVersion then return false, "game_version" end
+    end
     if scopeKind == "account" then return true end
     if scopeKind == "realm_faction" then
         if realmFactionScopeMatches(self, scopeValue) then return true end
@@ -5207,8 +5408,11 @@ function BBB:WorkflowActionTask(taskUid)
     --
     -- A character scope that names this market and another character is
     -- `wrong_character`, the word the assignment check below uses for the same fact.
+    --
+    -- A task the plan compiled for another GAME VERSION is `wrong_realm` too, on
+    -- every scope kind: the record's `scopeGameVersion`, where the plan names one.
     local scopeOk, inScope, axis = pcall(self.MatchesWorkflowScope, self,
-        record.scopeKind, record.scopeValue)
+        record.scopeKind, record.scopeValue, record.scopeGameVersion)
     if not scopeOk or inScope ~= true then
         return refuseAction(scopeOk and axis == "character" and "wrong_character"
             or "wrong_realm")

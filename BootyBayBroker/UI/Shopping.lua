@@ -244,10 +244,10 @@ local function call(object, method, a, b, c, d, e)
     return value
 end
 
-local function ask(name, a, b)
+local function ask(name, a, b, c)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
-    local ok, value, second, third = pcall(fn, BBB, a, b)
+    local ok, value, second, third = pcall(fn, BBB, a, b, c)
     if not ok then return nil end
     return value, second, third
 end
@@ -913,7 +913,8 @@ end
 -- check 3 ask, so this list presents exactly the rows AHBuy will revalidate.
 local function inScope(task)
     if type(task) ~= "table" or task.kind ~= "buy" then return false end
-    if ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue) ~= true then
+    if ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
+        task.scopeGameVersion) ~= true then
         return false
     end
     if task.assignedCharacter ~= nil then
@@ -1478,12 +1479,55 @@ function own.lineEdited(key)
         at = snapshot.at, funds = snapshot.funds }
 end
 
--- The sentence the pane says for a greyed local line: the press's own reason.
+-- The sentence the pane says for a greyed row: the press's own reason.
 function own.blockText(block)
     local key = block and block[1]
     if key == "SHOP_BUY_DRAFT" then return TEXT.draftPending end
     if key == "SHOP_BUY_CAP_MISSING" then return TEXT.noCapYet end
-    return TEXT.lineDone
+    if key == "SHOP_BUY_LINE_DONE" then return TEXT.lineDone end
+    -- A plan row's block (`own.planBlock`): the lane's own sentence, by its key.
+    return function() return label(key, block[2]) end
+end
+
+-- Why a PLAN row arms nothing whatever a reading says, as the greyed press's key and
+-- English plus the lane's refusal word, or nil. The same fact AHBuy.lua's ladder
+-- refuses on, said before the press rather than after it: a block the server
+-- compiled `blocked` renders with no Buy affordance (spec 04 section 5.4), so the
+-- row is informational — its sentence, a greyed press, and no search spent on an
+-- item nothing will be bought for.
+function own.planBlock(task, action)
+    if type(action) ~= "table" or isLocal(task) then return nil end
+    if action.blocked ~= nil then
+        local why = type(action.blocked) == "table" and action.blocked.reason or nil
+        local block
+        if why == "no_qty_configured" then
+            block = { "AH_BUY_NOT_BUYABLE_QTY",
+                "this task sets no quantity, so nothing is bought for it" }
+        elseif why == "no_cap_configured" or why == "cap_unresolved" then
+            block = { "AH_BUY_NOT_BUYABLE_CAP",
+                "this task has no max price to buy under, so nothing is bought for it" }
+        else
+            block = { "AH_BUY_NOT_BUYABLE", "nothing can be bought for this task" }
+        end
+        block.refusal = "not_buyable"
+        return block
+    end
+    -- Bought in full: the lane refuses `nothing_remaining` (the local line's done
+    -- state, for a task the player cannot raise or reset).
+    if ask("AHBuyRemaining", task, action) == 0 then
+        return { "AH_BUY_NOTHING_REMAINING",
+            "you have already bought everything this task asked for",
+            refusal = "nothing_remaining" }
+    end
+    return nil
+end
+
+-- Whether a row is bought in full: a local line by its own count, a plan task by the
+-- lane's remainder (never the display-only stock offset). A plan task that declares
+-- no quantity answers no remainder here and is not called done.
+function own.boughtOut(task)
+    if isLocal(task) then return (tonumber(task.remaining) or 0) <= 0 end
+    return ask("AHBuyRemaining", task) == 0
 end
 
 -- A write's answer, told to the player: the refusal's sentence on the message line.
@@ -2244,6 +2288,10 @@ function own.searchFields(task)
     end
     local action, reason = BBB:ShoppingAction(task.taskUid)
     if action == nil then return nil, reason or "client_error", true end
+    -- No stop is recorded for it: the pane already says the block's own sentence,
+    -- and a bare refusal word on the bar would say a vaguer one beside it.
+    local block = own.planBlock(task, action)
+    if block ~= nil then return nil, block.refusal end
     local itemId, suffixId = itemIdOf(action)
     if itemId == nil then return nil, "item_key_ambiguous" end
     return {
@@ -2259,11 +2307,12 @@ function own.searchFields(task)
 end
 
 -- The quantity a plan row's reading is ranked for: what the lane will buy, the task's
--- remainder (AHBuy.lua's `AHBuyRemaining`), where it has one; else the block's own.
--- A commodity fill is solved for the remainder, so the ceiling the ranking holds
--- against that fill has to be held for the same units.
+-- remainder (AHBuy.lua's `AHBuyRemaining`, bounded by the block as the lane bounds
+-- it), where it has one; else the block's own. A commodity fill is solved for the
+-- remainder, so the ceiling the ranking holds against that fill has to be held for
+-- the same units.
 function own.wantedQty(task, action)
-    local remaining = tonumber((ask("AHBuyRemaining", task)))
+    local remaining = tonumber((ask("AHBuyRemaining", task, action)))
     if remaining ~= nil and remaining > 0 then return remaining end
     return type(action) == "table" and tonumber(action.qty) or 1
 end
@@ -2623,11 +2672,11 @@ end
 --- Start the sweep. Returns false plus a reason where there is nothing to run or
 --- the client is not ready for the first step.
 function BBB:ShoppingRunStart()
-    -- The rows of the list the player is looking at; a line of theirs already bought
-    -- in full has nothing left to search for.
+    -- The rows of the list the player is looking at; a row already bought in full —
+    -- a line of theirs, or a synced task — has nothing left to search for.
     local tasks = {}
     for _, task in ipairs(viewRows()) do
-        if not (isLocal(task) and (tonumber(task.remaining) or 0) <= 0) then
+        if not own.boughtOut(task) then
             tasks[#tasks + 1] = task
         end
     end
@@ -2914,8 +2963,10 @@ end
 --- The player's "I checked my bags and mail — try again" press: state (d)'s only
 --- affordance, and the ONLY way out of it from this surface. The other way is the
 --- buyer-invoice match, which retires the attempt without the player saying anything.
+--- Only THIS character's attempts at this market: an alt's press must never retire
+--- the row another character's buyer invoice is still to confirm.
 function BBB:ShoppingAcknowledge()
-    local pending = ask("AHBuyPending")
+    local pending = ask("AHBuyPending", { here = true })
     if type(pending) ~= "table" then return false end
     local retired = false
     for _, held in ipairs(pending) do
@@ -2934,9 +2985,23 @@ function BBB:ShoppingAcknowledge()
     return retired
 end
 
--- The outstanding attempt for the selected task, or nil.
+-- The outstanding attempt for the selected task, or nil: this character's, the one
+-- state (d)'s press retires.
 local function outstandingAttempt()
-    local pending = ask("AHBuyPending")
+    local pending = ask("AHBuyPending", { here = true })
+    if type(pending) ~= "table" then return nil end
+    for _, held in ipairs(pending) do
+        if held.taskUid == selected then return held end
+    end
+    return nil
+end
+
+-- The attempt ANOTHER character made at this market for the selected task, or nil
+-- where this character has one of its own. It holds the row in state (d) all the
+-- same (AHBuy.lua's `BBB:AHBuyRenderState`), but nothing here can settle it.
+function own.attemptElsewhere()
+    if outstandingAttempt() ~= nil then return nil end
+    local pending = ask("AHBuyPending", { market = true })
     if type(pending) ~= "table" then return nil end
     for _, held in ipairs(pending) do
         if held.taskUid == selected then return held end
@@ -3005,9 +3070,9 @@ function TEXT.syncedMark() return label("SHOP_ROW_SYNCED", "synced") end
 -- at any rung. The SELECTED task renders its own live render state; every other row
 -- renders the run cache's own closed token.
 local function statusToken(task)
-    -- A line of the player's own bought in full says so on every row, selected or
-    -- not: nothing more will be searched or bought for it.
-    if isLocal(task) and (tonumber(task.remaining) or 0) <= 0 then
+    -- A row bought in full says so on every row, selected or not — a line of the
+    -- player's own, or a synced task: nothing more will be searched or bought for it.
+    if own.boughtOut(task) then
         return label("SHOP_STATUS_BOUGHT", "bought")
     end
     -- And one with no max price says so before any run, rather than "waiting" like a
@@ -6333,16 +6398,31 @@ end
 
 -- The bar in state (d): no purchase press at all, the attempt's own facts on the
 -- context line, and the lane's sentence under the not-confirmed title.
+--
+-- ANOTHER CHARACTER'S ATTEMPT gets no "I checked" press: only the character that
+-- made it can check its bags and mail, and a press here once deleted the row that
+-- character's buyer invoice was still to confirm. The sentence names whose purchase
+-- the row waits on instead.
 local function paintUnconfirmed(detail, itemId)
     local bar = detail.bar
     local held = outstandingAttempt()
+    local elsewhere = held == nil and own.attemptElsewhere() or nil
     releaseBuy(detail.buy)
     releaseBuy(detail.buyCommodity)
     setPrimary(bar, nil)
     setSecondary(bar, nil)
     setTertiary(bar, nil)
-    if held ~= nil then
-        paintContext(bar, itemId, tonumber(held.count), nil, tonumber(held.buyoutCopper))
+    local shown = held or elsewhere
+    if shown ~= nil then
+        paintContext(bar, itemId, tonumber(shown.count), nil, tonumber(shown.buyoutCopper))
+    end
+    if elsewhere ~= nil then
+        local character = elsewhere.character
+        bar:SetState("unknown", { becauseResolver = function()
+            local said = ask("AHBuyUnconfirmedElsewhereText", character)
+            return type(said) == "string" and said or ""
+        end })
+        return
     end
     bar:SetState("unknown", { becauseResolver = function()
         return ask("AHBuyOutcomeText", "unknown")
@@ -6460,25 +6540,31 @@ local function paintView(view)
     -- A local line with an unsaved edit, no max price, or bought in full arms
     -- nothing: the greyed press says which. The draft comes first — the numbers in
     -- the boxes are not yet the numbers a purchase would be bounded by.
-    local localBlock = nil
+    local block = nil
     if localLine then
         -- What this paint drew the press from, so a keystroke repaints only when it
         -- changes the answer.
         own.draftSeen = own.draftSignature()
         if own.draftPending(task.taskUid) then
-            localBlock = { "SHOP_BUY_DRAFT", "press Enter to save your changes first" }
+            block = { "SHOP_BUY_DRAFT", "press Enter to save your changes first" }
         elseif task.capCopper == nil then
-            localBlock = { "SHOP_BUY_CAP_MISSING", "set a max price for this line first" }
+            block = { "SHOP_BUY_CAP_MISSING", "set a max price for this line first" }
         elseif (tonumber(task.remaining) or 0) <= 0 then
-            localBlock = { "SHOP_BUY_LINE_DONE", "you have bought everything this line"
+            block = { "SHOP_BUY_LINE_DONE", "you have bought everything this line"
                 .. " asks for — raise the quantity or reset what you bought" }
         end
+    else
+        -- A plan row the lane will never arm. Nothing the player does here changes
+        -- that, so the search press is greyed with the same sentence: a search would
+        -- rank listings for a purchase that cannot happen.
+        block = own.planBlock(task, action)
+        if block ~= nil then call(detail.search, "SetReason", block[1], block[2]) end
     end
     -- Search this item holds the secondary slot until a row is armed. Then Buy next's
     -- own numbers (the item, and what it will pay) need row 1: beside a secondary the
     -- context line fell under its minimum and dropped every figure, so Search moves
     -- down beside Skip. Skip is offered only where there is a row to skip to.
-    local armedRow = state == "active" and localBlock == nil and BBB:ShoppingListing()
+    local armedRow = state == "active" and block == nil and BBB:ShoppingListing()
         or nil
     local skip = own.nextUid() ~= nil and detail.skip or nil
     if armedRow ~= nil then
@@ -6510,12 +6596,12 @@ local function paintView(view)
             and LAYOUT.COMPACT_BAND_ROWS or UI.SHOPPING_LISTING_ROWS)))
         fillBand(detail)
         local row = BBB:ShoppingListing()
-        if localBlock ~= nil then
+        if block ~= nil then
             -- The listing is on the pane — it is what the player sets a cap from — and
             -- the purchase press stays greyed until there is one, saying why.
-            detail.outcome:SetResolver(own.blockText(localBlock))
+            detail.outcome:SetResolver(own.blockText(block))
             setShown(detail.outcome, true)
-            paintIdlePress(detail, bar, localBlock[1], localBlock[2])
+            paintIdlePress(detail, bar, block[1], block[2])
             bar:SetState("idle")
             if not paintStopOn(view, task) then paintNoticeOn(view, task) end
             return true
@@ -6596,21 +6682,21 @@ local function paintView(view)
         or TEXT.notSearched
     -- A local line with no max price, or bought in full, says so where the player
     -- reads, not only on the greyed press's hover.
-    if localBlock ~= nil then
-        outcomeText = own.blockText(localBlock)
+    if block ~= nil then
+        outcomeText = own.blockText(block)
     end
     -- Under a stop that took the reading with it, the bar already says to search
     -- again; "not searched yet" beside it would say something else.
     local gone = stopFor(task)
-    if not (gone ~= nil and gone.readingGone and localBlock == nil) then
+    if not (gone ~= nil and gone.readingGone and block == nil) then
         detail.outcome:SetResolver(outcomeText)
         setShown(detail.outcome, true)
     end
     -- No context line: it carries the in-flight action's own numbers, and there is
     -- none before a search. The count it would repeat is on the identity line.
     local primary = paintIdlePress(detail, bar,
-        (localBlock and localBlock[1]) or "SHOP_NOT_SEARCHED",
-        (localBlock and localBlock[2]) or "not searched yet")
+        (block and block[1]) or "SHOP_NOT_SEARCHED",
+        (block and block[2]) or "not searched yet")
     if busy(primary) then
         -- A stop that took the reading with it (a listing that moved) stands over a
         -- pane with no reading: its sentence and its greyed review stay said.

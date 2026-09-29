@@ -249,8 +249,8 @@ local identityWiringReady = false
 -- there is no second one. OnEnable's own gates read the healed value on their way
 -- past, which is why the collectors do not need this; RecordRealm is why it exists.
 -- It runs FIRST in OnEnable, so a client that answers at any point after it (inside
--- SettlePrices, inside a capability predicate) leaves the registry row stamped with
--- the fallback and no caller left to rewrite it — the one damage this whole seam is
+-- SettlePrices, inside a capability predicate) leaves the registry row it refused to
+-- write unwritten, with no caller left to write it — the one damage this whole seam is
 -- here to prevent.
 local identityHealPending = false
 
@@ -544,20 +544,29 @@ end
 -- in. It does not DROP that edge either: there is only ever one, so an early
 -- announcement is remembered and consumed at the foot of OnEnable. The gates that
 -- come after the heal read the healed value on their way past and need nothing; the
--- registry row written BEFORE it is what the deferral rescues.
+-- registry row refused BEFORE it is what the deferral rescues.
 --
 -- RecordRealm leads, because the registry row is the ONE consumer whose damage
 -- outlives the session: the desktop plans a Classic install's price keys entirely
--- from the slug the addon recorded (sync::plan_realm_keys_with_authority), the row
--- written during the silence says classic-era, and its only other callers are
--- PLAYER_LOGIN, OnEnable and a Mists/Retail-gated faction pick — all inside the
--- window. Left alone, the session earns a scan window the desktop cannot fetch.
+-- from the slug the addon recorded (sync::plan_realm_keys_with_authority), and
+-- RecordRealm writes nothing while the build is unread, so this edge is where the row
+-- is written. Its only other callers are PLAYER_LOGIN, OnEnable and a
+-- Mists/Retail-gated faction pick — all inside the window. Left alone, the session
+-- would earn a scan window the desktop has no row to fetch it for.
 function BBB:OnIdentitySettled()
     if not identityWiringReady then
         identityHealPending = true
         return
     end
     step(self, "realm registry", self.RecordRealm)     -- Bridge.lua
+    -- The price settle, which OnEnable ran before the build answered. Bridge refused to
+    -- settle a key the build had not shaped (primeDataKey) and so held every chunk the
+    -- desktop wrote; this settle decodes this realm's and releases the rest. The price
+    -- memos go first: the pool memo caches a success the fallback reading may have
+    -- answered, and a WoW Forever client answering MAINLINE is Retail until its build
+    -- says otherwise.
+    if type(self.ResetPriceIdentity) == "function" then pcall(self.ResetPriceIdentity, self) end
+    step(self, "prices", self.SettlePrices)            -- Bridge.lua
     step(self, "faction watch", self.WireNeutralFactionWatch)
     -- The ruleset watch's event half is Forever-only, and a client that could not name
     -- its build at OnEnable was not Forever yet — so the edge that names it re-asks, as
@@ -3295,7 +3304,16 @@ function BBB:OnSlashCommand(input)
     -- arm, and that placement is the point: an elseif arm cannot fall through
     -- once entered, so a token this surface reserves has to fail the CONDITION
     -- to reach the command list. LOGISTICS_ALLOW_RESERVED argues which words.
-    local logisticsAllowArg = input:match("^logisticsallow([%a%-]*)$")
+    --
+    -- THE CLASS IS BYTES, NOT ASCII LETTERS. WoW's Lua matches `%a` against ASCII
+    -- alone, so a name in any other script — every character on a Russian realm, an
+    -- EU "Zoë" — failed the capture, fell to the command list as an unknown command,
+    -- and could never reach the only way to allow it. Every byte of a UTF-8
+    -- character outside ASCII is 128 or above, so that range goes in beside the
+    -- letters; the digits go in because the realm half of `Name-Realm` can carry
+    -- them (a beta realm's own name does). What a name may be is still the store's
+    -- to say (`BBB:AllowMailRecipient` answers `invalid_name`).
+    local logisticsAllowArg = input:match("^logisticsallow([%w%-\128-\255]*)$")
     if logisticsAllowArg ~= nil and LOGISTICS_ALLOW_RESERVED[logisticsAllowArg] then
         logisticsAllowArg = nil
     end
@@ -3754,6 +3772,12 @@ function BBB:OnSlashCommand(input)
                     self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_FULL",
                         "that list already holds %d names; remove one first.",
                         math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENTS_MAX) or 24)))
+                elseif okAdd and why == "markets_full" then
+                    -- A new market past the store's bound: refused, never another
+                    -- market's list dropped to make room.
+                    self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_MARKETS_FULL",
+                        "mail names are already kept for %d markets; remove one market's names while playing there first.",
+                        math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX) or 20)))
                 elseif okAdd and why == "invalid_name" then
                     self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_INVALID",
                         "that is not a character name this addon can mail."))
@@ -3785,8 +3809,38 @@ function BBB:OnSlashCommand(input)
     -- `BBB:LogisticsIgnoredList` — `Logistics.lua`'s own published accessor. It is a
     -- display and execution PREFERENCE, never an entitlement: it grants nothing, and
     -- the only thing it can do is refuse a row the site keeps sending.
-    elseif logisticsArg == "ignored" and logisticsReadable
-        and self.LogisticsIgnoredList then
+    --
+    -- `/bbb logistics unskip <item|all>` stops skipping first and then prints the
+    -- same list, as the allow arm does. A row's own undo reaches only an item the
+    -- plan still sends, so a skip no later plan carries could never be removed and a
+    -- full list refused every new skip for good. The whole tail is taken (a key
+    -- carries a colon, a shift-clicked link its markup) and `BBB:UnskipLogistics`
+    -- says what it names; matched in the condition, so the handler gains no local.
+    elseif (logisticsArg == "ignored" or input:match("^logisticsunskip") ~= nil)
+        and logisticsReadable and self.LogisticsIgnoredList then
+        local unskip = input:match("^logisticsunskip(.*)$")
+        if unskip ~= nil then
+            local okDrop, removed, why, key = pcall(self.UnskipLogistics, self, unskip)
+            if okDrop and why == "invalid_key" then
+                self:Print(BBB.LocaleLabel("CMD_LOGISTICS_UNSKIP_USAGE",
+                    "name a skipped item as the list below shows it, or all, as in /bbb logistics unskip i:2589."))
+            elseif okDrop and removed and unskip == "all" then
+                self:Print(BBB.FormatLabel("CMD_LOGISTICS_UNSKIP_CLEARED",
+                    "items cleared from this market's skip list: %d.", removed))
+            elseif okDrop and removed then
+                self:Print(BBB.FormatLabel("CMD_LOGISTICS_UNSKIP_REMOVED",
+                    "%s is no longer skipped on this market.", tostring(key)))
+            elseif okDrop and why == "not_ignored" then
+                -- `all` over an empty list needs no sentence: the list below says so.
+                if type(key) == "string" then
+                    self:Print(BBB.FormatLabel("CMD_LOGISTICS_UNSKIP_NOT_SKIPPED",
+                        "%s is not skipped on this market.", key))
+                end
+            else
+                self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_UNREADABLE",
+                    "that list could not be changed here."))
+            end
+        end
         local ok, rows = pcall(self.LogisticsIgnoredList, self)
         if not ok or type(rows) ~= "table" then rows = {} end
         if #rows == 0 then
@@ -5085,7 +5139,8 @@ function BBB:OnSlashCommand(input)
             commands[#commands + 1] = { "logistics",
                 BBB.LocaleLabel("CMD_HELP_MEANING_LOGISTICS",
                     "your warehouse, mail, vendor and destroy lists; /bbb logistics"
-                    .. " allow <name> lets this addon mail a character it has never seen") }
+                    .. " allow <name> lets this addon mail a character it has never seen;"
+                    .. " /bbb logistics unskip <item> stops skipping an item") }
         end
         -- The `scanner` table guard is BOTH handler arms' own, and help must not
         -- advertise a command that would only fall through to this list: a truthy

@@ -142,10 +142,11 @@ BBB.MAIL_ALLOWED_RECIPIENTS_MAX = BBB.MAIL_ALLOWED_RECIPIENTS_MAX or 24
 -- bounded the markets: every realm-faction a player ever typed a name on kept its
 -- table. A market enters only when the player, standing in it, types a name, so the
 -- real count is the handful of realm-factions an account mails guild alts from, and
--- twenty is well past that while holding the store to 20 x 24 names. Past it the
--- market written least recently is dropped, never the one being written, and a
--- dropped market fails closed: the send refuses until the player types the name
--- again.
+-- twenty is well past that while holding the store to 20 x 24 names. Past it a name
+-- on a NEW market is refused with a sentence, and nothing is dropped: every name on
+-- the list is one the player typed, and what the player wrote is never evicted
+-- (owner 2026-09-25, the local-first overhaul's "Still binding" rule). Emptying a
+-- market's names frees its slot.
 BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX = BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX or 20
 
 -- The two bounds on the whole-stack combination search (`exactStacks` below). The
@@ -207,9 +208,29 @@ local SEND_ABORT_EVENTS = { "MAIL_CLOSED", "PLAYER_ENTERING_WORLD" }
 local SECURE_CONFIRM_EVENT = "SECURE_TRANSFER_CONFIRM_SEND_MAIL"
 local SECURE_CANCEL_EVENT = "SECURE_TRANSFER_CANCEL"
 
--- The bags a mail stages out of. The bank is not one of them: a mailbox reaches
--- the carried bags and nothing else.
-local MAX_BAG_INDEX = 5
+-- The bags a mail stages out of. The bank is not one of them: a mailbox reaches the
+-- carried bags and nothing else. Derived from `Containers.lua`'s own bounds, the way
+-- the sibling adapters derive theirs, rather than a fixed 0 to 5: container 5 is the
+-- reagent bag where a client has one (Retail, Forever) and the FIRST BANK BAG on the
+-- legacy layout (Vanilla, TBC, Mists), so a fixed walk staged a mail out of a bank
+-- bag whenever the bank stood open beside the mailbox, and the pickup was refused.
+local function carriedBags()
+    local containers = BBB.Containers
+    local bags = { 0 }
+    local count = containers.bagSlotCount(_G.NUM_BAG_SLOTS) or 4
+    for i = 1, count do bags[#bags + 1] = i end
+    if containers.hasReagentBag() then
+        -- THE TYPE at both depths: `Enum` is an ordinary global any addon can assign
+        -- (Containers.lua's bankWalk states the rule); an absent one takes the slot
+        -- after the last bag, as VendorAdapter.lua's walk does.
+        local enum = _G.Enum
+        local bagIndex = type(enum) == "table" and enum.BagIndex or nil
+        local published = type(bagIndex) == "table"
+            and containers.containerIndex(bagIndex.ReagentBag)
+        bags[#bags + 1] = published or (count + 1)
+    end
+    return bags
+end
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 --
@@ -673,35 +694,19 @@ local function allowStore(self)
     return store
 end
 
--- WHICH MARKET WAS WRITTEN LAST. Each market's table carries its last-write stamp
--- beside its names, under the INTEGER key 0.
---
--- Inside the market's own table, so a market and its stamp are one value: dropping
--- the market drops the stamp, and no second table can fall out of step with this
--- one or outlive a market it describes. Under an INTEGER key because every name is
--- stored under a STRING key (`allowKey`), so no spelling a player can type ("0"
--- included) is ever read as the stamp, and the stamp is never read as permission.
--- An integer rather than any other non-string key because the desktop's parser
--- (luaval.rs) admits string and integer keys only, and one other key anywhere in
--- the account file fails its whole read. Three readers walk a market's table and
--- must step over it: the rendered list takes string values only, and the name count
--- and the "no names left" test skip the key. A market written before this build has
--- no stamp and reads as the oldest.
+-- AN EARLIER BUILD'S STAMP. Earlier builds kept each market's last-write time
+-- beside its names, under the INTEGER key 0, to evict the market written least
+-- recently once the store held MAIL_ALLOWED_RECIPIENT_MARKETS_MAX of them. Nothing
+-- evicts now (the bound below `AllowMailRecipient` refuses instead), so nothing
+-- writes the stamp, but a market saved by one of those builds still carries it and
+-- every reader of a market's table steps over it: the rendered list takes string
+-- values only, the name check reads string keys only (`allowKey`), and the name count
+-- and the "no names left" test skip the key. It was never read as permission, and
+-- the desktop's parser (luaval.rs) admits the integer key, so a file carrying it
+-- still reads whole.
 local ALLOW_STAMP_KEY = 0
 
--- A market's last-write stamp, or nil where it has none (an earlier build's market,
--- a non-finite value, a market that is not a table). Nil sorts OLDEST: NaN compares
--- false in both directions and an infinity compares newest forever, so either one
--- would otherwise pin its market while a live one was dropped in its place.
-local function marketStamp(rows)
-    local at = type(rows) == "table" and rows[ALLOW_STAMP_KEY] or nil
-    if type(at) ~= "number" or at ~= at or at >= math.huge or at <= -math.huge then
-        return nil
-    end
-    return at
-end
-
--- How many names a market holds: every key but the stamp's.
+-- How many names a market holds: every key but an earlier build's stamp.
 local function nameCount(rows)
     local count = 0
     for key in pairs(rows) do
@@ -710,46 +715,11 @@ local function nameCount(rows)
     return count
 end
 
--- Stamp a market as written now. An unreadable clock leaves the old stamp standing
--- rather than writing a value that would misdate the market.
-local function stampMarket(self, rows)
-    if not callable(self.ServerNow) then return end
-    local ok, now = pcall(self.ServerNow, self)
-    if ok and type(now) == "number" and now > 0 and now < math.huge then
-        rows[ALLOW_STAMP_KEY] = math.floor(now)
-    end
-end
-
--- Hold the store to MAIL_ALLOWED_RECIPIENT_MARKETS_MAX markets, the market written
--- least recently first (an unstamped one before every stamped one, a tie broken by
--- the market key so one file always loses the same markets), and never `keep`, the
--- market being written.
-local function pruneMarkets(store, keep)
-    local cap = math.max(1,
-        math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX) or 20))
+-- How many markets the store holds.
+local function marketCount(store)
     local count = 0
     for _ in pairs(store) do count = count + 1 end
-    if count <= cap then return end
-    local candidates = {}
-    for key, rows in pairs(store) do
-        if key ~= keep then
-            candidates[#candidates + 1] =
-                { key = key, name = tostring(key), at = marketStamp(rows) }
-        end
-    end
-    table.sort(candidates, function(a, b)
-        if a.at ~= b.at then
-            if a.at == nil then return true end
-            if b.at == nil then return false end
-            return a.at < b.at
-        end
-        return a.name < b.name
-    end)
-    for _, entry in ipairs(candidates) do
-        if count <= cap then break end
-        store[entry.key] = nil
-        count = count - 1
-    end
+    return count
 end
 
 -- The comparison form: the client is case-insensitive about a character name and
@@ -810,7 +780,7 @@ function BBB:MailRecipientAllowlist()
 end
 
 --- Allow one recipient on this realm-faction. Returns true, or false plus a closed
---- word (`invalid_name`, `no_scope`, `store_unreadable`, `full`).
+--- word (`invalid_name`, `no_scope`, `store_unreadable`, `full`, `markets_full`).
 function BBB:AllowMailRecipient(name)
     local folded, typed = allowKeyOf(name)
     if not folded then return false, "invalid_name" end
@@ -820,6 +790,13 @@ function BBB:AllowMailRecipient(name)
     if not store then return false, "store_unreadable" end
     local rows = store[scope]
     if type(rows) ~= "table" then
+        -- A market the store does not hold yet takes one of its market slots, and
+        -- past the bound the write is REFUSED, as a full market's is: every name on
+        -- the list is one the player typed, and a list they wrote is never emptied
+        -- to make room for another (the local-first rule, owner 2026-09-25).
+        local markets = math.max(1,
+            math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX) or 20))
+        if marketCount(store) >= markets then return false, "markets_full" end
         rows = {}
         store[scope] = rows
     end
@@ -827,8 +804,6 @@ function BBB:AllowMailRecipient(name)
     local cap = math.max(1, math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENTS_MAX) or 24))
     if nameCount(rows) >= cap then return false, "full" end
     rows[folded] = typed
-    stampMarket(self, rows)
-    pruneMarkets(store, scope)
     return true
 end
 
@@ -847,13 +822,10 @@ function BBB:ForgetMailRecipient(name)
     if rows[folded] == nil and (legacy == nil or rows[legacy] == nil) then return false end
     rows[folded] = nil
     if legacy ~= nil then rows[legacy] = nil end
-    -- A market left with no names goes whole, stamp and all: kept, it would hold a
-    -- slot of the market bound for no name at all. One that keeps names was written.
-    if nameCount(rows) == 0 then
-        store[scope] = nil
-    else
-        stampMarket(self, rows)
-    end
+    -- A market left with no names goes whole, an earlier build's stamp and all: kept,
+    -- it would hold a slot of the market bound for no name at all, and emptying one's
+    -- names is how a player makes room for another market.
+    if nameCount(rows) == 0 then store[scope] = nil end
     return true
 end
 
@@ -899,9 +871,15 @@ local function senderIdentity(self)
         local ok, faction = pcall(self.GetUploadFaction, self)
         if ok and type(faction) == "string" then row.faction = faction end
     end
-    if callable(self.GetGameVersion) then
-        local ok, version = pcall(self.GetGameVersion, self)
-        if ok and type(version) == "string" then row.gameVersion = version end
+    -- The game version in the WIRE's words, because that is what it is compared
+    -- with: `recipientGameVersion` is a `WORKFLOW_FLAVORS` member, and
+    -- `GetGameVersion`'s slug spells Retail `retail` where the wire says `mainline`
+    -- and SoD `classic-era` where the wire says `sod`, so every own alt on those
+    -- clients read as another game version. `UploadFlavorAndRegion` is the one door
+    -- the upload lanes and the plan's own scope gate already take for that word.
+    if callable(self.UploadFlavorAndRegion) then
+        local ok, flavor = pcall(self.UploadFlavorAndRegion, self)
+        if ok and type(flavor) == "string" then row.gameVersion = flavor end
     end
     return row
 end
@@ -1252,7 +1230,7 @@ local function stacksFor(itemId, variant, want)
     if not reader then return nil, "item_absent" end
     local candidates, picks, taken, total = {}, {}, 0, 0
     local unreadable, wrongVariant = false, false
-    for bag = 0, MAX_BAG_INDEX do
+    for _, bag in ipairs(carriedBags()) do
         local slots = reader.slots(bag)
         for slot = 1, slots do
             local id, count, link = reader.info(bag, slot)
@@ -1388,12 +1366,19 @@ local function confirmFacts(action, items)
     -- with the figure silently dropped: the confirmation would then name money the
     -- send was never going to carry.
     if cod > 0 or money > 0 then return nil, "money_unsupported" end
+    -- The wire bounds the subject at 64 and the body at 200 UTF-16 UNITS, and these
+    -- are the plan choke's own byte bounds for them: the widest spelling of those
+    -- counts, four bytes a unit, which is the recipient's rule too. A bound of 64 and
+    -- 200 BYTES refused every in-contract subject in Cyrillic past 32 letters, and any
+    -- with an en dash near the limit. The looser bound admits a narrower string past
+    -- the unit count that no server sends, and is the deliberate cost of not teaching
+    -- this client a UTF-16 encoder.
     local subject = action.subject
-    if type(subject) ~= "string" or subject == "" or #subject > 64 then
+    if type(subject) ~= "string" or subject == "" or #subject > 256 then
         return nil, "validation_failed"
     end
     local body = action.bodyText
-    if body ~= nil and (type(body) ~= "string" or #body > 200) then
+    if body ~= nil and (type(body) ~= "string" or #body > 800) then
         return nil, "validation_failed"
     end
     local names = {}
@@ -1480,14 +1465,32 @@ function BBB:MailSendPrepare(request)
         return refuse("recipient_unverified", { recipient = detail })
     end
 
-    -- The bags, per item, in the deterministic order the staging chain will use.
+    -- The bags, per ITEM AND VARIANT, in the deterministic order the staging chain
+    -- will use. The site writes one item several times over — a quantity past one
+    -- entry's ceiling is several entries of the same key, and two intents for one
+    -- item are two more — and each entry planned against the same bags picked the
+    -- same stacks: the click attached them once, found the slot empty for the next
+    -- entry and stranded the first in the frame. So the entries of one key are
+    -- summed and planned ONCE, which picks different stacks and refuses a total the
+    -- bags do not hold. The whole-set check after staging already compares totals.
+    local groups, order = {}, {}
+    for _, item in ipairs(items) do
+        local key = item.itemId .. "|" .. tostring(item.variant)
+        local group = groups[key]
+        if group == nil then
+            group = { itemId = item.itemId, variant = item.variant, key = item.key, qty = 0 }
+            groups[key] = group
+            order[#order + 1] = group
+        end
+        group.qty = group.qty + item.qty
+    end
     local staging = {}
     local slots = 0
-    for index, item in ipairs(items) do
-        local picks, reason, have = stacksFor(item.itemId, item.variant, item.qty)
+    for index, group in ipairs(order) do
+        local picks, reason, have = stacksFor(group.itemId, group.variant, group.qty)
         if not picks then
             return refuse(reason or "item_absent",
-                { itemKey = item.key, want = item.qty, have = have })
+                { itemKey = group.key, want = group.qty, have = have })
         end
         staging[index] = picks
         slots = slots + #picks

@@ -61,7 +61,8 @@ local ADDON_NAME, BBB = ...
 
 local STORE_VERSION = 1
 local BASES = { manual = true, market = true, buyout = true, synced = true }
-local LINE_PATTERN = "^(%d+):(%d+):(%d+):(%d+):(%a+):(%d+):(%d+):(%d+)$"
+-- The cap cell alone admits a sign: `decodeLine` reads an older build's wrapped cap.
+local LINE_PATTERN = "^(%d+):(%d+):(%d+):(%-?%d+):(%a+):(%d+):(%d+):(%d+)$"
 -- Integer fields are held under this, so a hand-edited "1e300" never reaches the
 -- arithmetic: comfortably past every cap and every epoch stamp, and inside 2^53.
 local MAX_STORED_INT = 2 ^ 52
@@ -239,10 +240,23 @@ end
 
 -- ── The line codec ──────────────────────────────────────────────────────────
 
+-- One integer cell. `%.0f`, NEVER `%d` (issue #484), for the reason Ledger.lua's
+-- `token` gives: PUC 5.1's `%d` casts through a C `long`, 32 bits on Windows builds,
+-- while a cap may run to LOCAL_MAX_MONEY_COPPER (5e10) — so a max price of 214,748g
+-- or more was written as -2147483648, a cell `decodeLine` refused, and the player's
+-- line vanished from their list while still holding its slot. `%.0f` spells an
+-- integral double exactly up to 2^53 on every build. Zero is spelled by hand, because
+-- `%.0f` writes a -0 as "-0".
+local function intCell(value)
+    value = tonumber(value) or 0
+    if value == 0 then return "0" end
+    return ("%.0f"):format(value)
+end
+
 local function encodeLine(line)
-    return ("%d:%d:%d:%d:%s:%d:%d:%d"):format(line.id, line.itemId, line.qty,
-        line.capCopper or 0, line.capBasis or "manual", line.capSetAt or 0,
-        line.bought or 0, line.rev or 0)
+    return table.concat({ intCell(line.id), intCell(line.itemId), intCell(line.qty),
+        intCell(line.capCopper), line.capBasis or "manual", intCell(line.capSetAt),
+        intCell(line.bought), intCell(line.rev) }, ":")
 end
 
 -- A stored line string as a fresh table, or nil when it is not one this file wrote.
@@ -250,6 +264,11 @@ local function decodeLine(raw)
     if type(raw) ~= "string" then return nil end
     local id, itemId, qty, capCopper, basis, setAt, bought, rev = raw:match(LINE_PATTERN)
     if not id then return nil end
+    -- A NEGATIVE cap is one only an older build wrote: its `%d` wrapped a max price of
+    -- 214,748g or more on a Windows client (`intCell` says why). The figure is gone,
+    -- but the line is the player's own, so it reads back with NO max price — nothing
+    -- arms until they set one — rather than staying hidden for good.
+    if capCopper:sub(1, 1) == "-" then capCopper = "0" end
     id, itemId = positiveInt(id), positiveInt(itemId)
     qty = positiveInt(qty, qtyMax())
     capCopper = nonNegativeInt(capCopper, moneyMax())

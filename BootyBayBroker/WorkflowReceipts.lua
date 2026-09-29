@@ -78,8 +78,9 @@
 -- means the queue runs past the declared cap. The four droppable ones leave
 -- through a FIVE-TIER ladder, oldest-first within each tier and tier N
 -- exhausted before tier N+1; every drop increments a local overflow count that
--- is itself protected, and stamping it into an upload payload is the helper's
--- job (ECW-W1-08).
+-- is itself protected. The count is LOCAL: `/bbb tasks receipts` reports it, and
+-- neither the helper nor the receipts envelope carries it to the website today
+-- (design §3.6).
 --
 -- RECLAMATION IS WHY THE LADDER'S PROMISE IS KEEPABLE. With five of nine
 -- events protected, an active seller's queue fills with undroppable rows in
@@ -87,8 +88,11 @@
 -- owner-goal feature. The channel already exists: after a batch the server
 -- accepts, the helper stamps `receiptsUploadedThrough = {deviceRef,
 -- captureOrdinal, generation}` into `APP_INFO`, and this store prunes every
--- row at or below that stamp for that (deviceRef, generation). The stamp is
--- read through `BBB:UploadedThrough("receipts")`, which fails closed
+-- row at or below that stamp for that (deviceRef, generation). The rows captured
+-- under the ref before a ~30-day token renewal are covered by their own stamps,
+-- one per earlier ref (`receiptsUploadedThroughPriorRefs`), on the same terms, so a
+-- renewal no longer strands its last session's rows in the queue for good. The
+-- stamp is read through `BBB:UploadedThrough("receipts")`, which fails closed
 -- WHOLE-STAMP: a malformed one reads as "no acknowledgement" and prunes
 -- NOTHING, never as "prune everything" — a queue is far easier to re-send than
 -- to un-delete. The two watermarks are excluded from `appInfoSemanticTuple`
@@ -587,6 +591,44 @@ local function uploadedStamp(self, store)
     return stamp
 end
 
+-- THE REFS BEFORE THE RENEWAL. The stamp above names the device's CURRENT origin
+-- ref, so by the second rule it never covers a row captured under the ref in force
+-- before the ~30-day token renewal, and those rows are uploaded (the server resolves
+-- an expired ref to its device) but were never reclaimed: at least the last session
+-- before every renewal, mostly protected rows the ladder cannot take, until the queue
+-- stood at its cap and every plan money surface refused to arm. The helper renders
+-- one stamp per earlier ref still holding rows in a store that reads the file
+-- (`BBB:UploadedThroughPriorRefs`), each resolved under the same per-store cap as the
+-- current one, and every one of them is applied on exactly the terms above: its own
+-- generation, its own ref, at or below its own ordinal. The validated list for THIS
+-- store's generation, or nil where it holds none.
+local function priorStamps(self, store)
+    if type(self.UploadedThroughPriorRefs) ~= "function" then return nil end
+    local ok, stamps = pcall(self.UploadedThroughPriorRefs, self, "receipts")
+    if not ok or type(stamps) ~= "table" then return nil end
+    local kept = {}
+    for _, stamp in ipairs(stamps) do
+        if type(stamp) == "table" and stamp.generation == store.generation then
+            kept[#kept + 1] = stamp
+        end
+    end
+    if #kept == 0 then return nil end
+    return kept
+end
+
+-- The earlier refs' stamps as the one string the walk remembers them by, so a
+-- re-render carrying the same list walks nothing. `ref:ordinal` joined by commas is
+-- unambiguous: a ref is lowercase hex and an ordinal an integer. `%.0f`, never `%d`
+-- (issue #484), because the ordinal is a safe integer and `%d` wraps past 2^31 on a
+-- 32-bit `long`.
+local function priorMemo(prior)
+    local parts = {}
+    for index, stamp in ipairs(prior) do
+        parts[index] = stamp.deviceRef .. ":" .. ("%.0f"):format(stamp.captureOrdinal)
+    end
+    return table.concat(parts, ",")
+end
+
 -- THE ORDINAL NEVER RESTARTS BELOW AN ACKNOWLEDGEMENT. `APP_INFO` survives a
 -- SavedVariables loss that the store does not (the Forever beta client writes the
 -- account file and never loads it back, and a crash loses an unflushed one), so a
@@ -597,22 +639,29 @@ end
 -- across the loss. A FLOOR, never a rewind — a stamp at or below the counter moves
 -- nothing — and deliberately blind to the stamp's device ref, because the ordinal
 -- space is the generation's, shared by every ref that captured into it. Gaps are
--- harmless: monotonicity, not density, carries the uniqueness.
-local function resumeOrdinal(store, stamp)
-    if stamp == nil or not validSafeInteger(stamp.captureOrdinal) then return end
-    if stamp.captureOrdinal >= store.nextOrdinal then
+-- harmless: monotonicity, not density, carries the uniqueness. Every earlier ref's
+-- stamp is a floor too: a store that lost its file while an old plan is still
+-- resident mints under that plan's old ref, and its stamp would reclaim those rows.
+local function resumeOrdinal(store, stamp, prior)
+    if stamp ~= nil and validSafeInteger(stamp.captureOrdinal)
+        and stamp.captureOrdinal >= store.nextOrdinal then
         store.nextOrdinal = stamp.captureOrdinal + 1
+    end
+    if prior ~= nil then
+        for _, earlier in ipairs(prior) do resumeOrdinal(store, earlier, nil) end
     end
 end
 
--- Whether the walk below has a stamp to apply. The stamp is remembered so the walk
+-- Whether the walk below has a stamp to apply. The stamps are remembered so the walk
 -- runs on a CHANGE rather than on every admission: the helper re-renders `APP_INFO`
 -- every sync cycle, and a scan of a ceiling-sized queue per write would be the
 -- store's dominant cost for no new information.
-local function reclaimDue(store, stamp)
-    if stamp == nil then return false end
-    return store.reclaimedRef ~= stamp.deviceRef
-        or store.reclaimedOrdinal ~= stamp.captureOrdinal
+local function reclaimDue(store, stamp, prior)
+    if stamp ~= nil and (store.reclaimedRef ~= stamp.deviceRef
+        or store.reclaimedOrdinal ~= stamp.captureOrdinal) then
+        return true
+    end
+    return prior ~= nil and store.reclaimedPriorRefs ~= priorMemo(prior)
 end
 
 -- Whether one held row is one the stamp says the server has taken. The same
@@ -625,21 +674,35 @@ local function deliveredUnder(held, stamp)
         and held.captureOrdinal <= stamp.captureOrdinal
 end
 
+-- The same question over the current stamp and every earlier ref's.
+local function deliveredUnderAny(held, stamp, prior)
+    if stamp ~= nil and deliveredUnder(held, stamp) then return true end
+    if prior ~= nil then
+        for _, earlier in ipairs(prior) do
+            if deliveredUnder(held, earlier) then return true end
+        end
+    end
+    return false
+end
+
 -- The walk. Every `task_acknowledged` row it takes leaves its mark (see "Delivered
 -- acknowledgements" above).
-local function reclaimUploaded(self, store, stamp)
-    if not reclaimDue(store, stamp) then return end
+local function reclaimUploaded(self, store, stamp, prior)
+    if not reclaimDue(store, stamp, prior) then return end
     local kept, answers = {}, {}
     for _, held in ipairs(store.rows) do
-        if not deliveredUnder(held, stamp) then
+        if not deliveredUnderAny(held, stamp, prior) then
             kept[#kept + 1] = held
         elseif answerRow(held) then
             answers[#answers + 1] = held
         end
     end
     store.rows = kept
-    store.reclaimedRef = stamp.deviceRef
-    store.reclaimedOrdinal = stamp.captureOrdinal
+    if stamp ~= nil then
+        store.reclaimedRef = stamp.deviceRef
+        store.reclaimedOrdinal = stamp.captureOrdinal
+    end
+    if prior ~= nil then store.reclaimedPriorRefs = priorMemo(prior) end
     markDelivered(self, store, answers)
 end
 
@@ -719,13 +782,13 @@ end
 -- advance and remembers it), the store's own array is handed back and the read
 -- allocates nothing; a caller only ever reads it.
 local function survivingRows(self, store)
-    local stamp = uploadedStamp(self, store)
-    if not reclaimDue(store, stamp) then stamp = nil end
+    local stamp, prior = uploadedStamp(self, store), priorStamps(self, store)
+    if not reclaimDue(store, stamp, prior) then stamp, prior = nil, nil end
     local floor = floorDue(self, store)
-    if stamp == nil and floor == nil then return store.rows end
+    if stamp == nil and prior == nil and floor == nil then return store.rows end
     local kept = {}
     for _, held in ipairs(store.rows) do
-        local gone = (stamp ~= nil and deliveredUnder(held, stamp))
+        local gone = deliveredUnderAny(held, stamp, prior)
             or (floor ~= nil and fencedBy(held, floor))
         if not gone then kept[#kept + 1] = held end
     end
@@ -768,6 +831,7 @@ local function receiptStore(self)
         store.loadedRef, store.loadedSeq = nil, nil
         store.expiredRef, store.expiredSeq = nil, nil
         store.reclaimedRef, store.reclaimedOrdinal = nil, nil
+        store.reclaimedPriorRefs = nil
         store.receiptsPrunedFloor = nil
         store.ackMarks = nil
     end
@@ -781,9 +845,9 @@ local function receiptStore(self)
     end
     -- The ordinal floor BEFORE the prune: a row minted from here on is above the
     -- acknowledgement the prune is about to apply, whatever the counter held.
-    local stamp = uploadedStamp(self, store)
-    resumeOrdinal(store, stamp)
-    reclaimUploaded(self, store, stamp)
+    local stamp, prior = uploadedStamp(self, store), priorStamps(self, store)
+    resumeOrdinal(store, stamp, prior)
+    reclaimUploaded(self, store, stamp, prior)
     -- AFTER the reclamation, and the order is the statement: what the server has
     -- already taken leaves as delivered evidence, and only what remains is
     -- measured against the floor.

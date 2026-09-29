@@ -254,11 +254,23 @@ local function intern(list, cap, text, bytes)
     return #list
 end
 
-local ROW_FORMAT = "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d"
+-- One persisted whole-number cell. `%.0f`, NEVER `%d` (issue #484, Ledger.lua's
+-- `token` and Scanner.lua's packed writer give the same rule): PUC 5.1's `%d` casts
+-- through a C `long`, 32 bits on Windows WoW, and wraps past 2^31, so a sale of
+-- 214,748g or more, or a merchant price past it (Retail's 5,000,000g Brutosaur), was
+-- written negative and fell out of every read below. `%.0f` spells an integral
+-- number exactly to 2^53 on every build, and reads back through the same
+-- `tonumber` and `%d+` patterns a `%d` cell always did. Zero is spelled by hand: a -0
+-- would come out "-0", which the price pattern does not read.
+local function cell(value)
+    if value == 0 then return "0" end
+    return ("%.0f"):format(value)
+end
 
 local function packRow(r)
-    return ROW_FORMAT:format(r.at, r.itemId, r.variant or 0, r.qty, r.unit, r.total,
-        r.quality or 0, r.flags or 0, r.visit or 0, r.merchant or 0, r.name or 0)
+    return table.concat({ cell(r.at), cell(r.itemId), cell(r.variant or 0), cell(r.qty),
+        cell(r.unit), cell(r.total), cell(r.quality or 0), cell(r.flags or 0),
+        cell(r.visit or 0), cell(r.merchant or 0), cell(r.name or 0) }, ",")
 end
 
 -- One stored row, validated field by field, or nil for a row this build cannot read
@@ -366,7 +378,7 @@ local function recordMerchantPrices(self)
         if id ~= nil and positive(price) and not extended then
             local unit = math.floor(price / math.max(1, positive(stack) or 1) + 0.5)
             if unit > 0 then
-                store.prices[id] = ("%d:%d"):format(unit, now)
+                store.prices[id] = cell(unit) .. ":" .. cell(now)
                 written = written + 1
             end
         end

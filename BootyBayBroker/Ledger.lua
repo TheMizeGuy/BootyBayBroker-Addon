@@ -2,8 +2,9 @@
 -- lands in, and the ONE admission chokepoint every producer emits through.
 --
 -- WHAT LIVES HERE: the store and its shape, the eight-kind admission gate, the
--- observation seen-set, the overflow policy, the `ledgerUploadedThrough`
--- reclamation, the capture-floor reconciliation, the retention pass, and the
+-- observation seen-set, the overflow policy, the store's own identity and the
+-- `ledgerStoresUploadedThrough` reclamation keyed by it, the capture-floor
+-- reconciliation, the retention pass, and the
 -- previous account generation's rows the views still read. WHAT DOES
 -- NOT: the producers. The mail-invoice sweep, the auction post/cancel/buy
 -- adapters, the vendor bag diff, the mail send and the craft observer are their own
@@ -169,6 +170,11 @@ local MAX_LEDGER_ITEM_NAME_UNITS = 64
 -- `overflow` and the loss is counted, which is visible; spending the frame is not.
 local MAX_LEDGER_EVICTIONS_PER_ADMISSION = 32
 
+-- The highest occurrence ordinal an invoice pre-image may carry: the wire's
+-- `.min(1).max(64)`, and `Mail.lua`'s MAX_INVOICE_OCCURRENCE. It also bounds the
+-- probe that forgets one family of identical sales from the seen-set.
+local MAX_INVOICE_OCCURRENCE = 64
+
 -- How often the maintenance pass re-walks the rows for retention. The reclamation
 -- half is O(1) and runs on every touch; the retention half is a scan and does not
 -- need to.
@@ -268,10 +274,6 @@ local LEDGER_FLAG_COMMODITY = 2
 local LEDGER_FLAG_CONSIGNMENT_UNREPORTED = 4
 local LEDGER_FLAG_BUYER = 8
 local LEDGER_FLAG_ATTACHED_MONEY_UNREPORTED = 16
-
--- The device ref's shape, mirroring Bridge.lua's own watermark validator: the
--- server's lowercase-hex varchar(32).
-local MAX_UPLOAD_STAMP_DEVICE_REF_BYTES = 32
 
 -- ── The market's vocabularies ───────────────────────────────────────────────
 --
@@ -765,6 +767,130 @@ local function healCounter(store, field)
     end
 end
 
+-- ── The store's own identity ────────────────────────────────────────────────
+--
+-- `storeRef`: sixteen lowercase hex characters naming ONE instance of this store —
+-- this character's file, in this install, since it was last created or rotated.
+--
+-- WHY A STORE NAMES ITSELF. Every character's store counts its capture ordinals from 1
+-- under the same account generation, so an ordinal says nothing about WHICH store it
+-- belongs to. The helper used to acknowledge the whole device with one value (the
+-- highest ordinal it had accepted from any store) and rendered it into every
+-- `AppData.lua`, so an alt whose rows no helper had sent read them as acknowledged up
+-- to another character's ordinal: they aged out, and overflowed as "already uploaded"
+-- while the website showed a short ledger as complete. Now the helper keys each
+-- acknowledgement by this token (`ledgerStoresUploadedThrough`, Bridge.lua) and a store
+-- applies only its own.
+--
+-- It is also what tells the helper that a file restarted. A per-character file lost to
+-- a WTF reset comes back as a new store counting from 1 under the same generation, and
+-- the helper's upload mark for the old one would have skipped its first rows as sent;
+-- a new instance has a new token, so the helper starts it from nothing.
+--
+-- Minted, not derived: nothing in game names an install or a WTF folder. The token is
+-- the clock plus two random draws, which is unique enough for the handful of stores one
+-- player's helper reads, and it carries no identity of its own.
+local LEDGER_STORE_REF_BYTES = 16
+
+local function validStoreRef(value)
+    return type(value) == "string" and #value == LEDGER_STORE_REF_BYTES
+        and value:find("^[0-9a-f]+$") ~= nil
+end
+
+-- `%04x` per sixteen bits, because PUC 5.1's `%x` casts through a `long` that is 32
+-- bits on Windows builds (the reason `token` below spells money with `%.0f`).
+local function mintStoreRef(self)
+    local seconds = math.floor(addonClock(self) or 0)
+    local random = math.random
+    local function draw()
+        if type(random) ~= "function" then return 0 end
+        local ok, value = pcall(random, 0, 65535)
+        if not ok or type(value) ~= "number" then return 0 end
+        return value
+    end
+    return ("%04x%04x%04x%04x"):format(math.floor(seconds / 65536) % 65536,
+        seconds % 65536, draw(), draw())
+end
+
+-- The character a store belongs to, `<name>-<realm>` as this addon keys a character
+-- everywhere else, or nil while the client cannot say (a loading screen). Stored beside
+-- the token as `owner`.
+--
+-- WHY THE TOKEN NEEDS AN OWNER. The token travels with the file, and players copy
+-- character folders: to carry settings to an alt, to a renamed character, or to another
+-- WoW account. Two stores then share one name, and the helper tells both the lower of
+-- their two marks — so a copy left behind (a renamed or abandoned character) pinned the
+-- live store's watermark for the whole era, and a copy nobody drains was told the
+-- other's. A store opened by a character other than the one it names is a copy, and
+-- takes a name of its own (`ensureStoreIdentity`).
+local function ownerKey(self)
+    local name = playerName()
+    if not name then return nil end
+    local realm = guardedSelf(self, "GetUploadRealmName")
+    if not boundedText(realm, MAX_LEDGER_REALM_BYTES) then return nil end
+    return name .. "-" .. realm
+end
+
+-- The watermark the store held under a name it has since given up, or 0.
+--
+-- `legacyUploadedThru` answers ONE question, which end of the queue overflow gives up
+-- (`evictOldest`), and nothing else reads it: not retention, not the drain view, not a
+-- row's `uploaded`. Those answer to the store's own acknowledgement, which a new name
+-- restarts. Bookkeeping, so a value out of shape reads as none.
+local function legacyWatermark(store)
+    local n = tonumber(store.legacyUploadedThru)
+    if not validSafeInteger(n) then return 0 end
+    return n
+end
+
+-- Give the store a new name, and restart its watermark.
+--
+-- The watermark restarts because it acknowledged rows under the OLD name: a store an
+-- older build wrote carries the one the device-wide stamp set, which may name another
+-- character's ordinals — the exact claim this identity exists to stop — and a restored
+-- or copied store carries what the helper said of another instance. So every row reads
+-- as unsent until the helper, which starts a new name's store from nothing too, has sent
+-- them again under it (the server settles a row it already holds as a duplicate) and
+-- acknowledged them by name.
+--
+-- WHAT THE OLD NAME ACKNOWLEDGED IS KEPT FOR OVERFLOW ALONE. Nothing can acknowledge the
+-- new name before the helper reads the flushed file and the next /reload loads its
+-- stamp, and a store at its cap evicts on every row in that gap. Booked against the
+-- restarted watermark, each eviction of a row the old name had acknowledged counted as
+-- a loss, and `overflowLost` lives as long as the era: every later batch declared
+-- queueTruncated and the footer called uploaded rows never sent. So the old watermark
+-- stays as `legacyUploadedThru`, clamped to the rows this store had written (a stamp
+-- from another store may reach past them), and the first stamp the new name applies
+-- retires it (`applyStamp`).
+local function reidentify(self, store, owner)
+    local legacy = legacyWatermark(store)
+    local held = tonumber(store.uploadedThru)
+    if validSafeInteger(held) and held > legacy then legacy = held end
+    local spent = validSafeInteger(store.nextOrdinal) and store.nextOrdinal - 1 or 0
+    if legacy > spent then legacy = spent end
+    store.legacyUploadedThru = legacy > 0 and legacy or nil
+    store.storeRef = mintStoreRef(self)
+    store.owner = owner
+    store.uploadedThru = 0
+end
+
+-- Give a store with no readable identity one, and a copied store one of its own.
+--
+-- An owner that cannot be read yet names nobody, so it neither re-names the store nor
+-- is written; a store with a name and no owner (one named while the client could not
+-- say) adopts the character that opens it.
+local function ensureStoreIdentity(self, store)
+    local owner = ownerKey(self)
+    if validStoreRef(store.storeRef) then
+        if owner == nil or store.owner == owner then return end
+        if type(store.owner) ~= "string" then
+            store.owner = owner
+            return
+        end
+    end
+    reidentify(self, store, owner)
+end
+
 -- The writable store, created on first use and RESCOPED whenever the recorded
 -- generation is not the current one. A first use and a rotation are deliberately
 -- the same branch: a store that names no generation, a corrupt one, and another
@@ -818,6 +944,11 @@ local function ledgerStore(self)
         -- cheaper than reasoning about whether a market written under another era
         -- still describes this one.
         store.market = nil
+        -- A new era is a new store instance: its ordinals restart at 1, so it takes
+        -- a new identity on the maintenance pass that follows (`ensureStoreIdentity`),
+        -- and nothing an earlier name acknowledged describes its rows.
+        store.storeRef = nil
+        store.legacyUploadedThru = nil
     end
     if not validSafeInteger(store.nextOrdinal) then return nil end
     if type(store.rows) ~= "table" then return nil end
@@ -914,16 +1045,24 @@ local function itemTradeCells(kind, d)
     if d.unitCopper ~= nil and not validCopper(d.unitCopper) then return nil end
     if not validCopper(d.totalCopper) then return nil end
     local fee, deposit = 0, 0
-    if kind == "cancel_observed" then
-        if d.cancelCostCopper ~= nil then
-            if not validCopper(d.cancelCostCopper) then return nil end
-            fee = d.cancelCostCopper
+    if kind == "cancel_observed" or kind == "post_observed" then
+        -- A figure the producer could not read stays ABSENT, never 0. A legacy cancel
+        -- has no cost reading at all, a cancel with no purse reading has no refund,
+        -- and a post whose deposit reader did not answer has no deposit (AHCancel.lua,
+        -- AHPost.lua): each passes nil rather than a fabricated zero, and a "0" cell
+        -- here reached the website as a reported zero fee and a booked zero deposit.
+        -- The summary reads an absent cell as nothing (`summableCopper`), so the
+        -- in-game totals do not move.
+        if kind == "cancel_observed" then
+            fee, deposit = d.cancelCostCopper, d.refundedDepositCopper
+        else
+            deposit = d.depositCopper
         end
-        if d.refundedDepositCopper ~= nil then
-            if not validCopper(d.refundedDepositCopper) then return nil end
-            deposit = d.refundedDepositCopper
-        end
-    elseif kind == "purchase_observed" or kind == "post_observed" then
+        if fee ~= nil and not validCopper(fee) then return nil end
+        if deposit ~= nil and not validCopper(deposit) then return nil end
+    elseif kind == "purchase_observed" then
+        -- A purchase moves no deposit of its own, so its cell is a known zero unless
+        -- a producer names one.
         if d.depositCopper ~= nil then
             if not validCopper(d.depositCopper) then return nil end
             deposit = d.depositCopper
@@ -958,7 +1097,9 @@ local function invoiceCells(d)
     if d.invoiceType ~= "buyer" and d.invoiceType ~= "seller" then return nil end
     if not validCount(d.expiryBucket, 2 ^ 53 - 1) then return nil end
     if not validCount(d.expiryEpoch, 2 ^ 53 - 1) then return nil end
-    if not validCount(d.occurrence, 64) or d.occurrence < 1 then return nil end
+    if not validCount(d.occurrence, MAX_INVOICE_OCCURRENCE) or d.occurrence < 1 then
+        return nil
+    end
     local flags = 0
     if d.inboxTruncated then flags = flags + LEDGER_FLAG_INBOX_TRUNCATED end
     if d.commodity then flags = flags + LEDGER_FLAG_COMMODITY end
@@ -1284,6 +1425,18 @@ local function compactNames(store)
 end
 
 -- ── The seen-set ────────────────────────────────────────────────────────────
+--
+-- ONE FAMILY LEAVES TOGETHER. Identical sales in one expiry bucket share every
+-- pre-image component but the trailing occurrence ordinal, and `Mail.lua`'s
+-- `resolveInvoiceIdentities` finds which of them a mail holds by walking that ordinal
+-- up from 1 and stopping at the first one nothing has used: identities are minted in
+-- ascending order, so a gap is where the family ends. A seen-set that forgot a LOWER
+-- member while a higher one stayed broke that walk — both mails stopped at the gap,
+-- one re-minted the forgotten identity and the other minted a THIRD, so one sale was
+-- booked twice, in game and on the website. So whatever leaves the seen-set takes its
+-- whole family with it, and the next sweep re-observes the family from its first
+-- ordinal: the store retires each old copy (`retireDuplicates`) and the server's
+-- UNIQUE (user_id, observation_key) absorbs a re-sent one.
 
 local function seenCap()
     local cap = BBB.StoredBound(BBB.LEDGER_SEEN_OBSERVATIONS_MAX, 600)
@@ -1292,17 +1445,59 @@ local function seenCap()
     return cap
 end
 
+-- A pre-image's family: every component but the trailing occurrence ordinal, with
+-- the separator before it. Matched from the END, because an item name inside the
+-- subject may itself carry the separator. Nil for a string that ends in no ordinal,
+-- which then leaves on its own.
+local function observationFamily(preImage)
+    if type(preImage) ~= "string" then return nil end
+    return preImage:match("^(.*\030)%d+$")
+end
+
+-- Drop every member of `family` from the seen-set, and answer whether any was held.
+-- Probed by ordinal rather than by walking `seenOrder`, because the ordinals are
+-- bounded and the walk is not; `seenOrder` is rebuilt only when a member was found.
+local function forgetFamily(store, family)
+    local gone = nil
+    for occurrence = 1, MAX_INVOICE_OCCURRENCE do
+        local member = family .. occurrence
+        if store.seen[member] ~= nil then
+            store.seen[member] = nil
+            gone = gone or {}
+            gone[member] = true
+        end
+    end
+    if gone == nil then return false end
+    local kept = {}
+    for i = 1, #store.seenOrder do
+        local preImage = store.seenOrder[i]
+        if not gone[preImage] then kept[#kept + 1] = preImage end
+    end
+    store.seenOrder = kept
+    return true
+end
+
 local function rememberObservation(store, preImage, at)
     if store.seen[preImage] ~= nil then
         store.seen[preImage] = at
         return
     end
     local cap = seenCap()
+    local incoming = observationFamily(preImage)
+    local splitIncoming = false
     while #store.seenOrder >= cap do
         local evicted = table.remove(store.seenOrder, 1)
         if evicted == nil then break end
         store.seen[evicted] = nil
+        local family = observationFamily(evicted)
+        if family then
+            forgetFamily(store, family)
+            if family == incoming then splitIncoming = true end
+        end
     end
+    -- The newcomer's own family just left: remembering the newcomer alone would be
+    -- exactly the split above, so it stays unremembered with the rest of it.
+    if splitIncoming then return end
     store.seenOrder[#store.seenOrder + 1] = preImage
     store.seen[preImage] = at
 end
@@ -1335,6 +1530,56 @@ local function captureFloor(self)
     return floor
 end
 
+-- The capture floor, applied to the seen-set once per floor advance, answering the
+-- floor. Left alone, the seen-set would still hold the pre-images of invoices the
+-- floor makes undrainable, the next mailbox visit would recognise them and mint
+-- nothing, and those sales would be permanently absent from the ledger with no
+-- marker. Clearing the entries that predate the floor lets the next visit
+-- re-observe them exactly once, above it, with the server's
+-- UNIQUE (user_id, observation_key) absorbing any double.
+--
+-- WHOLE FAMILIES, and BEFORE the sweep matches identities. An entry at or below the
+-- floor takes every member of its family with it, including members observed above
+-- it (see the seen-set's header): a pre-grant sale and an identical post-grant one
+-- in the same bucket otherwise left a gap under the second, and the next sweep
+-- booked it twice. And `BBB:LedgerObservationSeen` runs this before it answers, so
+-- the first sweep after a grant matches against the reconciled set: reconciling at
+-- that sweep's first WRITE instead cleared the lower member in the middle of the
+-- sweep, after its identities were settled, and split the family the same way.
+--
+-- The ROWS are not pruned by the floor. Spec 02 prunes them because a receipt queue's
+-- protected rows would otherwise sit undroppable forever; this store drops its oldest
+-- row unconditionally, so nothing here is undroppable — and deleting the player's own
+-- pre-grant history is the one cost that buys nothing. A pre-grant row leaves only
+-- when its own sale is observed again above the floor, and then the newer copy
+-- replaces it (see `retireDuplicates`).
+local function reconcileCaptureFloor(self, store)
+    local floor = captureFloor(self)
+    if floor <= 0 or appliedFloor == floor then return floor end
+    appliedFloor = floor
+    local families, lone = {}, {}
+    for i = 1, #store.seenOrder do
+        local preImage = store.seenOrder[i]
+        local at = tonumber(store.seen[preImage])
+        if not at or at <= floor then
+            local family = observationFamily(preImage)
+            if family then families[family] = true else lone[preImage] = true end
+        end
+    end
+    local kept = {}
+    for i = 1, #store.seenOrder do
+        local preImage = store.seenOrder[i]
+        local family = observationFamily(preImage)
+        if lone[preImage] or (family and families[family]) then
+            store.seen[preImage] = nil
+        else
+            kept[#kept + 1] = preImage
+        end
+    end
+    store.seenOrder = kept
+    return floor
+end
+
 -- Apply the helper's acknowledgement. The stamp is EVIDENCE, never authorization:
 -- nothing here opens a lane, and a device that has never been granted the ledger can
 -- still be told what it once sent.
@@ -1345,66 +1590,67 @@ end
 -- uploads would empty the in-game Ledger of everything that had reached the
 -- website, which is precisely the history the player opened it to read.
 --
--- MONOTONIC, and that is what makes the device ref a SHAPE check rather than an
--- identity one. A ledger row carries no per-row device ref — there is no cell for
--- one in the thirteen, and `savedvars::LedgerRow` has none either — so there is
--- nothing to match a ref against. What the ref would have protected is a second
--- helper acknowledging a lower ordinal, and refusing every stamp that does not
--- ADVANCE the watermark closes that with no state at all: the lower stamp changes
--- nothing, and the rows that device has not yet sent stay eligible.
+-- THIS STORE'S OWN, and only its own: the helper keys each acknowledgement by the
+-- store's `storeRef` (see "The store's own identity"), because an ordinal is
+-- meaningful only inside the store that counted it. The device-wide
+-- `ledgerUploadedThrough` an older helper renders is never read here: it is the
+-- highest ordinal of whichever store that helper drained last, and applied to any
+-- other store it acknowledged rows nobody had sent.
+--
+-- NEVER AT OR PAST THE STORE'S OWN NEXT ORDINAL. A store cannot hold a row there, so a
+-- stamp that reaches it says the store is BEHIND what the helper already took from it
+-- under this identity — a per-character file restored from a backup, which re-spends
+-- ordinals the helper has marked as sent. Applying it would acknowledge those rows, and
+-- the helper would skip them as sent; so the store takes a new identity instead, which
+-- the helper starts from nothing, and its rows go again (the server settles a row it
+-- already holds as a duplicate). What the old name had acknowledged stays for overflow
+-- alone, as it does for every new name (`reidentify`).
+--
+-- MONOTONIC: a stamp that does not ADVANCE the watermark changes nothing, so a stale
+-- `AppData.lua` can never lower it and a lower one can never raise a row's claim.
+--
+-- The first stamp that applies retires the old name's watermark: from then on the
+-- store answers to its own acknowledgement alone, and a row it has not acknowledged is
+-- one overflow books as a loss.
 local function applyStamp(self, store, stamp)
     if type(stamp) ~= "table" then return false, "malformed" end
-    local deviceRef = stamp.deviceRef
-    if type(deviceRef) ~= "string" or #deviceRef == 0
-        or #deviceRef > MAX_UPLOAD_STAMP_DEVICE_REF_BYTES
-        or not deviceRef:find("^[0-9a-f]+$") then
-        return false, "malformed"
-    end
     if not validSafeInteger(stamp.captureOrdinal) then return false, "malformed" end
     if not validSafeInteger(stamp.generation) then return false, "malformed" end
     if stamp.generation ~= store.generation then return false, "generation" end
+    if not validSafeInteger(store.nextOrdinal) then return false, "store" end
+    if stamp.captureOrdinal >= store.nextOrdinal then
+        reidentify(self, store, store.owner)
+        return false, "behind"
+    end
     local held = tonumber(store.uploadedThru) or 0
     if stamp.captureOrdinal <= held then return false, "stale" end
     store.uploadedThru = stamp.captureOrdinal
+    store.legacyUploadedThru = nil
     return true
 end
 
+-- The helper's acknowledgement for this store, through Bridge's validated read of
+-- `ledgerStoresUploadedThrough`, or nil. Feature-detected and pcall'd like every
+-- accessor this file reads.
+local function storeStamp(self, store)
+    local read = self.LedgerStoreUploadedThrough
+    if type(read) ~= "function" then return nil end
+    local ok, stamp = pcall(read, self, store.storeRef)
+    if not ok or type(stamp) ~= "table" then return nil end
+    return stamp
+end
+
 local function maintain(self, store)
+    -- The store's identity before anything reads it: an acknowledgement is looked up
+    -- by it, and a store written before it existed restarts its watermark here.
+    ensureStoreIdentity(self, store)
+
     -- Reclamation first, and on every touch: it is O(1) and it is what keeps
     -- `overflowLost` at zero in the ordinary consented case.
-    if type(self.UploadedThrough) == "function" then
-        local ok, stamp = pcall(self.UploadedThrough, self, "ledger")
-        if ok and type(stamp) == "table" then applyStamp(self, store, stamp) end
-    end
+    local stamp = storeStamp(self, store)
+    if stamp then applyStamp(self, store, stamp) end
 
-    -- The capture floor. Left alone, the seen-set would still hold the pre-images of
-    -- invoices the floor makes undrainable, the next mailbox visit would recognise
-    -- them and mint nothing, and those sales would be permanently absent from the
-    -- ledger with no marker. Clearing the entries that predate the floor lets the
-    -- next visit re-observe them exactly once, above it, with the server's
-    -- UNIQUE (user_id, observation_key) absorbing any double.
-    --
-    -- The ROWS are not pruned by the floor. Spec 02 prunes them because a receipt
-    -- queue's protected rows would otherwise sit undroppable forever; this store
-    -- drops its oldest row unconditionally, so nothing here is undroppable — and
-    -- deleting the player's own pre-grant history is the one cost that buys nothing.
-    -- A pre-grant row leaves only when its own sale is observed again above the
-    -- floor, and then the newer copy replaces it (see `retireDuplicates`).
-    local floor = captureFloor(self)
-    if floor > 0 and appliedFloor ~= floor then
-        appliedFloor = floor
-        local kept = {}
-        for i = 1, #store.seenOrder do
-            local preImage = store.seenOrder[i]
-            local at = tonumber(store.seen[preImage])
-            if at and at > floor then
-                kept[#kept + 1] = preImage
-            else
-                store.seen[preImage] = nil
-            end
-        end
-        store.seenOrder = kept
-    end
+    local floor = reconcileCaptureFloor(self, store)
 
     -- Retention, which is the only age-based removal there is: a row older than the
     -- window AND acknowledged (`rowAcknowledged`, so a pre-grant row under the
@@ -1460,7 +1706,16 @@ end
 --
 -- "Acknowledged" is `rowAcknowledged`'s reading, capture floor included: a
 -- pre-grant row under the watermark never reached the website, so it is not the
--- row overflow may drop as "already uploaded".
+-- row overflow may drop as "already uploaded". A row an earlier name of this store
+-- acknowledged counts too (`legacyWatermark`), on the same capture-floor terms: it
+-- reached the website under that name, and the new one cannot say so until the helper
+-- has sent it again.
+local function uploadedForOverflow(store, ordinal, at, floor)
+    if rowAcknowledged(store, ordinal, at, floor) then return true end
+    if not validSafeInteger(ordinal) or not validSafeInteger(at) then return false end
+    return ordinal <= legacyWatermark(store) and at > (floor or 0)
+end
+
 local function evictOldest(store, keyedOnly, floor)
     local fallback = nil
     for i = 1, #store.rows do
@@ -1469,7 +1724,7 @@ local function evictOldest(store, keyedOnly, floor)
         local eligible = true
         if keyedOnly then eligible = ordinal ~= nil and store.keys[ordinal] ~= nil end
         if eligible then
-            if rowAcknowledged(store, ordinal, row[2], floor) then
+            if uploadedForOverflow(store, ordinal, row[2], floor) then
                 table.remove(store.rows, i)
                 store.keys[ordinal] = nil
                 rowsRemoved = rowsRemoved + 1
@@ -1702,10 +1957,16 @@ end
 -- unmatched, of the bucket either side (once a previous sweep exists, only a
 -- pre-image that sweep saw held), adopting the STORED pre-image on a hit, so a
 -- drifting `daysLeft` cannot re-key an entry the store already holds.
+--
+-- It settles a pending capture-floor advance before it answers (see
+-- `reconcileCaptureFloor`): the sweep asks this before its first write, and matching
+-- identities against a seen-set the floor then trimmed mid-sweep booked a sale twice.
+-- O(1) once the floor is applied.
 function BBB:LedgerObservationSeen(preImage)
     if type(preImage) ~= "string" then return false end
     local store = peekStore(self)
     if not store or type(store.seen) ~= "table" then return false end
+    reconcileCaptureFloor(self, store)
     return store.seen[preImage] ~= nil
 end
 

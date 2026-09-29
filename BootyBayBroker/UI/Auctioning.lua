@@ -180,10 +180,10 @@ local function call(object, method, a, b, c, d, e)
     return value
 end
 
-local function ask(name, a, b)
+local function ask(name, a, b, c)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
-    local ok, value, second, third = pcall(fn, BBB, a, b)
+    local ok, value, second, third = pcall(fn, BBB, a, b, c)
     if not ok then return nil end
     return value, second, third
 end
@@ -821,7 +821,8 @@ end
 -- beta's `Classic Beta PvP 2` does), a character key, a game version.
 local function inScope(task)
     if type(task) ~= "table" or task.kind ~= "post" then return false end
-    if ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue) ~= true then
+    if ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
+        task.scopeGameVersion) ~= true then
         return false
     end
     if task.assignedCharacter ~= nil then
@@ -1875,8 +1876,9 @@ end
 -- the word a confirm call returned. A call's word is about one attempt; the row's is
 -- about the row, and a surface that rendered the former would tell the player that
 -- a `price_stale` click meant a `below_min` row. Rendered on the detail line once the
--- row is focused; the row itself carries the one-word badge.
-local function rowStateText(model)
+-- row is focused (`full`); the row itself carries the one-word badge, and a narrow
+-- row's own line leads with this where it has no figure to name.
+local function rowStateText(model, full)
     if model.state == "deferred" then
         -- The row's own sentence first: a waiting row can say more than its reason
         -- word does (a reading that could not be taken, AHPost.lua's `unreadText`).
@@ -1909,6 +1911,20 @@ local function rowStateText(model)
     end
     if model.reason ~= nil then
         local sentence = ask("AHPostRowText", model.reason)
+        -- A refused row's OWN sentence, where the lane said more than its wire word
+        -- can: the search's reason ("this item has variants the auction house search
+        -- cannot tell apart"), a caged pet, a market that could not be read. The
+        -- word's generic sentence ("the game refused this post") named a refusal that
+        -- never happened. It is the detail line's (`full`); the row's own line is too
+        -- narrow to hold one, and gives no reason there rather than the wrong one —
+        -- its state cell still says blocked.
+        local own = model.state == "blocked" and type(model.sentence) == "string"
+            and model.sentence ~= "" and model.sentence ~= sentence and model.sentence
+            or nil
+        if own ~= nil then
+            if not full then return nil end
+            sentence = own
+        end
         if type(sentence) == "string" then
             -- A refusal that left a split portion in the bags says so beside its
             -- reason (spec 03 AUC-D10 step 8), in the lane's words, on the separator
@@ -2987,6 +3003,10 @@ local STOP_CODES = {
     -- A bag row nothing prices any more (the window closed under it): the row now
     -- says so and asks for a price, which is a stop rather than an ending.
     needs_price = true,
+    -- A capped task-list row whose posting cap has no read of this visit's auctions to
+    -- be measured against: the row waits for that read ("reading your auctions") and is
+    -- priced again when it lands, so the press is a stop, not an ending.
+    owned_unread = true,
 }
 
 -- The outcome sentences a settled post carries, in the lane's own words. A listing
@@ -4075,7 +4095,7 @@ local function paintDetail(view, row, name, asOf)
             if offer ~= nil then
                 sentence = offerText(offer)
             else
-                sentence = source ~= nil and withHours(source) or rowStateText(row)
+                sentence = source ~= nil and withHours(source) or rowStateText(row, true)
             end
             sentence = withPlan(sentence)
         end

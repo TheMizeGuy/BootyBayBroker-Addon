@@ -238,6 +238,8 @@ end
 --      in the game's own window narrows that list, and the generic "something moved"
 --      sent the player to re-check numbers that had not moved — a Review press
 --      repeated it for ever;
+--   7  a recipe cast on a target (an enchant), which no craft call makes: the
+--      `adapter_unsupported` word's own sentence is about a version of WoW;
 --   8  a recipe with a quality or optional slot: this lane cannot pass a chosen tier
 --      to the game's craft call, so every press stops, and the generic sentence said
 --      nothing about why or where the craft can be made;
@@ -248,6 +250,13 @@ local STOP_TEXT = {
         return label("CRAFT_BLOCKED_ROW_NOT_LISTED",
             "the profession window is not listing this recipe; clear its search or open"
                 .. " its category.")
+    end,
+    -- The menu's own stand-down sentence (Crafting.lua's `elsewhere`), so the row
+    -- before a press and the stop a press would meet say one thing.
+    [7] = function(diff)
+        if diff.field ~= "requires_target" then return nil end
+        return label("CRAFT_MADE_ELSEWHERE",
+            "this recipe is made in the game's own window; this list cannot craft it.")
     end,
     [8] = function()
         return label("CRAFT_BLOCKED_UNPINNED_SLOT",
@@ -373,8 +382,8 @@ local batchAllowance
 -- would otherwise create a third silently. It is stated instead: the third copy is
 -- here, both of its branches are pinned by `test_craft_adapter.lua`, and folding the
 -- three onto one `BBB` accessor is a separate refactor no wave in this program
--- blocks on.
-local MAX_BAG_INDEX = 5
+-- blocks on. The CARRIED containers it walks are CraftSchematics.lua's
+-- `BBB:CraftCarriedBags`, the list Crafting.lua's own walk reads.
 
 local function containerReader()
     local ns = _G.C_Container
@@ -428,7 +437,8 @@ local function walkContainers()
     out.readable = true
     out.modern = reader.modern
     local parser = BBB.Containers and BBB.Containers.ParseItemLink
-    for bag = 0, MAX_BAG_INDEX do
+    local bags = callable(BBB.CraftCarriedBags) and BBB:CraftCarriedBags() or { 0 }
+    for _, bag in ipairs(bags) do
         local slots = readCount(reader.slots(bag)) or 0
         for slot = 1, slots do
             local id, count, link = reader.info(bag, slot)
@@ -513,11 +523,16 @@ end
 -- getters' closed-window sentinel ("UNKNOWN", 0, 0) as no window at all. That is the
 -- local lane's only window gate — it has no plan choke in front of it — so a copy of
 -- the read here that took any string for an open window let a shut one through.
+-- The second answer is the window's expansion CHILD line where Retail names it apart
+-- from the window (`BBB:CraftOpenLineNames`): the line a plan's recipe was captured on.
 local function openProfession()
-    if not callable(BBB.CraftOpenLine) then return nil end
-    local ok, name = pcall(BBB.CraftOpenLine, BBB)
+    local read = callable(BBB.CraftOpenLineNames) and BBB.CraftOpenLineNames
+        or BBB.CraftOpenLine
+    if not callable(read) then return nil end
+    local ok, name, child = pcall(read, BBB)
     if not ok or type(name) ~= "string" or name == "" then return nil end
-    return name
+    if type(child) ~= "string" or child == "" then child = nil end
+    return name, child
 end
 
 -- ── The plan side ───────────────────────────────────────────────────────────
@@ -930,6 +945,47 @@ function BBB:CraftUnpinnedSlot(spellId)
     return held or nil
 end
 
+-- The surfaces' reading of condition 7b BEFORE any click: an enchant is cast on gear
+-- the player picks after the call, so every press over one stops there, and the menu
+-- stands its rows down in advance rather than arming a press that can only refuse.
+-- Asked through the WRITE family, as the click asks it. A legacy list is answered by
+-- the walk's own reading of the row (CraftQueue.lua's live rows, classified by
+-- CraftSchematics.lua's `legacyProduces`, the rule condition 7b re-reads at the
+-- resolved index), so a paint makes no client read for it. A modern recipe is asked
+-- of the schematic, memoized per spell for the session as the slot read above is: a
+-- recipe's type is its definition. Only a read the client ANSWERED is kept.
+local targetRecipes = {}
+
+local function liveTargetBound(self, key)
+    if key == nil or not callable(self.CraftLiveRow) then return false end
+    local ok, row = pcall(self.CraftLiveRow, self, key)
+    return ok and type(row) == "table" and row.produces == "target"
+end
+
+--- Whether the recipe `spellId` (or, with none, the one making `outputItemId`) is
+--- cast on a target rather than made, as condition 7b will judge it at the click.
+--- False where this client's write family or its reads cannot say.
+function BBB:CraftCastsOnTarget(spellId, outputItemId)
+    local spell, item = positiveInt(spellId), positiveInt(outputItemId)
+    local family = self:CraftWriteFamily()
+    if family == "legacy" then
+        return liveTargetBound(self, spell and ("s:%d"):format(spell))
+            or liveTargetBound(self, item and ("i:%d"):format(item))
+    end
+    if family ~= "modern" or spell == nil or not callable(self.CraftTargetBound) then
+        return false
+    end
+    local held = targetRecipes[spell]
+    if held == nil then
+        if modernRecipeInfo(spell) == nil then return false end
+        local ok, bound = pcall(self.CraftTargetBound, self, "modern", spell)
+        if not ok then return false end
+        held = bound == true
+        targetRecipes[spell] = held
+    end
+    return held
+end
+
 -- ── Progress, per task, kept across a reload ────────────────────────────────
 --
 -- Cumulative OBSERVED crafts, not casts issued: `task_completed` is a claim that the
@@ -967,8 +1023,9 @@ local function progressStore(create)
     return store
 end
 
---- How many crafts of `taskUid` this character has observed — under `revision` when
---- one is named, since a new revision is a new task shape and starts again.
+--- How many crafts of `taskUid` this character has booked, as the task's running
+--- total at its last booking — under `revision` when one is named, since a new
+--- revision is a new task shape and starts again.
 function BBB:CraftProgress(taskUid, revision)
     if type(taskUid) ~= "string" then return 0 end
     local store = progressStore(false)
@@ -1010,11 +1067,15 @@ function BBB:CraftTaskProgress(task)
     return countedCrafts(self, task.taskUid, tonumber(task.revision), progress or 0)
 end
 
--- Book `crafts` observed crafts and answer the task's new running total.
+-- Book `crafts` observed crafts and answer the task's new running total. The total
+-- grows from condition 14's own count (`craftsDone`) rather than from this record
+-- alone: a record dropped while the plan lacked the task, or a realm task an alt
+-- already advanced, would restart below what the server holds, and the receipt's
+-- `progress.qty` would then report less than the task has.
 local function recordProgress(self, taskUid, revision, crafts)
     local store = progressStore(true)
     if store == nil then return crafts end
-    local qty = self:CraftProgress(taskUid, revision) + crafts
+    local qty = craftsDone(self, taskUid, revision) + crafts
     store[taskUid] = { revision = revision, qty = qty }
     local live = {}
     if callable(self.WorkflowTasks) then
@@ -1170,7 +1231,7 @@ local function planInputs(self, request)
     local okScope, inScope, axis = false, nil, nil
     if callable(self.MatchesWorkflowScope) then
         okScope, inScope, axis = pcall(self.MatchesWorkflowScope, self,
-            record.scopeKind, record.scopeValue)
+            record.scopeKind, record.scopeValue, record.scopeGameVersion)
     end
     if not okScope or inScope ~= true then
         if okScope and axis == "character" then
@@ -1192,10 +1253,16 @@ local function planInputs(self, request)
                 { condition = 4, field = "realm", was = record.scopeValue, now = now }
         end
         if okScope and axis == "game_version" then
+            -- `was` is the game version the task named that this client is not: its
+            -- own `scopeGameVersion` where that is what disagreed (a realm or
+            -- character key is never a version), else a game-version scope's value.
             local _, version = guarded(self.WorkflowScopeGameVersion, self)
+            local was = record.scopeValue
+            if record.scopeGameVersion ~= nil and record.scopeGameVersion ~= version then
+                was = record.scopeGameVersion
+            end
             return nil, "wrong_realm",
-                { condition = 4, field = "game_version", was = record.scopeValue,
-                  now = version }
+                { condition = 4, field = "game_version", was = was, now = version }
         end
         return nil, "wrong_realm", { condition = 4, field = "realm" }
     end
@@ -1315,14 +1382,18 @@ local function revalidate(self, request)
     -- 5. The correct trade-skill line is open. "No profession window is open" is a
     --    thing the player fixes in one click, so it is its own word rather than the
     --    generic refusal.
-    local open = openProfession()
+    --    A Retail window answers two names, its profession and the expansion child
+    --    line it shows; the task names the line its recipe was captured on, and
+    --    matching either is the right window.
+    local open, openChild = openProfession()
     if open == nil then
         return stop("house_closed", { condition = 5, field = "profession" })
     end
     local wanted = inputs.wantedProfession
-    if type(wanted) == "string" and wanted ~= "" and wanted ~= open then
+    if type(wanted) == "string" and wanted ~= "" and wanted ~= open
+        and wanted ~= openChild then
         return stop("house_closed",
-            { condition = 5, field = "profession", was = wanted, now = open })
+            { condition = 5, field = "profession", was = wanted, now = openChild or open })
     end
 
     local writeFamily = self:CraftWriteFamily()
@@ -1398,6 +1469,21 @@ local function revalidate(self, request)
                 { condition = 7, field = "index", was = indexCache[key] })
         end
         indexCache[key] = index
+    end
+
+    -- 7b. The recipe MAKES something. An enchant — MoP Classic lists them in the
+    --     trade-skill window, and a modern schematic types them — is cast on gear the
+    --     player picks after the call, so the call would put it on the cursor rather
+    --     than craft, and step 6's observation could never fire. Spec 05 §9.7: a
+    --     requires-target entry answers `adapter_unsupported`, classified by
+    --     CraftSchematics.lua's own rule so the menu and this click agree.
+    if callable(self.CraftTargetBound) then
+        local ref = writeFamily == "modern" and spellId or index
+        local ok, bound = pcall(self.CraftTargetBound, self, writeFamily, ref)
+        if ok and bound == true then
+            return stop("adapter_unsupported",
+                { condition = 7, field = "requires_target" })
+        end
     end
 
     -- 8. No unpinned reagent slot the compiler did not know about.
@@ -1650,28 +1736,39 @@ function BBB:CraftSettle()
         batchOutcomes[row.serial - BATCH_OUTCOMES_KEPT] = nil
     end
 
+    -- The batch is booked BEFORE its receipt, because `progress.qty` is the task's
+    -- running total and never this batch's: the server keeps max(stored, reported)
+    -- (spec 02, Wave 3 D16), so a batch count on a one-cast-per-press client reported
+    -- 1, 1, 1 and the site held a three-craft task at one for ever. The total is
+    -- condition 14's own rule (`craftsDone`), held to the receipt's int4 bound.
+    if crafts > 0 and row.taskUid ~= nil then
+        recordProgress(self, row.taskUid, row.taskRevision, crafts)
+    end
+    local total = crafts
+    if row.taskUid ~= nil then
+        total = craftsDone(self, row.taskUid, row.taskRevision)
+        if total > 2147483647 then total = 2147483647 end
+    end
+
     if row.planSequence ~= nil then
         receipt(self, "action_result_observed", {
             planSequence = row.planSequence,
             deviceRef = row.deviceRef,
             taskUid = row.taskUid,
             taskRevision = row.taskRevision,
-            payload = { result = result, progress = { qty = crafts } },
+            payload = { result = result, progress = { qty = total } },
             reasonCode = reasonCode,
         })
     end
 
-    if crafts > 0 and row.taskUid ~= nil then
-        recordProgress(self, row.taskUid, row.taskRevision, crafts)
-        if row.planSequence ~= nil
-            and craftsDone(self, row.taskUid, row.taskRevision) >= row.requestedQty then
-            receipt(self, "task_completed", {
-                planSequence = row.planSequence,
-                deviceRef = row.deviceRef,
-                taskUid = row.taskUid,
-                taskRevision = row.taskRevision,
-            })
-        end
+    if crafts > 0 and row.taskUid ~= nil and row.planSequence ~= nil
+        and total >= row.requestedQty then
+        receipt(self, "task_completed", {
+            planSequence = row.planSequence,
+            deviceRef = row.deviceRef,
+            taskUid = row.taskUid,
+            taskRevision = row.taskRevision,
+        })
     end
 
     -- The money row, once per OBSERVED batch. An unobserved one emits NOTHING —
@@ -2166,10 +2263,9 @@ local function commit(self, prepared)
 
     if refused ~= nil or raised then
         if pending ~= nil then pending.refused = refused or "client_refused" end
-        if refused ~= nil then
-            latch(self, refused)
-            blockedReceipt(self, resolved, refused)
-        end
+        -- The latch only: `commitRefusal` mints the click's one `task_blocked`, and a
+        -- second one here put two rows on the wire for one refused click.
+        if refused ~= nil then latch(self, refused) end
         self:CraftSettle()
         return commitRefusal(self, resolved, refused or "client_refused")
     end

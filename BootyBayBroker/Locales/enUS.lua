@@ -1280,7 +1280,8 @@ L["CMD_HELP_MEANING_CRAFT"] = "your craft queue, one confirmed craft at a time; 
 -- The logistics section, naming its mail allowlist by the typed form: a mail task's
 -- "allow the name first" refusal leads here.
 L["CMD_HELP_MEANING_LOGISTICS"] = "your warehouse, mail, vendor and destroy lists; /bbb logistics"
-    .. " allow <name> lets this addon mail a character it has never seen"
+    .. " allow <name> lets this addon mail a character it has never seen; /bbb logistics"
+    .. " unskip <item> stops skipping an item"
 L["CMD_HELP_MEANING_HELP"] = "this list, and what each command is for"
 
 -- ── The three commands that change something, and say so ────────────────────
@@ -2531,6 +2532,7 @@ L["AH_POST_DEFER_SCAN_RUNNING"] = "a market scan is running — it finishes firs
 L["AH_POST_DEFER_BUDGET_SPENT"] =
     "this visit's searches are spent — close and reopen the auction house"
 L["AH_POST_DEFER_PRICE_STALE"] = "re-checking the price"
+L["AH_POST_DEFER_OWNED_UNREAD"] = "reading your auctions to check your posting cap"
 -- The undercut arithmetic's own refusal: a read that cannot support it BLOCKS
 -- rather than approximating, because undercutting a number nobody read is how a
 -- poster walks their own price down.
@@ -2654,6 +2656,13 @@ L["AH_BUY_PLAN_STALE"] = "your task list changed — the desktop app fetches a f
 L["AH_BUY_NOT_AVAILABLE_HERE"] = "this task belongs to another realm or another character"
 L["AH_BUY_DISABLED"] = "guided buying is turned off"
 L["AH_BUY_UNSUPPORTED"] = "buying is not supported here"
+-- A buy block asking for a bid: every lane buys at buyout, so it is refused.
+L["AH_BUY_BID_UNSUPPORTED"] = "this task asks for a bid, and guided buying buys only at buyout"
+-- A block the server compiled `blocked`: one sentence per diagnosis it names,
+-- and one for a reason this build does not know.
+L["AH_BUY_NOT_BUYABLE_QTY"] = "this task sets no quantity, so nothing is bought for it"
+L["AH_BUY_NOT_BUYABLE_CAP"] = "this task has no max price to buy under, so nothing is bought for it"
+L["AH_BUY_NOT_BUYABLE"] = "nothing can be bought for this task"
 L["AH_BUY_AH_CLOSED"] = "open the auction house first"
 L["AH_BUY_COMBAT"] = "not while you are in combat"
 L["AH_BUY_WRONG_GENERATION"] =
@@ -2684,6 +2693,13 @@ L["AH_BUY_PROTECTION_REFUSED"] =
     "the game refused the action — it is not supported here"
 L["AH_BUY_UNCONFIRMED"] = "we could not confirm — check your bags and mail"
 L["AH_BUY_TRY_AGAIN"] = "I checked my bags and mail — try again"
+-- The same state where the attempt is ANOTHER character's at this market: the task
+-- waits on it, but only that character's bags and mail can settle it, so no press
+-- follows. %s is that character's name.
+L["AH_BUY_UNCONFIRMED_ELSEWHERE"] = "waiting on a purchase by %s we could not confirm"
+    .. " — check that character's bags and mail"
+L["AH_BUY_UNCONFIRMED_ELSEWHERE_UNNAMED"] = "waiting on another character's purchase"
+    .. " we could not confirm — check that character's bags and mail"
 -- ── The modern house's own words (addon/AHBuy.lua, the commodity two-stage) ──
 --
 -- A commodity purchase is TWO clicks with a server round trip between them, and
@@ -2830,6 +2846,8 @@ L["LOGISTICS_META_INBOX_OF"] = "%d of %d in your mailbox"
 L["LOGISTICS_SEARCH"] = "search"
 L["LOGISTICS_SKIP_ALWAYS"] = "Skip this item always"
 L["LOGISTICS_SKIP_UNDO"] = "Stop skipping this item"
+L["LOGISTICS_SKIP_FULL"] = "this market's skip list already holds %d items; stop skipping one first with /bbb logistics unskip."
+L["LOGISTICS_SKIP_MARKETS_FULL"] = "skip lists are already kept for %d markets; clear one with /bbb logistics unskip all while playing on that market."
 L["LOGISTICS_PICK_A_ROW"] = "pick a row in the list to work it."
 L["LOGISTICS_DONE_THIS_SESSION"] = "you finished this one; pick the next row."
 L["LOGISTICS_OUTCOME_MOVED"] = "the stack landed."
@@ -2838,6 +2856,7 @@ L["LOGISTICS_OUTCOME_BOUGHT"] = "bought; it is in your bags."
 L["LOGISTICS_OUTCOME_BOUGHT_PART"] = "bought; %d of %d still to buy."
 L["LOGISTICS_OUTCOME_NOT_DESTROYED"] = "nothing was destroyed."
 L["LOGISTICS_OUTCOME_SOLD"] = "%d sold; this list moves on."
+L["LOGISTICS_OUTCOME_SOLD_PART"] = "sold; %d of %d still to sell."
 L["LOGISTICS_OUTCOME_NOT_SOLD"] =
     "nothing has left your bags yet — sell it at the merchant, then press again."
 
@@ -3761,7 +3780,10 @@ L["LOGISTICS_COLLECT_NEXT"] = "Collect next"
 -- prints nothing; the three arms that PRINT are here. Two of them manage a local
 -- list the player owns — the mail allowlist (spec 07 section 9.4) and the "skip
 -- always" list (section 5.5) — and the third is the coverage read-out the in-client
--- checklist pastes back (section 11.6 steps 2 and 11).
+-- checklist pastes back (section 11.6 steps 2 and 11). `/bbb logistics unskip
+-- <item|all>` rides the skip list's arm: it says what it stopped skipping, then
+-- prints the same list; `i:2589` and `all` are what the player types, so they stay
+-- as they are in every translation.
 --
 -- The read-out's own words (`open`, `shut`, `not delivered`, `(truncated)`) are
 -- their own keys rather than literals inside the templates: they appear on several
@@ -3775,12 +3797,17 @@ L["LOGISTICS_COLLECT_NEXT"] = "Collect next"
 L["CMD_LOGISTICS_ALLOW_ADDED"] = "%s may now be offered as a mail recipient."
 L["CMD_LOGISTICS_ALLOW_REMOVED"] = "%s will not be offered as a mail recipient any more."
 L["CMD_LOGISTICS_ALLOW_FULL"] = "that list already holds %d names; remove one first."
+L["CMD_LOGISTICS_ALLOW_MARKETS_FULL"] = "mail names are already kept for %d markets; remove one market's names while playing there first."
 L["CMD_LOGISTICS_ALLOW_INVALID"] = "that is not a character name this addon can mail."
 L["CMD_LOGISTICS_ALLOW_UNREADABLE"] = "that list could not be changed here."
 L["CMD_LOGISTICS_ALLOW_HEADER"] = "characters this addon may offer to mail on %s:"
 L["CMD_LOGISTICS_ALLOW_EMPTY"] = "no characters are on this realm's mail list yet."
 L["CMD_LOGISTICS_IGNORED_HEADER"] = "items you asked this addon to skip on %s (%d of %d):"
 L["CMD_LOGISTICS_IGNORED_EMPTY"] = "nothing is skipped on this market."
+L["CMD_LOGISTICS_UNSKIP_REMOVED"] = "%s is no longer skipped on this market."
+L["CMD_LOGISTICS_UNSKIP_NOT_SKIPPED"] = "%s is not skipped on this market."
+L["CMD_LOGISTICS_UNSKIP_CLEARED"] = "items cleared from this market's skip list: %d."
+L["CMD_LOGISTICS_UNSKIP_USAGE"] = "name a skipped item as the list below shows it, or all, as in /bbb logistics unskip i:2589."
 L["CMD_LOCATIONS_HEADER"] = "where this character's stock was read from on %s:"
 L["CMD_LOCATIONS_STATE"] = "bank %s, mailbox %s, settings %s"
 L["CMD_LOCATIONS_OPEN"] = "open"

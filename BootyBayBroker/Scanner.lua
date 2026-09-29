@@ -562,6 +562,24 @@ BBB.SCAN_KEEP_BETTER_SECONDS = BBB.SCAN_KEEP_BETTER_SECONDS or 6 * 60 * 60
 -- of the canonical feeds. Overridable for tests.
 BBB.SCAN_TAKEN_FRAME_KEEP_BETTER_SECONDS = BBB.SCAN_TAKEN_FRAME_KEEP_BETTER_SECONDS
     or 30 * 60
+-- The ingest service's partial-grant floor, mirrored (its SCAN_PARTIAL_GRANT_MIN_ROWS,
+-- default 500): an honest fragment carrying at least this many listings earns the
+-- Classic price window exactly as a complete sweep does, and the window is renewed per
+-- valid scan. So where one can be earned (the market lane armed, on a Classic grant
+-- flavor), the keep-better guard does not hold such a fragment back against a
+-- larger fragment, nor against a whole-market export once that export needs renewing
+-- (SCAN_WINDOW_RENEWAL_MARGIN_SECONDS) — see StoreExport. A value of zero or less
+-- means what the server's zero means, that no fragment earns a window, and the guard
+-- then holds every fragment as it always did. Overridable for tests.
+BBB.SCAN_PARTIAL_GRANT_MIN_ROWS = BBB.SCAN_PARTIAL_GRANT_MIN_ROWS or 500
+-- How much of SCAN_PRICE_WINDOW_SECONDS a WHOLE-MARKET export must have left before a
+-- fragment that earns the window may replace it. Such an export already earns the
+-- window and prices every item it saw, so a short visit that banked the cheapest pages
+-- renews nothing the export has not, and replacing it shrank the scan-fresh source to
+-- those pages. Once the export is within this margin of the window's end, the next
+-- visit renews it. A WINDOW, so StoredBound: an unreadable value is the shipped hour.
+-- Overridable for tests.
+BBB.SCAN_WINDOW_RENEWAL_MARGIN_SECONDS = BBB.SCAN_WINDOW_RENEWAL_MARGIN_SECONDS or 60 * 60
 -- ── Frame-aware pacing (owner directive: "slow the pace of the scanning so it
 -- doesn't lag your UI while it runs") ───────────────────────────────────────────
 -- The budgets above bound ONE turn; nothing bounded how much of the frame the
@@ -1663,7 +1681,10 @@ local EXPORT_ROW_STRIDE = 5
 -- it banked the rows (noteScanPrice on the legacy lanes, bankRow on the replicate lane)
 -- — the same figures the walk below derives, without a second pass over the rows inside
 -- the store's one timer turn (measured at 1.2 ms for 40,000 rows on the LuaJIT
--- interpreter and 2.1 ms on PUC, against a 2 ms turn budget). COPIED, never shared: the
+-- interpreter and 2.1 ms on PUC, against a 2 ms turn budget). The one difference is a
+-- replicate the row cap cut short: its map also prices the listings past the cap, because
+-- its rows are a prefix in the client's order and a prefix minimum is not an item's
+-- cheapest (ReplicateScan's bankRow). COPIED, never shared: the
 -- sweep's map outlives the store (a resume checkpoint carries it into the next visit's
 -- crawl, whose banking loop writes into it), and an envelope holding it would change
 -- under the rows it describes.
@@ -2200,8 +2221,15 @@ local function rebuildScanPrices(armRetry)
     -- the loading screen, and the rows beside it — a whole market's worth of chunk text —
     -- are never decoded at all when it reads. A chunk that yields nothing is simply
     -- followed by the next one.
+    --
+    -- AN EMPTY SUMMARY IS AN ANSWER, not a corrupt one, on both shapes: the writer
+    -- builds it from the sweep's own map, so it is empty only where the sweep priced
+    -- nothing — every row bid-only, which the rows cannot price either, or a replicate
+    -- read an edge cut short past the cap (ReplicateScan's `tailUnread`), whose rows are
+    -- a slice of the market that must not be re-derived into slice minimums here.
     local packedSummary = envelope.priceSummaryPacked
     if type(packedSummary) == "table" then
+        if next(packedSummary) == nil then return end
         local fromSummary = {}
         for i = 1, #packedSummary do
             local chunk = packedSummary[i]
@@ -2224,6 +2252,7 @@ local function rebuildScanPrices(armRetry)
     end
     local summary = envelope.priceSummary
     if type(summary) == "table" then
+        if next(summary) == nil then return end
         local fromSummary = {}
         for id, unit in pairs(summary) do recordScanPrice(fromSummary, id, unit) end
         installScanPrices(fromSummary, key, envelope)
@@ -6614,6 +6643,23 @@ local function bidWholeMarketDownload(crawl)
         noteVisit("getAllOutcome", "pref-off")
         return false
     end
+    -- A MARKET LARGER THAN THE ROW CAP CANNOT BE DOWNLOADED WHOLE, and the crawl already
+    -- knows the size from the pages it read. A download frame is in SERVER order, not
+    -- sorted, so capping it keeps the first SCAN_MAX_ROWS rows and the minimum over them
+    -- is not an item's cheapest buyout wherever its cheaper listings sit past the cap
+    -- (or past the client's own batch ceiling, just above the cap on these clients).
+    -- The scan-fresh source would publish that minimum, and Bridge's arbitration lets it
+    -- replace the delivered min buyout because it is newer. Such a slice would also buy
+    -- nothing the sprint has not already banked: it is incomplete, so the server keeps
+    -- only its row count and grants the same window the sprint's rows earn. The crawl
+    -- pins the unit-price sort, so every item it reads is at its true cheapest; it
+    -- carries on, and the session's download allowance is kept. An unreadable total
+    -- bids as before, because nothing says the market will not fit.
+    local total = crawl.listingsTotal
+    if type(total) == "number" and total > scanMaxRows() then
+        noteVisit("getAllOutcome", "over-cap")
+        return false
+    end
     if not _G.CanSendAuctionQuery then
         noteVisit("getAllOutcome", "not-sanctioned")
         return false
@@ -9464,7 +9510,66 @@ function BBB:StoreExport(rows, region, stats)
     -- permanently, on a guard whose entire design is an AGE window. That is precisely
     -- the corruption NormalizeStamp was introduced for, and on a listing too large to
     -- walk in one visit the realm would then contribute nothing again, ever.
-    if not walked and priorRows > #rows and now
+    --
+    -- A FRAGMENT THAT EARNS THE PRICE WINDOW IS NOT HELD BACK. The server grants the
+    -- Classic window to an honest partial of at least SCAN_PARTIAL_GRANT_MIN_ROWS
+    -- listings and renews it per valid scan, but it can only renew from what the helper
+    -- uploads, and the helper uploads what this file holds. On a realm too large for
+    -- one visit to finish, every visit past SCAN_RESUME_MAX_AGE restarts at page 0, so a
+    -- later visit that banked fewer rows than an earlier one was refused here for the
+    -- whole six hours: the delivered window lapsed three hours in, and the scan-fresh
+    -- source, which follows this store, shut with it while the player kept scanning.
+    -- Below the floor the guard stands, because that fragment earns nothing and is the
+    -- two-page give-up the guard exists for.
+    --
+    -- NOT ON WOW FOREVER, where neither price source has a window to renew (both are
+    -- continuous) and a complete sweep is the realm's canonical feed. There the
+    -- exemption would buy nothing and could evict a larger sweep before it was ever
+    -- flushed to the helper, so the guard holds as it did.
+    --
+    -- AND ONLY WHERE A WINDOW CAN BE EARNED AT ALL. The fragment renews the grant through
+    -- an upload and nothing else, so the market lane must be armed by the desktop app's
+    -- policy, on a (version, region) the Classic grant covers: TBC, MoP and Season of
+    -- Discovery, which is what ScanCollectionAllowed answers once Forever is set aside
+    -- above. With no helper to upload it, or on plain Era or Hardcore (no scan lane, no
+    -- pool), the fragment renews nothing, and replacing a larger export there only lost
+    -- the listings it never reached, so the guard holds as it always did. The sweep
+    -- entry points already refuse to start in those states; the gate is asked again at
+    -- the write for the reason ReplicateScan re-asks its own there, because an
+    -- exemption that must never widen does not rest on a check made in another function.
+    local grantFloor = BBB.StoredBound(BBB.SCAN_PARTIAL_GRANT_MIN_ROWS, 500)
+    local earnsWindow = grantFloor > 0 and #rows >= grantFloor
+        and BBB:GetGameVersion() ~= "forever"
+        and BBB:ScanCollectionAllowed(region)
+    -- NOR OVER A WHOLE-MARKET EXPORT THAT NEEDS NO RENEWAL YET. Such an export earns
+    -- the window itself and prices every item it saw, and the scan-fresh source follows
+    -- this store wholesale (adoptScanPrices), so a short visit that banked the cheapest
+    -- 600 listings twenty minutes after a whole sweep shrank that source to those 600
+    -- and renewed nothing the sweep had not. It is held until it is within
+    -- SCAN_WINDOW_RENEWAL_MARGIN_SECONDS of the scan-fresh window's end, and the next
+    -- visit renews it from there. Only a fragment incumbent gives way at once, since
+    -- the newer of two fragments is the better reading.
+    --
+    -- WHOLE is the incumbent's own record: the wire label, or the retention arithmetic
+    -- (`seen` reached `listingsTotal`, reachedListingEnd's test) the envelope keeps,
+    -- because on a populated realm a sweep that walked the listing almost never holds
+    -- the label (the total drifts). A window switched off (zero or less) protects no
+    -- source, so the exemption then stands as it is.
+    if earnsWindow and type(prior) == "table" then
+        local priorSeen, priorTotal = tonumber(prior.seen), tonumber(prior.listingsTotal)
+        local priorWhole = prior.complete == true
+            or (priorTotal ~= nil and priorTotal > 0 and priorSeen ~= nil
+                and priorSeen >= priorTotal)
+        if priorWhole then
+            local window = BBB.StoredBound(BBB.SCAN_PRICE_WINDOW_SECONDS, 3 * 60 * 60)
+            local ceiling = scanPriceWindowMax()
+            if window > ceiling then window = ceiling end
+            local margin = math.max(0,
+                BBB.StoredBound(BBB.SCAN_WINDOW_RENEWAL_MARGIN_SECONDS, 60 * 60))
+            earnsWindow = BBB.NormalizeStamp(prior, "scannedAt") <= now - (window - margin)
+        end
+    end
+    if not walked and not earnsWindow and priorRows > #rows and now
         and BBB.NormalizeStamp(prior, "scannedAt") > now - keepBetter
     then
         -- Keep the better one while it is still fresh; past the window even a fragment

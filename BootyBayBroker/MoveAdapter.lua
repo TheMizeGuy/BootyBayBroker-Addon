@@ -55,7 +55,10 @@
 -- `count − reservedQty >= qty` and the amount moved is exactly `qty`. Reading it
 -- the other way makes the guard EASIER to pass the more stock is reserved, and
 -- moves the reserved crafting materials away — the exact outcome the field exists
--- to prevent.
+-- to prevent. A plan task is a ROUTE over as many stacks as it takes (the progress
+-- block below `locallyIgnored`), so for it `count` is everything the source holds
+-- of the item and `qty` what the route still wants, and each confirmation moves the
+-- next stack of it.
 --
 -- ── WHY A LOOP IS REFUSED WHOLE ─────────────────────────────────────────────
 --
@@ -64,7 +67,9 @@
 -- A move set carrying both `A -> B` and `B -> A` for one item key is a set no
 -- solver produced, so every move in that plan is refused BEFORE anything is
 -- performed rather than one row at a time — a plan that disagrees with itself is
--- not a plan with one bad row in it.
+-- not a plan with one bad row in it. The set is THIS character's: the site solves
+-- each governed scope on its own, so another realm's or another alt's section
+-- moving the same item the other way is not a loop (`sectionTakesUs`).
 --
 -- ── WHAT THIS FILE DELIBERATELY DOES NOT DO ─────────────────────────────────
 --
@@ -463,8 +468,9 @@ end
 
 -- The best source slot for `key` in `containers`: the largest matching stack that
 -- can satisfy the move on its own. ONE confirmation is ONE call on ONE slot, so a
--- task whose quantity no single stack carries is short rather than split across
--- two — and the refusal says so instead of moving half of it.
+-- move whose quantity no single stack carries is short rather than split across
+-- two — and the refusal says so instead of moving half of it. A plan task's route
+-- asks for its next stack through `routeStack` instead, one confirmation per stack.
 local function anchorSlot(api, containers, key, qty, reserved)
     local best, seen = nil, nil
     for _, bag in ipairs(containers) do
@@ -728,6 +734,182 @@ local function locallyIgnored(self, action)
     return ok and ignored == true
 end
 
+-- The task record itself, for its revision and its plan-side progress.
+local function taskRecord(self, uid)
+    if not callable(self.WorkflowTasks) then return nil end
+    local ok, tasks = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" then return nil end
+    for i = 1, #tasks do
+        local task = tasks[i]
+        if type(task) == "table" and task.taskUid == uid then return task end
+    end
+    return nil
+end
+
+-- ── What a plan move has already moved, kept across a reload ────────────────
+--
+-- The site's solver sends ONE move per route, never split by stack: "keep 0 Copper
+-- Ore in bags" over two stacks of 20 is one task of 40. One confirmation is still
+-- one stack, so a plan task is a ROUTE the way a rule's is: moved stack by stack,
+-- each press taking what the next stack gives, and complete once what landed reaches
+-- the task's own quantity. A task that asked for one stack of 40 was refused as short
+-- while the player held all 40, and could never be run.
+--
+-- What landed is PERSISTED, the way `VendorAdapter.lua`'s buy arm persists what it
+-- bought: the plan resident after a /reload is the same plan, so a count held in a
+-- file-local died with the reload and a half-moved task read as untouched. What
+-- counts is the larger of the plan's own `progress.qty` (what the server has receipts
+-- for) and this record (what the plan cannot know yet). The per-character file, one
+-- entry per task, reset by a new revision and bounded by the resident plan: an entry
+-- whose task the plan no longer carries is dropped on the next write.
+local PROGRESS_SV_GLOBAL = "BootyBayBrokerCharDB"
+
+local function progressStore(create)
+    local db = rawget(_G, PROGRESS_SV_GLOBAL)
+    if type(db) ~= "table" then
+        if not create then return nil end
+        db = {}
+        _G[PROGRESS_SV_GLOBAL] = db
+    end
+    local store = db.moveProgress
+    if type(store) ~= "table" then
+        if not create then return nil end
+        store = {}
+        db.moveProgress = store
+    end
+    return store
+end
+
+local function wholeCount(value)
+    local n = tonumber(value)
+    if n == nil or n ~= n or n < 0 or n == math.huge then return 0 end
+    return math.floor(n)
+end
+
+-- THE STACK IN FLIGHT IS PERSISTED TOO, as the entry's `pending`: the confirmed
+-- quantity, both places' counts just before it, and the slot it left. Its settle is
+-- a file-local that a /reload kills, and one that outruns MOVE_SETTLE_SECONDS
+-- records `unknown` before the stack lands; either way the running total never heard
+-- of it, the route read the whole remainder again with the stack's source still
+-- holding it, and the next Move all moved that much more. A pending stack counts
+-- against its route until its settle confirms it (it becomes part of `qty`) or
+-- proves it failed (it is dropped). One whose settle was lost is resolved by its
+-- task's next confirmation: both places exactly where they stood and its slot
+-- unlocked prove it never moved, and anything else is presumed to have landed, the
+-- direction that moves less.
+
+-- This character's record of a task under `revision`: what landed, and the stack in
+-- flight or nil.
+local function progressEntry(uid, revision)
+    local store = progressStore(false)
+    local entry = store and store[uid] or nil
+    if type(entry) ~= "table" or entry.revision ~= revision then return 0, nil end
+    local pending = type(entry.pending) == "table" and entry.pending or nil
+    return wholeCount(entry.qty), pending
+end
+
+local function plannedQty(record)
+    local progress = type(record) == "table" and record.progress or nil
+    return type(progress) == "table" and wholeCount(progress.qty) or 0
+end
+
+-- What counts against a task: this character's own record under `revision`, its
+-- stack in flight included, or the plan's own count where that is larger.
+local function movedSoFar(uid, revision, record)
+    local landed, pending = progressEntry(uid, revision)
+    local done = landed + (pending and wholeCount(pending.qty) or 0)
+    local planned = plannedQty(record)
+    if planned > done then done = planned end
+    return done
+end
+
+-- Write a task's record: what landed and the stack in flight, and drop the entries
+-- of tasks the resident plan no longer carries.
+local function writeProgress(self, uid, revision, landed, pending)
+    local store = progressStore(true)
+    if store == nil then return end
+    store[uid] = { revision = revision, qty = landed, pending = pending }
+    local live = {}
+    if callable(self.WorkflowTasks) then
+        local ok, tasks = pcall(self.WorkflowTasks, self)
+        if ok and type(tasks) == "table" then
+            for i = 1, #tasks do
+                local task = tasks[i]
+                if type(task) == "table" and type(task.taskUid) == "string" then
+                    live[task.taskUid] = true
+                end
+            end
+        end
+    end
+    for key in pairs(store) do
+        if key ~= uid and not live[key] then store[key] = nil end
+    end
+end
+
+-- Book the stack `prepared` confirmed as landed, `qty` of it, and answer the task's
+-- running totals before and after it. The stack's own pending entry becomes part of
+-- what landed; another stack's still pending (one whose settle was never recorded)
+-- is presumed landed rather than forgotten.
+local function recordMoved(self, prepared, qty)
+    local uid, revision = prepared.taskUid, prepared.taskRevision
+    local landed, pending = progressEntry(uid, revision)
+    if pending ~= nil and pending ~= prepared.pendingStack then
+        landed = landed + wholeCount(pending.qty)
+    end
+    local planned = plannedQty(taskRecord(self, uid))
+    local before = landed > planned and landed or planned
+    local total = before + qty
+    writeProgress(self, uid, revision, total, nil)
+    return before, total
+end
+
+-- A stack its settle proved never moved: drop it from the running total, if it is
+-- still the one pending.
+local function dropPending(self, prepared)
+    local landed, pending = progressEntry(prepared.taskUid, prepared.taskRevision)
+    if pending == nil or pending ~= prepared.pendingStack then return end
+    writeProgress(self, prepared.taskUid, prepared.taskRevision, landed, nil)
+end
+
+-- What a task has landed once an earlier stack whose settle was lost is resolved
+-- against the places as they stand now, just before the next stack (the block above).
+local function landedBeforeNext(uid, revision, api, from, to, key)
+    local landed, pending = progressEntry(uid, revision)
+    if pending == nil then return landed end
+    local slot = readSlot(api, pending.bag, pending.slot)
+    local unmoved = endpointCount(api, from, key) == pending.source
+        and endpointCount(api, to, key) == pending.destination
+        and not (slot ~= nil and slot.locked)
+    if unmoved then return landed end
+    return landed + wholeCount(pending.qty)
+end
+
+-- A plan task's route: its quantity, what has landed, and what it still wants. Nil
+-- for a task that has landed in full, which is not moved again: the plan resident
+-- until the next sync still lists it, and that plan is what is out of date.
+local function planRoute(self, uid, qty)
+    local record = taskRecord(self, uid)
+    local revision = record and record.revision or nil
+    local done = movedSoFar(uid, revision, record)
+    if done >= qty then return nil end
+    return { total = qty, done = done, remaining = qty - done }
+end
+
+-- The next stack of a plan route: the largest stack of `key` at the source, and how
+-- many of it this ONE confirmation moves — what the route still wants, or the whole
+-- stack where that is less. The reservation is the floor the SOURCE keeps, so it is
+-- held against everything the source holds of the key: the route is short when the
+-- source cannot give what it still wants and keep `reserved` behind. Answers the
+-- source stack and how many it gives (both nil where the route is short or the item
+-- is absent), then the largest stack and the source's total for a refusal to name.
+local function routeStack(api, containers, key, remaining, reserved)
+    local largest = anchorSlot(api, containers, key, 1, 0)
+    if largest == nil then return nil, nil, nil, 0 end
+    local held = endpointCount(api, containers, key)
+    if held - reserved < remaining then return nil, nil, largest, held end
+    return largest, math.min(remaining, largest.count), largest, held
+end
+
 -- ── The local side: the player's own warehouse rules ────────────────────────
 --
 -- Since the owner's local-first decision (2026-09-25) a move can come from an
@@ -786,11 +968,65 @@ local function edgeKey(itemKey, from, to)
     return itemKey .. "|" .. from .. ">" .. to
 end
 
--- Every move edge this plan carries, from BOTH sources: the action tasks the choke
--- will hand out, and the solver's own `moves[]` inside the plan's `logistics`
--- block. The second is read through `Logistics.lua`'s validated reader rather than
--- through the bridge, because per-entry validation of that block is that file's and
--- a second reader would be a second answer about which entries are admissible.
+-- One guarded identity read, nil where the client will not say.
+local function ownValue(self, method)
+    if not callable(self[method]) then return nil end
+    local ok, value = pcall(self[method], self)
+    if ok and type(value) == "string" and value ~= "" then return value end
+    return nil
+end
+
+-- Whether a logistics section's governed scope takes in THIS character. The site
+-- solves each scope on its own and promises loop freedom only inside one, and one
+-- device's plan carries a section for every realm and alt it serves: an alt on
+-- another realm pulling Copper Ore out of ITS bank while this character banks its
+-- own is two scopes, not a loop, and reading them as one refused every plan move on
+-- both. The scope is compared the way the task choke compares a task's (its market
+-- through `MatchesWorkflowScope`, and its region beside it, since one realm-faction
+-- name is two auction houses in US and EU), else its game version, and its
+-- character by name. A section with no scope readable is counted, which is the
+-- direction that refuses more rather than less.
+--
+-- The game version is compared FIRST, whatever else the scope names. A realm key
+-- names no game version (Classic Era and the MoP Classic realms share names such as
+-- Mankrik and Pagle) and the helper writes one plan into every install, so an Era
+-- section moving a same-named character's ore out of the bank refused every MoP plan
+-- move as a loop. It is compared only where this client can place itself: one that
+-- cannot keeps counting the section, the refuse-more direction again.
+local function sectionTakesUs(self, scope, player, region)
+    if type(scope) ~= "table" then return true end
+    local own = ownValue(self, "WorkflowScopeGameVersion")
+    if own ~= nil and scope.gameVersion ~= nil and scope.gameVersion ~= own then
+        return false
+    end
+    local matches = self.MatchesWorkflowScope
+    if scope.realmFaction ~= nil then
+        if scope.region ~= nil and region ~= nil and scope.region ~= region then
+            return false
+        end
+        if callable(matches) then
+            local ok, ours = pcall(matches, self, "realm_faction", scope.realmFaction)
+            if ok and not ours then return false end
+        end
+    elseif scope.gameVersion ~= nil and callable(matches) then
+        local ok, ours = pcall(matches, self, "game_version", scope.gameVersion)
+        if ok and not ours then return false end
+    end
+    if scope.character ~= nil and player ~= nil and scope.character ~= player then
+        return false
+    end
+    return true
+end
+
+-- Every move edge this plan carries for THIS character, from BOTH sources: the
+-- action tasks the choke will hand out (which it already holds to this realm and
+-- character), and the solver's own `moves[]` inside the plan's `logistics` block —
+-- the sections whose scope takes this character in (`sectionTakesUs`), and in them
+-- the moves between this character's own places or a shared one (`character` is nil
+-- for a warband or guild bank every character reaches). The second is read through
+-- `Logistics.lua`'s validated reader rather than through the bridge, because
+-- per-entry validation of that block is that file's and a second reader would be a
+-- second answer about which entries are admissible.
 local function collectEdges(self, state)
     local edges, count = {}, 0
     local budget = math.max(1, math.floor(BBB.StoredBound(BBB.MOVE_MAX_EDGES, 2200)))
@@ -816,13 +1052,18 @@ local function collectEdges(self, state)
     if callable(self.LogisticsPlanSections) then
         local ok, sections = pcall(self.LogisticsPlanSections, self)
         if ok and type(sections) == "table" then
+            local player = ownValue(self, "GetPlayerName")
+            local region = ownValue(self, "GetCharacterRegion")
             for i = 1, #sections do
-                local moves = type(sections[i]) == "table" and sections[i].moves or nil
-                if type(moves) == "table" then
+                local section = sections[i]
+                local moves = type(section) == "table" and section.moves or nil
+                if type(moves) == "table"
+                    and sectionTakesUs(self, section.scope, player, region) then
                     for j = 1, #moves do
                         if count >= budget then break end
                         local move = moves[j]
-                        if type(move) == "table" then
+                        if type(move) == "table" and (move.character == nil
+                            or player == nil or move.character == player) then
                             count = count + 1
                             edges[edgeKey(move.itemKey, move.from, move.to)] = true
                         end
@@ -1097,9 +1338,11 @@ function BBB:MoveDryRun(task)
     end
     local reserved = math.max(0, math.floor(tonumber(action.reservedQty) or 0))
     local qty = math.max(1, math.floor(tonumber(action.qty) or 1))
-    local source = anchorSlot(api, from, action.itemKey, qty, reserved)
+    local route = planRoute(self, uid, qty)
+    if route == nil then return "revalidation_diff" end
+    local source, take = routeStack(api, from, action.itemKey, route.remaining, reserved)
     if source == nil then return "revalidation_diff" end
-    if destinationSlot(api, to, action.itemKey, qty, source, source.count > qty) == nil then
+    if destinationSlot(api, to, action.itemKey, take, source, source.count > take) == nil then
         return "revalidation_diff"
     end
     return "ready"
@@ -1141,6 +1384,16 @@ local function revalidate(self, request, previous)
     local qty = math.max(1, math.floor(tonumber(action.qty) or 1))
     local reserved = math.max(0, math.floor(tonumber(action.reservedQty) or 0))
 
+    -- A PLAN task is a route (the progress block above): what it still wants is its
+    -- quantity less what has landed, and one landed in full refuses as the stale plan
+    -- it is. A rule's `qty` is already its next stack's share of the rule's own live
+    -- `want`, so it is read as it always was.
+    local route = nil
+    if type(request.localKey) ~= "string" then
+        route = planRoute(self, request.taskUid, qty)
+        if route == nil then return refuse("plan_stale", diffFor("plan_stale")) end
+    end
+
     -- Inputs 1, 2 and 3, at the SLOT the confirmation was armed against where there
     -- is one. That order matters: the task's item may still exist elsewhere in the
     -- bag while the slot the player was SHOWN now holds something else, and moving
@@ -1161,17 +1414,56 @@ local function revalidate(self, request, previous)
                 field("qty", previous.source.count, live.count, "qty"),
             }))
         end
-        if live.count - reserved < qty then
+        if route ~= nil then
+            -- The route moves what the player CONFIRMED from this stack and not a
+            -- figure re-chosen inside the click, and the source still keeps its floor
+            -- under everything the route wants.
+            local take = math.floor(tonumber(previous.qty) or 0)
+            if take < 1 then take = math.min(route.remaining, live.count) end
+            local held = endpointCount(api, from, action.itemKey)
+            if take > route.remaining or live.count < take
+                or held - reserved < route.remaining then
+                return refuse("qty_short", diffFor("qty_short", {
+                    field("qty", take, math.max(0, math.min(live.count, held - reserved)),
+                        "qty"),
+                    field("reserved", reserved, reserved, "qty"),
+                }))
+            end
+            qty = take
+        elseif live.count - reserved < qty then
             return refuse("qty_short", diffFor("qty_short", {
                 field("qty", qty, math.max(0, live.count - reserved), "qty"),
                 field("reserved", reserved, reserved, "qty"),
             }))
         end
         source = live
+    elseif route ~= nil then
+        -- No armed slot yet: the route's next stack. `largest` is there whatever
+        -- the route still wants, so a short route refuses with the numbers rather
+        -- than with "not there", and names the reservation.
+        local found, take, largest, held = routeStack(api, from, action.itemKey,
+            route.remaining, reserved)
+        if largest == nil then
+            return refuse("item_absent",
+                diffFor("item_absent", { field("item", action.itemKey, nil, "item") }))
+        end
+        if found == nil then
+            return refuse("qty_short", diffFor("qty_short", {
+                field("qty", route.remaining, math.max(0, held - reserved), "qty"),
+                field("reserved", reserved, reserved, "qty"),
+            }))
+        end
+        if found.locked then
+            return refuse("slot_locked", diffFor("slot_locked", {
+                field("qty", found.count, found.count, "qty"),
+            }))
+        end
+        source, qty = found, take
     else
-        -- No armed slot yet: find the largest stack that can satisfy the move on
-        -- its own. `seen` is the largest matching stack whatever its count, so a
-        -- short stack refuses with the numbers rather than with "not there".
+        -- A rule's move with no armed slot yet: the largest stack that can satisfy
+        -- the move on its own. `seen` is the largest matching stack whatever its
+        -- count, so a short stack refuses with the numbers rather than with "not
+        -- there".
         local found, seen = anchorSlot(api, from, action.itemKey, qty, reserved)
         if found == nil then
             if seen == nil then
@@ -1228,6 +1520,7 @@ local function revalidate(self, request, previous)
         source = source,
         destination = destination,
         split = split,
+        route = route,
     }
 end
 
@@ -1288,6 +1581,10 @@ end
 -- (how many the rule still wants moved along this route, all stacks together), and
 -- NO plan sequence, device or task: it is not a task, and the plan's loop check is
 -- not asked about it because a rule moves an item one way only (Warehouse.lua).
+--
+-- A PLAN record's `qty` is this one stack's, and `requestedQty` and `remaining` are
+-- its task's route: the task's own quantity, and what it still wanted before this
+-- stack (the progress block above).
 function BBB:MovePrepare(request)
     local localKey = type(request) == "table" and request.localKey or nil
     local uid = type(request) == "table" and request.taskUid or request
@@ -1354,6 +1651,10 @@ function BBB:MovePrepare(request)
         deviceRef = state and state.deviceRef or nil,
         itemKey = resolved.itemKey,
         qty = resolved.qty,
+        -- The route this stack belongs to: the task's own quantity, and what it still
+        -- wanted before this stack.
+        requestedQty = resolved.route and resolved.route.total or nil,
+        remaining = resolved.route and resolved.route.remaining or nil,
         reservedQty = resolved.reservedQty,
         from = resolved.action.from,
         to = resolved.action.to,
@@ -1504,6 +1805,23 @@ local function commit(self, prepared)
         return commitRefusal(self, prepared, "adapter_unsupported")
     end
 
+    -- A plan route's stack is held as pending (the progress block above), so the
+    -- running total knows of it whether or not its settle is ever heard. What an
+    -- earlier lost stack did, and both places' counts, are read BEFORE this stack's
+    -- call and written once the drop is made.
+    local landed, pendingStack = nil, nil
+    if planOrigin(prepared) and resolved.route ~= nil then
+        landed = landedBeforeNext(prepared.taskUid, prepared.taskRevision, api,
+            resolved.from, resolved.to, resolved.itemKey)
+        pendingStack = {
+            qty = resolved.qty,
+            source = endpointCount(api, resolved.from, resolved.itemKey),
+            destination = endpointCount(api, resolved.to, resolved.itemKey),
+            bag = resolved.source.bag,
+            slot = resolved.source.slot,
+        }
+    end
+
     planReceipt(self, prepared, "action_attempted", {
         planSequence = prepared.planSequence,
         deviceRef = prepared.deviceRef,
@@ -1588,6 +1906,10 @@ local function commit(self, prepared)
 
     if stuck then
         return commitRefusal(self, prepared, "cursor_stuck")
+    end
+    if pendingStack ~= nil then
+        writeProgress(self, prepared.taskUid, prepared.taskRevision, landed, pendingStack)
+        prepared.pendingStack = pendingStack
     end
     return {
         ok = true,
@@ -1744,9 +2066,10 @@ local function stepRequest(step)
 end
 
 -- What moved between the list the player reviewed and the move the step now
--- prepares, or nil. A rule's step is compared on how many it still WANTS along its
+-- prepares, or nil. Every step is compared on how many it still WANTS along its
 -- route — the reviewed figure less what this run has already moved — because that is
--- the number the player agreed to; a plan step on its own quantity.
+-- the number the player agreed to: a rule's live `want`, and a plan task's quantity
+-- less what has landed (`remaining`; a record without one is a single stack).
 local function stepDrift(step, prepared)
     if prepared.itemKey ~= step.itemKey then
         return diffFor("variant_mismatch", { field("item", step.itemKey, prepared.itemKey, "item") })
@@ -1754,7 +2077,12 @@ local function stepDrift(step, prepared)
     if prepared.from ~= step.from or prepared.to ~= step.to then
         return diffFor("plan_stale")
     end
-    local now = step.localKey ~= nil and prepared.want or prepared.qty
+    local now
+    if step.localKey ~= nil then
+        now = prepared.want
+    else
+        now = prepared.remaining or prepared.qty
+    end
     if now ~= step.remaining then
         return diffFor("qty_short", { field("qty", step.remaining, now, "qty") })
     end
@@ -1841,8 +2169,9 @@ end
 ---
 --- `context.steps` is the list the player REVIEWED, in order: each
 --- `{ key, itemKey, from, to, qty, stacks?, localKey | taskUid }`, where `qty` is how
---- many that row moves in all (a rule's route) or the plan task's own quantity, and
---- `stacks` how many stacks the row said that was (display only).
+--- many that row moves in all: a rule's route, or what a plan task still wants
+--- (`BBB:MoveProgress`), and `stacks` how many stacks the row said that was (display
+--- only).
 --- `context.onResult(answer)` hears the click's own answer (the first stack's
 --- commit), `context.onStep(state)` each stack issued and settled, and
 --- `context.onEnd(state)` the run's end: `status` "done" or "stopped", and a stop's
@@ -1926,10 +2255,9 @@ observeRun = function(self, event)
         local step = run.steps[run.index]
         run.moved = run.moved + moved
         run.stacks = run.stacks + 1
+        -- A rule's route and a plan task's alike run until they want nothing more:
+        -- the site sends a plan task as one route over as many stacks as it takes.
         step.remaining = math.max(0, step.remaining - moved)
-        -- A plan task is one slot and done in one stack; a rule's route runs until it
-        -- wants nothing more.
-        if step.localKey == nil then step.remaining = 0 end
         if step.remaining <= 0 then
             run.completed = run.completed + 1
             run.index = run.index + 1
@@ -2013,8 +2341,28 @@ function BBB:MoveSettleOutcome(prepared)
         payload = { result = outcome, progress = { qty = moved } },
     }
     if outcome == "failed" then details.reasonCode = "interrupted" end
+    -- A plan task's running total, and whether this stack is the one that reached it
+    -- (the progress block above). The wire keeps `progress_qty = max(stored,
+    -- reported)`, so a stack reports the TOTAL after it rather than its own size: two
+    -- stacks of 20 reported as "20" and "20" would leave the site at 20. A record with
+    -- no route (one built before the route existed) completes on its one stack.
+    local reached = outcome == "confirmed"
+    local wanted = math.floor(tonumber(prepared.requestedQty) or 0)
+    if outcome == "confirmed" and planOrigin(prepared) and wanted > 0 then
+        local before, total = recordMoved(self, prepared, moved)
+        reached = before < wanted and total >= wanted
+        prepared.progress = { qty = total, requestedQty = wanted }
+        details.payload.progress.qty = total
+    elseif outcome == "failed" and planOrigin(prepared) then
+        -- Both places read exactly as they did and the client answered: the stack
+        -- never moved, so it no longer counts against its route. An `unknown` keeps
+        -- it pending (the progress block above).
+        dropPending(self, prepared)
+    end
     planReceipt(self, prepared, "action_result_observed", details)
-    if outcome == "confirmed" then
+    -- ONCE, on the stack that reached the task's quantity: a stack short of it is
+    -- progress, and one after it is not a second completion.
+    if reached then
         planReceipt(self, prepared, "task_completed", {
             planSequence = prepared.planSequence,
             deviceRef = prepared.deviceRef,
@@ -2025,6 +2373,28 @@ function BBB:MoveSettleOutcome(prepared)
     settle = nil
     disarmSettle()
     return outcome, detail
+end
+
+--- What a plan move task has moved and what it asks for: `{ qty, requestedQty }`, or
+--- nil for a task the resident plan does not carry. `qty` counts a stack still in
+--- flight or whose settle was lost, as the route itself does. A READ, and the move
+--- list's source for how much of a task is still to move whether or not the bank is
+--- open to prepare against.
+function BBB:MoveProgress(taskUid)
+    if type(taskUid) ~= "string" then return nil end
+    self:MoveEnsureAdapter()
+    local record = taskRecord(self, taskUid)
+    if record == nil then return nil end
+    local requested = nil
+    local action = actionFor(self, taskUid)
+    if type(action) == "table" then requested = wholeCount(action.qty) end
+    if (requested == nil or requested == 0) and type(record.progress) == "table" then
+        requested = wholeCount(record.progress.requestedQty)
+    end
+    return {
+        qty = movedSoFar(taskUid, record.revision, record),
+        requestedQty = requested or 0,
+    }
 end
 
 -- ── The rendered words ──────────────────────────────────────────────────────

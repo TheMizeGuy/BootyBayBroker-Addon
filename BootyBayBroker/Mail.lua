@@ -753,6 +753,10 @@ local function observeInvoice(self, pass, index, sender, subject, attachedMoney,
             bid = readCopper(invoice.bid),
             sender = sender,
             subject = subject,
+            -- The header's expiry, which dates THIS mail: without it a later hand
+            -- purchase of the same stack at the same price read as the one AHBuy
+            -- already booked, and neither lane booked it.
+            daysLeft = rawDaysLeft,
         }) == true
     end
 
@@ -889,7 +893,10 @@ local function resolveInvoiceIdentities(self, pass)
     end
     -- The lowest existing pre-image of (tuple, bucket) this mail may hold, walking the
     -- ordinals up to the first one nothing has ever used: identities are minted in
-    -- ascending order, so a never-used ordinal is where the ones in use end.
+    -- ascending order, so a never-used ordinal is where the ones in use end. That holds
+    -- only while nothing forgets a lower ordinal and keeps a higher one, which is why
+    -- Ledger.lua's seen-set lets a family of identical sales go only as a whole (the
+    -- capture floor and the FIFO bound alike).
     local function firstHoldable(candidate, bucket, needPrevious)
         for occurrence = 1, MAX_INVOICE_OCCURRENCE do
             local preImage = preImageOf(candidate, bucket, occurrence)

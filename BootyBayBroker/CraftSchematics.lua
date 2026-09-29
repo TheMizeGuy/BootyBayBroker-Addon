@@ -357,6 +357,12 @@ local function positiveId(value)
     return n
 end
 
+-- The window's name first, and then the CHILD line's own name where it has one
+-- apart from that. Retail names each expansion child for its expansion ("Khaz Algar
+-- Alchemy" under "Alchemy"), and Professions.lua files the window's recipes on that
+-- child line (`lineIdForWindow`), so the child's name is the one a plan's
+-- `recipe.profession` carries. WoW Forever's children carry the parent's own name
+-- and the base fallback has no parent at all: both answer one name.
 local function modernLine()
     local api = rawget(_G, "C_TradeSkillUI")
     if type(api) ~= "table" then return nil end
@@ -365,7 +371,10 @@ local function modernLine()
         info = BBB.ClientCall(api.GetBaseProfessionInfo)
     end
     if type(info) ~= "table" or not positiveId(info.professionID) then return nil end
-    return lineName(info.parentProfessionName) or lineName(info.professionName)
+    local parent = lineName(info.parentProfessionName)
+    local own = lineName(info.professionName)
+    if parent == nil or own == nil or own == parent then return parent or own, nil end
+    return parent, own
 end
 
 local function tupleLine(getter)
@@ -380,9 +389,51 @@ end
 -- BBB:CraftOpenLine() -> the name of the profession window this client has open, or
 -- nil where no family names one.
 function BBB:CraftOpenLine()
-    return modernLine()
+    return (modernLine())
         or tupleLine(_G.GetTradeSkillLine)
         or tupleLine(_G.GetCraftDisplaySkillLine)
+end
+
+-- BBB:CraftOpenLineNames() -> `CraftOpenLine`'s answer, and the open window's CHILD
+-- line name where a modern client names it apart from the window (nil otherwise).
+-- The local stores key by the first; a plan task names whichever line its recipe
+-- was captured on, so a plan row is on the open window when it names EITHER.
+function BBB:CraftOpenLineNames()
+    local name, child = modernLine()
+    if name ~= nil then return name, child end
+    return tupleLine(_G.GetTradeSkillLine) or tupleLine(_G.GetCraftDisplaySkillLine), nil
+end
+
+-- ── Which containers are carried ────────────────────────────────────────────
+--
+-- A craft consumes what is in the player's bags, so the crafting family's container
+-- walks (Crafting.lua's `BBB:CraftCarried`, CraftAdapter.lua's snapshot) read the
+-- backpack, the equipped bag slots and the reagent bag where the client has one —
+-- derived through Containers.lua's ceilings exactly as Locations.lua's
+-- `carriedContainers` derives its list. A fixed 0..5 read bag 5 on every Classic
+-- client, where it is the FIRST BANK BAG (Containers.lua's bank walk starts at
+-- NUM_BAG_SLOTS + 1 there) and is readable at a banker: a bank bag's stacks passed
+-- the materials condition, its free slots passed the bag-space one, and the client
+-- then refused the craft for a missing reagent.
+--
+-- BBB:CraftCarriedBags() -> the carried container ids, backpack first.
+function BBB:CraftCarriedBags()
+    local containers = BBB.Containers
+    local bags = { 0 }
+    local count = (type(containers) == "table"
+        and containers.bagSlotCount(_G.NUM_BAG_SLOTS)) or 4
+    for index = 1, count do bags[#bags + 1] = index end
+    if type(containers) == "table" and containers.hasReagentBag() then
+        -- THE TYPE at both depths: `Enum` is an ordinary global any addon in the chain
+        -- can assign. An absent or poisoned index takes the slot after the bags, which
+        -- is where every client that has a reagent bag puts it.
+        local enum = _G.Enum
+        local bagIndex = type(enum) == "table" and enum.BagIndex or nil
+        local published = type(bagIndex) == "table"
+            and containers.containerIndex(bagIndex.ReagentBag) or nil
+        bags[#bags + 1] = published or (count + 1)
+    end
+    return bags
 end
 
 -- ── One row ─────────────────────────────────────────────────────────────────
@@ -455,12 +506,30 @@ local function readLegacyReagents(row, index)
     end
 end
 
+-- What a legacy list row makes, from the list's own answers. MoP Classic lists
+-- enchants in this window: a row with a verb ("Enchant") and no product link is cast
+-- on gear chosen after it, and a row with neither is a product the client did not
+-- name — two different sentences, so two different words. ONE rule for the walk the
+-- menu and the store read and for the overlay's own reader, so a row the overlay
+-- prices as an enchant is never offered a craft press or stored as a recipe.
+local function legacyProduces(row, altVerb)
+    if type(altVerb) == "string" and altVerb ~= "" then row.altVerb = altVerb end
+    if row.resultItemId then
+        row.produces = "item"
+    elseif row.altVerb then
+        row.produces = "target"
+    else
+        row.produces = "unknown"
+    end
+end
+
 local function readLegacyRows(result, ceiling, first)
     local count = readCount(BBB.ClientCall(_G.GetNumTradeSkills))
     if not count then return end
     if count > first + ceiling - 1 then count = first + ceiling - 1 end
     for index = first, count do
-        local ok, name, skillType = BBB.ClientCallAll(_G.GetTradeSkillInfo, index)
+        local ok, name, skillType, _, expanded, altVerb =
+            BBB.ClientCallAll(_G.GetTradeSkillInfo, index)
         if not ok or type(name) ~= "string" or name == "" then
             bump(result, "unreadable")
         elseif skillType == "header" or skillType == "subheader" then
@@ -469,6 +538,14 @@ local function readLegacyRows(result, ceiling, first)
             -- the headers, so the walk's partition of the window keeps one counter
             -- per kind of index a pager has to account for.
             bump(result, "header")
+            -- A SHUT category hides its recipes from the list, which no filter read
+            -- reports, so the walk says it met one (`collapsedHeaders`, outside the
+            -- partition above: it counts headers already counted). An expansion flag
+            -- the client did not answer is not an open one — CraftQueue.lua's
+            -- `noteCollapsed` reads the flag the same way.
+            if expanded == false or expanded == nil or expanded == 0 then
+                result.collapsedHeaders = (result.collapsedHeaders or 0) + 1
+            end
         else
             local row = { index = index, name = name, family = "legacy", learned = true }
             local madeOk, minMade = BBB.ClientCallAll(_G.GetTradeSkillNumMade, index)
@@ -479,6 +556,7 @@ local function readLegacyRows(result, ceiling, first)
             -- never values it as one (the overlay's own reader says the same), because
             -- a five-flask recipe valued as one flask shows a wrong profit.
             if row.resultQty == nil and row.resultItemId ~= nil then row.qtyUnknown = true end
+            legacyProduces(row, altVerb)
             row.recipeID =
                 spellIdFromLink(BBB.ClientCall(_G.GetTradeSkillRecipeLink, index))
             readLegacyReagents(row, index)
@@ -841,7 +919,9 @@ end
 --            `family` forces one (the enchanting window is its own sweep),
 --            `sawListUpdate` passes the list-settled signal the sweep watches for.
 --   result   family, diagnostic, rows (every row read, headers excluded), read,
---            stored, evicted, truncated, and a `skipped` count per refusal reason.
+--            stored, evicted, truncated, and a `skipped` count per refusal reason;
+--            a legacy walk adds `collapsedHeaders`, how many of its headers were
+--            shut, where it met any.
 --
 -- The store is written for every row whose key is one of the two travelling tiers
 -- and whose material list is complete. Everything else still comes back in `rows`,
@@ -1000,17 +1080,7 @@ local function readLegacyRecipe(index)
     if row.resultQty == nil then row.qtyUnknown = true end
     row.resultItemId = itemIdFromLink(BBB.ClientCall(_G.GetTradeSkillItemLink, at))
     row.recipeID = spellIdFromLink(BBB.ClientCall(_G.GetTradeSkillRecipeLink, at))
-    -- MoP Classic lists enchants in this window: a row with a verb and no item link
-    -- is cast on something, and a row with neither is a product the client did not
-    -- name — two different sentences, so two different words.
-    if type(altVerb) == "string" and altVerb ~= "" then row.altVerb = altVerb end
-    if row.resultItemId then
-        row.produces = "item"
-    elseif row.altVerb then
-        row.produces = "target"
-    else
-        row.produces = "unknown"
-    end
+    legacyProduces(row, altVerb)
     readLegacyReagents(row, at)
     assignKey(row)
     return recordFrom(row, at)
@@ -1124,6 +1194,36 @@ function BBB:CraftReadRecipe(family, ref, opts)
     local ok, record, reason = pcall(reader, ref, opts)
     if not ok then return nil, "unreadable" end
     return record, reason
+end
+
+--- Whether the recipe at a family's address is CAST ON A TARGET rather than made:
+--- an enchant, which a craft call puts on the cursor for the player's gear. The
+--- click-time half of the classification the walk and the readers above make
+--- (`legacyProduces`, `modernKind`), read with only the two client calls each family
+--- needs, so the craft adapter can refuse one inside the click (spec 05 §9.7). False
+--- where the client answers nothing: an unreadable row is refused by the conditions
+--- that read it.
+function BBB:CraftTargetBound(family, ref)
+    if family == "legacy" then
+        local at = positiveId(ref)
+        if not at then return false end
+        local ok, name, _, _, _, altVerb = BBB.ClientCallAll(_G.GetTradeSkillInfo, at)
+        if not ok or type(name) ~= "string" or name == "" then return false end
+        local row = {
+            resultItemId = itemIdFromLink(BBB.ClientCall(_G.GetTradeSkillItemLink, at)),
+        }
+        legacyProduces(row, altVerb)
+        return row.produces == "target"
+    elseif family == "modern" then
+        local api = rawget(_G, "C_TradeSkillUI")
+        local id = readSpellId(ref)
+        if type(api) ~= "table" or not id then return false end
+        local info = BBB.ClientCall(api.GetRecipeInfo, id)
+        if type(info) ~= "table" then return false end
+        local schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
+        return modernKind(info, schematic) == "target"
+    end
+    return false
 end
 
 -- ── Accessors ───────────────────────────────────────────────────────────────
