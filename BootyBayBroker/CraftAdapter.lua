@@ -1679,8 +1679,9 @@ end
 -- that reported the casts and no bag change, or a craft whose result never lands in
 -- a bag) the plan's own declared yield stands in for the casts we DID observe: a lot
 -- with no size is a cost basis with nothing to divide by, and zero would be a claim
--- that the craft produced nothing.
-local function observedOutput(row, after)
+-- that the craft produced nothing. `crafts` is what the batch settled on: a batch the
+-- game stopped part-way declares the yield of the casts it made, never of the batch.
+local function observedOutput(row, after, crafts)
     local ceiling = row.casts * row.outputQtyPerCraft
     if row.outputItemId ~= nil then
         local before = row.snapshot.byId[row.outputItemId] or 0
@@ -1691,7 +1692,7 @@ local function observedOutput(row, after)
             return gained
         end
     end
-    return ceiling
+    return crafts * row.outputQtyPerCraft
 end
 
 -- Close the observation window and record what happened. Idempotent: a second call
@@ -1779,7 +1780,7 @@ function BBB:CraftSettle()
             basis = "client_event",
             crafts = crafts,
             outputItemId = row.outputItemId,
-            outputQty = observedOutput(row, after),
+            outputQty = observedOutput(row, after, crafts),
             recipeName = row.recipeName,
             recipeSpellId = row.spellId,
         })
@@ -1874,7 +1875,12 @@ local function onObserveEvent(_, event, a1, a2, a3)
         -- the end of the frame — settling on the first would read half a diff.
         if event == "BAG_UPDATE_DELAYED" then
             pending.bagRounds = (pending.bagRounds or 0) + 1
-            if pending.completed >= pending.casts then BBB:CraftSettle() end
+            -- A batch the client stopped short of its count (`stopped`, below)
+            -- settles once the bags have settled once per cast it reported.
+            if pending.completed >= pending.casts
+                or (pending.stopped and pending.bagRounds >= pending.completed) then
+                BBB:CraftSettle()
+            end
         end
         return
     end
@@ -1910,6 +1916,20 @@ local function onObserveEvent(_, event, a1, a2, a3)
     end
     if event == "UPDATE_TRADESKILL_CAST_STOPPED" then
         pending.sawSignal = true
+        -- THE END OF EVERY MODERN BATCH, not only an interruption: Blizzard's own
+        -- crafting page takes its cast bar down on this event (`Cleanup`, live and
+        -- forever branches), and the client fires it in the frame of the last cast,
+        -- before that cast's product reaches the bags. Settled here, a WoW Forever
+        -- batch diffed the bags one lot short and booked a `craft_observed` row with
+        -- fewer items than it made. So a stop behind a reported cast only marks the
+        -- batch as ending: the bag update after it settles it (`onObserveEvent`'s
+        -- first branch), as does a cast the client reports after the stop, with the
+        -- read-time deadline as the backstop. A stop before any cast is still the
+        -- cancelled batch it always was.
+        if pending.completed > 0 then
+            pending.stopped = true
+            return
+        end
         pending.interrupted = true
         BBB:CraftSettle()
         return

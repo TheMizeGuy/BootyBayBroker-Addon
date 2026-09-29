@@ -104,10 +104,29 @@ local WINDOW_SOON_SECONDS = 30 * 60
 -- because this is the guard whose whole job is deciding the age is unstateable: an
 -- "unknown" coming back from a total ScanAgeText is still a row that reads as a
 -- fault.
+--
+-- IT ALSO NOTES WHEN THE AGE IT STATES WILL READ DIFFERENTLY (`noteWordsChange`), for
+-- the one surface that is not rebuilt on every hover (see `armRefWords`). The ladder
+-- that owns the words answers that (`ScanAgeChangesAt`, beside `ScanAgeText`), so
+-- this file never restates where the rungs are. Noting every minute instead was
+-- never late, but it rebuilt a window reading "20h ago" sixty times an hour, each
+-- rebuild re-running every addon's item hook, to say the same thing.
+local wordsChangeAt = nil  -- the earliest such instant the draw in progress noted
+
+local function noteWordsChange(at)
+    if type(at) ~= "number" or at ~= at then return end
+    if wordsChangeAt == nil or at < wordsChangeAt then wordsChangeAt = at end
+end
+
 local function priceAge(stamp, now)
     if type(BBB.ScanAgeText) ~= "function" then return nil end
     if type(stamp) ~= "number" or stamp ~= stamp then return nil end
-    if stamp <= 0 or stamp > now then return nil end
+    if stamp <= 0 then return nil end
+    -- Noted before the future-stamp refusal: a stamp ahead of the clock becomes
+    -- stateable at its own instant (the ladder answers that instant), and a row that
+    -- fell back to another stamp meanwhile reads differently from then on.
+    if type(BBB.ScanAgeChangesAt) == "function" then noteWordsChange(BBB:ScanAgeChangesAt(stamp)) end
+    if stamp > now then return nil end
     return BBB:ScanAgeText(stamp)
 end
 
@@ -133,12 +152,31 @@ end
 -- (`PriceSurfaceExpiresAt`, the deadline the bag line retracts at); an open-ended
 -- surface has no close and arms nothing. At most one per tooltip, stood down by a
 -- clear, a hide or the next fill.
+--
+-- KEPT UNTIL IT FIRES, and a refill re-arms by REUSING it, as Bags.lua reuses its own.
+-- C_Timer.After cannot be cancelled, and the window is now refilled every time its
+-- words change (armRefWords) — once a minute through a countdown — so a fresh callback
+-- per refill would leave one pending per refill until the close. A refill whose close
+-- is the same or later revives the pending one (which wakes first, and whose refill
+-- re-arms for whatever close then holds); only an EARLIER close arms another.
 local activeRefRetraction = {}
 
 local function stopRefRetraction(tooltip)
     local state = activeRefRetraction[tooltip]
     if state then state.live = false end
-    activeRefRetraction[tooltip] = nil
+end
+
+-- THE PINNED ITEM WINDOW'S WORDS. The retraction above refilled it at the close and
+-- never before, so its metadata row said what was true at the fill for up to the
+-- whole window: "updated just now" over a price nearly three hours old, a countdown
+-- stuck at the minute it was filled in. So a priced fill also arms ONE refill at the
+-- next instant a row's words change (`noteWordsChange`), kept and reused exactly like
+-- the retraction. A continuous row is not in it: its own ticker edits it in place.
+local activeRefWords = {}
+
+local function stopRefWords(tooltip)
+    local state = activeRefWords[tooltip]
+    if state then state.live = false end
 end
 
 -- Patch 12 can mark an otherwise string-shaped value secret. `type(link) ==
@@ -230,24 +268,52 @@ local function showsVariantOf(tooltip, itemId)
     return parsed and variant == true
 end
 
--- The retraction's own work: re-fill the pinned window from its own link, which
--- re-runs the item hook and draws whatever the sources answer NOW (no price row once
--- the window has closed). Only while the window is still up and still showing the
--- item that was priced — a window the player closed or re-used is left alone. A
--- client with no refill route loses the window rather than keeping a figure its
--- window has closed on.
-local function retractRefPrice(state)
-    local tooltip = state.tooltip
+-- Re-fill the pinned window from its own link, which re-runs the item hook and draws
+-- whatever the sources answer NOW. Only while the window is still up and still showing
+-- `itemId` (any item, when nil) — a window the player closed or re-used is left alone,
+-- and nil says so. Otherwise answers whether the refill ran.
+local function refillPinned(tooltip, itemId)
     local shown = tooltip and tooltip.IsShown
     local okShown, isShown = false, false
     if type(shown) == "function" then okShown, isShown = pcall(shown, tooltip) end
-    if not okShown or not isShown or displayedItemId(tooltip) ~= state.itemId then return end
+    if not okShown or not isShown then return nil end
+    local displayed = displayedItemId(tooltip)
+    if displayed == nil or (itemId ~= nil and displayed ~= itemId) then return nil end
     local okItem, _, link = false, nil, nil
     if type(tooltip.GetItem) == "function" then okItem, _, link = pcall(tooltip.GetItem, tooltip) end
     link = okItem and readableString(link) or nil
     local refill = tooltip.SetHyperlink
-    if link and type(refill) == "function" and pcall(refill, tooltip, link) then return end
+    return link ~= nil and type(refill) == "function" and pcall(refill, tooltip, link)
+end
+
+-- The retraction's own work: the refill above, which draws no price row once the
+-- window has closed. A client with no refill route loses the window rather than
+-- keeping a figure its window has closed on.
+local function retractRefPrice(state)
+    local tooltip = state.tooltip
+    if refillPinned(tooltip, state.itemId) ~= false then return end
     if type(tooltip.Hide) == "function" then pcall(tooltip.Hide, tooltip) end
+end
+
+-- The pinned window when a SOURCE changed under it rather than a deadline passing:
+-- Bags.lua's OnScanSnapshotChanged forwards the player's own sweep being adopted,
+-- withdrawn or re-keyed. A hover tooltip reads the new sweep on its next hover; this
+-- window was filled once, and kept the old sweep's figure (on WoW Forever, whose
+-- sources have no deadline, for as long as it stayed up). A trigger that mints
+-- nothing: the refill goes through the item hook. Deferred to the next frame and
+-- coalesced, like the bag line's, and queued only while the window shows an item.
+local pinnedRefillPending = false
+
+function BBB:RefreshPinnedItemWindow()
+    if pinnedRefillPending then return end
+    local tooltip = rawget(_G, "ItemRefTooltip")
+    if type(tooltip) ~= "table" or type(tooltip.IsShown) ~= "function" then return end
+    local okShown, isShown = pcall(tooltip.IsShown, tooltip)
+    if not okShown or not isShown or displayedItemId(tooltip) == nil then return end
+    pinnedRefillPending = BBB.ClientAfter(0, function()
+        pinnedRefillPending = false
+        refillPinned(tooltip, nil)
+    end)
 end
 
 local function armRefRetraction(tooltip, itemId)
@@ -259,15 +325,49 @@ local function armRefRetraction(tooltip, itemId)
     if type(now) ~= "number" then return end
     local delay = deadline - now
     if delay ~= delay or delay <= 0 then return end
-    local state = { tooltip = tooltip, itemId = itemId, live = true }
+    local pending = activeRefRetraction[tooltip]
+    if pending and pending.deadline <= deadline then
+        pending.live, pending.itemId = true, itemId
+        return
+    end
+    local state = { tooltip = tooltip, itemId = itemId, deadline = deadline, live = true }
     if BBB.ClientAfter(delay, function()
-        if not state.live then return end
+        -- Spent whether or not it was live, so no later fill revives a fired callback.
         if activeRefRetraction[tooltip] == state then activeRefRetraction[tooltip] = nil end
+        if not state.live then return end
         state.live = false
         retractRefPrice(state)
     end) then
         stopRefRetraction(tooltip)
         activeRefRetraction[tooltip] = state
+    end
+end
+
+-- Arm the refill at the next instant the words just drawn change (`wordsChangeAt`),
+-- on the pinned window only. It refills and nothing else: a client with no refill
+-- route keeps the window, whose price is still open, and the retraction still takes
+-- it down at the close.
+local function armRefWords(tooltip, itemId)
+    local at = wordsChangeAt
+    if at == nil or tooltip == nil or tooltip ~= rawget(_G, "ItemRefTooltip") then return end
+    local now = BBB:ServerNow()
+    if type(now) ~= "number" then return end
+    local delay = at - now
+    if delay ~= delay or delay <= 0 then return end
+    local pending = activeRefWords[tooltip]
+    if pending and pending.at <= at then
+        pending.live, pending.itemId = true, itemId
+        return
+    end
+    local state = { tooltip = tooltip, itemId = itemId, at = at, live = true }
+    if BBB.ClientAfter(delay, function()
+        if activeRefWords[tooltip] == state then activeRefWords[tooltip] = nil end
+        if not state.live then return end
+        state.live = false
+        refillPinned(state.tooltip, state.itemId)
+    end) then
+        stopRefWords(tooltip)
+        activeRefWords[tooltip] = state
     end
 end
 
@@ -496,8 +596,15 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
     -- A CONTINUOUS sweep (WoW Forever) has no end at all, so it outlives every
     -- delivered close: `scanEndsAt` is nil there, and the comparison alone read that
     -- as "no scan" and counted down to a close after which the sweep kept drawing.
-    local outlivesTheClose = scanContinuous
-        or (type(scanEndsAt) == "number" and scanEndsAt > expiresAt)
+    --
+    -- AND ONLY FOR AN ITEM THE SWEEP HOLDS. The window outliving the close says the
+    -- SOURCE stays open, not that it prices this item: a partial sweep is the ordinary
+    -- case, and an item it never listed is priced by the delivery alone, so its rows
+    -- really do go at the close. Asked only inside the countdown band, the one place
+    -- the answer changes the row, so a hover outside it pays no second read.
+    local outlivesTheClose = remaining < WINDOW_SOON_SECONDS
+        and (scanContinuous or (type(scanEndsAt) == "number" and scanEndsAt > expiresAt))
+        and type(BBB.ScanPriceFor) == "function" and BBB:ScanPriceFor(itemId) ~= nil
     if remaining >= WINDOW_SOON_SECONDS or outlivesTheClose then
         -- Too much window left for a countdown to be a warning, or a close the
         -- surface does not take, so the row is the age alone — at whatever rung the
@@ -505,12 +612,21 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
         -- the age floor this used to enforce needed arithmetic on a raw disk cell,
         -- and dropping it also dropped the last place in this file where a stamp was
         -- touched outside priceAge's guard.
+        --
+        -- The row's words next change where the countdown band begins, if not before:
+        -- the first whole second (the server clock's unit) with LESS than half an hour
+        -- left. Exactly half an hour left still draws this form, so noting that
+        -- instant woke a refill which noted it again, now due, and armed nothing.
+        if remaining >= WINDOW_SOON_SECONDS then
+            noteWordsChange(math.floor(expiresAt - WINDOW_SOON_SECONDS) + 1)
+        end
         if not age then return end
         tooltip:AddLine(BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age),
             0.6, 0.6, 0.6)
         return
     end
-    -- The second resolution of the draw, and the only one: it buys the phrasing
+    -- The second resolution of the draw (the sweep's own read above is the only
+    -- other, and only where a sweep outlives the close): it buys the phrasing
     -- from the subsystem that owns it rather than duplicating the rounding rules
     -- here, and it is paid on the last half hour of a window rather than on every
     -- hover.
@@ -531,6 +647,11 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
         text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON", "window closes in %s", left)
     end
     tooltip:AddLine(text, 0.6, 0.6, 0.6)
+    -- The countdown reads in whole minutes rounded UP (Bridge's remainingText), so it
+    -- next changes when the remainder falls to the minute below; "1m" runs to the
+    -- close, which the retraction owns.
+    local minutesLeft = math.ceil(remaining / 60)
+    if minutesLeft > 1 then noteWordsChange(expiresAt - 60 * (minutesLeft - 1)) end
 end
 
 -- Set the first time a price row is actually DRAWN this session, cleared by the
@@ -937,9 +1058,12 @@ local function addPriceLine(tooltip, itemId, slotOf)
     if not itemId then return end
     -- A modern tooltip can be re-filled with a different item without a legacy
     -- OnTooltipCleared dispatch. Stop any prior exact-age callback and pinned-window
-    -- retraction before deciding whether this fill has a price row of its own.
+    -- retraction and refresh before deciding whether this fill has a price row of its
+    -- own, and start this draw's own note of when its words change.
     stopItemAge(tooltip)
     stopRefRetraction(tooltip)
+    stopRefWords(tooltip)
+    wordsChangeAt = nil
     -- KILL SWITCH (Constants.lua). Read at CALL time, never captured at load, so
     -- a client that throws it stops drawing on the next hover. It grants nothing:
     -- the resolution below answers nil unless the desktop delivered this realm's
@@ -1059,6 +1183,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
     if type(tooltip.Show) == "function" then tooltip:Show() end
     if itemAge then armItemAge(itemAge) end
     armRefRetraction(tooltip, itemId)
+    armRefWords(tooltip, itemId)
 end
 
 -- Capture the item's public id→name mapping for the desktop price-lookup name
@@ -1121,12 +1246,14 @@ end
 local function onTooltipCleared(self)
     stopItemAge(self)
     stopRefRetraction(self)
+    stopRefWords(self)
     self.bbbPricedItem = nil
 end
 
 local function onTooltipHidden(self)
     stopItemAge(self)
     stopRefRetraction(self)
+    stopRefWords(self)
 end
 
 local function hookTooltipLifecycle(tooltip)

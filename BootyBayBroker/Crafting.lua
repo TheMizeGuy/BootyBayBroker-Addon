@@ -2883,7 +2883,17 @@ end
 -- the figure fields the list binds. A row the client could not count carries none.
 local function attachMath(self, row, memo)
     if memo == nil or not callable(self.CraftRowMath) or not row.readable then return end
-    local ok, result = pcall(self.CraftRowMath, self, mathInput(row), memo)
+    local input = mathInput(row)
+    -- AN ENCHANT HAS NOTHING TO SELL. A Retail schematic types one while its output
+    -- names the vellum scroll, and the walk leaves such a row unclassified (it stays
+    -- in the schematic store), so the row is asked the question its press stands down
+    -- on (`CraftRowTargetBound`, condition 7): cost only, as the profession-window
+    -- overlay prices the same recipe.
+    if input.outputItemId ~= nil and row.produces ~= "item" and row.family ~= "legacy"
+        and row.family ~= "craft" and self:CraftRowTargetBound(row) then
+        input.outputItemId = nil
+    end
+    local ok, result = pcall(self.CraftRowMath, self, input, memo)
     if ok and type(result) == "table" then
         row.math = result
         row.cost = result.cost
@@ -5362,11 +5372,19 @@ end
 
 --- Whether a row's recipe is cast on a target (an enchant) rather than made — the
 --- adapter's condition 7, read before any press. The walk's own `produces` answers
---- first; otherwise the adapter's reading of the write family. False where neither
---- can say.
+--- first, then the character's recipe index, which keeps what the walk read of the
+--- recipe (CraftQueue.lua `BBB:CraftKnownOnTarget`): the client answers a Retail
+--- recipe's type only while its profession is the loaded window, and a stored row is
+--- read after another window opened or a /reload. Otherwise the adapter's reading of
+--- the write family. False where none can say.
 function BBB:CraftRowTargetBound(row)
     if type(row) ~= "table" then return false end
     if row.produces == "target" then return true end
+    if tonumber(row.spellId) ~= nil and callable(self.CraftKnownOnTarget) then
+        local ok, known = pcall(self.CraftKnownOnTarget, self,
+            ("s:%d"):format(tonumber(row.spellId)))
+        if ok and known == true then return true end
+    end
     if not callable(self.CraftCastsOnTarget) then return false end
     local ok, bound = pcall(self.CraftCastsOnTarget, self, row.spellId, row.outputItemId)
     return ok and bound == true

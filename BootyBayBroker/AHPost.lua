@@ -20,22 +20,36 @@
 --     the CLIENT's own tables. The hours are never written down here: our two
 --     sources conflict (2/8/24 against 12/24/48) and either one hard-coded would be
 --     wrong on the other client.
---   * WHAT UNIT is each money argument in? Three calls, three answers:
+--   * WHAT UNIT is each money argument in? Three calls, two answers:
 --
 --       PostAuction(minBid, buyout, runTime, stackSize, numStacks, ack)
 --           buyout is the STACK TOTAL                                       [D]
 --       C_AuctionHouse.PostItem(item, duration, quantity, bid, buyout)
---           buyout is the PER-AUCTION TOTAL                                 [H]
+--           bid and buyout are PER ITEM; `quantity` items become that many
+--           auctions of one; this lane passes NO bid                        [D]
 --       C_AuctionHouse.PostCommodity(item, duration, quantity, unitPrice)
---           unitPrice is PER UNIT — the only self-describing one            [D]
+--           unitPrice is PER UNIT                                           [D]
 --
 --     The legacy row is settled by Blizzard's own Classic auction UI, whose
 --     `GetPrices` multiplies the per-unit input by the stack size before both
 --     `GetAuctionDeposit` and `PostAuction` (Blizzard_AuctionUI, every Classic
---     branch). The error is silent in both directions: a 20-stack post at one
---     twentieth of the confirmed price, or at twenty times it, and the owned-list
---     diff recognises neither, because it compares against the same wrong figure.
---     Checklist row A0 is what converts the remaining hypothesis.
+--     branch). The item row by Blizzard's own item sell frame
+--     (Blizzard_AuctionHouseItemSellFrame.lua, identical on wow-ui-source `forever`
+--     1.60.1, `live` 12.1.0 and `classic` 5.5.4): `GetPostDetails` hands `PostItem`
+--     `self:GetQuantity()` and `GetPrice`'s `self.PriceInput:GetAmount()`,
+--     `GetTotalPrice` is `self:GetQuantity() * (buyoutPrice or bidPrice or 0)`, and a
+--     quantity above one is listed through `AUCTION_MULTISELL_START(numRepetitions)`,
+--     `AUCTION_MULTISELL_UPDATE(createdCount, totalToCreate)` and, where it stops part
+--     way, `AUCTION_MULTISELL_FAILURE`. Its bid is nil unless the player opened the
+--     bid box (`GetPrice`), and `CanPostItem` refuses a buyout at or below the bid, so
+--     buyout-only posting (spec 03 §13) is a nil bid on this house. The commodity row
+--     by its commodities sell frame, whose `GetPostDetails` hands `PostCommodity`
+--     `self:GetUnitPrice()` and whose total is `GetQuantity() * GetUnitPrice()`.
+--     The error is silent in both directions: a 20-stack post at one twentieth of
+--     the confirmed price, or at twenty times it, and the owned-list diff recognises
+--     neither, because it compares against the same wrong figure — which is how an
+--     item post of five went out at five times its price per item while this row
+--     read "PER-AUCTION TOTAL [H]".
 --
 -- WHY THE CLICK BINDING LIVES HERE. This file names `PickupContainerItem` and
 -- `SplitContainerItem` — the calls that move a player's own items — and the
@@ -523,10 +537,12 @@ end
 -- post the commit refused `qty_short` over bags that hold plenty. Still deterministic
 -- — the lowest such slot — and bags with no slot that large anchor on the first match
 -- as before. A soulbound copy is in neither the anchor nor the total (containerReader).
+-- The answer also carries the LARGEST matching slot, which is the most one legacy
+-- post can stage (legacyStackLimit).
 local function anchorSlot(itemId, variant, want)
     local reader = containerReader()
     if not reader then return nil, "item_absent" end
-    local total, anchor, anchorCount = 0, nil, nil
+    local total, anchor, anchorCount, largest = 0, nil, nil, 0
     local fit, fitCount = nil, nil
     local need = positiveInt(want)
     local unreadable = false
@@ -541,6 +557,7 @@ local function anchorSlot(itemId, variant, want)
                         unreadable = true
                     elseif slotVariant == variant then
                         total = total + count
+                        if count > largest then largest = count end
                         if not anchor then
                             anchor = { bag = bag, slot = slot }
                             anchorCount = count
@@ -561,6 +578,7 @@ local function anchorSlot(itemId, variant, want)
     if fit then anchor, anchorCount = fit, fitCount end
     anchor.count = anchorCount
     anchor.total = total
+    anchor.largest = largest
     return anchor
 end
 
@@ -661,8 +679,9 @@ end
 
 --- `commodity`, `item`, or nil plus `client_refused`. Derived LIVE and never from
 --- the plan, and a raise is treated exactly as absence — the answer selects between
---- two different money semantics, so a guess here posts at `stackSize` times the
---- confirmed price or at one `stackSize`th of it.
+--- two different calls and two different listings (one listing of the whole
+--- quantity, or that many auctions of one item), so a guess here posts through the
+--- call the client does not take for this item, or lists a shape nobody confirmed.
 ---
 --- Two readers of one fact, and a DISAGREEMENT between them is a refusal:
 --- `GetItemCommodityStatus` takes the `ItemLocation` of a slot the player holds
@@ -1285,9 +1304,39 @@ local function commit(prepared)
         prepared.depositCopper = deposit
         prepared.depositState = deposit and "known" or (depositReason or "unknown")
         if fundsShort(deposit, 1) then
+            -- The third place a refusal can leave the bags changed: on the split branch
+            -- the stack is already split, and `CancelSell` hands the portion back as a
+            -- stack of its own. So the refusal names the split and makes the same ONE
+            -- best-effort drop-back the other two make, written out here for the same
+            -- movement-guard reason.
             guarded(_G.CancelSell)
+            local remerge
+            if splitStranded then
+                remerge = "not_needed"
+                local held = select(2, guarded(_G.GetCursorInfo))
+                if held ~= nil then
+                    local pickupBack
+                    local back = _G.C_Container
+                    if type(back) == "table" and callable(back.PickupContainerItem) then
+                        pickupBack = back.PickupContainerItem
+                    else
+                        pickupBack = _G.PickupContainerItem
+                    end
+                    if callable(pickupBack) then
+                        guarded(pickupBack, prepared.bag, prepared.slot)
+                        remerge = "attempted"
+                    else
+                        remerge = "unavailable"
+                    end
+                end
+            end
             guarded(_G.ClearCursor)
-            return commitRefusal(prepared, "insufficient_funds")
+            return commitRefusal(prepared, "insufficient_funds", {
+                stagedSplit = splitStranded,
+                sentence = splitStranded
+                    and withSplitNote(BBB:AHPostRefusalText("insufficient_funds")) or nil,
+                remerge = remerge,
+            })
         end
 
         -- Step 7. THE call. `warningAcknowledged` is passed FALSE: it is a
@@ -1406,15 +1455,26 @@ local function commit(prepared)
     -- The call's arguments, held as ONE tuple: if the client answers
     -- `needsConfirmation`, the second press has to hand `ConfirmPost*` exactly these
     -- (Blizzard's own sell frames cache them and replay them with `SafeUnpack`).
+    -- BOTH modern calls take a price PER UNIT, and passing a total here lists every
+    -- unit at `quantity` times the confirmed price. `unitPrice` names itself; the
+    -- item call's `buyout` is the price of ONE item, because Blizzard's own item sell
+    -- frame hands `PostItem` the price typed per item beside the quantity and lists a
+    -- quantity above one as that many auctions (the header's table).
+    --
+    -- And the item call gets NO bid. The lane posts buyout-only (spec 03 §13: the plan
+    -- ships `unitBidCopper` null and the lane resolves one price), which is what
+    -- Blizzard's own frame sends with its bid box closed. A bid equal to the buyout is
+    -- a listing `CanPostItem` would refuse, and the owned list then carries it as the
+    -- auction's bid: the collector uploaded every listing this lane made as "has a
+    -- bid" at its own buyout. The legacy `PostAuction` above keeps its `minBid`, which
+    -- that call requires.
     local tuple
     if prepared.commodity then
-        -- The only per-unit money field in the family: passing a stack total here
-        -- posts at `quantity` times the confirmed price.
         tuple = { n = 4, handle, prepared.durationIndex, prepared.quantity,
             prepared.unitCopper }
     else
-        local buyout = prepared.unitCopper * prepared.quantity
-        tuple = { n = 5, handle, prepared.durationIndex, prepared.quantity, buyout, buyout }
+        tuple = { n = 5, handle, prepared.durationIndex, prepared.quantity,
+            nil, prepared.unitCopper }
     end
     local called, answered = pcall(surface.post, unpack(tuple, 1, tuple.n))
     local verdict = refusalVerdict(token)
@@ -1774,7 +1834,16 @@ local ROW_TEXT = {
 --- The player-facing sentence for a row's refusal, wherever its word came from.
 --- Nil for a token outside every set, because a surface that rendered `qty_short`
 --- is a surface nobody proof-read.
-function BBB:AHPostRowText(reason)
+---
+--- `row`, where given, is the row the word is about: a plan row the choke refused at a
+--- neutral house carries the wire's `wrong_realm` (the one word the receipt lane can
+--- store) and `neutralHouse`, and it is on the task's own realm and faction, so it
+--- says the house is neutral rather than that it belongs to another realm.
+function BBB:AHPostRowText(reason, row)
+    if reason == "wrong_realm" and type(row) == "table" and row.neutralHouse == true
+        and callable(self.WorkflowNeutralHouseText) then
+        return self:WorkflowNeutralHouseText()
+    end
     local own = self:AHPostRefusalText(reason)
     if own then return own end
     local entry = type(reason) == "string" and ROW_TEXT[reason] or nil
@@ -1854,6 +1923,21 @@ local postCalls = 0
 -- stamped with (OnAHPostShow): a read stamped before it is an earlier visit's, and the
 -- posting cap is never measured against one (listedQuantity).
 local visitStartedAt = nil
+-- The owned reads this lane has been told were stored (OnAHPostOwnedRefreshed), in
+-- order: a row's own post holds its cap until a read counted after the post lands
+-- (capLeft). `inCall` is true while one of our post calls is out, and a read the client
+-- hands over inside that call is not counted: nothing orders it after the listings it
+-- would have to name, so the holds wait for the next read instead.
+local ownedReads = { seq = 0, inCall = false }
+-- A post whose window closed while the client's multisell for it was still counting
+-- (settleAttempt's `unfinished`): its own events are followed to the end the client
+-- names (observeTail), and the lane posts nothing meanwhile (multisellListing).
+local multisellTail = nil
+-- The settled multisold posts with auctions the stored owned read does not show yet,
+-- each carrying how many (`unshownCount`) and the read it was measured at
+-- (`unshownSeq`). A later post of the same listing counts them as another post's
+-- (unshownOf), because the read its press measures from cannot.
+local unshownPosts = {}
 -- What each plan task was SEEN to list, at one revision: `uid@revision` ->
 -- `{ qty, completed, at }`, the running total its results report as progress
 -- (settleAttempt). The saved store holds it (tallyRows); this table stands in only
@@ -2217,13 +2301,35 @@ end
 -- row has taken one — and NEVER more than the row has left: the last stack of a task
 -- that listed part of itself on a reduced post is the part still owed, and a commodity
 -- lists its remainder in one. `AHPostConfirm`'s check 6 caps the press it prepares to
--- this same figure, so the bar, the deposit read and the post say one number.
+-- this same figure, so the bar, the deposit read and the post say one number. On the
+-- legacy house a task-list row's stack is also held to what one bag slot can stage
+-- (`row.stackLimit`, legacyStackLimit), which check 6 applies the same way.
 local function pressQuantity(row)
     local left = leftQuantity(row)
     if row.commodity == true then return left end
     local size = positiveInt(row.stackSize) or 0
+    local limit = positiveInt(row.stackLimit)
+    if limit and size > limit then size = limit end
     if size > left then size = left end
     return size
+end
+
+-- The shape one press on a task-list row's ITEM path posts, as `stackSize, numStacks`:
+-- the task's own stack no larger than what the row still owes (`wanted`) nor than one
+-- bag slot stages (`limit`, legacy only), and as many such stacks as fit what it owes.
+-- One stack of that shape is what a press lists (AUC-D5); all of them under multisell.
+-- `AHPostConfirm`'s check 6 posts this shape and `AHPostRowGates` measures the cap
+-- against it, so the gate that arms a row and the press on it read one figure.
+local function itemPressShape(stackSize, numStacks, wanted, limit)
+    if stackSize * numStacks > wanted then
+        if stackSize > wanted then stackSize = wanted end
+        numStacks = math.max(1, math.floor(wanted / stackSize))
+    end
+    if limit and stackSize > limit then
+        stackSize = limit
+        numStacks = math.max(1, math.floor(wanted / stackSize))
+    end
+    return stackSize, numStacks
 end
 
 -- The post the client is holding for the player's second press, in the figures the
@@ -2236,14 +2342,12 @@ local function heldFigures(row)
     local tuple = row.pendingPost
     if type(tuple) ~= "table" then return nil end
     local quantity = positiveInt(tuple[3])
-    local money = positiveInt(tuple[4])
+    -- The price per unit on both lanes (AUC-D8): the commodity call's `unitPrice`,
+    -- the item call's per-item `buyout`.
+    local money
+    if row.commodity then money = positiveInt(tuple[4]) else money = positiveInt(tuple[5]) end
     if not quantity or not money then return nil end
-    if row.commodity then
-        return { quantity = quantity, unitCopper = money, totalCopper = money * quantity }
-    end
-    -- The item call's money is the per-auction TOTAL (AUC-D8), `unitCopper x
-    -- quantity` exactly, so the unit is its quotient.
-    return { quantity = quantity, unitCopper = money / quantity, totalCopper = money }
+    return { quantity = quantity, unitCopper = money, totalCopper = money * quantity }
 end
 
 -- A reading's age in whole seconds on the lane's own clock, or nil where either
@@ -2264,6 +2368,7 @@ local function rowModel(row)
         title = row.title,
         state = row.state,
         reason = row.reason,
+        neutralHouse = row.neutralHouse,
         splitStranded = row.splitStranded,
         sentence = row.sentence,
         qty = row.qty,
@@ -2447,7 +2552,7 @@ setState = function(self, row, state, reason)
     row.splitStranded = nil
     row.skipFigures = nil
     if state == "blocked" or state == "done" then
-        row.sentence = self:AHPostRowText(reason)
+        row.sentence = self:AHPostRowText(reason, row)
     elseif state == "deferred" then
         row.sentence = self:AHPostDeferText(reason)
     elseif state == "skipped" then
@@ -2536,6 +2641,64 @@ local function awaitOwnedRead(self, row)
     -- the read brings draws again whatever difference still stands.
     row.diff = nil
     if callable(self.AHOwnedRead) then pcall(self.AHOwnedRead, self, {}) end
+end
+
+-- What the row's own posts hold of its cap that no owned read counts yet: each post
+-- whose call went out holds its quantity (notePosted) until a read stored after it
+-- settles it, and a post the client refused releases it (settleAttempt). The settled
+-- and released holds are dropped as they are found.
+--
+-- Except a post the client is still listing as several auctions: a read stored while
+-- its multisell runs shows only the auctions up by then, so no read settles its hold
+-- until the post itself has (settleAttempt stamps it again at the read it closed on).
+--
+-- And a post whose window closed while its multisell was still counting keeps the hold
+-- until the client says the multisell ended (observeTail), for the same reason.
+local function stillListing(hold)
+    if multisellTail ~= nil and multisellTail.capHold == hold then return true end
+    return attempt ~= nil and not attempt.done and attempt.capHold == hold
+        and (tonumber(attempt.listings) or 1) > 1
+end
+
+-- Whether the client is listing a post of this lane as a multisell right now: an open
+-- multisold attempt whose call went out, or a settled one the client is still counting.
+-- Blizzard's own item sell frame posts nothing while a multisell runs (`CanPostItem`
+-- reads `multisellInProgress`), and neither does this lane: the multisell events carry
+-- no auction id, so a second post's would be indistinguishable from the first's.
+local function multisellListing()
+    if multisellTail ~= nil then return true end
+    return attempt ~= nil and not attempt.done and not attempt.awaiting
+        and (tonumber(attempt.listings) or 1) > 1
+end
+
+local function heldByOwnPosts(row)
+    local holds = row.capHolds
+    if type(holds) ~= "table" then return 0 end
+    local kept, total = {}, 0
+    for _, hold in ipairs(holds) do
+        if not hold.released and (hold.seq >= ownedReads.seq or stillListing(hold)) then
+            kept[#kept + 1] = hold
+            total = total + hold.qty
+        end
+    end
+    row.capHolds = (#kept > 0) and kept or nil
+    return total
+end
+
+-- The posting cap a task-list row has left: `capQty` less this character's listed
+-- quantity, less the row's own posts that read cannot count yet (heldByOwnPosts). The
+-- client's owned-list refresh follows a post and may not have landed by the next press,
+-- and a cap measured against the read alone let presses that outran it list past it:
+-- three stacks of eight beside eight listed by hand, under a cap of twenty-four. Once a
+-- read counts those posts it is the whole answer again, so it may RAISE the figure:
+-- cap freed by a cancel, a sale or an expiry reaches the row. Nil where there is no
+-- read of this visit (listedQuantity).
+local function capLeft(self, row, capQty)
+    local listed = listedQuantity(self, row.itemId)
+    if listed == nil then return nil end
+    local remaining = capQty - listed - heldByOwnPosts(row)
+    if remaining < 0 then remaining = 0 end
+    return remaining
 end
 
 -- The normalized action block the adapter half takes: money as NUMBERS (the wire's
@@ -2887,6 +3050,23 @@ local function itemFacts(itemId)
     local ok, name, _, _, _, _, _, _, stackCount, _, _, sellPrice = pcall(get, itemId)
     if not ok or type(name) ~= "string" then return nil end
     return { maxStack = positiveInt(tonumber(stackCount)), sellPrice = positiveInt(tonumber(sellPrice)) }
+end
+
+-- The largest stack ONE legacy post can list, or nil off the legacy house: a legacy
+-- post stages one bag slot (split or whole), so no press lists more than the largest
+-- matching slot the bags hold now, nor more than the item's own stack limit. An
+-- operation that leaves its stack size unset compiles one stack of the whole quantity
+-- (sixty ore as one stack of sixty), and every press on it was refused "your bags hold
+-- fewer than this post needs" over bags holding exactly the sixty. A bag row is shaped
+-- by the same two figures (resolveLocalShape); a task-list row keeps its own shape and
+-- posts it in presses of this size, each shown on the bar before it is pressed.
+local function legacyStackLimit(self, itemId, anchor)
+    if self:AHPostGeneration() ~= "legacy" then return nil end
+    local limit = type(anchor) == "table" and positiveInt(anchor.largest) or nil
+    local facts = itemFacts(itemId)
+    local maxStack = facts and facts.maxStack or nil
+    if maxStack and (limit == nil or maxStack < limit) then limit = maxStack end
+    return limit
 end
 
 -- One item's price quote, contained: nil for no open source, and nil on a raise.
@@ -3977,9 +4157,14 @@ local function mintPlanRows(self, keep, lazy)
                     scopeValue = task.scopeValue,
                     order = tonumber(task.displayOrder) or #rows + 1,
                 }
-                local block, blocked = self:WorkflowActionTask(task.taskUid)
-                local elsewhere = (not block and (blocked == "wrong_realm"
-                    or blocked == "wrong_character"))
+                local block, blocked, _, cause = self:WorkflowActionTask(task.taskUid)
+                -- Refused at a NEUTRAL house (the choke's fourth answer): the task is
+                -- this realm's and this character's, so it is listed, blocked, saying
+                -- the house is neutral. Left out, a plan's post rows vanished at Booty
+                -- Bay with no sentence at all.
+                row.neutralHouse = (not block and cause == "neutral_house") or nil
+                local elsewhere = (not block and not row.neutralHouse
+                    and (blocked == "wrong_realm" or blocked == "wrong_character"))
                     or (block and task.scopeKind == "realm_faction" and marketKey ~= nil
                         and not scopeMatches(self, task.scopeValue))
                 if lazy and not block and blocked == "house_closed" then
@@ -4085,9 +4270,16 @@ function BBB:AHPostQueueBuild(opts)
     -- it twice). A post the client refused already gave its count back
     -- (settleAttempt), so what carries is what went out. Only a task at the same
     -- revision carries it: a revised task is a new ask.
+    --
+    -- AND THE CAP ITS POSTS STILL HOLD (capLeft), at any revision: those listings are
+    -- on the auction house whatever the task now asks, and a row minted without them
+    -- measured its cap against a read that had not counted them yet — three stacks
+    -- listed beside eight by hand under a cap of twenty-four when "Check live prices"
+    -- came between two fast presses.
     local listed = {}
     for _, row in ipairs(queue) do
-        if not isLocalUid(row.taskUid) and (tonumber(row.posted) or 0) > 0 then
+        if not isLocalUid(row.taskUid)
+            and ((tonumber(row.posted) or 0) > 0 or row.capHolds ~= nil) then
             listed[row.taskUid] = row
         end
     end
@@ -4102,6 +4294,7 @@ function BBB:AHPostQueueBuild(opts)
             and (tonumber(was.posted) or 0) > (tonumber(row.posted) or 0) then
             row.posted = was.posted
         end
+        if was ~= nil then row.capHolds = was.capHolds end
         queue[#queue + 1] = row
         rowsByUid[row.taskUid] = row
     end
@@ -4223,22 +4416,43 @@ function BBB:AHPostRowGates(row)
     -- part of itself this visit needs no more than that part, from the bags or the cap
     -- (the press lists no more either, AHPostConfirm's check 6).
     local wanted = leftQuantity(row)
-    local stack = math.min(action.stackSize, wanted)
+    -- And on the legacy house no more than one bag slot stages (legacyStackLimit),
+    -- kept on the row so the bar's press figure says the same (pressQuantity). The
+    -- shape is the one the press posts (itemPressShape).
+    row.stackLimit = legacyStackLimit(self, row.itemId, anchor)
+    local stack, stacks = itemPressShape(action.stackSize, action.numStacks, wanted,
+        row.stackLimit)
 
     -- The account's own posting cap, reduced by what this character already has
     -- listed. The live read can only ever LOWER the compile-time allowance: both
     -- owned-read paths are this character's own list, and the client exposes no
-    -- account-wide one. With no read of this visit yet the row waits for one.
+    -- account-wide one. The row's own posts that read cannot count yet are taken off
+    -- it too (capLeft). With no read of this visit yet the row waits for one.
     if action.postCapQty ~= nil then
-        local listed = listedQuantity(self, row.itemId)
-        if listed == nil then
+        local remaining = capLeft(self, row, action.postCapQty)
+        if remaining == nil then
             awaitOwnedRead(self, row)
             return false
         end
-        local remaining = action.postCapQty - listed
-        if remaining < 0 then remaining = 0 end
         row.capRemaining = remaining
-        if remaining < stack then
+        -- Measured against what ONE press lists: a stack on the item paths (every
+        -- stack under multisell), and on a commodity the whole rest in one call
+        -- (AUC-D9), as check 7 measures it. Measured against one stack, a commodity
+        -- task of three eights armed over a cap with fourteen left and its press listed
+        -- twenty-four. The client's own reading, as the press takes it.
+        local press = stack
+        local commodity = row.commodity
+        if commodity == nil and self:AHPostGeneration() == "modern" then
+            local ok, status = pcall(self.AHPostCommodityStatus, self, action.itemKey,
+                itemLocationFor(anchor.bag, anchor.slot))
+            commodity = ok and status == "commodity"
+        end
+        if commodity == true then
+            press = wanted
+        elseif BBB.AH_POST_MULTISELL_ENABLED then
+            press = stack * stacks
+        end
+        if remaining < press then
             setState(self, row, "blocked", "cap_exceeded")
             return false
         end
@@ -4407,7 +4621,7 @@ end
 
 -- ── The observation window ──────────────────────────────────────────────────
 
-local settleAttempt
+local settleAttempt, armWindowDeadline
 
 -- THE OWNED-LIST EVENTS ARE NOT HERE. The listing is matched against the cancel
 -- lane's STORED read (`BBB:AHOwnedSnapshot`), which that lane's own frame refreshes
@@ -4417,27 +4631,65 @@ local settleAttempt
 -- and sat on "waiting for the game" until the deadline closed it. The read calls
 -- `BBB:OnAHPostOwnedRefreshed` once it has stored, which is the one moment the answer
 -- to "is our listing there" can have changed.
+--
+-- THE MULTISELL EVENTS ARE. A modern item post of several is listed one auction after
+-- another, and Blizzard's own item sell frame follows it through
+-- `AUCTION_MULTISELL_START(numRepetitions)`, `AUCTION_MULTISELL_UPDATE(createdCount,
+-- totalToCreate)` and `AUCTION_MULTISELL_FAILURE` (Blizzard_AuctionHouseItemSellFrame
+-- .lua, `forever`, `live` and `classic`). Whether `AUCTION_HOUSE_AUCTION_CREATED` fires
+-- once per auction as well is not something any source says, and a post counted by it
+-- alone recorded one auction of twenty and handed the other nineteen, which were listed,
+-- back to the task to offer again.
 local OBSERVE_EVENTS = {
     "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_POST_ERROR",
     "AUCTION_HOUSE_POST_WARNING", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
+    "AUCTION_MULTISELL_START", "AUCTION_MULTISELL_UPDATE", "AUCTION_MULTISELL_FAILURE",
 }
 
--- How many of this character's own listings match the attempt's exact figures.
--- `(itemId, buyoutCopper, count)`, where the stored buyout is the STACK TOTAL and
--- therefore the same integer AUC-D8 computed.
+-- How many of this character's own listings match ONE listing of the attempt, by its
+-- exact figures `(itemId, count, buyoutCopper)`, where the stored buyout is the STACK
+-- TOTAL (the cancel lane's snapshot) and therefore the integer AUC-D8 computed. One
+-- listing is the whole post on the legacy house and for a commodity, and ONE item at
+-- its per-item price for a modern item post, which the client lists as that many
+-- auctions (`listingQty` / `listingCopper`, set where the attempt opens).
 local function matchingOwned(self, row)
     if not callable(self.AHOwnedSnapshot) then return nil, nil end
     local ok, snapshot = pcall(self.AHOwnedSnapshot, self)
     if not ok or type(snapshot) ~= "table" then return nil, nil end
+    local count = row.listingQty or row.quantity
+    local copper = row.listingCopper or row.totalCopper
     local matches = 0
     for _, owned in ipairs(snapshot.rows or {}) do
         if owned.itemId == row.itemId
-            and (tonumber(owned.count) or 0) == row.quantity
-            and (tonumber(owned.buyoutCopper) or 0) == row.totalCopper then
+            and (tonumber(owned.count) or 0) == count
+            and (tonumber(owned.buyoutCopper) or 0) == copper then
             matches = matches + 1
         end
     end
     return matches, snapshot.at
+end
+
+-- How many auctions of ONE listing `(itemId, listingQty, listingCopper)` this lane's
+-- settled posts listed that the stored read does not show: the read a press takes its
+-- baseline from (`ownedBefore`) may predate an earlier post's last auctions, and a read
+-- stored while the next post lists then shows those as well. Counted as the next post's,
+-- a read at three of the second stack's twenty, stored with no read since the first
+-- stack's fifth, gave the second eighteen, and its cap hold shrank to two. A read stored
+-- after a post settled shows it, so its count goes, except for a multisell the client is
+-- still counting (observeTail).
+local function unshownOf(itemId, listingQty, listingCopper)
+    local kept, total = {}, 0
+    for _, post in ipairs(unshownPosts) do
+        if post == multisellTail or (tonumber(post.unshownSeq) or -1) >= ownedReads.seq then
+            kept[#kept + 1] = post
+            if post.itemId == itemId and post.listingQty == listingQty
+                and post.listingCopper == listingCopper then
+                total = total + (tonumber(post.unshownCount) or 0)
+            end
+        end
+    end
+    unshownPosts = kept
+    return total
 end
 
 -- The most owned rows one created event walks. The owned list is the character's own
@@ -4465,14 +4717,207 @@ local function createdIsAnother(auctionID, row)
             local key = info.itemKey
             local id = type(key) == "table" and key.itemID or nil
             if type(id) == "number" and id ~= row.itemId then return true end
+            -- Against ONE listing of the attempt: a modern item post of twenty
+            -- creates twenty auctions of one (matchingOwned).
             local quantity = tonumber(info.quantity)
-            return quantity ~= nil and quantity ~= row.quantity
+            return quantity ~= nil and quantity ~= (row.listingQty or row.quantity)
         end
     end
     return false
 end
 
-local function observeHandler(self, event, first)
+-- How many auctions a post that lists several waits for: its own count, or fewer where
+-- the client's multisell said it would create fewer. Never more — a count past the
+-- post's own is not this post's.
+local function multisellTarget(row)
+    local listings = tonumber(row.listings) or 1
+    local total = positiveInt(row.multisellTotal)
+    if total ~= nil and total < listings then return total end
+    return listings
+end
+
+-- Whether the client's multisell for this post is still going, by its own word: it began
+-- (START) or counted an auction (UPDATE), `seen` is short of the number it set out to
+-- create, and it never said it stopped (FAILURE). The auctions it has yet to count are
+-- neither listed nor failed as far as anything the client said — a multisell slower than
+-- the window lists them after it closes — so they are held the way an unknown keeps its
+-- count and its hold, never handed back for the task to offer again.
+local function multisellUnfinished(row, seen)
+    if row.multisellFailed then return false end
+    if not row.multisellStarted and (tonumber(row.multisellCount) or 0) < 1 then
+        return false
+    end
+    return seen < multisellTarget(row)
+end
+
+-- How many of the post's auctions the client has said it created: the created events
+-- counted one by one, or the multisell's own running count, whichever is more (the two
+-- describe the same auctions, so they are never added). Settles the post once that
+-- reaches what it waits for; short of it, the deadline moves on, because the client
+-- lists the auctions one after another and the post is not whole until the last is up.
+local function advanceCreated(self, row)
+    row.createdCount = math.max(tonumber(row.createdEvents) or 0,
+        tonumber(row.multisellCount) or 0)
+    if row.createdCount < multisellTarget(row) then
+        if row.deadlineArmed then armWindowDeadline(self, row) end
+        return
+    end
+    return settleAttempt(self)
+end
+
+-- The rows a press was refused on while the lane's own multisell listed
+-- (AHPostConfirm) wait to be priced again once it has ended, rather than saying the
+-- auction house is busy after it is not.
+local function wakeThrottled(self)
+    for _, row in ipairs(queue) do
+        if row.state == "deferred" and row.reason == "throttled" then
+            setState(self, row, "deferred", "not_priced")
+        end
+    end
+end
+
+-- The end of a multisell the window closed on (multisellTail), as the client named it:
+-- `finished` (its count reached its total), `failed` (FAILURE), or `quiet` (another
+-- multisell began, or a whole window passed with no word). A failure gives the auctions
+-- it never created back to the task, as the settle gives back an unfinished post's; a
+-- quiet end keeps them counted, as an unknown keeps its count. The task's running total
+-- takes the auctions the client counted since the settle, and the cap hold is stamped
+-- again at the stored read for what that read does not show, so only a read stored after
+-- this end releases it.
+local function endTail(self, how)
+    local row = multisellTail
+    if row == nil then return end
+    multisellTail = nil
+    row.tailArmed = nil
+    local per = tonumber(row.listingQty) or 1
+    local target = multisellTarget(row)
+    local counted = math.max(tonumber(row.multisellCount) or 0,
+        tonumber(row.createdEvents) or 0, tonumber(row.createdCount) or 0,
+        tonumber(row.listedCount) or 0)
+    if counted > target then counted = target end
+    local before = tonumber(row.believed) or target
+    local believed = (how == "failed") and counted or target
+    if believed > before then believed = before end
+    row.believed = believed
+    local owner = rowsByUid[row.taskUid]
+    local planRow = type(row.taskUid) == "string" and not isLocalUid(row.taskUid)
+    if before > believed and owner ~= nil and planRow then
+        owner.posted = math.max(0, (tonumber(owner.posted) or 0) - (before - believed) * per)
+        syncDirty = true
+        local capBlocked = owner.state == "blocked" and owner.reason == "cap_exceeded"
+        if (owner.state == "done" or capBlocked) and not listedInFull(owner) then
+            setState(self, owner, "deferred", "not_priced")
+        end
+    end
+    local added = counted * per - (tonumber(row.tallied) or 0)
+    if added > 0 and planRow then
+        local tally = tallyFor(self, row.taskUid, row.taskRevision)
+        tally.qty = (tonumber(tally.qty) or 0) + added
+        row.tallied = counted * per
+    end
+    local matches = matchingOwned(self, row)
+    local shown = matches ~= nil and math.max(0, matches - (tonumber(row.ownedBefore) or 0)) or 0
+    if shown > believed then shown = believed end
+    row.unshownCount, row.unshownSeq = believed - shown, ownedReads.seq
+    local hold = row.capHold
+    if hold ~= nil and not hold.released then
+        hold.qty, hold.seq = row.unshownCount * per, ownedReads.seq
+        if hold.qty <= 0 then
+            hold.released = true
+            row.capHold = nil
+        end
+    end
+    local action = owner ~= nil and owner.action or nil
+    if type(action) == "table" and action.postCapQty ~= nil then
+        local measured = capLeft(self, owner, action.postCapQty)
+        if measured ~= nil then owner.capRemaining = measured end
+    end
+    wakeThrottled(self)
+end
+
+-- The tail's own window: like the attempt's (armWindowDeadline), each event of the
+-- multisell moves it, and it decides only what to record. A client with no clock ends
+-- the tail at once, because no clock is not a licence to hold the lane's presses.
+local function armTailDeadline(self, row)
+    row.tailArmed = (tonumber(row.tailArmed) or 0) + 1
+    local arm = row.tailArmed
+    local timer = _G.C_Timer
+    if type(timer) == "table" and callable(timer.After) then
+        local ok = pcall(timer.After, math.max(0, tonumber(BBB.AH_POST_OBSERVE_TIMEOUT) or 10),
+            function()
+                if multisellTail ~= row or row.tailArmed ~= arm then return end
+                endTail(BBB, "quiet")
+            end)
+        if ok then return end
+    end
+    endTail(self, "quiet")
+end
+
+-- The events of a multisell the window closed on while the client was still counting
+-- it. No post of the lane's own is open while it runs (multisellListing), so its count
+-- is this post's, as it was inside the window.
+local function observeTail(self, event, first, second)
+    local row = multisellTail
+    if event == "AUCTION_MULTISELL_FAILURE" then return endTail(self, "failed") end
+    -- The client's own frame starts no multisell while one runs, so a new one means
+    -- this one has stopped, having said no more than it did.
+    if event == "AUCTION_MULTISELL_START" then return endTail(self, "quiet") end
+    if event == "AUCTION_MULTISELL_UPDATE" then
+        local count = tonumber(first)
+        if count ~= nil and count >= 1 then
+            row.multisellCount = math.max(tonumber(row.multisellCount) or 0, math.floor(count))
+        end
+        local total = positiveInt(second)
+        if total ~= nil then row.multisellTotal = total end
+    elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
+        if createdIsAnother(first, row) then return end
+        row.createdEvents = (tonumber(row.createdEvents) or 0) + 1
+    else
+        return
+    end
+    local counted = math.max(tonumber(row.multisellCount) or 0, tonumber(row.createdEvents) or 0)
+    if counted >= multisellTarget(row) then return endTail(self, "finished") end
+    armTailDeadline(self, row)
+end
+
+-- The multisell's own events, for an attempt that lists several auctions (a modern
+-- item post of more than one). Any other attempt is one listing the created event and
+-- the owned list already settle, and these say nothing about it.
+--
+-- NONE OF THEM CARRIES AN AUCTION ID: START carries a count, UPDATE two counts and
+-- FAILURE nothing, so unlike a created event (`createdIsAnother`) a multisell cannot be
+-- told apart by whose it is. One is taken as this lane's only while the lane's open
+-- attempt is itself a multisell the client is not holding for the player's second press
+-- (observeHandler), or while a multisell its window closed on is still counting
+-- (observeTail); otherwise it is ignored. Blizzard's own item sell frame refuses a post
+-- while any multisell runs (`CanPostItem` reads `multisellInProgress`, set on START), and
+-- this lane refuses its own presses while its multisell lists (multisellListing), so two
+-- of its posts never list at once. That leaves a hand multisell begun between this lane's
+-- call and its START as the one overlap it cannot tell apart.
+local function observeMultisell(self, row, event, first, second)
+    if (tonumber(row.listings) or 1) <= 1 then return end
+    if event == "AUCTION_MULTISELL_FAILURE" then
+        -- The client stopped the multisell: what it created is the post, now.
+        row.multisellFailed = true
+        return settleAttempt(self)
+    end
+    if event == "AUCTION_MULTISELL_START" then
+        row.multisellStarted = true
+        row.multisellTotal = row.multisellTotal or positiveInt(first)
+        if row.deadlineArmed then armWindowDeadline(self, row) end
+        return
+    end
+    local count = tonumber(first)
+    if count ~= nil and count >= 1 then
+        row.created = true
+        row.multisellCount = math.max(tonumber(row.multisellCount) or 0, math.floor(count))
+    end
+    local total = positiveInt(second)
+    if total ~= nil then row.multisellTotal = total end
+    return advanceCreated(self, row)
+end
+
+local function observeHandler(self, event, first, second)
     if event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
         -- These events are GLOBAL and fire for any addon's violation. One naming
         -- somebody else is COUNTED and nothing more: without this rule a bystander
@@ -4498,7 +4943,10 @@ local function observeHandler(self, event, first)
         end
         return
     end
-    if not attempt or attempt.done then return end
+    if not attempt or attempt.done then
+        if multisellTail ~= nil then return observeTail(self, event, first, second) end
+        return
+    end
     if event == "AUCTION_HOUSE_AUCTION_CREATED" then
         -- While the client holds this post for the player's second press, nothing of
         -- ours exists yet: an auction created in that wait is somebody else's (the
@@ -4509,10 +4957,29 @@ local function observeHandler(self, event, first)
         if attempt.awaiting then return end
         if createdIsAnother(first, attempt) then return end
         attempt.created = true
-        return settleAttempt(self)
+        -- A post the client lists as several auctions (a modern item post of twenty
+        -- is twenty auctions of one) is settled by its LAST (advanceCreated).
+        attempt.createdEvents = (attempt.createdEvents or 0) + 1
+        return advanceCreated(self, attempt)
+    end
+    if event == "AUCTION_MULTISELL_START" or event == "AUCTION_MULTISELL_UPDATE"
+        or event == "AUCTION_MULTISELL_FAILURE" then
+        -- While the client holds this post for the second press nothing of ours is
+        -- being listed, so a multisell in that wait is the player's own, by hand.
+        if attempt.awaiting then return end
+        return observeMultisell(self, attempt, event, first, second)
     end
     if event == "AUCTION_HOUSE_POST_ERROR" then
         attempt.postError = true
+        -- Inside a multisell the client has not finished, an error is not the client
+        -- saying the rest failed (FAILURE says that): the window waits on the
+        -- multisell's own events, and its deadline moves on.
+        local seen = math.max(tonumber(attempt.createdCount) or 0,
+            tonumber(attempt.listedCount) or 0)
+        if multisellUnfinished(attempt, seen) then
+            if attempt.deadlineArmed then armWindowDeadline(self, attempt) end
+            return
+        end
         return settleAttempt(self)
     end
     if event == "AUCTION_HOUSE_POST_WARNING" then
@@ -4571,17 +5038,36 @@ local function observeOwnedRead(self)
         return
     end
     local matches = matchingOwned(self, attempt)
-    if matches ~= nil and matches > (attempt.ownedBefore or 0) then
+    local seen = (matches or 0) - (attempt.ownedBefore or 0)
+    if matches ~= nil and seen > 0 then
         attempt.listed = true
+        attempt.listedCount = math.max(tonumber(attempt.listedCount) or 0, seen)
+        -- A post the client lists as several auctions settles on the read that
+        -- shows the last of them; a read showing some moves the deadline on.
+        if math.max(seen, tonumber(attempt.createdCount) or 0) < multisellTarget(attempt) then
+            if attempt.deadlineArmed then armWindowDeadline(self, attempt) end
+            return
+        end
         settleAttempt(self)
     end
 end
 
 --- The cancel lane's owned read was just STORED (`AHCancel.lua`'s completion
---- handler calls this after it keeps a read): the watched post is matched against it,
---- then the rows that were waiting for it to measure their cap are gated again.
+--- handler calls this after it keeps a read): it is counted, so it settles the cap
+--- holds of the posts made before it (capLeft), the watched post is matched against
+--- it, then the rows that were waiting for it to measure their cap are gated again.
 function BBB:OnAHPostOwnedRefreshed()
+    if not ownedReads.inCall then ownedReads.seq = ownedReads.seq + 1 end
     observeOwnedRead(self)
+    -- A read showing every auction a multisell the window closed on set out to create is
+    -- the end of it, as that read would have settled it inside the window.
+    local tail = multisellTail
+    local matches = tail ~= nil and matchingOwned(self, tail) or nil
+    if matches ~= nil then
+        local seen = matches - (tonumber(tail.ownedBefore) or 0)
+        tail.listedCount = math.max(tonumber(tail.listedCount) or 0, seen)
+        if seen >= multisellTarget(tail) then endTail(self, "finished") end
+    end
     resumeAwaitingRead(self)
 end
 
@@ -4592,8 +5078,8 @@ local function armObserver(self)
         local ok, frame = pcall(_G.CreateFrame, "Frame")
         if not ok or type(frame) ~= "table" then return end
         if not callable(frame.RegisterEvent) or not callable(frame.SetScript) then return end
-        frame:SetScript("OnEvent", function(_frame, event, first)
-            pcall(observeHandler, BBB, event, first)
+        frame:SetScript("OnEvent", function(_frame, event, first, second)
+            pcall(observeHandler, BBB, event, first, second)
         end)
         observeFrame = frame
     end
@@ -4604,6 +5090,21 @@ local function armObserver(self)
         pcall(observeFrame.RegisterEvent, observeFrame, event)
     end
     observeEvents = true
+end
+
+-- The deposit of the auctions a multisell created, out of the client's figure for the
+-- whole post (`CalculateItemDeposit(item, duration, quantity)`, the figure Blizzard's
+-- own item sell frame shows beside the post and checks the purse against). The client
+-- charges it auction by auction as it creates them, so a multisell that stopped part
+-- way was charged for the ones it created. That share is the client's own figure only
+-- where the whole splits into equal per-auction deposits; where it does not, no reading
+-- says what each auction cost, and the row carries no deposit rather than a share
+-- nobody charged (the ledger's rule: a figure the producer could not read stays
+-- absent, never a guess).
+local function createdShare(deposit, created, listings)
+    deposit = tonumber(deposit)
+    if deposit == nil or listings < 1 or deposit % listings ~= 0 then return nil end
+    return (deposit / listings) * created
 end
 
 -- Close the outstanding attempt's window and record what happened. Idempotent.
@@ -4621,16 +5122,54 @@ settleAttempt = function(self)
     -- One last look before concluding: the owned list may have refreshed while
     -- another module's handler ran ahead of ours. Skipped while the client is still
     -- holding the post for its second press, for the reason the observer skips it.
-    if not row.listed and not row.created and not row.awaiting then
+    -- A post the client lists as several auctions looks again whatever it has seen,
+    -- because what it records is how many of them are up.
+    local listings = tonumber(row.listings) or 1
+    -- How many of the post's auctions the stored read shows (the cap hold, below).
+    local readSeen = 0
+    if not row.awaiting and ((not row.listed and not row.created) or listings > 1) then
         local matches = matchingOwned(self, row)
-        if matches ~= nil and matches > (row.ownedBefore or 0) then row.listed = true end
+        local seen = (matches or 0) - (row.ownedBefore or 0)
+        if matches ~= nil and seen > 0 then
+            row.listed = true
+            row.listedCount = math.max(tonumber(row.listedCount) or 0, seen)
+            readSeen = seen
+        end
     end
     row.done = true
+
+    -- Several auctions of which only some went up (the client's multisell stopped
+    -- part way, or the window closed on it): the post is recorded as what was SEEN,
+    -- never as the quantity asked, and the rest is given back below like a refusal —
+    -- except what a multisell the client has not finished has yet to count, which is
+    -- held (multisellUnfinished).
+    local seenCount = math.max(tonumber(row.createdCount) or 0, tonumber(row.listedCount) or 0)
+    local unfinished = listings > 1 and multisellUnfinished(row, seenCount)
+    -- How many of the post's auctions the lane now counts as listed or still to list: all
+    -- of them unless some were seen and the rest not, and none of a post that failed or
+    -- that the client was still holding for the second press (below).
+    local believed = listings
+    if listings > 1 and (row.created or row.listed) and seenCount < listings then
+        local per = tonumber(row.listingQty) or 1
+        local held = unfinished and (multisellTarget(row) - seenCount) or 0
+        local owed = listings - seenCount - held
+        row.unlisted = owed > 0 and owed * per or nil
+        row.quantity = seenCount * per
+        row.totalCopper = row.unitCopper * row.quantity
+        row.depositCopper = createdShare(row.depositCopper, seenCount, listings)
+        believed = seenCount + held
+    end
 
     local outcome, reasonCode, basis = "unknown", nil, nil
     if row.refusal then
         outcome, reasonCode = "failed", "client_error"
-    elseif row.postError then
+    elseif row.postError and not row.created and not unfinished then
+        -- Never inside a multisell the client has not finished, where an error says
+        -- nothing of the auctions still to come (the observer's POST_ERROR branch).
+        outcome, reasonCode = "failed", "client_error"
+    elseif row.multisellFailed and not row.created and not row.listed then
+        -- The client stopped the multisell before it said any auction was created,
+        -- and no read shows one: nothing of this post is listed.
         outcome, reasonCode = "failed", "client_error"
     elseif row.created then
         -- The client itself said an auction was created for this call.
@@ -4646,19 +5185,84 @@ settleAttempt = function(self)
     row.outcome = outcome
     -- A post the client refused after its call listed nothing, so the task-list row it
     -- was counted against owes those units again: they are not "already listed" to a
-    -- later press or a rebuild (AHPostQueueBuild carries the count). An unknown keeps
-    -- its count, and the bar says to check the auctions.
-    if outcome == "failed" and (tonumber(row.notedQty) or 0) > 0 then
+    -- later press or a rebuild (AHPostQueueBuild carries the count). Nor does it hold
+    -- the row's cap down any longer (capLeft): its hold is released, and a cap figure
+    -- it lowered while no read had counted it yet rises back by it. An unknown keeps
+    -- its count and its hold, and the bar says to check the auctions.
+    --
+    -- The units a multisell did not list are given back the same way, and only those:
+    -- the hold shrinks by them and keeps holding the cap for the ones that are up.
+    local noted = tonumber(row.notedQty) or 0
+    local giveBack = 0
+    if outcome == "failed" then
+        giveBack = noted
+    elseif row.unlisted then
+        giveBack = math.min(row.unlisted, noted)
+    end
+    if giveBack > 0 then
         local owner = rowsByUid[row.taskUid]
+        local hold = row.capHold
+        local standing = hold ~= nil and not hold.released and hold.seq >= ownedReads.seq
+        local freed = 0
+        if hold ~= nil then
+            freed = math.min(tonumber(hold.qty) or 0, giveBack)
+            hold.qty = (tonumber(hold.qty) or 0) - freed
+            if hold.qty <= 0 then
+                hold.released = true
+                row.capHold = nil
+            end
+        end
         if owner ~= nil and not isLocalUid(owner.taskUid) then
             local done = owner.state == "done"
-            owner.posted = math.max(0, (tonumber(owner.posted) or 0) - row.notedQty)
+            -- A later stack the hold blocked is blocked on cap this refusal just gave
+            -- back, and a blocked row takes no focus, so it goes back to the gates too.
+            local capBlocked = hold ~= nil and owner.state == "blocked"
+                and owner.reason == "cap_exceeded"
+            if standing and type(owner.capRemaining) == "number" then
+                owner.capRemaining = owner.capRemaining + freed
+            end
+            owner.posted = math.max(0, (tonumber(owner.posted) or 0) - giveBack)
             syncDirty = true
-            if done and not listedInFull(owner) then
+            if (done or capBlocked) and not listedInFull(owner) then
                 setState(self, owner, "deferred", "not_priced")
             end
         end
-        row.notedQty = nil
+        row.notedQty = (noted - giveBack > 0) and (noted - giveBack) or nil
+    end
+
+    -- A post the client lists as several auctions holds the cap until a read stored
+    -- AFTER it settled counts it. A read stored while it was still listing counted only
+    -- the auctions up by then — five of twenty — and releasing the whole hold on it let
+    -- the next press measure the cap as if the other fifteen were not listed: forty
+    -- against a cap of thirty. So the hold is stamped again here, at the stored read, for
+    -- exactly what that read does not show of the post (none: the read is the whole
+    -- answer, and the hold is released), and the row's cap figure is measured again.
+    local hold = row.capHold
+    if listings > 1 and hold ~= nil and not hold.released then
+        local left = (tonumber(hold.qty) or 0) - readSeen * (tonumber(row.listingQty) or 1)
+        local owner = rowsByUid[row.taskUid]
+        if left <= 0 then
+            hold.released = true
+            row.capHold = nil
+        else
+            hold.qty = left
+            hold.seq = ownedReads.seq
+        end
+        local action = owner ~= nil and owner.action or nil
+        if type(action) == "table" and action.postCapQty ~= nil then
+            local measured = capLeft(self, owner, action.postCapQty)
+            if measured ~= nil then owner.capRemaining = measured end
+        end
+    end
+
+    -- And the auctions of it that read does not show are this post's to a later post of
+    -- the same listing (unshownOf), until a read stored after the settle shows them.
+    if outcome == "failed" or row.awaiting then believed = 0 end
+    if listings > 1 then
+        row.believed = believed
+        row.unshownCount = believed - math.min(readSeen, believed)
+        row.unshownSeq = ownedReads.seq
+        if row.unshownCount > 0 then unshownPosts[#unshownPosts + 1] = row end
     end
 
     -- PROGRESS IS WHAT THE TASK HAS LISTED IN ALL, never this one post: a task of three
@@ -4683,6 +5287,9 @@ settleAttempt = function(self)
         if type(row.taskUid) == "string" and not isLocalUid(row.taskUid) then
             tally = tallyFor(self, row.taskUid, row.taskRevision)
             tally.qty = (tonumber(tally.qty) or 0) + qty
+            -- What of this post the total holds, for a multisell still counting after
+            -- the settle to add the rest to (endTail).
+            row.tallied = qty
             qty = tally.qty
             reported = math.max(qty, planProgress(self, row.taskUid, row.taskRevision))
         end
@@ -4746,18 +5353,31 @@ settleAttempt = function(self)
         depositCopper = row.depositCopper,
     }
     attempt = nil
+    -- A multisell the client is still counting is followed past the window to the end it
+    -- names (observeTail), and the lane posts nothing until then.
+    if unfinished and outcome ~= "failed" then
+        multisellTail = row
+        armTailDeadline(self, row)
+    else
+        wakeThrottled(self)
+    end
     return outcome
 end
 
 -- The window's deadline. NOT a retry and not an action: the only thing it does is
 -- decide what to record. A client with no clock to wait on closes the window now,
 -- because no clock is not a licence to claim success.
-local function armWindowDeadline(self, pending)
+--
+-- Arming it again MOVES it: only the latest arm settles, which is how a post the
+-- client lists as several auctions keeps its window open while they keep arriving.
+armWindowDeadline = function(self, pending)
+    pending.deadlineArmed = (tonumber(pending.deadlineArmed) or 0) + 1
+    local arm = pending.deadlineArmed
     local timer = _G.C_Timer
     if type(timer) == "table" and callable(timer.After) then
         return pcall(timer.After,
             math.max(0, tonumber(BBB.AH_POST_OBSERVE_TIMEOUT) or 10), function()
-                if attempt ~= pending then return end
+                if attempt ~= pending or pending.deadlineArmed ~= arm then return end
                 settleAttempt(BBB)
             end)
     end
@@ -4821,7 +5441,23 @@ end
 local function notePosted(self, row, quantity, pending)
     quantity = tonumber(quantity) or 0
     row.posted = (tonumber(row.posted) or 0) + quantity
-    if pending ~= nil then pending.notedQty = quantity end
+    -- The cap the row last read is lowered by its OWN listing: the owned list the client
+    -- refreshes after the post names it, and the next press's cap check measured that
+    -- against the cap read before the post — the player's own stack drawn as an outside
+    -- change ("your posting cap allows 16 more") on every later stack of a capped task.
+    -- A listing the row did not make still lowers the live read below this, and stops.
+    if type(row.capRemaining) == "number" then
+        row.capRemaining = math.max(0, row.capRemaining - quantity)
+    end
+    -- And the listing holds the cap down until a read stored after it counts it
+    -- (capLeft): the next press may come before the client's owned-list refresh does.
+    local hold = nil
+    if quantity > 0 and type(row.action) == "table" and row.action.postCapQty ~= nil then
+        hold = { qty = quantity, seq = ownedReads.seq }
+        row.capHolds = row.capHolds or {}
+        row.capHolds[#row.capHolds + 1] = hold
+    end
+    if pending ~= nil then pending.notedQty, pending.capHold = quantity, hold end
     syncDirty = true
     if listedInFull(row) then setState(self, row, "done", "task_listed") end
 end
@@ -4888,6 +5524,14 @@ function BBB:AHPostConfirm(taskUid, opts)
         setState(self, row, "done", "task_listed")
         return false, "task_listed"
     end
+    -- The client is still listing an earlier post of this lane as a multisell: nothing is
+    -- posted until it ends (multisellListing), and the row waits to be priced again then
+    -- (wakeThrottled). A press here replaced that post's attempt unsettled, and the
+    -- earlier post's remaining updates were counted for this one.
+    if multisellListing() then
+        setState(self, row, "deferred", "throttled")
+        return false, "throttled"
+    end
 
     local localRow = isLocalUid(taskUid)
     local stamps, action = nil, nil
@@ -4935,7 +5579,8 @@ function BBB:AHPostConfirm(taskUid, opts)
         -- Check 3. The choke, which is the SOLE route to an action block and carries
         -- the kill switches, the capability probe, combat, the generation latch, the
         -- scope, the character and the duration ladder.
-        local block, blocked = self:WorkflowActionTask(taskUid)
+        local block, blocked, _, cause = self:WorkflowActionTask(taskUid)
+        row.neutralHouse = (not block and cause == "neutral_house") or nil
         if not block then
             setState(self, row, "blocked", blocked or "validation_failed")
             return false, blocked or "validation_failed"
@@ -4999,6 +5644,8 @@ function BBB:AHPostConfirm(taskUid, opts)
     -- The lane this post takes, derived live for the same reason `AHPostPrepare`
     -- derives it: it decides what one press lists, and the plan may not answer it.
     local commodity = nil
+    -- Whether one bag slot now stages a different stack from the press the bar showed.
+    local limitMoved = false
     -- A task-list row asks the bags for what it has LEFT to post: what it listed this
     -- visit is gone from the bags already (notePosted), so measuring them against the
     -- whole task stopped every stack after the first on a false shortfall — "post 8
@@ -5014,13 +5661,23 @@ function BBB:AHPostConfirm(taskUid, opts)
         wanted = wanted - (tonumber(row.posted) or 0)
         if stackSize * numStacks > wanted then
             commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
-            if commodity then
-                stackSize, numStacks = wanted, 1
-            else
-                if stackSize > wanted then stackSize = wanted end
-                numStacks = math.max(1, math.floor(wanted / stackSize))
-            end
         end
+        -- AND ON THE LEGACY HOUSE NO MORE THAN ONE BAG SLOT STAGES (legacyStackLimit),
+        -- re-read now: a larger stack is posted in presses of that size. A limit that
+        -- moves the press off the figure the bar's press was drawn from, either way, is
+        -- a stack nobody was shown: short bags say so as the shortfall below, and
+        -- otherwise the press stops and the next paint shows the new figure. Bags merged
+        -- between the paint and the press (fifteen and ten into twenty and five) listed
+        -- twenty under a bar that said fifteen when only a SHRUNK stack stopped.
+        local shownPress = pressQuantity(row)
+        row.stackLimit = legacyStackLimit(self, row.itemId, anchor)
+        if commodity then
+            stackSize, numStacks = wanted, 1
+        else
+            stackSize, numStacks = itemPressShape(stackSize, numStacks, wanted,
+                row.stackLimit)
+        end
+        limitMoved = pressQuantity(row) ~= shownPress
     end
     -- A row the bags made may post only what the plan's rows do not still hold, read
     -- NOW: a plan task wins its own quantity at the click as it did at the sizing. A
@@ -5039,7 +5696,7 @@ function BBB:AHPostConfirm(taskUid, opts)
         -- commodity is AUC-D9's single collapsed call for the whole quantity, so the
         -- same task on that lane lists all twenty. The commodity status is derived
         -- live here for the same reason `AHPostPrepare` derives it — it decides two
-        -- different money semantics and the plan is not allowed to answer it.
+        -- different calls and listings and the plan is not allowed to answer it.
         --
         -- Getting the LANE wrong here is not a cosmetic diff: `AHPostPrepare`
         -- recomputes a commodity's quantity as `stackSize * numStacks`, so a
@@ -5080,30 +5737,49 @@ function BBB:AHPostConfirm(taskUid, opts)
         row.diff = nil
         receipt(self, "task_blocked", taskUid, { reasonCode = "revalidation_diff" })
         return false, "revalidation_diff"
+    elseif limitMoved then
+        -- The bags hold the whole ask, but one slot now stages a different stack from
+        -- the one the bar showed. Nothing is posted; the row now carries the new stack,
+        -- and the next paint shows it before a press can list it.
+        receipt(self, "task_blocked", taskUid, { reasonCode = "revalidation_diff" })
+        return false, "revalidation_diff"
     end
 
-    -- Check 7. The cap, re-read live and only ever downwards — and never against no
-    -- read at all: a row priced without its gates (a pre-warm) reaches this press with
-    -- none, and it stops and waits for the read rather than posting past a cap the
-    -- character may already have listed.
+    -- Check 7. The cap, re-read live less the row's own posts that read cannot count
+    -- yet (capLeft) — and never against no read at all: a row priced without its gates
+    -- (a pre-warm) reaches this press with none, and it stops and waits for the read
+    -- rather than posting past a cap the character may already have listed. A figure
+    -- that fell since the row last read it is a difference; one that rose is cap freed
+    -- meanwhile, and the press takes it.
     if action.postCapQty ~= nil then
-        local listed = listedQuantity(self, row.itemId)
-        if listed == nil then
+        local previous = row.capRemaining
+        local remaining = capLeft(self, row, action.postCapQty)
+        if remaining == nil then
             awaitOwnedRead(self, row)
             return false, "owned_unread"
         end
-        local remaining = action.postCapQty - listed
-        if remaining < 0 then remaining = 0 end
-        local previous = row.capRemaining or remaining
-        if remaining < previous
-            and not accepts(row, opts, "cap_reduced", previous, remaining) then
-            row.capRemaining = remaining
-            return stopWithDiff(self, row, "cap_reduced", previous, remaining)
-        end
+        if previous == nil then previous = remaining end
         row.capRemaining = remaining
-        if remaining < stackSize then
+        -- Against what THIS press lists, computed as `AHPostPrepare` computes it: one
+        -- stack on the item paths, the collapsed `stackSize x numStacks` on a commodity
+        -- (AUC-D9). Against one stack, a commodity press listed past the cap it had
+        -- just read.
+        if commodity == nil then
+            commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
+        end
+        local pressStacks = numStacks
+        if not commodity and not BBB.AH_POST_MULTISELL_ENABLED then pressStacks = 1 end
+        -- A cap left under the press blocks AT ONCE, ahead of the cap's difference: the
+        -- press that accepted that difference could only have ended here, so it was a
+        -- button that could never post. Nothing stays latched to offer one.
+        if remaining < stackSize * pressStacks then
+            row.diff = nil
             setState(self, row, "blocked", "cap_exceeded")
             return false, "cap_exceeded"
+        end
+        if remaining < previous
+            and not accepts(row, opts, "cap_reduced", previous, remaining) then
+            return stopWithDiff(self, row, "cap_reduced", previous, remaining)
         end
     end
 
@@ -5153,20 +5829,40 @@ function BBB:AHPostConfirm(taskUid, opts)
     -- auction MAY now exist.
     receipt(self, "action_attempted", taskUid, {})
 
+    -- What the post lists, and in how many auctions. A legacy stack and a commodity
+    -- are ONE listing of the whole quantity; a modern ITEM post of N is N auctions of
+    -- one item each at the per-item price (Blizzard's multisell, the header's table),
+    -- so the observation matches, counts and waits for that many.
+    local postedQty = prepared.commodity and prepared.quantity or prepared.stackSize
+    local multisold = prepared.generation == "modern" and not prepared.commodity
+    local listingQty = multisold and 1 or postedQty
     local ownedBefore = matchingOwned(self, {
         itemId = row.itemId,
-        quantity = prepared.quantity,
-        totalCopper = prepared.unitCopper * prepared.quantity,
+        listingQty = listingQty,
+        listingCopper = prepared.unitCopper * listingQty,
     })
+    -- With the auctions of the lane's earlier posts that read does not show yet.
+    if ownedBefore ~= nil then
+        ownedBefore = ownedBefore + unshownOf(row.itemId, listingQty,
+            prepared.unitCopper * listingQty)
+    end
     local serverNow = callable(self.ServerNow) and self:ServerNow() or nil
     attempt = {
         taskUid = taskUid,
         itemId = row.itemId,
         itemName = row.itemName,
-        quantity = prepared.commodity and prepared.quantity or prepared.stackSize,
+        quantity = postedQty,
         unitCopper = prepared.unitCopper,
-        totalCopper = prepared.unitCopper
-            * (prepared.commodity and prepared.quantity or prepared.stackSize),
+        totalCopper = prepared.unitCopper * postedQty,
+        listingQty = listingQty,
+        listingCopper = prepared.unitCopper * listingQty,
+        listings = multisold and postedQty or 1,
+        -- The deposit the client answered for this post, where it is known before the
+        -- call (the modern house reads it at prepare; the legacy one only once the
+        -- stack is staged, and it is written below after the call): the modern client
+        -- announces its created auctions inside the call, and a post that settled
+        -- there recorded no deposit at all.
+        depositCopper = prepared.depositCopper,
         requestedQty = row.qty,
         -- The revision the task's running total of listed units is kept for.
         taskRevision = stamps and stamps.taskRevision or row.taskRevision,
@@ -5187,7 +5883,10 @@ function BBB:AHPostConfirm(taskUid, opts)
     local function stillOpen()
         return attempt ~= nil and attempt == pending and not attempt.done
     end
+    -- CommitAction contains the call (pcall), so the flag always comes back down.
+    ownedReads.inCall = true
     local ok, result = self:CommitAction("post", token)
+    ownedReads.inCall = false
     if not ok then
         local reason = type(result) == "string" and result or "client_refused"
         if stillOpen() then
@@ -5349,7 +6048,9 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
         return false, stop
     end
 
+    ownedReads.inCall = true
     local ok = pcall(fn, unpack(tuple, 1, tuple.n))
+    ownedReads.inCall = false
     if not ok then
         if pending ~= nil and attempt == pending and not attempt.done then
             attempt.refusal = true
@@ -5368,7 +6069,9 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     row.armSpent = true
     setState(self, row, "ready", nil)
     if not (pending ~= nil and pending.done and pending.outcome == "failed") then
-        notePosted(self, row, held.quantity, pending)
+        -- What the attempt recorded where one is open: a multisell that settled short
+        -- inside the call listed only what it saw.
+        notePosted(self, row, pending ~= nil and pending.quantity or held.quantity, pending)
     end
     -- A client that announced nothing still gets a deadline rather than an open
     -- window: silence closes at `unknown`, which is what a later reconciliation
@@ -5386,6 +6089,7 @@ end
 function BBB:AHPostResetSession()
     queue, rowsByUid, reservations = {}, {}, {}
     buildRun, focusedUid, attempt = nil, nil, nil
+    multisellTail, unshownPosts = nil, {}
     mintedSequence, syncDirty = false, true
     localTerms = {}
     commodityVerdicts = {}

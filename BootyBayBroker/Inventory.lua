@@ -1235,13 +1235,20 @@ function BBB:CaptureInventory()
         -- than an error — which is why leaving it here costs nothing, not a claim that
         -- everything beside it is inert too.
         --
-        -- Written for one reader, OnBankOpened's floor: `bankSlotsSeenMax` is what
-        -- decides whether the next visit's FIRST read saw the whole bank, and every
-        -- other copy of that fact dies at logout (bankCache is RAM-only) or at
-        -- frame-open (the per-visit counters). Without it the guard is structurally
-        -- blind to the narrowest read a player can produce. Absent when no bank has ever
-        -- been read for this character, which reads as "unmeasured" rather than as a
-        -- bank of zero slots.
+        -- Written for OnBankOpened's floor: `bankSlotsSeenMax` is what decides whether
+        -- the next visit's FIRST read saw the whole bank, and every other copy of that
+        -- fact dies at logout (bankCache is RAM-only) or at frame-open (the per-visit
+        -- counters). Without it the guard is structurally blind to the narrowest read a
+        -- player can produce. Absent when no bank has ever been read for this
+        -- character, which reads as "unmeasured" rather than as a bank of zero slots.
+        --
+        -- A SECOND reader seeds its own floor from it: Locations.lua `storedBankWidth`,
+        -- for the location bank block. That is sound only while this is the slot total
+        -- over exactly Containers.bankContainersToScan, the set both files walk. A
+        -- change that widens this count (folding in the reagent bank or a warband tab,
+        -- say) must move that reader with it, or the location floor sits above every
+        -- real read: each visit's first read is refused for a separation and every read
+        -- after it is marked partial.
         bankSlots = state.bankCache and state.bankCache.slots or nil,
         items = items,
         -- WHEN these rows were read, the way the auctions block beside them carries

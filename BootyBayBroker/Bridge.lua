@@ -5291,12 +5291,14 @@ end
 -- their numbering buys.
 --
 --   1  no readable plan (absent, expired, clockless)      plan_stale
+--      or the task past its own `validUntil`
 --   0  a secure-attribute family in combat lockdown       in_combat
 --   0b an auction family with no settled generation       wrong_generation
 --   2  the family's kill switch is off                    adapter_disabled
 --   3  the capability probe refuses the family here       adapter_unsupported
 --   4  the task's scope is another market, region or      wrong_realm
---      game version, or a scope this build cannot read
+--      game version, or a scope this build cannot read,
+--      or an auction task at a neutral auction house
 --      its character scope or assignedCharacter names     wrong_character
 --      another character
 --   5  the window the family's call needs is shut         house_closed
@@ -5306,6 +5308,12 @@ end
 -- `taskUid` is the task's 26-character uid. The answer is a fresh deep copy of the
 -- validated block, or the refusal from `BBB.WORKFLOW_ACTION_BLOCK_REASONS` instead
 -- of it, plus -- on success -- the adapter family the task routes to.
+--
+-- ONE refusal carries a fourth answer: gate 4's neutral-house half answers
+-- `nil, "wrong_realm", nil, "neutral_house"`. The wire word is the scope refusal's,
+-- but the player is on the task's own realm, faction and character, so a surface
+-- that renders the refusal says the house is neutral (`WorkflowNeutralHouseText`)
+-- rather than that the task belongs to another realm.
 function BBB:WorkflowActionTask(taskUid)
     if type(taskUid) ~= "string" then return refuseAction("validation_failed") end
 
@@ -5329,6 +5337,18 @@ function BBB:WorkflowActionTask(taskUid)
     -- block together, or neither. Refused rather than asserted, because the one
     -- shape that would produce it is a future edit that separates them.
     if not record then return refuseAction("validation_failed") end
+
+    -- Gate 1, the task's own half. A v3 task carries its own deadline beside the
+    -- plan's (`validUntil`, the site's validity window for that one task), and a task
+    -- past it is as stale as a plan past `expiresAt`, however long the plan's window
+    -- still runs. Read against the same server clock the plan choke just proved
+    -- positive; a clock that cannot answer now is stale, never open.
+    if record.validUntil ~= nil then
+        local now = self:ServerNow()
+        if type(now) ~= "number" or now ~= now or now >= record.validUntil then
+            return refuseAction("plan_stale")
+        end
+    end
 
     local family = workflowActionFamily(self, record.kind, block)
     if not family then return refuseAction("validation_failed") end
@@ -5423,6 +5443,19 @@ function BBB:WorkflowActionTask(taskUid)
             return refuseAction("wrong_character")
         end
     end
+    -- A goblin auction house (Booty Bay, Gadgetzan, Everlook) is a market of its own
+    -- with no wire key, so no task is scoped to it: an auction task compiled for this
+    -- realm's faction house would post into it at the neutral deposit, or buy and
+    -- cancel against the faction market's figures. Scanner.lua's fail-safe reading
+    -- (`BBB:IsNeutralAuctionHouse`: true only on a POSITIVE neutral reading of the
+    -- open house) is the one the scan lanes stand down on, and absent or raising it
+    -- leaves the task as it was.
+    if WORKFLOW_AH_FAMILIES[family] and type(self.IsNeutralAuctionHouse) == "function" then
+        local neutralOk, neutral = pcall(self.IsNeutralAuctionHouse, self)
+        if neutralOk and neutral == true then
+            return nil, "wrong_realm", nil, "neutral_house"
+        end
+    end
 
     -- Gate 5.
     if not workflowFrameOpen(family) then return refuseAction("house_closed") end
@@ -5438,6 +5471,15 @@ function BBB:WorkflowActionTask(taskUid)
     end
 
     return copyWorkflowAction(block, 1), nil, family
+end
+
+--- The sentence for the choke's neutral-house refusal (its fourth answer,
+--- `neutral_house`): one home for the words, which the post row, the auctioning bar
+--- and the buy lane all say. Resolved at call time, because `Locales\enUS.lua` loads
+--- after this file.
+function BBB:WorkflowNeutralHouseText()
+    return BBB.LocaleLabel("AH_TASK_NEUTRAL_HOUSE",
+        "this auction house is a neutral one; the task is for your faction's house")
 end
 
 --- The resolved posting duration in HOURS for a semantic `durationCode`, or nil

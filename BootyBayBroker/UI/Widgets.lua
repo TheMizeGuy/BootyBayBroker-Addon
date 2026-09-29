@@ -1956,11 +1956,11 @@ end
 
 -- ── 12. UI.EditBox ──────────────────────────────────────────────────────────
 --
--- Escape clears FOCUS without closing the window, which is the whole reason
--- SetPropagateKeyboardInput is called at all — and it is guarded, because it does
--- not exist on every client this addon loads on. Where it is absent, Escape closes
--- the window from inside a focused edit box, and that is an accepted degradation
--- rather than a reason to swallow the key.
+-- Escape clears FOCUS without closing the window: the focused box takes the key and
+-- its OnEscapePressed drops the focus. SetPropagateKeyboardInput is deliberately NOT
+-- called. False is already every frame's default, and since 10.1.5 insecure code may
+-- not call it in combat — a section built mid-fight would earn ADDON_ACTION_BLOCKED,
+-- which no pcall catches, for a call that changed nothing.
 function UI.EditBox(parent, opts)
     opts = options(opts) or {}
     local frame = createFrame("EditBox", parent, opts.template)
@@ -1972,7 +1972,6 @@ function UI.EditBox(parent, opts)
     applyThemeFont(frame, "body")
     paintText(frame, "text.hi")
     call(frame, "SetAutoFocus", false)
-    call(frame, "SetPropagateKeyboardInput", false)
     if type(opts.maxLetters) == "number" then
         call(frame, "SetMaxLetters", opts.maxLetters)
     end
@@ -2449,8 +2448,8 @@ end
 -- where a click must SELECT rather than link.
 --
 -- THE ASYNC HALF. GetItemInfo answers nil for an item the client has not cached,
--- and the cell then renders the id placeholder and waits for the client to say the
--- data arrived. BOTH event spellings are registered, each in its own pcall, because
+-- and the cell then renders the name the caller holds for it (else the caller's
+-- placeholder, else the id) and waits for the client to say the data arrived. BOTH event spellings are registered, each in its own pcall, because
 -- RegisterEvent RAISES on an event the client does not publish and the two clients
 -- disagree about which name they have. Neither registering means no retry: the
 -- placeholder stands until the next Invalidate. There is no poll and no spinner.
@@ -2493,6 +2492,14 @@ local function itemIcon(id)
     return path
 end
 
+-- The waiting set is bounded, because it is the one structure here that a caller
+-- can grow without bound: a list bound to ten thousand uncached items would hold a
+-- reference to every cell that ever showed one. At the cap the whole set is
+-- dropped, which is the documented no-retry state — the placeholder stands until
+-- the next Invalidate — rather than a slow leak nobody can see. The watcher's memory
+-- of the ids the client refused to load is bounded by the same cap.
+local MAX_ITEM_WAITERS = 256
+
 local function ensureItemWatcher()
     if itemWatcher ~= nil then return itemWatcher end
     local frame = createFrame("Frame")
@@ -2512,29 +2519,48 @@ local function ensureItemWatcher()
         itemWatcher = false
         return false
     end
-    call(frame, "SetScript", "OnEvent", function(_, _, first)
+    -- The ids the client answered with a FAILED load: see the handler.
+    frame._unloadable, frame._unloadableCount = {}, 0
+    call(frame, "SetScript", "OnEvent", function(_, _, first, loaded)
         local id = tonumber(first)
         if id == nil then return end
         local waiting = itemWaiters[id]
         if waiting == nil then return end
         itemWaiters[id] = nil
-        for cell in pairs(waiting) do
-            if cell._itemId == id then pcall(cell.Invalidate, cell) end
+        -- A FAILED load (both events carry success = false for an id the client
+        -- cannot load) wakes no waiter, and the id is not asked for again. A waiter
+        -- woken by the refusal repainted, asked again, was refused again, and an open
+        -- Ledger refreshed every second for as long as it stayed open. A client that
+        -- sends no second argument is read as a load, as before.
+        if loaded == false then
+            if frame._unloadableCount >= MAX_ITEM_WAITERS then
+                frame._unloadable, frame._unloadableCount = {}, 0
+            end
+            if not frame._unloadable[id] then
+                frame._unloadable[id] = true
+                frame._unloadableCount = frame._unloadableCount + 1
+            end
+            return
+        end
+        -- A waiter is a cell, repainted while it still shows that item, or a
+        -- function (UI.ItemName's `onArrive`) called with the id.
+        for waiter in pairs(waiting) do
+            if type(waiter) == "function" then
+                pcall(waiter, id)
+            elseif waiter._itemId == id then
+                pcall(waiter.Invalidate, waiter)
+            end
         end
     end)
     itemWatcher = frame
     return frame
 end
 
--- The waiting set is bounded, because it is the one structure here that a caller
--- can grow without bound: a list bound to ten thousand uncached items would hold a
--- reference to every cell that ever showed one. At the cap the whole set is
--- dropped, which is the documented no-retry state — the placeholder stands until
--- the next Invalidate — rather than a slow leak nobody can see.
-local MAX_ITEM_WAITERS = 256
-
 local function awaitItem(cell, id)
-    if ensureItemWatcher() == false then return false end
+    local watcher = ensureItemWatcher()
+    if watcher == false then return false end
+    -- The client already refused this id: the placeholder stands, and nothing waits.
+    if watcher._unloadable[id] then return false end
     if itemWaiters[id] == nil then
         local distinct = 0
         for _ in pairs(itemWaiters) do distinct = distinct + 1 end
@@ -2550,6 +2576,23 @@ local function awaitItem(cell, id)
     return true
 end
 
+--- The client's name for item `id`, or nil while it has not cached the item, for a
+--- surface that draws a name as plain text rather than through a cell. With
+--- `onArrive`, a nil answer also waits for the item's data, on the same watcher, bound
+--- and events as a cell, and calls `onArrive(id)` once it arrives; never on a failed
+--- load, after which the id answers nil and nothing waits for it again.
+--- `onArrive` should be one stable function per surface: it keys the waiting set, so a
+--- repaint asking again adds nothing, and it runs inside the event, so it repaints on
+--- its own debounce.
+function UI.ItemName(id, onArrive)
+    local n = tonumber(id)
+    if n == nil then return nil end
+    local name = itemInfo(n)
+    if type(name) == "string" and name ~= "" then return name end
+    if type(onArrive) == "function" then awaitItem(onArrive, n) end
+    return nil
+end
+
 -- opts.mouse = false keeps the cell off the mouse altogether: a list row owns the
 -- mouse (A8-4), and a client Button takes it by default, so a cell sitting over the
 -- row ate the row's selection click, its double-click and its tooltip. The row
@@ -2563,6 +2606,9 @@ function UI.ItemCell(parent, opts)
     })
     if not frame then return nil end
     frame._interactive = opts.interactive ~= false
+    -- opts.placeholder(id): the caller's words for an uncached item nobody named
+    -- ("item 8831"), a locale string; without one the cell shows the bare id.
+    frame._placeholder = type(opts.placeholder) == "function" and opts.placeholder or nil
     frame._showName = opts.showName ~= false
     frame._quality = opts.quality ~= false
     frame._iconSize = size
@@ -2647,7 +2693,20 @@ function UI.ItemCell(parent, opts)
         end
         if not self.text then return name ~= nil end
         if name == nil then
-            applyText(self.text, ("%d"):format(id))
+            -- Not cached yet: the name the caller holds for it (a ledger row's, a
+            -- link's), else the caller's placeholder, else the id. The data event
+            -- repaints it with the client's own.
+            if self._fallbackName ~= nil
+                and applyUntrusted(self.text, self._fallbackName, nil, false) then
+                paintText(self.text, "text.hi")
+                return false
+            end
+            local text = nil
+            if self._placeholder ~= nil then
+                local ok, words = pcall(self._placeholder, id)
+                if ok and type(words) == "string" then text = words end
+            end
+            applyText(self.text, text or ("%d"):format(id))
             paintText(self.text, "text.low")
             return false
         end
@@ -2667,19 +2726,55 @@ function UI.ItemCell(parent, opts)
 
     -- Latched on the id: rebinding a recycled row to the same item costs one
     -- comparison, which is what a ten-thousand-row scroll needs it to cost.
-    function frame:SetItem(itemKeyOrId, quality)
+    --
+    -- `name` is what the caller already knows the item as, OFF DISK (a ledger row's
+    -- stored name), so it takes the sanitized path. It is what the cell shows for an
+    -- item it has no id for at all — a sale booked from a mailbox invoice names its
+    -- item and carries no id (Mail.lua), and a cell that took the id alone drew
+    -- those rows blank — and, until the client's data arrives, for one it has not
+    -- cached. A link carries its name between its brackets, which serves the same way.
+    -- `label` says the name is the caller's own words for the row (a plan's title),
+    -- not an item's name: it is drawn as a name is, and never looked up, so a title
+    -- that reads like some item's name does not take that item's link and tooltip.
+    function frame:SetItem(itemKeyOrId, quality, name, label)
         local id = tonumber(itemKeyOrId)
         if id == nil and type(itemKeyOrId) == "string" then
             id = tonumber(itemKeyOrId:match("item:(%d+)"))
+            if name == nil then name = itemKeyOrId:match("|h%[(.-)%]|h") end
         end
-        if self._itemId == id and self._itemQuality == quality then
+        if type(name) ~= "string" or name == "" then name = nil end
+        if id == nil and name ~= nil and label ~= true then
+            -- The client answers a name it has cached with the item's link, so a
+            -- sold item it knows still gets its icon, colour, tooltip and link.
+            -- THE LIMIT: a name answers ONE id. Retail's quality-tier reagents are
+            -- distinct ids under one name, and the client picks one of them: the
+            -- name is right, and the tooltip and shift-click link may be another
+            -- tier's. A caller that knows the id passes it.
+            local _, link = itemInfo(name)
+            id = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+        end
+        -- The latch also holds the name: a fresh cell and an id-less row both carry a
+        -- nil id, and a latch on the id alone drew the first such row as nothing.
+        if self._latched and self._itemId == id and self._itemQuality == quality
+            and self._fallbackName == name then
             return self._resolved == true
         end
-        self._itemId, self._itemQuality = id, quality
+        self._latched = true
+        self._itemId, self._itemQuality, self._fallbackName = id, quality, name
         self._resolved = false
         if id == nil then
-            if self.text then applyText(self.text, stateGlyph("muted")) end
+            -- Nothing links or tooltips an item the cell cannot name by id, and the
+            -- last item's link must not stay behind for the hover and shift-click.
+            self._link = nil
             if self.icon then call(self.icon, "Hide") end
+            if self.text then
+                if name ~= nil and applyUntrusted(self.text, name, nil, false) then
+                    paintText(self.text, "text.hi")
+                else
+                    applyText(self.text, stateGlyph("muted"))
+                    paintText(self.text, "text.low")
+                end
+            end
             return false
         end
         self._resolved = self:Invalidate()
@@ -4377,6 +4472,18 @@ end
 -- instead of to the action: freshness is VISIBLE, never assumed.
 UI.CONFIRM_FRESHNESS_MAX = 30
 
+-- How long a press handed on to an action the player has not been shown must stand
+-- armed on screen before a click acts on it. A context opts in by saying when it was
+-- first shown (`ctx.shownAt`, on this file's GetTime clock), and a click before the
+-- bound does nothing at all: no call, no stop, no outcome. The cancel scan arms its
+-- press on the queue's next listing one frame after the click that took a stop down, so
+-- the second click of the player's double-click landed on a listing nobody had seen
+-- armed and cancelled it (round-5 verifier, 2026-09-29). The addon's own bound for "a
+-- double-click is one intent" — VendorHistory.lua's CLEAR_CONFIRM_MIN_SECONDS and
+-- Crafting.lua's clear press — and far under any reading pace: no timer ever acts in its
+-- place, so the player's next click after it is the action.
+UI.CONFIRM_SETTLE_SECONDS = 0.4
+
 -- How long we wait for the client to say what happened before recording `unknown`.
 -- Used only where the client offers no deadline of its own — the modern commodity
 -- quote offers one and it wins.
@@ -4435,8 +4542,8 @@ function UI.ConfirmCaption(id)
     return entry()
 end
 
--- The eleven reasons a revalidation stops an action. CLOSED: a surface that needs
--- a twelfth adds it here, beside its locale key, rather than passing a sentence.
+-- The thirteen reasons a revalidation stops an action. CLOSED: a surface that needs
+-- a fourteenth adds it here, beside its locale key, rather than passing a sentence.
 local DIFF_REASONS = {
     price_changed = function()
         return label("UI_DIFF_REASON_PRICE_CHANGED",
@@ -4478,6 +4585,17 @@ local DIFF_REASONS = {
         return label("UI_DIFF_REASON_REVALIDATION_RAISED",
             "the addon hit an error while re-checking; nothing was pressed.")
     end,
+    -- The cancel scan's two (AHCancel.lua IDENTITY_REASONS): a bid on the player's own
+    -- listing, which is what a modern cancel costs, and its time left ticking into a
+    -- shorter band — the listing's own clock, not a listing the game cannot name.
+    bid_changed = function()
+        return label("UI_DIFF_REASON_BID_CHANGED",
+            "a bid landed on that listing before this could be confirmed.")
+    end,
+    time_left_changed = function()
+        return label("UI_DIFF_REASON_TIME_LEFT_CHANGED",
+            "the time left on that listing changed before this could be confirmed.")
+    end,
 }
 
 function UI.DiffReasonText(reason)
@@ -4486,7 +4604,7 @@ function UI.DiffReasonText(reason)
     return entry()
 end
 
--- The ten field labels the diff renders, and the ONLY keys a diff row may carry.
+-- The eleven field labels the diff renders, and the ONLY keys a diff row may carry.
 -- A field a surface cannot name is a field the player cannot read.
 local DIFF_FIELD_LABELS = {
     unitPrice = function() return label("DIFF_FIELD_UNIT_PRICE", "Unit price") end,
@@ -4499,6 +4617,8 @@ local DIFF_FIELD_LABELS = {
     funds = function() return label("DIFF_FIELD_FUNDS", "Your money") end,
     cap = function() return label("DIFF_FIELD_CAP", "Cap") end,
     planFreshness = function() return label("DIFF_FIELD_PLAN_FRESHNESS", "Plan age") end,
+    -- The current bid on one of the player's own listings (the cancel scan's stop).
+    bid = function() return label("DIFF_FIELD_BID", "Bid") end,
 }
 
 function UI.DiffFieldLabel(key)
@@ -4512,7 +4632,7 @@ end
 -- number a player cannot read at a glance.
 UI.DIFF_FIELD_KINDS = {
     unitPrice = "money", totalPrice = "money", funds = "money", cap = "money",
-    qty = "count", planFreshness = "count",
+    bid = "money", qty = "count", planFreshness = "count",
     item = "text", variant = "text", realm = "text", slot = "text",
 }
 
@@ -4624,6 +4744,13 @@ end
 
 function UI.DiffReviewCaption()
     return label("UI_DIFF_REVIEW", "Check the new numbers")
+end
+
+-- The review press's words on a stop about a listing that has LEFT ("that listing is
+-- no longer there"): there are no numbers to check, and its click only moves the list
+-- on to the next listing, which it arms to be read, never to be acted on by that click.
+function UI.DiffNextListingCaption()
+    return label("UI_DIFF_NEXT_LISTING", "Show the next listing")
 end
 
 function UI.DiffSkipCaption()
@@ -5600,7 +5727,9 @@ function UI.ActionBar(parent, opts)
         -- primary is that press — the confirm machinery captions it "Review this
         -- action", and its second, separate click re-runs the whole path — so the
         -- panel offers none. A surface whose review is a different, non-committing
-        -- action names it here and the panel offers it.
+        -- action names it here and the panel offers it — or hands it to its primary
+        -- (`UI.ConfirmButton`'s `onReview`, the cancel scan), which then carries it as
+        -- the one press and this panel offers none.
         onReview = type(opts.onReview) == "function"
             and function(diff) pcall(opts.onReview, diff) end or nil,
         onSkip = type(opts.onSkip) == "function"
@@ -6618,6 +6747,19 @@ local function restoreCaption(button, st)
     return false
 end
 
+-- The caption a stop puts on a press whose surface reviews the stop itself
+-- (`opts.onReview`): the diff panel's own words, because the press now does what
+-- that press did. A stop about a listing that has left says what its click does
+-- instead: "Check the new numbers" over no numbers read as a harmless press to
+-- double-click through, and the press it hands on to is a committing one.
+local function surfaceReviewCaption(button, diff)
+    local gone = type(diff) == "table" and diff.reason == "listing_gone"
+    local placed = writeCaption(button,
+        gone and UI.DiffNextListingCaption() or UI.DiffReviewCaption())
+    relayoutBar(button)
+    return placed
+end
+
 local function armTimer(seconds, fn)
     local timer = _G.C_Timer
     if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
@@ -6841,6 +6983,11 @@ end
 -- PAST A STAGED ACTION'S FIRST STAGE THE CAPTION STAYS the completing one: the
 -- player is still finishing THIS purchase, at whatever the server now says it costs,
 -- and "Review this action" over a quote they already asked for reads as a new one.
+--
+-- A SURFACE THAT REVIEWS ITS OWN STOPS (`opts.onReview`) captions the press with the
+-- diff panel's words, "Check the new numbers": its next click takes the numbers the
+-- difference shows (onConfirmClick step 2) instead of re-running a path that can only
+-- stop on the same difference again.
 local function enterReview(button, st, diff)
     if type(diff) ~= "table" then diff = { reason = "revalidation_raised" } end
     local ctx = st.ctx
@@ -6851,6 +6998,8 @@ local function enterReview(button, st, diff)
     renderState(st, "review", { becauseResolver = DIFF_REASONS[diff.reason] }, "error")
     if st.stages ~= nil and st.stageIndex > 1 then
         setCaption(button, "COMPLETE_PURCHASE")
+    elseif type(st.onReview) == "function" then
+        surfaceReviewCaption(button, diff)
     else
         setCaption(button, "REVIEW")
     end
@@ -6963,6 +7112,40 @@ local function onConfirmClick(button)
     if adapterOff(st.family) then
         button:Disarm("ADAPTER_OFF")
         return false
+    end
+
+    -- 2. A stop the SURFACE reviews (`opts.onReview`). The click takes the numbers the
+    --    difference shows, through the surface's own non-committing review, and calls
+    --    nothing: the surface re-arms the press on those numbers, and the player's NEXT
+    --    click is the one that acts, proven again from step 3 on. Re-running this path
+    --    against a record the stop left unchanged could only stop on the same
+    --    difference, so a press captioned "Review this action" went nowhere, press
+    --    after press. A stop with no difference (the unknown latch) is not this.
+    --
+    --    A REVIEW THAT FINDS THE NUMBERS MOVED AGAIN STOPS ON THEM. The surface hands
+    --    back the new difference rather than taking cells nobody saw, and the press
+    --    shows it, still calling nothing: a bid that landed while the stop was on
+    --    screen used to be taken unseen, and paid on the second click of a double-click
+    --    (round 4, 2026-09-29).
+    if st.phase == "review" and st.reviewDiff ~= nil and type(st.onReview) == "function" then
+        local reviewed, again = pcall(st.onReview, ctx, st.reviewDiff)
+        if reviewed and type(again) == "table" and st.phase == "review" then
+            enterReview(button, st, again)
+        end
+        return false
+    end
+
+    -- 2b. AN ACTION THE PLAYER HAS NOT BEEN SHOWN. A context that says when it was
+    --    first put on screen (`ctx.shownAt`) acts only once it has stood there
+    --    UI.CONFIRM_SETTLE_SECONDS, and a click before that does NOTHING: no call, no
+    --    stop, no outcome, and no timer that acts later. The cancel scan hands its
+    --    press on to the queue's next listing a frame after the click that took a stop
+    --    down, and the second click of a double-click on that stop cancelled a listing
+    --    nobody had seen armed (round-5 verifier, 2026-09-29).
+    local shownAt = tonumber(ctx.shownAt)
+    if shownAt ~= nil then
+        local at = frameNow()
+        if at ~= nil and (at - shownAt) < UI.CONFIRM_SETTLE_SECONDS then return false end
     end
 
     -- 3. Combat. Fail-OPEN for an ordinary call (the client's own protection is the
@@ -7306,6 +7489,7 @@ function UI.ConfirmButton(parent, opts)
         mechanism = mechanism, revalidate = opts.revalidate, perform = opts.perform,
         secure = opts.secure, stages = opts.stages, quote = opts.quote,
         describe = opts.describe, outcome = opts.outcome, onRefresh = opts.onRefresh,
+        onReview = opts.onReview,
         diffPanel = opts.diffPanel, stateView = opts.stateView,
         actionBar = type(opts.actionBar) == "table" and opts.actionBar or nil,
         onMechanismChanged = opts.onMechanismChanged,
@@ -7355,7 +7539,13 @@ function UI.ConfirmButton(parent, opts)
         if event == "PLAYER_REGEN_ENABLED" then
             if st.ctx ~= nil and st.phase ~= "done" and st.phase ~= "pending" then
                 self:SetReason(nil)
-                restoreCaption(self, st)
+                -- A stop the surface reviews keeps the words its next click acts on.
+                if st.phase == "review" and st.reviewDiff ~= nil
+                    and type(st.onReview) == "function" then
+                    surfaceReviewCaption(self, st.reviewDiff)
+                else
+                    restoreCaption(self, st)
+                end
             end
             return
         end

@@ -1963,9 +1963,10 @@ L["UI_CONFIRM_ARM_EXPIRED"] = "this action waited too long and stood down."
 L["UI_CONFIRM_ARM_COMBAT"] = "the game will not let this be set up while you are in combat."
 
 -- The diff panel: the one surface that exists purely to say NO. Title, the two
--- answers it offers, and the eleven reasons an action stops.
+-- answers it offers, and the thirteen reasons an action stops.
 L["UI_DIFF_TITLE"] = "Something changed"
 L["UI_DIFF_REVIEW"] = "Check the new numbers"
+L["UI_DIFF_NEXT_LISTING"] = "Show the next listing"
 L["UI_DIFF_SKIP"] = "Skip this task"
 L["UI_DIFF_REASON_PRICE_CHANGED"] = "the price changed before this could be confirmed."
 L["UI_DIFF_REASON_QTY_CHANGED"] = "the quantity changed before this could be confirmed."
@@ -1978,9 +1979,11 @@ L["UI_DIFF_REASON_ITEM_CHANGED"] = "that is not the item this task named."
 L["UI_DIFF_REASON_PLAN_STALE"] = "your task list is out of date; sync again."
 L["UI_DIFF_REASON_QUOTE_CHANGED"] = "the auction house quoted a different price."
 L["UI_DIFF_REASON_REVALIDATION_RAISED"] = "the addon hit an error while re-checking; nothing was pressed."
+L["UI_DIFF_REASON_BID_CHANGED"] = "a bid landed on that listing before this could be confirmed."
+L["UI_DIFF_REASON_TIME_LEFT_CHANGED"] = "the time left on that listing changed before this could be confirmed."
 
--- The ten field labels a diff row may carry, and the only ten: a field the panel
--- cannot name is a field the player cannot read.
+-- The eleven field labels a diff row may carry, and the only eleven: a field the
+-- panel cannot name is a field the player cannot read.
 L["DIFF_FIELD_UNIT_PRICE"] = "Unit price"
 L["DIFF_FIELD_TOTAL_PRICE"] = "Total price"
 L["DIFF_FIELD_QTY"] = "Quantity"
@@ -1991,6 +1994,7 @@ L["DIFF_FIELD_SLOT"] = "Listing"
 L["DIFF_FIELD_FUNDS"] = "Your money"
 L["DIFF_FIELD_CAP"] = "Cap"
 L["DIFF_FIELD_PLAN_FRESHNESS"] = "Plan age"
+L["DIFF_FIELD_BID"] = "Bid"
 
 -- Guided-manual: the shipped experience for every family whose call the game
 -- reserves to secure code. The addon identifies, values, orders and tracks; the
@@ -2654,6 +2658,12 @@ L["AH_CANCEL_COST_WITH_BID"] = "cancelling costs %s: this auction has a bid"
 L["AH_BUY_PLAN_STALE"] = "your task list changed — the desktop app fetches a fresh one;"
     .. " /reload picks it up"
 L["AH_BUY_NOT_AVAILABLE_HERE"] = "this task belongs to another realm or another character"
+-- A plan auction task refused at a neutral (goblin) auction house: the player is on the
+-- task's own realm, faction and character, and the house in front of them is the
+-- neutral market, which no task is scoped to. Said on the post row, the auctioning bar
+-- and the buy lane's refusal (Bridge.lua WorkflowNeutralHouseText).
+L["AH_TASK_NEUTRAL_HOUSE"] = "this auction house is a neutral one;"
+    .. " the task is for your faction's house"
 L["AH_BUY_DISABLED"] = "guided buying is turned off"
 L["AH_BUY_UNSUPPORTED"] = "buying is not supported here"
 -- A buy block asking for a bid: every lane buys at buyout, so it is refused.
@@ -2720,6 +2730,8 @@ L["AH_BUY_THROTTLE_NOT_READY"] =
 L["AH_BUY_QUOTE_CHANGED"] = "the price moved from %s to %s — check it before you confirm"
 L["AH_BUY_QUOTE_CHANGED_UNNAMED"] = "the price changed — check it before you confirm"
 L["AH_BUY_QUOTE_EXPIRED"] = "that quote expired — start the purchase again"
+L["AH_BUY_LISTING_RECHECKING"] =
+    "the price is above what your search showed — checking the listings again"
 L["AH_BUY_QUANTITY_CHANGED"] =
     "the quantity changed, so the purchase was cancelled — start it again"
 L["AH_BUY_NO_PURCHASE_STARTED"] = "there is no purchase waiting to be confirmed"
@@ -3496,6 +3508,7 @@ L["UI_LEDGER_ITEM_GROSS_IN"] = "Gross in"
 L["UI_LEDGER_ITEM_GROSS_OUT"] = "Gross out"
 L["UI_LEDGER_ITEM_NET"] = "Net"
 L["UI_LEDGER_ITEM_AVERAGE"] = "Your own average sale price"
+L["UI_LEDGER_ITEM_FALLBACK"] = "item %d"
 L["UI_LEDGER_WHO_MORE_ONE"] = "and %d more character"
 L["UI_LEDGER_WHO_MORE_MANY"] = "and %d more characters"
 
@@ -3678,6 +3691,17 @@ L["AUC_CANCEL_LOWEST_AGE"] = "read %s"
 L["AUC_CANCEL_SKIPPED"] = "left alone"
 -- A cancel the player made, settled from the lane's own observation.
 L["AUC_CANCEL_DONE"] = "cancelled — the item comes back to you in the mail."
+-- The cancels the player made on this visit (the head), the queue their cancels
+-- emptied, and a legacy row the owner list no longer accounts for.
+L["AUC_CANCEL_CANCELLED_COUNT"] = "%d cancelled"
+L["AUC_CANCEL_TITLE_CLEARED"] = "Nothing left to cancel"
+L["AUC_CANCEL_CLEARED"] = "the listings this scan checked are cancelled or gone — press Rescan to check again."
+L["AUC_CANCEL_MOVED_RESCAN"] = "that listing moved on your list — press Rescan to check it again."
+-- The last cancel named on the bar (its item, or "item <id>" for one the client has
+-- not named yet), and a Rescan the search rule refused over rows already checked.
+L["AUC_CANCEL_DONE_NAMED"] = "cancelled %s ×%d — it comes back to you in the mail."
+L["AUC_CANCEL_ITEM_FALLBACK"] = "item %d"
+L["AUC_CANCEL_RESCAN_REFUSED_TITLE"] = "Rescan did not run"
 -- The verdict column's words for the four verdicts pane 1 has no word for; the two
 -- it has (undercut, lowest) are AUC_OWNED_* above, so a listing reads the same in
 -- both sections.
@@ -3685,6 +3709,8 @@ L["AUC_VERDICT_CLOSE"] = "within threshold"
 L["AUC_VERDICT_AT_FLOOR"] = "at your floor"
 L["AUC_VERDICT_NOT_EXPIRING"] = "not expiring"
 L["AUC_VERDICT_UNCHECKED"] = "not checked"
+-- A legacy row the owner list no longer accounts for, in the verdict column.
+L["AUC_CANCEL_MOVED"] = "moved"
 
 -- The Dashboard's cards that keep their earlier words (addon/UI/ViewDashboard.lua).
 --
@@ -4314,6 +4340,7 @@ L["UI_DASH_VALUE_CLOSED"] = "no prices open right now"
 L["UI_DASH_VALUE_CLOSED_SCAN"] = "no prices open — scan the auction house"
 L["UI_DASH_VALUE_EMPTY"] = "nothing counted yet"
 L["UI_DASH_VALUE_TOP"] = "Largest holdings"
+L["UI_DASH_ITEM_FALLBACK"] = "item %d"
 L["UI_DASH_PART_BAGS"] = "Bags"
 L["UI_DASH_PART_BANK"] = "Bank"
 L["UI_DASH_PART_AUCTIONS"] = "Auctions"

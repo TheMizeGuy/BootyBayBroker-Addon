@@ -247,9 +247,9 @@ end
 local function ask(name, a, b, c)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
-    local ok, value, second, third = pcall(fn, BBB, a, b, c)
+    local ok, value, second, third, fourth = pcall(fn, BBB, a, b, c)
     if not ok then return nil end
-    return value, second, third
+    return value, second, third, fourth
 end
 
 local function themeRow(token, fallback)
@@ -2223,8 +2223,10 @@ function BBB:ShoppingAction(taskUid)
     -- A PLAN block only. A line on the player's own list has no plan block; the buy
     -- lane builds its own from the line inside the click (AHBuy.lua's local lane).
     if isLocal(taskByUid(taskUid or selected)) then return nil, "local_line" end
-    local action, reason = ask("WorkflowActionTask", taskUid or selected)
-    if type(action) ~= "table" then return nil, reason or "validation_failed" end
+    -- The choke's fourth answer rides along as a third: the refusal's cause where the
+    -- word alone does not say it (a neutral house, the task's own scope matched).
+    local action, reason, _, cause = ask("WorkflowActionTask", taskUid or selected)
+    if type(action) ~= "table" then return nil, reason or "validation_failed", cause end
     return action
 end
 
@@ -2243,12 +2245,13 @@ local CHOKE_WORD = {
 -- A search that could not run, in the first vocabulary that has a sentence for it:
 -- the search adapter's own, the coordinator's readiness words, then the buy lane's.
 -- nil for a word none of them names (a search that lost its slot to a newer one).
-local function searchRefusalText(why)
+local function searchRefusalText(why, cause)
     local text = ask("AHSearchRefusalText", why)
     if type(text) == "string" and text ~= "" then return text end
     text = ask("AHReadyText", why)
     if type(text) == "string" and text ~= "" then return text end
-    text = ask("AHBuyRefusalText", CHOKE_WORD[why] or why)
+    text = ask("AHBuyRefusalText", CHOKE_WORD[why] or why,
+        cause ~= nil and { cause = cause } or nil)
     if type(text) == "string" and text ~= "" then return text end
     return nil
 end
@@ -2286,8 +2289,8 @@ function own.searchFields(task)
             qty = remaining > 0 and remaining or (tonumber(task.requestedQty) or 1),
         }
     end
-    local action, reason = BBB:ShoppingAction(task.taskUid)
-    if action == nil then return nil, reason or "client_error", true end
+    local action, reason, cause = BBB:ShoppingAction(task.taskUid)
+    if action == nil then return nil, reason or "client_error", true, cause end
     -- No stop is recorded for it: the pane already says the block's own sentence,
     -- and a bare refusal word on the bar would say a vaguer one beside it.
     local block = own.planBlock(task, action)
@@ -2328,10 +2331,10 @@ function BBB:ShoppingSearch()
     local uid = selected
     local task = taskByUid(uid)
     if task == nil then return false, "plan_stale" end
-    local fields, reason, choke = own.searchFields(task)
+    local fields, reason, choke, cause = own.searchFields(task)
     if fields == nil then
         if choke then
-            snapshot = { taskUid = uid, refusal = reason or "client_error" }
+            snapshot = { taskUid = uid, refusal = reason or "client_error", cause = cause }
             BBB:ShoppingRefresh()
         end
         return false, reason
@@ -3127,31 +3130,18 @@ end
 -- plan's title (the title is website-authored prose); but a row whose item id the
 -- choke will not hand out yet — the auction house is shut — names its task by that
 -- title rather than rendering BLANK, and takes the item's own name the moment the
--- house opens. Latched on the cell, so a rebind of the same title costs nothing.
-local function bindTitle(cell, title)
-    if cell._shopTitle == title and cell._itemId == nil then return end
-    cell:SetItem(nil)
-    local text = cell.text
-    if text ~= nil then
-        -- The resolver clear drops the label's own untrusted latch, so a title this
-        -- recycled cell showed before an item name is written again rather than
-        -- mistaken for the text still on it.
-        text:SetResolver(nil)
-        text:SetUntrusted(title)
-    end
-    cell._shopTitle = title
-end
-
+-- house opens. The title goes to the cell AS ITS NAME: the cell's sanitized path, in
+-- the name's own colour. Written over the cleared cell instead, it kept the muted
+-- glyph's text.low and every such row read greyed out, like a placeholder. It goes
+-- as a LABEL: a title is the plan's prose, and looked up as an item's name one that
+-- read like another item gave the row that item's link and tooltip. The cell latches
+-- on the name, so a rebind of the same title costs one comparison.
 local function bindItem(cell, itemId, title)
     if cell == nil or type(cell.SetItem) ~= "function" then return end
     if itemId ~= nil then
-        cell._shopTitle = nil
         cell:SetItem(itemId)
-    elseif type(title) == "string" then
-        bindTitle(cell, title)
     else
-        cell._shopTitle = nil
-        cell:SetItem(nil)
+        cell:SetItem(nil, nil, type(title) == "string" and title or nil, true)
     end
 end
 
@@ -3262,6 +3252,12 @@ DIFF.moved = {
 --- ships none and the lane's own sentence is said instead.
 function UI.ShoppingDiffReason(reason, detail)
     if type(reason) ~= "string" then return nil end
+    -- A neutral house is not another realm: the task's own scope matched, so the stop
+    -- draws no "built for another realm" diff and says the lane's own sentence instead.
+    if reason == "not_available_here" and type(detail) == "table"
+        and detail.cause == "neutral_house" then
+        return nil
+    end
     if reason == "listing_moved" and type(detail) == "table" then
         return DIFF.moved[detail.field] or DIFF.reason[reason]
     end
@@ -6300,7 +6296,7 @@ local function stopSentence(current)
     local reason, detail = current.reason, current.detail
     local ceilingStop = reason == "cap_exceeded" and type(detail) == "table"
         and detail.field == "maxTotal"
-    if DIFF.reason[reason] ~= nil and reason ~= "quote_changed"
+    if UI.ShoppingDiffReason(reason, detail) ~= nil and reason ~= "quote_changed"
         and reason ~= "listing_moved" and not current.fundsNeverCovered
         and not ceilingStop then
         return nil
@@ -6433,6 +6429,26 @@ local function paintUnconfirmed(detail, itemId)
     call(detail.tryAgain, "Show")
 end
 
+-- THE LATCH FOLLOWS THE LANE. A press that closed `unknown` latched its task
+-- review-only until something observes what happened, and the lane is what observes
+-- it: its buyer-invoice match or the "I checked" press retires the attempt, and an
+-- attempt it settled itself left none. Past state (d) the lane holds no unsettled
+-- attempt for the task at this market, so a latch still standing there is one
+-- nothing would clear: the invoice route left the task's Buy in review for the rest
+-- of the session, under a sentence saying the game never answered, while the lane
+-- had booked the purchase. An attempt the lane is still observing keeps it.
+function own.releaseSettledLatch(uid)
+    if type(UI.IsUnknownLatched) ~= "function" or not UI.IsUnknownLatched(uid) then
+        return
+    end
+    local lane = ask("AHBuyState")
+    if type(lane) == "table" and type(lane.attempt) == "table"
+        and lane.attempt.taskUid == uid then
+        return
+    end
+    pcall(UI.ClearUnknownLatch, uid)
+end
+
 -- A purchase press with nothing to arm, greyed and saying why. A press whose caption
 -- still names a state it left (stale, review, the completing caption) is kept off the
 -- bar instead: `Disarm` keeps the caption it was given, and "These numbers are out of
@@ -6520,6 +6536,7 @@ local function paintView(view)
         paintUnconfirmed(detail, itemId)
         return true
     end
+    own.releaseSettledLatch(task.taskUid)
 
     -- The two stock presses ride states (b) and (c) alike: both describe a task the
     -- player is working, and neither press is economic. A line on the player's own
@@ -6658,13 +6675,15 @@ local function paintView(view)
         end
         -- The lane's own word for a standing quote the press cannot pay yet, said
         -- BEFORE the press rather than after it: a rise with both figures, a cap the
-        -- quote breaks, a throttle still catching up.
+        -- quote breaks, a throttle still catching up, the listings being read again.
+        -- The last two are waits on the game rather than stops for the player.
         local quote = ask("AHBuyQuote")
         local phase = call(bar:Primary(), "Phase")
         if type(quote) == "table" and quote.taskUid == task.taskUid
             and quote.armed ~= true and quote.totalCopper ~= nil and phase == "armed" then
             local reason, reasonDetail = quote.reason, quote.reasonDetail
-            local kind = reason == "throttle_not_ready" and "pending" or "review"
+            local kind = (reason == "throttle_not_ready" or reason == "listing_rechecking")
+                and "pending" or "review"
             bar:SetState(kind, { becauseResolver = function()
                 return TEXT.quoteBlocked(reason, reasonDetail)
             end })
@@ -6713,7 +6732,7 @@ local function paintView(view)
     elseif type(snapshot) == "table" and snapshot.taskUid == task.taskUid
         and snapshot.refusal ~= nil then
         -- A search that could not run, in the first vocabulary with a sentence for it.
-        local said = searchRefusalText(snapshot.refusal)
+        local said = searchRefusalText(snapshot.refusal, snapshot.cause)
         if said ~= nil then
             bar:SetState("disarmed", { becauseResolver = function() return said end })
         else

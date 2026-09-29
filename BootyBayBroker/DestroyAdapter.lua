@@ -97,8 +97,10 @@
 -- `Enum.TradeskillRecipeType`, the container use and
 -- `InCombatLockdown` — every one feature-detected at CALL time and every call
 -- `pcall`ed, because this file runs from a click handler the client does not wrap.
--- One event beside the bag sweep: `UNIT_SPELLCAST_SUCCEEDED` for the player, the
--- guided row's evidence of the player's own cast, read past `issecretvalue`.
+-- The player's own spellcast events beside the bag sweep, each read past
+-- `issecretvalue`: `UNIT_SPELLCAST_SUCCEEDED`, the guided row's evidence of the
+-- player's own cast, and the start and stop events that end an attempted cast the
+-- client stopped without waiting out the settle ceiling.
 -- Nothing here branches on the flavor: a mechanic this client cannot resolve is
 -- refused by callability.
 
@@ -262,6 +264,22 @@ local ABORT_EVENTS = { "MERCHANT_SHOW", "PLAYER_ENTERING_WORLD" }
 local SETTLE_EVENT = "BAG_UPDATE_DELAYED"
 -- The player's own finished cast: the guided row's evidence that a destroy happened.
 local CAST_EVENT = "UNIT_SPELLCAST_SUCCEEDED"
+-- The player's cast starting, noted so a stop can be matched to the cast it names.
+local START_EVENT = "UNIT_SPELLCAST_START"
+-- The client's word that a cast STOPPED without landing: interrupted (moving, struck,
+-- cancelled) or refused as it began. Each ends a flight whose cast it names at once,
+-- read by the bags; without one, a cast that never moves its stack waits out the
+-- settle ceiling.
+local STOP_EVENTS = {
+    "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_FAILED_QUIET",
+}
+local STOP_SET = {}
+-- Every spellcast event the listener takes, each asked for the player alone.
+local PLAYER_CAST_EVENTS = { CAST_EVENT, START_EVENT }
+for _, event in ipairs(STOP_EVENTS) do
+    STOP_SET[event] = true
+    PLAYER_CAST_EVENTS[#PLAYER_CAST_EVENTS + 1] = event
+end
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
@@ -505,6 +523,19 @@ local function carriedCount(api, containers, itemId)
         end
     end
     return total
+end
+
+-- How many of the armed item the TARGETED slot holds now: the stack one confirmed
+-- cast was aimed at, and the only one a cast in flight can move. An emptied slot, and
+-- one now holding another item (a product can land where the stack was), hold none of
+-- it. A slot whose link this build cannot name is read by its base id, the one fact
+-- left to tell the stack from a stranger. Nil where the record names no slot.
+local function targetCount(api, source)
+    if type(source) ~= "table" or source.bag == nil or source.slot == nil then return nil end
+    local live = readSlot(api, source.bag, source.slot)
+    if live == nil then return 0 end
+    if live.key ~= nil then return live.key == source.key and live.count or 0 end
+    return live.itemId == source.itemId and live.count or 0
 end
 
 -- ── The two mechanics, selected by callability ──────────────────────────────
@@ -799,6 +830,14 @@ local latched = false
 local castSeq = 0
 local playerCasts = {}
 
+-- The latest cast of a destroy spell the player STARTED, by its GUID, and a running
+-- count of such starts. A stop names a cast by GUID, and once this flight's own cast
+-- has started, a stop under another GUID is a different attempt: the client refuses a
+-- second cast of the same spell while one runs, and that refusal is not this cast
+-- ending. Only the selected or in-flight destroy's spell is noted, so this holds one.
+local startSeq = 0
+local lastStart = nil
+
 local listenFrame = nil
 local listening = false
 
@@ -820,6 +859,13 @@ local function latch(self, reason)
     end
 end
 
+-- The spell of the destroy standing now, in flight or selected, or nil.
+local function standingSpell()
+    local prepared = (flight ~= nil and flight.prepared)
+        or (selection ~= nil and selection.prepared) or nil
+    return type(prepared) == "table" and prepared.spellId or nil
+end
+
 -- The listener. ARMED ONLY WHILE SOMETHING IS SELECTED OR IN FLIGHT, on a PRIVATE
 -- UNNAMED frame: `Bags.lua` and the location sweep already consume
 -- `BAG_UPDATE_DELAYED` through the shared fan-out, and AceEvent binds ONE callback
@@ -830,9 +876,27 @@ end
 -- THE HANDLER CLEARS FLAGS AND DOES NOTHING ELSE. It performs no call, arms
 -- nothing and never reaches the commit: the whole reason the wait exists is that
 -- the NEXT cast is the player's decision.
-local function onListenEvent(_frame, event, unit, _castGuid, spellId)
+local function onListenEvent(_frame, event, unit, castGuid, spellId)
     if event == SETTLE_EVENT then
-        if flight ~= nil then flight.reported = true end
+        if flight == nil then return end
+        -- A closing sweep is THIS cast's report only once the stack it was aimed at
+        -- has moved. Any other bag activity closes a sweep of its own, and one heard
+        -- mid-cast read the stack untouched, closed the flight as `failed`, and left
+        -- the cast that then completed uncounted, so the task offered the same
+        -- irreversible destroy again. The TARGETED slot, never the item's total: five
+        -- more of the same herb out of the bank or the mail mid-cast move the total
+        -- and not the stack, and read by the total they closed the flight uncounted
+        -- all the same. A cast that never moves the stack closes on the client's word
+        -- that it stopped (the stop events below) or, failing that, on the settle
+        -- wait's own timeout, as `unknown`. A flight this file cannot read the bags
+        -- for has only the sweep to go on, as before.
+        local prepared = flight.prepared
+        local source = type(prepared) == "table" and prepared.source or nil
+        local api = containerApi()
+        local now = api ~= nil and targetCount(api, source) or nil
+        if now == nil or type(source.count) ~= "number" or now ~= source.count then
+            flight.reported = true
+        end
         return
     end
     if event == CAST_EVENT then
@@ -843,6 +907,34 @@ local function onListenEvent(_frame, event, unit, _castGuid, spellId)
         if spell == nil then return end
         castSeq = castSeq + 1
         playerCasts[spell] = { seq = castSeq, at = serverNow(BBB) }
+        return
+    end
+    -- The player's own payloads, read past the secret marking as the finished cast's
+    -- are; a stop or a start whose unit, spell or GUID cannot be compared is not one
+    -- this file can attribute, and the settle ceiling stands for it.
+    if event == START_EVENT or STOP_SET[event] then
+        if secret(unit) or unit ~= "player" or secret(spellId) or secret(castGuid) then
+            return
+        end
+        local spell = tonumber(spellId)
+        if spell == nil or spell ~= standingSpell() then return end
+        if event == START_EVENT then
+            startSeq = startSeq + 1
+            lastStart = { spell = spell, guid = castGuid, seq = startSeq }
+            return
+        end
+        if flight == nil then return end
+        -- This flight's own cast has started under a GUID, and the stop names another:
+        -- a second attempt the client refused while this cast runs. Not this cast.
+        local started = lastStart
+        if started ~= nil and started.spell == spell and started.seq > (flight.startSeq or 0)
+            and started.guid ~= castGuid then
+            return
+        end
+        -- The cast stopped. The flight ends HERE rather than on the settle ceiling,
+        -- and the bags say what it did: a stack untouched is nothing destroyed, the
+        -- sentence an interruption earns, and a stack that did move is still counted.
+        flight.reported = true
         return
     end
     -- An abort. A standing destroy that survived a merchant window or a world
@@ -871,10 +963,12 @@ local function listen()
     -- The player's casts are asked for the player alone where the frame can say so:
     -- the client then hands over no other unit's payload to compare. The handler
     -- still filters the unit for a client whose frames cannot register per unit.
-    if callable(listenFrame.RegisterUnitEvent) then
-        pcall(listenFrame.RegisterUnitEvent, listenFrame, CAST_EVENT, "player")
-    else
-        pcall(listenFrame.RegisterEvent, listenFrame, CAST_EVENT)
+    for _, event in ipairs(PLAYER_CAST_EVENTS) do
+        if callable(listenFrame.RegisterUnitEvent) then
+            pcall(listenFrame.RegisterUnitEvent, listenFrame, event, "player")
+        else
+            pcall(listenFrame.RegisterEvent, listenFrame, event)
+        end
     end
     listening = true
 end
@@ -885,7 +979,9 @@ local function unlisten()
         for _, event in ipairs(ABORT_EVENTS) do
             pcall(listenFrame.UnregisterEvent, listenFrame, event)
         end
-        pcall(listenFrame.UnregisterEvent, listenFrame, CAST_EVENT)
+        for _, event in ipairs(PLAYER_CAST_EVENTS) do
+            pcall(listenFrame.UnregisterEvent, listenFrame, event)
+        end
     end
     listening = false
 end
@@ -1434,6 +1530,15 @@ local function commit(self, prepared)
     if resolved.mechanic ~= prepared.mechanic then
         return commitRefusal(self, prepared, "revalidation_diff")
     end
+    -- The stack as the CLICK read it, the reading the cast's flight is measured from:
+    -- the same slot and item the player was shown (the ladder just proved both), but
+    -- a merge in between can have grown it, and measured from the arm-time count the
+    -- first sweep would read that growth as the cast's own movement.
+    if type(prepared.source) == "table" then prepared.source.count = resolved.source.count end
+    if type(prepared.before) == "table" then
+        prepared.before.carried = carriedCount(resolved.api, resolved.containers,
+            resolved.source.itemId)
+    end
 
     -- THE TWO CALLS, RESOLVED HERE AND NAMED NOWHERE ELSE — and resolved as plain
     -- upvalues rather than through a closure, deliberately: the shipped movement
@@ -1487,6 +1592,9 @@ local function commit(self, prepared)
         local okToken, armed = pcall(self.ArmWorkflowAction, self, prepared.taskUid, call)
         if okToken then token = armed end
     end
+    -- The count of noted cast starts BEFORE the call: a start past it is this call's own
+    -- cast, whether the client announces it inside the call or a frame later.
+    local startsBefore = startSeq
 
     -- The call's own answer is KEPT. A call that raised did not destroy anything,
     -- and discarding the raise is how a failed salvage opened the settle window and
@@ -1546,6 +1654,7 @@ local function commit(self, prepared)
         at = serverNow(self),
         prepared = prepared,
         call = call,
+        startSeq = startsBefore,
     }
     listen()
 
@@ -1703,7 +1812,19 @@ function BBB:DestroyObserve(prepared)
         if destroyed ~= 0 then detail.discard = true end
         return "unknown", detail
     end
-    local before = (prepared.before and prepared.before.carried) or 0
+    -- An attempted cast is measured at the stack it was aimed at, the reading its
+    -- flight settles on: the item's total also moves for a bank withdrawal or a mail
+    -- attachment taken mid-cast, and read by the total the cast that landed beside one
+    -- counted nothing and was offered again.
+    -- A record naming no counted stack (one `prepare` never built) has only the
+    -- item's total to go on.
+    local before = type(prepared.source) == "table" and tonumber(prepared.source.count) or nil
+    local target = before ~= nil and targetCount(api, prepared.source) or nil
+    if target ~= nil then
+        after = target
+    else
+        before = (prepared.before and prepared.before.carried) or 0
+    end
     local destroyed = before - after
     local detail = { destroyed = destroyed, before = before, after = after }
     if destroyed == prepared.minStack then return "confirmed", detail end

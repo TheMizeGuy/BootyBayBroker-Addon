@@ -48,14 +48,22 @@
 --     1..BBB.CRAFT_QUEUE_MAX_QTY; a write past either is refused with a sentence and
 --     nothing here ever evicts a row. A crafted row counts itself down and leaves the
 --     queue at zero, which is the player's own instruction finished, not an eviction.
---   craftKnown = { [<line name>] = { at = <secs>, keys = "s:1,s:2,..." } }
+--   craftKnown = { [<line name>] = { at = <secs>, keys = "s:1,*s:2,>Child,s:3",
+--     held = true } }
 --     RE-CREATABLE: at most BBB.CRAFT_KNOWN_MAX_LINES lines, each key string at most
 --     BBB.CRAFT_KNOWN_MAX_CHARS; rebuilt on every profession window open, whatever
 --     the professions consent says — never from another player's window, and REPLACED
---     only by a walk of a view that listed the whole line (a narrowed one only adds). Capture is local (Ledger.lua's precedent: "the
---     capture is local and unconsented; only the drain is consented") and nothing
---     here is ever uploaded — Professions.lua's consented store and drain are
---     untouched.
+--     only by a walk of a view that listed the whole line (a narrowed one only adds).
+--     The string's tokens: a key; a key the walk read as cast on a target (an
+--     enchant), `*s:2`; and `>Child`, which opens the keys of one Retail expansion
+--     ("Khaz Algar Blacksmithing" under "Blacksmithing"), so a whole walk of that
+--     expansion replaces its own keys and no other's. An older build reads the plain
+--     keys and skips the rest. `held` (absent otherwise) marks a line a
+--     `GetProfessions` slot has named: such a line the enumeration stops naming goes
+--     at the next write, and a line no slot names (Runeforging, Poisons) is never
+--     dropped for it. Capture is local (Ledger.lua's precedent: "the capture is local
+--     and unconsented; only the drain is consented") and nothing here is ever
+--     uploaded — Professions.lua's consented store and drain are untouched.
 --
 -- PRICES, AND WHAT NEVER HAPPENS TO THEM. A figure is the owner's value rule read
 -- through `BBB:ItemUnitValue` (cheapest current min buyout, else the delivered market
@@ -500,15 +508,65 @@ local function storedKnown()
     return store
 end
 
--- The keys one stored line holds, in order, validated. A key outside the grammar is
--- skipped, never carried forward.
-local function lineKeys(entry)
-    local out = {}
-    if type(entry) ~= "table" or type(entry.keys) ~= "string" then return out end
-    for key in entry.keys:gmatch("[^,]+") do
-        if validKey(key) then out[#out + 1] = key end
+-- The name an expansion group is written under: a line name the string's own
+-- separator cannot split.
+local function validChild(name)
+    return validLine(name) and not name:find(",", 1, true)
+end
+
+-- One stored line read into its groups (the store's header states the grammar):
+-- `own`, the keys a walk of the whole line wrote; `kids`, each expansion's
+-- `{ name, keys }` in stored order; `cast`, the keys a walk read as cast on a target;
+-- and `all`, every key once, in order. A token outside the grammar is skipped, never
+-- carried forward, and so is every key of a group whose name is not one.
+local function readLine(entry)
+    local line = { own = {}, kids = {}, cast = {}, all = {} }
+    if type(entry) ~= "table" or type(entry.keys) ~= "string" then return line end
+    local into, byName, seenKey = line.own, {}, {}
+    for token in entry.keys:gmatch("[^,]+") do
+        local child = token:match("^>(.+)$")
+        if child ~= nil then
+            into = nil
+            if validChild(child) then
+                if byName[child] == nil then
+                    byName[child] = {}
+                    line.kids[#line.kids + 1] = { name = child, keys = byName[child] }
+                end
+                into = byName[child]
+            end
+        elseif into ~= nil then
+            local key = token:match("^%*(.+)$") or token
+            if validKey(key) then
+                into[#into + 1] = key
+                if key ~= token then line.cast[key] = true end
+                if not seenKey[key] then
+                    seenKey[key] = true
+                    line.all[#line.all + 1] = key
+                end
+            end
+        end
     end
-    return out
+    return line
+end
+
+-- ONE READING PER STORED STRING. The surfaces ask whether a key is cast on a target
+-- once per row per paint, and a line's string runs to thousands of keys, so each
+-- entry's reading is kept until its string changes. Weak, so a replaced entry takes
+-- its reading with it; nothing a caller is handed from here may be changed.
+local readings = setmetatable({}, { __mode = "k" })
+
+local function parsedLine(entry)
+    if type(entry) ~= "table" then return readLine(nil) end
+    local cached = readings[entry]
+    if cached ~= nil and cached.text == entry.keys then return cached.line end
+    local line = readLine(entry)
+    readings[entry] = { text = entry.keys, line = line }
+    return line
+end
+
+-- The keys one stored line holds, in order, validated, each once.
+local function lineKeys(entry)
+    return parsedLine(entry).all
 end
 
 --- Every profession line this character has a stored recipe index for, sorted.
@@ -551,6 +609,43 @@ function BBB:CraftKnownLineOf(key)
     return nil
 end
 
+--- Whether this character's own walk read `key` as CAST ON A TARGET (an enchant, which
+--- has a cost and nothing to sell). The client answers a Retail recipe's type only
+--- while that profession's window is the loaded one, so the walk's reading is what a
+--- surface asks after another window opened or a /reload. Reads only.
+function BBB:CraftKnownOnTarget(key)
+    if not validKey(key) then return false end
+    local store = storedKnown()
+    if store == nil then return false end
+    for line, entry in pairs(store) do
+        if validLine(line) and parsedLine(entry).cast[key] then return true end
+    end
+    return false
+end
+
+-- The profession names the client says this character HAS (`GetProfessions` and
+-- `GetProfessionInfo`: MoP Classic and every modern client), as a set, or nil where
+-- the enumeration is absent, raises, lists nothing, or leaves any slot unnamed. An
+-- enumeration that cannot say what the character has is no evidence that it lacks
+-- anything, so it removes nothing.
+local function heldProfessions()
+    local list, info = rawget(_G, "GetProfessions"), rawget(_G, "GetProfessionInfo")
+    if not callable(list) or not callable(info) then return nil end
+    -- Up to six slots (two professions, archaeology, fishing, cooking, first aid),
+    -- any of them nil, so each is read by position rather than walked to a hole.
+    local slots = { pcall(list) }
+    if not slots[1] then return nil end
+    local held, any = {}, false
+    for slot = 2, 7 do
+        if slots[slot] ~= nil then
+            local ok, name = pcall(info, slots[slot])
+            if not ok or not validLine(name) then return nil end
+            held[name], any = true, true
+        end
+    end
+    return any and held or nil
+end
+
 -- Record one line's keys. A walk that ran to the end with the window still showing
 -- that line, over a view that listed EVERYTHING the line holds, REPLACES the line's
 -- index (a recipe the character no longer has goes); any other walk ADDS to it — one
@@ -558,37 +653,127 @@ end
 -- had narrowed (a typed search, a slot or sub-class filter, "have materials", a
 -- collapsed header), because what a partial or narrowed read did not see is not
 -- evidence that it is gone. `complete` is that whole verdict (`authoritative`).
-local function writeKnown(line, rows, complete)
+--
+-- `child` is the Retail expansion the walk listed, whose window shows that
+-- expansion's recipes alone: the walk writes that expansion's group of the line, and
+-- a whole walk of it replaces that group and no other, so a key filed on the wrong
+-- line is pruned again and another expansion's recipes stay. The keys an earlier
+-- build filed under the profession with no expansion cannot be told apart, so a
+-- whole expansion walk replaces them too; the rest come back when their expansion's
+-- window opens.
+local function writeKnown(line, rows, complete, child)
     if not validLine(line) or type(rows) ~= "table" then return false end
-    local keys, seen = {}, {}
-    local function add(key)
-        if validKey(key) and not seen[key] then
-            seen[key] = true
-            keys[#keys + 1] = key
-        end
-    end
+    -- An expansion the string cannot name is filed as the line's own, and only adds.
+    if child ~= nil and not validChild(child) then child, complete = nil, false end
     local store = storedKnown()
-    if not complete and store ~= nil then
-        for _, key in ipairs(lineKeys(store[line])) do add(key) end
-    end
+    local old = parsedLine(store and store[line] or nil)
+    local walked, read, cast = {}, {}, {}
     for index = 1, #rows do
         local row = rows[index]
-        if type(row) == "table" then add(row.key) end
+        local key = type(row) == "table" and row.key or nil
+        if validKey(key) and not read[key] then
+            read[key] = true
+            walked[#walked + 1] = key
+            -- The walk's own reading of what the recipe makes: a legacy row's
+            -- `produces`, or the modern schematic's enchant type.
+            cast[key] = row.produces == "target" or row.castsOnTarget == true
+        end
     end
-    if #keys == 0 then return false end
-    -- Bounded at a KEY boundary: a key cut in half is a different recipe.
+    local function merged(prior)
+        local out = {}
+        if not complete then
+            for index = 1, #prior do out[#out + 1] = prior[index] end
+        end
+        for index = 1, #walked do out[#out + 1] = walked[index] end
+        return out
+    end
+    -- The groups in the order the bound keeps them: the walk's own first.
+    local groups
+    if child == nil then
+        groups = { { keys = merged(old.own) } }
+        for _, kid in ipairs(old.kids) do groups[#groups + 1] = kid end
+    else
+        local prior = {}
+        for _, kid in ipairs(old.kids) do
+            if kid.name == child then prior = kid.keys end
+        end
+        groups = { { name = child, keys = merged(prior) } }
+        for _, kid in ipairs(old.kids) do
+            if kid.name ~= child then groups[#groups + 1] = kid end
+        end
+        if not complete then groups[#groups + 1] = { keys = old.own } end
+    end
+    if #groups[1].keys == 0 then return false end
+    -- Bounded at a KEY boundary: a key cut in half is a different recipe. A key two
+    -- groups list is kept once, in the first.
     local limit = knownCharsMax()
-    local parts, used = {}, 0
-    for index = 1, #keys do
-        local extra = #keys[index] + (index > 1 and 1 or 0)
-        if used + extra > limit then break end
-        parts[#parts + 1] = keys[index]
-        used = used + extra
+    local used, kept, taken, full = 0, {}, {}, false
+    for _, group in ipairs(groups) do
+        if full then break end
+        local tokens = {}
+        local marker = group.name ~= nil and (">" .. group.name) or nil
+        local groupUsed = used
+        if marker ~= nil then
+            groupUsed = groupUsed + #marker + (groupUsed > 0 and 1 or 0)
+        end
+        for _, key in ipairs(group.keys) do
+            if not taken[key] then
+                local bound = cast[key]
+                if not read[key] then bound = old.cast[key] == true end
+                local token = bound and ("*" .. key) or key
+                local extra = #token + (groupUsed > 0 and 1 or 0)
+                if groupUsed + extra > limit then
+                    full = true
+                    break
+                end
+                taken[key] = true
+                tokens[#tokens + 1] = token
+                groupUsed = groupUsed + extra
+            end
+        end
+        if #tokens > 0 then
+            used = groupUsed
+            kept[#kept + 1] = { marker = marker, tokens = tokens }
+        end
+    end
+    -- The line's own keys lead, since a key before any `>` is the line's.
+    local parts = {}
+    for pass = 1, 2 do
+        for _, group in ipairs(kept) do
+            if (group.marker == nil) == (pass == 1) then
+                if group.marker ~= nil then parts[#parts + 1] = group.marker end
+                for _, token in ipairs(group.tokens) do parts[#parts + 1] = token end
+            end
+        end
     end
     local db = charDb(true)
     if type(db.craftKnown) ~= "table" then db.craftKnown = {} end
     store = db.craftKnown
-    store[line] = { at = now(), keys = table.concat(parts, ",") }
+    local wasHeld = type(store[line]) == "table" and store[line].held == true
+    -- A PROFESSION THE CHARACTER DROPPED. Its window never opens again to replace its
+    -- line, so the Recipes tab kept offering its recipes and the queue took them. But
+    -- the enumeration names the character's PROFESSIONS, not every window that lists
+    -- recipes — a death knight's Runeforging and a rogue's Poisons have no slot, and
+    -- WoW Forever's First Aid may have none — so leaving a line out is no evidence on
+    -- its own. A line a slot has named is marked `held`, and only a marked line the
+    -- enumeration stops naming goes. Never the one just written, whose window the
+    -- character's own walk listed; where the enumeration can read and does not name
+    -- it, its mark goes instead, since that window is plainly the character's.
+    local held = heldProfessions()
+    local mark = wasHeld
+    if held ~= nil then mark = held[line] == true end
+    store[line] = { at = now(), keys = table.concat(parts, ","), held = mark or nil }
+    if held ~= nil then
+        for name, entry in pairs(store) do
+            if name ~= line and type(entry) == "table" then
+                if held[name] then
+                    entry.held = true
+                elseif entry.held == true then
+                    store[name] = nil
+                end
+            end
+        end
+    end
     -- The line cap: the index is re-creatable, so past it the line seen longest ago
     -- goes (it comes back the next time that window opens). Never the one just
     -- written.
@@ -629,10 +814,14 @@ end
 -- walked this session in `families`: the crafting view asks it whether a recipe's
 -- line is the separate enchanting window's, which the craft lane cannot press
 -- (`BBB:CraftLineFamily`). `startView`, `collapsed` and `viewUnknown` are what the
--- walk saw of a legacy list's narrowing (`authoritative` below).
+-- walk saw of a legacy list's narrowing (`authoritative` below). `child` is the
+-- expansion line Retail names apart from its profession ("Dragon Isles
+-- Blacksmithing" under "Blacksmithing"), whose window lists that expansion's recipes
+-- alone: the index keys the PROFESSION, so a child's walk writes its own group of
+-- that line (`writeKnown`), and moving to another child is another walk.
 local live = { line = nil, named = false, rows = nil, cursor = 1, done = false,
     pending = false, epoch = 0, family = nil, startView = nil, collapsed = false,
-    viewUnknown = false }
+    viewUnknown = false, child = nil }
 local seen = {}
 local families = {}
 
@@ -674,10 +863,14 @@ local function rememberSeats(self, rows)
     return seeded
 end
 
+-- The open window's line, and its expansion CHILD where the client names one apart
+-- from it (`BBB:CraftOpenLineNames`).
 local function openLine(self)
-    if not callable(self.CraftOpenLine) then return nil end
-    local ok, name = pcall(self.CraftOpenLine, self)
-    if ok and validLine(name) then return name end
+    local read = callable(self.CraftOpenLineNames) and self.CraftOpenLineNames
+        or self.CraftOpenLine
+    if not callable(read) then return nil end
+    local ok, name, child = pcall(read, self)
+    if ok and validLine(name) then return name, validLine(child) and child or nil end
     return nil
 end
 
@@ -691,7 +884,8 @@ end
 -- store (`BBB:ProfessionsLegacyViewSample`), unchanged from the walk's first read to
 -- its last, and no collapsed header anywhere in the list. An unreadable read of any
 -- of that makes the view unknown, and an unknown view only adds. The modern
--- enumeration (`GetAllRecipeIDs`) ignores every filter, so a modern walk is whole.
+-- enumeration (`GetAllRecipeIDs`) ignores every filter, so a modern walk is whole —
+-- of the line, or of the Retail expansion child it lists (`child`).
 -- The separate Craft API publishes no filter read at all, so a craft-window walk only
 -- ever adds — Professions.lua's own `viewFor` rule for each of the three.
 local function legacyView(self)
@@ -744,8 +938,9 @@ local function finishWalk(self)
         families[live.line] = live.family
     end
     if live.named then
-        local complete = openLine(self) == live.line and authoritative(self)
-        pcall(writeKnown, live.line, rows, complete)
+        local name, child = openLine(self)
+        local complete = name == live.line and child == live.child and authoritative(self)
+        pcall(writeKnown, live.line, rows, complete, live.child)
     end
     if callable(self.RefreshCraftingSection) then pcall(self.RefreshCraftingSection, self) end
 end
@@ -789,6 +984,17 @@ continueLive = function(self)
     local scheduled = pcall(after, 0, function()
         if live.epoch ~= epoch then return end
         live.pending = false
+        -- A LATER FRAME MAY SHOW ANOTHER WINDOW. WoW Forever fires no event when the
+        -- player clicks another profession, so a read here took whatever list was
+        -- open and filed the new line's recipes under the one this walk is on. Where
+        -- the window no longer names that line, the walk ends on the rows it read,
+        -- which only ADD (`finishWalk` asks the same question), and the next ask walks
+        -- the window that is open — Professions.lua's sweep stops the same way.
+        local name, child = openLine(self)
+        if name ~= (live.named and live.line or nil) or child ~= live.child then
+            live.done = true
+            return finishWalk(self)
+        end
         readWindow(self)
         if not live.done then return continueLive(self) end
         finishWalk(self)
@@ -808,13 +1014,31 @@ function BBB:CraftEnsureLive(restart)
     if self:CraftForeignWindow() then return live.rows end
     local ok, family = pcall(self.CraftReadFamily, self)
     if not ok or family == nil or family == "none" then return live.rows end
+    -- The separate Craft window serves Enchanting AND a hunter's Beast Training, and
+    -- only the first is a recipe book: Blizzard's own CraftUI asks
+    -- `CraftIsEnchanting()` before it draws a material list, and Professions.lua and
+    -- CraftSchematics.lua's one-recipe read refuse the other window the same way.
+    -- Walked, the pet's abilities were listed on the Recipes tab and could be queued.
+    -- FAIL CLOSED: a client that does not answer has not said this is Enchanting. A
+    -- window that positively says it is not heals the line an earlier build indexed
+    -- off it, as Professions.lua's heal drops the upload's.
+    local name, child = openLine(self)
+    if family == "craft" then
+        local answered, enchanting = BBB.ClientCallAll(rawget(_G, "CraftIsEnchanting"))
+        if not answered or (enchanting ~= true and enchanting ~= 1) then
+            local store = answered and name ~= nil and storedKnown() or nil
+            if store ~= nil then store[name] = nil end
+            return live.rows
+        end
+    end
     -- Keyed by the OPEN LINE, so switching from Alchemy to Tailoring re-reads and
-    -- scrolling the same window does not. A client that answers a live family and no
-    -- line name still gets one walk, keyed by the family, and records no index.
-    local name = openLine(self)
+    -- scrolling the same window does not; so is moving to another expansion of one
+    -- profession, which Retail's expansion menu does with a list update alone. A
+    -- client that answers a live family and no line name still gets one walk, keyed
+    -- by the family, and records no index.
     local line = name or family
-    if restart or live.line ~= line then
-        live.line, live.named, live.rows = line, name ~= nil, {}
+    if restart or live.line ~= line or live.child ~= child then
+        live.line, live.named, live.rows, live.child = line, name ~= nil, {}, child
         live.cursor, live.done, live.pending = 1, false, false
         live.epoch = live.epoch + 1
         live.family, live.collapsed, live.viewUnknown = family, false, false

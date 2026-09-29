@@ -210,6 +210,8 @@ local TEXT = {
     partAuctions = function() return label("UI_DASH_PART_AUCTIONS", "Auctions") end,
     partMail = function() return label("UI_DASH_PART_MAIL", "Mailbox") end,
     topHoldings = function() return label("UI_DASH_VALUE_TOP", "Largest holdings") end,
+    -- A trade row's item the client has not cached and the ledger kept no name for.
+    itemFallback = function(id) return BBB.FormatLabel("UI_DASH_ITEM_FALLBACK", "item %d", id) end,
     dash = function() return "—" end,
 }
 
@@ -1041,12 +1043,19 @@ end
 -- character playing's rows, so only a row of theirs opens it (another character's
 -- row names its character on its hover instead, and the press stays here). The
 -- drill key is the Ledger's own (Ledger.lua `itemKeyOf`): the item's name, else its id.
+-- The row is one of this page's range, so the drill reaches back over the whole range:
+-- the Ledger's own range chip or search word must not hide the trade pressed.
 local function openLedgerOn(itemName, itemId)
     if not selectWindowSection("ledger") then return false end
     local key = itemName
     if (type(key) ~= "string" or key == "") and itemId ~= nil then key = "i:" .. tostring(itemId) end
-    if key ~= nil and type(BBB.SetLedgerItem) == "function" then
-        pcall(BBB.SetLedgerItem, BBB, key)
+    if key ~= nil and type(BBB.DrillLedgerItem) == "function" then
+        local range = type(view.model) == "table" and view.model.range or nil
+        local span = nil
+        if type(range) == "table" and tonumber(range.buckets) and tonumber(range.seconds) then
+            span = range.buckets * range.seconds
+        end
+        pcall(BBB.DrillLedgerItem, BBB, key, span)
     end
     return true
 end
@@ -1083,11 +1092,12 @@ local function buildTopCard(surface)
     for i = 1, TOP_ROWS do
         local row = {}
         -- The Ledger drilled into the item, where the character playing traded it
-        -- (only their own rows carry the item's name into the model).
+        -- (the Ledger holds only their rows; the model marks such an item `played`).
         row.item = UI.ItemCell(card, { size = 16, width = 160, height = ROW_H,
+            placeholder = TEXT.itemFallback,
             onClick = function()
                 local top = row.top
-                if top == nil or top.itemName == nil then return end
+                if top == nil or not top.played then return end
                 openLedgerOn(top.itemName, top.itemId)
             end })
         if row.item ~= nil then
@@ -1140,6 +1150,7 @@ local function buildRecentCard(surface)
         paint(row.stripe, themeColor(i % 2 == 0 and "bg.rowAlt" or "bg.row"))
         row.when = newLabel(card, "small", "text.mid", "LEFT", { width = 72 })
         row.item = UI.ItemCell(card, { size = 16, width = 200, height = ROW_H,
+            placeholder = TEXT.itemFallback,
             onClick = function()
                 local entry = row.entry
                 if entry == nil or not isPlaying(entry.character) then return end
@@ -1864,7 +1875,8 @@ local function paintTop(model)
         if item ~= nil then
             shown = shown + 1
             if row.item then
-                pcall(row.item.SetItem, row.item, item.itemId)
+                -- The stored name too: a sale booked from its mailbox invoice has no id.
+                pcall(row.item.SetItem, row.item, item.itemId, nil, item.itemName)
                 show(row.item, true)
             end
             -- Sold and bought, both where both happened: one alone beside a net that
@@ -1911,7 +1923,7 @@ local function paintRecent(model)
             shown = shown + 1
             setValue(row.when, whenText(entry.at, model.now))
             if row.item then
-                pcall(row.item.SetItem, row.item, entry.itemId)
+                pcall(row.item.SetItem, row.item, entry.itemId, nil, entry.itemName)
                 show(row.item, true)
             end
             setValue(row.kind, kindText(entry))

@@ -1009,7 +1009,8 @@ local lastOutcome = nil
 -- cleared by StartScan's commit and abandonScan so no later sweep can inherit it.
 --
 -- Shape: stored, reason (StoreExport's refusal enum, nil when nothing was written),
--- rows, banked, seen, pages, parked, uniqueCount.
+-- rows, banked, seen, pages, parked, uniqueCount, and priceMap (the crawl's prices,
+-- which price a traversal that stops short of the market: finishGetAllScan).
 local retiredCrawl = nil
 
 -- ── What the last auction-house VISIT did, written where a diagnosis can reach it ──
@@ -1599,6 +1600,7 @@ end
 function BBB:ResetScanIdentity()
     scanKeyMemo = nil
     scanPricePoolEligible = false
+    if BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
 end
 
 -- Install a snapshot built from `map`, under the envelope `key` names.
@@ -2165,6 +2167,7 @@ local function adoptScanPrices(holder, stored)
     local key = scanExportKey()
     if not key then return end
     installScanPrices(holder and holder.priceMap, key, currentEnvelope(key))
+    if BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
 end
 
 -- Set when the login rebuild refused because identity had not resolved yet, and
@@ -4725,6 +4728,7 @@ local function retractSessionExports(self)
             withdrawn = true
         end
     end
+    if withdrawn and BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
     if withdrawn and lastOutcome and lastOutcome.stored then
         lastOutcome.stored = false
         lastOutcome.reason = "ruleset"
@@ -6485,6 +6489,22 @@ finishGetAllScan = function(work)
         -- its cursor, whatever the frame held (see downloadStopReason).
         complete = work.complete and not work.force and not work.truncated
             and not work.cutShort
+        -- A TRAVERSAL THAT STOPPED SHORT OF THE MARKET PRICES NOTHING OF ITS OWN. The
+        -- frame is in SERVER order, not the crawl's pinned unit-price order, so a walk the
+        -- close, the logout, a failed turn or the row cap stopped part way, or a frame
+        -- that held only part of the advertised set, is a slice: its per-item minimum is
+        -- no item's cheapest wherever a cheaper listing sits past it, and the scan-fresh
+        -- source would publish that figure over the delivered min buyout as the newer
+        -- reading (bidWholeMarketDownload's over-cap refusal states the same hazard). The
+        -- slice's rows still reach disk. Its prices are the crawl's the retirement took
+        -- this visit, whose sorted pages hold every item they read at its cheapest, or
+        -- none (an empty summary is an answer: rebuildScanPrices). A forced traversal
+        -- walked the whole frame and skipped only the rows the client had not resolved,
+        -- which the replicate lane's unresolved rows price by too, so it prices as before.
+        local priceMap = work.priceMap
+        if work.cutShort or work.truncated or not work.complete then
+            priceMap = (retiredCrawl and retiredCrawl.priceMap) or {}
+        end
         stored, reason = BBB:StoreExport(rows, region, {
             pagesSeen = 1,
             -- The READABLE total, nil when the client published none — never
@@ -6502,13 +6522,13 @@ finishGetAllScan = function(work)
             stopReason = downloadStopReason(work, complete),
             resumable = false,
             seen = seen,
-            priceSummary = work.priceMap,
+            priceSummary = priceMap,
         })
         -- The scan-fresh price source takes this sweep's map, and ONLY where the
         -- write landed: `stored` is StoreExport's own verdict, so every refusal it
         -- makes (kept-better, unresolvable identity, no clock) leaves the incumbent
         -- snapshot describing the incumbent envelope.
-        adoptScanPrices(work, stored)
+        adoptScanPrices({ priceMap = priceMap }, stored)
         reportStoreOutcome(complete, stored, reason, #rows, work.uniqueCount)
         -- A whole-market download that actually landed on disk supersedes any
         -- parked crawl of the same market: there is nothing left for that cursor to
@@ -9027,6 +9047,7 @@ function BBB:OnAuctionListUpdate()
             pages = pagedCrawl.pagesSeen or 0,
             parked = parked,
             uniqueCount = pagedCrawl.uniqueCount,
+            priceMap = pagedCrawl.priceMap,
         }
         pagedCrawl = nil
         awaiting = nil

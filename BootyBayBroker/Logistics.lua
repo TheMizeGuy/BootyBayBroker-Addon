@@ -3856,6 +3856,18 @@ end
 local function coverageNote(self, row)
     local sections = self:LogisticsPlanSections()
     if type(sections) ~= "table" then return nil end
+    -- Only the sections whose scope takes THIS character in. One device's plan
+    -- carries a section for every realm, alt and game version the account plays, and
+    -- an alt's refusals or bank coverage on another realm are not this character's.
+    -- The predicate is the loop check's (MoveAdapter.lua's `MoveSectionTakesUs`); a
+    -- section it cannot place is kept, as the loop check keeps one.
+    local own = {}
+    for _, section in ipairs(sections) do
+        if ask(self, "MoveSectionTakesUs", section.scope) ~= false then
+            own[#own + 1] = section
+        end
+    end
+    sections = own
     if row == nil then
         local unplanned = 0
         for _, section in ipairs(sections) do unplanned = unplanned + #(section.blocked or {}) end

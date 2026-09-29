@@ -909,14 +909,30 @@ end
 -- The verdicts the CURRENT cancel-scan run reached, keyed by the owned-list index
 -- the sweep resolved. Empty whenever no run is behind them, which is what keeps
 -- pane 1's status column attributed: a verdict with no in-flight evaluation behind
--- it is not a number we may render.
+-- it is not a number we may render. Each carries the listing the sweep read at that
+-- index (its item, count, own unit price and time-left band), because the index is
+-- where the listing stood THEN (ownStatus). The same verdicts are also keyed by that
+-- listing's own four figures, joined with ":", for a listing the owned list has moved
+-- since — `false` where two listings alike in all four reached different verdicts.
 local function scanVerdicts()
     local out = {}
     local queue = ask("AHCancelQueue")
     if type(queue) ~= "table" then return out end
     for _, row in ipairs(queue) do
         if row.index ~= nil and type(row.verdict) == "string" then
-            out[row.index] = { verdict = row.verdict, ruleKind = row.ruleKind }
+            local entry = { verdict = row.verdict, ruleKind = row.ruleKind,
+                itemId = row.itemId, count = row.count, unitCopper = row.ownUnitCopper,
+                timeLeftBand = row.timeLeftBand }
+            out[row.index] = entry
+            local key = table.concat({ tostring(row.itemId), tostring(row.count),
+                tostring(row.ownUnitCopper), tostring(row.timeLeftBand) }, ":")
+            local seen = out[key]
+            if seen == nil then
+                out[key] = entry
+            elseif seen and (seen.verdict ~= entry.verdict
+                or seen.ruleKind ~= entry.ruleKind) then
+                out[key] = false
+            end
         end
     end
     return out
@@ -938,6 +954,17 @@ local function ownStatus(row, verdicts)
     -- check, undercut or let expire.
     if tonumber(row.saleStatus) == 1 then return "sold" end
     local scanned = verdicts[row.index]
+    -- The verdict is the listing's the sweep read, joined by what the listing IS: the
+    -- one at this index while it is still that listing, else the one reached for a
+    -- listing alike in all four figures. A listing that expired or was cancelled moves
+    -- every later one up a place, and joined by index alone each inherited the verdict
+    -- of the one ahead of it — the lowest listing on the market read "undercut".
+    if scanned == nil or scanned.itemId ~= row.itemId or scanned.count ~= row.count
+        or scanned.unitCopper ~= row.unitCopper
+        or scanned.timeLeftBand ~= row.timeLeftBand then
+        scanned = verdicts[table.concat({ tostring(row.itemId), tostring(row.count),
+            tostring(row.unitCopper), tostring(row.timeLeftBand) }, ":")] or nil
+    end
     local verdict = scanned and scanned.verdict or nil
     if verdict == "propose" then
         if scanned.ruleKind == "undercut" then return "undercut" end
@@ -1910,7 +1937,9 @@ local function rowStateText(model, full)
         if type(sentence) == "string" then return sentence end
     end
     if model.reason ~= nil then
-        local sentence = ask("AHPostRowText", model.reason)
+        -- The row itself goes with its word: a plan row refused at a neutral house
+        -- carries the wire's `wrong_realm` and says the house is neutral.
+        local sentence = ask("AHPostRowText", model.reason, model)
         -- A refused row's OWN sentence, where the lane said more than its wire word
         -- can: the search's reason ("this item has variants the auction house search
         -- cannot tell apart"), a caged pet, a market that could not be read. The
@@ -4213,6 +4242,18 @@ local function sectionLine(bar, state, row)
         and row.reason == BBB.AH_SKIP_REASON_BELOW_MIN and state ~= "budget_spent"
         and not DISARMED_STATES[state] then
         bar:SetState("guided", { becauseResolver = STATE_TEXT.below_floor })
+        return true
+    end
+    -- A focused plan row the choke refused at a neutral house: the bar says why in the
+    -- row's own words ahead of "nothing here can be posted", which blames each row and
+    -- names none — and the task is this realm's, so no "another realm" either.
+    if row ~= nil and row.state == "blocked" and row.neutralHouse == true
+        and not DISARMED_STATES[state] then
+        bar:SetState("disarmed", {
+            becauseResolver = function()
+                return ask("AHPostRowText", row.reason, row) or ""
+            end,
+        })
         return true
     end
     if state == "budget_spent" or state == "blocked" then

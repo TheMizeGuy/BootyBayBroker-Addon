@@ -717,6 +717,12 @@ local function readModernRows(result, api, ids, ceiling, first)
             local schematic = BBB.ClientCall(api.GetRecipeSchematic, id, false)
             readModernSchematic(row, schematic)
             local kind = modernKind(info, schematic)
+            -- An ENCHANT keeps its row, unclassified, so the store still takes it (issue
+            -- #518's open decision); the walk's reading rides on the row instead, and
+            -- the character's recipe index keeps it (CraftQueue.lua), because the
+            -- client answers a recipe's type only while its profession is the loaded
+            -- one and the menu costs this row long after.
+            if kind == "target" then row.castsOnTarget = true end
             modernOutputFallback(api, row, kind)
             -- `quantityMin` is a required schematic field; a product named with no
             -- count is costed and never valued as one (`readModernRecipe`'s rule).

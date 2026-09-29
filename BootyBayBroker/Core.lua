@@ -960,6 +960,25 @@ function BBB:ScanAgeText(at)
     return BBB.FormatLabel("STATUS_AGE_DAYS", "%dd ago", math.floor(delta / 86400))
 end
 
+-- THE NEXT INSTANT `ScanAgeText(at)` READS DIFFERENTLY, or nil when it never will
+-- (an absent or unreadable stamp, or no clock). Beside the ladder so the rungs are
+-- written once: a surface that is filled once and refilled only when its words
+-- change (Tooltip.lua's pinned item window) wakes on the rung that changes them —
+-- the next minute under an hour, the next whole hour under a day, the next day
+-- beyond — rather than every minute to find out. A future stamp reads "unknown"
+-- until it arrives. Always after the clock it read, so a wake is never due at once.
+function BBB:ScanAgeChangesAt(at)
+    at = tonumber(at)
+    if not at or at ~= at or at <= 0 or at >= math.huge then return nil end
+    local now = self:ServerNow()
+    if not now then return nil end
+    local delta = now - at
+    if delta < 0 then return at end
+    local rung = 86400
+    if delta < 3600 then rung = 60 elseif delta < 86400 then rung = 3600 end
+    return at + rung * (math.floor(delta / rung) + 1)
+end
+
 -- Reload the UI, which is the ONLY way an addon can make WoW flush
 -- SavedVariables on demand (the client writes them on /reload, logout and quit,
 -- never live). Feature-detected, because this addon assumes nothing about which

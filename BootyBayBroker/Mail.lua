@@ -184,14 +184,18 @@ local INVOICE_BUCKET_SECONDS = 300
 
 -- The two localized strings that reach the key. Bounded because a garbage answer must
 -- cost a bounded string rather than a megabyte concatenated inside the mail UI's own
--- rebuild — and generously, since the store's own 256-byte pre-image ceiling is the
--- binding one and refuses anything this would have let through.
-local MAX_INVOICE_TEXT_BYTES = 128
+-- rebuild — and generously, since the store's own pre-image ceiling (256 UTF-16 units,
+-- the helper reader's measure) is the binding one and refuses anything this would have
+-- let through. Four bytes a unit, so no spelling the store would admit is cut here: at
+-- 128 bytes a ruRU sale's subject — two bytes a Cyrillic character — was refused.
+local MAX_INVOICE_TEXT_BYTES = 1024
 
--- The item name's own bound, the store's `MAX_LEDGER_ITEM_NAME_BYTES`. A name past it
--- is DROPPED rather than fatal: the name is optional on the wire (the server catalogue
--- resolves the id), and losing the Item cell is a smaller loss than losing the money.
-local MAX_INVOICE_ITEM_NAME_BYTES = 64
+-- The item name's own cheap guard, four bytes for each of the store's
+-- `MAX_LEDGER_ITEM_NAME_UNITS`, which is the binding bound and drops a name the wire
+-- cannot carry while keeping the row. A name past this is DROPPED rather than fatal:
+-- the name is optional on the wire (the server catalogue resolves the id), and losing
+-- the Item cell is a smaller loss than losing the money.
+local MAX_INVOICE_ITEM_NAME_BYTES = 256
 
 -- What the invoice reader answered, as a closed set. Each is a distinct client fact
 -- with a distinct player-visible consequence, and collapsing any two of them is how a
@@ -214,7 +218,8 @@ local INVOICE_TEMP = "seller_temp_invoice"
 local MAX_INVOICE_OCCURRENCE = 64
 
 -- How many retired identities one session remembers (see `invoiceRetired` below).
--- RAM only and per character: a session that takes more identical sales than this
+-- In RAM and per character (the ledger store keeps its own, smaller, bounded copy
+-- across a reload): a session that takes more identical sales than this
 -- within one 300 s bucket family is far outside the case the memory exists for, and
 -- the bound is what keeps a garbage session from growing a table without limit.
 local MAX_INVOICE_RETIRED = 256
@@ -274,10 +279,20 @@ end
 --                 set, or nil before this session's first sweep (see
 --                 resolveInvoiceIdentities for what it buys and why nil is distinct).
 --   invoiceRetired — the pre-images whose mail left the inbox this session, observed
---                 as absent by a sweep that covered every mail. A retired identity is
+--                 as absent by a sweep that covered every mail, or by the sweep after
+--                 the player's own take of it (invoiceTakes). A retired identity is
 --                 never held again, so an identical sale arriving later is its own
---                 row. Bounded FIFO through invoiceRetiredOrder; RAM only, since a
---                 /reload only has to lose the evidence, never invent it.
+--                 row. Bounded FIFO through invoiceRetiredOrder, and mirrored into the
+--                 ledger store (`BBB:RetireLedgerObservation`) so a /reload does not
+--                 forget it (LEDG-01).
+--   invoiceVisible — of invoicePresent, the pre-images a MAIL held in the last sweep
+--                 (not carried forward past a truncated one), each against its tuple
+--                 and its bucket: the identities a take can have removed.
+--   invoiceTakes — per tuple, then per expiry bucket, the takes of such a mail this
+--                 VISIT that no absence has answered yet, each credited to the tuple the
+--                 taken mail itself carried at the take and the bucket its expiry read
+--                 in then (noteInvoiceTake). Cleared at the close, so a take the server
+--                 never applied cannot retire a mail the inbox merely stopped showing.
 local function freshState(owner)
     return {
         owner = owner,
@@ -288,6 +303,8 @@ local function freshState(owner)
         invoicePresent = nil,
         invoiceRetired = {},
         invoiceRetiredOrder = {},
+        invoiceVisible = nil,
+        invoiceTakes = {},
     }
 end
 
@@ -607,6 +624,142 @@ local function readInvoice(index)
     }
 end
 
+-- A bookable invoice's cells, normalized once for the two readers that must agree on
+-- them to the byte: a sweep (observeInvoice) and a take (noteInvoiceTake). `tuple` is
+-- the pre-image's components 4 to 10, sender to consignment, with the separators either
+-- side: everything the mail itself carries except its expiry. Nil when any cell is out
+-- of contract; the sweep counts that as a refusal, and a take just credits nothing.
+local function invoiceCells(sender, subject, invoice)
+    local count = readCount(invoice.count)
+    local bid = readCopper(invoice.bid)
+    local buyout = readCopper(invoice.buyout)
+    local deposit = readCopper(invoice.deposit)
+    local consignment = nil
+    if invoice.consignment ~= nil then consignment = readCopper(invoice.consignment) end
+    local senderText = componentText(sender, MAX_INVOICE_TEXT_BYTES)
+    local subjectText = componentText(subject, MAX_INVOICE_TEXT_BYTES)
+    if not count or count < 1 or not bid or not buyout or not deposit
+        or (invoice.consignment ~= nil and not consignment)
+        or not senderText or not subjectText then
+        return nil
+    end
+    local S = INVOICE_SEPARATOR
+    return {
+        count = count, bid = bid, buyout = buyout, deposit = deposit,
+        consignment = consignment,
+        tuple = S .. senderText .. S .. subjectText .. S .. tostring(count) .. S
+            .. tostring(bid) .. S .. tostring(buyout) .. S .. tostring(deposit) .. S
+            .. (consignment == nil and INVOICE_ABSENT_COMPONENT or tostring(consignment)) .. S,
+    }
+end
+
+-- The SERVER clock an identity is keyed on, or nil: a display clock is not an identity
+-- clock, and a garbage answer must not key a sale.
+local function identityClock()
+    local serverNow = BBB.ClientCall(_G.GetServerTime)
+    if type(serverNow) ~= "number" or serverNow <= 0 or serverNow ~= math.floor(serverNow) then
+        return nil
+    end
+    return serverNow
+end
+
+-- The expiry instant a header's `daysLeft` names at `serverNow`, and the 300 s bucket it
+-- falls in, or nil for a reading out of contract. The one derivation for the two readers
+-- that must agree on it, a sweep (observeInvoice) and a take (noteInvoiceTake).
+-- `daysLeft` counts down to a FIXED instant, so that instant is stable across reloads
+-- while `daysLeft` is not, which is why the key is built from the expiry rather than
+-- from anything about arrival.
+local function invoiceExpiry(serverNow, rawDaysLeft)
+    local daysLeft = tonumber(rawDaysLeft)
+    if not daysLeft or daysLeft ~= daysLeft or daysLeft < 0 or daysLeft >= math.huge then
+        return nil
+    end
+    local epoch = serverNow + math.floor(daysLeft * 86400)
+    return epoch, math.floor(epoch / INVOICE_BUCKET_SECONDS)
+end
+
+-- ── The player's own take, as evidence ──────────────────────────────────────
+--
+-- The three client calls that empty a mail. A take is not a retirement by itself — a
+-- take the server refuses leaves the mail where it was — but the sweep after it can read
+-- the taken mail's absence as a collection even where the inbox is truncated, which is
+-- the one case an absence alone can never prove (see resolveInvoiceIdentities).
+local INVOICE_TAKE_CALLS = { "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem" }
+
+-- Which of them this load has hooked. A post-hook cannot be removed, so each is hooked
+-- once per load. Core's login seam installs them (BBB:InitMailInvoices, at PLAYER_LOGIN),
+-- so a collector addon that copies a take call into a local of its own at its enable or
+-- at MAIL_SHOW copies the hooked one; the first invoice pass asks again only as the net
+-- for a build whose seam did not run. One that copied it earlier, at its file's load,
+-- holds the unhooked original, and its takes are not credited (spec 02 §5.7b).
+local invoiceTakesHooked = {}
+
+-- A take of the mail at `index`, whoever made it — the player, Blizzard's Open All, a
+-- bulk collector, or this addon's own mail adapter. Credited to the identity the ledger
+-- books the mail by: the FULL tuple it carries at the take (sender, subject, count, bid,
+-- buyout, deposit and consignment) and the bucket its expiry falls in, read from its
+-- live header and invoice against the server clock exactly as a sweep reads them. A
+-- post-hook runs as the call returns, before the server's answer reaches the inbox, so
+-- the cells still describe the mail being taken; a client that had already cleared the
+-- mail answers no bookable invoice there, and the take goes uncredited, which is the
+-- old carry and never a wrong credit.
+--
+-- Never the tuple the LAST sweep read at that index: sweeps are throttled and bulk
+-- collectors are not, so the list has often moved since, and two sales of one item at
+-- two prices share a sender and a subject. Nor the tuple alone: a relisting seller's
+-- sales of one stack at one price share every cell but the expiry. Crediting the wrong
+-- mail left the taken mail's identity carried (an identical later sale then took it and
+-- was never booked) and a credit that could retire a mail still sitting in the mailbox.
+-- Only an identity the last sweep showed a mail holding is credited — of the take's
+-- tuple, a bucket either side at most, the drift a sweep itself adopts across — and never
+-- more takes of it than that sweep showed such mails.
+local function noteInvoiceTake(index)
+    local shownSet = state.invoiceVisible
+    if not shownSet or next(shownSet) == nil then return end
+    local ok, _, _, sender, subject, _, _, rawDaysLeft =
+        BBB.ClientCallAll(_G.GetInboxHeaderInfo, index)
+    if not ok then return end
+    local serverNow = identityClock()
+    if not serverNow then return end
+    local _, bucket = invoiceExpiry(serverNow, rawDaysLeft)
+    if not bucket then return end
+    local invoice = readInvoice(index)
+    if not invoice or (invoice.invoiceType ~= "buyer" and invoice.invoiceType ~= "seller") then
+        return
+    end
+    local cells = invoiceCells(sender, subject, invoice)
+    if not cells then return end
+    local tuple = cells.tuple
+    local shown = 0
+    for _, mail in pairs(shownSet) do
+        if mail.tuple == tuple and math.abs(mail.bucket - bucket) <= 1 then shown = shown + 1 end
+    end
+    local credits = state.invoiceTakes[tuple]
+    local taken = 0
+    for creditBucket, n in pairs(credits or {}) do
+        if math.abs(creditBucket - bucket) <= 1 then taken = taken + n end
+    end
+    if taken < shown then
+        credits = credits or {}
+        state.invoiceTakes[tuple] = credits
+        credits[bucket] = (credits[bucket] or 0) + 1
+    end
+end
+
+-- Post-hook the take calls, feature-detected one by one: hooksecurefunc raises on a
+-- name the client does not publish, and a raise inside a take the player made would
+-- reach Blizzard's mail UI, so the hook body is contained as well.
+local function hookInvoiceTakes()
+    local hook = _G.hooksecurefunc
+    if type(hook) ~= "function" then return end
+    for _, name in ipairs(INVOICE_TAKE_CALLS) do
+        if not invoiceTakesHooked[name] and type(_G[name]) == "function" then
+            invoiceTakesHooked[name] = true
+            pcall(hook, name, function(index) pcall(noteInvoiceTake, index) end)
+        end
+    end
+end
+
 -- Everything ONE sweep's invoice pass needs, or nil when this sweep observes nothing.
 --
 -- Three of the four bails cost the sweep nothing and lose nothing: the lane's kill
@@ -630,6 +783,7 @@ local function openInvoicePass(self)
         return nil
     end
     self.ledgerInvoiceApi = "present"
+    hookInvoiceTakes()
 
     -- Fail-closed identity, exactly as GetUploadRealmName's own contract states: the
     -- display placeholder ("UnknownRealm") is renderable but is not a realm, and
@@ -642,15 +796,10 @@ local function openInvoicePass(self)
         MAX_INVOICE_TEXT_BYTES)
     if not characterName then return nil end
 
-    local serverNow = BBB.ClientCall(_G.GetServerTime)
-    if type(serverNow) ~= "number" or serverNow <= 0 or serverNow ~= math.floor(serverNow) then
-        serverNow = nil
-    end
-
     return {
         realmFactionKey = realmFactionKey,
         characterName = characterName,
-        serverNow = serverNow,
+        serverNow = identityClock(),
         -- A client that refuses ONE invoice read refuses them all, so the first raise
         -- disarms the rest of the walk: a hundred throwing pcalls inside the mail UI's own
         -- rebuild buy nothing that the first one did not already say.
@@ -670,14 +819,12 @@ end
 
 -- The eleven components, as the two halves that do not move. Split so a mail costs one
 -- concatenation per probe instead of eleven: the bucket is component 3 and the
--- occurrence is component 11, and those are the only two the probes vary.
-local function preImageHalves(pass, sender, subject, count, bid, buyout, deposit, consignment)
+-- occurrence is component 11, and those are the only two the probes vary. The second
+-- half is the invoice's own tuple (invoiceCells), which a take credits by, with the
+-- bucket.
+local function preImageHalves(pass, cells)
     local S = INVOICE_SEPARATOR
-    local prefix = pass.realmFactionKey .. S .. pass.characterName .. S
-    local suffix = S .. sender .. S .. subject .. S .. tostring(count) .. S
-        .. tostring(bid) .. S .. tostring(buyout) .. S .. tostring(deposit) .. S
-        .. (consignment == nil and INVOICE_ABSENT_COMPONENT or tostring(consignment)) .. S
-    return prefix, suffix
+    return pass.realmFactionKey .. S .. pass.characterName .. S, cells.tuple
 end
 
 -- Observe ONE mail. Called from inside the bounded walk, only for a mail whose header
@@ -773,39 +920,26 @@ local function observeInvoice(self, pass, index, sender, subject, attachedMoney,
         return
     end
 
-    -- The expiry the bucket is derived from. `daysLeft` counts down from a FIXED
-    -- instant, so that instant is stable across reloads while `daysLeft` is not —
-    -- which is the whole reason the key is built from the expiry rather than from
-    -- anything about arrival.
-    local daysLeft = tonumber(rawDaysLeft)
-    if not daysLeft or daysLeft ~= daysLeft or daysLeft < 0 or daysLeft >= math.huge then
+    -- The expiry the bucket is derived from (invoiceExpiry, which a take shares).
+    local epoch, bucket = invoiceExpiry(pass.serverNow, rawDaysLeft)
+    if not epoch then
         pass.partial = true
         if not claimed then bumpFault(self, "ledgerInvoiceRefusals") end
         return
     end
-    local epoch = pass.serverNow + math.floor(daysLeft * 86400)
-    local bucket = math.floor(epoch / INVOICE_BUCKET_SECONDS)
 
-    local count = readCount(invoice.count)
-    local bid = readCopper(invoice.bid)
-    local buyout = readCopper(invoice.buyout)
-    local deposit = readCopper(invoice.deposit)
-    local consignment = nil
-    if invoice.consignment ~= nil then consignment = readCopper(invoice.consignment) end
-    local senderText = componentText(sender, MAX_INVOICE_TEXT_BYTES)
-    local subjectText = componentText(subject, MAX_INVOICE_TEXT_BYTES)
-    if not count or count < 1 or not bid or not buyout or not deposit
-        or (invoice.consignment ~= nil and not consignment)
-        or not senderText or not subjectText then
+    local cells = invoiceCells(sender, subject, invoice)
+    if not cells then
         -- A cell that is PRESENT and out of contract is not an absent one: refusing
         -- VISIBLY is the whole reason `payload.count` can stay required on the wire.
         pass.partial = true
         if not claimed then bumpFault(self, "ledgerInvoiceRefusals") end
         return
     end
+    local count, bid, buyout = cells.count, cells.bid, cells.buyout
+    local deposit, consignment = cells.deposit, cells.consignment
 
-    local prefix, suffix = preImageHalves(pass, senderText, subjectText, count,
-        bid, buyout, deposit, consignment)
+    local prefix, suffix = preImageHalves(pass, cells)
 
     pass.candidates[#pass.candidates + 1] = {
         prefix = prefix,
@@ -869,15 +1003,18 @@ end
 --
 -- The previous sweep's set is what makes "taken" observable at all: a pre-image a mail
 -- held last sweep and no mail holds now belongs to a mail that has left the inbox, and
--- it is RETIRED — but only when this sweep covered every mail. A truncated, refused or
--- partial sweep hides mails it was not handed, so its absences are not evidence and
--- carry forward instead. The cost of that caution lands on the permanently truncated
--- mailbox (more mail than the client holds), where nothing retires and the
--- collect-then-arrive case still books the second sale only after a sweep that sees
--- the whole inbox; a sale booked twice would be the worse error.
+-- it is RETIRED — when this sweep covered every mail, or when the player TOOK a mail of
+-- that tuple and bucket since the last sweep (noteInvoiceTake). A truncated, refused or
+-- partial sweep hides mails it was not handed, so its absences alone are not evidence and
+-- carry forward instead: a sale booked twice would be the worse error. That caution is why
+-- the take matters. A seller holding more mail than the client does never has a
+-- complete sweep, and an identical sale arriving after a collection used to find the
+-- collected one's identity still carried and hold it for good — a sweep that saw the
+-- whole inbox later found the new mail holding it, so it was never booked (LEDG-01).
+-- The retired set outlives the session in the ledger store, so a /reload between the
+-- collection and the arrival costs nothing either.
 local function resolveInvoiceIdentities(self, pass)
     local held = {}
-    local retired = state.invoiceRetired
     local previous = state.invoicePresent
     local seenCache = {}
     local function seen(preImage)
@@ -885,6 +1022,17 @@ local function resolveInvoiceIdentities(self, pass)
         if known == nil then
             known = addonAnswer(self, "LedgerObservationSeen", preImage) and true or false
             seenCache[preImage] = known
+        end
+        return known
+    end
+    -- Retired this session, or on an earlier one and still held by the store.
+    local retiredCache = {}
+    local function retired(preImage)
+        if state.invoiceRetired[preImage] then return true end
+        local known = retiredCache[preImage]
+        if known == nil then
+            known = addonAnswer(self, "LedgerObservationRetired", preImage) and true or false
+            retiredCache[preImage] = known
         end
         return known
     end
@@ -901,8 +1049,8 @@ local function resolveInvoiceIdentities(self, pass)
         for occurrence = 1, MAX_INVOICE_OCCURRENCE do
             local preImage = preImageOf(candidate, bucket, occurrence)
             local used = seen(preImage)
-            if not used and not retired[preImage] then return nil end
-            if used and not held[preImage] and not retired[preImage]
+            if not used and not retired(preImage) then return nil end
+            if used and not held[preImage] and not retired(preImage)
                 and (not needPrevious or previous[preImage]) then
                 return preImage, occurrence
             end
@@ -915,6 +1063,7 @@ local function resolveInvoiceIdentities(self, pass)
         local preImage = firstHoldable(candidate, candidate.bucket, false)
         if preImage then
             candidate.holds = preImage
+            candidate.holdsBucket = candidate.bucket
             held[preImage] = true
         end
     end
@@ -924,6 +1073,7 @@ local function resolveInvoiceIdentities(self, pass)
                 local preImage = firstHoldable(candidate, bucket, previous ~= nil)
                 if preImage then
                     candidate.holds = preImage
+                    candidate.holdsBucket = bucket
                     held[preImage] = true
                     break
                 end
@@ -939,8 +1089,10 @@ local function resolveInvoiceIdentities(self, pass)
                 local minted = false
                 for occurrence = 1, MAX_INVOICE_OCCURRENCE do
                     local preImage = preImageOf(candidate, candidate.bucket, occurrence)
-                    if not held[preImage] and not retired[preImage] and not seen(preImage) then
+                    if not held[preImage] and not retired(preImage) and not seen(preImage) then
                         held[preImage] = true
+                        candidate.holds = preImage
+                        candidate.holdsBucket = candidate.bucket
                         local details = candidate.details
                         details.expiryBucket = candidate.bucket
                         details.occurrence = occurrence
@@ -959,13 +1111,24 @@ local function resolveInvoiceIdentities(self, pass)
             end
         end
     end
-    return held
+    -- The identities a MAIL holds this sweep, each against its tuple and the bucket the
+    -- identity itself carries (an adopted one's, not the mail's own reading): what the
+    -- next sweep's settle and a take in between read (see freshState).
+    local visible = {}
+    for _, candidate in ipairs(candidates) do
+        if candidate.holds then
+            visible[candidate.holds] = { tuple = candidate.suffix, bucket = candidate.holdsBucket }
+        end
+    end
+    return held, visible
 end
 
--- Retire one identity for the rest of the session. Bounded FIFO: past the bound the
--- oldest retirement is forgotten, which re-admits an identity nothing has held for
--- longest rather than growing a RAM table without limit.
-local function retireInvoice(preImage)
+-- Retire one identity. Bounded FIFO in RAM: past the bound the oldest retirement is
+-- forgotten, which re-admits an identity nothing has held for longest rather than
+-- growing a RAM table without limit. Handed to the ledger store too, whose own bounded
+-- copy is what survives a /reload.
+local function retireInvoice(self, preImage)
+    addonAnswer(self, "RetireLedgerObservation", preImage)
     if state.invoiceRetired[preImage] then return end
     state.invoiceRetired[preImage] = true
     local order = state.invoiceRetiredOrder
@@ -976,20 +1139,58 @@ local function retireInvoice(preImage)
     end
 end
 
+-- Spend one take credited to `tuple` at `bucket`, if there is one.
+local function spendInvoiceTake(takes, tuple, bucket)
+    local credits = takes[tuple]
+    local left = credits and credits[bucket]
+    if not left then return false end
+    credits[bucket] = (left > 1) and (left - 1) or nil
+    if next(credits) == nil then takes[tuple] = nil end
+    return true
+end
+
 -- What this sweep saw held becomes the previous sweep for the next one, and what the
--- previous sweep saw held and this one does not is retired — on a COMPLETE sweep only
--- (see resolveInvoiceIdentities). An incomplete sweep carries those identities forward
--- unchanged: absence it could not vouch for is neither a retirement nor forgotten.
-local function settleInvoicePresence(held, complete)
+-- previous sweep saw held and this one does not is retired — on a COMPLETE sweep, or
+-- against a take the player made since of a mail with that identity (see
+-- resolveInvoiceIdentities): its tuple, and a bucket the take read within one of the
+-- identity's own. Only an identity a MAIL held last sweep answers a take: one the last
+-- sweep merely carried was already out of view, so the take was not of it. A family of
+-- identical mails trades its identities lowest-first on every sweep, so a take answers
+-- whichever member went missing, and never more members than it took. A take is spent on
+-- an identity of the bucket it read before one a bucket over, so a read that straddled
+-- an edge never takes the credit a neighbour's exact read needed.
+-- Everything else an incomplete sweep carries forward unchanged: absence it could not
+-- vouch for is neither a retirement nor forgotten.
+local function settleInvoicePresence(self, held, visible, complete)
     local previous = state.invoicePresent
+    local shown = state.invoiceVisible
+    local takes = state.invoiceTakes
     if previous then
+        local gone = {}
         for preImage in pairs(previous) do
-            if not held[preImage] then
-                if complete then retireInvoice(preImage) else held[preImage] = true end
+            if not held[preImage] then gone[#gone + 1] = preImage end
+        end
+        table.sort(gone)
+        local taken = {}
+        for _, reach in ipairs({ 0, -1, 1 }) do
+            for _, preImage in ipairs(gone) do
+                local mail = shown and shown[preImage]
+                if mail and not taken[preImage]
+                    and spendInvoiceTake(takes, mail.tuple, mail.bucket + reach) then
+                    taken[preImage] = true
+                end
+            end
+        end
+        for _, preImage in ipairs(gone) do
+            if complete or taken[preImage] then
+                retireInvoice(self, preImage)
+            else
+                held[preImage] = true
             end
         end
     end
     state.invoicePresent = held
+    state.invoiceVisible = visible
 end
 
 -- Settle the sweep's identities and hand its new observations to the ONE admission
@@ -1006,8 +1207,8 @@ end
 -- nothing, and treating that as "every mail is gone" would retire the whole inbox.
 local function flushInvoicePass(self, pass, truncated)
     if pass.serverNow then
-        local held = resolveInvoiceIdentities(self, pass)
-        settleInvoicePresence(held,
+        local held, visible = resolveInvoiceIdentities(self, pass)
+        settleInvoicePresence(self, held, visible,
             not truncated and not pass.partial and pass.readable)
     end
     local partial = truncated or pass.partial
@@ -1469,6 +1670,7 @@ end
 -- not ride another lane's grant (ADR 0022 D5). The invoice capture is local and
 -- unconsented by design; the helper's drain is what the `ledger` grant gates.
 function BBB:InitMailInvoices()
+    hookInvoiceTakes()
     return wireMailbox(self)
 end
 
@@ -1482,6 +1684,7 @@ function BBB:OnMailEnteringWorld()
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = false
     state.inboxVouched = false
+    state.invoiceTakes = {}
 end
 
 function BBB:OnMailShow()
@@ -1546,6 +1749,10 @@ function BBB:OnMailClosed()
     state.rescanArmed = false
     state.mailOpen = false
     state.inboxVouched = false
+    -- A take no absence answered inside the visit is one the server did not apply, or
+    -- one this visit's sweeps never saw land; either way the next visit's truncated
+    -- sweep must not read a mail it merely stops showing as the one taken.
+    state.invoiceTakes = {}
 end
 
 -- The public entry point, for the same reason CaptureGold and CaptureInventory are

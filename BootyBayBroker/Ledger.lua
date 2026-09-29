@@ -151,8 +151,14 @@ local MAX_LEDGER_CHARACTERS = 64
 -- bytes per unit admits every UTF-8 spelling without teaching this Lua 5.1 client
 -- an encoder. The other fields retain their narrower producer contracts.
 local MAX_LEDGER_CHARACTER_BYTES = 256
-local MAX_LEDGER_PRE_IMAGE_BYTES = 256
 local MAX_LEDGER_REALM_BYTES = 64
+
+-- The pre-image, bounded in the reader's unit for the item name's reason below:
+-- `savedvars.rs` holds `keys` and the seen-set to 256 UTF-16 units, and the wire
+-- carries only the digest. A ruRU sale spells every text component in Cyrillic at
+-- two bytes a character, so 256 BYTES refused a sale with a long item name that the
+-- whole pipeline could carry, on every sweep for as long as its mail sat there.
+local MAX_LEDGER_PRE_IMAGE_UNITS = 256
 
 -- The item name is bounded in the READER'S OWN UNIT rather than in bytes: the wire
 -- is `StoredText(64)` in UTF-16 units and `savedvars.rs` holds the `names` table to
@@ -905,10 +911,11 @@ end
 --     CLOSED. The ordinal is the uniqueness carrier of the server's dedupe key, the
 --     rows are the evidence, and the keys are the hash input; replacing any of them
 --     with a fresh table would be the repair destroying what it repairs.
---   * `seen`, `seenOrder`, `chars`, `names`, `uploadedThru` and the two overflow
---     counters HEAL at use. The worst a healed watermark costs is one duplicate the
---     server's UNIQUE (user_id, observation_key) absorbs, while failing closed over
---     bookkeeping would wedge the whole lane over state that is not evidence.
+--   * `seen`, `seenOrder`, `retired`, `chars`, `names`, `uploadedThru` and the two
+--     overflow counters HEAL at use. The worst a healed watermark costs is one
+--     duplicate the server's UNIQUE (user_id, observation_key) absorbs, while failing
+--     closed over bookkeeping would wedge the whole lane over state that is not
+--     evidence.
 local function ledgerStore(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
@@ -939,6 +946,7 @@ local function ledgerStore(self)
         end
         store.seen = {}
         store.seenOrder = {}
+        store.retired = nil
         -- Re-derived rather than carried across: a rotation is the one moment the
         -- store's own bookkeeping is thrown away, and re-reading four accessors is
         -- cheaper than reasoning about whether a market written under another era
@@ -955,7 +963,11 @@ local function ledgerStore(self)
     if type(store.keys) ~= "table" then return nil end
     if type(store.chars) ~= "table" then store.chars = {} end
     if type(store.names) ~= "table" then store.names = {} end
-    if type(store.seen) ~= "table" then store.seen = {} end
+    if type(store.seen) ~= "table" then
+        store.seen = {}
+        -- Its retirements stood on the set that just healed away (see forgetSeen).
+        store.retired = nil
+    end
     if type(store.seenOrder) ~= "table" then store.seenOrder = {} end
     -- The previous era's rows are history, not evidence anything drains, so a
     -- `prior` that is not a list heals away rather than refusing the write.
@@ -1454,6 +1466,16 @@ local function observationFamily(preImage)
     return preImage:match("^(.*\030)%d+$")
 end
 
+-- Drop one pre-image from the seen map, and its retirement with it. A retirement is
+-- bookkeeping over a seen entry (see "Retired observations" below), so every site that
+-- forgets a seen entry goes through here: one left behind came back to life when the same
+-- identity was minted again, and the mail that minted it could not hold it on its next
+-- sweep and was booked a second time.
+local function forgetSeen(store, preImage)
+    store.seen[preImage] = nil
+    if type(store.retired) == "table" then store.retired[preImage] = nil end
+end
+
 -- Drop every member of `family` from the seen-set, and answer whether any was held.
 -- Probed by ordinal rather than by walking `seenOrder`, because the ordinals are
 -- bounded and the walk is not; `seenOrder` is rebuilt only when a member was found.
@@ -1462,7 +1484,7 @@ local function forgetFamily(store, family)
     for occurrence = 1, MAX_INVOICE_OCCURRENCE do
         local member = family .. occurrence
         if store.seen[member] ~= nil then
-            store.seen[member] = nil
+            forgetSeen(store, member)
             gone = gone or {}
             gone[member] = true
         end
@@ -1488,7 +1510,7 @@ local function rememberObservation(store, preImage, at)
     while #store.seenOrder >= cap do
         local evicted = table.remove(store.seenOrder, 1)
         if evicted == nil then break end
-        store.seen[evicted] = nil
+        forgetSeen(store, evicted)
         local family = observationFamily(evicted)
         if family then
             forgetFamily(store, family)
@@ -1500,6 +1522,76 @@ local function rememberObservation(store, preImage, at)
     if splitIncoming then return end
     store.seenOrder[#store.seenOrder + 1] = preImage
     store.seen[preImage] = at
+    -- A newly remembered identity is one a mail holds now, never a retired one.
+    if type(store.retired) == "table" then store.retired[preImage] = nil end
+end
+
+-- ── Retired observations ────────────────────────────────────────────────────
+--
+-- `store.retired` names the seen pre-images whose MAIL HAS LEFT the inbox: Mail.lua's
+-- `retireInvoice`, on evidence a sweep can vouch for. A retired identity is never held
+-- again, so a later sale identical to one already collected is its own row rather than
+-- the old one re-read. Mail.lua keeps the same set in RAM for its session; this copy is
+-- what a /reload or a logout used to forget, after which an identical sale arriving in
+-- the same or the next 300 s bucket took the collected one's identity and was booked
+-- nowhere (LEDG-01).
+--
+-- A set over strings the seen-set already holds (`true` against each), so it costs the
+-- constant table two literals however full it is, and an entry lives only as long as
+-- its seen entry: whatever leaves the seen-set (its FIFO, a family, the capture floor,
+-- all three through `forgetSeen`; a heal; a rotation) takes the retirement with it, and
+-- an identity remembered afresh starts unretired. Bounded besides, because only the newest
+-- retirements can matter — an identical sale collides with a retired one only inside a
+-- bucket or two of it — so past the bound the oldest by the seen-set's own order goes.
+local MAX_LEDGER_RETIRED = 128
+
+-- Drop every entry that is not a `true` against a pre-image the seen-set still holds,
+-- and answer how many remain. Walks a table this function keeps inside its bound.
+local function pruneRetired(store)
+    local retired = store.retired
+    local count = 0
+    for preImage, value in pairs(retired) do
+        if value ~= true or store.seen[preImage] == nil then
+            retired[preImage] = nil
+        else
+            count = count + 1
+        end
+    end
+    return count
+end
+
+-- Record that `preImage`'s mail has left the inbox. Answers whether it is now held on
+-- disk; false leaves the session's RAM copy as the only one, which is what every build
+-- before this one had.
+function BBB:RetireLedgerObservation(preImage)
+    if type(preImage) ~= "string" then return false end
+    local store = peekStore(self)
+    if not store or store.seen[preImage] == nil then return false end
+    if type(store.retired) ~= "table" then store.retired = {} end
+    local count = pruneRetired(store)
+    if store.retired[preImage] then return true end
+    local order = store.seenOrder
+    local index = 1
+    while count >= MAX_LEDGER_RETIRED and index <= #order do
+        local oldest = order[index]
+        if store.retired[oldest] then
+            store.retired[oldest] = nil
+            count = count - 1
+        end
+        index = index + 1
+    end
+    if count >= MAX_LEDGER_RETIRED then return false end
+    store.retired[preImage] = true
+    return true
+end
+
+-- Has `preImage`'s mail been recorded as gone? Read-only, like LedgerObservationSeen,
+-- and false for an entry whose seen entry has since left.
+function BBB:LedgerObservationRetired(preImage)
+    if type(preImage) ~= "string" then return false end
+    local store = peekStore(self)
+    if not store or type(store.retired) ~= "table" then return false end
+    return store.retired[preImage] == true and store.seen[preImage] ~= nil
 end
 
 -- ── Maintenance: reclamation, the capture floor, retention ──────────────────
@@ -1571,7 +1663,7 @@ local function reconcileCaptureFloor(self, store)
         local preImage = store.seenOrder[i]
         local family = observationFamily(preImage)
         if lone[preImage] or (family and families[family]) then
-            store.seen[preImage] = nil
+            forgetSeen(store, preImage)
         else
             kept[#kept + 1] = preImage
         end
@@ -1875,7 +1967,7 @@ function BBB:RecordLedgerObservation(kind, details)
     local keyed = LEDGER_OBSERVATION_KEY_KINDS[kind] and true or false
     local preImage = details.preImage
     if keyed then
-        if not boundedText(preImage, MAX_LEDGER_PRE_IMAGE_BYTES) then
+        if not wireText(preImage, MAX_LEDGER_PRE_IMAGE_UNITS) then
             return false, "invalid_details"
         end
     elseif preImage ~= nil then
@@ -1994,6 +2086,41 @@ function BBB:LedgerRows(filter)
         end
     end
     return out
+end
+
+--- Whether the current era already holds this BUYER invoice as a booking: a
+--- `sale_invoice_observed` row carrying the buyer bit, the same item name, count and
+--- amount paid (`bidCopper`, the row's gross), and a frozen expiry within
+--- `expiryTolerance` seconds of `expiryEpoch`. `invoice` is `{ itemName, count,
+--- bidCopper, expiryEpoch, expiryTolerance }`; an absent `expiryEpoch` cannot tell two
+--- mails apart and matches on the cells alone.
+---
+--- The guided-buying lane asks it before an invoice confirms an outstanding attempt
+--- (`AHBuy.lua`'s `matchPending`): the mail lane books a buyer invoice the moment it
+--- reads one nobody claimed, so a mail this store already holds is a purchase already
+--- booked, and confirming an attempt from it booked the same purchase twice. Answers
+--- exactly true or false, and reads the store without writing it.
+function BBB:LedgerHoldsBuyerInvoice(invoice)
+    if type(invoice) ~= "table" or type(invoice.itemName) ~= "string" then return false end
+    local count, paid = tonumber(invoice.count), tonumber(invoice.bidCopper)
+    if count == nil or paid == nil then return false end
+    local store = peekStore(self)
+    if not store or type(store.rows) ~= "table" then return false end
+    local expiry = tonumber(invoice.expiryEpoch)
+    local tolerance = math.max(0, tonumber(invoice.expiryTolerance) or 0)
+    local floor = captureFloor(self)
+    for i = 1, #store.rows do
+        local record = unpackRow(store, store.rows[i], floor)
+        if record and record.kind == "sale_invoice_observed"
+            and math.floor((tonumber(record.flags) or 0) / LEDGER_FLAG_BUYER) % 2 == 1
+            and record.itemName == invoice.itemName
+            and record.qty == count and record.grossCopper == paid
+            and (expiry == nil or record.expiryEpoch == nil
+                or math.abs(record.expiryEpoch - expiry) <= tolerance) then
+            return true
+        end
+    end
+    return false
 end
 
 -- ── The summary: ONE arithmetic, two consumers ──────────────────────────────

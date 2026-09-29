@@ -41,7 +41,8 @@
 --
 -- ONE LINE, and only while the bag UI is actually on screen. NO IDLE TICKER: the
 -- total is recomputed when a bag frame is shown or hidden, when the client says the
--- bags settled (BAG_UPDATE_DELAYED), when the player flips `/bbb bags`, and once more
+-- bags settled (BAG_UPDATE_DELAYED), when the player flips `/bbb bags`, when their own
+-- sweep changes the scan-fresh snapshot (`OnScanSnapshotChanged`), and once more
 -- at the surface's own deadline. That last one is a SINGLE scheduled
 -- callback per draw rather than a poll — `C_Timer.After(deadline - now)` — so a
 -- client with nothing drawn runs nothing at all, which is the property the "no
@@ -1552,6 +1553,35 @@ end
 -- which is why it is not a new route in the choke-point enumeration.
 function BBB:RefreshBagValue()
     if refresh then refresh(true) end
+end
+
+-- THE PLAYER'S OWN SWEEP CHANGED UNDER THE SURFACES THAT STAY UP. Scanner.lua calls
+-- this where the scan-fresh snapshot is adopted, withdrawn, or re-keyed — the one
+-- change to what the accessors answer that is neither a bag event nor a deadline, so
+-- nothing else asked this line to redraw: with the bags open at the auction house it
+-- kept the previous sweep's total beside tooltips pricing the new one, and on WoW
+-- Forever, whose sources have no deadline at all, until a bag happened to change.
+--
+-- A TRIGGER, like RefreshBagValue: it carries no figure, and the redraw goes through
+-- `refresh`, so nothing drawn here escapes the gates. DEFERRED to the next frame and
+-- coalesced, because the caller is inside the sweep's store turn and one visit can
+-- announce more than once; and queued only while a bag window is on screen, since a
+-- closed one is drawn from the accessors by its own next show. A client with no
+-- C_Timer queues nothing, and keeps the fallback tick a shown line already has.
+local snapshotRedrawPending = false
+
+function BBB:OnScanSnapshotChanged()
+    if not snapshotRedrawPending and line and bagAnchor() then
+        snapshotRedrawPending = BBB.ClientAfter(0, function()
+            snapshotRedrawPending = false
+            refresh(true)
+        end)
+    end
+    -- The pinned item window is the other surface a change of source leaves standing
+    -- (Tooltip.lua).
+    if type(BBB.RefreshPinnedItemWindow) == "function" then
+        pcall(BBB.RefreshPinnedItemWindow, BBB)
+    end
 end
 
 -- Which hooks this session has landed, per frame and per script. HookScript CHAINS

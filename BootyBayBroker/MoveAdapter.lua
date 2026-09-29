@@ -1018,6 +1018,15 @@ local function sectionTakesUs(self, scope, player, region)
     return true
 end
 
+--- Whether a logistics section's governed `scope` takes in THIS character, by the
+--- loop check's own predicate (`sectionTakesUs`). Published for the plan's other
+--- reader of its sections, the Warehouse note, so the note and the loop check agree
+--- on whose section is whose.
+function BBB:MoveSectionTakesUs(scope)
+    return sectionTakesUs(self, scope, ownValue(self, "GetPlayerName"),
+        ownValue(self, "GetCharacterRegion"))
+end
+
 -- Every move edge this plan carries for THIS character, from BOTH sources: the
 -- action tasks the choke will hand out (which it already holds to this realm and
 -- character), and the solver's own `moves[]` inside the plan's `logistics` block —
@@ -1125,10 +1134,10 @@ local function disarmSettle()
     settleArmed = false
 end
 
--- Has every slot the move addressed stopped reporting locked? The batch's own
--- end-of-sweep event answers the same question more cheaply, and either is enough:
--- the client fires the lock transitions first and the delayed sweep last, so a
--- re-read after either is a re-read of a world the server has answered for.
+-- Has every slot the move addressed stopped reporting locked? Asked on the lock
+-- transitions and again on the delayed sweep: the client fires the lock transitions
+-- first and the sweep last, but a sweep is also what any OTHER bag activity closes, so
+-- a sweep counts as this move's only once this reading says its slots are free.
 local function locksCleared()
     if settle == nil then return false end
     local api = containerApi()
@@ -1145,11 +1154,14 @@ end
 -- frame of its own, and the client dispatches one event to two frames in an order
 -- nobody documents — so each makes the observation itself rather than trusting the
 -- other to have made it first.
+--
+-- A closing sweep is THIS move's report only once the slots it addressed are unlocked
+-- again, the rule the run below reads for the same reason: any other bag activity
+-- closes a sweep of its own, and one heard while the stack is still locked read both
+-- places unchanged and settled a move the server had not answered as `failed`.
 local function observeSettle(event)
     if settle == nil then return end
-    if event == "BAG_UPDATE_DELAYED" then
-        settle.reported = true
-    elseif event == "ITEM_LOCK_CHANGED" then
+    if event == "BAG_UPDATE_DELAYED" or event == "ITEM_LOCK_CHANGED" then
         if locksCleared() then settle.reported = true end
     end
 end

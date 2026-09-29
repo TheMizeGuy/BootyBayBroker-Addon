@@ -194,6 +194,31 @@ function BBB.OwnedAuctionTimeLeftBand(info)
     return band + 1
 end
 
+-- The STACK TOTAL of ONE modern `OwnedAuctionInfo` holding `quantity` units: every
+-- reader of the modern owned list takes it — this collector's (AuctionEntryTuple[3],
+-- "TOTAL for the stack, not per-unit" on the wire), the cancel-scan lane's
+-- (AHCancel.lua) and the Dashboard's — so none of them can read one listing two ways.
+--
+-- ON THE MODERN HOUSE `buyoutAmount` IS A UNIT PRICE. A commodity listing states the
+-- price of ONE unit: the owner's WoW Forever client listed ten and four of item 3240
+-- at the same 441 (bbb-f5.lua, 2026-09-29), which no stack total can be. An item
+-- listing holds one unit — Blizzard's item sell frame posts a quantity as that many
+-- auctions (`AUCTION_MULTISELL_START(numRepetitions)`), each at the per-item price
+-- (`AuctionHouseItemSellFrameMixin:GetTotalPrice` is `GetQuantity() * buyoutPrice`)
+-- — so its figure is its unit price and its total at once. Read as a total, the site
+-- was told a ten-stack at 441 a unit asked 441 in all. So the total is the unit price
+-- times the quantity on every modern listing, with no client read that could answer
+-- differently between two reads of the same auction.
+--
+-- A money cell by `ownedCopper`'s rule: a unit price or a total that is not a safe
+-- non-negative integer degrades to 0, the cell's keep-the-row value.
+function BBB.OwnedAuctionStackTotal(info, quantity)
+    if type(info) ~= "table" then return 0 end
+    local count = ownedCount(quantity)
+    if not count then return 0 end
+    return ownedCopper(ownedCopper(info.buyoutAmount) * count)
+end
+
 -- The hour where the Long band ends and Very Long begins, which is what the time-left
 -- words for bands 3 and 4 name ("2 – 12 h", "over 12 h"). It is not the same on
 -- every flavor: Classic Era lists auctions for 2/8/24 h and its Long band ends at 8 h
@@ -663,7 +688,9 @@ local function readModern(self, trailing)
             entries[#entries + 1] = {
                 itemId,
                 qty,
-                ownedCopper(a.buyoutAmount),
+                -- The stack's TOTAL, from the client's per-unit figure
+                -- (OwnedAuctionStackTotal).
+                BBB.OwnedAuctionStackTotal(a, qty),
                 -- The CURRENT high bid for the whole stack, 0 when nobody has bid.
                 -- See readLegacy for why the asking price is deliberately not
                 -- substituted here.

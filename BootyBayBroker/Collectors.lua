@@ -160,10 +160,10 @@ local ADDON_NAME, BBB = ...
 --                           bound) and the sixteen-key ui  =       280 / 140
 --   ACCOUNT-WIDE FILE TOTAL, BootyBayBrokerDB on Forever, 42.1 % = 3,365,640 / 3,007,492
 --   OLD HELPER TOTAL, the same file with the export flat, 52.6 %  = 4,207,150 / 3,727,977
---   SECOND FILE TOTAL, BootyBayBrokerCharDB, 0.2 %               =    19,257 / 17,170
+--   SECOND FILE TOTAL, BootyBayBrokerCharDB, 0.2 %               =    19,515 / 17,299
 -- The first total is a NEW helper's file; the second is the same file under an OLD
 -- helper, and the two differ by the export line alone. The last figure is the ledger
--- (7,322 / 6,193), the professions store (1,780 / 998) and the gold series (10,152 /
+-- (7,580 / 6,322, its 128-entry retired set among them), the professions store (1,780 / 998) and the gold series (10,152 /
 -- 9,978), read against that file's own copy of the ceilings rather than added to the
 -- first. The new-helper Forever reading is inside the 85 % budget (6,800,000) with
 -- 3,434,360 values to spare, the old-helper one with 2,592,850. MoP Classic's file
@@ -303,16 +303,17 @@ local ADDON_NAME, BBB = ...
 --   ledger rows, 1,000 x (stamp, ordinal, one packed string)
 --     + the store's keys + ES-WIRE-32's market table                3,029    1 %
 --   observation seen-set, 600 pre-images and stamps                 1,205    0 %
+--   retired set over those pre-images, its name and one `true`          2    0 %
 --   professions, one character x 24 skill lines                       129    0 %
 --     (81 of it the recipe string and the clock; 48 the two
 --      annotation strings ES-CRAFT-14 added, billed below)
 --   shared field names, counted once                                  -15
---   TOTAL                                                          14,230    5.4 %
+--   TOTAL                                                          14,232    5.4 %
 --
--- which fits its own chunk with 247,913 slots unspent — the whole of the argument
+-- which fits its own chunk with 247,911 slots unspent — the whole of the argument
 -- for the second file, restated with the shipped stores rather than the planned
 -- ones. Keyed by character in the account-wide file instead, the same tables are
--- 25,773 slots, added to a file that has none left. Three corrections since the
+-- 25,775 slots, added to a file that has none left. Three corrections since the
 -- planned model: the ledger's fixed term is 19 rather than 10 (ES-WIRE-32's
 -- store-level `market` table is four field names, four values and its own key, none
 -- of them among the field names the shared-key deduction already covers), and the
@@ -401,7 +402,7 @@ local ADDON_NAME, BBB = ...
 -- one file; neither half of that survives. Ruling ESC-01 split the terms across the
 -- two files, and the account-wide baseline is 437,923 on its own under an old helper
 -- (WIRE-01's 437,912 plus the scan envelope's eleven). So the per-character file is
--- 14,230 (5.4 %, fits with 247,913 to spare) and the account-wide file is 443,929 with
+-- 14,232 (5.4 %, fits with 247,911 to spare) and the account-wide file is 443,929 with
 -- this store on it — 181,786 past the ceiling. That shortfall splits four ways, one
 -- scope each: 175,767 is the overrun issue #429 records (with ES-LOG-13's location
 -- store), two more are ES-WIRE-37's prune mark and eleven the envelope's later fields
@@ -476,12 +477,12 @@ local ADDON_NAME, BBB = ...
 --   global.dashboard          account    cache      153        206 / 103      3,690,572
 --   profile.dashboard         account    player       5          6 / 3               96
 --   craftQueue                character  player     332        906 / 503         11,249
---   craftKnown                character  cache       75        146 / 73         481,584
+--   craftKnown                character  cache       77        194 / 97         482,064
 --   vendorPrices              character  cache      604        606 / 303         12,361
 --   vendorHistory             character  player   1,974      1,978 / 1,971      168,472
 --
--- WITH THEM, file by file. The per-character file is 17,215 slots (6.6 %), 22,893 /
--- 20,020 nodes and 1,085,746 B (6.5 % of the stated 16 MiB): inside every gate. The
+-- WITH THEM, file by file. The per-character file is 17,219 slots (6.6 %), 23,199 /
+-- 20,173 nodes and 1,089,322 B (6.5 % of the stated 16 MiB): inside every gate. The
 -- account-wide file gains 15,072 / 8,461 nodes and 4,131,287 B — WoW Forever's is
 -- 4,222,222 values under an old helper (52.8 %) and 3,380,712 under a new one, and
 -- 94,671,095 B under a new helper (56.4 % of the desktop's read cap): inside both gates.
@@ -646,6 +647,19 @@ function BBB:GetCharacterKey(region, name)
     return region .. "/" .. realm .. "/" .. name
 end
 
+-- Whether a stored character record belongs to a character that was deleted and
+-- recreated under the same name: its stored level is above the live one, and WoW has no
+-- de-levelling. EnsureCharacterEntry states the rule and its two caveats where it
+-- replaces the record; it is published here so every other store keyed the same way
+-- (Locations.lua's record, which a login sweep reads before any collector has replaced
+-- this one) applies the SAME test rather than a copy of it. `level` is the live
+-- UnitLevel the caller already read. Inert where either level is absent.
+function BBB.CharacterRecordRecreated(entry, level)
+    local storedLevel = type(entry) == "table" and tonumber(entry.level) or nil
+    level = tonumber(level)
+    return (storedLevel and level and level > 0 and level < storedLevel) and true or false
+end
+
 -- Upsert the identity block for the current character and return the entry so a
 -- collector can set its own field(s). Every collector calls this first, which
 -- also stamps capturedAt from the server clock.
@@ -724,7 +738,6 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     -- gold row with it and left no record at all. Unreadable now means the record
     -- lands without a level, which is what an absent UnitLevel already meant.
     local level = tonumber(BBB.ClientCall(_G.UnitLevel, "player"))
-    local storedLevel = type(entry) == "table" and tonumber(entry.level) or nil
     -- A character can be deleted and RECREATED under the same name on the same realm,
     -- and this key carries no identity token — so the new character lands on the dead
     -- one's record and INHERITS its bank rows: every live-read field is overwritten,
@@ -754,13 +767,25 @@ function BBB:EnsureCharacterEntry(allowLocalOnly)
     -- Two caveats remain: a global level squish would trip it, paying that cost across
     -- an account's alts; and a level-1 character recreated at level 1 is not caught,
     -- which by construction has no bank stock to inherit.
-    local recreated = storedLevel and level and level > 0 and level < storedLevel
+    local recreated = BBB.CharacterRecordRecreated(entry, level)
     -- `type(entry) ~= "table"`, not `not entry`: a hand-edited or partially recovered
     -- file can leave a truthy SCALAR under this key, and indexing a number or a
     -- boolean throws inside a safecalled handler that swallows it — the whole
     -- character lane then stops with no error and no in-game signal. Same heal
     -- GlobalTable applies one level up.
     if type(entry) ~= "table" or entry.collectionGeneration ~= generation or recreated then
+        -- The location record under the same key (Locations.lua) is the dead
+        -- character's too, and it is the one reading a login sweep carries forward
+        -- without a live read: its bank blocks would be re-published as this
+        -- character's stock until it first opened a bank. Locations.lua applies the
+        -- same rule while this record still carries the dead level; this is the half
+        -- for a collector that replaces it first, and Locations decides whether the
+        -- stored record is still the dead one's. Contained, because a raise here
+        -- would cost the capture that called. A generation change needs no twin: a
+        -- location record from another grant is never seeded.
+        if recreated and type(self.DropInheritedLocationRecord) == "function" then
+            pcall(self.DropInheritedLocationRecord, self, key)
+        end
         -- A generation is the account/consent boundary granted by the helper.
         -- Replace the whole record before a partial collector writes so fields
         -- captured under an older grant cannot be relabeled and uploaded.

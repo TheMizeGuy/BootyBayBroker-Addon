@@ -314,10 +314,16 @@ local function freshState(owner)
         rescanArmed = false,
         deferred = nil,
         -- The widest read each block has answered with this session, which is the
-        -- floor a later read of the same block is measured against. Reset with the
-        -- rest of the set on a character switch: another character's bank is not
-        -- this one's completeness floor.
+        -- floor a later read of the same block is measured against — the bank's
+        -- seeded from the stored width until this session reads one (see
+        -- OnLocationsBankOpened). Reset with the rest of the set on a character
+        -- switch: another character's bank is not this one's completeness floor.
         widest = {},
+        -- Per bank VISIT, cleared by OnLocationsBankOpened: the frame time of the
+        -- visit's first bank-group read, and the bank-group blocks the visit has
+        -- installed a read for (see walkContainers' narrow-read refusal).
+        bankFirstReadAt = nil,
+        bankInstalled = {},
     }
 end
 state = freshState(nil)
@@ -596,6 +602,10 @@ end
 -- stopped. A walk that finds its progress belongs to another block starts afresh.
 -- Nothing is installed until the last container is read, so a parked walk is never
 -- half a block on disk.
+
+-- The blocks only an open bank frame can read.
+local BANK_GROUP = { bank = true, reagent_bank = true, warband_bank = true }
+
 local function walkContainers(self, block, containers, at, scope, budget, liveness, resume)
     local progress = resume and resume.progress
     if progress and progress.loc ~= block.loc then progress = nil end
@@ -649,6 +659,11 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
         -- smaller snapshot but a WRONG one.
         return false
     end
+    -- The visit's anchor for BANK_NARROW_MIN_SEPARATION (below), stamped on the first
+    -- bank-group read that got past the trust bail — installed or refused, and never
+    -- advanced within the visit, Inventory.lua's `bankFirstReadAt` rule.
+    local bankGroup = BANK_GROUP[block.loc]
+    if bankGroup and not state.bankFirstReadAt then state.bankFirstReadAt = frameSeconds() end
     -- The completeness floor, the shipped bank gate's other half: a read NARROWER
     -- than the widest this block has already answered with is a frame that has
     -- stopped answering for part of itself. Recorded per block rather than per
@@ -657,10 +672,25 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
     local floor = state.widest[block.loc]
     local complete = named
     if floor and slotsSeen < floor then
+        -- MARK, never refuse — EXCEPT a bank-group block's first read of the visit,
+        -- Inventory.lua's scanBankIntoCache rule for the same client fact. That read is
+        -- not newer evidence about the containers that did not answer (a bank bag
+        -- whose container cache has not repopulated since the zone-in answers 0
+        -- slots, like an empty bag slot), and installing it deletes their rows while
+        -- the block still reads as the bank — carried into every later session. So
+        -- the reading the block holds stands, until the narrow answer has held for
+        -- BANK_NARROW_MIN_SEPARATION: a bank that really narrowed is then taken, and
+        -- marked. The floor survives the session because OnLocationsBankOpened seeds
+        -- it from the width the character record's bank rows were read at.
+        if bankGroup and not state.bankInstalled[block.loc] then
+            local separation = math.max(0, BBB.StoredBound(BBB.BANK_NARROW_MIN_SEPARATION, 10))
+            if (frameSeconds() - state.bankFirstReadAt) < separation then return false end
+        end
         complete = false
     else
         state.widest[block.loc] = slotsSeen
     end
+    if bankGroup then state.bankInstalled[block.loc] = true end
     accumulator:install(block, complete, at, scope)
     return true
 end
@@ -792,6 +822,19 @@ local function walkWarbandBank(self, block, at, budget, liveness, resume)
         resume)
 end
 
+-- Whether the stored character record under this key belongs to a character that was
+-- deleted and recreated under the same name — Collectors.lua's rule
+-- (`BBB.CharacterRecordRecreated`, a stored level above the live one), asked here
+-- because a login sweep runs before any collector has replaced that record, and the
+-- key carries no identity token: the dead character's ledger, mailbox and stored
+-- location blocks would all be read as this one's. Feature-detected, and false where
+-- the rule cannot be asked, which is the behaviour before it existed.
+local function recreatedRecord(entry)
+    local rule = BBB.CharacterRecordRecreated
+    if type(rule) ~= "function" then return false end
+    return rule(entry, BBB.ClientCall(_G.UnitLevel, "player")) and true or false
+end
+
 -- ── An owned listing's end of life ──────────────────────────────────────────
 --
 -- OwnedAuctions.lua re-reads the owner list only at an auction house, so a listing
@@ -848,7 +891,7 @@ local function walkAuctions(self, block, key, generation, now, budget)
     local entry = characters and key and characters[key]
     local auctions = type(entry) == "table" and entry.auctions or nil
     if type(auctions) ~= "table" or type(auctions.entries) ~= "table"
-        or entry.collectionGeneration ~= generation then
+        or entry.collectionGeneration ~= generation or recreatedRecord(entry) then
         markUnobserved(block, "not_observed")
         return true
     end
@@ -901,7 +944,7 @@ local function walkMail(self, block, key, generation, budget)
     local entry = characters and key and characters[key]
     local reading = type(entry) == "table" and entry.mail or nil
     if type(reading) ~= "table" or type(reading.items) ~= "table"
-        or entry.collectionGeneration ~= generation then
+        or entry.collectionGeneration ~= generation or recreatedRecord(entry) then
         markUnobserved(block, "not_observed")
         return true
     end
@@ -1010,9 +1053,6 @@ local TRIGGER_BLOCKS = {
     auctions = { "auctions" },
     all = LOCATION_KINDS,
 }
-
--- The blocks only an open bank frame can read.
-local BANK_GROUP = { bank = true, reagent_bank = true, warband_bank = true }
 
 -- Whether a sweep that names a bank-group block with the frame SHUT carries the block
 -- forward instead of walking it. Spec 07 §9.3's coverage table makes the bank
@@ -1293,6 +1333,16 @@ local function capture(self, trigger)
     claimStateFor(key)
     local generation = self:CollectionGeneration()
     if not generation then return false end
+    -- A record keyed here by a character that was deleted and recreated under this
+    -- name is not this character's to carry: its blocks leave RAM and disk before
+    -- anything is seeded from them (see recreatedRecord). Asked on every capture,
+    -- because the character record keeps the dead level until a collector replaces it.
+    local characters = self:GlobalTable("characters")
+    if recreatedRecord(characters and characters[key]) then
+        local stored = self:GlobalTable("locations")
+        if stored then stored[key] = nil end
+        state.blocks = nil
+    end
     local blocks = blocksFor(self, key, generation)
     local settings = appliedSettings(self)
     local at = serverNow(self)
@@ -1467,10 +1517,33 @@ function BBB:OnLocationsBagUpdate()
     throttledCapture(self, triggers)
 end
 
+-- The width the character record's bank rows were read at (`inventory.bankSlots`,
+-- Inventory.lua), which is the width of this file's bank block too: both walk
+-- Containers.bankContainersToScan. Nil where there is none to trust, which is the old
+-- behaviour exactly: no floor. A stale width is inert — the worst it does is hold a
+-- narrow first read back for one separation — but a dead character's (see
+-- recreatedRecord) is not this one's.
+local function storedBankWidth(self, key)
+    local characters = key and self:GlobalTable("characters")
+    local entry = characters and characters[key]
+    local inventory = type(entry) == "table" and entry.inventory or nil
+    if type(inventory) ~= "table" or recreatedRecord(entry) then return nil end
+    return safeInteger(inventory.bankSlots, 1, PG_INT4_MAX)
+end
+
 function BBB:OnLocationsBankOpened()
     if not grant(self) then return end
-    claimStateFor(self:GetCharacterKey())
+    local key = self:GetCharacterKey()
+    claimStateFor(key)
     state.bankOpen = true
+    -- A new visit gets a fresh separation anchor and a fresh "installed this visit"
+    -- set: both answer questions about the visit. The completeness floor does not, and
+    -- a floor that starts empty in a new session leaves that session's first bank read
+    -- — the one most likely to be narrow — unguarded, so the bank block's floor starts
+    -- from the width its rows were read at when this session has read no bank yet.
+    state.bankFirstReadAt = nil
+    state.bankInstalled = {}
+    if not state.widest.bank then state.widest.bank = storedBankWidth(self, key) end
     capture(self, "bank")
 end
 
@@ -1603,6 +1676,19 @@ function BBB:InitLocations()
     end
     pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD",
         "OnLocationsEnteringWorld", 20)
+end
+
+-- Collectors.lua's EnsureCharacterEntry calls this when it replaces the character
+-- record under `key` because the character was deleted and recreated under the same
+-- name — the half of recreatedRecord's rule for a collector that got there first, after
+-- which the character record no longer carries the dead level this file tests. A
+-- record a sweep of THIS session published is already this character's own (every
+-- capture asks recreatedRecord before it seeds anything), so it stays; one this session
+-- has not touched is the dead character's and leaves disk before a sweep can seed it.
+function BBB:DropInheritedLocationRecord(key)
+    if not key or (state.owner == key and state.blocks) then return end
+    local stored = self:GlobalTable("locations")
+    if stored then stored[key] = nil end
 end
 
 -- ── Read-only accessors ─────────────────────────────────────────────────────

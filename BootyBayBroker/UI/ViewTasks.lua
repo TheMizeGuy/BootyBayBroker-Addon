@@ -186,8 +186,15 @@ local STATES = {
         word = function() return label("UI_TASKS_STATE_BLOCKED", "blocked") end,
         badge = "warn", barKind = "stale",
         -- The choke's own sentence, unchanged: a task that belongs to another
-        -- character says so in the words every section already uses for it.
+        -- character says so in the words every section already uses for it. At a
+        -- neutral auction house the scope's wire word is not the reason: the player
+        -- is on the task's own realm, so the row says what the auction surfaces say.
         because = function(row)
+            if row ~= nil and row.cause == "neutral_house"
+                and type(BBB.WorkflowNeutralHouseText) == "function" then
+                local ok, text = pcall(BBB.WorkflowNeutralHouseText, BBB)
+                if ok and type(text) == "string" then return text end
+            end
             local fn = BBB.LogisticsBlockedText
             if type(fn) == "function" then
                 local ok, text = pcall(fn, BBB, row.reason)
@@ -224,9 +231,9 @@ local STATES = {
 local function ask(method, ...)
     local fn = BBB[method]
     if type(fn) ~= "function" then return nil end
-    local ok, a, b, c = pcall(fn, BBB, ...)
+    local ok, a, b, c, d = pcall(fn, BBB, ...)
     if not ok then return nil end
-    return a, b, c
+    return a, b, c, d
 end
 
 -- Whether the receipts lane holds an acknowledgement of this exact task revision, and
@@ -242,17 +249,18 @@ local function acknowledged(task)
 end
 
 -- The choke's verdict on one task, as this section's five states. A done note's
--- reason says where its answer is, for the sentence that goes with it.
+-- reason says where its answer is, for the sentence that goes with it. A refusal's
+-- fourth answer (the neutral house's) rides along as its cause.
 local function verdict(task)
     if isNote(task.kind) then
         local yes, delivered = acknowledged(task)
         if yes then return "done", delivered and "delivered" or "pending" end
         return "waiting"
     end
-    local block, reason = ask("WorkflowActionTask", task.taskUid)
+    local block, reason, _, cause = ask("WorkflowActionTask", task.taskUid)
     if block ~= nil then return "ready" end
     if reason == "house_closed" then return "queued", reason end
-    return "blocked", reason or "validation_failed"
+    return "blocked", reason or "validation_failed", cause
 end
 
 -- ── The view ────────────────────────────────────────────────────────────────
@@ -398,11 +406,12 @@ local function readRows()
     for i = 1, #tasks do
         local task = tasks[i]
         if type(task) == "table" then
-            local state, reason = verdict(task)
+            local state, reason, cause = verdict(task)
             rows[#rows + 1] = {
                 ordinal = i, task = task, taskUid = task.taskUid, kind = task.kind,
                 title = task.title, assigned = task.assignedCharacter,
                 section = SECTION_OF_KIND[task.kind], state = state, reason = reason,
+                cause = cause,
             }
         end
     end
@@ -446,9 +455,15 @@ local SELECT = {
     -- auctions, which the task does not name, and the section works the plan's
     -- cancel task itself.
 }
-for kind, sectionId in pairs({ move = "warehouse", mail = "mail", vendor = "vendor",
-    destroy = "destroy" }) do
+-- The Warehouse and the Vendor are TABBED sections that keep the player's last tab
+-- (Logistics.lua), so the press turns to the tab that lists the plan's rows first,
+-- the way the gather press turns Crafting's: a task selected on the Rules or History
+-- tab is a selection no one can see.
+for kind, where in pairs({ move = { "warehouse", "moves" }, mail = { "mail" },
+    vendor = { "vendor", "plan" }, destroy = { "destroy" } }) do
+    local sectionId, planTab = where[1], where[2]
     SELECT[kind] = function(row)
+        if planTab ~= nil then ask("SelectLogisticsTab", sectionId, planTab) end
         ask("SelectLogisticsRow", sectionId, logisticsKey(sectionId, row.taskUid))
     end
 end

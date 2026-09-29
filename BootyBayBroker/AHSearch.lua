@@ -745,7 +745,14 @@ local function settleVisit(self)
     visitSpendSeen = spent
 end
 
+-- Whose page allowance a request spends: the one a caller names (`pageIdentity`),
+-- else its task's, else its item's. A caller that searches MANY items under one task
+-- names each item's own, because under the task's one allowance every item past the
+-- ceiling read nothing at all — the cancel sweep's twenty-first page onward.
 local function taskIdentity(request)
+    if type(request.pageIdentity) == "string" and request.pageIdentity ~= "" then
+        return request.pageIdentity
+    end
     if type(request.taskUid) == "string" and request.taskUid ~= "" then
         return request.taskUid
     end
@@ -1295,6 +1302,43 @@ local COMMODITY_RESULT_EVENTS = {
     COMMODITY_SEARCH_RESULTS_ADDED = true,
 }
 
+-- A COMMODITY row is a price TIER that pools every seller's units, and
+-- `containsOwnerItem` (or an owner the name walk knows) says only that SOME of them
+-- are this account's. Dropped whole as "own", a tier the player shares with a
+-- competitor hid that competitor: the post lane priced off the next tier up, above
+-- them, and the cancel scan called a listing they undercut "top listed". So the split
+-- is the client's own count: `numOwnerItems`, a documented field of every commodity
+-- result, is this character's units, and the rest of the tier competes at the tier's
+-- price. This answers how many of them there are, or nil where the tier stays ours:
+-- all of it is, or the client does not count our units. A tier with no count keeps
+-- the old drop, because there is nothing to split it by and the one thing it is
+-- known to hold is our own stock.
+--
+-- `owners[]` does not decide the split. Its shape on a commodity tier is unverified in
+-- game (an empty list, or one naming only `player`, is as likely as a full one), and
+-- reading a short list as "owner unknown" blocked the post row and the cancel verdict
+-- for the ordinary state of a commodity seller. It is read for ONE thing, and that
+-- only ever keeps a tier ours: a list naming every owner the tier counts
+-- (`totalNumberOfOwners`), each of them this account, is an alt's units and not a
+-- competitor's. The client lists this character as `player`.
+local function sharedTierRest(names, info, quantity)
+    local mine = tonumber(info.numOwnerItems)
+    if mine == nil or mine ~= mine or mine < 0 or mine ~= math.floor(mine)
+        or mine >= quantity then
+        return nil
+    end
+    local total = tonumber(info.totalNumberOfOwners)
+    if type(info.owners) == "table" and total ~= nil then
+        local listed, ours = 0, true
+        for _, owner in ipairs(info.owners) do
+            listed = listed + 1
+            if owner ~= "player" and not isOwnSeller(names, owner) then ours = false end
+        end
+        if ours and listed > 0 and total <= listed then return nil end
+    end
+    return quantity - mine
+end
+
 local function readModernRows(self, search, request)
     local ns = modernNamespace()
     if not ns then return search.rows end
@@ -1387,6 +1431,25 @@ local function readModernRows(self, search, request)
                         if isOwnSeller(names, owner) then
                             entry.own = true
                             break
+                        end
+                    end
+                end
+                if entry.own and search.commodity then
+                    local rest = sharedTierRest(names, info, quantity)
+                    if rest ~= nil then
+                        -- The competing units alone, at the tier's own unit price:
+                        -- `buyout` was formed as unit times the whole quantity above,
+                        -- so a smaller count stays exact.
+                        entry.own = false
+                        entry.count = rest
+                        entry.buyoutCopper = tonumber(info.unitPrice) * rest
+                        -- The CLIENT flagged the tier ours yet counted none of it as
+                        -- ours: those two readings disagree, so the split is unknown
+                        -- and the tier is the row whose owner went unread, which
+                        -- neither lane acts on alone. A tier made ours only by the
+                        -- owners[] walk (an alt on the roster) is a consistent reading.
+                        if rest == quantity and info.containsOwnerItem == true then
+                            entry.hasAllInfo = false
                         end
                     end
                 end

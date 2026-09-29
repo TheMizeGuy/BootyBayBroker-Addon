@@ -185,6 +185,45 @@ function TEXT.done()
         "cancelled — the item comes back to you in the mail.")
 end
 
+-- The same, NAMING THE LISTING IT CANCELLED: the press hands on to the next proposal
+-- while the bar still says the last cancel is done, so "cancelled" under the next
+-- listing's name and count read as that listing having gone.
+function TEXT.doneNamed(name, count)
+    return BBB.FormatLabel("AUC_CANCEL_DONE_NAMED",
+        "cancelled %s ×%d — it comes back to you in the mail.", name, count)
+end
+
+-- An item the client has not named yet, in the sentence above.
+function TEXT.itemFallback(itemId)
+    return BBB.FormatLabel("AUC_CANCEL_ITEM_FALLBACK", "item %d", itemId)
+end
+
+-- A Rescan the shared search rule refused while checked rows are on screen: the rows
+-- stay armed, and the bar says why the press did not scan again.
+function TEXT.rescanRefusedTitle()
+    return label("AUC_CANCEL_RESCAN_REFUSED_TITLE", "Rescan did not run")
+end
+
+-- A queue the player's own cancels emptied: every listing the scan checked is
+-- cancelled or gone. "Nothing here yet" over "scanned 0 of 4" read as a scan that
+-- never checked anything.
+function TEXT.clearedTitle()
+    return label("AUC_CANCEL_TITLE_CLEARED", "Nothing left to cancel")
+end
+
+function TEXT.cleared()
+    return label("AUC_CANCEL_CLEARED",
+        "the listings this scan checked are cancelled or gone — press Rescan to check"
+        .. " again.")
+end
+
+-- A legacy row "Check the new numbers" could not find again on the owner list: it is
+-- never pointed at another listing, so the way on is a rescan.
+function TEXT.moved()
+    return label("AUC_CANCEL_MOVED_RESCAN",
+        "that listing moved on your list — press Rescan to check it again.")
+end
+
 -- The captions this surface's own buttons carry. Both spellings are needed and
 -- neither is redundant: the widget's `Refresh` resolves the (key, fallback) pair at
 -- call time, and the resolver here is the shape `test_locales.lua`'s scanner reads.
@@ -236,6 +275,7 @@ local VERDICT_WORD = {
     not_expiring = function() return label("AUC_VERDICT_NOT_EXPIRING", "not expiring") end,
     unavailable = function() return label("AUC_VERDICT_UNCHECKED", "not checked") end,
     skipped = function() return label("AUC_CANCEL_SKIPPED", "left alone") end,
+    moved = function() return label("AUC_CANCEL_MOVED", "moved") end,
 }
 
 local VERDICT_BADGE = {
@@ -249,6 +289,7 @@ local VERDICT_BADGE = {
     -- sweep could not check is a gap in the reading, not a fault the player caused.
     unavailable = { "muted", "AUC_VERDICT_UNCHECKED", "not checked" },
     skipped = { "muted", "AUC_CANCEL_SKIPPED", "left alone" },
+    moved = { "muted", "AUC_CANCEL_MOVED", "moved" },
 }
 
 --- The word a verdict (or `skipped`) renders as in the verdict column, or nil.
@@ -262,6 +303,7 @@ end
 -- reads "expiring", the word pane 1 gives the same listing; "undercut" there would say
 -- the market moved when the listing is only running out of time.
 local function verdictToken(model)
+    if model.moved then return "moved" end
     if model.verdict == "propose" and model.ruleKind == "expiring" then return "expiring" end
     return model.verdict
 end
@@ -300,6 +342,11 @@ end
 
 local function selectedText(count)
     return BBB.FormatLabel("AUC_CANCEL_SELECTED", "%d to cancel", count)
+end
+
+-- How many listings the player cancelled on this visit, for the head.
+local function cancelledText(count)
+    return BBB.FormatLabel("AUC_CANCEL_CANCELLED_COUNT", "%d cancelled", count)
 end
 
 -- How old the licensed lowest is, in the words every age on the auctioning surfaces
@@ -410,6 +457,23 @@ local views = {}
 -- unknown the press's own deadline settled before the lane's window closed.
 local cancelWatch = nil
 local cancelReconcile = nil
+-- How the last cancel a press made ENDED, as the press reported it. Only a confirmed
+-- ending hands the press on to the next proposal: a failure or an unknown stays on the
+-- bar, in its own words, until the player moves on. A confirmed ending also carries
+-- the item and the count the lane observed going (`itemId`, `count`), which the bar's
+-- "Done" names.
+local lastEnding = nil
+-- A press whose stop came down, and the listing that stop was about: the next listing
+-- the press is armed on after it is one the player has not been shown armed, and it
+-- acts only once it has stood on screen (`UI.CONFIRM_SETTLE_SECONDS`, the press
+-- context's `shownAt`). { press, from, index, at } — `index` and `at` once it is armed.
+local afterStop = nil
+-- Whether the player's last Rescan press started nothing while checked rows were on
+-- screen: the bar says why until the player does something else.
+local rescanRefused = false
+-- The sweep search a repaint is already booked for at the stall bound, so a search the
+-- game holds is said without anything polling (CancelScanState).
+local stallBooked = nil
 
 -- THE VISIT, LATCHED HERE AND NOWHERE ELSE, for the reason UI/Auctioning.lua states
 -- in full: `BBB:AHVisitOpen()` falls through to Blizzard's own frame, which is
@@ -573,10 +637,25 @@ function BBB:CancelScanState()
         if reason == "ah_closed" then return "ah_closed" end
     end
 
-    if ready ~= true and reason == "throttled" then return "throttled" end
-
+    -- A sweep in flight is SCANNING whatever the pacer says: its own query shuts the
+    -- gate after every search and the sweep waits that out itself (AHCancel.lua
+    -- awaitGate), so asking the pacer here painted a healthy sweep "the auction house
+    -- is throttling — waiting for a turn" for most of its run, which reads as stuck.
+    -- UNTIL A SEARCH HAS WAITED PAST THE BOUND (BBB.AH_CANCEL_SEARCH_STALL): the modern
+    -- gate reopens on a client event, and a client that never sent it held the section
+    -- on "checking the market" for as long as the player waited. Past the bound the
+    -- gate is somebody else's traffic or the game's, and the section says so; the
+    -- sweep still resumes the moment the gate reopens, and Stop is on the bar.
     local state = lane
-    if state.running == true then return "scanning" end
+    if state.running == true then
+        local stall = tonumber(BBB.AH_CANCEL_SEARCH_STALL) or 10
+        if ready ~= true and reason == "throttled"
+            and (tonumber(state.searchWait) or 0) >= stall then
+            return "throttled"
+        end
+        return "scanning"
+    end
+    if ready ~= true and reason == "throttled" then return "throttled" end
     -- With no plan task in scope the section works the player's own listings: it
     -- reads them first, and with nothing listed there is nothing to scan.
     if #scoped == 0 and state.taskUid == nil then
@@ -586,20 +665,30 @@ function BBB:CancelScanState()
     end
     local why = state.reason
     if why == "owned_stale" or why == "visit_query" then return "reading" end
+    local rows = queueRows()
+    -- A sweep the visit's searches or the game's gate cut short still found what it
+    -- found: its checked rows are shown and armed, and the head says how far it got.
+    -- Showing none of them left every proposal it had reached unreachable.
+    if (why == "budget_spent" or why == "throttled") and #rows > 0 then
+        return "partial_scan"
+    end
     if why == "budget_spent" then return "budget_spent" end
     if why == "throttled" then return "throttled" end
     if why == "adapter_disabled" then return "adapter_disabled" end
     if why == "adapter_unsupported" then return "adapter_unsupported" end
 
-    local rows = queueRows()
-    -- A cancel ABANDONS the queue (every later owner index moved), so an empty
-    -- queue after one is not "nothing is undercut": it is a sweep that has to run
-    -- again for the rest, and the lane says exactly that.
+    -- A lane that threw its queue away after a cancel said so with this word, and an
+    -- empty queue after one was a sweep to run again. The lane now keeps the queue (it
+    -- finds each row again after a cancel), so the word is only ever an older state.
     if #rows == 0 and why == "rescan_required" then return "rescan" end
     -- A sweep that YIELDED its search to another (a purchase, a post, the player's
     -- own focus) before it checked anything: the press is what to do, not a claim
     -- that nothing is undercut. With rows checked it is a partial scan like any other.
     if #rows == 0 and ask("AHSearchPreempted", why) == true then return "unscanned" end
+    -- A press that started nothing at all (a refusal no state above names): the press
+    -- is still what to do, and the empty view says why this one did not run
+    -- (stateResolver) rather than claiming nothing is undercut.
+    if #rows == 0 and state.startRefused == true then return "unscanned" end
     -- No sweep behind an empty list yet: the press is what to do, not a claim that
     -- nothing is undercut.
     if #rows == 0 and (tonumber(state.total) or 0) == 0
@@ -687,7 +776,10 @@ end
 local function selectRow(index, fromList)
     local at = tonumber(index)
     if index ~= nil and at == nil then return false end
-    if at ~= selected then standDownPresses() end
+    if at ~= selected then
+        standDownPresses()
+        rescanRefused = false
+    end
     selected = at
     for _, view in ipairs(views) do view.mirror = not fromList end
     BBB:CancelScanRefresh()
@@ -720,8 +812,14 @@ function BBB:CancelScanRescan()
     if type(UI.ClearUnknownLatch) == "function" then pcall(UI.ClearUnknownLatch, uid) end
     skipped = {}
     selected = nil
+    lastEnding = nil
+    afterStop = nil
     standDownPresses()
     local started, reason = ask("AHCancelScanStart", uid)
+    -- A press the lane refused over rows it had already checked leaves those rows on
+    -- screen and armed (AHCancel.lua's state keeps the finished sweep's reason), so the
+    -- section's own state says nothing about it: the bar does (paintView).
+    rescanRefused = started ~= true and #queueRows() > 0
     BBB:CancelScanRefresh()
     if started ~= true then return false, reason end
     return true, nil
@@ -762,6 +860,7 @@ function BBB:CancelScanSkip(index)
     local at = tonumber(index or selected)
     if at == nil then return false end
     skipped[at] = true
+    rescanRefused = false
     if selected == at then
         selected = nil
         standDownPresses()
@@ -927,7 +1026,19 @@ local function refill()
     end
     if provider.cache == nil then return provider end
     local rows = {}
-    if ROW_BEARING_STATES[BBB:CancelScanState()] then rows = queueRows() end
+    if ROW_BEARING_STATES[BBB:CancelScanState()] then
+        rows = queueRows()
+        -- A selected listing that left the queue (the lane follows the player's own
+        -- list, AHCancel.lua reconcileQueue) is no longer a choice: the press falls
+        -- back to the queue's own next proposal rather than arming nothing.
+        if selected ~= nil then
+            local present = false
+            for _, model in ipairs(rows) do
+                if model.index == selected then present = true break end
+            end
+            if not present then selected = nil end
+        end
+    end
     provider.rows = rows
     for index, model in ipairs(rows) do
         local band = tonumber(model.timeLeftBand) or 0
@@ -961,16 +1072,28 @@ local function armableRow()
     local rows = provider.rows
     if selected ~= nil then
         for _, model in ipairs(rows) do
-            if model.index == selected then return model end
+            -- A row the lane could not find again is never armed: its listing may be
+            -- anywhere on the list, or gone (TEXT.moved says to rescan).
+            if model.index == selected then return (not model.moved) and model or nil end
         end
         return nil
     end
     for _, model in ipairs(rows) do
-        if model.verdict == "propose" and not BBB:CancelScanIsSkipped(model.index) then
+        if model.verdict == "propose" and not model.moved
+            and not BBB:CancelScanIsSkipped(model.index) then
             return model
         end
     end
     return nil
+end
+
+-- Whether the player's selection is a row the lane could not find again.
+local function selectedMoved()
+    if selected == nil then return false end
+    for _, model in ipairs(provider.rows) do
+        if model.index == selected then return model.moved == true end
+    end
+    return false
 end
 
 -- How old the licensed row's market reading is, in whole seconds, for the row at
@@ -1029,13 +1152,47 @@ function BBB:CancelScanArmable()
     return out
 end
 
+-- A STOP IS ABOUT THE LISTING IT STOPPED ON. While a bar's press shows one, the list's
+-- highlight, the bar's item and the detail stay on that row, or on nothing once it has
+-- left the queue: the queue's next proposal, drawn under "that listing is no longer
+-- there", read as the listing the stop meant (round 4, 2026-09-29). Answers whether the
+-- press stands on a stop, and the row it is about.
+local function reviewedRow(bar)
+    local press = type(bar) == "table" and bar.cancel or nil
+    local ctx = call(press, "Phase") == "review" and call(press, "Context") or nil
+    local index = type(ctx) == "table" and ctx.index or nil
+    if index == nil then return false, nil end
+    for _, model in ipairs(provider.rows) do
+        if model.index == index then return true, model end
+    end
+    return true, nil
+end
+
 -- `[ Skip ]` on the bar leaves the ARMED listing alone: the player's selection where
 -- they made one, the queue's own first proposal where they did not. Skipping by the
 -- selection alone did nothing at all over the default proposal, which is the row the
 -- bar was showing.
-local function skipArmed()
-    local model = armableRow()
-    if model == nil then return false end
+--
+-- A STOP'S SKIP ("Skip this task") leaves the stopped listing alone and takes the stop
+-- down; a stop about a listing that has left the queue has nothing to record, and the
+-- queue moves on at the next paint. It used to skip whatever the queue would arm next,
+-- and left the stop standing over the row it skipped (round 4). The listing the queue
+-- moves on to acts only once it has stood on screen (settleFor).
+local function skipArmed(view)
+    local reviewing, model = reviewedRow(type(view) == "table" and view.bar or nil)
+    if not reviewing then model = armableRow() end
+    if reviewing then standDownPresses() end
+    if model == nil then
+        if reviewing then scheduleRefresh() end
+        return false
+    end
+    -- The bar's own Skip hands the press on too: the next proposal arms a frame later
+    -- on the spot the player just clicked, so it waits out the dwell (settleFor). A
+    -- stop's Skip already carries the marker its stop left.
+    local press = type(view) == "table" and type(view.bar) == "table" and view.bar.cancel or nil
+    if not reviewing and press ~= nil then
+        afterStop = { press = press, from = model.index, keepFrom = true }
+    end
     return BBB:CancelScanSkip(model.index)
 end
 
@@ -1051,11 +1208,12 @@ end
 
 -- Two outcome records the lane handed out, compared on every field it writes: the
 -- lane hands out copies, so identity says nothing, and a NEW outcome is how the paint
--- learns the window closed on the attempt a press made. An identical record — the
--- same listing cancelled twice to the same end — is read as no news, which leaves the
--- press to its own pending deadline: the safe direction.
-local OUTCOME_FIELDS = { "outcome", "reasonCode", "basis", "taskUid", "itemId", "count",
-    "totalCopper", "cancelCostCopper", "refundedDepositCopper" }
+-- learns the window closed on the attempt a press made. The lane numbers each one, so
+-- two identical stacks cancelled one after the other are two outcomes; a record with
+-- every field the same is read as no news, which leaves the press to its own pending
+-- deadline: the safe direction.
+local OUTCOME_FIELDS = { "serial", "outcome", "reasonCode", "basis", "taskUid", "itemId",
+    "count", "totalCopper", "cancelCostCopper", "refundedDepositCopper" }
 
 local function sameOutcome(a, b)
     if type(a) ~= "table" or type(b) ~= "table" then return a == b end
@@ -1063,6 +1221,79 @@ local function sameOutcome(a, b)
         if a[key] ~= b[key] then return false end
     end
     return true
+end
+
+-- "CHECK THE NEW NUMBERS": the player takes the numbers a stop showed
+-- (AHCancelAcceptNumbers, handed the stop's own difference). The list is read again,
+-- and the row's record and its shown figures both become the ones the stop showed, so
+-- the next press — a separate click — is the player agreeing to the numbers on screen,
+-- and it still proves every one of them again inside its own click.
+--
+-- IT IS THE STOPPED PRESS'S OWN NEXT CLICK (UI.ConfirmButton `onReview`). Its caption
+-- was "Review this action" and its click re-ran a path whose record the stop had left
+-- unchanged, so it stopped on the same difference, press after press, on both houses
+-- (round-2 review, 2026-09-29).
+--
+-- IT NEVER ARMS A LISTING THE PLAYER HAS NOT SEEN (round 4). Answers a difference for
+-- the press to stop on, or nil once it has acted:
+--   * cells that moved again since the stop was drawn (a second bid) are not taken:
+--     the press stops on them, and its next click checks those;
+--   * the reviewed listing left the list: the press stops on "that listing is no longer
+--     there", armed on nothing, under "Show the next listing", and its next click hands
+--     the queue on — to be armed by the next paint, never inside the click that saw it
+--     gone, and acting only once it has stood on screen (settleFor);
+--   * the numbers taken: the press stays on the row the player reviewed, whatever the
+--     new numbers do to its rank (a press armed on the queue's default moved to
+--     whichever proposal now led, and the next click cancelled a listing nobody
+--     reviewed), and a legacy row the list no longer accounts for stays selected,
+--     unarmed, with the sentence that says to rescan (TEXT.moved).
+local function takeNewNumbers(index, diff)
+    rescanRefused = false
+    local taken, why, again = ask("AHCancelAcceptNumbers", currentTaskUid(), index, diff)
+    if taken ~= true and type(again) == "table" then return again end
+    local told = type(diff) == "table" and diff.reason == "listing_gone"
+    if taken ~= true and why == "listing_gone" and not told then
+        return { reason = "listing_gone" }
+    end
+    standDownPresses()
+    if index ~= nil and (taken == true or why == "listing_moved") then
+        selectRow(index, false)
+        return nil
+    end
+    scheduleRefresh()
+    return nil
+end
+
+-- A PRESS HANDED ON AFTER A STOP ACTS ONLY ONCE THE PLAYER HAS SEEN IT ARMED. A stop
+-- comes down on the player's own click — "Show the next listing" over a listing that
+-- has left, "Skip this task" — and the paint arms the queue's next proposal one frame
+-- later, on the very spot the player just clicked: the second click of a double-click
+-- on the stop then cancelled a listing nobody had been shown armed (round-5 verifier,
+-- 2026-09-29, 0.02 to 0.25 s apart on both houses). The instant that listing was first
+-- armed rides the press context as `shownAt`, and `UI.ConfirmButton` lets a click act
+-- only once the press has stood there UI.CONFIRM_SETTLE_SECONDS: a click before does
+-- nothing, and no timer acts in its place. The listing the stop was about is not a
+-- hand-on: the player was shown it armed before the stop, and its review is what the
+-- stop asked for. Answers that instant, or nil.
+local function settleFor(press, model, phase)
+    local pending = afterStop
+    if type(pending) ~= "table" or pending.press ~= press or model == nil then return nil end
+    if phase == "review" then return nil end
+    if pending.index == nil then
+        if model.index == pending.from then
+            -- After a stop, the listing the stop was about is the player's own review.
+            -- After a cancel or the bar's Skip (`keepFrom`), a paint that still shows
+            -- that listing is not a hand-on either, but the next listing still is.
+            if not pending.keepFrom then afterStop = nil end
+            return nil
+        end
+        pending.index, pending.at = model.index, beltNow()
+    end
+    if pending.index ~= model.index then
+        afterStop = nil
+        return nil
+    end
+    return pending.at
 end
 
 -- The bar a press is mounted on, or nil.
@@ -1138,18 +1369,44 @@ local function mountCancelConfirm(view)
         -- would be invisible to the locale scanner (a key handed to a widget through
         -- an opts field is not a resolver call), which is how an orphan key ships.
         guided = { instructionId = "GENERIC" },
+        -- A stop's next click takes the new numbers (takeNewNumbers) rather than
+        -- re-running the cancel against the numbers the stop just refused.
+        onReview = function(ctx, diff)
+            return takeNewNumbers(type(ctx) == "table" and tonumber(ctx.index) or nil, diff)
+        end,
         -- `attempted` opens the watch the paint settles from, remembering the lane's
         -- outcome as it stood; every ENDING is kept on the bar until the player moves
-        -- on; a review is a stop the bar already shows.
+        -- on; a review is a stop the bar already shows, and it ends the last "Done".
         outcome = function(ctx, result)
             if result == "attempted" then
+                afterStop = nil
+                rescanRefused = false
                 if call(press, "Mechanism") == "insecure-call" then
                     cancelWatch = { press = press, before = ask("AHCancelOutcome"),
                         index = type(ctx) == "table" and ctx.index or nil }
                 end
                 return
             end
-            if result == "blocked" then return end
+            -- A stop is the player's next step: the last cancel's "Done" gives way to it
+            -- and does not come back over the listing the stop was about. And whatever
+            -- listing the press is armed on once the stop comes down, other than that
+            -- one, has to stand on screen before it acts (settleFor).
+            if result == "blocked" then
+                lastEnding = nil
+                afterStop = { press = press,
+                    from = type(ctx) == "table" and ctx.index or nil }
+                return
+            end
+            lastEnding = { press = press, result = result }
+            -- A CONFIRMED cancel hands the press on to the next proposal the moment the
+            -- lane settles, and the server's answer can land inside a double-click: the
+            -- second click then cancelled a listing nobody had been shown armed (round-5
+            -- verifier, 2026-09-29, all four flavors). The next listing waits out the
+            -- same dwell a stop's hand-on does; the one just cancelled is not a hand-on.
+            if result == "confirmed" then
+                afterStop = { press = press, keepFrom = true,
+                    from = type(ctx) == "table" and ctx.index or nil }
+            end
             -- The widget's own deadline can beat the lane's window: an unknown on a
             -- watched press is reconciled against what the lane saw once it closes.
             if result == "unknown" and cancelWatch ~= nil and cancelWatch.press == press then
@@ -1159,22 +1416,34 @@ local function mountCancelConfirm(view)
             if cancelWatch ~= nil and cancelWatch.press == press then cancelWatch = nil end
             scheduleRefresh()
         end,
+        -- THE LISTING IS PROVEN AGAINST THE CLIENT'S OWN LIST, READ AGAIN INSIDE THIS
+        -- CLICK (`AHCancelIdentity`): by its auction id on the modern house, by its
+        -- index and identity tuple on the legacy one. It used to be proven against the
+        -- AGE of the last owned read, and refused anything past two seconds as "the
+        -- game cannot say which listing that row is" — so a press made at a reading
+        -- pace never cancelled, and "Check the new numbers" re-armed a window no
+        -- player's next click landed in (owner report 2026-09-29). A listing that
+        -- moved still stops the press, now with what moved.
         revalidate = function(ctx)
+            local index = type(ctx) == "table" and ctx.index or nil
+            local held, diff = ask("AHCancelIdentity", currentTaskUid(), index)
+            if held ~= true then
+                return false, type(diff) == "table" and diff or { reason = "identity_unprovable" }
+            end
             local model = BBB:CancelScanArmable()
             if model == nil then return false, { reason = "listing_gone" } end
-            if ctx ~= nil and ctx.index ~= nil and model.index ~= ctx.index then
+            if index ~= nil and model.index ~= index then
                 return false, { reason = "listing_gone" }
             end
-            -- An owned read older than the lane's own ceiling cannot PROVE this index
-            -- is that listing any more (the list may have moved under it), which is
-            -- the identity stop, not a vanished listing: the Review press reads the
-            -- list again and the next press cancels against it.
-            local age = ask("AHOwnedAge")
-            local ceiling = math.max(0, tonumber(BBB.AH_OWNED_REVALIDATE_MAX_AGE) or 2)
-            if age == nil or age > ceiling then
-                return false, { reason = "identity_unprovable" }
-            end
             return true
+        end,
+        -- A press past the confirmation belt stands stale over an owned read nobody
+        -- refreshed. Its click asks the client for the list again, and the answer's
+        -- own event re-arms the press on the new read: without this the stale press
+        -- was a dead end until something else happened to read the list.
+        onRefresh = function()
+            ask("AHOwnedRead", { force = true })
+            scheduleRefresh()
         end,
         perform = function(ctx)
             local uid = currentTaskUid()
@@ -1195,13 +1464,38 @@ local function mountCancelConfirm(view)
     return press ~= nil
 end
 
+-- Why the last press started nothing, in the words of the homes the lane's own
+-- comment names (the lane's, the coordinator's, the choke's — the order the
+-- `/bbb cancelscan` arm reads them in), then the arm registry's for the choke's
+-- arm-time words (`no_clock`), or nil. None of them is re-spelled here.
+local REFUSAL_RESOLVERS = { "AHCancelRefusalText", "AHReadyText", "ActionReasonText",
+    "ActionArmRefusalText" }
+
+local function startRefusalText()
+    local lane = laneState()
+    local word = lane.startRefusal or lane.reason
+    if lane.startRefused ~= true or type(word) ~= "string" then return nil end
+    for _, resolver in ipairs(REFUSAL_RESOLVERS) do
+        local text = ask(resolver, word)
+        if type(text) == "string" and text ~= "" then return text end
+    end
+    return nil
+end
+
 -- The list's empty sentence is whatever state the section is in, resolved when the
 -- list paints its empty view.
 local function stateResolver(state)
     if state == "no_listings" then return TEXT.noListings end
-    if state == "unscanned" then return TEXT.unscanned end
+    if state == "unscanned" then
+        return function() return startRefusalText() or TEXT.unscanned() end
+    end
     if state == "wrong_scope" then return TEXT.wrongScope end
-    if state == "empty" then return TEXT.empty end
+    if state == "empty" then
+        return function()
+            if (tonumber(laneState().cancelled) or 0) > 0 then return TEXT.cleared() end
+            return TEXT.empty()
+        end
+    end
     if state == "scanning" then return TEXT.scanning end
     -- The lane's OWN refusal words have sentences in `AHCancel.lua` and the
     -- coordinator's in `AHCoordinator.lua`; three homes for one refusal is how a
@@ -1247,6 +1541,9 @@ local function listEmptyTitle()
         return label("AUC_CANCEL_TITLE_SCANNING", "Checking your listings")
     end
     if state == "reading" then return label("UI_STATE_LOADING_TITLE", "Reading") end
+    if state == "empty" and (tonumber(laneState().cancelled) or 0) > 0 then
+        return TEXT.clearedTitle()
+    end
     return label("UI_STATE_EMPTY_TITLE", "Nothing here yet")
 end
 
@@ -1395,20 +1692,27 @@ local function buildView(container, host)
                 { "RIGHT", detail, "BOTTOMRIGHT", 0, UI.CANCEL_SCAN_DETAIL_HEIGHT / 2 },
             },
         })
+        -- WHAT CANCELLING COSTS, ON A ROW OF ITS OWN in the compact mount. A bid-backed
+        -- cancel cost is a sentence ("cancelling costs 25s: this auction has a bid")
+        -- that the 356-px dock cut short beside the two prices; there it takes the
+        -- detail's bottom row and the prices move up one (`placePriceRow`).
+        detail.note = UI.TextBlock(detail, {
+            maxLines = 1, font = "small", color = "text.mid",
+            point = {
+                { "LEFT", detail, "BOTTOMLEFT", 0, row / 2 },
+                { "RIGHT", detail, "BOTTOMRIGHT", 0, row / 2 },
+            },
+        })
+        call(detail.note, "Hide")
     end
 
-    -- The action bar. "Check the new numbers" READS THE OWNED LIST AGAIN: the stop an
-    -- old read produces is only answered by a fresh one, and the press that cancels
-    -- is the bar's primary, a separate click after the read has landed. The default —
-    -- re-running the primary's click — would re-check the same old read.
+    -- The action bar. A stop's ONE review press is the primary itself, captioned
+    -- "Check the new numbers" (takeNewNumbers): the bar's difference panel offers no
+    -- second press for it, which beside the primary's own was two gold presses, one of
+    -- which went nowhere.
     local bar = UI.ActionBar(stackHost, {
         family = "cancel",
-        onReview = function()
-            standDownPresses()
-            ask("AHOwnedRead", { force = true })
-            BBB:CancelScanRefresh()
-        end,
-        onSkip = function() skipArmed() end,
+        onSkip = function() skipArmed(view) end,
     })
     view.bar = bar
     pane.confirm = bar
@@ -1435,7 +1739,7 @@ local function buildView(container, host)
         bar.skip = UI.Button(slots.tertiary or bar, {
             kind = "ghost", width = 90,
             key = "UI_BTN_SKIP", fallback = "Skip",
-            onClick = function() skipArmed() end,
+            onClick = function() skipArmed(view) end,
         })
         call(bar.skip, "Refresh")
         call(bar.skip, "Hide")
@@ -1499,16 +1803,38 @@ local function clearBarContext(bar)
 end
 
 -- The detail line's height for a mount: its price row, and in the compact mount the
--- armed listing's own row above it (see the detail's construction in `buildView`).
-local function detailHeight(mode)
+-- armed listing's own row above it (see the detail's construction in `buildView`),
+-- and the cost of cancelling on a row of its own under it where there is one.
+local function detailHeight(mode, noticeRow)
     local row = UI.CANCEL_SCAN_DETAIL_HEIGHT
-    if mode == "compact" then return 2 * row end
+    if mode == "compact" then return (noticeRow and 3 or 2) * row end
     return row
+end
+
+-- The price row sits on the detail's bottom row, or one row up while the cost of
+-- cancelling has the bottom row to itself.
+local function placePriceRow(view, lifted)
+    local detail = view.detail
+    lifted = lifted and true or false
+    if type(detail) ~= "table" or view.priceLifted == lifted then return end
+    view.priceLifted = lifted
+    local row = UI.CANCEL_SCAN_DETAIL_HEIGHT
+    local y = lifted and (1.5 * row) or (row / 2)
+    if detail.yourPriceLabel ~= nil then
+        call(detail.yourPriceLabel, "ClearAllPoints")
+        call(detail.yourPriceLabel, "SetPoint", "LEFT", detail, "BOTTOMLEFT", 0, y)
+    end
+    if detail.age ~= nil then
+        call(detail.age, "ClearAllPoints")
+        call(detail.age, "SetPoint", "LEFT", detail.lowest or detail, "RIGHT",
+            themeSpace("md", 8), 0)
+        call(detail.age, "SetPoint", "RIGHT", detail, "BOTTOMRIGHT", 0, y)
+    end
 end
 
 local function applyDetailHeight(view)
     if type(view.detailSpec) ~= "table" then return false end
-    local height = detailHeight(view.mode)
+    local height = detailHeight(view.mode, view.noticeRow)
     if view.detailSpec.height == height then return false end
     view.detailSpec.height = height
     return true
@@ -1549,6 +1875,8 @@ local function clearDetail(detail)
     clearLabel(detail.lowestLabel)
     clearMoney(detail.lowest)
     call(detail.age, "Clear")
+    call(detail.note, "Clear")
+    call(detail.note, "Hide")
     call(detail, "Hide")
 end
 
@@ -1562,12 +1890,33 @@ local function paintScanPress(bar, lane, rows)
     end
     if lane.running == true then
         bar.rescan:SetKey("AUC_CANCEL_STOP", "Stop")
-    elseif #rows == 0 and lane.reason ~= "rescan_required" then
+    elseif #rows == 0 and lane.reason ~= "rescan_required"
+        and (tonumber(lane.cancelled) or 0) == 0 then
         bar.rescan:SetKey("AUC_CANCEL_START", "Scan my auctions")
     else
         bar.rescan:SetKey("UI_BTN_RESCAN", "Rescan")
     end
     return true
+end
+
+-- The bar's "Done" sentence for the last confirmed cancel, resolved when the bar draws
+-- it: the listing's item and count where the lane observed them, the bare sentence
+-- where it did not. An item the client has not named yet repaints when it arrives.
+local function doneText()
+    local ending = lastEnding
+    local itemId = type(ending) == "table" and tonumber(ending.itemId) or nil
+    local count = type(ending) == "table" and tonumber(ending.count) or nil
+    if itemId == nil or count == nil then return TEXT.done() end
+    local name = type(UI.ItemName) == "function" and UI.ItemName(itemId, scheduleRefresh) or nil
+    if type(name) ~= "string" or name == "" then name = TEXT.itemFallback(itemId) end
+    return TEXT.doneNamed(name, math.floor(count))
+end
+
+-- Remember what a confirmed cancel took off the list, for `doneText`.
+local function noteDone(press, outcome)
+    lastEnding = { press = press, result = "confirmed",
+        itemId = type(outcome) == "table" and outcome.itemId or nil,
+        count = type(outcome) == "table" and outcome.count or nil }
 end
 
 -- Settle the press a cancel is waiting on, from the lane's own observation window:
@@ -1589,7 +1938,8 @@ local function settleCancel()
     local bar = barOf(press)
     if now.outcome == "confirmed" or now.basis == "confirm_time_unverified" then
         call(press, "Settle", "confirmed")
-        if bar ~= nil then bar:SetState("done", { becauseResolver = TEXT.done }) end
+        noteDone(press, now)
+        if bar ~= nil then bar:SetState("done", { becauseResolver = doneText }) end
     elseif now.outcome == "failed" then
         call(press, "Settle", "failed", now.reasonCode or "client_error")
     else
@@ -1626,7 +1976,8 @@ local function reconcileCancel()
     local clear = type(UI.ClearUnknownLatch) == "function" and UI.ClearUnknownLatch or nil
     if now.outcome == "confirmed" or now.basis == "confirm_time_unverified" then
         if clear ~= nil and pending.taskUid ~= nil then pcall(clear, pending.taskUid) end
-        if bar ~= nil then bar:SetState("done", { becauseResolver = TEXT.done }) end
+        noteDone(pending.press, now)
+        if bar ~= nil then bar:SetState("done", { becauseResolver = doneText }) end
     elseif now.outcome == "failed" then
         if clear ~= nil and pending.taskUid ~= nil then pcall(clear, pending.taskUid) end
     end
@@ -1651,18 +2002,29 @@ local function paintView(view)
     -- it runs too, once it knows how many listings it is checking: the rows are held
     -- back until the sweep settles, and a head left blank beside them was the one
     -- place a player could have watched it move.
+    -- AND THE CANCELS THE PLAYER MADE ON THIS VISIT, which shorten the queue: a head
+    -- that counted only what is left read "scanned 0 of 4" once the last proposal was
+    -- cancelled, as if nothing had ever been checked.
     local sweeping = lane.running == true and (tonumber(lane.total) or 0) > 0
-    if ROW_BEARING_STATES[state] or state == "rescan" or sweeping then
+    local cancelled = tonumber(lane.cancelled) or 0
+    if ROW_BEARING_STATES[state] or state == "rescan" or sweeping
+        or (state == "empty" and cancelled > 0) then
         local scanned = tonumber(lane.scanned) or 0
         local total = tonumber(lane.total) or 0
         local _, _, remaining = ask("WorkflowSearchBudget")
-        if type(remaining) == "number" then
-            setResolver(pane.progress, function()
-                return metaText(scannedText(scanned, total), budgetText(remaining))
-            end)
-        else
-            setResolver(pane.progress, function() return scannedText(scanned, total) end)
-        end
+        setResolver(pane.progress, function()
+            local text = nil
+            if total > 0 then text = scannedText(scanned, total) end
+            if cancelled > 0 then
+                local part = cancelledText(cancelled)
+                text = text ~= nil and metaText(text, part) or part
+            end
+            if type(remaining) == "number" then
+                local part = budgetText(remaining)
+                text = text ~= nil and metaText(text, part) or part
+            end
+            return text or ""
+        end)
     else
         -- Every other state renders its own sentence (the list's empty view) and NO
         -- value of any kind: a section with no evaluated listing behind it has
@@ -1672,17 +2034,31 @@ local function paintView(view)
     end
     call(pane.list, "SetProvider", provider)
 
+    -- A search the sweep is waiting on is looked at again once, at the stall bound, so
+    -- a search the game never lets through is said (CancelScanState) without a poll.
+    local serial, waited = lane.searchSerial, tonumber(lane.searchWait)
+    if lane.running == true and serial ~= nil and waited ~= nil and stallBooked ~= serial then
+        local bound = tonumber(BBB.AH_CANCEL_SEARCH_STALL) or 10
+        local timer = _G.C_Timer
+        if waited < bound and type(timer) == "table" and type(timer.After) == "function" then
+            stallBooked = serial
+            pcall(timer.After, bound - waited + 0.05, scheduleRefresh)
+        end
+    end
+
     -- The surface's own selection, drawn on the list once when it came from outside.
     -- AND THE ROW THE PRESS IS ARMED FOR WHEN NOBODY PICKED ONE: an unselected queue
     -- arms its own first proposal, and a list that highlighted nothing left "Cancel
     -- next" pointing at a listing the player could not see. Drawn only: the player's
     -- selection (`selected`) stays nil, so a skip or a rescan moves the default on.
     local list = pane.list
+    local reviewing, reviewed = reviewedRow(bar)
     if type(list) == "table" and type(list.SetSelection) == "function" then
         local ids = list:Selection()
         local want = selected ~= nil and tostring(selected) or nil
         if want == nil and ROW_BEARING_STATES[state] then
-            local default = armableRow()
+            local default = reviewed
+            if not reviewing then default = armableRow() end
             if default ~= nil then want = tostring(default.index) end
         end
         if ids[1] ~= want or #ids > (want ~= nil and 1 or 0) then
@@ -1720,12 +2096,21 @@ local function paintView(view)
 
     local rowBearing = ROW_BEARING_STATES[state]
     local model = rowBearing and armableRow() or nil
+    if reviewing then model = reviewed end
     local press = bar.cancel
     local phase = call(press, "Phase")
+    -- A cancel that ENDED CONFIRMED hands the press on to the next proposal: the
+    -- cancelled listing left the queue (AHCancel.lua keeps the rest), so the row the
+    -- press would arm is another listing, and the player's next click is what cancels
+    -- it. Any other ending stays on the bar until the player moves on.
+    local handOn = phase == "done" and model ~= nil and type(lastEnding) == "table"
+        and lastEnding.press == press and lastEnding.result == "confirmed"
     -- The primary: the cancel press while there is a listing to arm it for, while it
-    -- waits on the game, and while it still says how the last cancel ended.
+    -- waits on the game, while it still says how the last cancel ended, and while it
+    -- stands on a stop, even one about a listing that has left the queue.
     local primary = nil
-    if press ~= nil and (model ~= nil or inFlight(press) or phase == "done") then
+    if press ~= nil and (model ~= nil or inFlight(press) or phase == "done"
+        or (reviewing and not hard)) then
         primary = press
     end
     if primary == nil and press ~= nil and phase ~= "idle" and not inFlight(press) then
@@ -1785,10 +2170,25 @@ local function paintView(view)
                     proposals = proposals + 1
                 end
             end
+            -- A cost the compact mount cannot fit beside the prices takes its own row,
+            -- except while a stop stands: the bar then draws the bid that moved, and the
+            -- room is the difference's.
+            local lifted = view.mode == "compact" and noteText ~= nil
+                and type(notice) == "table" and notice.kind == "cost"
+                and call(press, "Phase") ~= "review"
+            view.noticeRow = lifted
+            placePriceRow(view, lifted)
+            if lifted then
+                setResolver(detail.note, function() return noteText end)
+                call(detail.note, "Show")
+            else
+                call(detail.note, "Clear")
+                call(detail.note, "Hide")
+            end
             setResolver(detail.age, function()
                 local tail = selectedText(proposals)
                 if seconds ~= nil then tail = metaText(lowestAgeText(seconds), tail) end
-                if noteText ~= nil then return metaText(noteText, tail) end
+                if noteText ~= nil and not lifted then return metaText(noteText, tail) end
                 return tail
             end)
         end
@@ -1798,17 +2198,21 @@ local function paintView(view)
             clearBarContext(bar)
         end
         paintDetailItem(view, nil)
+        view.noticeRow = false
+        placePriceRow(view, false)
         clearDetail(detail)
     end
 
     -- Arm the press on the mount the player is looking at, against the owned read
     -- this bar is showing (never the arm: the belt bounds the read's age).
-    if model ~= nil and press ~= nil and not inFlight(press) and phase ~= "done" then
+    if model ~= nil and press ~= nil and not inFlight(press) and (phase ~= "done" or handOn) then
         local asOf = ownedReadingAsOf()
         local ctx = call(press, "Context")
         local shownCost = view.shownCostCopper or 0
-        local fresh = type(ctx) == "table" and ctx.index == model.index
-            and ctx.asOf == asOf and ctx.shownCostCopper == shownCost and phase == "armed"
+        local shownAt = settleFor(press, model, phase)
+        local fresh = not handOn and type(ctx) == "table" and ctx.index == model.index
+            and ctx.asOf == asOf and ctx.shownCostCopper == shownCost
+            and ctx.shownAt == shownAt and phase == "armed"
         if fresh and asOf ~= nil then
             local now = beltNow()
             if now ~= nil and (now - asOf) > (UI.CONFIRM_FRESHNESS_MAX or 30) then
@@ -1826,6 +2230,9 @@ local function paintView(view)
                 -- The cancel cost this bar is showing, so a bid landing after the paint
                 -- stops the press instead of charging a figure nobody saw.
                 shownCostCopper = shownCost,
+                -- When a listing handed on after a stop was first shown armed, so the
+                -- press acts only once it has stood on screen (settleFor).
+                shownAt = shownAt,
             })
         end
         if call(press, "Mechanism") == "player-executes" then call(press, "Refresh") end
@@ -1842,10 +2249,30 @@ local function paintView(view)
         speaking = true
     end
     if not speaking then
+        local why = lane.reason
         if WAIT_STATES[state] then
             bar:SetState("pending", { becauseResolver = stateResolver(state) })
+        elseif rescanRefused and rowBearing and startRefusalText() ~= nil then
+            -- A Rescan the lane refused over the rows it already checked: those rows
+            -- stay armed, and the bar says why the press did not scan again rather
+            -- than looking as if it had never been pressed.
+            bar:SetState("disarmed", { titleResolver = TEXT.rescanRefusedTitle,
+                becauseResolver = startRefusalText })
+        elseif primary == press and now == "armed" and type(lastEnding) == "table"
+            and lastEnding.press == press and lastEnding.result == "confirmed" then
+            -- The last cancel went through and the press already stands on the next
+            -- proposal: the bar keeps saying the last one is done — naming the listing
+            -- it cancelled, not the one now armed — until the player presses again, so
+            -- the hand-on never swallows the outcome.
+            bar:SetState("done", { becauseResolver = doneText })
         elseif state == "budget_spent" or state == "rescan" then
             bar:SetState("disarmed", { becauseResolver = stateResolver(state) })
+        elseif rowBearing and model == nil and selectedMoved() then
+            bar:SetState("disarmed", { becauseResolver = TEXT.moved })
+        elseif rowBearing and model == nil and (why == "budget_spent" or why == "throttled") then
+            -- The rows a cut-short sweep checked hold nothing to cancel: the bar says
+            -- why the rest were not checked.
+            bar:SetState("disarmed", { becauseResolver = stateResolver(why) })
         else
             bar:SetState(primary ~= nil and "ready" or "idle")
         end
@@ -2023,6 +2450,9 @@ local function ensureListener()
             syncDataEvents()
             selected = nil
             skipped = {}
+            lastEnding = nil
+            afterStop = nil
+            rescanRefused = false
             standDownPresses()
             pcall(BBB.CancelScanRefresh, BBB)
             return

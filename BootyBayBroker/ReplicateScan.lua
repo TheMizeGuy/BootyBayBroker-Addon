@@ -908,9 +908,12 @@ local function refuseItem(itemID)
     visit.refusedItems[#visit.refusedItems + 1] = itemID
 end
 
+-- Measured from the retry's own start (`finishRead`), not from the read's: a market
+-- read in bounded turns can take longer than the whole bound, and charging the read to
+-- the retry settled such a visit with no pass at all.
 local function resolveDeadlineReached()
     local now = BBB:ServerNow()
-    local startedAt = visit.readAt
+    local startedAt = visit.resolveStartedAt
     if type(now) ~= "number" or type(startedAt) ~= "number" then return false end
     return (now - startedAt) >= RESOLVE_MAX_SECONDS
 end
@@ -1094,6 +1097,7 @@ local function finishRead()
     -- or hands it to the bounded resolve retry — in which case this is the only
     -- chance a surface gets to say what the read actually found.
     notifyScanState()
+    visit.resolveStartedAt = BBB:ServerNow()
     finishOrWait()
 end
 
@@ -1110,6 +1114,12 @@ end
 local readTurn
 readTurn = function(forGeneration)
     if not visit or visit.generation ~= forGeneration then return end
+    -- A FINISHED READ TAKES NO MORE TURNS. The edges that finish a read at once
+    -- (completeReadNow) leave the turn armed before them queued under the same
+    -- generation, and that turn found the cursor past the end, finished the read a
+    -- second time and armed a second resolve chain, which spent the retry's passes
+    -- twice as fast.
+    if visit.readFinished then return end
     local ok, finished = pcall(function()
         if not readRows() then return false end
         visit.readFinished = true
@@ -1156,7 +1166,6 @@ local function readMarket()
         total = (ok and tonumber(n)) or 0
     end
     visit.listingsSeen = total
-    visit.readAt = BBB:ServerNow()
     visit.readCursor = 0
     visit.readLast = total - 1
     noteVisit("listingsSeen", total)
@@ -1375,7 +1384,7 @@ local function beginVisit(manual)
         listingsSeen = 0,
         unresolved = 0,
         passes = 0,
-        readAt = nil,
+        resolveStartedAt = nil,
     }
     visit.record = beginVisitRecord()
     return visit

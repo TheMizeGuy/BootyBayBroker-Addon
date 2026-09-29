@@ -176,6 +176,11 @@ local REFUSALS = {
     -- nothing, the client is not ready yet, the server re-priced under them, or
     -- the quote they were looking at aged out.
     "quote_unavailable", "throttle_not_ready", "quote_changed", "quote_expired",
+    -- The server quoted more than the client's search rows show N costing at or under
+    -- the cap, and the lane has asked the client to read those rows again: the
+    -- purchase stands, nothing is payable until they answer, and the press after
+    -- that is judged against the rows they bring (section 9.4a).
+    "listing_rechecking",
     -- The player asked to confirm a quantity the server never quoted, or to
     -- confirm with no purchase standing at all.
     "quantity_changed", "no_purchase_started",
@@ -703,17 +708,56 @@ local function progressStamp(row)
     return at
 end
 
+-- ONE TASK, ONE RUNNING TOTAL, WHICHEVER REVISION BOOKED IT. The site mints a buy
+-- task per list line and item (`generated_key`), so a task uid never names another
+-- item, and it keeps the task's progress across a revision bump. This store is keyed
+-- by revision all the same, so a bump before the /reload that uploads a purchase's
+-- receipt (which the site then files as superseded) left the new revision's row empty
+-- and the plan at the site's 0: read at the new revision alone, the units this client
+-- had already bought were offered, and bought, again. So a task's session progress is
+-- the highest total any of its rows holds.
+--
+-- Read on every list refill for every task, so the walk is made once per change of
+-- the store rather than per question: `bookProgress` is the only writer and counts
+-- each write in `writes`, and a store replaced outright is a different table.
+local progressTotals = { rows = nil, writes = 0, seen = -1, byUid = nil }
+
+-- `{ [taskUid] = { qty, key } }`: each task's highest row and the key it sits under,
+-- the lowest key on a tie so one store always names the same row.
+local function taskTotals(rows)
+    local memo = progressTotals
+    if memo.rows == rows and memo.seen == memo.writes then return memo.byUid end
+    local byUid = {}
+    for key, row in pairs(rows) do
+        local uid = type(key) == "string" and key:match("^(.*)@[^@]*$") or nil
+        local qty = type(row) == "table" and tonumber(row.qty) or nil
+        if uid ~= nil and qty ~= nil and qty == qty then
+            local best = byUid[uid]
+            if best == nil or qty > best.qty or (qty == best.qty and key < best.key) then
+                byUid[uid] = { qty = qty, key = key }
+            end
+        end
+    end
+    memo.rows, memo.seen, memo.byUid = rows, memo.writes, byUid
+    return byUid
+end
+
 -- The progress keys of every task the resident plan carries, or nil where no plan
 -- can be read (expired, clockless, never accepted). The same `WorkflowTasks` read
 -- `taskRecord` makes, so it is the plan the purchase itself was checked against.
-local function residentProgressKeys(self)
+-- Each task's own revision's row, and the row holding its highest total wherever
+-- that sits: the one `AHBuySessionProgress` answers with after a revision bump.
+local function residentProgressKeys(self, rows)
     if not callable(self.WorkflowTasks) then return nil end
     local ok, tasks = guarded(self.WorkflowTasks, self)
     if not ok or type(tasks) ~= "table" then return nil end
+    local totals = taskTotals(rows)
     local keys = {}
     for _, task in ipairs(tasks) do
         if type(task) == "table" and task.taskUid ~= nil then
             keys[progressKey(task.taskUid, task.revision)] = true
+            local best = totals[tostring(task.taskUid)]
+            if best ~= nil then keys[best.key] = true end
         end
     end
     return keys
@@ -723,11 +767,12 @@ end
 -- before every dated one, a tie broken by key so one store always loses the same
 -- rows), and never:
 --   * `keep`, the row the caller just wrote;
---   * a row whose task the resident plan still carries. `AHBuyRemaining` reads the
---     larger of the plan's progress and this row, and the plan's figure is constant
---     for the session — so dropping that row would let a completed task be bought
---     again, the reload hole this store exists to close. A superseded revision's
---     row is not that row, since nothing reads it again. The resident rows can hold
+--   * a row a task the resident plan still carries reads: its own revision's, and
+--     the one holding its highest total. `AHBuyRemaining` reads the larger of the
+--     plan's progress and that total, and the plan's figure is constant for the
+--     session — so dropping that row would let a completed task be bought again,
+--     the reload hole this store exists to close. A lower row of the same task, at
+--     any revision, says nothing the kept one does not. The resident rows can hold
 --     the store over a bound set below their count; the plan's own task ceilings
 --     (Bridge.lua) bound that overrun, and the shipped bound sits above the one
 --     that counts (see AH_BUY_PROGRESS_MAX).
@@ -741,7 +786,7 @@ local function pruneProgress(self, rows, keep)
     local count = 0
     for _ in pairs(rows) do count = count + 1 end
     if count <= cap then return end
-    local resident = residentProgressKeys(self)
+    local resident = residentProgressKeys(self, rows)
     if resident == nil then return end
     local candidates = {}
     for key, row in pairs(rows) do
@@ -765,12 +810,17 @@ local function pruneProgress(self, rows, keep)
     end
 end
 
---- What this session has recorded as bought for a task, or 0.
+--- What this session has recorded as bought for a task, or 0: the highest running
+--- total any revision of it booked (`progressTotals` says why not this revision's
+--- alone).
 function BBB:AHBuySessionProgress(taskUid, revision)
     local rows = progressTable(self)
-    local row = rows and rows[progressKey(taskUid, revision)]
-    if type(row) ~= "table" then return 0 end
-    return tonumber(row.qty) or 0
+    if not rows then return 0 end
+    local row = rows[progressKey(taskUid, revision)]
+    local qty = type(row) == "table" and tonumber(row.qty) or 0
+    local best = taskTotals(rows)[tostring(taskUid)]
+    if best ~= nil and best.qty > qty then qty = best.qty end
+    return qty
 end
 
 -- The quantity still wanted: `requestedQty − max(plan progress, session
@@ -847,6 +897,12 @@ function BBB:AHBuyRefusalText(reason, detail)
             "your task list changed — the desktop app fetches a fresh one;"
             .. " /reload picks it up")
     elseif reason == "not_available_here" then
+        -- The task's own realm, faction and character, at a neutral house: not another
+        -- realm's task, and the player's fix is the faction house, not another toon.
+        if type(detail) == "table" and detail.cause == "neutral_house"
+            and callable(self.WorkflowNeutralHouseText) then
+            return self:WorkflowNeutralHouseText()
+        end
         return BBB.LocaleLabel("AH_BUY_NOT_AVAILABLE_HERE",
             "this task belongs to another realm or another character")
     elseif reason == "adapter_disabled" then
@@ -990,6 +1046,9 @@ function BBB:AHBuyRefusalText(reason, detail)
     elseif reason == "quote_expired" then
         return BBB.LocaleLabel("AH_BUY_QUOTE_EXPIRED",
             "that quote expired — start the purchase again")
+    elseif reason == "listing_rechecking" then
+        return BBB.LocaleLabel("AH_BUY_LISTING_RECHECKING",
+            "the price is above what your search showed — checking the listings again")
     elseif reason == "quantity_changed" then
         return BBB.LocaleLabel("AH_BUY_QUANTITY_CHANGED",
             "the quantity changed, so the purchase was cancelled — start it again")
@@ -1338,9 +1397,12 @@ planInputs = function(self, request, uid)
     -- switches, the capability probe, the window and combat; the coordinator's own
     -- readiness answers the two facts the choke does not ask about.
     if not callable(self.WorkflowActionTask) then return nil, "adapter_unsupported" end
-    local action, blocked, family = self:WorkflowActionTask(uid)
+    local action, blocked, family, cause = self:WorkflowActionTask(uid)
     if not action then
-        return nil, CHOKE_REFUSALS[blocked] or "client_error", { blocked = blocked }
+        -- `cause` is the choke's fourth answer (a neutral house, where the scope
+        -- itself matched): kept beside the word so the refusal says which it was.
+        return nil, CHOKE_REFUSALS[blocked] or "client_error",
+            { blocked = blocked, cause = cause }
     end
     if family ~= "buy" then return nil, "client_error", { blocked = "wrong_family" } end
     -- A block the server compiled `blocked` is a task that RENDERS and has no Buy
@@ -1995,10 +2057,13 @@ end
 -- the total it stood at before them.
 --
 -- THE TOTAL STARTS FROM WHAT ALREADY COUNTS: the larger of the resident plan's own
--- figure for this revision and this store's row, the same maximum
--- `BBB:AHBuyRemaining` reads — so a purchase on top of units the plan already says
--- were bought (another device's, or this one's before a reload) adds to them rather
--- than restarting from this session's zero.
+-- figure for the task and this store's, the same maximum `BBB:AHBuyRemaining` reads
+-- — so a purchase on top of units the plan already says were bought (another
+-- device's, or this one's before a reload) adds to them rather than restarting from
+-- this session's zero. Both are the TASK's, whatever revision the purchase names:
+-- the site keeps a task's progress across a revision bump and this store answers
+-- with the task's highest row, so an invoice that confirms an attempt made at an
+-- older revision adds to the units bought since as well.
 --
 -- AND THE TOTAL IS WHAT A RECEIPT REPORTS. The server keeps the HIGHEST progress it
 -- is told (spec 02, Wave 3 D16; the backend's `ADVANCE_TASK_PROGRESS_SQL` is
@@ -2009,11 +2074,9 @@ end
 local function bookProgress(self, taskUid, revision, count)
     local key = progressKey(taskUid, revision)
     local rows = progressTable(self)
-    local held = rows and rows[key]
-    local before = type(held) == "table" and tonumber(held.qty) or 0
+    local before = self:AHBuySessionProgress(taskUid, revision)
     local task = taskRecord(self, taskUid)
-    if type(task) == "table" and task.revision == revision
-        and type(task.progress) == "table" then
+    if type(task) == "table" and type(task.progress) == "table" then
         local planned = tonumber(task.progress.qty) or 0
         if planned > before then before = planned end
     end
@@ -2021,7 +2084,9 @@ local function bookProgress(self, taskUid, revision, count)
     if rows then
         local okNow, now = guarded(self.ServerNow, self)
         rows[key] = { qty = total, at = okNow and now or nil }
+        progressTotals.writes = progressTotals.writes + 1
         pruneProgress(self, rows, key)
+        progressTotals.writes = progressTotals.writes + 1
     end
     return total, before
 end
@@ -2422,6 +2487,9 @@ local quoteArmed = nil
 local QUOTE_EVENTS = {
     "COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE",
     "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "AUCTION_HOUSE_CLOSED",
+    -- The client's commodity rows were read again, which is what a recheck waits on
+    -- (`maybeRecheck`).
+    "COMMODITY_SEARCH_RESULTS_UPDATED",
 }
 
 standingFrozenQuantity = function(taskUid)
@@ -2556,6 +2624,180 @@ local function capBreach(standing)
     return nil
 end
 
+-- Check 8b's PER-UNIT half, which no figure the server sends can prove: the
+-- `{ field, was, now }` of a quote above what N costs over the units the client's
+-- search rows show at or under the cap, and the refusal word — or nil where the rows
+-- explain the quote.
+--
+-- THE BLENDED TOTAL IS NOT THE CAP. `total <= cap x N` passes whenever cheap units
+-- drag the mean under the cap, and the quote's unit is only that mean, so a fill
+-- that took units the rows no longer show at or under the cap read as an ordinary
+-- rise (section 9.4a's own worked example: 150 at 50 and 50 at 500 is 32,500, under
+-- 200 x 200), and the press after the stop paid it. The solve over the rows is the
+-- only per-unit evidence there is, so a quote above it is handed back for a fresh
+-- search rather than shown as a rise: the listings behind it moved, and nothing
+-- says to what.
+--
+-- `proven` is the confirm's own solve (its revalidation, N frozen). The read-time
+-- arm passes none, and solves the rows again only for a quote above the click-1
+-- estimate, which is that same solve over the same rows until they refresh.
+--
+-- BOTH ARMS HOLD THE QUOTE TO THE LARGER OF THE TWO: the click-1 estimate, which is
+-- what the rows proved at the press the player agreed to, and the fresh solve. A
+-- quote at or under the estimate is a figure the player already said yes to, so a
+-- row refresh that came in CHEAPER (the market moved in their favour) is not a
+-- listing that moved; the confirm used to hold that quote to the cheaper solve alone,
+-- and handed back a purchase the pane had just shown armed.
+local function unprovenFill(self, standing, proven)
+    local quote = standing and standing.quote
+    if not quote then return nil end
+    local estimate = tonumber(standing.estimateCopper)
+    if estimate ~= nil and quote.totalCopper <= estimate then return nil end
+    if proven == nil then
+        local cap = tonumber(standing.capCopper)
+        local solved, reason, detail = nil, "client_error", nil
+        if cap ~= nil then
+            solved, reason, detail = solveCommodityFill(self, standing.itemId, cap, nil,
+                standing.quantity)
+        end
+        if not solved then return detail or {}, reason end
+        proven = solved.totalCopper
+    end
+    proven = tonumber(proven)
+    if proven ~= nil and quote.totalCopper <= proven then return nil end
+    return { field = "quoteTotal", was = proven, now = quote.totalCopper }, "listing_moved"
+end
+
+-- ── The recheck: read the rows again before handing a rise back ─────────────
+--
+-- `unprovenFill` can only prove a rise over the rows the client HOLDS, and nothing
+-- says the client re-reads them between `Start` and `Confirm`. A server total above
+-- them is either a fill the rows would show above the cap, or rows that are simply
+-- older than the quote, and handing every such rise back as `listing_moved` made a
+-- one-copper re-quote on a liquid market a manual search, a click and a cancel, over
+-- and over. So before a rise is handed back the lane asks the client to read that
+-- item's rows again (`RefreshCommoditySearchResults`, feature-detected, one throttled
+-- message charged to the coordinator's budget like any other), once per quoted figure,
+-- and holds the purchase meanwhile under `listing_rechecking`. When the rows answer,
+-- the NEXT press is judged against them: a rise they explain keeps its own rule (stop
+-- once, then the press at the shown figure pays it), and one they still cannot explain
+-- is handed back. Nothing here presses anything — the request is a read, sent from the
+-- client's own events, and every purchase is still the player's press after the full
+-- revalidation. A client with no refresh, a spent budget, a call that raised, or rows
+-- that do not answer inside the quote wait fall back to what there was before: the
+-- rise is handed back as `listing_moved`.
+
+-- The surfaces that paint a standing purchase, told that its state moved on an event
+-- they do not hear. Asked by their published refresh method, never assumed — the
+-- coordinator's `READINESS_SURFACES` precedent.
+local function announcePurchase(self)
+    local fn = self.ShoppingRefresh
+    if callable(fn) then pcall(fn, self) end
+end
+
+-- The recheck standing for the quote the purchase holds NOW, or nil: one made for an
+-- earlier figure says nothing about this one.
+local function recheckFor(standing)
+    local quote = standing and standing.quote
+    local held = standing and standing.recheck
+    if not quote or type(held) ~= "table" or held.total ~= quote.totalCopper then
+        return nil
+    end
+    return held
+end
+
+-- Whether the standing quote waits on a re-read of the rows: asked for, or waiting for
+-- the client's gate to let it go out, and not yet answered.
+local function recheckPending(standing)
+    local held = recheckFor(standing)
+    return held ~= nil and (held.state == "requested" or held.state == "waiting")
+end
+
+-- Send the recheck, or say why it cannot go. Its state after the attempt:
+-- `requested` (sent; `answered` once the rows arrive, possibly inside the call),
+-- `waiting` (the client's gate or the coordinator's window is shut for now; the ready
+-- event tries again) or `failed` (no refresh on this client, the visit's budget spent,
+-- or a raise).
+local function sendRecheck(self, standing, held)
+    local ns = modernNamespace()
+    if not ns or not callable(ns.RefreshCommoditySearchResults) then
+        held.state = "failed"
+        return
+    end
+    if callable(self.AHTakeToken) then
+        local ok, spent, _, retryAfter = pcall(self.AHTakeToken, self, "modern")
+        if not ok then
+            held.state = "failed"
+            return
+        end
+        if spent ~= true then
+            -- A countdown is a wait that frees itself; none is a visit's budget spent,
+            -- which only reopening the auction house frees.
+            held.state = retryAfter ~= nil and "waiting" or "failed"
+            return
+        end
+    end
+    held.state = "requested"
+    -- Set BEFORE the call: a client holding the answer delivers it inside the call.
+    local sent = pcall(ns.RefreshCommoditySearchResults, standing.itemId)
+    if not sent and held.state == "requested" then held.state = "failed" end
+end
+
+-- Ask for a recheck of the standing quote if it needs one: above the figure the
+-- player agreed to, inside both caps (a breach is a breach whatever the rows say),
+-- above what the rows the client holds show N costing, and not already asked about.
+-- Run on the quote's own event, never on a read.
+local function maybeRecheck(self)
+    local standing = purchase
+    if not standing or not standing.quote or recheckFor(standing) ~= nil then return end
+    if capBreach(standing) ~= nil then return end
+    if unprovenFill(self, standing) == nil then
+        -- A figure that needs no recheck retires one asked about an earlier figure:
+        -- the purchase may be armed over this one, and that recheck's deadline would
+        -- hand it back as a listing that moved.
+        standing.recheck = nil
+        return
+    end
+    local held = { total = standing.quote.totalCopper, state = "waiting" }
+    standing.recheck = held
+    sendRecheck(self, standing, held)
+    if held.state == "failed" then return end
+    -- The rows get the quote's own wait to answer. Past it the purchase is handed back
+    -- exactly as it was before the recheck existed: the deadline CANCELS and never
+    -- acts, like the quote wait's.
+    local timer = _G.C_Timer
+    if type(timer) == "table" and callable(timer.After) then
+        local seconds = math.max(0, tonumber(BBB.AH_BUY_QUOTE_WAIT_SECONDS) or 5)
+        pcall(timer.After, seconds, function()
+            if purchase ~= standing or standing.recheck ~= held then return end
+            if held.state ~= "requested" and held.state ~= "waiting" then return end
+            cancelPurchase(self, "listing_moved")
+            announcePurchase(self)
+        end)
+    end
+end
+
+-- The client's gate reopened: a recheck that was waiting for it goes out now.
+local function retryRecheck(self)
+    local held = recheckFor(purchase)
+    if held == nil or held.state ~= "waiting" or not throttleReady() then return end
+    sendRecheck(self, purchase, held)
+    if held.state == "failed" then announcePurchase(self) end
+end
+
+-- The client's rows for an item were read again. Any results event for the item the
+-- purchase is buying answers its recheck: whoever asked, the rows are newer than the
+-- quote they are checking.
+local function noteRowsRead(self, itemId)
+    local standing = purchase
+    local held = recheckFor(standing)
+    if held == nil or (held.state ~= "requested" and held.state ~= "waiting") then return end
+    local id = tonumber(itemId)
+    if id ~= nil and id ~= standing.itemId then return end
+    held.state = "answered"
+    announcePurchase(self)
+end
+
 local function armQuoteWatch(self)
     if not quoteFrame then
         if not callable(_G.CreateFrame) then return end
@@ -2567,6 +2809,11 @@ local function armQuoteWatch(self)
                 if not purchase then return end
                 if event == "COMMODITY_PRICE_UPDATED" then
                     recordQuote(BBB, first, second)
+                    maybeRecheck(BBB)
+                elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
+                    noteRowsRead(BBB, first)
+                elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+                    retryRecheck(BBB)
                 elseif event == "COMMODITY_PRICE_UNAVAILABLE" then
                     -- The listings behind the quote are gone. There is no figure to
                     -- confirm at, so the purchase ends rather than standing armed
@@ -2575,8 +2822,9 @@ local function armQuoteWatch(self)
                 elseif event == "AUCTION_HOUSE_CLOSED" then
                     cancelPurchase(BBB, "ah_closed")
                 end
-                -- The ready event needs no branch: the arm is evaluated at READ
-                -- time, so the next question the surface asks sees it.
+                -- The ready event arms nothing: the arm is evaluated at READ time,
+                -- so the next question the surface asks sees it. It only lets a
+                -- recheck that was waiting for the gate go out.
             end)
         end)
         quoteFrame = frame
@@ -2701,13 +2949,21 @@ function BBB:AHBuyQuote()
     elseif left ~= nil and left <= 0 then
         armed, reason = false, "quote_expired"
     else
-        -- The two refusals the confirm would make over the server's figure, named
-        -- here so the pane says them before the press rather than after it.
+        -- The refusals the confirm would make over the server's figure, named here
+        -- so the pane says them before the press rather than after it.
         local breach = capBreach(purchase)
+        local unproven, unprovenReason = nil, nil
+        if breach == nil then unproven, unprovenReason = unprovenFill(self, purchase) end
         if breach == false then
             armed, reason = false, "client_error"
         elseif breach then
             armed, reason, reasonDetail = false, "cap_exceeded", breach
+        elseif unproven and recheckPending(purchase) then
+            -- The rows are being read again; the figure behind the refusal is only
+            -- what the old rows show.
+            armed, reason, reasonDetail = false, "listing_rechecking", unproven
+        elseif unproven then
+            armed, reason, reasonDetail = false, unprovenReason, unproven
         elseif riseUnshown(purchase) then
             armed, reason = false, "quote_changed"
             reasonDetail = { was = purchase.agreedCopper, now = purchase.quote.totalCopper }
@@ -2851,6 +3107,18 @@ function BBB:AHBuyConfirm(request)
         cancelPurchase(self, "cap_exceeded")
         return false, "cap_exceeded",
             { field = "maxTotal", was = ceiling, now = quoteTotal }
+    end
+    -- The per-unit half against the solve this revalidation just made: a quote the
+    -- rows cannot show at or under the cap is handed back, never a rise to agree to —
+    -- unless those rows are being read again, when the purchase STANDS and nothing is
+    -- paid: the press after they answer is judged against the rows they bring.
+    local unproven, unprovenReason = unprovenFill(self, purchase, prepared.totalCopper)
+    if unproven and recheckPending(purchase) then
+        return false, "listing_rechecking", unproven
+    end
+    if unproven then
+        cancelPurchase(self, unprovenReason)
+        return false, unprovenReason, unproven
     end
     -- NEVER CONFIRM AT A PRICE THE PLAYER HAS NOT SEEN, in two shapes. The figure
     -- the surface states it rendered must be the one the client is holding; and a
@@ -3350,6 +3618,36 @@ local function sentAfterBooking(at, expiry)
     return expiry - lifetime >= at - window - tolerance
 end
 
+-- Was a mail expiring at `expiry` sent no earlier than an OUTSTANDING attempt made at
+-- `at`, give or take the mark's tolerance? The attempt's side of the question, and a
+-- tighter one than a booked row's (`sentAfterBooking`), because the two err in
+-- opposite directions:
+--
+--   * a booked purchase is already on the ledger, so refusing its own invoice lets
+--     the mail lane book it a second time — that bound keeps the whole window of
+--     slack for a `daysLeft` whose resolution no client documents (spec 06, O5);
+--   * an attempt is a purchase nobody has booked, so taking the wrong invoice books
+--     units nobody bought against the task and gives that mail's own purchase a
+--     second ledger row, while refusing the right one leaves the attempt in section
+--     9.6's state (d) for the player to acknowledge, and the mail lane books the
+--     invoice once. An unconfirmed attempt costs a press; a double credit costs a
+--     wrong ledger.
+--
+-- An attempt's invoice is sent when the attempt is made: `at` is the instant just
+-- before its money call, so its own mail reads as sent at or after it, within the
+-- same tolerance a re-read of one mail's expiry drifts by. A mail that reads as sent
+-- earlier than that is another purchase — the hand purchase of the same stack a day
+-- before, still unread in the mailbox. A mail that lives less than thirty days, or a
+-- `daysLeft` coarser than the tolerance, reads as sent earlier and is refused: the
+-- direction above that costs a press. A missing reading matches, as everywhere here.
+local function sentSinceAttempt(at, expiry)
+    at = tonumber(at)
+    if at == nil or expiry == nil then return true end
+    local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
+    local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
+    return expiry - lifetime >= at - tolerance
+end
+
 -- Is this mail one this lane already turned into a booking?
 --
 -- THE SAME MAIL, NOT THE SAME FIVE CELLS. The question is asked again on every inbox
@@ -3519,14 +3817,43 @@ local function readInvoice(index)
     return invoiceType, itemName, count, bid
 end
 
--- The oldest outstanding attempt this invoice belongs to, or nil.
+-- Does the ledger already hold this mail as a purchase — the mail lane's buyer
+-- `sale_invoice_observed`, booked when the player read it before? Such a mail is
+-- somebody's purchase already, and an attempt confirmed from it books that purchase a
+-- second time. Asked of the ledger's own store (`BBB:LedgerHoldsBuyerInvoice`), dated
+-- by the mail's expiry within the mark's tolerance; a build without the accessor, or
+-- one that raises, holds nothing.
+local function ledgerHoldsMail(self, itemName, count, paid, expiry)
+    if not callable(self.LedgerHoldsBuyerInvoice) then return false end
+    local ok, held = pcall(self.LedgerHoldsBuyerInvoice, self, {
+        itemName = itemName,
+        count = count,
+        bidCopper = paid,
+        expiryEpoch = expiry,
+        expiryTolerance = math.max(0,
+            BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600)),
+    })
+    return ok and held == true
+end
+
+-- The outstanding attempt this invoice belongs to, or nil.
 --
--- Oldest first, because the first attempt a player made is the first invoice the
--- auction house sends. Rows past the window are dropped on the way past — section
+-- Of the attempts this mail could be the invoice of, the one made nearest to when
+-- the mail was sent, the oldest on a tie: the first attempt a player made is the
+-- first invoice the auction house sends. DATED BY THE ATTEMPT, because an attempt's
+-- invoice is sent when the attempt was made: an older identical invoice still in the
+-- mailbox (a hand purchase of the same stack the day before) is not this attempt's,
+-- and taking it booked units nobody bought against the task and gave that hand
+-- purchase a second ledger row beside the mail lane's. Sent no later than the window
+-- after the attempt (`sentForBooking`) and no earlier than the attempt itself, less
+-- the mark's tolerance (`sentSinceAttempt` says why that side is tighter than a
+-- booked row's). Inside that tolerance the send time cannot tell two mails apart, so
+-- THE LEDGER DOES: a mail it already holds as a purchase is refused whatever its date
+-- (`ledgerHoldsMail`). Rows past the window are dropped on the way past — section
 -- 9.8's "swept by age" — and a row with no `itemName` never matches at all: where
 -- the name was unavailable at attempt time the honest outcome is an unmatched
 -- attempt (section 9.6 state (d)), never a credit taken on a weaker key.
-local function matchPending(self, itemName, count, paid, now, realmKey, character)
+local function matchPending(self, itemName, count, paid, now, realmKey, character, expiry)
     local rows = pendingTable(self)
     if type(rows) ~= "table" then return nil, nil end
     -- FAIL CLOSED ON AN UNKNOWN CLOCK. A match with no clock could not tell a
@@ -3543,6 +3870,9 @@ local function matchPending(self, itemName, count, paid, now, realmKey, characte
             table.remove(rows, index)
         end
     end
+    local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
+    local sent = expiry and (expiry - lifetime) or nil
+    local best, bestGap
     for index = 1, #rows do
         local held = rows[index]
         if held.itemName == itemName
@@ -3551,11 +3881,19 @@ local function matchPending(self, itemName, count, paid, now, realmKey, characte
             -- The same scope state (d) reads (`pendingIsHere`): an alt's mailbox,
             -- or the other faction's market, never confirms this attempt.
             and pendingIsHere(held, realmKey, character)
+            and sentForBooking(held.at, expiry)
+            and sentSinceAttempt(held.at, expiry)
         then
-            return held, index
+            local at = tonumber(held.at)
+            local gap = (sent and at) and math.abs(sent - at) or math.huge
+            if best == nil or gap < bestGap then best, bestGap = index, gap end
         end
     end
-    return nil, nil
+    if best == nil then return nil, nil end
+    -- Asked only once a row matched, so an inbox of mails no attempt could own costs
+    -- the ledger's store nothing.
+    if ledgerHoldsMail(self, itemName, count, paid, expiry) then return nil, nil end
+    return rows[best], best
 end
 
 -- Tell both lanes, then retire the attempt.
@@ -3651,7 +3989,8 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
         markConsumed(self, mail, now)
         return true
     end
-    local held, index = matchPending(self, itemName, count, paid, now, realmKey, who)
+    local held, index = matchPending(self, itemName, count, paid, now, realmKey, who,
+        mail.expiry)
     if held then
         markConsumed(self, mail, now)
         invoiceMatches = invoiceMatches + 1

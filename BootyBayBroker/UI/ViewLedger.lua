@@ -622,10 +622,28 @@ local function kindText(row)
     return nil
 end
 
+--- The words for an item: the name the store kept, else the client's for its id, else
+--- "item <id>". A row can carry an id and no name (a producer that had none, a name
+--- the store refused as too long or with its name table full), and its Item cell
+--- used to draw blank; while the client loads the item the section repaints on its
+--- data, through the section's own notice debounce.
+local function itemText(itemId, itemName)
+    if type(itemName) == "string" and itemName ~= "" then return itemName end
+    local id = tonumber(itemId)
+    if id == nil then return nil end
+    if type(UI.ItemName) == "function" then
+        view.itemArrived = view.itemArrived or function() BBB:NotifyLedgerView() end
+        local ok, name = pcall(UI.ItemName, id, view.itemArrived)
+        if ok and type(name) == "string" then return name end
+    end
+    return BBB.FormatLabel("UI_LEDGER_ITEM_FALLBACK", "item %d", id)
+end
+
 --- The display row one CLASSIFIED row becomes: the store's own money figures, plus
---- the three things only a surface knows — the word for a kind, the spelling of a
---- date and the unit price a column divides out. Built ONCE per data change, which
---- is the half of the zero-allocation contract a structural counter cannot see.
+--- the four things only a surface knows — the word for a kind, the words for its
+--- item, the spelling of a date and the unit price a column divides out. Built ONCE
+--- per data change, which is the half of the zero-allocation contract a structural
+--- counter cannot see.
 local function displayRow(row)
     local qty = row.qty
     local unit = nil
@@ -633,6 +651,7 @@ local function displayRow(row)
         unit = math.floor(row.gross / qty)
     end
     row.kindText = kindText(row)
+    row.itemText = itemText(row.itemId, row.itemName)
     row.unit = unit
     row.whenText = whenText(row.at)
     return row
@@ -763,7 +782,7 @@ local function makeProvider()
             local row = self.rows[i]
             memo(cache, i, "when", row.whenText)
             memo(cache, i, "kind", row.kindText)
-            memo(cache, i, "item", row.itemName)
+            memo(cache, i, "item", row.itemText)
             memo(cache, i, "qty", row.qty)
             memo(cache, i, "who", row.character)
         end
@@ -1122,9 +1141,11 @@ local function paintItemPanel()
         end
         return true
     end
-    put(panel.name, "SetUntrusted", itemKey)
     local rollup = view.totals and view.totals.itemsByKey or nil
     local figures = (rollup and rollup[itemKey]) or EMPTY_ITEM_FIGURES
+    -- Named, never the store's own key: an item filed by id is keyed "i:<id>".
+    local id = type(itemKey) == "string" and tonumber(itemKey:match("^i:(%d+)$")) or nil
+    put(panel.name, "SetUntrusted", id and itemText(id, nil) or itemKey)
     for i = 1, #ITEM_FIELD_ORDER do
         local key = ITEM_FIELD_ORDER[i]
         local row = panel.rows[i]
@@ -1731,6 +1752,7 @@ end
 function BBB:SetLedgerRange(id)
     if RANGE_BY_ID[id] == nil then return false end
     view.range = id
+    view.playerRange = nil
     storeRange(id)
     dropDrill()
     self:RefreshLedgerView()
@@ -1746,6 +1768,35 @@ function BBB:SetLedgerItem(itemKey)
     paintHint()
     layoutSection()
     return true
+end
+
+--- A drill from a sibling surface (the Dashboard's trade rows): this section on one
+--- item, reaching back at least `span` seconds (nil: everything kept). The press is
+--- about a trade that surface just showed, so neither a narrower range the player
+--- left here nor a word left in the search may hide it: the range widens for this
+--- visit only (never stored; `entry.deactivate` puts the player's back), and the
+--- search the drill overrides is cleared.
+function BBB:DrillLedgerItem(itemKey, span)
+    if view.provider == nil then return false end
+    local reach = tonumber(span)
+    local current = RANGE_BY_ID[view.range] or RANGE_BY_ID[DEFAULT_RANGE]
+    if current.seconds ~= nil and (reach == nil or current.seconds < reach) then
+        for i = 1, #RANGES do
+            local seconds = RANGES[i].seconds
+            if seconds == nil or (reach ~= nil and seconds >= reach) then
+                view.playerRange = view.playerRange or view.range
+                view.range = RANGES[i].id
+                break
+            end
+        end
+        self:RefreshLedgerView()
+    end
+    local list = view.list
+    if list ~= nil and type(list.SetFilter) == "function" then
+        call(list.search, "SetContents", "")
+        pcall(list.SetFilter, list, "")
+    end
+    return self:SetLedgerItem(itemKey)
 end
 
 -- A burst of admissions (a mailbox of invoices opened at once) is one repaint.
@@ -2300,8 +2351,12 @@ end
 entry.deactivate = function()
     -- The drill-down is dropped on the way out, so a section reopened later cannot
     -- come back showing one item's figures under a range the player has since
-    -- changed — and its highlight with it.
+    -- changed — and its highlight with it. A range a sibling's drill widened
+    -- (`BBB:DrillLedgerItem`) was for that visit alone, so the player's comes back.
     dropDrill()
+    if view.playerRange ~= nil then
+        view.range, view.playerRange = view.playerRange, nil
+    end
     return true
 end
 

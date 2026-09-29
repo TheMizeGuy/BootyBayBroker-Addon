@@ -546,7 +546,15 @@ local function readOwnedModern()
                     local fine, value = pcall(BBB.OwnedAuctionTimeLeftBand, a)
                     if fine then band = tonumber(value) end
                 end
-                rows[#rows + 1] = { id, qty, copperOf(a.buyoutAmount) or 0, band or 0 }
+                -- The listing's STACK TOTAL from the client's per-unit figure, the
+                -- derivation every modern owned reader shares
+                -- (`OwnedAuctions.lua` OwnedAuctionStackTotal).
+                local total = 0
+                if type(BBB.OwnedAuctionStackTotal) == "function" then
+                    local fine, value = pcall(BBB.OwnedAuctionStackTotal, a, qty)
+                    if fine then total = copperOf(value) or 0 end
+                end
+                rows[#rows + 1] = { id, qty, total, band or 0 }
             end
         end
     end
@@ -956,6 +964,12 @@ local function packRollupFields(r)
         if code then
             local cell = enc(row.at) .. "," .. code .. "," .. enc(row.itemId or 0) .. ","
                 .. enc(row.qty or 0) .. "," .. enc(row.signedNet or 0)
+            -- A row with no id (a sale booked from its mailbox invoice) carries its
+            -- name as a trailing sixth field, else it reached the other characters'
+            -- pages nameless. Everything after the fifth comma is the name, so a
+            -- comma inside it survives; a reader that predates the field reads five.
+            local name = row.itemId == nil and textField(row.itemName) or ""
+            if name ~= "" then cell = cell .. "," .. name end
             if used + #cell + 1 > budget then
                 cut = true
                 break
@@ -1079,10 +1093,11 @@ local function parseRollup(packed)
             local kind = CODE_KIND[r[2] or ""]
             local at = stampOf(dec(r[1]))
             if kind and at then
+                local name = #r > 5 and table.concat(r, ",", 6) or ""
                 out.rows[#out.rows + 1] = {
                     at = at, kind = kind, buyer = r[2] == "b" or nil,
                     itemId = itemIdOf(dec(r[3])), qty = dec(r[4]),
-                    signedNet = dec(r[5]) or 0,
+                    signedNet = dec(r[5]) or 0, itemName = name ~= "" and name or nil,
                 }
             end
         end
@@ -1504,6 +1519,7 @@ local function ledgerBlock(range, chars)
                                 at = at, kind = row.kind, buyer = row.buyer, itemId = row.itemId,
                                 itemName = row.itemName, qty = tonumber(row.qty),
                                 signedNet = tonumber(row.signedNet) or 0, character = c.key,
+                                played = true,
                             }
                         end
                     end
@@ -1523,8 +1539,8 @@ local function ledgerBlock(range, chars)
                 if index >= range.first and index <= range.last then
                     rows[#rows + 1] = {
                         at = row.at, kind = row.kind, buyer = row.buyer, itemId = row.itemId,
-                        qty = tonumber(row.qty), signedNet = row.signedNet or 0,
-                        character = c.key,
+                        itemName = row.itemName, qty = tonumber(row.qty),
+                        signedNet = row.signedNet or 0, character = c.key,
                     }
                 end
                 if oldest == nil or row.at < oldest then oldest = row.at end
@@ -1602,31 +1618,58 @@ local function ledgerBlock(range, chars)
     end
     block.flow = flow
 
+    -- A SALE HAS A NAME AND NO ID: a mailbox invoice names its item and carries no id
+    -- (Mail.lua), so a row keyed by id alone left every sale out of Top items. An
+    -- id-less row takes the id another row in scope files under the same name (a
+    -- purchase, a post: the player's own client named both), and is keyed by its
+    -- name where none does. ONLY ONE id: Retail's quality-tier reagents are distinct
+    -- ids under one name, and a name two ids share says nothing about which tier
+    -- sold (`false` marks it). A craft's name is its recipe's, never an item's.
+    local idByName = {}
+    for _, row in ipairs(rows) do
+        if row.itemId ~= nil and type(row.itemName) == "string"
+            and row.kind ~= "craft_observed" then
+            local held = idByName[row.itemName]
+            if held == nil then
+                idByName[row.itemName] = row.itemId
+            elseif held ~= row.itemId then
+                idByName[row.itemName] = false
+            end
+        end
+    end
     local byItem, order = {}, {}
     block.soldAuctions = 0
     for _, row in ipairs(rows) do
+        if row.itemId == nil and row.itemName ~= nil then
+            row.itemId = idByName[row.itemName] or nil
+        end
         if row.kind == "sale_invoice_observed" and not row.buyer then
             block.soldAuctions = block.soldAuctions + 1
         end
         if isSale(row) then block.soldCount = block.soldCount + 1 end
         if isPurchase(row) then block.boughtCount = block.boughtCount + 1 end
-        if row.itemId ~= nil and (isSale(row) or isPurchase(row)) then
-            local item = byItem[row.itemId]
+        local key = row.itemId or row.itemName
+        if key ~= nil and (isSale(row) or isPurchase(row)) then
+            local item = byItem[key]
             if item == nil then
                 item = { itemId = row.itemId, itemName = row.itemName, net = 0, soldQty = 0,
                     boughtQty = 0 }
-                byItem[row.itemId] = item
+                byItem[key] = item
                 order[#order + 1] = item
             end
             item.net = item.net + row.signedNet
             if isSale(row) then item.soldQty = item.soldQty + (row.qty or 0) end
             if isPurchase(row) then item.boughtQty = item.boughtQty + (row.qty or 0) end
             if item.itemName == nil then item.itemName = row.itemName end
+            -- The character playing traded it: the Ledger, which holds only their
+            -- rows, has something to drill into.
+            if row.played then item.played = true end
         end
     end
     table.sort(order, function(a, b)
         if a.net ~= b.net then return a.net > b.net end
-        return a.itemId < b.itemId
+        if (a.itemId or 0) ~= (b.itemId or 0) then return (a.itemId or 0) < (b.itemId or 0) end
+        return tostring(a.itemName) < tostring(b.itemName)
     end)
     for i = 1, math.min(#order, 8) do block.top[i] = order[i] end
 

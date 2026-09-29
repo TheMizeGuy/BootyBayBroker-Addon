@@ -461,8 +461,9 @@ end
 -- (shut behind every query, the crawl's pages and Blizzard's browse included). Only
 -- the MODERN refusal carries a countdown and can park a search: the legacy one still
 -- answers none, because its consumers read a first `false` as an answer rather than
--- a delay (a refused cancel-scan row blocks rather than waiting), and that contract
--- is theirs.
+-- a delay, and that contract is theirs. (The cancel sweep's first search blocks its
+-- row on it; between two of its own searches the sweep waits the gate out itself,
+-- `AHCancel.lua`'s `awaitGate`.)
 
 local function recheckSeconds()
     local seconds = tonumber(BBB.AHC_THROTTLE_RECHECK) or 1
