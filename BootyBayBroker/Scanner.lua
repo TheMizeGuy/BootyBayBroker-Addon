@@ -18,7 +18,12 @@
 -- boost) also bids once per visit, after its opening sprint, for the server's
 -- whole-market getAll download (see bidWholeMarketDownload).
 -- Consent is UNCHANGED — MarketCollectionConsented() + IsScanUploadSupported()
--- remain the sole gate; only the trigger moved from a slash command to the event.
+-- remain the sole gate on an UPLOAD; only the trigger moved from a slash command to
+-- the event. Since 2026-10-09 an install running WITHOUT the desktop app sweeps too
+-- (Bridge.lua `IsStandalone`, through the `ScanSweepAllowed` seam), for its own
+-- scan-fresh prices only: StoreExport writes that sweep's price summary into
+-- `db.global.localScanPrices`, a table the helper never reads, and the export above
+-- receives nothing.
 --
 -- "Slowly" is two mechanisms, both below. A PACE TIER (db.profile.scanner.pace,
 -- set by `/bbb pace`) scales the per-turn work budgets and the inter-page interval, and an
@@ -1631,8 +1636,38 @@ local function installScanPrices(map, key, envelope)
     scanPriceEnvelope = envelope
 end
 
-local function readExports()
-    return BBB.db.global.exports
+-- ── The STANDALONE store: the player's own prices, never an upload ─────────
+--
+-- `db.global.localScanPrices`, one envelope per market key, written by StoreExport in
+-- place of the upload export when the install runs without the desktop app
+-- (`BBB:IsStandalone`, owner 2026-09-29). It exists so a standalone sweep can price the
+-- player's own tooltips, bag line and menus through this file's scan-fresh source while
+-- the store the helper reads — `exports`, in either shape — receives NOTHING: no rows, no
+-- sweep record, nothing a helper installed later could find and upload.
+--
+-- THE HELPER NEVER SELECTS IT. Its account reader (savedvars.rs `parse_global_cursor`)
+-- matches `db.global` keys by name — exports, characters, bmah, workflowReceipts,
+-- realms, itemNames, locations, workflowSupport, the policy floor — and skips every
+-- other sibling unparsed (`_ => value.skip_value()`), which is where this one falls.
+--
+-- A SUMMARY, NEVER ROWS. An envelope is the sweep's identity, its stamp, how many
+-- listings it banked and `priceSummaryPacked` — the itemId -> lowest unit buyout pairs
+-- the scan-fresh source reads, in the packed chunk strings the export's own summary
+-- uses (one constant-table slot a chunk) — and none of the listing tuples the upload
+-- needs. So the store holds exactly what the in-game price surfaces read and nothing
+-- the wire could carry, at a few constants an envelope.
+--
+-- Bounded at LOCAL_SCAN_KEEP envelopes (StoreExport, oldest first, never the one just
+-- written), cleared by a market revocation beside the exports (Core:ApplyCollectionPolicy),
+-- and kept when a helper later connects: its rows are the player's own readings and
+-- keep pricing under their windows, until a newer sweep for the same market supersedes
+-- them (rebuildScanPrices reads the newer of the two stores).
+local LOCAL_SCAN_STORE = "localScanPrices"
+
+-- One store of db.global by name, the exports when none is named. Raw so the caller's
+-- pcall contains a `db.global` that raises (see currentEnvelope).
+local function readExports(store)
+    return BBB.db.global[store or "exports"]
 end
 
 -- ── The scan-export row store: three shapes on read, two on write ───────────
@@ -1779,7 +1814,7 @@ end
 -- 2^31 and every intermediate is exact in a double on the PUC 5.1 client. Only the
 -- packed shape carries one: the flat shape is what an old helper reads, and no helper
 -- that reads flat checks a digest.
-local exportPackingOpen, newExportPacker, packExportEnvelope
+local exportPackingOpen, newExportPacker, packExportEnvelope, packSummaryPairs
 do
     local EXPORT_PACK_ROWS = 1000
     local EXPORT_PACK_PAIRS = 2000
@@ -1942,6 +1977,10 @@ do
         if n > 0 then chunks[#chunks + 1] = concat(pending, ",", 1, n) end
         return chunks
     end
+    -- Published to the standalone write (StoreExport), which keeps this summary and
+    -- nothing else: one packer for the pairs, so the store the helper never reads is in
+    -- the very grammar rebuildScanPrices already decodes.
+    packSummaryPairs = packSummary
 
     -- Give `envelope` the packed shape. A packer the lane handed in `stats.packer` is
     -- TAKEN — its chunks become the envelope's — but only when its count agrees with the
@@ -2146,9 +2185,12 @@ end
 -- below, i.e. from a tooltip hook the client dispatches with script errors hidden
 -- by default and from the bag line's own frame scripts. The same treatment
 -- Tooltip.lua gives its preference read, for the same reason and on the same path.
-local function currentEnvelope(key)
+--
+-- `store` names the table: the upload exports when nil, LOCAL_SCAN_STORE for the
+-- standalone summaries. Same containment for both — they live in the same section.
+local function currentEnvelope(key, store)
     if type(key) ~= "string" or not BBB.db then return nil end
-    local ok, exports = pcall(readExports)
+    local ok, exports = pcall(readExports, store)
     if not ok or type(exports) ~= "table" then return nil end
     local envelope = exports[key]
     if type(envelope) ~= "table" then return nil end
@@ -2162,11 +2204,16 @@ end
 -- The stamp is read back off the ENVELOPE rather than from a second ServerNow call,
 -- so the snapshot's window is measured from the instant the file records, to the
 -- second, however long the store path took.
+--
+-- From the store StoreExport wrote, which is the standalone one exactly when the
+-- install runs without the desktop app — the same question, asked in the same call
+-- chain, so the two cannot disagree about where the envelope went.
 local function adoptScanPrices(holder, stored)
     if not stored then return end
     local key = scanExportKey()
     if not key then return end
-    installScanPrices(holder and holder.priceMap, key, currentEnvelope(key))
+    local store = BBB:IsStandalone() and LOCAL_SCAN_STORE or nil
+    installScanPrices(holder and holder.priceMap, key, currentEnvelope(key, store))
     if BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
 end
 
@@ -2211,7 +2258,19 @@ local function rebuildScanPrices(armRetry)
         return
     end
     scanRebuildPending = false
+    -- THE NEWER OF THE TWO STORES. A standalone install's sweeps live in the local
+    -- store, and an install the desktop app has since connected to keeps them there as
+    -- the player's own readings while its new sweeps go to the export — so whichever
+    -- reading of this market is newer is the one that prices it. On every other
+    -- install the local store holds nothing for the key and this is the export, as it
+    -- always was. Stamps through NormalizeStamp, the rule PruneExports orders these
+    -- envelopes by, so a corrupt stamp sorts oldest rather than winning.
     local envelope = currentEnvelope(key)
+    local held = currentEnvelope(key, LOCAL_SCAN_STORE)
+    if held and (not envelope or BBB.NormalizeStamp(held, "scannedAt")
+        > BBB.NormalizeStamp(envelope, "scannedAt")) then
+        envelope = held
+    end
     if not envelope then return end
     -- PREFER THE SUMMARY: ~1,300 pairs to read instead of 40,000 rows to walk, for the
     -- same figures. It is a value off disk like the rows, so it goes through the same
@@ -2326,10 +2385,11 @@ local function openScanPrices()
     -- this map was built beside, still carrying the same stamp. That is what turns
     -- "the map describes the envelope" from a property maintained by three call
     -- sites into one the reader verifies — and it is how a market revocation closes
-    -- this source: it empties `db.global.exports` (Core:ApplyCollectionPolicy),
-    -- which no in-memory map can notice by itself, and the revocation also shuts the
-    -- very step that would rebuild one. Eviction by PruneExports and a hand-edited
-    -- file are closed by the same line, and it costs one table index per read.
+    -- this source: it empties `db.global.exports` and the standalone store beside it
+    -- (Core:ApplyCollectionPolicy), which no in-memory map can notice by itself, and
+    -- the revocation also shuts the very step that would rebuild one. Eviction by
+    -- PruneExports and a hand-edited file are closed by the same line, and it costs
+    -- one table index per read.
     --
     -- BOTH HALVES, because each closes what the other cannot. The stamp is
     -- second-granular — `scannedAt` is `BBB:ServerNow()` — so a same-second
@@ -2338,7 +2398,15 @@ local function openScanPrices()
     -- cannot be forged by any value a file can hold. The stamp check stays beside it
     -- because a MUTATION of the held table (`env.scannedAt = x`) keeps identity while
     -- destroying the description.
+    --
+    -- THE STANDALONE STORE IS ASKED SECOND, and only when the export is not the table
+    -- the snapshot was built beside: a snapshot from a standalone sweep (or rebuilt
+    -- from one) describes an envelope in LOCAL_SCAN_STORE, and the same identity rule
+    -- holds it there. One more table index on that path and none on the export's.
     local envelope = currentEnvelope(scanPriceKey)
+    if not rawequal(envelope, scanPriceEnvelope) then
+        envelope = currentEnvelope(scanPriceKey, LOCAL_SCAN_STORE)
+    end
     if not envelope then return nil end
     if not rawequal(envelope, scanPriceEnvelope) then return nil end
     local at = scanPriceAt
@@ -3360,6 +3428,20 @@ local function clearResumeForCompletedKey()
     if key and resumePoint.key == key then resumePoint = nil end
 end
 
+-- The EPOCH a checkpoint is stamped with and must match on the way back in: the
+-- consent generation on an install the desktop app has granted, and "standalone" on
+-- one running without the app (Bridge.lua `IsStandalone`), whose sweep is its own and
+-- has no generation to carry. Nil — no checkpoint — on every other install: one whose
+-- grant is revoked or not loaded. The equality test in restoreResumePoint is what stops
+-- a cursor crossing a mode change: a cursor parked standalone never resumes under a
+-- generation the app then wrote, nor one parked under a generation after it is gone.
+local function resumeEpoch()
+    local generation = BBB:CollectionGeneration()
+    if generation then return generation end
+    if BBB.IsStandalone and BBB:IsStandalone() then return "standalone" end
+    return nil
+end
+
 -- Park the crawl's cursor for the next auction-house visit. Called ONLY from the
 -- three finish paths that leave listing genuinely unread — the auction house
 -- closing, the per-visit yield budget being spent, and the automatic crawl being
@@ -3367,8 +3449,8 @@ end
 -- two are complementary: the export is the data, this is only the place to carry on
 -- from.
 --
--- Everything here fails closed. No clock, no identity, no consent generation, no
--- pages walked: no checkpoint. A crawl that hit the row cap is refused too, since
+-- Everything here fails closed. No clock, no identity, no resume epoch (a consent
+-- generation, or standalone mode's own: resumeEpoch), no pages walked: no checkpoint. A crawl that hit the row cap is refused too, since
 -- resuming it would re-hit the cap on its first banked page and produce the same
 -- slice again.
 --
@@ -3394,10 +3476,12 @@ local function saveResumePoint(crawl)
     if not now then return false end
     local key = resumeIdentity()
     if not key then return false end
-    -- The consent epoch this crawl was captured under. It is nil exactly when the
-    -- desktop has revoked or never granted market collection, and a cursor that
-    -- outlives its own grant is the one thing a resume must never do.
-    local generation = BBB:CollectionGeneration()
+    -- The epoch this crawl was captured under (resumeEpoch). It is nil exactly when
+    -- the desktop has revoked or never granted market collection on an install it has
+    -- written to, and a cursor that outlives its own grant is the one thing a resume
+    -- must never do. A standalone install's crawl parks under its own epoch: without
+    -- one, every visit to a large realm restarted at page 0 and never finished it.
+    local generation = resumeEpoch()
     if not generation then return false end
     resumePoint = {
         key = key,
@@ -3498,7 +3582,7 @@ local function restoreResumePoint(crawl)
     local key = resumeIdentity()
     if not key or point.key ~= key then return false end
     if point.gameVersion ~= BBB:GetGameVersion() then return false end
-    local generation = BBB:CollectionGeneration()
+    local generation = resumeEpoch()
     if not generation or point.collectionGeneration ~= generation then return false end
     local now = BBB:ServerNow()
     -- THE RECORD FIELDS, and the exception the tunable rule at the top of this file
@@ -4499,10 +4583,11 @@ function BBB:InitScanner()
     -- never scans.
     --
     -- It rides THIS step rather than a wiring step of its own because the gate is
-    -- exactly the same one: Core reaches InitScanner only under ScanCollectionAllowed
-    -- (the consent a revocation withdraws, which also clears db.global.exports), and
-    -- the replicate lane writes the same envelopes into the same table. One gate, one
-    -- entry, and the two lanes open and close together.
+    -- exactly the same one: Core reaches InitScanner only under ScanSweepAllowed
+    -- (Bridge.lua: the consent a revocation withdraws, which also clears
+    -- db.global.exports, or an install running without the desktop app), and the
+    -- replicate lane writes through the same StoreExport into the same tables. One
+    -- gate, one entry, and the two lanes open and close together.
     --
     -- pcall'd rather than trusted, on the rule this file applies to every other
     -- cross-file call: a raise in the Forever lane must not cost the legacy wiring
@@ -4563,10 +4648,10 @@ function BBB:InitScanner()
     --
     -- It rides InitScanner rather than Core's own step list because this source is
     -- Scanner.lua's, whole: the file does not load on Retail, which cannot
-    -- scan, and Core reaches InitScanner only under ScanCollectionAllowed — which
-    -- is the consent a revocation withdraws, and which clears db.global.exports
-    -- with it. So the source and the data it describes open and close together
-    -- without a second gate to keep in step.
+    -- scan, and Core reaches InitScanner only under ScanSweepAllowed — the consent a
+    -- revocation withdraws (clearing db.global.exports and the standalone store with
+    -- it), or a standalone install's own lane. So the source and the data it describes
+    -- open and close together without a second gate to keep in step.
     --
     -- THE KEY MEMO IS DROPPED FIRST, on the rule Bridge applies to its own: a memo is
     -- valid for one addon load, because faction and realm are fixed for a character
@@ -4707,10 +4792,19 @@ local sessionWrites = setmetatable({}, { __mode = "v" })
 -- have read. A Hardcore key is never withdrawn — no lane reads one. The scan-fresh
 -- snapshot built beside a withdrawn envelope goes with it, and the last verdict stops
 -- claiming it.
+--
+-- THE STANDALONE STORE TOO. Nothing there is uploaded, but a summary keyed to the
+-- normal market would price that market's tooltips from Hardcore listings on the next
+-- normal session, so an envelope this session wrote there under a normal key goes the
+-- same way. `sessionWrites` holds whichever store's envelope the session wrote, and the
+-- identity test below finds it in the one that holds it.
 local function retractSessionExports(self)
     local g = self.db and self.db.global
     local exports = type(g) == "table" and g.exports or nil
-    if type(exports) ~= "table" then return end
+    if type(exports) ~= "table" then exports = nil end
+    local held = type(g) == "table" and g[LOCAL_SCAN_STORE] or nil
+    if type(held) ~= "table" then held = nil end
+    if not exports and not held then return end
     -- The saved visit record (`scanner.lastVisit`, which `/bbb status` reads) names the
     -- key its visit wrote; one naming a withdrawn key ends as a "ruleset" visit rather
     -- than keeping the read's own verdict over an export that no longer exists.
@@ -4719,9 +4813,10 @@ local function retractSessionExports(self)
         or nil
     local withdrawn = false
     for key, envelope in pairs(sessionWrites) do
-        if type(key) == "string" and not key:find("^HC%-")
-            and rawequal(exports[key], envelope) then
-            exports[key] = nil
+        local store = (exports and rawequal(exports[key], envelope) and exports)
+            or (held and rawequal(held[key], envelope) and held) or nil
+        if type(key) == "string" and not key:find("^HC%-") and store then
+            store[key] = nil
             sessionWrites[key] = nil
             if scanPriceKey == key then installScanPrices(nil) end
             if lastVisit and lastVisit.key == key then lastVisit.stopReason = "ruleset" end
@@ -4878,15 +4973,43 @@ function BBB:GetLastScanEviction()
     }
 end
 
--- Server epoch of the last stored scan for this realm key, or nil. Keyed by the
--- same fail-closed identity StoreExport writes under, so a client that cannot name
--- its region or realm reports "never" rather than reading someone else's key.
-function BBB:GetLastScanAt()
-    local exports = self.db and self.db.global and self.db.global.exports
-    if type(exports) ~= "table" then return nil end
+-- The stored reading of this realm key the status surfaces describe, and whether it is
+-- the standalone summary: THE NEWER OF THE TWO STORES, by the rule rebuildScanPrices
+-- prices the realm by (NormalizeStamp on `scannedAt`, the local summary winning only
+-- when it is strictly newer). An install the desktop app has connected to since keeps
+-- its standalone readings, and they go on pricing its tooltips until a newer export of
+-- the same market supersedes them — so a status read of the export alone said "last
+-- saved scan: never" beside prices that were plainly on screen. On every other install
+-- one of the two holds nothing for the key and this is the other, as it always was.
+--
+-- A TABLE BEATS A SCALAR: a hand-edited or partially recovered file can leave a scalar
+-- in either store, and a readable reading in the other is still a reading. Where
+-- neither is a table the export's value (else the local one's) comes back as it is,
+-- for the callers' own refusal to index it. Keyed by the same fail-closed identity
+-- StoreExport writes under, so a client that cannot name its region or realm reads
+-- nothing.
+local function lastScanEnvelope(self)
+    local g = self.db and self.db.global
+    if type(g) ~= "table" then return nil end
     local region = BBB:GetUploadRegionKey()
     if not region or not BBB:GetUploadRealmName() then return nil end
-    local e = exports[region .. "/" .. BBB:GetRealmKey()]
+    local key = region .. "/" .. BBB:GetRealmKey()
+    local exports, held = g.exports, g[LOCAL_SCAN_STORE]
+    local e = type(exports) == "table" and exports[key] or nil
+    local h = type(held) == "table" and held[key] or nil
+    if type(h) == "table" and (type(e) ~= "table"
+        or BBB.NormalizeStamp(h, "scannedAt") > BBB.NormalizeStamp(e, "scannedAt")) then
+        return h, true
+    end
+    if e ~= nil then return e, false end
+    return h, h ~= nil
+end
+
+-- Server epoch of the last stored scan for this realm key, or nil: the reading
+-- `lastScanEnvelope` picks, so "last saved scan" names the sweep that is pricing the
+-- player's tooltips, the standalone one included.
+function BBB:GetLastScanAt()
+    local e = lastScanEnvelope(self)
     if e == nil then return nil end
     -- Read straight off disk, so a hand-edited or partially recovered file can
     -- leave a scalar here. Indexing it throws, and /bbb status is an UNWRAPPED
@@ -4912,12 +5035,21 @@ end
 -- READ-ONLY, and that is a property rather than a description: this is reachable from
 -- a surface's paint pass, so it opens no visit, arms no timer and writes nothing.
 function BBB:GetLastScanRows()
-    local exports = self.db and self.db.global and self.db.global.exports
-    if type(exports) ~= "table" then return nil end
-    local region = BBB:GetUploadRegionKey()
-    if not region or not BBB:GetUploadRealmName() then return nil end
-    local e = exports[region .. "/" .. BBB:GetRealmKey()]
+    -- The envelope GetLastScanAt reads, through the same picker, so the two facts come
+    -- off one envelope whichever store holds it.
+    local e, standalone = lastScanEnvelope(self)
     if type(e) ~= "table" then return nil end
+    -- A standalone envelope holds no row array, only the count its sweep banked —
+    -- held to the shape every count off disk is, and nil ("no readable export") when
+    -- it is not one.
+    if standalone then
+        local count = e.rowCount
+        if type(count) == "number" and count >= 0 and count < 2 ^ 53
+            and count == math.floor(count) then
+            return count
+        end
+        return nil
+    end
     -- Any shape through the shared accessor, which preserves this reader's own
     -- distinction: a missing/scalar row array answers nil ("no readable export"), a
     -- present-but-empty one answers 0 ("an export of zero rows"), never conflated.
@@ -5353,7 +5485,9 @@ function BBB:OnAuctionHouseShow()
     -- and arm nothing: a deprecated call answers no data and puts a modal in front
     -- of the player on every visit.
     if not legacyAuctionClient() then return end
-    if not BBB:ScanCollectionAllowed() then return end
+    -- The scan-permission seam (Bridge.lua `ScanSweepAllowed`): consent, or an install
+    -- running without the desktop app, whose sweep StoreExport keeps out of the export.
+    if not BBB:ScanSweepAllowed() then return end
     local sc = BBB:ProfileTable("scanner")
     if not sc or not sc.enabled then return end
     -- A NEUTRAL house is a market of its own and no key this file writes can hold it
@@ -5924,10 +6058,10 @@ function BBB:StartScan(manual)
     -- own AUCTION_HOUSE_SHOW listener reads the autoscan switch itself.
     --
     -- The gates below stay exactly where they are for every other client. They are
-    -- not skipped for this one either: `ReplicateScan.lua` applies the SAME consent
-    -- and capability pair (MarketCollectionConsented + IsScanUploadSupported) before
-    -- it puts anything on the wire, and the refusals this one prints are all about a
-    -- house that client does not have.
+    -- not skipped for this one either: `ReplicateScan.lua` asks the SAME seam
+    -- (`ScanSweepAllowed`: consent plus capability, or a standalone install's own
+    -- lane) before it asks the client for anything, and the refusals this one prints
+    -- are all about a house that client does not have.
     if replicateLane() then
         if type(self.StartReplicateScan) == "function" then
             return self:StartReplicateScan(isManual)
@@ -5962,7 +6096,10 @@ function BBB:StartScan(manual)
         return
     end
     local region = BBB:GetUploadRegionKey()
-    if not region or not BBB:ScanCollectionAllowed(region) then
+    -- The scan-permission seam, as the automatic start asks it: a standalone install
+    -- sweeps here too, so the policy rung below is reached only by an install the
+    -- helper HAS written to (a hand-replaced AppData.lua over its floor).
+    if not region or not BBB:ScanSweepAllowed(region) then
         -- The same arrangement for the two consent rungs: the KEYS are the ones
         -- BBB:ScanStatusText renders, so this refusal and that status line cannot
         -- come to say different things about one closed axis, and the period stays
@@ -6339,7 +6476,7 @@ end
 -- panel grouped and pluralized the same number in the same second.
 --
 -- Both formatters are FEATURE-DETECTED, unlike the other Core methods this file
--- calls (StoreExport, ServerNow, ScanCollectionAllowed) — and the difference is
+-- calls (StoreExport, ServerNow, ScanSweepAllowed) — and the difference is
 -- what each one is worth. Those are the work; these are the sentence ABOUT the
 -- work, and both callers reach here having just banked rows, from inside a bare
 -- C_Timer closure. A raise would be caught by scheduleGuarded, which abandons the
@@ -6387,6 +6524,13 @@ reportStoreOutcome = function(complete, stored, reason, count, uniqueCount)
     elseif reason == "no-clock" then
         BBB:Print(BBB.FormatLabel("SCANMSG_NO_CLOCK",
             "scan finished — %s captured, but this client published no server time to stamp them with.",
+            captured))
+    elseif BBB.IsStandalone and BBB:IsStandalone() then
+        -- An install running without the desktop app uploads nothing, so "for upload"
+        -- would name a lane it does not have; the refusal is the same one (StoreExport
+        -- keys the local store by the same identity), and so is its outcome.
+        BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY_STANDALONE",
+            "scan finished — %s captured, but this character's realm or faction could not be resolved, so nothing was saved.",
             captured))
     else
         BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY",
@@ -8637,7 +8781,7 @@ autoStartRetry = function(generation, attempt)
     -- bookkeeping. Placed AFTER the generation guard (see above).
     autoStartPending = false
     if scanInProgress then return end               -- a scan won the slot; stand down
-    if not BBB:ScanCollectionAllowed() then return end
+    if not BBB:ScanSweepAllowed() then return end
     -- Read like pagedTick's: this closure runs inside scheduleGuarded's pcall, whose
     -- answer to a raise is abandonScan — the visit silently lost, and OnScanStateChanged
     -- announcing the end of a sweep that never began — instead of just standing the
@@ -9453,7 +9597,15 @@ function BBB:StoreExport(rows, region, stats)
     -- Bridge:RecordRealm already refuses Neutral for the same reason.
     local faction = BBB:GetFactionKey()
     if faction ~= "Alliance" and faction ~= "Horde" then return false, "identity" end
-    local exports = self:GlobalTable("exports")
+    -- THE STORE, decided here and nowhere upstream: the upload export, or — on an
+    -- install running without the desktop app (Bridge.lua `IsStandalone`) — the local
+    -- store the helper never reads (LOCAL_SCAN_STORE above). Every guard below applies
+    -- to both, so a standalone sweep is refused, kept-better and stamped exactly as a
+    -- consented one is; only what is written and where differs, at the foot. Decided at
+    -- the WRITE rather than trusted from the sweep's opening, because this is the line
+    -- between a reading the helper may upload and one it must never see.
+    local standalone = BBB:IsStandalone()
+    local exports = self:GlobalTable(standalone and LOCAL_SCAN_STORE or "exports")
     if not exports then return false, "identity" end
     local key = region .. "/" .. BBB:GetRealmKey()
     local now = BBB:ServerNow()
@@ -9480,6 +9632,17 @@ function BBB:StoreExport(rows, region, stats)
     -- the fragment it CAN upload replaces it.
     if not packed and type(prior) == "table" and type(prior.auctionsPacked) == "table" then
         priorRows = 0
+    end
+    -- A STANDALONE INCUMBENT carries no row array at all — only its stamped count of
+    -- the listings its sweep banked — so the guard below reads that count, held to the
+    -- shape every count off disk is: a whole, non-negative, finite number, or nothing.
+    -- The guard protects the same thing there: the scan-fresh source follows the store
+    -- wholesale, so a two-page fragment would otherwise shrink a whole market's
+    -- prices to its own.
+    if standalone then
+        local count = type(prior) == "table" and prior.rowCount or nil
+        priorRows = (type(count) == "number" and count >= 0 and count < 2 ^ 53
+            and count == math.floor(count)) and count or 0
     end
     -- FRAGMENTS only. A sweep that reached the end of the listing is the authoritative
     -- current state of that market and must ALWAYS replace, however few rows it holds:
@@ -9596,6 +9759,55 @@ function BBB:StoreExport(rows, region, stats)
         -- Keep the better one while it is still fresh; past the window even a fragment
         -- is better than a stale export nothing has refreshed.
         return false, "kept-better"
+    end
+    -- THE STANDALONE WRITE: the summary the scan-fresh source reads, into the store the
+    -- helper never selects, and NOTHING of the upload envelope — no listing tuples, no
+    -- generation, no wire scan type, no client-build tripwire, no digest. The fields are
+    -- the ones the price source and the status surfaces read back (identity for the
+    -- key's sake, `gameVersion` for Forever's continuous arm, the stamp, the banked
+    -- count for the guard above and GetLastScanRows) and nothing else.
+    --
+    -- The pairs come from the sweep's own map where it handed one (both lanes do), so
+    -- this costs one pass over at most one pair per distinct item — the same pass the
+    -- packed export's own summary costs — and never a second walk of the rows.
+    --
+    -- BOUNDED BY COUNT, oldest first and never the key just written: four markets'
+    -- summaries, which is what a player who plays a handful of realms reads back, and a
+    -- few constant-table slots an envelope (one per chunk string and a dozen scalars).
+    -- A scan re-creates any of them, so the eviction loses nothing that cannot be read
+    -- again at the auctioneer.
+    if standalone then
+        local envelope = {
+            region = region,
+            realm = realm,
+            faction = faction,
+            gameVersion = BBB:GetGameVersion(),
+            addonVersion = BBB.version,
+            scannedAt = now,
+            complete = complete,
+            rowCount = #rows,
+            priceSummaryPacked = packSummaryPairs(
+                buildPriceSummary(rows, stats and stats.priceSummary)),
+        }
+        exports[key] = envelope
+        sessionWrites[key] = envelope
+        local LOCAL_SCAN_KEEP = 4
+        local held = {}
+        for heldKey, heldEnvelope in pairs(exports) do
+            if heldKey ~= key then
+                held[#held + 1] = {
+                    key = heldKey, scannedAt = BBB.NormalizeStamp(heldEnvelope, "scannedAt"),
+                }
+            end
+        end
+        if #held >= LOCAL_SCAN_KEEP then
+            table.sort(held, function(a, b)
+                if a.scannedAt == b.scannedAt then return tostring(a.key) < tostring(b.key) end
+                return a.scannedAt < b.scannedAt
+            end)
+            for i = 1, #held - (LOCAL_SCAN_KEEP - 1) do exports[held[i].key] = nil end
+        end
+        return true
     end
     -- THE SHAPE, decided at the write by `packed` above (the row-store section says what
     -- each costs): PACKED when this install's helper has advertised a parser that reads
@@ -9731,6 +9943,13 @@ function BBB:StoreExport(rows, region, stats)
     exports[key] = envelope
     -- Not on disk until the next flush, which is what the prune's order reads.
     sessionWrites[key] = envelope
+    -- A STANDALONE SUMMARY OF THIS MARKET IS SUPERSEDED by the export just written: an
+    -- install the desktop app has since connected to keeps its standalone readings, and
+    -- this is the newer reading of the same market, which the login rebuild prefers. So
+    -- the older one leaves the file rather than spending the helper's parse budget on a
+    -- table nothing will read again.
+    local held = self.db.global[LOCAL_SCAN_STORE]
+    if type(held) == "table" then held[key] = nil end
     self:PruneExports(key)
     return true
 end

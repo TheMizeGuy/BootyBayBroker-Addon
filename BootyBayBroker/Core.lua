@@ -57,6 +57,13 @@ local DB_DEFAULTS = {
     global = {
         -- Scan exports the desktop helper reads. Flushed to disk only on /reload or logout.
         exports = {},
+        -- A STANDALONE install's own sweep summaries (Scanner.lua's LOCAL_SCAN_STORE):
+        -- the scan-fresh prices of an install running without the desktop app, in a
+        -- table the helper never reads, so nothing in it is ever uploaded. A DEFAULT
+        -- for the reason `locations` below is one: AceDB's logout sweep strips only the
+        -- sub-tables its defaults declare. Cleared with the exports by a market
+        -- revocation.
+        localScanPrices = {},
         -- Realm registry: which region/realm/faction/version this account plays, so
         -- the desktop helper pulls the right price keys. Written on PLAYER_LOGIN.
         realms = {},
@@ -99,6 +106,11 @@ function BBB:ApplyCollectionPolicy()
     if type(self.appInfo) ~= "table" then return end
     if self.appInfo.marketCollectionEnabled == false then
         self.db.global.exports = {}
+        -- The standalone sweeps' summaries go with them. Nothing in that table was ever
+        -- uploaded, but a revocation is the lever that closes the scan-fresh source,
+        -- and an install the helper has written a revocation to is not standalone: it
+        -- keeps today's shut lanes, with no price from a sweep it ran before the app.
+        self.db.global.localScanPrices = {}
         self.db.global.bmah = {}
         -- The realm registry is market-lane data too — it exists so the desktop can
         -- plan which price keys to pull — and it is the one table that used to
@@ -519,11 +531,13 @@ function BBB:WireVersionGatedCollectors()
     if self:BmahCollectionAllowed() then
         wireOnce(self, "bmah", "black market", self.InitBlackMarket)
     end
-    if self:ScanCollectionAllowed() and BBB.IS_CLASSIC then
+    if self:ScanSweepAllowed() and BBB.IS_CLASSIC then
         -- Scanner.lua (the four clients that load it). Its InitScanner also rebuilds the
         -- scan-fresh price snapshot from the export already on disk, so a gate that
         -- refuses here costs the player the reading they took last session as well
-        -- as the sweep they cannot start this one.
+        -- as the sweep they cannot start this one. The scan-permission seam
+        -- (Bridge.lua `ScanSweepAllowed`): consent, or an install running without the
+        -- desktop app, whose sweeps price its own tooltips and are never uploaded.
         wireOnce(self, "scanner", "scanner", self.InitScanner)
     end
 end
@@ -1234,6 +1248,15 @@ function BBB:CollectionStatusText()
         -- while the app may well be signed in and collecting, so "sign in" would be
         -- advice the player cannot act on. The auction panel rendered that verdict
         -- above a band naming the wait, one panel giving two causes for one state.
+        --
+        -- AN INSTALL NO HELPER HAS EVER WRITTEN TO IS NOT WAITING FOR ONE (Bridge.lua
+        -- `IsStandalone`, owner 2026-09-29): it runs on its own, its sweeps price its
+        -- own tooltips, and nothing it records is shared — so nothing here is CLOSED,
+        -- and the verdict is the green StandaloneStatusText the callers render in place
+        -- of "collection is on". Ahead of the wait below because that sentence is for
+        -- the install the app HAS written to (a hand-replaced AppData.lua over its
+        -- floor), which keeps it.
+        if self:IsStandalone() then return nil end
         if self:CollectionPolicyUnwritten() then
             return BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
                 "the desktop app has not written its settings to this install yet (an addon"
@@ -1271,6 +1294,41 @@ function BBB:CollectionStatusText()
             "uploads: not available for this game version or region"), "unsupported"
     end
     return nil
+end
+
+-- The GREEN verdict of an install running without the desktop app, or nil on every
+-- other install. CollectionStatusText answers nil there — nothing is closed — and the
+-- two surfaces that render its green arm (/bbb status and the auction panel's verdict)
+-- show this sentence in place of "collection is on", which would claim a collection
+-- that does not happen.
+--
+-- ONE SENTENCE PER WHAT THE CLIENT CAN DO, and each names only what is true of it:
+--   * a client whose sweep prices it (the scan lanes' own capability): its prices come
+--     from its own scans, and nothing is shared;
+--   * Retail, which is never scanned (the Classic-only scan path): nothing is shared,
+--     and its prices arrive only through the desktop app;
+--   * anything else (plain Era, Hardcore, a region with no lane): nothing is shared,
+--     and no claim about prices this client has no source for. Both callers let it
+--     stand over their shut-scan-lane mirror on such a client (the lane is the game
+--     version's, shut for good), and the panel's band keeps the lane's own cause.
+-- No sentence says where a player's data would go or sends them to build anything on
+-- the website (owner 2026-09-25); naming the desktop app as the source of Retail's
+-- delivered prices rides the precedent of AH_TAB_APP_SOURCE, the panel's pointer at
+-- the app.
+function BBB:StandaloneStatusText()
+    if not (self.IsStandalone and self:IsStandalone()) then return nil end
+    if self:GetGameVersion() == "retail" then
+        return BBB.LocaleLabel("STATUS_STANDALONE_RETAIL",
+            "running without the desktop app: nothing is shared, and Retail prices arrive"
+            .. " only through the desktop app")
+    end
+    if self:IsScanUploadSupported() then
+        return BBB.LocaleLabel("STATUS_STANDALONE",
+            "running without the desktop app: prices come from your own scans, and nothing"
+            .. " is shared")
+    end
+    return BBB.LocaleLabel("STATUS_STANDALONE_NO_SCAN",
+        "running without the desktop app: nothing is shared")
 end
 
 -- The characters-tracked cell, as one string both surfaces render. The SEVENTH
@@ -1444,7 +1502,10 @@ function BBB:ScanStatusText()
         return BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
             "auction scan sharing is not available for this game version or region")
     end
-    if not self:MarketCollectionConsented() then
+    -- NOT on a standalone install (Bridge.lua `IsStandalone`): with no helper ever
+    -- written here the lane is open for the player's own prices (`ScanSweepAllowed`),
+    -- so consent is no closed axis there and the ladder goes on to the preference.
+    if not self:MarketCollectionConsented() and not self:IsStandalone() then
         -- WHICH closed state, because the two need opposite actions from the player.
         -- "Sharing is off" is advice to go and turn it on; when a third-party addon
         -- manager has replaced AppData.lua with the packaged placeholder, sharing is
@@ -2266,7 +2327,23 @@ end
 -- Byte-identical to the tail the scanner's completion line already shipped, trailing
 -- period included: it is a whole chat sentence, and the surfaces that want it inside
 -- a longer line join it with their own separator.
+--
+-- AN INSTALL RUNNING WITHOUT THE DESKTOP APP (Bridge.lua `IsStandalone`) SYNCS
+-- NOTHING: its sweeps price its own tooltips and nothing it records is shared, so
+-- "to sync" would name an upload that never happens. The flush rule is the same —
+-- what this session captured reaches disk only on /reload, logout or quit — so it
+-- says that much and no more: the reading is kept. Feature-detected and contained,
+-- because the scanner's capture line calls this from a bare C_Timer closure, where a
+-- raise would cost the sweep rather than the sentence.
 function BBB:SyncHintText()
+    local fn = self.IsStandalone
+    if type(fn) == "function" then
+        local ok, alone = pcall(fn, self)
+        if ok and alone == true then
+            return BBB.LocaleLabel("SCANMSG_SAVE_HINT_STANDALONE",
+                "/reload or log out to keep it.")
+        end
+    end
     return BBB.LocaleLabel("SCANMSG_SYNC_HINT", "/reload or log out to sync.")
 end
 
@@ -2707,7 +2784,10 @@ local function autoscanLine(self, enabled)
         and BBB.LocaleLabel("CMD_AUTOSCAN_ON", "automatic auction scanning on")
         or BBB.LocaleLabel("CMD_AUTOSCAN_OFF", "automatic auction scanning off"))
         .. BBB.LocaleLabel("CMD_AUTOSCAN_SCOPE", " (this installation only)")
-    if enabled and not self:MarketCollectionConsented() then
+    -- A STANDALONE install's crawl is not stopped at the consent check — the
+    -- scan-permission seam opens it for the player's own prices (Bridge.lua
+    -- `ScanSweepAllowed`) — so "on" alone is the true confirmation there.
+    if enabled and not self:MarketCollectionConsented() and not self:IsStandalone() then
         -- Turning the local switch ON cannot start a crawl that OnAuctionHouseShow
         -- stops at its consent check; confirming "on" alone would confirm something
         -- untrue — the rule the tooltip toggle is held to. The same cause /bbb scan
@@ -2863,26 +2943,72 @@ local function ledgerLines(self)
             moneyText(self, summary.fees), moneyText(self, summary.net))
     end
 
+    -- STANDALONE MODE (Ledger.lua "Standalone mode"): no desktop app has ever written
+    -- this install, so the rows live in a local store nothing uploads. Every row in it
+    -- leaves after the retention window and none is dropped to make room, so the
+    -- retention and upload counters below would describe rows it does not hold: it
+    -- prints the Ledger section footer's own count and refusal sentences instead, the
+    -- ones UI/ViewLedger.lua shows for the same store.
+    local standalone = state.standalone == true
     -- Singular at one, each count its own phrase (BBB:ListingPhrase's rule).
     local rows, days = countOf(state.rows), countOf(state.retainDays)
-    lines[#lines + 1] = BBB.FormatLabel("CMD_LEDGER_ROWS",
-        "%s of %d kept here, for up to %s",
-        rows == 1 and BBB.FormatLabel("CMD_LEDGER_ROW_ONE", "%d row", rows)
-            or BBB.FormatLabel("CMD_LEDGER_ROW_MANY", "%d rows", rows),
-        countOf(state.capacity),
-        days == 1 and BBB.FormatLabel("CMD_LEDGER_DAY_ONE", "%d day", days)
-            or BBB.FormatLabel("CMD_LEDGER_DAY_MANY", "%d days", days))
-
-    -- BOTH counters, and which end each describes. "Dropped" alone would leave a
-    -- player unable to tell an entry the website already has from one it never will.
-    local sent, lost = countOf(state.overflowSent), countOf(state.overflowLost)
-    if sent > 0 or lost > 0 then
-        lines[#lines + 1] = BBB.FormatLabel("CMD_LEDGER_OVERFLOW",
-            "the oldest end was dropped to make room: %d already uploaded, %d never sent",
-            sent, lost)
+    if standalone then
+        local capacity = countOf(state.localCapacity or state.capacity)
+        lines[#lines + 1] = rows == 1
+            and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_ONE",
+                "%d row of %d kept on this computer; a row is dropped after %d days, never"
+                .. " to make room.", rows, capacity, days)
+            or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_MANY",
+                "%d rows of %d kept on this computer; a row is dropped after %d days, never"
+                .. " to make room.", rows, capacity, days)
+        -- The one loss a full local store has: the rows it refused. Nothing is said
+        -- when there are none, because the count above already says nothing is dropped
+        -- to make room.
+        local refused = countOf(state.localRefused)
+        if refused > 0 then
+            lines[#lines + 1] = refused == 1
+                and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_ONE",
+                    "%d more row could not be recorded because the ledger on this computer"
+                    .. " is full.", refused)
+                or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_MANY",
+                    "%d more rows could not be recorded because the ledger on this computer"
+                    .. " is full.", refused)
+        end
     else
-        lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_OVERFLOW_NONE",
-            "nothing has been dropped to make room.")
+        lines[#lines + 1] = BBB.FormatLabel("CMD_LEDGER_ROWS",
+            "%s of %d kept here, for up to %s",
+            rows == 1 and BBB.FormatLabel("CMD_LEDGER_ROW_ONE", "%d row", rows)
+                or BBB.FormatLabel("CMD_LEDGER_ROW_MANY", "%d rows", rows),
+            countOf(state.capacity),
+            days == 1 and BBB.FormatLabel("CMD_LEDGER_DAY_ONE", "%d day", days)
+                or BBB.FormatLabel("CMD_LEDGER_DAY_MANY", "%d days", days))
+        -- The history standalone mode left behind once a desktop app connected: the
+        -- figures above sum it (`LedgerSummary` reads every row this file holds), and
+        -- the count before this line is the drained store's alone, so the read-out
+        -- names it in the Ledger footer's own sentence rather than total rows it does
+        -- not count.
+        local history = countOf(state.localRows)
+        if history > 0 then
+            lines[#lines + 1] = history == 1
+                and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_HISTORY_ONE",
+                    "%d row recorded before the desktop app was connected stays on this"
+                    .. " computer.", history)
+                or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_HISTORY_MANY",
+                    "%d rows recorded before the desktop app was connected stay on this"
+                    .. " computer.", history)
+        end
+
+        -- BOTH counters, and which end each describes. "Dropped" alone would leave a
+        -- player unable to tell an entry the website already has from one it never will.
+        local sent, lost = countOf(state.overflowSent), countOf(state.overflowLost)
+        if sent > 0 or lost > 0 then
+            lines[#lines + 1] = BBB.FormatLabel("CMD_LEDGER_OVERFLOW",
+                "the oldest end was dropped to make room: %d already uploaded, %d never sent",
+                sent, lost)
+        else
+            lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_OVERFLOW_NONE",
+                "nothing has been dropped to make room.")
+        end
     end
 
     -- THE FAULTS, and the two ways of having none. `BBB:MailInvoiceState` (Mail.lua,
@@ -2947,6 +3073,17 @@ local function ledgerLines(self)
     if state.enabled ~= true then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_LANE_OFF",
             "transaction recording is switched off, so nothing new is written.")
+    end
+
+    -- Standalone mode has no transaction lane and no app to turn one on in: the line
+    -- says the addon runs on its own and shares nothing, and only while it records.
+    if standalone then
+        if state.enabled == true then
+            lines[#lines + 1] = BBB.LocaleLabel("UI_LEDGER_FOOTER_STANDALONE",
+                "running without the desktop app: transactions are recorded on this"
+                .. " computer, and nothing is shared.")
+        end
+        return lines
     end
 
     -- THREE consent states, not two. `BBB:LedgerSyncAllowed` is ES-WIRE-33's
@@ -3024,7 +3161,10 @@ local function dashboardLines(self)
     -- A ledger that records nothing here states why, and its four figures are no
     -- figure at all rather than four zeros that read as "nothing sold".
     local ledger = type(model.ledger) == "table" and model.ledger or {}
-    local recorded = ledger.state ~= "error" and (ledger.status == nil or ledger.status == "ok")
+    -- "full" is recorded with a warning (Dashboard.lua): the figures stand, and the line
+    -- after them says how many rows a full standalone ledger could not keep.
+    local recorded = ledger.state ~= "error" and (ledger.status == nil or ledger.status == "ok"
+        or ledger.status == "full")
     local function ledgerMoney(copper)
         if not recorded then return RECORD_NO_FIGURE end
         return moneyText(self, copper)
@@ -3044,6 +3184,17 @@ local function dashboardLines(self)
             rangeText or tostring(range.id or "—"),
             ledgerMoney(ledger.net), ledgerMoney(ledger.sales),
             ledgerMoney(ledger.purchases), ledgerMoney(ledger.fees))
+    end
+    local refused = ledger.status == "full" and countOf(ledger.refused) or 0
+    if recorded and refused > 0 then
+        -- The Ledger section footer's own sentence for the same count.
+        lines[#lines + 1] = refused == 1
+            and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_ONE",
+                "%d more row could not be recorded because the ledger on this computer"
+                .. " is full.", refused)
+            or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_MANY",
+                "%d more rows could not be recorded because the ledger on this computer"
+                .. " is full.", refused)
     end
     if not recorded then
         if ledger.status == "off" then
@@ -4331,11 +4482,24 @@ function BBB:OnSlashCommand(input)
         -- mirrored, is not loaded on Mainline at all, and the "automatic auction
         -- scanning: on" the mirror exists to stop a green verdict sitting above is
         -- itself gated on BBB.IS_CLASSIC below and cannot render there.
+        --
+        -- NOT ON A STANDALONE INSTALL WITH NO SCAN LANE (plain Era, Hardcore, a region
+        -- with no lane): the lane is shut by the game version there, for good, and with
+        -- no desktop app nothing is collected to be shut out of — so the verdict is
+        -- StandaloneStatusText's own sentence for that client ("nothing is shared"),
+        -- the one its comment promises, rather than a scan-sharing refusal about an
+        -- upload that install never makes. No scan segment below contradicts it: the
+        -- last-scan line asks the seam and the autoscan line the capability, and both
+        -- are closed on that client.
+        local standaloneWithoutLane = self.IsStandalone and self:IsStandalone()
+            and not self:IsScanUploadSupported()
         local saidNotScannable = false
-        if not closed and BBB.IS_CLASSIC and self.StartScan then
+        if not closed and BBB.IS_CLASSIC and self.StartScan and not standaloneWithoutLane then
             local laneShut = not scannable
-            if not laneShut and self.ScanCollectionAllowed
-                and not self:ScanCollectionAllowed() then
+            -- Through the scan-permission seam (Bridge.lua `ScanSweepAllowed`), so a
+            -- standalone install's open lane is not reported shut.
+            if not laneShut and self.ScanSweepAllowed
+                and not self:ScanSweepAllowed() then
                 laneShut = true
             end
             if laneShut then
@@ -4348,9 +4512,14 @@ function BBB:OnSlashCommand(input)
                 saidNotScannable = not scannable
             end
         end
+        -- The GREEN arm names what is actually running: on an install with no helper
+        -- ever written to it, "collection is on" would claim a collection that does
+        -- not happen, so it says the install runs without the desktop app instead
+        -- (BBB:StandaloneStatusText, nil on every other install).
         collection[#collection + 1] = closed and ("|cffff8000" .. closed .. "|r")
-            or ("|cff20ff20" .. BBB.LocaleLabel("AH_TAB_STATE_OK",
-                "collection is on for this realm") .. "|r")
+            or ("|cff20ff20" .. (self:StandaloneStatusText()
+                or BBB.LocaleLabel("AH_TAB_STATE_OK", "collection is on for this realm"))
+                .. "|r")
 
         -- THE CAPTURE LEDGER: counters and ages, and nothing else. Every optional
         -- segment this command had was scanner-gated or price-gated, so on Retail —
@@ -4472,12 +4641,14 @@ function BBB:OnSlashCommand(input)
 
         -- On a scan-capable flavor, whether anything was ever stored is the question
         -- this command exists to answer, and it was answerable only by reading
-        -- SavedVariables off disk: GetLastScanAt had zero callers. Gated on
-        -- ScanCollectionAllowed, not the capability alone: a client whose consent is
-        -- off never sends a query, so "last scan: never" there implied the scanner
-        -- had run and found nothing. A corrupt exports entry makes the reader itself
-        -- throw, and this handler is not wrapped, so the whole line would vanish.
-        if self.GetLastScanAt and self:ScanCollectionAllowed() then
+        -- SavedVariables off disk: GetLastScanAt had zero callers. Gated on the
+        -- scan-permission seam (ScanSweepAllowed), not the capability alone: a client
+        -- whose lane is shut never sends a query, so "last scan: never" there implied
+        -- the scanner had run and found nothing. A standalone install's lane is open,
+        -- and GetLastScanAt reads its own store there. A corrupt exports entry makes
+        -- the reader itself throw, and this handler is not wrapped, so the whole line
+        -- would vanish.
+        if self.GetLastScanAt and self:ScanSweepAllowed() then
             -- A modern-auction-house realm has no legacy scan lane at all
             -- (Scanner.lua speaks only QueryAuctionItems), so "last scan: never"
             -- there would imply the scanner ran and found nothing.
@@ -4855,8 +5026,15 @@ function BBB:OnSlashCommand(input)
                     -- refused one that the app delivers prices would promise a
                     -- delivery its own closed axis is holding shut, so that rung
                     -- keeps the bare form and leaves the fix to the verdict above.
+                    --
+                    -- THROUGH THE SCAN-PERMISSION SEAM (Bridge.lua `ScanSweepAllowed`),
+                    -- the gate every sweep entry asks: consent on an install the app
+                    -- has granted, or an install running without the desktop app,
+                    -- whose own sweep prices the realm just the same. Asking consent
+                    -- alone told a standalone player nothing about the one source
+                    -- they have.
                     local earnable = scannable and self.StartScan
-                        and self:MarketCollectionConsented()
+                        and self.ScanSweepAllowed and self:ScanSweepAllowed()
                     local none
                     if earnable then
                         -- The player's own sweep prices the realm the moment it
@@ -5169,12 +5347,12 @@ function BBB:OnSlashCommand(input)
         if BBB.IS_CLASSIC and self.StartScan
             and scannerPref then
             -- No claim about a background crawl: the automatic scan needs
-            -- capability AND consent (ScanCollectionAllowed), so it runs on neither
-            -- plain Era nor any client before the desktop consent flow lands —
-            -- which is every new install. "Without waiting for" describes what the
-            -- player is asking for and stays true wherever the row is offered; the
-            -- two do not stack in any case, since a manual start is refused while
-            -- an automatic sweep is live.
+            -- capability AND the scan-permission seam (ScanSweepAllowed: consent, or
+            -- an install no helper has ever written to), so it runs on neither plain
+            -- Era nor an install whose helper has not synced its policy yet. "Without
+            -- waiting for" describes what the player is asking for and stays true
+            -- wherever the row is offered; the two do not stack in any case, since a
+            -- manual start is refused while an automatic sweep is live.
             commands[#commands + 1] = { "scan", BBB.LocaleLabel("CMD_HELP_MEANING_SCAN",
                 "scan this auction house now, without waiting for the automatic scan") }
             -- Advertised only where a scan lane exists, matching the handler above.

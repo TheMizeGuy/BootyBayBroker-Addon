@@ -4,8 +4,9 @@
 -- WHAT LIVES HERE: the store and its shape, the eight-kind admission gate, the
 -- observation seen-set, the overflow policy, the store's own identity and the
 -- `ledgerStoresUploadedThrough` reclamation keyed by it, the capture-floor
--- reconciliation, the retention pass, and the
--- previous account generation's rows the views still read. WHAT DOES
+-- reconciliation, the retention pass, the
+-- previous account generation's rows the views still read, and standalone mode's
+-- local store, which no helper reads (see "Standalone mode" below). WHAT DOES
 -- NOT: the producers. The mail-invoice sweep, the auction post/cancel/buy
 -- adapters, the vendor bag diff, the mail send and the craft observer are their own
 -- stories and reach this file only through BBB:RecordLedgerObservation. That split
@@ -114,6 +115,12 @@ if BBB.LEDGER_ENABLED == nil then BBB.LEDGER_ENABLED = true end
 -- structural ceiling below is what a hand-edited override cannot cross.
 BBB.LEDGER_QUEUE_MAX = BBB.LEDGER_QUEUE_MAX or 500
 
+-- Standalone mode's local store cap (see "Standalone mode" below). The player's own
+-- history and the only copy there is, so it is never evicted to make room: at the cap
+-- a new row is refused and counted, and the Ledger section's footer says so. Rows
+-- leave it by age (BBB.LEDGER_RETAIN_DAYS) or by the player's own press, nothing else.
+BBB.LEDGER_LOCAL_MAX = BBB.LEDGER_LOCAL_MAX or 1000
+
 -- The seen-set cap. Above BBB.OWNED_AUCTIONS_MAX (500) on purpose, so a seller at
 -- the listing cap cannot evict inside one mailbox cycle and re-mint a sale the
 -- server has already booked.
@@ -121,7 +128,9 @@ BBB.LEDGER_SEEN_OBSERVATIONS_MAX = BBB.LEDGER_SEEN_OBSERVATIONS_MAX or 600
 
 -- How long an ALREADY-ACKNOWLEDGED row is kept. Rows nobody acknowledged are never
 -- pruned by age: durable history lives on the website, and a row that never reached
--- it is the only copy there is.
+-- it is the only copy there is. Standalone mode's local store, which nothing ever
+-- acknowledges, keeps EVERY row this long (see "Standalone mode"): there the window
+-- is the ledger's own rule, not an upload's.
 BBB.LEDGER_RETAIN_DAYS = BBB.LEDGER_RETAIN_DAYS or 90
 
 -- ── Structural ceilings (file-local, deliberately) ──────────────────────────
@@ -132,6 +141,17 @@ BBB.LEDGER_RETAIN_DAYS = BBB.LEDGER_RETAIN_DAYS or 90
 -- effective cap; nothing may lift it past these.
 local MAX_LEDGER_ROWS = 1000
 local MAX_LEDGER_SEEN_OBSERVATIONS = 600
+
+-- The local store's ceiling, the same thousand rows the views were measured against:
+-- `BBB:LedgerSummary` unpacks every row it holds on each paint, and a store that only
+-- ever grows is the one place a larger ceiling would be reached.
+local MAX_LEDGER_LOCAL_ROWS = 1000
+
+-- The mail sales a full local store refused and is still waiting to record, one
+-- pre-image each (`noteRefusedInvoice`). Past one modern inbox's worth of mail
+-- (BBB.MAIL_MAX_MAILS), so every invoice a sweep can see fits with room to spare for
+-- the ones whose mail left without a sweep seeing it go.
+local MAX_LEDGER_LOCAL_REFUSED = 128
 
 -- Keyed rows the store may hold. The helper's reader bounds each interning table —
 -- `chars`, `names` and `keys` alike — at 512 entries, and `keys` holds one entry per
@@ -638,6 +658,80 @@ local function characterDb()
     return db
 end
 
+-- ── Standalone mode: the store the helper never reads ───────────────────────
+--
+-- An install no desktop app has ever written (owner 2026-09-29: every in-game feature
+-- works without the desktop app) has no collection generation, and the store below is
+-- scoped to one: it is the store the helper drains, so it neither writes nor reads a
+-- row without one. Design decision 18 says this file writes always, so such an install
+-- records into a SECOND store of its own, `BootyBayBrokerCharDB.localLedger`, which
+-- nothing uploads.
+--
+-- STANDALONE is Bridge.lua's definition (`BBB:IsStandalone`): the policy is unwritten
+-- (`BBB:CollectionPolicyUnwritten()`) AND `db.global.appDataPolicySequenceFloor` is
+-- absent, so no helper has ever written this install. A hand-replaced install — the
+-- floor set, the shipped placeholder loaded and refused as unsequenced — is NOT
+-- standalone and keeps this lane shut with every other one.
+--
+-- THE HELPER'S READER NEVER SELECTS IT. The one reader of this file is
+-- `desktop/src-tauri/src/savedvars.rs` `parse_character_db_cursor` (reached through
+-- `read_character_stores` -> `read_character_store` -> `parse_character_store`), and
+-- its match takes exactly two fields of the `BootyBayBrokerCharDB` table,
+-- `Some("ledger")` and `Some("professions")`, and skips every other one whole
+-- (`_ => value.skip_value()?`). `localLedger` is a SIBLING of `ledger`, never a field
+-- inside it, so the reader skips it before it parses a cell. `test_ledger.lua` reads
+-- that match off the Rust source and fails the day it names this key.
+--
+-- THE PLAYER'S OWN HISTORY, billed like the other player-written stores (Constants.lua's
+-- local-first block): the SavedVariables budget never evicts it, and a write past its
+-- cap is REFUSED and counted — the Ledger section's footer says so in a sentence. Two
+-- rules remove rows, and both are the ledger's own rather than the budget's: AGE, the
+-- generation store's BBB.LEDGER_RETAIN_DAYS window applied to every row here (nothing
+-- here is ever acknowledged, so the window alone decides; `maintainLocal`), and the
+-- PLAYER'S PRESS, the Ledger footer's clear (`BBB:LedgerLocalClear`). Without them a
+-- full store refused every row for good and nothing the player could do made room.
+-- A refused MAIL SALE is the one refusal that can come back: its invoice stays readable
+-- while the mail sits unread, so the store keeps its pre-image in `refusedInvoices`
+-- rather than in the seen-set, the next mailbox sweep offers it again, and once room
+-- is made it is recorded (`noteRefusedInvoice`).
+-- When a desktop app later connects, new rows go to the generation store and this one
+-- stays readable as history, under the same window: never merged into a store the
+-- helper drains, and never uploaded.
+--
+-- The rows are the generation store's rows, cell for cell (`packRow`, `unpackRow`), so
+-- the views read both through one arithmetic. What the local store does NOT carry is
+-- everything that exists for the upload: no generation, no identity, no watermark, no
+-- capture floor, no market.
+local LOCAL_LEDGER_KEY = "localLedger"
+
+-- The local store's own shape stamp: a store a newer build wrote is refused rather
+-- than written over (the CraftQueue.lua and VendorHistory.lua rule).
+local LOCAL_LEDGER_SHAPE = 1
+
+-- Is this install running standalone? Bridge.lua's `BBB:IsStandalone` is the one
+-- definition, read through `guardedSelf` because a raising predicate would cost the
+-- producer its row.
+local function standalone(self)
+    return guardedSelf(self, "IsStandalone") == true
+end
+
+-- PEEK at the local store without creating it, strict about every table a reader
+-- walks for `peekStore`'s reason. `bookkeeping` asks for the seen-set too, which the
+-- producers' reads walk and the views do not.
+local function peekLocal(bookkeeping)
+    if not laneEnabled() then return nil end
+    local db = _G[LEDGER_SV_GLOBAL]
+    if type(db) ~= "table" then return nil end
+    local store = db[LOCAL_LEDGER_KEY]
+    if type(store) ~= "table" or store.v ~= LOCAL_LEDGER_SHAPE then return nil end
+    if type(store.rows) ~= "table" or type(store.keys) ~= "table" then return nil end
+    if type(store.chars) ~= "table" or type(store.names) ~= "table" then return nil end
+    if bookkeeping and (type(store.seen) ~= "table" or type(store.seenOrder) ~= "table") then
+        return nil
+    end
+    return store
+end
+
 -- PEEK at the store without creating or rescoping anything: the existing sub-table,
 -- but only when it is a table AND already scoped to the CURRENT account generation.
 -- Every read-side consumer goes through here, so observing the ledger never CREATES
@@ -648,10 +742,20 @@ end
 -- hook or a frame's OnShow takes the surface down. A corrupt store reads as an
 -- EMPTY one — the fail-closed read posture — and the write path decides separately
 -- whether it can heal (bookkeeping) or must refuse (evidence).
+--
+-- In standalone mode the LOCAL store answers in its place, and the second value says
+-- so: the producers' reads (the seen-set, a buyer invoice already booked) are about
+-- the store their rows land in, and only the upload's own reads (the drain, the
+-- acknowledgement) must tell the two apart.
 local function peekStore(self)
     if not laneEnabled() then return nil end
     local generation = self:CollectionGeneration()
-    if not generation then return nil end
+    if not generation then
+        if not standalone(self) then return nil end
+        local held = peekLocal(true)
+        if held == nil then return nil end
+        return held, true
+    end
     local db = _G[LEDGER_SV_GLOBAL]
     if type(db) ~= "table" then return nil end
     local store = db.ledger
@@ -660,7 +764,7 @@ local function peekStore(self)
     if type(store.rows) ~= "table" or type(store.keys) ~= "table" then return nil end
     if type(store.chars) ~= "table" or type(store.names) ~= "table" then return nil end
     if type(store.seen) ~= "table" or type(store.seenOrder) ~= "table" then return nil end
-    return store
+    return store, false
 end
 
 -- Release the store's normal WoW Forever market once the client positively reports
@@ -1526,6 +1630,93 @@ local function rememberObservation(store, preImage, at)
     if type(store.retired) == "table" then store.retired[preImage] = nil end
 end
 
+-- ── Refused invoices (standalone mode's local store only) ───────────────────
+--
+-- `store.refusedInvoices` names the mail sales a FULL local store refused, each
+-- against the server-clock second a sweep last offered it. Kept OUT of the seen-set on
+-- purpose: Mail.lua's `resolveInvoiceIdentities` reads every seen pre-image as booked
+-- and never queues it again, so remembering a refused sale there (what this store
+-- first did) left it unrecorded for good once retention or the player's clear made
+-- room. Here `BBB:LedgerObservationSeen` answers false for it, the next sweep re-mints
+-- the same pre-image (the lowest unused ordinal of its tuple and bucket) and offers it
+-- again, and a repeat refusal re-stamps the one entry, so the refusal counts once
+-- however many sweeps see it. The count the footer and the Dashboard read is this
+-- set's size plus `refused`, the rows lost for good (`refusedRowCount`). The one way
+-- a sale counts twice: a mail whose coarse `daysLeft` reads a bucket off on a later
+-- sweep re-mints a different pre-image (the drift adoption covers seen ones only), and
+-- holds two entries until the older one leaves.
+--
+-- An entry leaves three ways: the sale is recorded (`forgetRefusal` at the admission,
+-- or `retireLocalCopies` when a desktop app's store books it); its mail leaves the
+-- inbox unrecorded (`BBB:RetireLedgerObservation`, which turns it into a lost row);
+-- or retention (`maintainLocal`), which drops an entry no sweep has offered for the
+-- window, whose mail is long gone. Bounded by MAX_LEDGER_LOCAL_REFUSED; past it the
+-- entry offered longest ago becomes a lost row. Created on the first refusal and
+-- dropped when it empties, so a store that never filled carries no table for it.
+
+-- Drop `preImage` from the refused set, and answer whether it was there.
+local function forgetRefusal(store, preImage)
+    local held = store.refusedInvoices
+    if type(held) ~= "table" or held[preImage] == nil then return false end
+    held[preImage] = nil
+    if next(held) == nil then store.refusedInvoices = nil end
+    return true
+end
+
+-- How many refused sales are still waiting: the entries a reader can trust, a string
+-- pre-image against a readable stamp.
+local function refusedInvoiceCount(store)
+    local held = store.refusedInvoices
+    if type(held) ~= "table" then return 0 end
+    local count = 0
+    for preImage, at in pairs(held) do
+        if type(preImage) == "string" and validSafeInteger(at) then count = count + 1 end
+    end
+    return count
+end
+
+-- Every row the local store could not keep: the sales still waiting to be offered
+-- again, and the rows lost for good.
+local function refusedRowCount(store)
+    local lost = tonumber(store.refused)
+    if not validSafeInteger(lost) then lost = 0 end
+    return lost + refusedInvoiceCount(store)
+end
+
+-- Remember that the full store refused the sale `preImage` at `at`. Past the bound the
+-- entry offered longest ago gives way and counts as a row lost for good, so the count
+-- never shrinks for want of room; an entry no reader could trust gives way first, and
+-- uncounted, since it was never counted.
+local function noteRefusedInvoice(store, preImage, at)
+    local held = store.refusedInvoices
+    if type(held) ~= "table" then
+        held = {}
+        store.refusedInvoices = held
+    end
+    if held[preImage] ~= nil then
+        held[preImage] = at
+        return
+    end
+    local count, oldest, oldestAt = 0, nil, nil
+    for key, stamp in pairs(held) do
+        if type(key) ~= "string" or not validSafeInteger(stamp) then
+            held[key] = nil
+        else
+            count = count + 1
+            -- Ties broken by the pre-image, so which entry gives way never depends on
+            -- the table's iteration order.
+            if oldestAt == nil or stamp < oldestAt or (stamp == oldestAt and key < oldest) then
+                oldest, oldestAt = key, stamp
+            end
+        end
+    end
+    if count >= MAX_LEDGER_LOCAL_REFUSED and oldest ~= nil then
+        held[oldest] = nil
+        bumpCounter(store, "refused")
+    end
+    held[preImage] = at
+end
+
 -- ── Retired observations ────────────────────────────────────────────────────
 --
 -- `store.retired` names the seen pre-images whose MAIL HAS LEFT the inbox: Mail.lua's
@@ -1566,7 +1757,14 @@ end
 function BBB:RetireLedgerObservation(preImage)
     if type(preImage) ~= "string" then return false end
     local store = peekStore(self)
-    if not store or store.seen[preImage] == nil then return false end
+    if not store then return false end
+    if store.seen[preImage] == nil then
+        -- A sale the full local store refused, whose mail has now left the inbox
+        -- unrecorded: it can never be offered again, so it stops waiting and counts as a
+        -- row lost for good, which the store's own room-making spends.
+        if forgetRefusal(store, preImage) then bumpCounter(store, "refused") end
+        return false
+    end
     if type(store.retired) ~= "table" then store.retired = {} end
     local count = pruneRetired(store)
     if store.retired[preImage] then return true end
@@ -1925,6 +2123,151 @@ local function admitRow(store, row, keyed, floor)
     return true
 end
 
+-- ── Standalone mode's writes ────────────────────────────────────────────────
+
+local function localCap()
+    local cap = BBB.StoredBound(BBB.LEDGER_LOCAL_MAX, 1000)
+    if cap > MAX_LEDGER_LOCAL_ROWS then cap = MAX_LEDGER_LOCAL_ROWS end
+    if cap < 1 then cap = 1 end
+    return cap
+end
+
+-- The writable local store, created on its first row. The two corruption postures
+-- are `ledgerStore`'s, for its reasons: the ordinal, the rows and the keys are the
+-- evidence and fail CLOSED; the interning tables, the seen-set, the refused set and
+-- the refusal count heal at use. A store a newer build wrote is refused rather than
+-- written over.
+local function localStore()
+    local db = characterDb()
+    local store = db[LOCAL_LEDGER_KEY]
+    if store == nil then
+        store = {
+            v = LOCAL_LEDGER_SHAPE, nextOrdinal = 1, refused = 0,
+            rows = {}, keys = {}, chars = {}, names = {}, seen = {}, seenOrder = {},
+        }
+        db[LOCAL_LEDGER_KEY] = store
+        return store
+    end
+    if type(store) ~= "table" or store.v ~= LOCAL_LEDGER_SHAPE then return nil end
+    if not validSafeInteger(store.nextOrdinal) then return nil end
+    if type(store.rows) ~= "table" or type(store.keys) ~= "table" then return nil end
+    if type(store.chars) ~= "table" then store.chars = {} end
+    if type(store.names) ~= "table" then store.names = {} end
+    if type(store.seen) ~= "table" then
+        store.seen = {}
+        store.retired = nil
+    end
+    if type(store.seenOrder) ~= "table" then store.seenOrder = {} end
+    if store.refusedInvoices ~= nil and type(store.refusedInvoices) ~= "table" then
+        store.refusedInvoices = nil
+    end
+    healCounter(store, "refused")
+    return store
+end
+
+-- The local store's retention: every row older than BBB.LEDGER_RETAIN_DAYS leaves, the
+-- window the generation store's `maintain` applies to an acknowledged row. Nothing here
+-- is ever acknowledged — no helper reads this store — so the age alone decides, and it
+-- is the one way a row leaves this store without the player's own press. A row whose
+-- stamp this build cannot read has no age and stays. Rate-limited like `maintain`'s
+-- walk, on its own session clock, because it walks every row. It runs before each
+-- admission and before every view read of this store (`readLocal`), so the order in
+-- which a surface reads never decides what it shows.
+--
+-- A pass that frees room SPENDS the count of rows lost for good, the rule
+-- VendorHistory.lua's clear states for its own full history: the store records again,
+-- so "N more rows could not be recorded because the ledger is full" would no longer be
+-- true of them. The refused sales still waiting in the mailbox stay counted, because
+-- they are still unrecorded until the next sweep offers them again (see "Refused
+-- invoices"); the same window drops an entry no sweep has offered for that long.
+local localRetentionAt = nil
+
+-- Drop the refused-set entries offered before `cutoff`, and any a reader cannot trust.
+local function pruneRefusedInvoices(store, cutoff)
+    local held = store.refusedInvoices
+    if type(held) ~= "table" then return end
+    for preImage, at in pairs(held) do
+        if type(preImage) ~= "string" or not validSafeInteger(at) or at < cutoff then
+            held[preImage] = nil
+        end
+    end
+    if next(held) == nil then store.refusedInvoices = nil end
+end
+
+local function maintainLocal(self, store)
+    local now = addonClock(self)
+    if not now then return end
+    if localRetentionAt and now - localRetentionAt < LEDGER_RETENTION_INTERVAL then return end
+    localRetentionAt = now
+    local retain = BBB.StoredBound(BBB.LEDGER_RETAIN_DAYS, 90)
+    if retain < 1 then retain = 1 end
+    local cutoff = now - retain * DAY_SECONDS
+    pruneRefusedInvoices(store, cutoff)
+    local kept, removed = {}, 0
+    for i = 1, #store.rows do
+        local row = store.rows[i]
+        local ordinal = type(row) == "table" and row[1] or nil
+        local at = type(row) == "table" and row[2] or nil
+        if validSafeInteger(at) and at < cutoff then
+            if validSafeInteger(ordinal) then store.keys[ordinal] = nil end
+            removed = removed + 1
+        else
+            kept[#kept + 1] = row
+        end
+    end
+    if removed == 0 then return end
+    rowsRemoved = rowsRemoved + removed
+    store.rows = kept
+    store.refused = 0
+end
+
+-- The local store for a READ, its age window applied first; nil where there is none,
+-- and never created. Every view read of this store runs the window before it reads
+-- (here, or `BBB:LedgerRows` after `peekStore`): when only the state read ran it, the
+-- Dashboard's ledger block summed the store BEFORE its state read pruned it, painted a
+-- profit from rows that no longer existed, and nothing asked for a repaint. The pass
+-- is rate-limited, so a paint that reads twice walks the rows once. `bookkeeping` is
+-- `peekLocal`'s.
+local function readLocal(self, bookkeeping)
+    local held = peekLocal(bookkeeping)
+    if held then maintainLocal(self, held) end
+    return held
+end
+
+-- Admit one row to the local store, or refuse it. NEVER an eviction: these rows are
+-- the only copy there is, so a full store refuses the newcomer and counts it, and the
+-- Ledger section's footer says how many it could not keep (and offers the player's
+-- own clear). A cap lowered under the rows already held refuses too, rather than
+-- trimming them. A refused mail sale (`preImage`, stamped `at`) waits in the refused
+-- set to be offered again; any other row happened once and is lost for good.
+local function admitLocalRow(store, row, preImage, at)
+    if #store.rows >= localCap() then
+        if preImage ~= nil then
+            noteRefusedInvoice(store, preImage, at)
+        else
+            bumpCounter(store, "refused")
+        end
+        return false
+    end
+    store.rows[#store.rows + 1] = row
+    return true
+end
+
+-- A sale the local store booked while the install ran standalone, observed AGAIN under
+-- a generation once a desktop app connected: its mail was still unread, and the new
+-- store's empty seen-set books it afresh — rightly, since that copy is the one that may
+-- drain. Summing both would count one sale twice on the in-game Ledger and Dashboard,
+-- so the local copy leaves, exactly as a rotation's history copy does
+-- (`retireDuplicates`). Nothing crosses between the stores: the generation's copy was
+-- observed on its own. A sale the full local store refused and the new store has now
+-- booked is recorded, so it stops waiting there too.
+local function retireLocalCopies(preImage)
+    local held = peekLocal(false)
+    if held == nil then return end
+    retireDuplicates(held, preImage)
+    forgetRefusal(held, preImage)
+end
+
 -- ── The one admission chokepoint ────────────────────────────────────────────
 --
 -- Every ledger row enters SavedVariables through here and nowhere else. The
@@ -1932,7 +2275,8 @@ end
 -- WHETHER a write is admissible at all, and it refuses in one order on every
 -- install: the closed kind set FIRST (a wire-contract fact, not a consent outcome),
 -- then the basis that kind may carry, then the per-kind shape, then a usable clock,
--- then a readable generation-scoped store, then the caps.
+-- then a readable store (the generation-scoped one, or standalone mode's local one),
+-- then the caps.
 --
 -- Public in the StoreOwnedAuctions naming tradition: the store is SavedVariables,
 -- readable by anything on the machine already, so a method hides nothing an upvalue
@@ -1995,11 +2339,23 @@ function BBB:RecordLedgerObservation(kind, details)
         now = math.floor(now)
     end
 
-    local store = ledgerStore(self)
+    -- The store the row lands in: the generation's, which the helper drains; in
+    -- standalone mode the local one, which nothing reads but the views (see
+    -- "Standalone mode"); and otherwise none at all.
+    local store, isLocal = nil, false
+    if self:CollectionGeneration() then
+        store = ledgerStore(self)
+    elseif laneEnabled() and standalone(self) then
+        store, isLocal = localStore(), true
+    end
     if not store then return false, "store_unreadable" end
     local character = playerName()
     if not character then return false, "store_unreadable" end
-    maintain(self, store)
+    -- The maintenance pass is the upload's bookkeeping — an acknowledgement, a
+    -- capture floor, an acknowledged row's retention — and the local store has none of
+    -- it but the age window, which runs before the admission so a row that aged out
+    -- makes room for this one.
+    if isLocal then maintainLocal(self, store) else maintain(self, store) end
 
     local charIdx = intern(store.chars, character, MAX_LEDGER_CHARACTERS)
     if not charIdx then return false, "store_unreadable" end
@@ -2018,15 +2374,29 @@ function BBB:RecordLedgerObservation(kind, details)
     cells.basisCode = LEDGER_BASIS_CODES[basis]
     cells.charIdx = charIdx
     cells.nameIdx = nameIdx
-    if not admitRow(store, { ordinal, now, packRow(cells) }, keyed, captureFloor(self)) then
-        return false, "overflow"
+    local row = { ordinal, now, packRow(cells) }
+    local admitted
+    if isLocal then
+        -- A refused sale is NOT remembered as seen, which would read as booked and
+        -- never be offered again (see "Refused invoices"): the next sweep offers it
+        -- again, and the refused set counts it once however often it is refused.
+        admitted = admitLocalRow(store, row, keyed and preImage or nil, now)
+    else
+        admitted = admitRow(store, row, keyed, captureFloor(self))
     end
+    if not admitted then return false, "overflow" end
     if keyed then
         -- AFTER the admission, so a newcomer the caps refused cannot cost the copy
         -- it would have replaced.
         retireDuplicates(store, preImage)
         store.keys[ordinal] = preImage
         rememberObservation(store, preImage, now)
+        if isLocal then
+            -- A sale a full store refused earlier, recorded now that it has room.
+            forgetRefusal(store, preImage)
+        else
+            retireLocalCopies(preImage)
+        end
     end
     store.nextOrdinal = ordinal + 1
     -- An open Dashboard redraws its money on the next debounce (UI/ViewDashboard.lua),
@@ -2048,7 +2418,8 @@ end
 -- occurrence ordinals of a mail's own expiry bucket first and, for a mail still
 -- unmatched, of the bucket either side (once a previous sweep exists, only a
 -- pre-image that sweep saw held), adopting the STORED pre-image on a hit, so a
--- drifting `daysLeft` cannot re-key an entry the store already holds.
+-- drifting `daysLeft` cannot re-key an entry the store already holds. A sale the full
+-- local store refused is not seen: the sweep offers it again (see "Refused invoices").
 --
 -- It settles a pending capture-floor advance before it answers (see
 -- `reconcileCaptureFloor`): the sweep asks this before its first write, and matching
@@ -2056,9 +2427,10 @@ end
 -- O(1) once the floor is applied.
 function BBB:LedgerObservationSeen(preImage)
     if type(preImage) ~= "string" then return false end
-    local store = peekStore(self)
+    local store, isLocal = peekStore(self)
     if not store or type(store.seen) ~= "table" then return false end
-    reconcileCaptureFloor(self, store)
+    -- A capture floor is a grant's, and the local store was never granted anything.
+    if not isLocal then reconcileCaptureFloor(self, store) end
     return store.seen[preImage] ~= nil
 end
 
@@ -2068,10 +2440,13 @@ end
 -- `limit`. It is the full-fidelity read — the frozen cells, the pre-image, the
 -- market, `uploaded` — that the producers' suites check their rows against; the
 -- in-game views read `BBB:LedgerSummary`, which also folds in the previous era's.
+-- In standalone mode the current store is the local one (`peekStore`), read after its
+-- age window (`readLocal`'s reason).
 function BBB:LedgerRows(filter)
     local out = {}
-    local store = peekStore(self)
+    local store, isLocal = peekStore(self)
     if not store then return out end
+    if isLocal then maintainLocal(self, store) end
     if type(filter) ~= "table" then filter = nil end
     local limit = filter and tonumber(filter.limit) or nil
     local floor = captureFloor(self)
@@ -2391,20 +2766,35 @@ function BBB:LedgerSummary(filter)
         sales = 0, purchases = 0, fees = 0, net = 0,
         classes = {}, items = {}, itemsByKey = {}, characters = {},
     }
-    -- EVERY row this file holds, the previous era's first: they are older, and a
-    -- rotation ends the drain, not the player's own history (see `priorList`).
+    -- EVERY row this file holds, in the order the eras ran: standalone mode's local
+    -- history first (rows recorded before any desktop app connected), then the
+    -- previous era's, then this one's. A rotation ends the drain, not the player's own
+    -- history (see `priorList`), and a connection ends standalone mode, not the rows it
+    -- recorded. Each row resolves through the interning tables of the store that holds
+    -- it, so a held row carries its store beside it. The local history is read after
+    -- its age window (`readLocal`), so no total sums a row the next read prunes.
+    local held, from = {}, {}
+    local function hold(store, rows)
+        for i = 1, #rows do
+            held[#held + 1] = rows[i]
+            from[#held] = store
+        end
+    end
+    local localHeld = readLocal(self, false)
+    if localHeld then hold(localHeld, localHeld.rows) end
     local store = readableStore(self)
-    if not store then return out end
-    local held = {}
-    local prior = priorList(store)
-    for i = 1, (prior and #prior or 0) do held[#held + 1] = prior[i] end
-    for i = 1, #store.rows do held[#held + 1] = store.rows[i] end
+    if store then
+        local prior = priorList(store)
+        if prior then hold(store, prior) end
+        hold(store, store.rows)
+    end
+    if #held == 0 then return out end
 
     local itemOrder, charNet, charOrder = {}, {}, {}
     local newestAt = nil
 
     for i = 1, #held do
-        local record = unpackRow(store, held[i])
+        local record = unpackRow(from[i], held[i])
         if record then
             out.storedRows = out.storedRows + 1
             local row = summaryRow(record)
@@ -2508,8 +2898,10 @@ end
 function BBB:LedgerDrainSet()
     local out = {}
     if not syncAllowed(self) then return out end
-    local store = peekStore(self)
-    if not store then return out end
+    local store, isLocal = peekStore(self)
+    -- Standalone mode's store is never drained, whatever a policy says: the helper's
+    -- reader never selects it (see "Standalone mode").
+    if not store or isLocal then return out end
     local watermark = tonumber(store.uploadedThru) or 0
     local floor = captureFloor(self)
     for i = 1, #store.rows do
@@ -2524,14 +2916,31 @@ end
 -- The store's own state, for the Ledger footer, `/bbb tasks` and the suite. It
 -- carries counts and switches and NOTHING a market number could hide in.
 --
--- This is the one READ that runs the maintenance pass, and deliberately: the
--- capture-floor reconciliation has to happen on the first store touch after a
--- floor advance, and a player who has just granted the lane is far more likely to
--- open a surface than to sell something. It never CREATES the store — an install
--- that has recorded nothing still answers zeros.
+-- This is the one READ that runs the generation store's maintenance pass, and
+-- deliberately: the capture-floor reconciliation has to happen on the first store
+-- touch after a floor advance, and a player who has just granted the lane is far more
+-- likely to open a surface than to sell something. It never CREATES the store — an
+-- install that has recorded nothing still answers zeros.
+--
+-- IN STANDALONE MODE it describes the LOCAL store (`standalone` true): `rows` and
+-- `capacity` are that store's, nothing is ever uploaded or dropped to make room (a row
+-- leaves after `retainDays`, or by the player's clear), and `localRefused` counts the
+-- rows a full store could not keep: the mail sales still waiting to be offered again,
+-- each once, and the rows lost for good (`refusedRowCount`). Otherwise it describes
+-- the generation store as it always has, and `localRows` counts the history
+-- standalone mode left behind, which shares neither that store's cap nor its drain.
+-- The local store's age window runs here in both modes, as it does on every view
+-- read of that store (`readLocal`).
 function BBB:LedgerState()
-    local store = peekStore(self)
-    if store then maintain(self, store) end
+    local store, isLocal = peekStore(self)
+    if store and not isLocal then maintain(self, store) end
+    local isStandalone = standalone(self)
+    local localHeld = readLocal(self, false)
+    local localRows, localRefused = 0, 0
+    if localHeld then
+        localRows = #localHeld.rows
+        localRefused = refusedRowCount(localHeld)
+    end
     -- The previous era's rows count toward what this file KEEPS (they share its
     -- cap) and toward nothing about this era's drain. A store still scoped to an
     -- era the helper has rotated away from is all history until the next row.
@@ -2544,7 +2953,11 @@ function BBB:LedgerState()
     end
     local rows, keyed, seen = prior, 0, 0
     local uploadedThru, overflowSent, overflowLost = 0, 0, 0
-    if store then
+    if store and isLocal then
+        rows = #store.rows
+        keyed = keyedRowCount(store)
+        seen = #store.seenOrder
+    elseif store then
         rows = rows + #store.rows
         keyed = keyedRowCount(store)
         seen = #store.seenOrder
@@ -2561,11 +2974,106 @@ function BBB:LedgerState()
         overflowSent = overflowSent,
         overflowLost = overflowLost,
         unkeyable = tonumber(self.ledgerUnkeyableObservations) or 0,
-        capacity = queueCap(),
+        capacity = isStandalone and localCap() or queueCap(),
         seenCapacity = seenCap(),
         retainDays = BBB.StoredBound(BBB.LEDGER_RETAIN_DAYS, 90),
         enabled = laneEnabled(),
         consent = syncAllowed(self),
         captureFloor = captureFloor(self),
+        standalone = isStandalone,
+        localRows = localRows,
+        localCapacity = localCap(),
+        localRefused = localRefused,
     }
+end
+
+--- Where a new ledger row lands right now: "generation" (the store scoped to the
+--- desktop app's collection generation, which the helper drains), "local" (standalone
+--- mode's store, which nothing reads but the views), or nil where none would take it —
+--- recording switched off in the addon, or a helper-written install whose policy is
+--- not loaded (a hand-replaced AppData.lua). The Dashboard reads it to tell a ledger
+--- that records from one that cannot.
+function BBB:LedgerDestination()
+    if not laneEnabled() then return nil end
+    if self:CollectionGeneration() then return "generation" end
+    if standalone(self) then return "local" end
+    return nil
+end
+
+-- ── Standalone mode's clear: the player's own press ─────────────────────────
+--
+-- The one way a player makes room in the local store before its rows age out (see
+-- "Standalone mode"), on VendorHistory.lua's `VendorHistoryClear` pattern: the Ledger
+-- section's footer offers it beside the full-store sentence, behind a two-press
+-- confirmation, and it forgets the rows older than the range on screen (every row
+-- under "Everything kept"). It is the player's press, never the addon's: the budget
+-- does not evict these rows, and nothing here runs on its own.
+--
+-- The LOCAL store only, in either mode: the generation store's rows belong to the
+-- upload and leave it only by acknowledgement and retention.
+
+--- How many local rows `LedgerLocalClear(before)` would forget: the ones recorded
+--- before `before` (epoch seconds), or every row for nil. A row this build cannot
+--- date has no age, so only the full clear counts (and takes) it. Counted after the
+--- age window (`readLocal`), so the press never counts a row the window removes.
+function BBB:LedgerLocalClearCount(before)
+    local store = readLocal(self, false)
+    if store == nil then return 0 end
+    if before == nil then return #store.rows end
+    local cutoff = tonumber(before)
+    if cutoff == nil or cutoff ~= cutoff then return 0 end
+    local count = 0
+    for i = 1, #store.rows do
+        local row = store.rows[i]
+        local at = type(row) == "table" and row[2] or nil
+        if validSafeInteger(at) and at < cutoff then count = count + 1 end
+    end
+    return count
+end
+
+--- Forget local rows: the ones recorded before `before` (epoch seconds), keeping
+--- every later one, or all of them for nil. A full store records again once this
+--- makes room, so the count of rows it lost for good is spent; the names only the
+--- forgotten rows used are given up (`compactNames`, or a fresh table when nothing is
+--- kept). The seen-set stays, so an invoice still unread in the mailbox is not booked
+--- again, and so does the refused set, so a sale the full store refused stays counted
+--- until the next sweep offers it again and records it. The ordinal goes on counting.
+--- Answers true and how many were forgotten, or false where there is no local store
+--- to clear.
+function BBB:LedgerLocalClear(before)
+    local store = peekLocal(false)
+    if store == nil then return false end
+    local cutoff = nil
+    if before ~= nil then
+        cutoff = tonumber(before)
+        if cutoff == nil or cutoff ~= cutoff then return false end
+    end
+    local kept, removed = {}, 0
+    for i = 1, #store.rows do
+        local row = store.rows[i]
+        local ordinal = type(row) == "table" and row[1] or nil
+        local at = type(row) == "table" and row[2] or nil
+        if cutoff == nil or (validSafeInteger(at) and at < cutoff) then
+            if ordinal ~= nil and ordinal == ordinal then store.keys[ordinal] = nil end
+            removed = removed + 1
+        else
+            kept[#kept + 1] = row
+        end
+    end
+    if removed == 0 and cutoff ~= nil then return true, 0 end
+    rowsRemoved = rowsRemoved + removed
+    store.rows = kept
+    store.refused = 0
+    if #kept == 0 then
+        store.keys, store.names, store.chars = {}, {}, {}
+    else
+        compactNames(store)
+    end
+    if type(self.NotifyDashboardLedger) == "function" then
+        pcall(self.NotifyDashboardLedger, self)
+    end
+    if type(self.NotifyLedgerView) == "function" then
+        pcall(self.NotifyLedgerView, self)
+    end
+    return true, removed
 end

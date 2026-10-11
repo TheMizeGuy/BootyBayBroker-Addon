@@ -795,6 +795,15 @@ local STATE_TEXT = {
             return label("UI_STATE_ERROR_BECAUSE", "The addon could not read what it needed.")
         end,
         next = function()
+            -- A standalone install (Bridge.lua `BBB:IsStandalone`) has no app to sync from.
+            local fn = BBB.IsStandalone
+            if type(fn) == "function" then
+                local ok, standalone = pcall(fn, BBB)
+                if ok and standalone == true then
+                    return label("UI_STATE_ERROR_NEXT_STANDALONE",
+                        "Type /reload to read it again.")
+                end
+            end
             return label("UI_STATE_ERROR_NEXT", "Sync from the app, then /reload.")
         end,
     },

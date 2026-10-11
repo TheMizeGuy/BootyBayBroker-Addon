@@ -1004,9 +1004,10 @@ end
 
 -- Is the SCAN lane shut — i.e. would StartScan refuse this client outright? The
 -- three predicates are Scanner.lua's own refusal gates in its own order
--- (legacyAuctionClient, then region + ScanCollectionAllowed, which is
--- MarketCollectionConsented AND IsScanUploadSupported), so the button below cannot
--- offer an action the scanner would decline.
+-- (legacyAuctionClient, then region + ScanSweepAllowed, the scan-permission seam:
+-- MarketCollectionConsented AND IsScanUploadSupported, or an install running without
+-- the desktop app on that same capability), so the button below cannot offer an
+-- action the scanner would decline.
 --
 -- Deliberately NOT the whole of BBB:ScanStatusText. That ladder's last rung is the
 -- automatic crawl's switch, which is a PREFERENCE and not a closed lane: a manual
@@ -1017,8 +1018,15 @@ end
 -- in either predicate took the whole body with it rather than shutting the button.
 local function scanLaneShut()
     if not grants(BBB.IsAuctionHouseScannable, true) then return true end
-    if not grants(BBB.ScanCollectionAllowed, true) then return true end
+    if not grants(BBB.ScanSweepAllowed, true) then return true end
     return false
+end
+
+-- Is this install running WITHOUT the desktop app (Bridge.lua `IsStandalone`)? Read
+-- through `grants` like every other cross-file predicate here, and absent means no: a
+-- file set without the accessor is one that predates the mode.
+local function standalone()
+    return grants(BBB.IsStandalone, false)
 end
 
 -- A NEUTRAL auction house (Booty Bay, Gadgetzan, Everlook) is a small market of its
@@ -1072,7 +1080,7 @@ local function scanStatusText()
 end
 
 local function lastScanLine()
-    if not (BBB.GetLastScanAt and grants(BBB.ScanCollectionAllowed, false)) then
+    if not (BBB.GetLastScanAt and grants(BBB.ScanSweepAllowed, false)) then
         return nil
     end
     -- A modern-auction-house realm has no legacy scan lane at all, so "last saved
@@ -1169,7 +1177,17 @@ local function verdictLine()
     --
     -- Read ONCE into a local, because the badge's arm and the substitution below are
     -- the same question and scanLaneShut() calls two client predicates to answer it.
-    local shutLane = (not closed) and scanLaneShut()
+    --
+    -- Except on a STANDALONE install with no scan lane at all (plain Era, Hardcore, a
+    -- region with no lane — `IsScanUploadSupported` false): the game version shuts that
+    -- lane for good, and with no desktop app there is no collection to be shut out of,
+    -- so the verdict is the standalone sentence for that client (Core's
+    -- `StandaloneStatusText`: "nothing is shared"), the one /bbb status prints. The band
+    -- under it keeps the scan lane's own cause, as it does wherever the verdict is
+    -- another sentence, and the greyed Scan now its reason.
+    local standaloneWithoutLane = standalone()
+        and not grants(BBB.IsScanUploadSupported, false)
+    local shutLane = (not closed) and not standaloneWithoutLane and scanLaneShut()
     verdictBadgeState = closed and "danger" or (shutLane and "warn" or "ok")
     if shutLane then
         closed = scanStatusText()
@@ -1186,7 +1204,22 @@ local function verdictLine()
         end
     end
     if closed then return "|cffff8000" .. closed .. "|r" end
+    -- The green arm on an install running without the desktop app names what runs
+    -- there — the player's own scans, nothing shared — rather than a collection that
+    -- does not happen. Core's promoted sentence, the one /bbb status renders.
+    local own = standalone() and formatterAnswer(BBB.StandaloneStatusText, "string")
+    if own then return "|cff20ff20" .. own .. "|r" end
     return "|cff20ff20" .. label("AH_TAB_STATE_OK", "collection is on for this realm") .. "|r"
+end
+
+-- The panel's one pointer at the site, under the verdict, when nothing is consented: the
+-- plain address, on every install, standalone ones included. A standalone variant that
+-- said what the app ADDS ("adds delivered market prices") was shown on every Auction
+-- House visit, which the compliance dossier's "No addon advertisements" row does not
+-- cover, so the owner ruled for the plain address (2026-10-10).
+local function appSourceLine()
+    if not nothingConsented() then return nil end
+    return label("AH_TAB_APP_SOURCE", "the desktop app is at bootybaybroker.com")
 end
 
 -- The diagnostic identity, and the panel's last line. UNLABELLED and dimmed: "key"
@@ -1308,7 +1341,7 @@ local function autoscanLine()
     -- progress section. Same qualifier /bbb autoscan prints for the same state,
     -- so the two surfaces say one thing — which is why the token "nothing is
     -- scanned" is shared verbatim and not reworded here.
-    if enabled and not grants(BBB.ScanCollectionAllowed, true) then
+    if enabled and not grants(BBB.ScanSweepAllowed, true) then
         line = line .. label("AH_TAB_AUTOSCAN_IDLE", " — nothing is scanned yet")
     end
     return line
@@ -1421,9 +1454,7 @@ local function statusLines()
     -- have, with no pointer anywhere to where it comes from. It is where to GET the app, the panel's one pointer at
     -- the site, and only in those states. Constraint-safe by construction: it names
     -- no price.
-    add(block(verdictLine(),
-        nothingConsented() and label("AH_TAB_APP_SOURCE",
-            "the desktop app is at bootybaybroker.com") or nil))
+    add(block(verdictLine(), appSourceLine()))
     -- The scanner's record and the TWO switches the player holds, as one block: what
     -- was last saved, whether the automatic scan is armed, and whether the tooltip
     -- line a delivery would draw is showing. The two switches belong together because
@@ -3048,6 +3079,40 @@ local function onTabClicked(clicked)
     scheduleRefresh(p)
 end
 
+-- The hook's body runs under a pcall because it is a cross-addon boundary: a raise
+-- must not reach Blizzard's AuctionFrameTab_OnClick call frame. But a pcall whose
+-- answer is dropped is a tab that stopped working with nothing anywhere to say so,
+-- so a raise is NAMED, once per session, with the line and the budget every other
+-- contained fault in this addon uses: Collectors.lua's DispatchEvent and Mail.lua's
+-- mailbox frame print `CMD_FAULT_LISTENER` under `BBB._eventListenerFaults`, keyed by
+-- what was hooked and which handler ran. A body that raises on every click is still
+-- one line in the chat frame.
+local TAB_CLICK_HOOK = "AuctionFrameTab_OnClick"
+local TAB_CLICK_HANDLER = "onTabClicked"
+-- The budget for a session whose Collectors.lua never published its own.
+local tabClickFaults = {}
+
+local function reportTabClickFault(err)
+    local faults = type(BBB._eventListenerFaults) == "table" and BBB._eventListenerFaults
+        or tabClickFaults
+    local key = TAB_CLICK_HOOK .. "/" .. TAB_CLICK_HANDLER
+    if faults[key] then return end
+    faults[key] = true
+    if type(BBB.Print) ~= "function" or type(BBB.FormatLabel) ~= "function" then return end
+    -- pcall'd as well: this runs inside the hook, and a report that raised would undo
+    -- the containment it exists to explain.
+    pcall(function()
+        BBB:Print(BBB.FormatLabel("CMD_FAULT_LISTENER", "%s listener %s failed: %s",
+            TAB_CLICK_HOOK, TAB_CLICK_HANDLER, tostring(err))
+            .. label("CMD_FAULT_REPORT", " — please report it at bootybaybroker.com."))
+    end)
+end
+
+local function runTabClick(clicked)
+    local ok, err = pcall(onTabClicked, clicked)
+    if not ok then reportTabClickFault(err) end
+end
+
 -- The x offset our tab takes off the previous tab's right edge: the rhythm the row is
 -- ACTUALLY drawn at, read off the two tabs before ours (the same reading
 -- UI/AHDock.lua's `tabRowGap` takes of the modern row). Blizzard anchors each of its
@@ -3233,7 +3298,8 @@ local function ensureTab(deferred)
         -- observes is the dead tab again, one build step later. pcall the body —
         -- this is a cross-addon boundary, and an error raised here would propagate
         -- into Blizzard's own AuctionFrameTab_OnClick call frame. The scanner's
-        -- QueryAuctionItems hook is pcall'd for the same reason.
+        -- QueryAuctionItems hook is pcall'd for the same reason. `runTabClick` is
+        -- that pcall, and it names a raise once per session rather than dropping it.
         --
         -- And pcall the INSTALL, which is a separate protection: the body's pcall
         -- covers a click, this covers hooksecurefunc itself refusing the call. The
@@ -3242,10 +3308,7 @@ local function ensureTab(deferred)
         -- visible, click-live fourth tab with no hook behind it — Blizzard's index-4
         -- fall-through then blanks the auction house, permanently, because the
         -- cooperation check above returns on every later visit.
-        local hooked = pcall(_G.hooksecurefunc, "AuctionFrameTab_OnClick",
-            function(clicked)
-                pcall(onTabClicked, clicked)
-            end)
+        local hooked = pcall(_G.hooksecurefunc, "AuctionFrameTab_OnClick", runTabClick)
         if not hooked then
             -- The panel-failure path's stand-down verbatim, for the same reasons: the
             -- button off screen, the panel's global hidden if it came up, and the

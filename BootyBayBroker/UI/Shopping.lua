@@ -7169,3 +7169,13 @@ local function ensureListener()
 end
 
 ensureListener()
+
+-- The `/bbb verify` row. `shopping` is a read-only surface in the action registry's
+-- family table (Actions.lua) and this file is what carries it, so its row is
+-- registered here, at load: a client whose TOC lists this file reads the surface
+-- available, and one that does not keeps `not_loaded`. It is the SURFACE's row only;
+-- every purchase this surface offers still runs through the `buy` family's adapter.
+-- pcall'd because the registry raises on a second registration.
+if type(BBB.RegisterReadOnlySurface) == "function" then
+    pcall(BBB.RegisterReadOnlySurface, BBB, "shopping")
+end

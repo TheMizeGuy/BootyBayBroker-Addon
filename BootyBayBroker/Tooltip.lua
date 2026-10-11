@@ -1307,9 +1307,15 @@ function BBB:InitTooltip()
         nameOnly[#nameOnly + 1] = _G.ShoppingTooltip2
         nameOnly[#nameOnly + 1] = _G.ItemRefShoppingTooltip1
         nameOnly[#nameOnly + 1] = _G.ItemRefShoppingTooltip2
+        -- THE TYPE at every depth, never the truthiness: `EmbeddedItemTooltip` is an
+        -- ordinary global another addon can replace, and `embedded and
+        -- embedded.ItemTooltip` reaches the index for every truthy value, where it
+        -- raises and costs every hook below it. A table root does not make the
+        -- parentKey under it a table either.
         local embedded = _G.EmbeddedItemTooltip
-        embedded = embedded and embedded.ItemTooltip and embedded.ItemTooltip.Tooltip
-        nameOnly[#nameOnly + 1] = embedded
+        local embeddedItem = type(embedded) == "table" and embedded.ItemTooltip or nil
+        nameOnly[#nameOnly + 1] = type(embeddedItem) == "table" and embeddedItem.Tooltip
+            or nil
         for _, frame in ipairs(nameOnly) do
             if type(frame) == "table" and frame.HookScript and frame.GetItem then
                 frame:HookScript("OnTooltipSetItem", onTooltipName_Legacy)

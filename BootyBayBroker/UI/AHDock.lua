@@ -481,7 +481,9 @@ local SCAN_TEXT = {
     end,
     -- The flush rule, in the one voice every save-now surface uses (Core's
     -- `BBB:SyncHintText`, the tail of the chat capture line). It names the reload and
-    -- not where a scan goes after it (owner 2026-09-25).
+    -- not where a scan goes after it (owner 2026-09-25), and on an install running
+    -- without the desktop app it names no sync at all: Core answers the standalone
+    -- sentence there, so this line follows it with no branch of its own.
     hint = function()
         local text = ask("SyncHintText")
         if type(text) == "string" then return text end
@@ -530,10 +532,11 @@ function UI.ScanSurfaceText(id)
     return text
 end
 
--- Is the scan lane OPEN on this client and this install? The same pair the lane opens
--- on (`ReplicateScan.lua`'s `beginVisit`), asked through the accessors rather than
--- re-derived, and answered as the two sentences the lane itself prints so the greyed
--- button and `/bbb scan` cannot come to disagree about why.
+-- Is the scan lane OPEN on this client and this install? The same seam the lane opens
+-- on (`ReplicateScan.lua`'s `beginVisit`: `ScanSweepAllowed`, which also opens the lane
+-- on an install running without the desktop app), asked through the accessors rather
+-- than re-derived, and answered as the two sentences the lane itself prints so the
+-- greyed button and `/bbb scan` cannot come to disagree about why.
 --
 -- Returns nil when the lane is open, and otherwise the (key, fallback) pair naming the
 -- refusal.
@@ -543,10 +546,12 @@ local function scanLaneShut()
         return "STATUS_SCAN_UNSUPPORTED",
             "auction scan sharing is not available for this game version or region"
     end
-    if ask("ScanCollectionAllowed", region) ~= true then
+    if ask("ScanSweepAllowed", region) ~= true then
         -- WHICH closed state, as `Core.lua`'s `ScanStatusText` asks it: an AppData.lua
         -- carrying no policy at all (an addon manager's clean copy) closes the lane while
         -- the app is signed in, so "sign in" would be advice the player cannot act on.
+        -- Only an install the helper HAS written to reaches it: one no helper has ever
+        -- written to is standalone, and the seam above has already opened its lane.
         if ask("CollectionPolicyUnwritten") == true then
             return "STATUS_POLICY_UNWRITTEN",
                 "the desktop app has not written its settings to this install yet (an addon"

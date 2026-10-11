@@ -50,10 +50,13 @@
 -- each banked row is handed to the seam's own packer (`BBB.ScanRecords.newPacker`), so
 -- the text on disk is `Scanner.lua`'s format written early, never a second one.
 --
--- It is also not a second consent surface. `BBB:ScanCollectionAllowed(region)` — the
--- conjunction of `MarketCollectionConsented()` and `IsScanUploadSupported(region)` —
--- is the same gate the legacy lane opens on, asked when the visit opens and asked
--- again at the write.
+-- It is also not a second consent surface. `BBB:ScanSweepAllowed(region)` — the
+-- conjunction of `MarketCollectionConsented()` and `IsScanUploadSupported(region)`, or
+-- an install running without the desktop app on that same capability
+-- (`BBB:IsStandalone`) — is the same seam the legacy lane opens on, asked when the
+-- visit opens and asked again at the write. Which store the write lands in is
+-- `StoreExport`'s decision, not this lane's: a standalone visit's summary goes to the
+-- local store the helper never reads, and the export receives nothing.
 --
 -- ── The shape of one visit ──────────────────────────────────────────────────
 --
@@ -623,8 +626,9 @@ local function settle(stopReason, complete)
     -- revocation reaches the game through `AppData.lua` at a `/reload`, so it cannot
     -- land inside one visit today — but this is the line between a consented
     -- observation and an unconsented one, and a gate that must never widen does not
-    -- rest on a check made a minute earlier in another function.
-    if not BBB:ScanCollectionAllowed(region) then
+    -- rest on a check made a minute earlier in another function. The same seam the
+    -- visit opened on; `StoreExport` then keeps a standalone visit out of the export.
+    if not BBB:ScanSweepAllowed(region) then
         if record then record.stopReason = "no-consent" end
         BBB.ScanRecords.settleEmpty(current.manual)
         return
@@ -1232,12 +1236,13 @@ end
 -- table or nil.
 local function beginVisit(manual)
     if not replicateLaneSupported() then return nil end
-    -- CAPABILITY AND CONSENT, before anything reaches the wire, and the SAME pair the
-    -- legacy lane opens on: `ScanCollectionAllowed` is
-    -- `MarketCollectionConsented() and IsScanUploadSupported(region)`. An install
-    -- that has not consented, or a region with no lane for this edition (Forever and
-    -- MoP are both US and EU only, decisions D3 and IsScanUploadSupported's `mists`
-    -- arm), asks the server for nothing at all.
+    -- CAPABILITY AND CONSENT, before anything reaches the wire, through the SAME seam
+    -- the legacy lane opens on: `ScanSweepAllowed` is
+    -- `MarketCollectionConsented() and IsScanUploadSupported(region)`, or a standalone
+    -- install (no helper has ever written here) on that same capability. An install
+    -- that has neither, or a region with no lane for this edition (Forever and MoP are
+    -- both US and EU only, decisions D3 and IsScanUploadSupported's `mists` arm), asks
+    -- the server for nothing at all.
     local region = BBB:GetUploadRegionKey()
     -- THE RULESET CHECKPOINT (Bridge.lua `ConfirmRulesetKey`), asked whatever the gate
     -- below answers. An auction house opening is a moment the player is standing in
@@ -1256,7 +1261,7 @@ local function beginVisit(manual)
         region = BBB:GetUploadRegionKey()
         if region and not BBB:ConfirmRulesetKey(region) then region = nil end
     end
-    if not region or not BBB:ScanCollectionAllowed(region) then
+    if not region or not BBB:ScanSweepAllowed(region) then
         if manual then
             if not region and type(BBB.ForeverRulesetUnreadable) == "function"
                 and BBB:ForeverRulesetUnreadable() then
@@ -1565,8 +1570,8 @@ end
 -- ── Wiring ──────────────────────────────────────────────────────────────────
 
 -- Reached from `Scanner.lua`'s `InitScanner`, which Core wires at PLAYER_LOGIN under
--- `ScanCollectionAllowed` — the same gate this lane's own visits open on, so the two
--- cannot come to disagree about whether the install collects.
+-- `ScanSweepAllowed` — the same seam this lane's own visits open on, so the two
+-- cannot come to disagree about whether the install sweeps.
 --
 -- INERT ON EVERY OTHER CLIENT. Not "registered and then refusing": nothing is
 -- registered, no frame is created, no state is touched. A client whose house is not

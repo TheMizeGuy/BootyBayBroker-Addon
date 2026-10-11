@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction House companion. Supported realms get tooltip prices in game. SoD scans remain audit-only; Era and Hardcore uploads stay disabled (local gold and item-name capture only).
 ## Author: mize
-## Version: 0.35.3
+## Version: 0.36.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick

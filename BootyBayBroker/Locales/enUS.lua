@@ -4416,6 +4416,116 @@ L["CMD_DASHBOARD_ITEMS_NOT_HERE"] = "items: not priced at this auction house."
 L["CMD_DASHBOARD_ITEMS_UNREADABLE"] = "items: could not be read."
 L["CMD_DASHBOARD_GOLD_UNREADABLE"] = "gold: could not be read."
 
+-- Standalone mode (ledger, dashboard)
+--
+-- An install no desktop app has ever written runs on its own (owner 2026-09-29): its
+-- ledger records into a store on this computer that nothing uploads (Ledger.lua
+-- "Standalone mode"), so the Dashboard shows the profit it recorded, and the
+-- "recorded once the desktop app is connected" sentences above now read only on an
+-- install the desktop app did write whose settings file is not loaded. "the desktop
+-- app" is the BootyBayBroker desktop app, as everywhere in this file, and none of
+-- these says where data goes or sends the player anywhere.
+--
+-- The Ledger section's footer, in standalone mode. Lowercase, like the footer's other
+-- sentences. The count of the rows kept, against the store's cap, and the number of
+-- days a row is kept for (nothing is ever removed from this store to make room: a row
+-- leaves after that many days, or when the player clears it); how many more a full
+-- store could not keep; the line that stands where the transaction-lane line stands
+-- with the app, saying the addon runs on its own and shares nothing; and, once a
+-- desktop app is connected, how many rows recorded before then are still kept beside
+-- the new ones. Each count reads in its own number.
+L["UI_LEDGER_FOOTER_LOCAL_KEPT_ONE"] = "%d row of %d kept on this computer; a row is"
+    .. " dropped after %d days, never to make room."
+L["UI_LEDGER_FOOTER_LOCAL_KEPT_MANY"] = "%d rows of %d kept on this computer; a row is"
+    .. " dropped after %d days, never to make room."
+L["UI_LEDGER_FOOTER_LOCAL_FULL_ONE"] = "%d more row could not be recorded because the"
+    .. " ledger on this computer is full."
+L["UI_LEDGER_FOOTER_LOCAL_FULL_MANY"] = "%d more rows could not be recorded because the"
+    .. " ledger on this computer is full."
+L["UI_LEDGER_FOOTER_STANDALONE"] = "running without the desktop app: transactions are"
+    .. " recorded on this computer, and nothing is shared."
+L["UI_LEDGER_FOOTER_LOCAL_HISTORY_ONE"] = "%d row recorded before the desktop app was"
+    .. " connected stays on this computer."
+L["UI_LEDGER_FOOTER_LOCAL_HISTORY_MANY"] = "%d rows recorded before the desktop app was"
+    .. " connected stay on this computer."
+-- The Dashboard's "Prices and sync" card: the value beside its "Desktop app" line
+-- name (UI_DASH_STATUS_APP) where the addon runs on its own — the desktop app is not
+-- in use on this install, which "not connected" made sound like a fault. Lowercase,
+-- like "not connected", and about as short: it shares one line with its name.
+L["UI_DASH_STATUS_STANDALONE"] = "not in use"
+-- The Ledger section's clear press, the full local store's one action (Ledger.lua
+-- `LedgerLocalClear`), on the Vendor history's clear press (VENDOR_CLEAR_*): shown
+-- under the footer's "could not be recorded because the ledger on this computer is
+-- full" sentence, it forgets the rows older than the range chosen on the chip row and
+-- keeps the ones listed, or every row under "Everything kept" (UI_LEDGER_RANGE_ALL).
+-- Its caption names that scope and the count; the second press names the count again;
+-- greyed, it says why. Title Case like the Vendor press, as a button; "row" is the
+-- footer's own word for one recorded transaction.
+L["UI_LEDGER_LOCAL_CLEAR_OLDER_ONE"] = "Clear 1 older row"
+L["UI_LEDGER_LOCAL_CLEAR_OLDER"] = "Clear %d older rows"
+L["UI_LEDGER_LOCAL_CLEAR_ALL_ONE"] = "Clear the 1 row"
+L["UI_LEDGER_LOCAL_CLEAR_ALL"] = "Clear all %d rows"
+L["UI_LEDGER_LOCAL_CLEAR_AGAIN"] = "Press again to clear %d"
+L["UI_LEDGER_LOCAL_CLEAR_NONE_OLDER"] = "No older rows"
+L["UI_LEDGER_LOCAL_CLEAR_NONE_WHY"] = "Every row kept is inside this range. Choose a"
+    .. " shorter range to clear the older ones."
+L["UI_LEDGER_LOCAL_CLEAR_TIP"] = "Clears the rows older than the range chosen above and"
+    .. " keeps the ones listed. With Everything kept chosen, it clears them all."
+-- The Dashboard's Profit tile, after its "%d sold · %d bought" (UI_DASH_KPI_TRADES)
+-- and joined to it with " · ", when the character playing runs standalone and its
+-- full local ledger has refused rows: the figure stands, and leaves out this many
+-- transactions. Lowercase, like the trades text; it shares the tile's three small lines.
+L["UI_DASH_LEDGER_FULL_ONE"] = "%d trade not recorded: the ledger is full"
+L["UI_DASH_LEDGER_FULL_MANY"] = "%d trades not recorded: the ledger is full"
+-- Standalone mode (scanning, status)
+--
+-- An install the desktop app has never written to runs on its own (Bridge.lua
+-- `IsStandalone`, owner 2026-09-29): it scans for the player's own prices and shares
+-- nothing. These are its sentences. None of them says where a player's data would go
+-- or sends them to the website to set anything up (owner 2026-09-25); naming the
+-- desktop app as the source of DELIVERED prices is the AH_TAB_APP_SOURCE precedent.
+--
+-- STATUS_STANDALONE* is the GREEN verdict /bbb status and the auction panel render in
+-- place of "collection is on for this realm" (Core.lua `StandaloneStatusText`), one
+-- per what the client can do: a client whose own sweeps price it, Retail (never
+-- scanned, so its prices arrive only through the app), and a client with no scan lane
+-- at all. Under that verdict the panel keeps the plain AH_TAB_APP_SOURCE address (owner
+-- 2026-10-10: a line saying what the app adds read as a promotion). CMD_CHAR_STANDALONE and CMD_BMAH_STANDALONE replace the
+-- unwritten-policy wait on /bbb characters and /bbb bmah: no sync is coming, and the
+-- lanes are the app's. They say the data is RECORDED only when the app is in use, never
+-- that it is "shared with" the app: a standalone install captures none of it (no policy,
+-- so neither the character nor the market lane opens), and "shared" names a recipient
+-- the data never reaches.
+L["STATUS_STANDALONE"] = "running without the desktop app: prices come from your own scans, and nothing is shared"
+L["STATUS_STANDALONE_RETAIL"] = "running without the desktop app: nothing is shared, and Retail prices arrive only through the desktop app"
+L["STATUS_STANDALONE_NO_SCAN"] = "running without the desktop app: nothing is shared"
+L["CMD_CHAR_STANDALONE"] = "characters are recorded only when the desktop app is in use, and this install runs without it."
+L["CMD_BMAH_STANDALONE"] = "Black Market data is recorded only when the desktop app is in use, and this install runs without it."
+-- The two "waiting on the app" sentences spec 2026-10-09 § 7.4 names, for an install
+-- with no app to wait on. CMD_TASKS_NONE_STANDALONE replaces CMD_TASKS_NONE on
+-- /bbb tasks, /bbb tasks ack and the Tasks section (lowercase, no closing stop, like
+-- its twin): task lists still come only from the desktop app, and the player's own
+-- lists are already in those three sections, named by their nav-rail words
+-- (UI_NAV_SHOPPING, UI_NAV_AUCTIONING, UI_NAV_CRAFTING). The section's reason row holds
+-- two lines at the smallest window, so a translation stays about as short as this one
+-- (test_ui_tasks.lua holds every locale to it). UI_STATE_ERROR_NEXT_STANDALONE
+-- replaces UI_STATE_ERROR_NEXT, a section's "That could not be read" next step, which
+-- told the player to sync from an app this install does not have.
+L["CMD_TASKS_NONE_STANDALONE"] = "no task list is on this device — the desktop app delivers"
+    .. " them; your own lists are in Shopping, Auctioning and Crafting"
+L["UI_STATE_ERROR_NEXT_STANDALONE"] = "Type /reload to read it again."
+-- The scanner's chat after a sweep on an install running without the desktop app,
+-- which syncs nothing. SCANMSG_SAVE_HINT_STANDALONE replaces SCANMSG_SYNC_HINT (Core.lua
+-- `SyncHintText`) wherever that sentence stands — the tail of the capture line, the AH
+-- dock's scan hint, the character and Black Market read-outs — with the same flush
+-- rule and no upload: "it" is what was just captured. A whole sentence with its
+-- period, like its twin. SCANMSG_UNRESOLVED_IDENTITY_STANDALONE replaces
+-- SCANMSG_UNRESOLVED_IDENTITY, which said "for upload", when a sweep's realm or faction
+-- cannot be read: the sweep's own prices are not kept either.
+L["SCANMSG_SAVE_HINT_STANDALONE"] = "/reload or log out to keep it."
+L["SCANMSG_UNRESOLVED_IDENTITY_STANDALONE"] = "scan finished — %s captured, but this"
+    .. " character's realm or faction could not be resolved, so nothing was saved."
+
 
 -- ── Key binding (addon/Bindings.xml) ────────────────────────────────────────
 --

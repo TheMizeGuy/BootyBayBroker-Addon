@@ -1354,6 +1354,19 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
     if type(state) ~= "table" then return end
     local status = state.status
     if status == "none" then
+        -- `/bbb tasks`'s own sentence (Bridge.lua `PrintWorkflowTasks`), standalone
+        -- variant included: Bridge.lua's `BBB:IsStandalone`, feature-detected.
+        local standalone = false
+        if type(self.IsStandalone) == "function" then
+            local ok, answer = pcall(self.IsStandalone, self)
+            standalone = ok and answer == true
+        end
+        if standalone then
+            self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE",
+                "no task list is on this device — the desktop app delivers them; your own"
+                .. " lists are in Shopping, Auctioning and Crafting"))
+            return
+        end
         self:Print(BBB.LocaleLabel("CMD_TASKS_NONE",
             "no task list is on this device — /reload after the desktop app"
             .. " delivers one"))

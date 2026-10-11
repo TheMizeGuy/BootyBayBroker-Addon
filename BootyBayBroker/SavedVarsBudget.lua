@@ -58,7 +58,13 @@
 --      per-character roll-ups and item snapshots (`global.dashboard.rollup` and
 --      `.items`, one packed string per character, rebuilt at that character's next
 --      login), then the remembered post terms per market (`global.auctioningTerms`,
---      oldest market first), which the next post writes again.
+--      oldest market first), which the next post writes again;
+--   7. a STANDALONE install's own sweep summaries (`global.localScanPrices`, Scanner.lua's
+--      LOCAL_SCAN_STORE, at most four markets), oldest sweep first, under the same
+--      saves-a-slot rule. The same class as the scan exports above — a scan writes one
+--      again — and last because it is the only copy there is: nothing of it was ever
+--      uploaded. Recorded as a scan, by its market and its banked count, so the login
+--      line names the market to scan again.
 -- Then it STOPS. Characters (beyond that one re-creatable reading), locations, the Black
 -- Market, workflow receipts, the post lane's own bookkeeping (`global.ahActions`: its
 -- unresolved attempts and each task revision's running total of listed units, bounded
@@ -409,7 +415,22 @@ local function ladder(root, locale)
     table.sort(terms, byStampThenKey)
     for _, entry in ipairs(terms) do caches[#caches + 1] = entry end
 
-    for _, rung in ipairs({ foreign, flat, packed, own, mail, caches }) do
+    -- Rung 7: a standalone install's sweep summaries, by each market's own `scannedAt`,
+    -- oldest first. Shape "summary": no row array, only the count its sweep banked.
+    local summaries = {}
+    local held = rawget(global, "localScanPrices")
+    if type(held) == "table" then
+        for key, envelope in next, held do
+            if type(envelope) == "table" then
+                summaries[#summaries + 1] = { parent = held, key = key, kind = "export",
+                    shape = "summary", stamp = sweepStamp(envelope),
+                    rows = exportRows(envelope, true) }
+            end
+        end
+    end
+    table.sort(summaries, byStampThenKey)
+
+    for _, rung in ipairs({ foreign, flat, packed, own, mail, caches, summaries }) do
         for _, entry in ipairs(rung) do rungs[#rungs + 1] = entry end
     end
     return rungs
@@ -491,7 +512,7 @@ local function plan(root, safe)
     local result = { before = distinct, literals = distinct, drops = {} }
     if distinct <= safe then return result end
     for _, entry in ipairs(ladder(root, clientLocale())) do
-        if entry.kind == "mail" or entry.kind == "cache" then
+        if entry.kind == "mail" or entry.kind == "cache" or entry.shape == "summary" then
             -- Taken only where it saves a slot (the rung's own rule, header above), and
             -- measured BEFORE it is committed: an entry that is kept must leave the
             -- tally describing the file exactly as it will be written.

@@ -48,7 +48,9 @@
 --      end was dropped, the retention window, the consent state — fail-closed when
 --      the desktop has never told the addon about the lane — and the three
 --      capability faults. A ledger that silently lost a sale is worse than one that
---      says it did.
+--      says it did. In standalone mode (Ledger.lua), where the rows live in a local
+--      store nothing uploads, the footer says that instead, and how many rows a
+--      full local store could not keep.
 --
 --   5. THE SECTION IS LAID OUT FROM WHAT IT MEASURES (the in-game UI overhaul, spec
 --      2026-09-22 section 3.11). It used to be hand-placed on theme-step offsets: a
@@ -362,6 +364,87 @@ local function laneOffText()
     return label("UI_LEDGER_FOOTER_LANE_OFF",
         "transaction recording is switched off in the addon, so nothing new is"
         .. " being written.")
+end
+
+-- STANDALONE MODE's footer (Ledger.lua "Standalone mode"): no desktop app has ever
+-- written this install, so the rows live in a local store that nothing uploads. Its
+-- own count, because nothing in it is ever acknowledged — EVERY row there leaves after
+-- the retention window, where the sentence above speaks only of acknowledged ones —
+-- and nothing in it is dropped to make room; its own refusal, because a full local
+-- store never makes room on its own (the player's clear below it does); and its own
+-- consent line, because there is no lane to turn on and no app to turn it on in.
+local function localKeptText(rows, capacity, days)
+    if rows == 1 then
+        return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_ONE",
+            "%d row of %d kept on this computer; a row is dropped after %d days, never to"
+            .. " make room.", rows, capacity, days)
+    end
+    return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_MANY",
+        "%d rows of %d kept on this computer; a row is dropped after %d days, never to"
+        .. " make room.", rows, capacity, days)
+end
+
+local function localFullText(count)
+    if count == 1 then
+        return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_ONE",
+            "%d more row could not be recorded because the ledger on this computer is"
+            .. " full.", count)
+    end
+    return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_MANY",
+        "%d more rows could not be recorded because the ledger on this computer is"
+        .. " full.", count)
+end
+
+local function standaloneText()
+    return label("UI_LEDGER_FOOTER_STANDALONE",
+        "running without the desktop app: transactions are recorded on this computer,"
+        .. " and nothing is shared.")
+end
+
+-- Once a desktop app connects, what standalone mode recorded stays as history beside
+-- the store the app drains, and the retention line says how much of it there is.
+local function localHistoryText(rows)
+    if rows == 1 then
+        return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_HISTORY_ONE",
+            "%d row recorded before the desktop app was connected stays on this computer.",
+            rows)
+    end
+    return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_HISTORY_MANY",
+        "%d rows recorded before the desktop app was connected stay on this computer.",
+        rows)
+end
+
+-- The full local store's one action (Ledger.lua `BBB:LedgerLocalClear`), on the
+-- Vendor history's clear press: it forgets the rows older than the range on screen and
+-- keeps the ones listed, or every row under "Everything kept", and its caption names
+-- that scope and the count.
+local function clearOlderOneText()
+    return label("UI_LEDGER_LOCAL_CLEAR_OLDER_ONE", "Clear 1 older row")
+end
+local function clearOlderText(count)
+    return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_OLDER", "Clear %d older rows", count)
+end
+local function clearAllOneText()
+    return label("UI_LEDGER_LOCAL_CLEAR_ALL_ONE", "Clear the 1 row")
+end
+local function clearAllText(count)
+    return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_ALL", "Clear all %d rows", count)
+end
+local function clearAgainText(count)
+    return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_AGAIN", "Press again to clear %d", count)
+end
+local function clearNoneOlderText()
+    return label("UI_LEDGER_LOCAL_CLEAR_NONE_OLDER", "No older rows")
+end
+local function clearNoneWhyText()
+    return label("UI_LEDGER_LOCAL_CLEAR_NONE_WHY",
+        "Every row kept is inside this range. Choose a shorter range to clear the older"
+        .. " ones.")
+end
+local function clearTipText()
+    return label("UI_LEDGER_LOCAL_CLEAR_TIP",
+        "Clears the rows older than the range chosen above and keeps the ones listed."
+        .. " With Everything kept chosen, it clears them all.")
 end
 
 -- The three capability faults spec 06 §9.11 names, each with its own sentence.
@@ -1219,6 +1302,134 @@ local function paintHint()
     return true
 end
 
+-- ── The full local store's clear press ──────────────────────────────────────
+--
+-- Offered where the footer says a full local store could not keep a row, and nowhere
+-- else: it is that sentence's one action. Two presses, the Vendor history's rule: the
+-- first arms with the count on screen, the second clears exactly the rows that count
+-- named, and anything else — a range, the section hiding — stands it down. The second
+-- press counts only once "Press again" has been on screen a moment and not for long:
+-- a double-click is one intent, not two, and a press long after the arming is a new
+-- first press.
+local CLEAR_CONFIRM_MIN_SECONDS = 0.4
+local CLEAR_CONFIRM_MAX_SECONDS = 10
+local CLEAR_MIN_WIDTH = 150
+local CLEAR_MAX_WIDTH = 300
+local CLEAR_PAD = 12
+
+-- The client's frame clock, or nil where it has none.
+local function frameNow()
+    local fn = _G.GetTime
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn)
+    if ok and type(value) == "number" and value == value then return value end
+    return nil
+end
+
+local function localClearCount(before)
+    if type(BBB.LedgerLocalClearCount) ~= "function" then return 0 end
+    local ok, count = pcall(BBB.LedgerLocalClearCount, BBB, before)
+    if ok and type(count) == "number" then return count end
+    return 0
+end
+
+-- The press's words, which may carry a count: a resolver through the button's own
+-- `SetWords` (UI/Widgets.lua), so they reach the screen through the one text sink and
+-- are resolved again on every Refresh, and the press sized to them.
+local function countedCaption(button, words)
+    if type(button) ~= "table" then return end
+    call(button, "SetWords", words)
+    local region = button.caption
+    local need = region ~= nil and textWidth(region) or 0
+    local width = math.max(CLEAR_MIN_WIDTH, math.min(CLEAR_MAX_WIDTH,
+        math.ceil(need + 2 * CLEAR_PAD)))
+    call(button, "SetWidth", width)
+    if region ~= nil then call(region, "SetWidth", width - 4) end
+end
+
+-- Whether the press is offered: standalone mode, a full store that has refused a row,
+-- and a row to clear.
+local function clearOffered(state)
+    if type(state) ~= "table" or not state.standalone then return false end
+    if (tonumber(state.localRefused) or 0) <= 0 then return false end
+    return localClearCount(nil) > 0
+end
+
+local function paintClear()
+    local row = view.clearRow
+    local clear = row and row.clear
+    if clear == nil then return false end
+    local offered = clearOffered(view.state)
+    local wasShown = row._offered == true
+    row._offered = offered
+    if not offered then
+        view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
+        call(row, "Hide")
+        return wasShown
+    end
+    call(row, "Show")
+    local before = view.since
+    local count = localClearCount(before)
+    view.clearScope = { before = before }
+    if view.clearArmed then return not wasShown end
+    if count == 0 then
+        countedCaption(clear, clearNoneOlderText)
+        call(clear, "SetReason", "UI_LEDGER_LOCAL_CLEAR_NONE_WHY", clearNoneWhyText())
+        return not wasShown
+    end
+    call(clear, "SetReason", nil)
+    if before == nil and count == 1 then
+        countedCaption(clear, clearAllOneText)
+    elseif before == nil then
+        countedCaption(clear, function() return clearAllText(count) end)
+    elseif count == 1 then
+        countedCaption(clear, clearOlderOneText)
+    else
+        countedCaption(clear, function() return clearOlderText(count) end)
+    end
+    return not wasShown
+end
+
+-- The press, stood down: an armed clear that outlived the moment it was pressed in
+-- would wipe the history on one stray press later.
+local function disarmClear()
+    if not view.clearArmed then return end
+    view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
+    paintClear()
+end
+
+local function pressClear()
+    local scope = view.clearScope
+    if scope == nil or not clearOffered(view.state) then return end
+    local now = frameNow()
+    local armedAt = view.clearArmed and view.clearArmedAt or nil
+    local age = (armedAt and now) and (now - armedAt) or nil
+    -- Every press counts the scope's rows afresh: the press clears exactly the rows
+    -- its caption counted, or it clears nothing.
+    local count = localClearCount(scope.before)
+    if count == 0 then
+        view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
+        paintClear()
+    elseif view.clearArmed and age ~= nil and age < CLEAR_CONFIRM_MIN_SECONDS then
+        return
+    elseif view.clearArmed and count == view.clearArmedCount and (age == nil
+        or age <= CLEAR_CONFIRM_MAX_SECONDS) then
+        view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
+        if type(BBB.LedgerLocalClear) == "function" then
+            pcall(BBB.LedgerLocalClear, BBB, scope.before)
+        end
+        -- The rows are renumbered, so the drill and its highlight are let go rather
+        -- than followed to whichever row takes their place.
+        if view.provider ~= nil then view.provider:SetItem(nil) end
+        BBB:RefreshLedgerView()
+    else
+        -- The first press, a press long after the arming, or a count that moved since
+        -- the arming (the new count is said, and a further press is needed).
+        view.clearArmed, view.clearArmedAt, view.clearArmedCount = true, now, count
+        countedCaption(view.clearRow.clear, function() return clearAgainText(count) end)
+    end
+end
+
 local function paintFooter()
     local footer = view.footer
     if footer == nil then return false end
@@ -1231,19 +1442,35 @@ local function paintFooter()
         return true
     end
 
-    put(footer.retention, "SetUntrusted",
-        retentionText(state.retainDays, state.rows, state.capacity))
-
-    local sent = tonumber(state.overflowSent) or 0
-    local lost = tonumber(state.overflowLost) or 0
-    if sent == 0 and lost == 0 then
-        put(footer.overflow, "SetResolver", overflowNoneText)
+    if state.standalone then
+        put(footer.retention, "SetUntrusted", localKeptText(tonumber(state.rows) or 0,
+            tonumber(state.localCapacity) or tonumber(state.capacity) or 0,
+            tonumber(state.retainDays) or 0))
+        local refused = tonumber(state.localRefused) or 0
+        if refused > 0 then
+            put(footer.overflow, "SetUntrusted", localFullText(refused))
+        else
+            put(footer.overflow, "SetResolver", overflowNoneText)
+        end
     else
-        put(footer.overflow, "SetUntrusted", overflowText(sent, lost))
+        local retention = retentionText(state.retainDays, state.rows, state.capacity)
+        local history = tonumber(state.localRows) or 0
+        if history > 0 then retention = retention .. " " .. localHistoryText(history) end
+        put(footer.retention, "SetUntrusted", retention)
+
+        local sent = tonumber(state.overflowSent) or 0
+        local lost = tonumber(state.overflowLost) or 0
+        if sent == 0 and lost == 0 then
+            put(footer.overflow, "SetResolver", overflowNoneText)
+        else
+            put(footer.overflow, "SetUntrusted", overflowText(sent, lost))
+        end
     end
 
     if not ledgerEnabled() then
         put(footer.consent, "SetResolver", laneOffText)
+    elseif state.standalone then
+        put(footer.consent, "SetResolver", standaloneText)
     else
         local allowed = syncAllowed()
         if allowed == nil then
@@ -1697,6 +1924,7 @@ function BBB:RefreshLedgerView()
         end
     end
 
+    view.since = since
     local summary = ledgerSummary({ since = since })
     -- A summary of nil is a record the addon could not read, and the list's empty view
     -- and the class lines must say that rather than "nothing has been recorded" — the
@@ -1730,6 +1958,7 @@ function BBB:RefreshLedgerView()
     paintCharacterPanel()
     paintHint()
     paintFooter()
+    paintClear()
     layoutSection()
     return true
 end
@@ -1755,6 +1984,8 @@ function BBB:SetLedgerRange(id)
     view.playerRange = nil
     storeRange(id)
     dropDrill()
+    -- A new range is a new scope for the clear press, so an armed one stands down.
+    view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
     self:RefreshLedgerView()
     return true
 end
@@ -2297,6 +2528,24 @@ local function buildSection(container, win)
         stack:Add(container.footer, { measure = true, gap = "md" })
     end
 
+    -- The full local store's clear press, under the footer sentence it answers, and
+    -- hidden until that sentence is (`paintClear`): a hidden row takes no room.
+    local rowHeight = themeRow("header", 22)
+    local clearRow = UI.Frame(host, {
+        height = rowHeight, point = { "TOPLEFT", host, "TOPLEFT", 0, 0 },
+    })
+    container.clearRow, view.clearRow = clearRow, clearRow
+    if clearRow ~= nil then
+        clearRow.clear = UI.Button(clearRow, {
+            kind = "ghost", width = CLEAR_MIN_WIDTH, height = rowHeight,
+            tooltipKey = "UI_LEDGER_LOCAL_CLEAR_TIP", tooltipFallback = clearTipText(),
+            point = { "LEFT", clearRow, "LEFT", 0, 0 },
+            onClick = function() pressClear() end,
+        })
+        call(clearRow, "Hide")
+        stack:Add(clearRow, { height = rowHeight, gap = "xs" })
+    end
+
     -- The resize edge: the container is the frame the shell pins in its content
     -- well, so it is the one whose size follows the player's drag. One layout per
     -- frame however many notices a drag sends.
@@ -2357,6 +2606,8 @@ entry.deactivate = function()
     if view.playerRange ~= nil then
         view.range, view.playerRange = view.playerRange, nil
     end
+    -- An armed clear press does not outlive the visit it was armed in.
+    disarmClear()
     return true
 end
 
@@ -2365,9 +2616,22 @@ entry.badge = function()
     if type(state) ~= "table" then return nil end
     local lost = tonumber(state.overflowLost) or 0
     if lost > 0 then return "warn" end
+    -- A full standalone store is a loss of the same kind: rows the game reported that
+    -- this computer could not keep.
+    if state.standalone and (tonumber(state.localRefused) or 0) > 0 then return "warn" end
     return nil
 end
 
 if type(UI.RegisterSection) == "function" then
     pcall(UI.RegisterSection, SECTION_ID, entry)
+end
+
+-- The `/bbb verify` row. `ledger` is a read-only surface in the action registry's
+-- family table (Actions.lua) and this section is what carries it, so its row is
+-- registered here, at load: a client whose TOC lists this file reads the surface
+-- available, and one that does not keeps `not_loaded`. Its switch is the lane's own,
+-- which Ledger.lua says severs the views with the capture. pcall'd because the
+-- registry raises on a second registration.
+if type(BBB.RegisterReadOnlySurface) == "function" then
+    pcall(BBB.RegisterReadOnlySurface, BBB, "ledger", { enabled = ledgerEnabled })
 end

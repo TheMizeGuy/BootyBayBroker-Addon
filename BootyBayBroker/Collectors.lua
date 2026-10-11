@@ -457,7 +457,11 @@ local ADDON_NAME, BBB = ...
 --
 -- THE LOCAL-FIRST STORES (the in-game overhaul, owner 2026-09-25). Ten stores the
 -- in-game menus keep so they work on their own, each bounded by a cap in Constants.lua's
--- local-first block and none read by the helper. MEASURED, not sloped:
+-- local-first block and none read by the helper, and the two a STANDALONE install keeps
+-- (owner 2026-09-29: `localLedger`, Ledger.lua, at MAX_LEDGER_LOCAL_ROWS, and
+-- `global.localScanPrices`, Scanner.lua's LOCAL_SCAN_KEEP sweep summaries at WoW
+-- Forever's per-sweep cap, a pair a row), which the helper skips unread. MEASURED, not
+-- sloped:
 -- test_savedvars_budget.lua builds each at its caps in the shape its module writes,
 -- every literal distinct, and counts it with the exact counters — the logout net's own
 -- Estimate for slots, luaval's rule for values and fields, WoW's own layout for bytes
@@ -476,20 +480,23 @@ local ADDON_NAME, BBB = ...
 --   global.ahActions          account    bookk.   1,814      4,210 / 2,205       68,429
 --   global.dashboard          account    cache      153        206 / 103      3,690,572
 --   profile.dashboard         account    player       5          6 / 3               96
+--   global.localScanPrices    account    cache      272        322 / 281      9,605,131
 --   craftQueue                character  player     332        906 / 503         11,249
 --   craftKnown                character  cache       77        194 / 97         482,064
 --   vendorPrices              character  cache      604        606 / 303         12,361
 --   vendorHistory             character  player   1,974      1,978 / 1,971      168,472
+--   localLedger               character  player   5,935      7,800 / 6,932      907,471
 --
--- WITH THEM, file by file. The per-character file is 17,219 slots (6.6 %), 23,199 /
--- 20,173 nodes and 1,089,322 B (6.5 % of the stated 16 MiB): inside every gate. The
--- account-wide file gains 15,072 / 8,461 nodes and 4,131,287 B — WoW Forever's is
--- 4,222,222 values under an old helper (52.8 %) and 3,380,712 under a new one, and
--- 94,671,095 B under a new helper (56.4 % of the desktop's read cap): inside both gates.
--- On ceiling 1 the account-wide addition is 10,490 slots, 2,500 of them the player's own
--- (never dropped), 6,176 re-creatable caches the logout net drops LAST
--- (SavedVarsBudget.lua's rung 6) and 1,814 the post lane's bookkeeping, which it never
--- drops; the pre-existing overrun above is unchanged in kind.
+-- WITH THEM, file by file. The per-character file is 23,154 slots (8.8 %), 30,999 /
+-- 27,105 nodes and 1,996,793 B (11.9 % of the stated 16 MiB): inside every gate. The
+-- account-wide file gains 15,394 / 8,742 nodes and 13,736,418 B, 9,605,131 of them the
+-- standalone sweep summaries — WoW Forever's is 4,222,544 values under an old helper
+-- (52.8 %) and 3,381,034 under a new one, and 104,276,226 B under a new helper (62.2 % of
+-- the desktop's read cap): inside both gates. On ceiling 1 the account-wide addition is
+-- 10,762 slots, 2,500 of them the player's own (never dropped), 6,448 re-creatable
+-- caches the logout net drops LAST (SavedVarsBudget.lua's rungs 6 and 7) and 1,814 the
+-- post lane's bookkeeping, which it never drops; the pre-existing overrun above is
+-- unchanged in kind.
 -- These figures sit BESIDE the file totals itemized in the ceiling-2 block, never in
 -- them: desktop/src-tauri/src/savedvars.rs's parity test generates the file those
 -- totals name, and the helper reads none of these keys.
@@ -1283,6 +1290,16 @@ local function payloadLanesClosedText(self)
         return BBB.LocaleLabel("CMD_CHAR_NO_PAYLOAD_COLLECTORS",
             "only gold is collected on this game version.")
     end
+    -- A STANDALONE install (Bridge.lua `IsStandalone`: no helper has ever written here)
+    -- is not waiting for a sync and has no switch to turn on: the lane belongs to the
+    -- desktop app, so the sentence says that and asks for nothing (owner 2026-09-25: no
+    -- copy sends the player anywhere to set something up). Ahead of the capability
+    -- qualifier too, whose sentences name a setting in an app this install runs without.
+    if self:IsStandalone() then
+        return BBB.LocaleLabel("CMD_CHAR_STANDALONE",
+            "characters are recorded only when the desktop app is in use, and this"
+            .. " install runs without it.")
+    end
     local region = self:GetUploadRegionKey()
     local localOnly = ""
     if region and not self:IsCharacterUploadSupported(region) then
@@ -1730,6 +1747,12 @@ function BBB:PrintBmahStatus()
         elseif not self:IsBmahUploadSupported() then
             self:Print(BBB.LocaleLabel("CMD_BMAH_REGION_CLOSED",
                 "the Black Market is not collected for this realm's region."))
+        elseif not self:MarketCollectionConsented() and self:IsStandalone() then
+            -- An install no helper has ever written to (Bridge.lua `IsStandalone`): the
+            -- Black Market lane is the desktop app's, and nothing is waiting to land.
+            self:Print(BBB.LocaleLabel("CMD_BMAH_STANDALONE",
+                "Black Market data is recorded only when the desktop app is in use, and"
+                .. " this install runs without it."))
         elseif not self:MarketCollectionConsented() and self:CollectionPolicyUnwritten() then
             -- No policy in AppData.lua at all: the app's sync is still to land, which
             -- /bbb status and the scan refusals name the same way.

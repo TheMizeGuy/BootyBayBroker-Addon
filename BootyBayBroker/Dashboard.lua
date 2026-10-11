@@ -842,17 +842,22 @@ end
 
 -- Why this character's ledger records nothing here, or nil where it does. The store
 -- (Ledger.lua `ledgerStore` / `readableStore`) is scoped to the desktop app's
--- collection generation and neither writes nor reads a row without one, and the
--- addon's own switch (`BBB.LEDGER_ENABLED`) closes it too. Each is a different
--- sentence from "nothing was sold": the summary answers zeros in all three, and a
--- zero there would read as a fact about the player's trading.
+-- collection generation and neither writes nor reads a row without one — except in
+-- standalone mode, where no desktop app has ever written this install and the rows
+-- land in a local store of their own (Ledger.lua "Standalone mode") — and the addon's
+-- own switch (`BBB.LEDGER_ENABLED`) closes it too. Each is a different sentence from
+-- "nothing was sold": the summary answers zeros in all three, and a zero there would
+-- read as a fact about the player's trading.
 --   "unreadable"  the ledger's reader is missing
 --   "off"         transaction recording is switched off in the addon
---   "unrecorded"  no collection generation, so no row is written or read
+--   "unrecorded"  no collection generation and not standalone (a helper-written
+--                 install whose policy is not loaded), so no row is written
 local function ledgerNotRecording()
     if type(BBB.LedgerSummary) ~= "function" then return "unreadable" end
     if BBB.LEDGER_ENABLED == false then return "off" end
-    if answer("CollectionGeneration") == nil then return "unrecorded" end
+    if answer("CollectionGeneration") == nil and answer("LedgerDestination") ~= "local" then
+        return "unrecorded"
+    end
     return nil
 end
 
@@ -1498,7 +1503,7 @@ local function ledgerBlock(range, chars)
     -- Which characters' ledgers are in the figures, and why the others are not: a
     -- ledger that records nothing here answers zeros, and the block says so rather
     -- than drawing them as the player's trading.
-    local recorded, reasons, mine = 0, {}, nil
+    local recorded, reasons, mine, mineRecorded = 0, {}, nil, false
     for _, c in ipairs(chars) do
         if c.current then
             local why = ledgerNotRecording()
@@ -1509,6 +1514,7 @@ local function ledgerBlock(range, chars)
                 mine = why
             else
                 recorded = recorded + 1
+                mineRecorded = true
                 for _, row in ipairs(summary.rows) do
                     local at = stampOf(row.at)
                     if at ~= nil then
@@ -1563,10 +1569,33 @@ local function ledgerBlock(range, chars)
     -- (an unreadable store, recording switched off, no collection generation); and
     -- "unplayed" for a scope of characters that have left no summary yet (known only
     -- from the roster), whose trading this computer has never seen.
+    --
+    -- "full" is "ok" with a WARNING: the figures stand, but the character playing runs
+    -- standalone (Ledger.lua "Standalone mode") and its full local store has refused
+    -- `refused` rows, so they leave out that many transactions. Never "ok", which would
+    -- claim the profit is the whole of the player's trading; never a reason in place of
+    -- the figures, which would hide the trading it did keep. The count is the store's
+    -- own (`BBB:LedgerState`): its rows lost for good are spent once its rows age out
+    -- or the player clears room, and a refused mail sale counts until a later mailbox
+    -- visit records it.
     local notRecorded = 0
     for _, count in pairs(reasons) do notRecorded = notRecorded + count end
+    local refused = 0
+    if mine == nil and mineRecorded then
+        local state = answer("LedgerState")
+        if type(state) == "table" and state.standalone == true then
+            local count = tonumber(state.localRefused)
+            if count ~= nil and count == count and count > 0 and count < 2 ^ 53 then
+                refused = math.floor(count)
+            end
+        end
+    end
     if mine ~= nil then
         block.status = mine
+    elseif recorded > 0 and refused > 0 then
+        block.status = "full"
+        block.refused = refused
+        if notRecorded > 0 then block.notRecorded = notRecorded end
     elseif recorded > 0 then
         block.status = "ok"
         if notRecorded > 0 then block.notRecorded = notRecorded end
@@ -2158,6 +2187,11 @@ local function statusBlock()
     -- Whether the desktop app has written this install at all, which is a different
     -- fact from the version it names: an older helper writes a policy with no version.
     block.appWritten = answer("CollectionPolicyUnwritten") == false
+    -- Whether the addon runs standalone: no desktop app has EVER written this install,
+    -- which is a different fact again from "not written now" — a hand-replaced install
+    -- is unwritten and still the app's. Bridge.lua's `BBB:IsStandalone` is the one
+    -- definition.
+    block.standalone = answer("IsStandalone") == true
     return block
 end
 

@@ -2603,10 +2603,24 @@ function BBB:PrintWorkflowAdapters()
 end
 
 --- `/bbb tasks receipts` — both evidence queues, their caps and their overflow.
+---
+--- ON AN INSTALL RUNNING WITHOUT THE DESKTOP APP (Bridge.lua `IsStandalone`) nothing
+--- waits for an app, so the header that says so is not printed and no line is indented
+--- under it; and the ledger's rows live in the local store nothing uploads
+--- (Ledger.lua "Standalone mode"), so its line is the Ledger section footer's own count
+--- and refusal sentences rather than a queue's.
 function BBB:PrintWorkflowQueues()
     if not self.Print then return end
-    self:Print(BBB.LocaleLabel("CMD_TASKS_QUEUES_HEADER",
-        "evidence waiting for the desktop app:"))
+    local standalone = false
+    if type(self.IsStandalone) == "function" then
+        local ok, answer = pcall(self.IsStandalone, self)
+        standalone = ok and answer == true
+    end
+    local indent = standalone and "" or "  "
+    if not standalone then
+        self:Print(BBB.LocaleLabel("CMD_TASKS_QUEUES_HEADER",
+            "evidence waiting for the desktop app:"))
+    end
 
     -- The receipt queue. BBB.MAX_WORKFLOW_RECEIPT_ROWS is a READ-ONLY mirror of the
     -- collector's own structural ceiling: a tunable may lower the effective cap and
@@ -2637,7 +2651,7 @@ function BBB:PrintWorkflowQueues()
             published = okCap and tonumber(published) or nil
             if published and published > 0 then cap = published end
         end
-        self:Print("  " .. BBB.FormatLabel("CMD_TASKS_RECEIPT_QUEUE",
+        self:Print(indent .. BBB.FormatLabel("CMD_TASKS_RECEIPT_QUEUE",
             "task receipts: %d of %d", rows, cap))
         -- The ceiling is still SAID, on its own line and only where it is a
         -- different number: it is the bound a PROTECTED row — the player's own
@@ -2645,31 +2659,64 @@ function BBB:PrintWorkflowQueues()
         -- to, and dropping it from the surface would hide the one reason the
         -- queue can hold more than its denominator.
         if cap < ceiling then
-            self:Print("  " .. BBB.FormatLabel("CMD_TASKS_RECEIPT_CEILING",
+            self:Print(indent .. BBB.FormatLabel("CMD_TASKS_RECEIPT_CEILING",
                 "receipts this addon must not drop are kept past that, up to %d",
                 ceiling))
         end
         local dropped = receipts and tonumber(receipts.overflow) or 0
         if dropped > 0 then
-            self:Print("  " .. (dropped == 1
+            self:Print(indent .. (dropped == 1
                 and BBB.FormatLabel("CMD_TASKS_RECEIPT_OVERFLOW_ONE",
                     "%d task receipt was dropped because the queue was full", dropped)
                 or BBB.FormatLabel("CMD_TASKS_RECEIPT_OVERFLOW",
                     "%d task receipts were dropped because the queue was full", dropped)))
         end
     else
-        self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_RECEIPT_UNREADABLE",
+        self:Print(indent .. BBB.LocaleLabel("CMD_TASKS_RECEIPT_UNREADABLE",
             "task receipts: that queue cannot be read"))
     end
 
     local ledger = guardedTable(self, "LedgerState")
-    if ledger then
-        self:Print("  " .. BBB.FormatLabel("CMD_TASKS_LEDGER_QUEUE",
+    if ledger and ledger.standalone == true then
+        -- The local store, in the footer's own words: its count against its own cap and
+        -- the days a row is kept, and the rows a full store could not keep.
+        local rows = tonumber(ledger.rows) or 0
+        local capacity = tonumber(ledger.localCapacity) or tonumber(ledger.capacity) or 0
+        local days = tonumber(ledger.retainDays) or 0
+        self:Print(rows == 1
+            and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_ONE",
+                "%d row of %d kept on this computer; a row is dropped after %d days, never"
+                .. " to make room.", rows, capacity, days)
+            or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_MANY",
+                "%d rows of %d kept on this computer; a row is dropped after %d days, never"
+                .. " to make room.", rows, capacity, days))
+        local refused = tonumber(ledger.localRefused) or 0
+        if refused > 0 then
+            self:Print(refused == 1
+                and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_ONE",
+                    "%d more row could not be recorded because the ledger on this computer"
+                    .. " is full.", refused)
+                or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_MANY",
+                    "%d more rows could not be recorded because the ledger on this computer"
+                    .. " is full.", refused))
+        end
+        local unkeyable = tonumber(ledger.unkeyable) or 0
+        if unkeyable > 0 then
+            self:Print(unkeyable == 1
+                and BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE_ONE",
+                    "%d invoice was seen but not recorded:"
+                    .. " the game gives no server time", unkeyable)
+                or BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE",
+                    "%d invoices were seen but not recorded:"
+                    .. " the game gives no server time", unkeyable))
+        end
+    elseif ledger then
+        self:Print(indent .. BBB.FormatLabel("CMD_TASKS_LEDGER_QUEUE",
             "your own transaction evidence: %d of %d", tonumber(ledger.rows) or 0,
             tonumber(ledger.capacity) or 0))
         local lost = tonumber(ledger.overflowLost) or 0
         if lost > 0 then
-            self:Print("  " .. (lost == 1
+            self:Print(indent .. (lost == 1
                 and BBB.FormatLabel("CMD_TASKS_LEDGER_OVERFLOW_ONE",
                     "%d row was dropped because the queue was full", lost)
                 or BBB.FormatLabel("CMD_TASKS_LEDGER_OVERFLOW",
@@ -2677,7 +2724,7 @@ function BBB:PrintWorkflowQueues()
         end
         local unkeyable = tonumber(ledger.unkeyable) or 0
         if unkeyable > 0 then
-            self:Print("  " .. (unkeyable == 1
+            self:Print(indent .. (unkeyable == 1
                 and BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE_ONE",
                     "%d invoice was seen but not recorded:"
                     .. " the game gives no server time", unkeyable)
@@ -2686,7 +2733,7 @@ function BBB:PrintWorkflowQueues()
                     .. " the game gives no server time", unkeyable)))
         end
     else
-        self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_LEDGER_UNREADABLE",
+        self:Print(indent .. BBB.LocaleLabel("CMD_TASKS_LEDGER_UNREADABLE",
             "your own transaction evidence: that queue cannot be read"))
     end
 end
@@ -3063,3 +3110,17 @@ BBB.VENDOR_PRICES_MAX = 300
 BBB.VENDOR_HISTORY_MAX = 1500
 BBB.VENDOR_HISTORY_MAX_NAMES = 400
 BBB.VENDOR_HISTORY_MAX_MERCHANTS = 64
+
+-- STANDALONE MODE's two stores (owner 2026-09-29: an install no desktop app has ever
+-- written works on its own), bounded where their modules declare them and billed in the
+-- same block:
+--   * Player history, per character: the standalone ledger
+--     (`BootyBayBrokerCharDB.localLedger`, Ledger.lua). `BBB.LEDGER_LOCAL_MAX` (1,000
+--     rows) is declared in Ledger.lua beside the generation store's caps, under the
+--     structural ceiling MAX_LEDGER_LOCAL_ROWS it cannot lift. Never evicted by the
+--     budget: at the cap a new row is refused and counted, and the Ledger section's
+--     footer says so and offers the player's own clear. Rows leave only by the ledger's
+--     own two rules, the BBB.LEDGER_RETAIN_DAYS window and that clear.
+--   * Re-creatable, account-wide: the player's own sweep summaries
+--     (`db.global.localScanPrices`, Scanner.lua's LOCAL_SCAN_STORE), LOCAL_SCAN_KEEP
+--     markets, oldest dropped first by StoreExport, and the logout ladder's last rung.

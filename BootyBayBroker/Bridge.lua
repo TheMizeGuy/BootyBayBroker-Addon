@@ -2477,6 +2477,41 @@ function BBB:CollectionPolicyUnwritten()
         and p.localGoldCaptureEnabled == nil
 end
 
+-- Is this install running WITHOUT the desktop app — STANDALONE (owner 2026-09-29,
+-- "the individual addons need to fully function without the desktop app"; built
+-- 2026-10-09 with the website's own download)? True only where no helper has EVER
+-- written here: no policy in AppData.lua (`CollectionPolicyUnwritten`) AND no
+-- `appDataPolicySequenceFloor` in the account's SavedVariables.
+--
+-- BOTH HALVES, and the floor is the one that carries the weight. The placeholder's
+-- signature alone is also what a HAND-REPLACED install reads: a player who extracts
+-- the downloaded ZIP over a folder the helper manages loads the same `return {}` —
+-- but there the floor the helper's first sequenced policy persisted is still on disk,
+-- `applyAppInfo` refuses the placeholder as "unsequenced", and every lane stays shut
+-- until the helper's next sync rewrites the file. That install is NOT standalone: the
+-- player HAS the app, the wait is the honest sentence, and it keeps today's shut-lane
+-- behaviour (`CMD_STATUS_POLICY_REFUSED_UNSTAMPED` names it). The floor is written
+-- only by an accepted SEQUENCED policy, so its absence is the one fact on disk that
+-- says no helper has ever been here.
+--
+-- FAIL CLOSED ON EVERY UNKNOWN: no database yet (AppData.lua runs at file load, before
+-- AceDB opens the floor's store — the queue below), a `db.global` that cannot be read,
+-- or a floor that is present but unreadable all answer false, because a floor this
+-- function cannot read is still a floor somebody wrote.
+--
+-- WHAT IT OPENS is a LOCAL lane and nothing else: the scan sweep (`ScanSweepAllowed`
+-- below) feeds the player's own scan-fresh prices into a store the helper never reads,
+-- and nothing it captures is ever uploaded. It grants no consent — every predicate
+-- above still answers false here, since none of them can hold without a generation —
+-- and it is read at CALL time, never captured, so the install leaves standalone mode on
+-- the first `/reload` after a helper writes its policy.
+function BBB:IsStandalone()
+    if not self:CollectionPolicyUnwritten() then return false end
+    local g = appInfoStore(self)
+    if not g then return false end
+    return g.appDataPolicySequenceFloor == nil
+end
+
 -- Fetch a db.global sub-table, healing a corrupt one first. AceDB's copyDefaults
 -- creates a MISSING key but leaves a pre-existing truthy non-table scalar (a
 -- hand-edited or partially recovered SavedVariables file) uncoerced, so `t = t or
@@ -2579,6 +2614,30 @@ end
 
 function BBB:ScanCollectionAllowed(region)
     return self:MarketCollectionConsented() and self:IsScanUploadSupported(region)
+end
+
+-- May this client run an auction-house SWEEP at all? The scan-permission seam every
+-- sweep entry asks (`Scanner.lua`'s automatic start, its `/bbb scan` and its retry;
+-- `ReplicateScan.lua`'s visit and its write), and the one place the standalone lane
+-- is opened.
+--
+-- TWO WAYS IN, and they are DISJOINT. A consented install sweeps for the upload, as it
+-- always has (`ScanCollectionAllowed`). A STANDALONE install (`IsStandalone`) sweeps
+-- for its own scan-fresh prices, and `StoreExport` writes that sweep into the local
+-- store the helper never reads instead of the upload export — so nothing a
+-- standalone sweep captures can be uploaded, by this helper or any later one. The two
+-- cannot both hold: standalone requires no policy, and consent requires one.
+--
+-- THE SAME CAPABILITY on both arms, `IsScanUploadSupported`, which is the flavor gate
+-- the scan lanes have always opened on: TBC, MoP Classic, Season of Discovery and WoW
+-- Forever on US/EU. Retail is never in it — the Classic-only scan path — and neither
+-- are plain Era and Hardcore, whose realms have no price pool for a sweep to fill.
+--
+-- An UPLOAD question is never this one. What a sweep may put on the wire, and the
+-- Classic grant's renewal exemption in `StoreExport`, still ask `ScanCollectionAllowed`.
+function BBB:ScanSweepAllowed(region)
+    if self:ScanCollectionAllowed(region) then return true end
+    return self:IsStandalone() and self:IsScanUploadSupported(region)
 end
 
 function BBB:BmahCollectionAllowed(region)
@@ -4281,6 +4340,14 @@ function BBB:PrintWorkflowTasks()
     if not self.Print then return end
     local status = workflowPlanStatus(self)
     if status == "none" then
+        -- A standalone install (`IsStandalone` above) waits on no delivery, so its
+        -- sentence says where the player's own lists are instead.
+        if self:IsStandalone() then
+            self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE",
+                "no task list is on this device — the desktop app delivers them; your own"
+                .. " lists are in Shopping, Auctioning and Crafting"))
+            return
+        end
         self:Print(BBB.LocaleLabel("CMD_TASKS_NONE",
             "no task list is on this device — /reload after the desktop app"
             .. " delivers one"))

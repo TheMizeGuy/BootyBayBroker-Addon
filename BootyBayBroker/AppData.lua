@@ -41,6 +41,18 @@
 -- rendered by the Dashboard and the auction panel as "desktop app v0.1.0" — the app
 -- talking to this install — while every consent surface said it had not written
 -- yet. The helper tells its own file from this one by policy keys, not by version.
+--
+-- THIS PLACEHOLDER IS ALSO WHAT A HAND-INSTALLED COPY SHIPS: the signed ZIP the website
+-- offers for download carries this exact file. On an install no helper has ever written
+-- to (no policy here AND no `appDataPolicySequenceFloor` in the SavedVariables), the
+-- addon runs STANDALONE on it (Bridge.lua `IsStandalone`): it scans for the player's
+-- own prices, keeps them in a table the helper never reads, and shares nothing.
+--
+-- NEVER REPLACE THE DESKTOP APP'S COPY BY HAND. Extracting the ZIP over a folder the
+-- app manages puts this placeholder over the file the app wrote; the floor its first
+-- policy persisted is still on disk, so the placeholder is refused as unsequenced and
+-- every lane stays shut — delivered prices and plans included — until the app's next
+-- sync rewrites the file and the player /reloads. That install is not standalone.
 
 local _, BBB = ...
 if not BBB or not BBB.LoadData then return end

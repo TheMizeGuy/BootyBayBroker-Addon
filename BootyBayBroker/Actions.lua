@@ -257,6 +257,13 @@ BBB.ACTION_NOTE_KINDS = { "acknowledge", "manual_note", "restock_note" }
 -- (`no_declared_action_family_is_unreachable_from_a_task_kind`), which holds every
 -- read_only family in this list and every writing family out of it, so a new surface
 -- has to be declared in both places.
+--
+-- What a surface's row SAYS comes from the file that carries it, which registers it
+-- at load through `BBB:RegisterReadOnlySurface` below: `search` from AHSearch.lua,
+-- `ledger` from UI/ViewLedger.lua, `dashboard` from UI/ViewDashboard.lua and
+-- `shopping` from UI/Shopping.lua. So a client whose TOC carries the file reads the
+-- surface available, and one whose TOC does not keeps `not_loaded`, which is the one
+-- reason reserved for a family this build does not carry.
 BBB.ACTION_READ_ONLY_SURFACES = { "search", "ledger", "dashboard", "shopping" }
 
 -- The idempotent entry point each LAZILY-registering adapter publishes, by family.
@@ -526,6 +533,64 @@ end
 --- The registered adapter for `family`, or nil where no file registered one.
 function BBB:ActionAdapter(family)
     return ADAPTERS[family]
+end
+
+--- Register a READ-ONLY surface's row, from the file that carries the surface. The
+--- registry's one door for the `mode = "read_only"` families, and it exists so the
+--- four of them answer from their own files without four copies of a seven-field
+--- table nothing ever acts through.
+---
+--- WHY A REGISTRATION AT ALL, for a family with no task kind and no commit. Without
+--- one, `DescribeAction` has nothing to ask and `absentReason` answers `not_loaded`,
+--- the reason that means "this build does not carry it", about a surface every TOC
+--- ships — the same wrong sentence the lazy write families printed before they
+--- published their doors. A registration made at the surface file's load is the
+--- signal that the file is in this build, and it is the only one: a client whose TOC
+--- does not list the file never makes the call and keeps `not_loaded`.
+---
+--- WHAT IT CANNOT DO is reach an execution path, and every gate that keeps a read-only
+--- family out of one stays where it was. The family has to be DECLARED read_only
+--- (asserted here, so this door cannot register a write family), the entry carries no
+--- `commit` (which `RegisterActionAdapter` refuses on a read_only family anyway),
+--- `ArmAction` and `CommitAction` refuse any family whose declared mode is not
+--- `full` before they call the adapter, and no wire task kind routes to a read-only
+--- family. `arm` answers false all the same, so an edit that ever made it reachable
+--- fails loudly instead of opening a window over a surface.
+---
+--- `opts` is optional: `enabled`, the surface file's own kill switch, read at CALL
+--- time (the registry's master and per-family switches still vote first); and
+--- `generation`, which answers the house generation the surface routes by — anything
+--- outside the four generation tokens is reported as `n/a` by `DescribeAction`.
+--- Raises on a family that is not read_only and on a second registration, like
+--- `RegisterActionAdapter`, so a caller at file scope wraps it in a pcall.
+function BBB:RegisterReadOnlySurface(family, opts)
+    local declared = FAMILIES[family]
+    assert(declared and declared.mode == "read_only",
+        ("%s is not a declared read-only surface"):format(tostring(family)))
+    opts = type(opts) == "table" and opts or {}
+    local enabledFn, generationFn = opts.enabled, opts.generation
+    return self:RegisterActionAdapter({
+        family = family,
+        enabled = function()
+            if not callable(enabledFn) then return true end
+            return enabledFn() ~= false
+        end,
+        -- Capability only, like every descriptor: the surface's file is here, so it
+        -- is available, and the generation is the one its own lane routes by.
+        describe = function()
+            local generation = "n/a"
+            if callable(generationFn) then
+                local ok, value = pcall(generationFn)
+                if ok and type(value) == "string" then generation = value end
+            end
+            return { available = true, reason = "ok", generation = generation }
+        end,
+        -- A read-only surface has no task kind, so there is never a task to judge.
+        dryRun = function() return "no_task" end,
+        prepare = function() return nil end,
+        arm = function() return false end,
+        observe = function() return nil end,
+    })
 end
 
 --- Knock on every published `*EnsureAdapter` once, so a read-only readout describes

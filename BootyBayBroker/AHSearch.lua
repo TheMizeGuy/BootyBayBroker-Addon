@@ -1861,3 +1861,19 @@ function BBB:AHSearchState()
         sortPinArgs = { SORT_PIN_ARGS[1], SORT_PIN_ARGS[2], SORT_PIN_ARGS[3] },
     }
 end
+
+-- ── The `/bbb verify` row ───────────────────────────────────────────────────
+--
+-- `search` is a read-only surface in the registry's family table (Actions.lua), and
+-- this file is what carries it, so this file registers its row — at load, because for
+-- a surface "the file loaded" is the whole fact the row reports. Without it the row
+-- read `not_loaded` on every client, the reason reserved for a build that does not
+-- carry the surface. The row's switch is this file's own kill switch, and its
+-- generation is the verdict `BBB:AHSearch` routes by (the coordinator's view, then
+-- the ladder). pcall'd because the registry raises on a second registration.
+if callable(BBB.RegisterReadOnlySurface) then
+    pcall(BBB.RegisterReadOnlySurface, BBB, "search", {
+        enabled = function() return BBB.AH_SEARCH_ENABLED == true end,
+        generation = function() return (BBB:WorkflowActionGeneration()) end,
+    })
+end

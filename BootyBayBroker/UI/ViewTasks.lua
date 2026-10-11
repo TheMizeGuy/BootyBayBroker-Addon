@@ -135,6 +135,16 @@ local TEXT = {
     end,
     -- `/bbb tasks`'s own four sentences, read here so the two cannot drift.
     none = function()
+        -- Standalone mode (Bridge.lua `BBB:IsStandalone`) waits on no delivery.
+        local fn = BBB.IsStandalone
+        if type(fn) == "function" then
+            local ok, standalone = pcall(fn, BBB)
+            if ok and standalone == true then
+                return label("CMD_TASKS_NONE_STANDALONE",
+                    "no task list is on this device — the desktop app delivers them; your"
+                    .. " own lists are in Shopping, Auctioning and Crafting")
+            end
+        end
         return label("CMD_TASKS_NONE",
             "no task list is on this device — /reload after the desktop app"
             .. " delivers one")

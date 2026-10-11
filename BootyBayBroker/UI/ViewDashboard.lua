@@ -191,6 +191,10 @@ local TEXT = {
     noneOpen = function() return label("UI_DASH_STATUS_NONE_OPEN", "none open") end,
     off = function() return label("UI_DASH_STATUS_OFF", "off") end,
     notConnected = function() return label("UI_DASH_STATUS_NO_APP", "not connected") end,
+    -- Beside the "Desktop app" line name, on an install no desktop app has ever
+    -- written: the addon runs on its own there, which "not connected" made sound
+    -- like a fault.
+    standalone = function() return label("UI_DASH_STATUS_STANDALONE", "not in use") end,
     connected = function() return label("UI_DASH_STATUS_APP_ON", "connected") end,
     taskExpired = function() return label("UI_DASH_STATUS_TASKS_EXPIRED", "expired") end,
     charsTitle = function() return label("UI_DASH_CHARS_TITLE", "Characters") end,
@@ -287,6 +291,17 @@ end
 
 local function tradesText(sold, bought)
     return BBB.FormatLabel("UI_DASH_KPI_TRADES", "%d sold · %d bought", sold, bought)
+end
+
+-- A full standalone ledger's warning (Dashboard.lua's "full" status): the profit
+-- stands, and leaves out this many transactions the store on this computer refused.
+local function ledgerFullText(count)
+    if count == 1 then
+        return BBB.FormatLabel("UI_DASH_LEDGER_FULL_ONE",
+            "%d trade not recorded: the ledger is full", count)
+    end
+    return BBB.FormatLabel("UI_DASH_LEDGER_FULL_MANY",
+        "%d trades not recorded: the ledger is full", count)
 end
 
 local function todoMoreText(n)
@@ -1436,9 +1451,12 @@ local LEDGER_REASON = {
     unplayed = TEXT.ledgerUnplayed, unreadable = TEXT.ledgerUnreadable,
 }
 
+-- "full" is not a reason: its figures stand, with the warning the Profit tile adds.
 local function ledgerReason(ledger)
     if type(ledger) ~= "table" or ledger.state == "error" then return TEXT.ledgerUnreadable end
-    if ledger.status == nil or ledger.status == "ok" then return nil end
+    if ledger.status == nil or ledger.status == "ok" or ledger.status == "full" then
+        return nil
+    end
     return LEDGER_REASON[ledger.status] or TEXT.ledgerUnreadable
 end
 
@@ -1519,7 +1537,14 @@ local function paintKpis(model)
         local reason = ledgerReason(ledger)
         if reason == nil and type(ledger.net) == "number" then
             setFigure(tiles.profit, ledger.net, true, big)
-            setValue(tiles.profit.sub, tradesText(ledger.soldCount or 0, ledger.boughtCount or 0))
+            local trades = tradesText(ledger.soldCount or 0, ledger.boughtCount or 0)
+            -- A full standalone ledger says how much of the trading the figure leaves
+            -- out, beside the trades it counts.
+            local refused = ledger.status == "full" and tonumber(ledger.refused) or nil
+            if refused ~= nil and refused > 0 then
+                trades = trades .. " · " .. ledgerFullText(refused)
+            end
+            setValue(tiles.profit.sub, trades)
         else
             setFigure(tiles.profit, nil)
             setText(tiles.profit.sub, reason)
@@ -2075,6 +2100,8 @@ local function paintStatus(model)
         app = appText(status.app)
     elseif status.appWritten then
         app = TEXT.connected()
+    elseif status.standalone then
+        app = TEXT.standalone()
     else
         app = TEXT.notConnected()
     end
@@ -3424,7 +3451,8 @@ function BBB:DashboardBlockState(id)
     elseif id == "profit" then
         local ledger = type(model.ledger) == "table" and model.ledger or {}
         return { present = view.tiles ~= nil, net = ledger.net, sales = ledger.sales,
-            purchases = ledger.purchases, fees = ledger.fees }
+            purchases = ledger.purchases, fees = ledger.fees, status = ledger.status,
+            refused = ledger.refused }
     elseif id == "value" then
         local items = type(model.items) == "table" and model.items or {}
         return { present = view.tiles ~= nil, state = items.state,
@@ -3444,7 +3472,7 @@ function BBB:DashboardBlockState(id)
     elseif id == "sync" then
         local status = type(model.status) == "table" and model.status or {}
         return { present = view.status ~= nil, app = status.app ~= nil,
-            lastScanAt = status.lastScanAt }
+            standalone = status.standalone == true, lastScanAt = status.lastScanAt }
     elseif id == "characters" then
         return { present = view.chars ~= nil, rows = view.charsShown or 0,
             total = view.charsTotal == true }
@@ -3491,4 +3519,14 @@ end
 
 if type(UI.RegisterSection) == "function" then
     pcall(UI.RegisterSection, SECTION_ID, entry)
+end
+
+-- The `/bbb verify` row. `dashboard` is a read-only surface in the action registry's
+-- family table (Actions.lua) and this section is what carries it, so its row is
+-- registered here, at load: a client whose TOC lists this file reads the surface
+-- available, and one that does not keeps `not_loaded`. It has no switch of its own;
+-- the registry's master and per-family switches still decide. pcall'd because the
+-- registry raises on a second registration.
+if type(BBB.RegisterReadOnlySurface) == "function" then
+    pcall(BBB.RegisterReadOnlySurface, BBB, "dashboard")
 end

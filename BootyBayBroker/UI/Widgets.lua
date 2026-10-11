@@ -1417,6 +1417,13 @@ function UI.Button(parent, opts)
         if text == nil and self._key ~= nil then
             text = label(self._key, self._fallback)
         end
+        -- A caller's own resolver (`SetWords`), for a caption that carries a figure:
+        -- resolved here, at call time, and written through the same one sink. A
+        -- resolver that raises or answers a non-string declares no word.
+        if text == nil and self._wordsFn ~= nil then
+            local ok, resolved = pcall(self._wordsFn)
+            if ok and type(resolved) == "string" then text = resolved end
+        end
         -- NO WORD DECLARED MEANS NO WORD DRAWN, and the clear goes through the same
         -- single sink the write does. A button that ALREADY carries a caption and is
         -- then told it has none — `SetCaption(nil)` on the close control, once the
@@ -1443,12 +1450,22 @@ function UI.Button(parent, opts)
     end
 
     function frame:SetCaption(id)
-        self._captionId, self._key, self._fallback = id, nil, nil
+        self._captionId, self._key, self._fallback, self._wordsFn = id, nil, nil, nil
         return self:Refresh()
     end
 
     function frame:SetKey(key, fallback)
-        self._captionId, self._key, self._fallback = nil, key, fallback
+        self._captionId, self._key, self._fallback, self._wordsFn = nil, key, fallback, nil
+        return self:Refresh()
+    end
+
+    -- The words as a RESOLVER the caller owns, for a caption that carries a count
+    -- ("Clear 2 older rows"): a key's own translation would render its "%d". The
+    -- resolver is the caller's literal key-and-fallback call, so the locale scanner
+    -- reads it where it is written, and every Refresh resolves it again.
+    function frame:SetWords(fn)
+        self._captionId, self._key, self._fallback = nil, nil, nil
+        self._wordsFn = type(fn) == "function" and fn or nil
         return self:Refresh()
     end
 
