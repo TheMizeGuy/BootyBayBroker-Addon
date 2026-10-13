@@ -100,6 +100,24 @@ local function overlayOff()
     return BBB.CRAFT_OVERLAY_ENABLED == false
 end
 
+-- A FontString's WHOLE string width, through the kit's one measure (UI.TextWidth)
+-- where it is loaded. A modern client answers GetStringWidth with the width a region
+-- was CUT to once it has been given one, so a region sized to its text measured its
+-- old text ever after; the kit reads GetUnboundedStringWidth first. The region's own
+-- read is the fallback on a build without the kit. 0 for no text.
+local function stringWidth(text)
+    if callable(UI.TextWidth) then
+        local ok, width = pcall(UI.TextWidth, text, 0)
+        if ok and type(width) == "number" and width == width and width >= 0 then
+            return width
+        end
+    end
+    local ok, width = call(text, "GetStringWidth")
+    width = ok and tonumber(width) or nil
+    if width == nil or width ~= width or width < 0 then return 0 end
+    return width
+end
+
 -- An addon-owned frame. UNNAMED, always: `CreateFrame` publishes a named frame as a
 -- global, and nothing here has business being one.
 local function createFrame(parent)
@@ -198,7 +216,7 @@ function BBB:CraftOverlayNoFiguresText(cause)
         return label("CRAFT_OVERLAY_NO_PRICES_NO_SCAN", "No market prices yet.")
     end
     return label("CRAFT_NO_PRICES",
-        "No market prices here yet — scan the auction house to see costs and profit.")
+        "No market prices here yet. Scan the auction house to see costs and profit.")
 end
 
 -- An item's name for a "no price for …" line: the crafting menu's own name ladder
@@ -216,6 +234,25 @@ local function figureWords(fn, value)
     local ok, text = pcall(fn, BBB, value)
     if ok and type(text) == "string" and text ~= "" then return text end
     return nil
+end
+
+-- The oldest price behind a sum: the line's words ("oldest price: …"), the source and
+-- age alone, and when that price was seen: the last two are what two lines are
+-- compared by when the block lays them (Block:SetDetail).
+local function oldestWords(sums)
+    if not callable(BBB.CraftOldestText) then return nil, nil, nil end
+    local ok, text, age, stamp = pcall(BBB.CraftOldestText, BBB, sums)
+    if ok and type(text) == "string" and text ~= "" then
+        return text, type(age) == "string" and age or text, tonumber(stamp)
+    end
+    return nil, nil, nil
+end
+
+-- When one figure's price was seen (`BBB:CraftFigureStamp`), or nil.
+local function figureStamp(figure)
+    if not callable(BBB.CraftFigureStamp) then return nil end
+    local ok, stamp = pcall(BBB.CraftFigureStamp, BBB, figure)
+    return ok and tonumber(stamp) or nil
 end
 
 -- ── A paint ─────────────────────────────────────────────────────────────────
@@ -344,9 +381,12 @@ function Paint:Cell(result)
     return { text = text, tone = tone, copper = copper }
 end
 
-local function figureLine(kind, labelText, copper, source, tone)
+-- `age` is the source and age the line's `source` words carry, without "oldest
+-- price:", and `stamp` when the price behind them was seen: the block lays one source
+-- line per distinct age (Block:SetDetail).
+local function figureLine(kind, labelText, copper, source, tone, age, stamp)
     return { kind = kind, label = labelText, copper = copper, money = fullMoney(copper),
-        source = source, tone = tone or "value" }
+        source = source, tone = tone or "value", age = age or source, stamp = stamp }
 end
 
 local function missingLine(kind, labelText, itemId)
@@ -375,7 +415,7 @@ end
 
 --- The selected recipe's block: `{ title, lines }`, each line one of
 ---   { kind = "cost" | "value" | "cut" | "profit" | "loss", label, copper, money,
----     source?, tone }                      a figure, `money` the exact coin string
+---     source?, age?, stamp?, tone }        a figure, `money` the exact coin string
 ---   { kind = "cost" | "value", label, money, missing = true, tone = "muted" }
 ---                                          "no price for <item>", never a zero
 ---   { kind = "note", text, tone = "muted" } one sentence
@@ -408,16 +448,17 @@ function Paint:Detail(record, result)
 
     if type(result.profit) == "number" then
         local loss = result.profit < 0
+        local source, age, stamp = oldestWords(result)
         lines[#lines + 1] = figureLine(loss and "loss" or "profit",
             loss and label("CRAFT_FIGURE_LOSS", "Loss") or label("CRAFT_FIGURE_PROFIT", "Profit"),
-            loss and -result.profit or result.profit,
-            figureWords(BBB.CraftOldestText, result), loss and "loss" or "profit")
+            loss and -result.profit or result.profit, source, loss and "loss" or "profit", age,
+            stamp)
     end
 
     local costLabel = label("CRAFT_FIGURE_COST", "Cost to make")
     if type(result.cost) == "number" then
-        lines[#lines + 1] = figureLine("cost", costLabel, result.cost,
-            figureWords(BBB.CraftOldestText, { parts = result.parts }))
+        local source, age, stamp = oldestWords({ parts = result.parts })
+        lines[#lines + 1] = figureLine("cost", costLabel, result.cost, source, nil, age, stamp)
     elseif result.missing ~= nil then
         lines[#lines + 1] = missingLine("cost", costLabel, result.missing)
     end
@@ -429,7 +470,8 @@ function Paint:Detail(record, result)
             or label("CRAFT_FIGURE_VALUE", "Sells for")
         if type(result.value) == "number" then
             lines[#lines + 1] = figureLine("value", valueLabel, result.value,
-                figureWords(BBB.CraftFigureText, result.valueFigure))
+                figureWords(BBB.CraftFigureText, result.valueFigure), nil, nil,
+                figureStamp(result.valueFigure))
             -- The rate the arithmetic assumed, in the crafting menu's own words.
             local cutLabel = figureWords(BBB.CraftCutRateLabel, result.cutBps)
                 or BBB.FormatLabel("CRAFT_FIGURE_CUT", "AH cut · %s%%",
@@ -608,10 +650,7 @@ end
 --- The width the current figure needs, 0 with none.
 function Cell:NeededWidth()
     if not self.shown then return 0 end
-    local ok, width = call(self.text, "GetStringWidth")
-    width = ok and tonumber(width) or nil
-    if width == nil or width ~= width or width < 0 then return 0 end
-    return width
+    return stringWidth(self.text)
 end
 
 --- Show `model` (a `paint:Cell` answer) or clear the cell for nil. With `room`, the
@@ -708,13 +747,6 @@ local function textHeight(text, fallback)
     return math.ceil(height)
 end
 
-local function textWidth(text)
-    local ok, width = call(text, "GetStringWidth")
-    width = ok and tonumber(width) or nil
-    if width == nil or width ~= width or width < 0 then return 0 end
-    return width
-end
-
 -- One slot of the block's pool: the four regions a line can use, built on first use.
 function Block:Slot(index)
     local slot = self.slots[index]
@@ -772,7 +804,7 @@ local function layFigure(block, slot, line, y, bare, row)
     call(slot.value, "ClearAllPoints")
     call(slot.value, "SetPoint", "TOPRIGHT", block.frame, "TOPRIGHT", 0, y - drop)
     call(slot.value, "Show")
-    local valueWidth = textWidth(slot.value)
+    local valueWidth = stringWidth(slot.value)
     -- The label gets what the money leaves, and truncates rather than running under
     -- it: a translated label is the long one.
     local labelWidth = width - left - valueWidth - BLOCK.GAP
@@ -814,11 +846,37 @@ end
 --- reagents, so the title row is often the last one above the fold; the figure the
 --- player opened the block for has to be on it.
 ---
+--- ONE SOURCE LINE PER RUN OF ONE AGE (crafting-9). A figure whose source and age are
+--- those of the source line last laid above it lays no line of its own: on a delivered
+--- price the cost, the sale and the profit all read "updated 30 m ago", and the block
+--- said it three times between its four figures. Compared on the source and age alone
+--- (`line.age`), so "oldest price: updated 30 m ago" and "updated 30 m ago" are one
+--- age. Compared with the LAST line laid, never with every line above: a reader takes
+--- an age line to belong to the figures down to the next one, so a sale whose age the
+--- verdict named two lines up, under a cost of another age, read as the cost's
+--- (fresher) age. It lays its own line there. Figures with distinct ages (WoW Forever's
+--- continuous prices, each from its own scan) keep each its own, so the block still
+--- names the source and age of every figure. Re-decided on every lay, which a ticking
+--- age repaints each second.
+---
+--- ONE AGE IS ONE MOMENT, NOT ONE SPELLING (production-4). Where both lines carry the
+--- stamp of the price behind them (`line.stamp`, `BBB:CraftFigureStamp`), equal words
+--- are one age only when the stamps are equal too. Past an hour Forever's ticking age
+--- drops its seconds ("1 h 1 m"), so a sale seen 40 s after the oldest material read
+--- the same as it for part of every minute and not for the rest: re-laid each second,
+--- the sale's line came and went and the cut line under it jumped twice a minute.
+--- Two figures from different scans now keep a line each at every tick, which is
+--- stable and names both. A line with no stamp is compared by its words alone.
+---
 --- `opts.compact` lays the same lines with ONE source line: the first figure's that
 --- has one — with the verdict first, the profit's, which names the OLDEST price behind
 --- every figure in the block, so no figure is shown older than what the block says.
 --- For a form with room for the lines and not for every age under them (WoW
 --- Forever's narrow form below four materials).
+---
+--- THE BRAND IS MUTED: the title is the addon's name and the headline label beside it
+--- is the figure's, so the brand reads as the block's label and "Profit" as the
+--- figure's ("BootyBayBroker  Profit" read as one phrase in one colour).
 function Block:SetDetail(detail, opts)
     if type(detail) ~= "table" or type(detail.lines) ~= "table" or #detail.lines == 0 then
         self:Clear()
@@ -826,7 +884,10 @@ function Block:SetDetail(detail, opts)
     end
     local compact = type(opts) == "table" and opts.compact == true
     local sourced = false
+    -- The source and age of the source line last laid, and its stamp (see above).
+    local lastAge, lastStamp = nil, nil
     call(self.title, "SetText", detail.title or "")
+    paintTone(self.title, "muted")
     put(self.title, self.frame, 0, 0, self.width)
     local first = detail.lines[1]
     local headline = type(first) == "table"
@@ -838,17 +899,24 @@ function Block:SetDetail(detail, opts)
         if slot == nil then break end
         used = index
         local height
+        local hasSource = type(line.source) == "string" and line.source ~= ""
+        local age = hasSource and (line.age or line.source) or nil
+        local stamp = hasSource and tonumber(line.stamp) or nil
+        local repeated = hasSource and age == lastAge
+            and (stamp == nil or lastStamp == nil or stamp == lastStamp)
         if line.kind == "note" then
             height = layNote(self, slot, line, y)
         elseif index == 1 and headline then
             y = 0
             height = layFigure(self, slot, line, y, false, {
-                left = math.ceil(textWidth(self.title)) + BLOCK.GAP,
+                left = math.ceil(stringWidth(self.title)) + BLOCK.GAP,
                 drop = BLOCK.TITLE - BLOCK.LINE, height = BLOCK.TITLE })
-            if type(line.source) == "string" and line.source ~= "" then sourced = true end
         else
-            height = layFigure(self, slot, line, y, compact and sourced)
-            if type(line.source) == "string" and line.source ~= "" then sourced = true end
+            height = layFigure(self, slot, line, y, (compact and sourced) or repeated)
+        end
+        if hasSource then
+            sourced = true
+            lastAge, lastStamp = age, stamp
         end
         y = y - height
     end

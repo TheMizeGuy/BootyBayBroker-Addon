@@ -1205,7 +1205,7 @@ function BBB:OnAuctionHouseModernCue()
     self._modernAuctionCueSaid = true
     local state = (self.NotScannableText and self:NotScannableText())
         or BBB.LocaleLabel("STATUS_NOT_SCANNABLE",
-            "this realm's auction house is not scannable by this addon version")
+            "This realm's auction house is not scannable by this addon version")
     self:Print(state .. BBB.LocaleLabel("CMD_AH_MODERN_CUE",
         ". /bbb status shows what is still collected here."))
 end
@@ -1288,7 +1288,7 @@ local function payloadLanesClosedText(self)
         -- assumption.
         if self.InitInventory or self.InitOwnedAuctions then return nil end
         return BBB.LocaleLabel("CMD_CHAR_NO_PAYLOAD_COLLECTORS",
-            "only gold is collected on this game version.")
+            "Only gold is collected on this game version.")
     end
     -- A STANDALONE install (Bridge.lua `IsStandalone`: no helper has ever written here)
     -- is not waiting for a sync and has no switch to turn on: the lane belongs to the
@@ -1297,8 +1297,8 @@ local function payloadLanesClosedText(self)
     -- qualifier too, whose sentences name a setting in an app this install runs without.
     if self:IsStandalone() then
         return BBB.LocaleLabel("CMD_CHAR_STANDALONE",
-            "characters are recorded only when the desktop app is in use, and this"
-            .. " install runs without it.")
+            "Characters are recorded only when the desktop app is"
+            .. " in use, and this install runs without it.")
     end
     local region = self:GetUploadRegionKey()
     local localOnly = ""
@@ -1349,10 +1349,10 @@ local function payloadLanesClosedText(self)
     -- version) and stays true whichever of the two closed the lane.
     local closed = self:CollectionPolicyUnwritten()
         and BBB.LocaleLabel("CMD_CHAR_POLICY_UNWRITTEN",
-            "the desktop app has not written its settings to this install yet (an addon"
-            .. " manager may have replaced AppData.lua) — /reload after the app's next sync.")
+            "The desktop app has not written its settings to this install yet (an addon manager"
+            .. " may have replaced AppData.lua). /reload after the desktop app's next sync.")
         or BBB.LocaleLabel("CMD_CHAR_SYNC_OFF",
-            "character sync is off — enable it in the BootyBayBroker desktop app, then /reload.")
+            "Character sync is off. Enable it in the BootyBayBroker desktop app, then /reload.")
     return closed .. localOnly
 end
 
@@ -1639,7 +1639,7 @@ function BBB:PrintCharacterStatus()
         elseif self.CharacterCollectionAllowed
             and self:CharacterCollectionAllowed(self:GetUploadRegionKey()) then
             self:Print("  " .. BBB.LocaleLabel("CMD_CHAR_MAIL_UNREAD",
-                "the mail is not counted yet — open a mailbox on this character to count it."))
+                "The mail is not counted yet. Open a mailbox on this character to count it."))
         end
         -- And, when the two payload cells above can never fill, the axis that is
         -- actually closed — the ladder below, which this branch used to RETURN past.
@@ -1654,7 +1654,7 @@ function BBB:PrintCharacterStatus()
         -- defect and must not be reported as one.
         if self._ownedApi == "none" then
             self:Print("  " .. BBB.LocaleLabel("CMD_CHAR_NO_OWNED_API",
-                "the game does not report your auctions here — they are not captured."))
+                "The game does not report your auctions here. They are not captured."))
         end
         self:PrintCharacterRoster(chars, key)
         self:PrintSyncHint()
@@ -1685,13 +1685,13 @@ function BBB:PrintCharacterStatus()
         -- The same nil as the region rung, from the WoW Forever ruleset rather than the
         -- region: the one sentence /bbb status gives it, so the two cannot disagree.
         self:Print(BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
-            "WoW Forever ruleset unreadable — no capture") .. ".")
+            "WoW Forever ruleset unreadable: no capture") .. ".")
     elseif not region then
         self:Print(BBB.LocaleLabel("CMD_CHAR_NO_REGION",
-            "region unresolved — no character data can be collected."))
+            "Region unresolved: no character data can be collected."))
     elseif not self:GetUploadRealmName() then
         self:Print(BBB.LocaleLabel("CMD_CHAR_NO_REALM",
-            "realm unresolved — no character data can be collected."))
+            "Realm unresolved: no character data can be collected."))
     elseif not (self:CharacterCollectionAllowed(region) or self:LocalGoldCaptureAllowed(region)) then
         -- The SAME composition the populated branch renders, from one place: the
         -- consent sentence, and the capability qualifier naming its own closed axis
@@ -1707,10 +1707,10 @@ function BBB:PrintCharacterStatus()
         -- bags on a client with no inventory collector is the mirror image of it.
         if self.InitInventory and self:CharacterCollectionAllowed(region) then
             self:Print(BBB.LocaleLabel("CMD_CHAR_EMPTY_FULL",
-                "nothing captured for this character yet — gold and bag changes record it."))
+                "Nothing captured for this character yet. Gold and bag changes record it."))
         else
             self:Print(BBB.LocaleLabel("CMD_CHAR_EMPTY_GOLD",
-                "nothing captured for this character yet — a change in your gold records it."))
+                "Nothing captured for this character yet. A change in your gold records it."))
         end
     end
     -- The alts, on this path too: a player who has just rolled a fresh character is
@@ -1727,7 +1727,7 @@ function BBB:PrintBmahStatus()
     -- Without this branch those players were told to go visit one.
     if not self.InitBlackMarket then
         self:Print(BBB.LocaleLabel("CMD_BMAH_NO_VERSION",
-            "the Black Market auction house does not exist on this game version."))
+            "The Black Market auction house does not exist on this game version."))
         return
     end
     local bmah = globalSection(self, "bmah") or {}
@@ -1743,10 +1743,10 @@ function BBB:PrintBmahStatus()
         -- first: with no resolvable region nothing downstream is diagnosable.
         if not self:GetUploadRegionKey() then
             self:Print(BBB.LocaleLabel("CMD_BMAH_NO_REGION",
-                "region unresolved — no Black Market data can be collected."))
+                "Region unresolved: no Black Market data can be collected."))
         elseif not self:IsBmahUploadSupported() then
             self:Print(BBB.LocaleLabel("CMD_BMAH_REGION_CLOSED",
-                "the Black Market is not collected for this realm's region."))
+                "The Black Market is not collected for this realm's region."))
         elseif not self:MarketCollectionConsented() and self:IsStandalone() then
             -- An install no helper has ever written to (Bridge.lua `IsStandalone`): the
             -- Black Market lane is the desktop app's, and nothing is waiting to land.
@@ -1757,8 +1757,8 @@ function BBB:PrintBmahStatus()
             -- No policy in AppData.lua at all: the app's sync is still to land, which
             -- /bbb status and the scan refusals name the same way.
             self:Print(BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                "the desktop app has not written its settings to this install yet (an addon"
-                .. " manager may have replaced AppData.lua) — /reload after the app's next sync")
+                "The desktop app has not written its settings to this install yet (an addon manager"
+                .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
                 .. ".")
         elseif not self:MarketCollectionConsented() then
             -- The SHARED sentence, not a twin of it. This state is the one
@@ -1767,11 +1767,11 @@ function BBB:PrintBmahStatus()
             -- by the trailing period — which is exactly why the shared value carries
             -- none and the surfaces wanting a whole chat sentence add their own.
             self:Print(BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
-                "auction scans are not collected — open the BootyBayBroker desktop app and"
-                .. " follow its prompts, then /reload") .. ".")
+                "Auction scans are not collected; open the BootyBayBroker"
+                .. " desktop app and follow its prompts, then /reload") .. ".")
         else
             self:Print(BBB.LocaleLabel("CMD_BMAH_EMPTY",
-                "no Black Market data captured yet — visit the Black Market auctioneer."))
+                "No Black Market data captured yet. Visit the Black Market auctioneer."))
         end
         return
     end
@@ -1928,7 +1928,7 @@ function BBB:PrintBmahStatus()
     if here and not marked and not bmah[here]
         and not (hereLegacy and bmah[hereLegacy]) then
         self:Print("  " .. BBB.LocaleLabel("CMD_BMAH_NOT_HERE",
-            "nothing stored for this realm's Black Market yet."))
+            "Nothing stored for this realm's Black Market yet."))
     end
     self:PrintSyncHint()
 end

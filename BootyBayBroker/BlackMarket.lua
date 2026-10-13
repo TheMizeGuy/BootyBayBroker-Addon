@@ -357,8 +357,8 @@ function BBB:OnBlackMarketItemUpdate()
             -- a player gets of a tuple-shape failure, and it was the one such
             -- sentence a translation could not reach.
             self:Print(BBB.FormatLabel("CMD_BMAH_DECODE_FAILED",
-                "the Black Market reported %d listings but none could be read —"
-                .. " nothing was stored.", num))
+                "The Black Market reported %d listings but none"
+                .. " could be read. Nothing was stored.", num))
         end
         return
     end

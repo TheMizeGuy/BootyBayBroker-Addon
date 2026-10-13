@@ -2384,30 +2384,37 @@ function BBB:RecordLedgerObservation(kind, details)
     else
         admitted = admitRow(store, row, keyed, captureFloor(self))
     end
-    if not admitted then return false, "overflow" end
-    if keyed then
-        -- AFTER the admission, so a newcomer the caps refused cannot cost the copy
-        -- it would have replaced.
-        retireDuplicates(store, preImage)
-        store.keys[ordinal] = preImage
-        rememberObservation(store, preImage, now)
-        if isLocal then
-            -- A sale a full store refused earlier, recorded now that it has room.
-            forgetRefusal(store, preImage)
-        else
-            retireLocalCopies(preImage)
+    if admitted then
+        if keyed then
+            -- AFTER the admission, so a newcomer the caps refused cannot cost the copy
+            -- it would have replaced.
+            retireDuplicates(store, preImage)
+            store.keys[ordinal] = preImage
+            rememberObservation(store, preImage, now)
+            if isLocal then
+                -- A sale a full store refused earlier, recorded now that it has room.
+                forgetRefusal(store, preImage)
+            else
+                retireLocalCopies(preImage)
+            end
         end
+        store.nextOrdinal = ordinal + 1
     end
-    store.nextOrdinal = ordinal + 1
     -- An open Dashboard redraws its money on the next debounce (UI/ViewDashboard.lua),
-    -- and an open Ledger section its rows (UI/ViewLedger.lua). After the row is in,
-    -- and contained: a producer's own handler must never pay for a view's fault.
+    -- and an open Ledger section its rows (UI/ViewLedger.lua). After the row is in, and
+    -- after a refusal too: the caps' refusal moved a count the Ledger's banner, the
+    -- Dashboard's "not recorded" line and the sidebar's mark all read, and a refusal
+    -- that told no view left all three standing until something else repainted. The
+    -- same two notices, so a closed window still pays nothing for them (each view
+    -- marks itself dirty, and reads no store for a mark nobody sees). Contained: a
+    -- producer's own handler must never pay for a view's fault.
     if type(self.NotifyDashboardLedger) == "function" then
         pcall(self.NotifyDashboardLedger, self)
     end
     if type(self.NotifyLedgerView) == "function" then
         pcall(self.NotifyLedgerView, self)
     end
+    if not admitted then return false, "overflow" end
     return true
 end
 

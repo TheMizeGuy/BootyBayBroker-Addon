@@ -1303,7 +1303,12 @@ end
 --- The source-and-age words for a figure, in the tooltip's own vocabulary
 --- (`BBB:PriceAgeText`), or the merchant's for a vendor price. nil where nothing can
 --- be stated.
-function BBB:CraftFigureText(figure)
+---
+--- `still` (true) is for a surface that paints the words once and never ticks them —
+--- the crafting menu's panes: WoW Forever's continuous age then counts minutes ("last
+--- scanned 16 m ago"), never a frozen "16 m 0 s". The profession-window overlay ticks
+--- its block once a second and passes nothing.
+function BBB:CraftFigureText(figure, still)
     if type(figure) ~= "table" then return nil end
     if figure.basis == "vendor" then
         local age = nil
@@ -1318,7 +1323,7 @@ function BBB:CraftFigureText(figure)
     end
     if not callable(self.PriceAgeText) then return nil end
     local ok, text = pcall(self.PriceAgeText, self, figure.quote,
-        figure.basis == "market" and "market" or nil)
+        figure.basis == "market" and "market" or nil, still == true)
     if ok and type(text) == "string" and text ~= "" then return text end
     return nil
 end

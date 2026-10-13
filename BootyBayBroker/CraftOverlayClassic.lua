@@ -167,11 +167,25 @@ local function words(region)
     return text
 end
 
+-- A region's WHOLE string width, through the kit's one measure where it is loaded
+-- (UI.TextWidth reads the unbounded width first, which is the same number on these
+-- legacy clients and the uncut one on a modern engine), else the region's own read.
+local function stringWidth(region)
+    local kit = type(BBB.UI) == "table" and BBB.UI.TextWidth or nil
+    if callable(kit) then
+        local ok, width = pcall(kit, region, 0)
+        if ok and type(width) == "number" and width == width and width >= 0 then
+            return width
+        end
+    end
+    return measure(region, "GetStringWidth") or 0
+end
+
 -- How far a region's text reaches to the right of where it starts: its glyphs, cut
 -- to the region's own width where Blizzard set one. 0 for an empty or hidden region.
 local function reach(region)
     if words(region) == nil or not shown(region) then return 0 end
-    local width = measure(region, "GetStringWidth") or 0
+    local width = stringWidth(region)
     local box = measure(region, "GetWidth")
     if box ~= nil and box > 0 and box < width then width = box end
     return width

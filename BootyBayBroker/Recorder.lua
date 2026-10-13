@@ -700,15 +700,15 @@ local function startRecording(self)
     -- the step still has to be answered on that client.
     if type(globalValue("hooksecurefunc")) ~= "function" then
         self:Print(BBB.LocaleLabel("RECORD_UNSUPPORTED",
-            "unsupported: this client publishes no secure post-hook, so nothing can"
-            .. " be recorded."))
+            "Unsupported: this client publishes no secure"
+            .. " post-hook, so nothing can be recorded."))
         self:Print(BBB.LocaleLabel("RECORD_FALLBACK",
-            "run the checklist's hand-typed /dump macro for this step instead."))
+            "Run the checklist's hand-typed /dump macro for this step instead."))
         return
     end
     if recording then
         self:Print(BBB.LocaleLabel("RECORD_ALREADY_ON",
-            "already recording — /bbb record dump prints what has been seen so far."))
+            "Already recording. /bbb record dump prints what has been seen so far."))
         return
     end
 
@@ -732,10 +732,10 @@ local function startRecording(self)
     armEvents()
 
     self:Print(BBB.LocaleLabel("RECORD_ON",
-        "recording this client's calls — perform the step, then /bbb record dump."))
+        "Recording this client's calls. Perform the step, then /bbb record dump."))
     if not stored then
         self:Print(BBB.LocaleLabel("RECORD_NOT_STORED",
-            "this client could not store the record, so the dump is the only copy."))
+            "This client could not store the record, so the dump is the only copy."))
     end
 end
 
@@ -743,18 +743,18 @@ local function stopRecording(self)
     recording = false
     disarmEvents()
     self:Print(BBB.LocaleLabel("RECORD_OFF",
-        "recording stopped; /bbb record dump still prints what was seen."))
+        "Recording stopped; /bbb record dump still prints what was seen."))
 end
 
 local function dumpRecording(self)
     if not sessionOpened then
         self:Print(BBB.LocaleLabel("RECORD_EMPTY",
-            "nothing recorded yet — /bbb record on, perform the step, then dump."))
+            "Nothing recorded yet. /bbb record on, perform the step, then dump."))
         return
     end
 
     self:Print(BBB.FormatLabel("RECORD_HEADER",
-        "action recorder — %d rows, %d dropped, %s seconds",
+        "Action recorder: %d rows, %d dropped, %s seconds",
         #rows, dropped, tenths(elapsed())))
     self:Print("  " .. identityText(self))
     for index, row in ipairs(rows) do
@@ -782,15 +782,15 @@ local function dumpRecording(self)
     end
     if refusal then
         self:Print("  " .. BBB.FormatLabel("RECORD_REFUSAL",
-            "refused: %s · addon %s · action %s",
+            "Refused: %s · addon %s · action %s",
             token(refusal.event), token(refusal.addon), token(refusal.action)))
     elseif full then
         self:Print("  " .. BBB.LocaleLabel("RECORD_REFUSAL_UNKNOWN",
-            "refused: unknown — the refusal record is full, so a refusal in this"
-            .. " session could not be kept."))
+            "Refused: unknown. The refusal record is full, so a"
+            .. " refusal in this session could not be kept."))
     else
         self:Print("  " .. BBB.LocaleLabel("RECORD_NO_REFUSAL",
-            "refused: nothing, which is itself the observation."))
+            "Refused: nothing, which is itself the observation."))
     end
 
     -- SavedVariables flush ONLY on /reload, logout or quit — never live, never on
@@ -799,10 +799,10 @@ local function dumpRecording(self)
     -- line names what has to happen for the record to exist on disk.
     self:Print(recordStore
         and BBB.LocaleLabel("RECORD_STORED",
-            "copy the lines above into the checklist step;"
-            .. " /reload or log out also writes them to SavedVariables.")
+            "Copy the lines above into the checklist step; /reload or"
+            .. " log out also writes them to SavedVariables.")
         or BBB.LocaleLabel("RECORD_NOT_STORED",
-            "this client could not store the record, so the dump is the only copy."))
+            "This client could not store the record, so the dump is the only copy."))
 end
 
 -- `/bbb record on|off|dump` — the slash arm's whole action. The argument arrives
@@ -821,7 +821,7 @@ function BBB:RunActionRecorder(arg)
         dumpRecording(self)
     else
         self:Print(BBB.LocaleLabel("RECORD_USAGE",
-            "usage: /bbb record on · /bbb record off · /bbb record dump"))
+            "Usage: /bbb record on · /bbb record off · /bbb record dump"))
     end
 end
 

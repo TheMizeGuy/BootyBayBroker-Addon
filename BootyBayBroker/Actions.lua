@@ -1112,10 +1112,10 @@ local REASON_TEXT = {
         return label("ACTION_REASON_FRAME_CLOSED", "open the window this action needs")
     end,
     plan_absent = function()
-        return label("ACTION_REASON_PLAN_ABSENT", "no plan is loaded")
+        return label("ACTION_REASON_PLAN_ABSENT", "no task list is loaded")
     end,
     plan_stale = function()
-        return label("ACTION_REASON_PLAN_STALE", "this plan is out of date; sync again")
+        return label("ACTION_REASON_PLAN_STALE", "your task list is out of date; reload once the desktop app has fetched a new one")
     end,
     unverified_client = function()
         return label("ACTION_REASON_UNVERIFIED_CLIENT",
@@ -1142,8 +1142,8 @@ local REASON_TEXT = {
     -- silence.
     player_executes = function()
         return label("ACTION_REASON_PLAYER_EXECUTES",
-            "the game will not let the addon make that call, so do it yourself — "
-            .. "the addon keeps track")
+            "the game will not let the addon make that call, so"
+            .. " do it yourself; the addon keeps track")
     end,
 }
 
@@ -1178,39 +1178,39 @@ local REFUSAL_TEXT = {
     -- whole revalidation.
     not_armed = function()
         return label("ACTION_ARM_REFUSAL_NOT_ARMED",
-            "nothing is set up to confirm — press the button again to start this action.")
+            "nothing is set up to confirm; press the button again to start this action.")
     end,
     -- One arm per family. A second row armed after this one, so the click the
     -- player is making now belongs to the row they armed last.
     arm_superseded = function()
         return label("ACTION_ARM_REFUSAL_ARM_SUPERSEDED",
-            "another action was set up after this one — press this row's button again.")
+            "another action was set up after this one; press this row's button again.")
     end,
     -- The window is deliberately short, so a player who walked away re-enters the
     -- revalidation instead of committing yesterday's numbers. Pressing again is the
     -- whole fix, and it is what re-reads the numbers.
     arm_expired = function()
         return label("ACTION_ARM_REFUSAL_ARM_EXPIRED",
-            "this confirmation ran out of time — press the button again to re-check the numbers.")
+            "this confirmation ran out of time; press the button again to re-check the numbers.")
     end,
     -- The client refuses an attribute write in lockdown. The fight ends by itself,
     -- so the instruction is a wait and a second press, not a setting.
     in_combat = function()
         return label("ACTION_ARM_REFUSAL_IN_COMBAT",
-            "you are in combat — leave the fight and press the button again.")
+            "you are in combat; leave the fight and press the button again.")
     end,
     -- No clock means no expiry, and an arm that never expires is the staleness the
     -- confirmation doctrine forbids. It is a moment rather than a state: the clock
     -- answers within seconds of a login.
     no_clock = function()
         return label("ACTION_ARM_REFUSAL_NO_CLOCK",
-            "the game has not given a time yet — wait a moment, then press the button again.")
+            "the game has not given a time yet; wait a moment, then press the button again.")
     end,
     -- A switch, not a fault, so the honest instruction is diagnostic: `/bbb verify`
     -- is the readout that says which families are on and why the rest are not.
     kill_switch_off = function()
         return label("ACTION_ARM_REFUSAL_KILL_SWITCH_OFF",
-            "this action is switched off — /bbb verify lists what is switched on.")
+            "this action is switched off; /bbb verify lists what is switched on.")
     end,
     -- THE CATCH-ALL, and the reason this map exists. Every other member names its
     -- own cause; this one covers a family whose adapter never loaded, whose probe
@@ -1219,8 +1219,8 @@ local REFUSAL_TEXT = {
     -- reopen the surface, then read the diagnostic.
     not_probed = function()
         return label("ACTION_ARM_REFUSAL_NOT_PROBED",
-            "this action is not ready here — open the window again, "
-            .. "and /bbb verify says why.")
+            "this action is not ready here; open the"
+            .. " window again, and /bbb verify says why.")
     end,
     -- BOTH SETS NAME THIS ONE, and it keeps the single sentence and single key it
     -- already shipped in the reason map. Two spellings of one sentence is exactly
@@ -1231,16 +1231,16 @@ local REFUSAL_TEXT = {
     -- declining is a capability question the readout answers.
     arm_failed = function()
         return label("ACTION_ARM_REFUSAL_ARM_FAILED",
-            "this action could not be set up — press the button again, "
-            .. "and /bbb verify if it keeps failing.")
+            "this action could not be set up; press the button"
+            .. " again, and /bbb verify if it keeps failing.")
     end,
     -- THE ONE REFUSAL THAT DOES NOT END IN "PRESS IT AGAIN". The call was made and
     -- raised, so whether the client acted on it is unknown; inviting a second press
     -- here is inviting a second purchase. The player is sent to look first.
     commit_failed = function()
         return label("ACTION_ARM_REFUSAL_COMMIT_FAILED",
-            "the game did not answer that action — check whether it went through "
-            .. "before pressing again.")
+            "the game did not answer that action; check whether"
+            .. " it went through before pressing again.")
     end,
 }
 
@@ -1258,7 +1258,7 @@ function BBB:ActionArmRefusalText(code)
     local entry = type(code) == "string" and REFUSAL_TEXT[code] or nil
     if not entry then
         return label("ACTION_ARM_REFUSAL_UNKNOWN",
-            "that action did not happen — press the button again to try it.")
+            "that action did not happen; press the button again to try it.")
     end
     return entry()
 end

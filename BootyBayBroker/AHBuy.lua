@@ -894,8 +894,8 @@ end
 function BBB:AHBuyRefusalText(reason, detail)
     if reason == "plan_stale" then
         return BBB.LocaleLabel("AH_BUY_PLAN_STALE",
-            "your task list changed — the desktop app fetches a fresh one;"
-            .. " /reload picks it up")
+            "your task list changed; the desktop app"
+            .. " fetches a fresh one; /reload picks it up")
     elseif reason == "not_available_here" then
         -- The task's own realm, faction and character, at a neutral house: not another
         -- realm's task, and the player's fix is the faction house, not another toon.
@@ -939,8 +939,8 @@ function BBB:AHBuyRefusalText(reason, detail)
     elseif reason == "item_key_ambiguous" then
         -- The search's own key: one fact, one sentence, whichever lane says it.
         return BBB.LocaleLabel("AH_SEARCH_ITEM_KEY_AMBIGUOUS",
-            "this item has variants the auction house search cannot tell apart"
-            .. " — not supported yet")
+            "the auction house search cannot tell this item's"
+            .. " variants apart; use the auction house window")
     elseif reason == "wrong_page" then
         -- The untracked build gets its own sentence, because "load page N" is a
         -- press that CANNOT clear this refusal there: with no page tracker the
@@ -963,7 +963,7 @@ function BBB:AHBuyRefusalText(reason, detail)
             "load page %d to buy this listing", page)
     elseif reason == "listing_moved" then
         return BBB.LocaleLabel("AH_BUY_LISTING_MOVED",
-            "that listing changed while you were reading it — search again")
+            "that listing changed while you were reading it; search again")
     elseif reason == "own_auction_only" then
         return BBB.LocaleLabel("AH_BUY_OWN_AUCTION",
             "that listing is your own")
@@ -985,10 +985,10 @@ function BBB:AHBuyRefusalText(reason, detail)
             end
         end
         return BBB.LocaleLabel("AH_BUY_CAP_EXCEEDED",
-            "that costs more than your cap allows")
+            "that costs more than your max price allows")
     elseif reason == "cap_stale" then
         return BBB.LocaleLabel("AH_BUY_CAP_STALE",
-            "your cap has not been refreshed lately — check it before you buy")
+            "your max price has not been refreshed lately; check it before you buy")
     elseif reason == "insufficient_funds" then
         -- The cost against the purse where the refusal carries both (check 9 names
         -- the total as `was` and the money as `now`): "not enough gold" with neither
@@ -1006,12 +1006,12 @@ function BBB:AHBuyRefusalText(reason, detail)
             "the game accepts only whole silver for this purchase")
     elseif reason == "over_cap_only" then
         return BBB.LocaleLabel("AH_BUY_OVER_CAP_ONLY",
-            "nothing at or below your cap right now")
+            "nothing at or below your max price right now")
     elseif reason == "nothing_remaining" then
         if type(detail) == "table" and detail.lane == "local" then
             return BBB.LocaleLabel("SHOP_BUY_LINE_DONE",
-                "you have bought everything this line asks for — raise the quantity"
-                .. " or reset what you bought")
+                "Everything on this line is bought. Raise the"
+                .. " quantity or press Reset bought.")
         end
         return BBB.LocaleLabel("AH_BUY_NOTHING_REMAINING",
             "you have already bought everything this task asked for")
@@ -1021,16 +1021,16 @@ function BBB:AHBuyRefusalText(reason, detail)
                 "that item is no longer on your list, so nothing was bought")
         end
         return BBB.LocaleLabel("SHOP_BUY_LINE_CHANGED",
-            "you changed this line — check the new numbers, then press again")
+            "you changed this line; check the new numbers, then press again")
     elseif reason == "cap_missing" then
         return BBB.LocaleLabel("SHOP_BUY_CAP_MISSING",
-            "set a max price for this line first")
+            "Set a max price for this line first.")
     elseif reason == "quote_unavailable" then
         return BBB.LocaleLabel("AH_BUY_QUOTE_UNAVAILABLE",
             "the game did not quote a price for that quantity")
     elseif reason == "throttle_not_ready" then
         return BBB.LocaleLabel("AH_BUY_THROTTLE_NOT_READY",
-            "the auction house is still catching up — the button arms itself")
+            "the auction house is still catching up; the button arms itself")
     elseif reason == "quote_changed" then
         -- BOTH figures where the refusal carries them, as money; the sentence with
         -- no numbers where it does not — a caller that asks with the bare word (the
@@ -1039,31 +1039,31 @@ function BBB:AHBuyRefusalText(reason, detail)
         local now = type(detail) == "table" and moneyText(self, detail.now) or nil
         if was and now then
             return BBB.FormatLabel("AH_BUY_QUOTE_CHANGED",
-                "the price moved from %s to %s — check it before you confirm", was, now)
+                "the price moved from %s to %s; check it before you confirm", was, now)
         end
         return BBB.LocaleLabel("AH_BUY_QUOTE_CHANGED_UNNAMED",
-            "the price changed — check it before you confirm")
+            "the price changed; check it before you confirm")
     elseif reason == "quote_expired" then
         return BBB.LocaleLabel("AH_BUY_QUOTE_EXPIRED",
-            "that quote expired — start the purchase again")
+            "that quote expired; start the purchase again")
     elseif reason == "listing_rechecking" then
         return BBB.LocaleLabel("AH_BUY_LISTING_RECHECKING",
-            "the price is above what your search showed — checking the listings again")
+            "the price is above what your search showed; checking the listings again")
     elseif reason == "quantity_changed" then
         return BBB.LocaleLabel("AH_BUY_QUANTITY_CHANGED",
-            "the quantity changed, so the purchase was cancelled — start it again")
+            "the quantity changed, so the purchase was cancelled; start it again")
     elseif reason == "no_purchase_started" then
         return BBB.LocaleLabel("AH_BUY_NO_PURCHASE_STARTED",
             "there is no purchase waiting to be confirmed")
     elseif reason == "receipt_queue_full" then
         return BBB.LocaleLabel("AH_BUY_RECEIPT_QUEUE_FULL",
-            "your purchase log is full — /reload before buying more")
+            "your purchase log is full; /reload before buying more")
     elseif reason == "awaiting_client_confirmation" then
         return BBB.LocaleLabel("AH_BUY_AWAITING_CONFIRMATION",
-            "the last purchase is still being confirmed — press again in a moment")
+            "the last purchase is still being confirmed; press again in a moment")
     elseif reason == "throttled" then
         return BBB.LocaleLabel("AH_BUY_THROTTLED",
-            "the auction house is busy — try again in a moment")
+            "the auction house is busy; try again in a moment")
     elseif reason == "client_error" then
         return BBB.LocaleLabel("AH_BUY_CLIENT_ERROR",
             "the game answered with numbers this addon cannot compare exactly")
@@ -1077,10 +1077,10 @@ function BBB:AHBuyOutcomeText(outcome)
         return BBB.LocaleLabel("AH_BUY_CONFIRMED", "bought")
     elseif outcome == "failed" then
         return BBB.LocaleLabel("AH_BUY_PROTECTION_REFUSED",
-            "the game refused the action — it is not supported here")
+            "the game refused the action; it is not supported here")
     elseif outcome == "unknown" then
         return BBB.LocaleLabel("AH_BUY_UNCONFIRMED",
-            "we could not confirm — check your bags and mail")
+            "the purchase could not be confirmed; check your bags and mail")
     end
     return nil
 end
@@ -1092,7 +1092,7 @@ end
 function BBB:AHBuyFailureText(failure)
     if failure == "protection_refused" then
         return BBB.LocaleLabel("AH_BUY_PROTECTION_REFUSED",
-            "the game refused the action — it is not supported here")
+            "the game refused the action; it is not supported here")
     elseif failure == "purchase_failed" then
         return BBB.LocaleLabel("AH_BUY_PURCHASE_FAILED",
             "the auction house did not complete that purchase")
@@ -1123,12 +1123,12 @@ function BBB:AHBuyUnconfirmedElsewhereText(character)
         and BBB.SafeEcho(character, UNCONFIRMED_ELSEWHERE_NAME_MAX) or ""
     if name == "" then
         return BBB.LocaleLabel("AH_BUY_UNCONFIRMED_ELSEWHERE_UNNAMED",
-            "waiting on another character's purchase we could not confirm"
-            .. " — check that character's bags and mail")
+            "waiting on another character's purchase that could not be"
+            .. " confirmed; check that character's bags and mail")
     end
     return BBB.FormatLabel("AH_BUY_UNCONFIRMED_ELSEWHERE",
-        "waiting on a purchase by %s we could not confirm"
-        .. " — check that character's bags and mail", name)
+        "waiting on a purchase by %s that could not be"
+        .. " confirmed; check that character's bags and mail", name)
 end
 
 -- ── The registry entry ──────────────────────────────────────────────────────

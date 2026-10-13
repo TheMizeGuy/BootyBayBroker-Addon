@@ -298,8 +298,13 @@ local ownedRefusals = 0
 --                 older read is found again in the newer one;
 --   queueBuilds   how many times the queue was rebuilt, which the harness reads to hold
 --                 a Rescan over this visit's readings to one build, not one per listing.
+--   focus         the owned-list index the surface's cancel press stands on, and
+--   focusNext     the one it would hand on to (`BBB:AHCancelFocus`): the licence's pair;
+--   ranked        the resolved entries in queue order, which the licence reads its
+--                 figures from without rebuilding the queue.
 local lane = { visit = 0, pendingStart = nil, startRefusal = nil, queryAt = nil,
-    readings = {}, cancelled = 0, serial = 0, queueBuilds = 0 }
+    readings = {}, cancelled = 0, serial = 0, queueBuilds = 0,
+    focus = nil, focusNext = nil, ranked = {} }
 -- Forward-declared: the owned read's completion event starts a pending sweep and
 -- brings the queue into line with the list it read, and the sweep's starter and the
 -- queue's reconciliation are defined with the sweep and the write half, below it.
@@ -914,11 +919,65 @@ local function buildWorklist(action, rows)
     return work
 end
 
+-- The queue position of the entry at one owned-list index, or nil.
+local function rankedPosition(ranked, index)
+    if index == nil then return nil end
+    for position, entry in ipairs(ranked) do
+        if entry.index == index then return position end
+    end
+    return nil
+end
+
+-- THE LICENCE FOLLOWS THE PRESS (cancel-2). At most `AH_LOWEST_VISIBLE_ROWS` rows carry
+-- a market-derived figure (`lowestCopper`, `lowestAt`, `riskCopper`): the listing the
+-- surface's press stands on and the one it would hand on to (`BBB:AHCancelFocus`),
+-- then the queue's own first ranks for whatever the bound leaves. Licensed by rank
+-- alone, a listing the player picked further down, or the default after two skips,
+-- was armed under "Lowest -" beside its own "! undercut". Rewritten in place on the
+-- queue's models, so moving the licence is not a rebuild. Answers whether any row's
+-- figures changed.
+local function applyLicence()
+    local bound = math.max(0, math.floor(tonumber(BBB.AH_LOWEST_VISIBLE_ROWS) or 2))
+    local ranked = lane.ranked or {}
+    local chosen, count = {}, 0
+    local wanted = { rankedPosition(ranked, lane.focus), rankedPosition(ranked, lane.focusNext) }
+    for i = 1, 2 do
+        local position = wanted[i]
+        if position ~= nil and not chosen[position] and count < bound then
+            chosen[position] = true
+            count = count + 1
+        end
+    end
+    for position = 1, #ranked do
+        if count >= bound then break end
+        if not chosen[position] then
+            chosen[position] = true
+            count = count + 1
+        end
+    end
+    local changed = false
+    for position, entry in ipairs(ranked) do
+        local model = queue[position]
+        if model ~= nil then
+            local lowest, at, risk = nil, nil, nil
+            if chosen[position] then
+                lowest, at, risk = entry.lowestCopper, entry.lowestAt, entry.riskCopper
+            end
+            if model.lowestCopper ~= lowest or model.lowestAt ~= at
+                or model.riskCopper ~= risk then
+                model.lowestCopper, model.lowestAt, model.riskCopper = lowest, at, risk
+                changed = true
+            end
+        end
+    end
+    return changed
+end
+
 -- Where the queue is rebuilt from what the sweep has resolved so far: the proposals
 -- first, each tier ordered by margin at risk descending. The order is the whole
--- model; the LICENSED rows are the first `AH_LOWEST_VISIBLE_ROWS`, and only they carry
--- a market-derived figure — every other row renders the player's own price, a verdict
--- and nothing that could reconstruct that row's market lowest.
+-- model; the LICENSED rows (applyLicence) are the only ones that carry a market-derived
+-- figure — every other row renders the player's own price, a verdict and nothing that
+-- could reconstruct that row's market lowest.
 --
 -- PROPOSALS LEAD because the licensed rows are "the row in flight and the row next to
 -- confirm", and only a proposal is ever confirmed. `riskOf` counts a listing nobody
@@ -936,7 +995,6 @@ local function rebuildQueue()
         if a.riskCopper ~= b.riskCopper then return a.riskCopper > b.riskCopper end
         return a.order < b.order
     end)
-    local licensed = math.max(0, math.floor(tonumber(BBB.AH_LOWEST_VISIBLE_ROWS) or 2))
     queue = {}
     for index, entry in ipairs(rows) do
         local model = {
@@ -957,13 +1015,10 @@ local function rebuildQueue()
             -- so it cannot be armed until a Rescan finds it (AHCancelAcceptNumbers).
             moved = entry.moved and true or nil,
         }
-        if index <= licensed then
-            model.lowestCopper = entry.lowestCopper
-            model.lowestAt = entry.lowestAt
-            model.riskCopper = entry.riskCopper
-        end
         queue[index] = model
     end
+    lane.ranked = rows
+    applyLicence()
 end
 
 -- Emit one `task_blocked`. NO `family` is passed: the family key is the
@@ -1509,8 +1564,15 @@ startScan = function(self, taskUid, chained)
     if snapshot == nil or snapshot.visit ~= lane.visit then
         return awaitOwnedList(self, taskUid)
     end
-    local action, reason = actionFor(self, taskUid)
-    if not action then return refuseStart(reason or "validation_failed") end
+    -- The choke's FOURTH answer is kept: at a neutral house gate 4 answers the wire
+    -- word `wrong_realm` with the cause `neutral_house` beside it, and a press refused
+    -- there is the player standing in a goblin house, not on another realm. The
+    -- section says so (WorkflowNeutralHouseText) instead of "press again".
+    local action, reason, _, cause = actionFor(self, taskUid)
+    if not action then
+        if cause == "neutral_house" then return refuseStart("neutral_house") end
+        return refuseStart(reason or "validation_failed")
+    end
     if type(action.rule) ~= "table" then return refuseStart("validation_failed") end
 
     local work = buildWorklist(action, snapshot.rows)
@@ -1556,6 +1618,9 @@ startScan = function(self, taskUid, chained)
         reason = nil,
     }
     queue = {}
+    -- A new sweep is a new queue: the licence starts again from its first ranks until
+    -- the surface says where its press stands on it.
+    lane.ranked, lane.focus, lane.focusNext = {}, nil, nil
     lane.pendingStart, lane.startRefusal = nil, nil
     sweepNext(self, chained == true)
     return true, nil
@@ -1615,6 +1680,18 @@ function BBB:AHCancelScanState()
     }
 end
 
+--- Tell the lane which listing the surface's cancel press stands on (`index`, the
+--- queue row's owned-list index) and which it would hand on to (`nextIndex`), either
+--- nil for none. Those two carry the market lowest (applyLicence), still at most
+--- `AH_LOWEST_VISIBLE_ROWS` rows; with no focus the queue's first ranks do. The same
+--- pair told again changes nothing. Answers whether the queue's figures moved, so the
+--- surface reads the queue again only then.
+function BBB:AHCancelFocus(index, nextIndex)
+    lane.focus = tonumber(index)
+    lane.focusNext = tonumber(nextIndex)
+    return applyLicence()
+end
+
 --- The proposal queue, ordered by margin at risk, as fresh per-call row models.
 function BBB:AHCancelQueue()
     local out = {}
@@ -1637,28 +1714,28 @@ function BBB:AHCancelRefusalText(reason)
             "cancel scanning is switched off")
     elseif reason == "adapter_unsupported" then
         return BBB.LocaleLabel("AHCANCEL_UNSUPPORTED",
-            "this client cannot cancel auctions from an addon — cancel them in the"
-            .. " auction house's own window")
+            "this version of WoW cannot cancel auctions from an addon;"
+            .. " cancel them in the auction house's own window")
     elseif reason == "owned_stale" then
         return BBB.LocaleLabel("AHCANCEL_OWNED_STALE",
-            "reading your auctions — the scan starts when the list arrives")
+            "reading your auctions; the scan starts when the list arrives")
     elseif reason == "owned_unreadable" then
         return BBB.LocaleLabel("AHCANCEL_OWNED_UNREADABLE",
-            "your auction list could not be read — nothing was scanned")
+            "your auction list could not be read; nothing was scanned")
     elseif reason == "no_items" then
         return BBB.LocaleLabel("AHCANCEL_NO_ITEMS",
             "none of your listings is on this task's item list")
     elseif reason == "budget_spent" then
         return BBB.LocaleLabel("AHCANCEL_BUDGET_SPENT",
-            "this visit's searches are spent — close and reopen the auction house"
-            .. " to scan the rest")
+            "this visit's searches are spent; close and"
+            .. " reopen the auction house to scan the rest")
     elseif reason == "visit_query" then
         return BBB.LocaleLabel("AHCANCEL_VISIT_QUERY",
-            "waiting — the auction house is still sending your listings")
+            "still waiting for the auction house to send your listings")
     elseif reason == "rescan_required" then
         return BBB.LocaleLabel("AHCANCEL_RESCAN_REQUIRED",
-            "your listings moved when that auction was cancelled — scan again for"
-            .. " the rest")
+            "your listings moved when that auction was"
+            .. " cancelled; scan again for the rest")
     end
     return nil
 end
@@ -1674,7 +1751,7 @@ function BBB:AHCancelVerdictText(verdict)
         return BBB.LocaleLabel("AHCANCEL_VERDICT_THRESHOLD",
             "undercut by less than your threshold")
     elseif verdict == "above_min" then
-        return BBB.LocaleLabel("AHCANCEL_VERDICT_ABOVE_MIN", "at or above your floor")
+        return BBB.LocaleLabel("AHCANCEL_VERDICT_ABOVE_MIN", "at or above your min price")
     elseif verdict == "not_expiring" then
         return BBB.LocaleLabel("AHCANCEL_VERDICT_NOT_EXPIRING", "not expiring yet")
     elseif verdict == "unavailable" then
@@ -1969,8 +2046,8 @@ local BLOCK_TEXT = {
     end,
     adapter_unsupported = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_ADAPTER_UNSUPPORTED",
-            "the game does not let an addon cancel auctions — cancel it in the"
-            .. " auction house's own window")
+            "the game does not let an addon cancel auctions;"
+            .. " cancel it in the auction house's own window")
     end,
     wrong_generation = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_WRONG_GENERATION",
@@ -1993,11 +2070,11 @@ local BLOCK_TEXT = {
     end,
     revalidation_diff = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_REVALIDATION_DIFF",
-            "this listing changed since it was scanned — nothing was cancelled")
+            "this listing changed since it was scanned; nothing was cancelled")
     end,
     index_mismatch = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_INDEX_MISMATCH",
-            "your auction list moved — scan again before cancelling")
+            "your auction list moved; scan again before cancelling")
     end,
     item_absent = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_ITEM_ABSENT",
@@ -2005,7 +2082,7 @@ local BLOCK_TEXT = {
     end,
     action_blocked = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_ACTION_BLOCKED",
-            "the game blocked this action — it may not be allowed here")
+            "the game blocked this action; it may not be allowed here")
     end,
     action_forbidden = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_ACTION_FORBIDDEN",
@@ -2013,7 +2090,7 @@ local BLOCK_TEXT = {
     end,
     receipt_queue_full = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_RECEIPT_QUEUE_FULL",
-            "your cancel log is full — /reload before cancelling more")
+            "your cancel log is full; /reload before cancelling more")
     end,
 }
 

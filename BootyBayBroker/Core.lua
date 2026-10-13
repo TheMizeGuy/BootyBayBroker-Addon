@@ -964,14 +964,10 @@ function BBB:ScanAgeText(at)
     if not now then return BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown") end
     local delta = now - at
     if delta < 0 then return BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown") end
-    if delta < 60 then return BBB.LocaleLabel("STATUS_AGE_JUST_NOW", "just now") end
-    if delta < 3600 then
-        return BBB.FormatLabel("STATUS_AGE_MINUTES", "%dm ago", math.floor(delta / 60))
-    end
-    if delta < 86400 then
-        return BBB.FormatLabel("STATUS_AGE_HOURS", "%dh ago", math.floor(delta / 3600))
-    end
-    return BBB.FormatLabel("STATUS_AGE_DAYS", "%dd ago", math.floor(delta / 86400))
+    -- The rungs themselves are the shared age form (Constants.lua `BBB.AgeAgoText`):
+    -- "just now", then the largest whole unit in the client's own letters, "3 h ago".
+    -- One form for this line, the tooltip and every menu's source-and-age chip.
+    return BBB.AgeAgoText(delta) or BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown")
 end
 
 -- THE NEXT INSTANT `ScanAgeText(at)` READS DIFFERENTLY, or nil when it never will
@@ -1035,7 +1031,7 @@ function BBB:RequestSync()
     if type(combatApi) == "function" then okCombat, inCombat = pcall(combatApi) end
     if okCombat and inCombat then
         self:Print(BBB.LocaleLabel("CMD_SYNC_COMBAT",
-            "not while you're in combat — try again after."))
+            "Not while you're in combat. Try again after the fight."))
         return
     end
     -- BEFORE the call, never after: a successful reload never returns, so a
@@ -1046,7 +1042,7 @@ function BBB:RequestSync()
     -- through StoreExport, and refusing the player's explicit save command to
     -- protect a partial sweep is the wrong trade.
     local announcement = BBB.LocaleLabel("CMD_SYNC_SAVING",
-        "saving your collected data now — the UI will reload.")
+        "Saving your collected data now. The UI will reload.")
     -- NAME WHAT THE RELOAD COSTS, when it costs anything. The non-refusal above is
     -- deliberate and correct, but the announcement said only that a save was
     -- happening — so a player who syncs mid-crawl loses the un-banked rows with no
@@ -1065,7 +1061,7 @@ function BBB:RequestSync()
     self:Print(announcement)
     if not reloadUi() then
         self:Print(BBB.LocaleLabel("CMD_SYNC_NO_RELOAD",
-            "the game could not reload the UI — type /reload, or log out, to save."))
+            "The game could not reload the UI. Type /reload, or log out, to save."))
     end
 end
 
@@ -1160,26 +1156,26 @@ local function priceDisplaysDarkText(tooltipPref, bagsPref)
                 " — this installation's tooltip and bag preferences are unreadable")
         elseif bags == "hidden" then
             return BBB.LocaleLabel("CMD_STATUS_PRICES_UNREADABLE_BAGS_HIDDEN",
-                " — tooltip preference unreadable, bag line hidden — /bbb bags")
+                " — tooltip preference unreadable, bag value line hidden — /bbb bags")
         end
         return BBB.LocaleLabel("CMD_STATUS_PRICES_UNREADABLE",
             " — this installation's tooltip preference is unreadable")
     elseif tooltip == "hidden" then
         if bags == "unreadable" then
             return BBB.LocaleLabel("CMD_STATUS_PRICES_HIDDEN_BAGS_UNREADABLE",
-                " — bag preference unreadable, tooltip line hidden — /bbb tooltip")
+                " — bag preference unreadable, tooltip price line hidden — /bbb tooltip")
         elseif bags == "hidden" then
             return BBB.LocaleLabel("CMD_STATUS_PRICES_BOTH_HIDDEN",
-                " — tooltip and bag lines are hidden — /bbb tooltip, /bbb bags")
+                " — the tooltip price and bag value lines are hidden — /bbb tooltip, /bbb bags")
         end
         return BBB.LocaleLabel("CMD_STATUS_PRICES_HIDDEN",
-            " — the tooltip line is hidden — /bbb tooltip")
+            " — the tooltip price line is hidden — /bbb tooltip")
     elseif bags == "unreadable" then
         return BBB.LocaleLabel("CMD_STATUS_PRICES_BAGS_UNREADABLE",
             " — this installation's bag preference is unreadable")
     elseif bags == "hidden" then
         return BBB.LocaleLabel("CMD_STATUS_PRICES_BAGS_HIDDEN",
-            " — the bag line is hidden — /bbb bags")
+            " — the bag value line is hidden — /bbb bags")
     end
     return nil
 end
@@ -1202,7 +1198,7 @@ function BBB:CollectionStatusText()
         -- the one client that is the whole Forever population today that rung would
         -- name a refusal that is not the one happening.
         return BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
-            "WoW Forever ruleset unreadable — no capture"), "ruleset"
+            "WoW Forever ruleset unreadable: no capture"), "ruleset"
     end
     if self:IsPublicTestClient() and not uploadRegion then
         -- A PTR/beta client closes every lane through the same nil the region
@@ -1219,12 +1215,12 @@ function BBB:CollectionStatusText()
         -- ever named is unaffected — a refused public-test client resolves no upload
         -- region, so the conjunction only ever declines for the one that is NOT
         -- refused.
-        return BBB.LocaleLabel("STATUS_COLLECTION_TEST_CLIENT", "test client — no capture"),
+        return BBB.LocaleLabel("STATUS_COLLECTION_TEST_CLIENT", "Test client: no capture"),
             "test_client"
     end
     if not uploadRegion then
         return BBB.LocaleLabel("STATUS_COLLECTION_NO_REGION",
-            "region unresolved — no capture"), "no_region"
+            "Region unresolved: no capture"), "no_region"
     end
     -- Consent is the axis most often closed — collection needs the desktop app to
     -- write AppData.lua AND the player to /reload — and it was the one axis status
@@ -1259,8 +1255,8 @@ function BBB:CollectionStatusText()
         if self:IsStandalone() then return nil end
         if self:CollectionPolicyUnwritten() then
             return BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                "the desktop app has not written its settings to this install yet (an addon"
-                .. " manager may have replaced AppData.lua) — /reload after the app's next sync"),
+                "The desktop app has not written its settings to this install yet (an addon manager"
+                .. " may have replaced AppData.lua); /reload after the desktop app's next sync"),
                 "policy_unwritten"
         end
         -- Deliberately SHORTER than the scan lane's own STATUS_SCAN_SHARING_OFF, and
@@ -1272,15 +1268,15 @@ function BBB:CollectionStatusText()
         -- same explicit false, so the sentence is the one true of both: open the app
         -- and follow its prompts (never "sign in", which the second already has).
         return BBB.LocaleLabel("STATUS_COLLECTION_SHARING_OFF",
-            "collection is off — open the BootyBayBroker desktop app and follow its prompts,"
-                .. " then /reload"),
+            "Collection is off; open the BootyBayBroker desktop"
+                .. " app and follow its prompts, then /reload"),
             "sharing_off"
     end
     if foreverHardcore(self) then
         -- Neither the version (WoW Forever uploads) nor the region (US/EU) is the
         -- closed axis: the Hardcore ruleset has no market on the wire.
         return BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_HARDCORE",
-            "uploads: WoW Forever hardcore realms have no market yet"), "forever_hardcore"
+            "Uploads: WoW Forever hardcore realms have no market yet"), "forever_hardcore"
     end
     if not (self:IsScanUploadSupported() or self:IsCharacterUploadSupported()) then
         -- Every client a shipped manifest loads uploads on SOME key (plain Era and
@@ -1291,7 +1287,7 @@ function BBB:CollectionStatusText()
         -- "this realm's region" read as false to a plain-Era player on a US realm. The
         -- band keeps its own sentence about the greyed Scan now, now naming the same cause.
         return BBB.LocaleLabel("STATUS_COLLECTION_REGION_UNSUPPORTED",
-            "uploads: not available for this game version or region"), "unsupported"
+            "Uploads: not available for this game version or region"), "unsupported"
     end
     return nil
 end
@@ -1319,16 +1315,16 @@ function BBB:StandaloneStatusText()
     if not (self.IsStandalone and self:IsStandalone()) then return nil end
     if self:GetGameVersion() == "retail" then
         return BBB.LocaleLabel("STATUS_STANDALONE_RETAIL",
-            "running without the desktop app: nothing is shared, and Retail prices arrive"
-            .. " only through the desktop app")
+            "Running without the desktop app: nothing is shared, and"
+            .. " Retail prices arrive only through the desktop app")
     end
     if self:IsScanUploadSupported() then
         return BBB.LocaleLabel("STATUS_STANDALONE",
-            "running without the desktop app: prices come from your own scans, and nothing"
-            .. " is shared")
+            "Running without the desktop app: prices come from"
+            .. " your own scans, and nothing is shared")
     end
     return BBB.LocaleLabel("STATUS_STANDALONE_NO_SCAN",
-        "running without the desktop app: nothing is shared")
+        "Running without the desktop app: nothing is shared")
 end
 
 -- The characters-tracked cell, as one string both surfaces render. The SEVENTH
@@ -1417,14 +1413,14 @@ function BBB:CharacterSummaryText()
             -- realm): the lane that runs here is local gold capture, so that is
             -- the switch to name — never an upload consent that opens nothing.
             return line .. BBB.LocaleLabel("STATUS_CHARACTERS_LOCAL_GOLD_OFF",
-                " — local gold capture is off in the desktop app")
+                " · local gold capture is off in the desktop app")
         end
         if self:CharacterCollectionConsented() then return line end
         -- "character sync is off" is the token /bbb characters already prints for
         -- this state (Collectors.lua); a reworded qualifier here would put the two
         -- surfaces back where the promotion found them.
         line = line .. BBB.LocaleLabel("STATUS_CHARACTERS_CLOSED",
-            " — character sync is off in the desktop app")
+            " · character sync is off in the desktop app")
     end
     return line
 end
@@ -1500,7 +1496,7 @@ function BBB:ScanStatusText()
     end
     if not self:IsScanUploadSupported() then
         return BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
-            "auction scan sharing is not available for this game version or region")
+            "Auction scan sharing is not available for this game version or region")
     end
     -- NOT on a standalone install (Bridge.lua `IsStandalone`): with no helper ever
     -- written here the lane is open for the player's own prices (`ScanSweepAllowed`),
@@ -1516,12 +1512,12 @@ function BBB:ScanStatusText()
         -- Bridge:CollectionPolicyUnwritten carries the discriminator.
         if self:CollectionPolicyUnwritten() then
             return BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                "the desktop app has not written its settings to this install yet (an addon"
-                .. " manager may have replaced AppData.lua) — /reload after the app's next sync")
+                "The desktop app has not written its settings to this install yet (an addon manager"
+                .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
         end
         return BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
-            "auction scans are not collected — open the BootyBayBroker desktop app and"
-            .. " follow its prompts, then /reload")
+            "Auction scans are not collected; open the BootyBayBroker"
+            .. " desktop app and follow its prompts, then /reload")
     end
     -- The same corrupt-scalar guard every other reader of this cell carries. An
     -- unreadable preference is SILENCE and not a rung: capability and consent have
@@ -2108,14 +2104,14 @@ function BBB:ReportSavedVarsBudget()
     local lines = {}
     if record.fault ~= nil then
         lines[#lines + 1] = BBB.FormatLabel("SV_BUDGET_LOGIN_FAULT",
-            "the saved-data check failed at your last logout: %s",
+            "The saved-data check failed at your last logout: %s",
             BBB.SafeEcho and BBB.SafeEcho(tostring(record.fault), 120) or tostring(record.fault))
             .. BBB.LocaleLabel("CMD_FAULT_REPORT", " — please report it at bootybaybroker.com.")
     end
     local dropped, scanWent = droppedPhrase(self, record)
     if dropped then
         local line = BBB.FormatLabel("SV_BUDGET_LOGIN_EVICTED",
-            "at your last logout your saved data was over the size the game can safely"
+            "At your last logout your saved data was over the size the game can safely"
                 .. " load, so %s went to keep the rest", dropped)
         if scanWent then
             line = line .. BBB.LocaleLabel("SV_BUDGET_LOGIN_RESCAN",
@@ -2129,8 +2125,8 @@ function BBB:ReportSavedVarsBudget()
         local literals, safe = shareCount(record.literals), shareCount(record.safe)
         if literals and safe then
             lines[#lines + 1] = BBB.FormatLabel("SV_BUDGET_LOGIN_BREACH",
-                "at your last logout your saved data was still over the size the game can"
-                    .. " safely load after dropping what it could (%s of %s) — see /bbb status.",
+                "At your last logout your saved data was still over the size the game can"
+                    .. " safely load after dropping what it could (%s of %s). See /bbb status.",
                 groupDigits(literals), groupDigits(safe))
         end
     end
@@ -2169,7 +2165,7 @@ end
 -- three of the four copies to differ in the first place.
 function BBB:NotScannableText()
     return BBB.LocaleLabel("STATUS_NOT_SCANNABLE",
-        "this realm's auction house is not scannable by this addon version")
+        "This realm's auction house is not scannable by this addon version")
 end
 
 -- What the sweep that just ENDED did, in one sentence, or nil when the record says
@@ -2235,22 +2231,22 @@ function BBB:ScanOutcomeText(outcome)
         -- both true, and both the fact the player can act on here. The cause is not
         -- lost with the sentence: it is on the visit record and on the envelope's own
         -- stopReason, which is where a diagnosis reads it.
-        return BBB.LocaleLabel("OUTCOME_SWEEP_FAILED", "scan failed — nothing was saved")
+        return BBB.LocaleLabel("OUTCOME_SWEEP_FAILED", "scan failed: nothing was saved")
     elseif reason == "kept-better" then
         return BBB.LocaleLabel("OUTCOME_KEPT_BETTER",
-            "scan finished — a larger recent scan is already saved")
+            "scan finished: a larger recent scan is already saved")
     elseif reason == "no-clock" then
         return BBB.LocaleLabel("OUTCOME_NO_CLOCK",
-            "scan finished — this client published no server time to stamp it")
+            "scan finished: this client published no server time to stamp it")
     elseif reason == "identity" then
         return BBB.LocaleLabel("OUTCOME_IDENTITY",
-            "scan finished — this character's realm or faction is unresolved")
+            "scan finished: this character's realm or faction is unresolved")
     elseif reason == "ruleset" then
         -- WoW Forever only: the client stopped confirming the ruleset the sweep was
         -- keyed under, so its listings were written nowhere (StoreExport, and a
         -- replicate visit whose region the ruleset reset cleared).
         return BBB.LocaleLabel("OUTCOME_RULESET",
-            "scan finished — this character's WoW Forever ruleset is unconfirmed")
+            "scan finished: this character's WoW Forever ruleset is unconfirmed")
     end
     local rows = shareCount(outcome.rows)
     -- A count this file will not measure with is a corrupted record, not a state:
@@ -2269,16 +2265,16 @@ function BBB:ScanOutcomeText(outcome)
         local seen = shareCount(outcome.seen)
         if seen and seen > 0 then
             return BBB.FormatLabel("OUTCOME_NOTHING_USABLE",
-                "scan stopped — %s read, none usable", self:ListingPhrase(seen))
+                "scan stopped: %s read, none usable", self:ListingPhrase(seen))
         end
-        return BBB.LocaleLabel("OUTCOME_NO_ROWS", "scan stopped — no listings were read")
+        return BBB.LocaleLabel("OUTCOME_NO_ROWS", "scan stopped: no listings were read")
     end
     local captured = self:ListingPhrase(rows)
     -- The shared predicate, not a second copy of the conjunction: a complete sweep
     -- whose write was refused for a reason this function does not name must not
     -- claim the strongest of the three, and chat must refuse it on the same terms.
     if capturedEverything(outcome) then
-        return BBB.FormatLabel("OUTCOME_COMPLETE", "scan complete — %s captured", captured)
+        return BBB.FormatLabel("OUTCOME_COMPLETE", "scan complete: %s captured", captured)
     end
     -- DID THIS VISIT CONTRIBUTE ANYTHING? `rows` is the size of the export the sweep
     -- is carrying and a resume BEGINS holding its predecessor's, so the two part
@@ -2303,10 +2299,10 @@ function BBB:ScanOutcomeText(outcome)
     if banked == 0 then
         if outcome.resumable and outcome.parked then
             return BBB.LocaleLabel("OUTCOME_NOTHING_NEW_RESUMABLE",
-                "scan stopped early — nothing new captured; it carries on next visit")
+                "scan stopped early: nothing new captured; it carries on next visit")
         end
         return BBB.LocaleLabel("OUTCOME_NOTHING_NEW",
-            "scan stopped early — nothing new captured")
+            "scan stopped early: nothing new captured")
     end
     -- "It carries on next visit" is keyed on `parked` — the cursor actually WRITTEN
     -- — never on `resumable`, which is only the finisher's request. saveResumePoint
@@ -2314,9 +2310,9 @@ function BBB:ScanOutcomeText(outcome)
     -- promise a continuation on exactly those clients.
     if outcome.resumable and outcome.parked then
         return BBB.FormatLabel("OUTCOME_STOPPED_RESUMABLE",
-            "scan stopped early — %s captured; it carries on next visit", captured)
+            "scan stopped early: %s captured; it carries on next visit", captured)
     end
-    return BBB.FormatLabel("OUTCOME_STOPPED", "scan stopped early — %s captured", captured)
+    return BBB.FormatLabel("OUTCOME_STOPPED", "scan stopped early: %s captured", captured)
 end
 
 -- The one instruction every save-now surface gives, in one voice. WoW flushes
@@ -2377,11 +2373,11 @@ function BBB:ScanCaptureText(outcome)
     local items = itemPhrase(outcome.uniqueCount)
     if capturedEverything(outcome) then
         return BBB.FormatLabel("SCANMSG_CAPTURE_COMPLETE",
-            "scan complete — %s across %s captured. %s",
+            "Scan complete: %s across %s captured. %s",
             captured, items, self:SyncHintText())
     end
     return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED",
-        "scan stopped early — %s across %s captured. %s",
+        "Scan stopped early: %s across %s captured. %s",
         captured, items, self:SyncHintText())
 end
 
@@ -2465,19 +2461,19 @@ local function closedSubcommandText(self, input, paceArg, readable)
     if scanCommand then
         if BBB.IS_RETAIL then
             return BBB.LocaleLabel("CMD_CLOSED_RETAIL",
-                "auction scanning is Classic-only — Retail's prices come from"
+                "Auction scanning is Classic-only. Retail's prices come from"
                 .. " Blizzard's own game data API.")
         end
         if not self.StartScan then
             return BBB.LocaleLabel("CMD_CLOSED_NO_SCANNER",
-                "this game version ships no auction scanner.")
+                "This game version ships no auction scanner.")
         end
         if not (self.ProfileTable and self:ProfileTable("scanner")) then
             -- A truthy non-table `scanner` survives AceDB's copyDefaults and is what
             -- every scan arm refuses on. Naming it is the difference between "the
             -- addon is broken" and "this install's saved preference is".
             return BBB.LocaleLabel("CMD_CLOSED_SCANNER_UNREADABLE",
-                "this installation's scanner preference is unreadable, so the scan"
+                "This installation's scanner preference is unreadable, so the scan"
                 .. " commands are unavailable.")
         end
         if input ~= "scan" and not self:IsScanUploadSupported() then
@@ -2486,15 +2482,15 @@ local function closedSubcommandText(self, input, paceArg, readable)
             -- reason the promoted sentences carry none: this surface prints whole
             -- chat sentences, the others join theirs into longer lines.
             return BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
-                "auction scan sharing is not available for this game version or region")
+                "Auction scan sharing is not available for this game version or region")
                 .. "."
         end
         if paceArg and self:GetGameVersion() == "forever" then
             -- The pace tiers pace the PAGED crawl; Forever's sweep is one replicate
             -- request (ReplicateScan.lua) that never reads a tier.
             return BBB.LocaleLabel("CMD_CLOSED_PACE_FOREVER",
-                "WoW Forever reads the whole auction house in one request, so there is"
-                .. " no pace to set.")
+                "WoW Forever reads the whole auction house in one"
+                .. " request, so there is no pace to set.")
         end
         if paceArg and paceArg ~= "" and self.GetScanPaceNames then
             -- The sharpest case in the whole surface: a real command with one
@@ -2518,7 +2514,7 @@ local function closedSubcommandText(self, input, paceArg, readable)
                 local okJoined, joined = pcall(table.concat, names, ", ")
                 if okJoined then
                     return BBB.FormatLabel("CMD_CLOSED_PACE_TIER",
-                        "there is no '%s' auction scan pace — the tiers are %s.",
+                        "There is no '%s' auction scan pace. The tiers are %s.",
                         echoable(paceArg), joined)
                 end
             end
@@ -2528,7 +2524,7 @@ local function closedSubcommandText(self, input, paceArg, readable)
     if input == "tooltip" then
         if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
             return BBB.LocaleLabel("CMD_CLOSED_TOOLTIP_OFF",
-                "no in-game price line is drawn, so there is nothing to show or hide.")
+                "No in-game price line is drawn, so there is nothing to show or hide.")
         end
         -- The second half of BBB:CanReceivePriceDelivery, asked on its own because
         -- the rung above has already answered the first: the two gates close the
@@ -2551,7 +2547,7 @@ local function closedSubcommandText(self, input, paceArg, readable)
             -- help block already drops the tooltip row in this state, so this
             -- sentence is the only part of the answer that was wrong.
             return BBB.LocaleLabel("CMD_CLOSED_TOOLTIP_UNREADABLE",
-                "this installation's tooltip preference is unreadable, so the"
+                "This installation's tooltip preference is unreadable, so the"
                 .. " tooltip command is unavailable.")
         end
     end
@@ -2569,14 +2565,14 @@ local function closedSubcommandText(self, input, paceArg, readable)
     if input == "bags" then
         if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
             return BBB.LocaleLabel("CMD_CLOSED_BAGS_OFF",
-                "no in-game price line is drawn, so there is no bag value to show or hide.")
+                "No in-game price line is drawn, so there is no bag value to show or hide.")
         end
         if not self:HasPricePool() then
             return noPriceLaneText(self) .. "."
         end
         if not (self.ProfileTable and self:ProfileTable("bags")) then
             return BBB.LocaleLabel("CMD_CLOSED_BAGS_UNREADABLE",
-                "this installation's bag preference is unreadable, so the"
+                "This installation's bag preference is unreadable, so the"
                 .. " bags command is unavailable.")
         end
     end
@@ -2590,7 +2586,7 @@ local function closedSubcommandText(self, input, paceArg, readable)
     -- the LEAD line.
     if input == "locations" and not self.LocationsState then
         return BBB.LocaleLabel("CMD_CLOSED_NO_LOCATIONS",
-            "this game version does not track item locations.")
+            "This game version does not track item locations.")
     end
     -- The two record commands' ONE closed state, and the reason they need a rung at
     -- all: their arms refuse a truthy non-table in their own profile sub-table — the
@@ -2614,12 +2610,12 @@ local function closedSubcommandText(self, input, paceArg, readable)
     -- a scan; both are strings.
     if input == "ledger" and readable and readable.ledger == false then
         return BBB.LocaleLabel("CMD_CLOSED_LEDGER_UNREADABLE",
-            "this installation's saved ledger view is unreadable, so the"
+            "This installation's saved ledger view is unreadable, so the"
             .. " ledger command is unavailable.")
     end
     if input == "dashboard" and readable and readable.dashboard == false then
         return BBB.LocaleLabel("CMD_CLOSED_DASHBOARD_UNREADABLE",
-            "this installation's saved dashboard view is unreadable, so the"
+            "This installation's saved dashboard view is unreadable, so the"
             .. " dashboard command is unavailable.")
     end
     return nil
@@ -2781,8 +2777,8 @@ local function autoscanLine(self, enabled)
     -- choice AH_TAB_AUTOSCAN_ON/OFF made and for the same reason: a translator needs
     -- the whole clause.
     local line = (enabled
-        and BBB.LocaleLabel("CMD_AUTOSCAN_ON", "automatic auction scanning on")
-        or BBB.LocaleLabel("CMD_AUTOSCAN_OFF", "automatic auction scanning off"))
+        and BBB.LocaleLabel("CMD_AUTOSCAN_ON", "Automatic auction scanning on")
+        or BBB.LocaleLabel("CMD_AUTOSCAN_OFF", "Automatic auction scanning off"))
         .. BBB.LocaleLabel("CMD_AUTOSCAN_SCOPE", " (this installation only)")
     -- A STANDALONE install's crawl is not stopped at the consent check — the
     -- scan-permission seam opens it for the player's own prices (Bridge.lua
@@ -2907,12 +2903,12 @@ end
 -- `test_locales` exists to catch.
 local function ledgerUnreadableText()
     return BBB.LocaleLabel("CMD_LEDGER_UNREADABLE",
-        "this character's ledger could not be read.")
+        "This character's ledger could not be read.")
 end
 
 local function dashboardUnbuiltText()
     return BBB.LocaleLabel("CMD_DASHBOARD_UNBUILT",
-        "the dashboard could not be built here, so there is nothing to read.")
+        "The dashboard could not be built here, so there is nothing to read.")
 end
 
 -- `/bbb ledger`'s lines, in the order they print. Spec 06 section 9.11's list: the
@@ -3003,11 +2999,11 @@ local function ledgerLines(self)
         local sent, lost = countOf(state.overflowSent), countOf(state.overflowLost)
         if sent > 0 or lost > 0 then
             lines[#lines + 1] = BBB.FormatLabel("CMD_LEDGER_OVERFLOW",
-                "the oldest end was dropped to make room: %d already uploaded, %d never sent",
+                "The oldest end was dropped to make room: %d already uploaded, %d never sent.",
                 sent, lost)
         else
             lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_OVERFLOW_NONE",
-                "nothing has been dropped to make room.")
+                "Nothing has been dropped to make room.")
         end
     end
 
@@ -3036,7 +3032,7 @@ local function ledgerLines(self)
         if mail.api ~= "present" then
             faults = faults + 1
             lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_INVOICE_CLOSED",
-                "the game does not report sale invoices, so no sale is booked from mail.")
+                "The game does not report sale invoices, so no sale is booked from mail.")
         end
         local arity = countOf(mail.arityFaults)
         if arity > 0 then
@@ -3062,9 +3058,9 @@ local function ledgerLines(self)
     if faults == 0 then
         lines[#lines + 1] = looked
             and BBB.LocaleLabel("CMD_LEDGER_FAULTS_NONE",
-                "nothing the game reported went unrecorded.")
+                "Nothing the game reported went unrecorded.")
             or BBB.LocaleLabel("CMD_LEDGER_FAULTS_UNREAD",
-                "no mailbox has been read yet, so nothing is known about sale invoices.")
+                "No mailbox has been read yet, so nothing is known about sale invoices.")
     end
 
     -- The kill switch first, because it is the stronger claim: with recording off
@@ -3072,7 +3068,7 @@ local function ledgerLines(self)
     -- their entries are on their way while none are being written.
     if state.enabled ~= true then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_LANE_OFF",
-            "transaction recording is switched off, so nothing new is written.")
+            "Transaction recording is switched off, so nothing new is written.")
     end
 
     -- Standalone mode has no transaction lane and no app to turn one on in: the line
@@ -3080,8 +3076,8 @@ local function ledgerLines(self)
     if standalone then
         if state.enabled == true then
             lines[#lines + 1] = BBB.LocaleLabel("UI_LEDGER_FOOTER_STANDALONE",
-                "running without the desktop app: transactions are recorded on this"
-                .. " computer, and nothing is shared.")
+                "Running without the desktop app: transactions are"
+                .. " recorded on this computer, and nothing is shared.")
         end
         return lines
     end
@@ -3097,15 +3093,15 @@ local function ledgerLines(self)
     end
     if consent == nil then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_SYNC_UNKNOWN",
-            "the desktop app has not said whether the transaction lane is on, so nothing"
-            .. " leaves this computer.")
+            "The desktop app has not said whether the transaction"
+            .. " lane is on, so nothing leaves this computer.")
     elseif consent then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_SYNC_ON",
-            "the transaction lane is on.")
+            "The transaction lane is on.")
     else
         lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_SYNC_OFF",
-            "these entries stay on this computer — turn the transaction lane on in"
-            .. " the desktop app.")
+            "These entries stay on this computer. Turn the"
+            .. " transaction lane on in the desktop app.")
     end
     return lines
 end
@@ -3145,10 +3141,10 @@ local function dashboardLines(self)
         -- A block the model could not build is its own sentence, never "nothing
         -- recorded": the page's other blocks still stand.
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_GOLD_UNREADABLE",
-            "gold: could not be read.")
+            "Gold: could not be read.")
     else
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_GOLD_NONE",
-            "gold: no character has been recorded on this computer yet.")
+            "Gold: no character has been recorded on this computer yet.")
     end
 
     -- The range, in the chip's own words, then the change and the money that moved.
@@ -3199,16 +3195,16 @@ local function dashboardLines(self)
     if not recorded then
         if ledger.status == "off" then
             lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_LANE_OFF",
-                "transaction recording is switched off, so nothing new is written.")
+                "Transaction recording is switched off, so nothing new is written.")
         elseif ledger.status == "unrecorded" then
             lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_PROFIT_UNRECORDED",
-                "profit: sales and purchases are recorded once the desktop app is connected.")
+                "Profit: sales and purchases are recorded once the desktop app is connected.")
         elseif ledger.status == "unplayed" then
             lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_PROFIT_UNPLAYED",
-                "profit: shown after you next play this character.")
+                "Profit: shown after you next play this character.")
         else
             lines[#lines + 1] = BBB.LocaleLabel("CMD_LEDGER_UNREADABLE",
-                "this character's ledger could not be read.")
+                "This character's ledger could not be read.")
         end
     end
 
@@ -3229,22 +3225,22 @@ local function dashboardLines(self)
         lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_ITEMS", "items: %s (%s)",
             moneyText(self, items.total), age or RECORD_NO_FIGURE)
     elseif items.state == "off" then
-        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_OFF", "items: values are off.")
+        lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_OFF", "Items: values are off.")
     elseif items.state == "closed" and items.pool == false then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_NO_POOL",
-            "items: there are no prices for this realm.")
+            "Items: there are no prices for this realm.")
     elseif items.state == "closed" then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_CLOSED",
-            "items: no prices are open right now.")
+            "Items: no prices are open right now.")
     elseif items.state == "elsewhere" then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_NOT_HERE",
-            "items: not priced at this auction house.")
+            "Items: not priced at this auction house.")
     elseif items.state == "error" then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_UNREADABLE",
-            "items: could not be read.")
+            "Items: could not be read.")
     else
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_ITEMS_NONE",
-            "items: nothing counted yet.")
+            "Items: nothing counted yet.")
     end
 
     -- The listings: a count and the player's own asking total, or which absence it
@@ -3252,10 +3248,10 @@ local function dashboardLines(self)
     local auctions = type(model.auctions) == "table" and model.auctions or {}
     if auctions.state == "client" then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_AUCTIONS_CLIENT",
-            "your auctions: not tracked here.")
+            "Your auctions: not tracked here.")
     elseif auctions.state ~= "numbers" then
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_AUCTIONS_PENDING",
-            "your auctions: nothing has been read from your auction house yet — open it once.")
+            "Your auctions: nothing has been read from your auction house yet. Open it once.")
     else
         lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_AUCTIONS",
             "your auctions: %d listed, %s asked in total",
@@ -3279,7 +3275,7 @@ local function dashboardLines(self)
             table.concat(parts, ", "))
     else
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_TODO_NONE",
-            "to do: nothing is waiting.")
+            "To do: nothing is waiting.")
     end
     return lines
 end
@@ -3736,10 +3732,10 @@ function BBB:OnSlashCommand(input)
             end
             if sentence == nil and state == "ready" then
                 sentence = BBB.LocaleLabel("CMD_AUCTIONING_READY",
-                    "your post queue is ready — open the auction house to work it.")
+                    "Your post queue is ready; open the auction house to work it.")
             end
             self:Print(sentence or BBB.LocaleLabel("CMD_AUCTIONING_UNAVAILABLE",
-                "the post queue could not be read here."))
+                "The post queue could not be read here."))
         end
     -- The cancel scan (UI/CancelScan.lua, spec 03 §9.5), gated on the method alone
     -- exactly as the arm above is. What it presses is the section's own rescan, and
@@ -3771,15 +3767,15 @@ function BBB:OnSlashCommand(input)
         if okState then
             if state == "ah_closed" then
                 stateText = BBB.LocaleLabel("CMD_CANCELSCAN_CLOSED",
-                    "open the auction house first — the cancel scan reads the listings"
-                    .. " in front of you.")
+                    "Open the auction house first. The cancel scan"
+                    .. " reads the listings in front of you.")
             elseif state == "no_listings" then
                 -- No plan is needed any more (the lane scans the player's own listings
                 -- under their own posting rules); with nothing listed there is simply
                 -- nothing to scan, and the sentence says what to do in game.
                 stateText = BBB.LocaleLabel("AUC_CANCEL_NO_LISTINGS",
-                    "you have nothing listed here — post from your bags on the Auctioning"
-                    .. " tab, then scan.")
+                    "You have nothing listed here. Post from your"
+                    .. " bags on the Auctioning tab, then scan.")
             elseif state == "wrong_scope" then
                 stateText = BBB.LocaleLabel("AUC_CANCEL_WRONG_SCOPE",
                     "these cancel tasks belong to another character or realm.")
@@ -3791,7 +3787,7 @@ function BBB:OnSlashCommand(input)
             local okRan, started, reason = pcall(self.CancelScanRescan, self)
             if okRan and started == true then
                 self:Print(BBB.LocaleLabel("CMD_CANCELSCAN_STARTED",
-                    "checking your own listings against the market."))
+                    "Checking your own listings against the market."))
             else
                 -- THE LANE'S OWN WORDS, in the lane's own sentences, through the
                 -- THREE homes `AHCancel.lua` names in its own comment and in the
@@ -3814,7 +3810,7 @@ function BBB:OnSlashCommand(input)
                     end
                 end
                 self:Print(sentence or BBB.LocaleLabel("CMD_CANCELSCAN_UNAVAILABLE",
-                    "the cancel scan did not start, and the reason could not be read."))
+                    "The cancel scan did not start, and the reason could not be read."))
             end
         end
     -- The crafting arm (CraftAdapter.lua, story ES-CRAFT-19), on every flavor and
@@ -3845,7 +3841,7 @@ function BBB:OnSlashCommand(input)
         local handled, ran = pcall(self.CraftSlashCommand, self, craftArg)
         if not handled or ran ~= true then
             self:Print(BBB.LocaleLabel("CMD_CRAFT_UNAVAILABLE",
-                "crafting is not available here."))
+                "Crafting is not available here."))
         end
     -- The local transaction record (Ledger.lua, spec 06 section 9.11). On every
     -- flavor, because the store is fed by the player's own mail, bags and merchant
@@ -3931,7 +3927,7 @@ function BBB:OnSlashCommand(input)
                         "%s will not be offered as a mail recipient any more.", shown))
                 else
                     self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_UNREADABLE",
-                        "that list could not be changed here."))
+                        "That list could not be changed here."))
                 end
             else
                 local okAdd, added, why = pcall(self.AllowMailRecipient, self, shown)
@@ -3940,20 +3936,20 @@ function BBB:OnSlashCommand(input)
                         "%s may now be offered as a mail recipient.", shown))
                 elseif okAdd and why == "full" then
                     self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_FULL",
-                        "that list already holds %d names; remove one first.",
+                        "That list already holds %d names; remove one first.",
                         math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENTS_MAX) or 24)))
                 elseif okAdd and why == "markets_full" then
                     -- A new market past the store's bound: refused, never another
                     -- market's list dropped to make room.
                     self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_MARKETS_FULL",
-                        "mail names are already kept for %d markets; remove one market's names while playing there first.",
+                        "Mail names are already kept for %d markets; remove one market's names while playing there first.",
                         math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX) or 20)))
                 elseif okAdd and why == "invalid_name" then
                     self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_INVALID",
-                        "that is not a character name this addon can mail."))
+                        "That is not a character name this addon can mail."))
                 else
                     self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_UNREADABLE",
-                        "that list could not be changed here."))
+                        "That list could not be changed here."))
                 end
             end
         end
@@ -3963,10 +3959,10 @@ function BBB:OnSlashCommand(input)
         if not okList or type(listed) ~= "table" then listed = {} end
         if #listed == 0 then
             self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_EMPTY",
-                "no characters are on this realm's mail list yet."))
+                "No characters are on this realm's mail list yet."))
         else
             self:Print(BBB.FormatLabel("CMD_LOGISTICS_ALLOW_HEADER",
-                "characters this addon may offer to mail on %s:",
+                "Characters this addon may offer to mail on %s:",
                 displayMarketKey(self)))
             -- A row is the name alone, and its indent is layout, which lives here
             -- (the rule at the head of Locales/enUS.lua).
@@ -3993,10 +3989,10 @@ function BBB:OnSlashCommand(input)
             local okDrop, removed, why, key = pcall(self.UnskipLogistics, self, unskip)
             if okDrop and why == "invalid_key" then
                 self:Print(BBB.LocaleLabel("CMD_LOGISTICS_UNSKIP_USAGE",
-                    "name a skipped item as the list below shows it, or all, as in /bbb logistics unskip i:2589."))
+                    "Name a skipped item as the list below shows it, or all, as in /bbb logistics unskip i:2589."))
             elseif okDrop and removed and unskip == "all" then
                 self:Print(BBB.FormatLabel("CMD_LOGISTICS_UNSKIP_CLEARED",
-                    "items cleared from this market's skip list: %d.", removed))
+                    "Items cleared from this market's skip list: %d.", removed))
             elseif okDrop and removed then
                 self:Print(BBB.FormatLabel("CMD_LOGISTICS_UNSKIP_REMOVED",
                     "%s is no longer skipped on this market.", tostring(key)))
@@ -4008,17 +4004,17 @@ function BBB:OnSlashCommand(input)
                 end
             else
                 self:Print(BBB.LocaleLabel("CMD_LOGISTICS_ALLOW_UNREADABLE",
-                    "that list could not be changed here."))
+                    "That list could not be changed here."))
             end
         end
         local ok, rows = pcall(self.LogisticsIgnoredList, self)
         if not ok or type(rows) ~= "table" then rows = {} end
         if #rows == 0 then
             self:Print(BBB.LocaleLabel("CMD_LOGISTICS_IGNORED_EMPTY",
-                "nothing is skipped on this market."))
+                "Nothing is skipped on this market."))
         else
             self:Print(BBB.FormatLabel("CMD_LOGISTICS_IGNORED_HEADER",
-                "items you asked this addon to skip on %s (%d of %d):",
+                "Items you asked this addon to skip on %s (%d of %d):",
                 displayMarketKey(self), #rows,
                 math.floor(tonumber(BBB.LOGISTICS_MAX_IGNORED) or 200)))
             for _, key in ipairs(rows) do
@@ -4063,7 +4059,7 @@ function BBB:OnSlashCommand(input)
         local okState, state = pcall(self.LocationsState, self)
         if not okState or type(state) ~= "table" then state = {} end
         self:Print(BBB.FormatLabel("CMD_LOCATIONS_HEADER",
-            "where this character's stock was read from on %s:",
+            "Where this character's stock was read from on %s:",
             displayRealmKey(self)))
         -- The rows below are indented under the header, and the indent is layout,
         -- which lives here rather than in the values (Locales/enUS.lua's head).
@@ -4079,7 +4075,7 @@ function BBB:OnSlashCommand(input)
         local blocks = okRecord and type(record) == "table" and record.blocks or nil
         if type(blocks) ~= "table" or blocks[1] == nil then
             self:Print("  " .. BBB.LocaleLabel("CMD_LOCATIONS_NONE",
-                "no reading has been taken on this character yet."))
+                "No reading has been taken on this character yet."))
         else
             for _, block in ipairs(blocks) do
                 if type(block) == "table" then
@@ -4124,8 +4120,8 @@ function BBB:OnSlashCommand(input)
     -- appeared and vanished every few hours as one realm's window opened and closed
     -- would read as a bug, and the player setting it is describing what they want
     -- the NEXT delivery to do. With the switch thrown, `addPriceLine` returns
-    -- immediately, so a toggle could only flip a flag and print "tooltip prices on"
-    -- about a line that is never drawn — a setting that confirms something untrue.
+    -- immediately, so a toggle could only flip a flag and print "Tooltip price line
+    -- on." about a line that is never drawn — a setting that confirms something untrue.
     -- The stored preference is left alone either way, so a player who had it off
     -- keeps it off.
     --
@@ -4148,8 +4144,8 @@ function BBB:OnSlashCommand(input)
         -- same choice AH_TAB_AUTOSCAN_ON/OFF made and for the same reason: a
         -- translator needs the whole clause.
         self:Print(tooltipPref.enabled
-            and BBB.LocaleLabel("CMD_TOOLTIP_ON", "tooltip prices on")
-            or BBB.LocaleLabel("CMD_TOOLTIP_OFF", "tooltip prices off"))
+            and BBB.LocaleLabel("CMD_TOOLTIP_ON", "Tooltip price line on.")
+            or BBB.LocaleLabel("CMD_TOOLTIP_OFF", "Tooltip price line off."))
     -- The bag total (Bags.lua), gated on exactly what the tooltip arm above is gated
     -- on and for exactly the reasons its comment gives: CanReceivePriceDelivery is
     -- capability plus the kill switch, never the live window — a preference that
@@ -4165,8 +4161,8 @@ function BBB:OnSlashCommand(input)
         and bagsPref then
         bagsPref.enabled = not bagsPref.enabled
         self:Print(bagsPref.enabled
-            and BBB.LocaleLabel("CMD_BAGS_ON", "bag value line on")
-            or BBB.LocaleLabel("CMD_BAGS_OFF", "bag value line off"))
+            and BBB.LocaleLabel("CMD_BAGS_ON", "Bag value line on.")
+            or BBB.LocaleLabel("CMD_BAGS_OFF", "Bag value line off."))
         -- REDRAW, which the tooltip arm above needs no equivalent of: a tooltip is
         -- rebuilt on the player's next hover, so flipping that preference is visibly
         -- instant. The bag line is a frame that stays as it was drawn, so without this
@@ -4288,7 +4284,7 @@ function BBB:OnSlashCommand(input)
             -- the player. Silence on that row is the better half of the trade; the
             -- menu below it, the part they came for, still prints.
             if current then
-                self:Print(BBB.FormatLabel("CMD_PACE_HEADER", "auction scan pace: %s",
+                self:Print(BBB.FormatLabel("CMD_PACE_HEADER", "Auction scan pace: %s",
                     current))
             end
             -- The same rule carried down to the ROWS. A list element that is not a
@@ -4349,11 +4345,11 @@ function BBB:OnSlashCommand(input)
                 end
                 if meaning then
                     self:Print(BBB.FormatLabel("CMD_PACE_SET_MEANING",
-                        "auction scan pace: %s — %s (this installation only)",
+                        "Auction scan pace: %s — %s (this installation only)",
                         current, meaning))
                 else
                     self:Print(BBB.FormatLabel("CMD_PACE_SET",
-                        "auction scan pace: %s (this installation only)", current))
+                        "Auction scan pace: %s (this installation only)", current))
                 end
             end
         end
@@ -4379,7 +4375,8 @@ function BBB:OnSlashCommand(input)
         --
         -- The split is by SUBJECT, and the order is what a player reads down:
         --   1. identity  — the two strings a bug report needs, and nothing else
-        --   2. collection — the verdict, then what has actually been captured
+        --   2. collection — the verdict, then what has actually been captured (on a
+        --      row of their own where the verdict is a whole sentence: see below)
         --   3. the last auction-house visit — what happened at the auctioneer, when
         --      this client has been to one
         --   4. the saved data — what the logout safety net last read (beside this
@@ -4430,7 +4427,7 @@ function BBB:OnSlashCommand(input)
         -- whose report looks ordinary rather than broken. GameVersionToken adds the
         -- unplaceable reading and nothing else, so every client the map does place
         -- prints exactly what it printed before.
-        report({ BBB.FormatLabel("CMD_STATUS_IDENTITY", "v%s · %s · key %s",
+        report({ BBB.FormatLabel("CMD_STATUS_IDENTITY", "v%s · %s · realm %s",
             BBB.version, self:GameVersionToken(), self:GetDataKey()) })
 
         -- Whether this realm runs an auction house this addon version can read at
@@ -4516,10 +4513,27 @@ function BBB:OnSlashCommand(input)
         -- ever written to it, "collection is on" would claim a collection that does
         -- not happen, so it says the install runs without the desktop app instead
         -- (BBB:StandaloneStatusText, nil on every other install).
-        collection[#collection + 1] = closed and ("|cffff8000" .. closed .. "|r")
-            or ("|cff20ff20" .. (self:StandaloneStatusText()
-                or BBB.LocaleLabel("AH_TAB_STATE_OK", "collection is on for this realm"))
-                .. "|r")
+        --
+        -- The two colours are the window's state register (BBB.PaletteText: warn and
+        -- ok, under the colour-vision palette the player picked), with the old chat
+        -- literals as the fallback where the theme did not load.
+        local verdict = closed or self:StandaloneStatusText()
+            or BBB.LocaleLabel("AH_TAB_STATE_OK", "Collection is on for this realm")
+        local verdictRow = closed and BBB.PaletteText("state", "warn", "ff8000", verdict)
+            or BBB.PaletteText("state", "ok", "20ff20", verdict)
+        -- A VERDICT THAT IS A WHOLE SENTENCE IS A ROW OF ITS OWN. These are the
+        -- sentences the auction panel and the dock draw on a line by themselves, and
+        -- " · " joins short facts: after a sentence's full stop it reads as ". ·",
+        -- with the one clause the player acts on run into the ledger behind it. So a
+        -- verdict that ends in a stop ends its row, and the counters start the next
+        -- one; a verdict with no stop leads the row as a fact, as it always has. Read
+        -- off the words rather than a list of keys, so a translation that writes a
+        -- sentence gets the row a sentence needs.
+        if tostring(verdict):find("[%.!?]%s*$") then
+            report({ verdictRow })
+        else
+            collection[#collection + 1] = verdictRow
+        end
 
         -- THE CAPTURE LEDGER: counters and ages, and nothing else. Every optional
         -- segment this command had was scanner-gated or price-gated, so on Retail —
@@ -4632,7 +4646,9 @@ function BBB:OnSlashCommand(input)
         -- nothing else (policyRefusalText says why nothing the desktop wrote can reach
         -- it), and it is absent whenever the last policy read was accepted.
         local okRefusal, refusal = pcall(policyRefusalText, self)
-        if okRefusal and refusal then report({ "|cffff8000" .. refusal .. "|r" }) end
+        if okRefusal and refusal then
+            report({ BBB.PaletteText("state", "warn", "ff8000", refusal) })
+        end
 
         local scan = {}
         -- `scannable` is the one hoisted above the collection verdict, which reads it
@@ -4973,7 +4989,7 @@ function BBB:OnSlashCommand(input)
                 if continuousDelivery and windowHasRows then
                     prices[#prices + 1] = preferenceQualifier(
                         BBB.FormatLabel("CMD_STATUS_PRICES_CONTINUOUS",
-                            "in-game prices: %s live", displayRealmKey(self)))
+                            "in-game prices: live for %s", displayRealmKey(self)))
                 elseif continuousScan then
                     prices[#prices + 1] = preferenceQualifier(
                         BBB.FormatLabel("CMD_STATUS_PRICES_SCAN_CONTINUOUS",
@@ -5135,7 +5151,7 @@ function BBB:OnSlashCommand(input)
                 else
                     prices[#prices + 1] = preferenceQualifier(
                         BBB.FormatLabel("CMD_STATUS_PRICES_CONTINUOUS",
-                            "in-game prices: %s live", displayRealmKey(self))
+                            "in-game prices: live for %s", displayRealmKey(self))
                         .. BBB.LocaleLabel("CMD_STATUS_PRICES_EMPTY",
                             " — nothing yet; /reload when it lands"))
                 end
@@ -5190,10 +5206,23 @@ function BBB:OnSlashCommand(input)
         -- `help` and `?` reach this arm BY DESIGN (they are the block), so they are
         -- the two tokens that get no outcome line; the list below names `help` so
         -- that is intentional rather than accidental.
-        if input ~= "" and input ~= "help" and input ~= "?" then
-            self:Print(closedSubcommandText(self, input, paceArg, recordReadable)
+        --
+        -- A REFUSAL IS ANSWERED IN THREE LINES, not the block: the reason, the line
+        -- that names the window, then the typed list (built from the same gated table
+        -- below, so what it offers is exactly what the block would). The meaning rows
+        -- ran to about 35 wrapped chat rows on Forever and pushed the one sentence that
+        -- answers the player well above the rows a default chat frame shows;
+        -- `/bbb help`, last on the typed list, is where they still are.
+        local refused = input ~= "" and input ~= "help" and input ~= "?"
+        if refused then
+            local reason = closedSubcommandText(self, input, paceArg, recordReadable)
                 or BBB.FormatLabel("CMD_UNKNOWN",
-                    "'%s' isn't a BootyBayBroker command.", echoable(typed)))
+                    "'%s' isn't a BootyBayBroker command.", echoable(typed))
+            -- The reason is the whole answer, so it opens like a sentence. Two rungs
+            -- reuse a lower-case key that other surfaces splice into a longer line
+            -- (STATUS_SCAN_UNSUPPORTED, the no-price-lane segment); capitalising here
+            -- keeps their one wording. ASCII only: a start outside a-z is left alone.
+            self:Print((reason:gsub("^%l", string.upper)))
         end
         -- Bare `/bbb`. ONE table drives both halves of the answer — the lines that
         -- say what each subcommand is for, and the line the player copies — so a
@@ -5209,7 +5238,7 @@ function BBB:OnSlashCommand(input)
             -- the status line answers: it renders identity, the one closed axis and
             -- a stored-scan age.
             { "status", BBB.LocaleLabel("CMD_HELP_MEANING_STATUS",
-                "this addon's version, data key, and anything blocking collection") },
+                "this addon's version, realm, and anything stopping collection") },
         }
         -- Unconditional, for the reason the handler arm above is: every flavor
         -- collects something, so every flavor has something to flush. Gating it on
@@ -5464,16 +5493,33 @@ function BBB:OnSlashCommand(input)
         -- only here keeps the two halves doing different jobs rather than saying
         -- the same thing twice.
         local typed = {}
-        for i, command in ipairs(commands) do
-            -- The hanging indent is layout and lives here, not in the value.
-            self:Print("  " .. BBB.FormatLabel("CMD_HELP_ROW", "%s — %s",
-                command[1], command[2]))
-            typed[i] = "/bbb " .. command[1]
+        for i, command in ipairs(commands) do typed[i] = "/bbb " .. command[1] end
+        if not refused then
+            -- A heading for the rows, whose names are typed after /bbb.
+            self:Print(BBB.LocaleLabel("CMD_HELP_HEADER",
+                "Type /bbb followed by one of these:"))
+            for _, command in ipairs(commands) do
+                -- The hanging indent is layout and lives here, not in the value.
+                self:Print("  " .. BBB.FormatLabel("CMD_HELP_ROW", "%s — %s",
+                    command[1], command[2]))
+            end
+        end
+        -- THE WINDOW IS NAMED BESIDE THE INPUT BOX: bare `/bbb` opens it, and no row
+        -- says so, because that arm runs ahead of the chain and has no entry in the
+        -- table. A header at the top of /bbb help scrolled out of a default chat frame
+        -- (about 40 wrapped rows on Forever), and a refused command printed none, so
+        -- the line sits directly above the typed list on both paths. Only where a
+        -- window can open: the shell's own kill switch (`shellOffered`), and not on
+        -- the bare-`/bbb` fall-through, which reaches this arm only because the
+        -- window just failed to open.
+        if shellOffered and input ~= "" then
+            self:Print(BBB.LocaleLabel("CMD_HELP_WINDOW",
+                "Type /bbb alone to open the BootyBayBroker window."))
         end
         -- No closing line about where prices are viewed or where data goes (owner
         -- 2026-09-25: a player learns that when they sign up), so the typed list is
         -- the block's last line.
-        self:Print(BBB.FormatLabel("CMD_HELP_TYPED", "commands: %s",
+        self:Print(BBB.FormatLabel("CMD_HELP_TYPED", "Commands: %s",
             table.concat(typed, " · ")))
     end
 end

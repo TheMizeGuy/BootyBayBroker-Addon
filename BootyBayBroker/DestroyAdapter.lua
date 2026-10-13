@@ -1909,7 +1909,7 @@ local REFUSAL_TEXT = {
     end,
     plan_stale = function()
         return label("DESTROY_REFUSAL_PLAN_STALE",
-            "this plan is out of date; sync the helper and reload.")
+            "your task list is out of date; reload once the desktop app has fetched a new one.")
     end,
     schema_unsupported = function()
         return label("DESTROY_REFUSAL_SCHEMA_UNSUPPORTED",
@@ -1934,8 +1934,8 @@ local REFUSAL_TEXT = {
     end,
     mechanic_unavailable = function()
         return label("DESTROY_REFUSAL_MECHANIC_UNAVAILABLE",
-            "the game offers no way to do that from a button; do it yourself and"
-            .. " this list follows.")
+            "the game offers no way to do that from a"
+            .. " button; destroy it yourself.")
     end,
     no_pending_cast = function()
         return label("DESTROY_REFUSAL_NO_PENDING_CAST",
@@ -1963,7 +1963,7 @@ local REFUSAL_TEXT = {
     end,
     negative_margin = function()
         return label("DESTROY_REFUSAL_NEGATIVE_MARGIN",
-            "this plan expects that to lose money; it will not be offered.")
+            "your task list expects that to lose money; it will not be offered.")
     end,
     destroy_in_flight = function()
         return label("DESTROY_REFUSAL_DESTROY_IN_FLIGHT",

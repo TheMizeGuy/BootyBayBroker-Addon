@@ -2241,6 +2241,13 @@ function BBB:DashboardModel(rangeId, scope)
     return model
 end
 
+--- The model's To do block alone, read now: the sections' own badges and the task
+--- list. The page reads it again when a sidebar badge moves under it, which changes
+--- no other figure on the page.
+function BBB:DashboardTodo()
+    return guarded(todoBlock)
+end
+
 -- ── The events this file listens for ────────────────────────────────────────
 --
 -- ONE hidden frame of its own, never an AceEvent registration: AceEvent binds one

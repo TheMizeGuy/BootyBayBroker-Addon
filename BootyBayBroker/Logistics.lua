@@ -206,7 +206,7 @@ end
 local BLOCKED_TEXT = {
     plan_stale = function()
         return label("LOGISTICS_BLOCKED_PLAN_STALE",
-            "your task list is out of date; sync the helper and reload.")
+            "your task list is out of date; reload once the desktop app has fetched a new one.")
     end,
     schema_unsupported = function()
         return label("LOGISTICS_BLOCKED_SCHEMA_UNSUPPORTED",
@@ -1183,57 +1183,101 @@ function BBB:LogisticsState(sectionId, rows)
     -- the refusal: "open your mailbox" is a fix and "blocked" is not.
     if closed == #rows then return "frame-not-open" end
     if not anyVerified then return "not-verified" end
-    if blocked > 0 then return "blocked", blocked, #rows end
+    -- A row waiting on a shut window is not a fault (it reads "Waiting" in the list),
+    -- so it is not counted as one: the banner's count and the sidebar's warn badge
+    -- are the rows something actually refused.
+    local refused = blocked - closed
+    if refused > 0 then return "blocked", refused, #rows end
     return "ready"
 end
 
 -- ── The rendered copy for each state ────────────────────────────────────────
 
+-- The view's own helpers and word tables, held in ONE file-level table: the main
+-- chunk sits near Lua 5.1's 200-local ceiling, and each of these as a local of its
+-- own would cross it.
+local S = {}
+
+-- ONE WORDING PER SHUT WINDOW: "Open <the window> to …", a whole sentence with its
+-- capital, in the banner and the state view alike. The bar names the same window in
+-- its title (`S.closedTitle`), and a row waiting on it reads "Waiting" with the window
+-- as its reason (`S.waitReason`): three places, one fact, never a fault.
 local FRAME_TEXT = {
     warehouse = function()
         return label("LOGISTICS_FRAME_CLOSED_BANK",
-            "open your bank to work through this list.")
+            "Open your bank to work through this list.")
     end,
     mail = function()
         return label("LOGISTICS_FRAME_CLOSED_MAILBOX",
-            "open a mailbox to work through this list.")
+            "Open a mailbox to work through this list.")
     end,
     vendor = function()
         return label("LOGISTICS_FRAME_CLOSED_MERCHANT",
-            "open a merchant to work through this list.")
+            "Open a merchant to work through this list.")
     end,
     destroy = function()
         return label("LOGISTICS_FRAME_CLOSED_GENERIC",
-            "the window this list needs is not open.")
+            "The window this list needs is not open.")
     end,
 }
 
+-- The bar's title over a press stood down for a shut window, per section: the
+-- window's own name rather than "Not done", which read as a fault to fix.
+S.closedTitle = {
+    warehouse = function() return label("LOGISTICS_TITLE_BANK_CLOSED", "Bank closed") end,
+    mail = function() return label("LOGISTICS_TITLE_MAILBOX_CLOSED", "Mailbox closed") end,
+    vendor = function() return label("LOGISTICS_TITLE_MERCHANT_CLOSED", "Merchant closed") end,
+}
+
+-- Whether the client can say this install has never been written by the desktop app
+-- (Bridge.lua `BBB:IsStandalone`): such an install waits on no delivery, so nothing
+-- here asks it to sync an app it does not have. Feature-detected and contained, as
+-- UI/ViewTasks.lua reads it.
+function S.standalone(self)
+    local fn = self.IsStandalone
+    if type(fn) ~= "function" then return false end
+    local ok, answer = pcall(fn, self)
+    return ok and answer == true
+end
+
 local STATE_TEXT = {
+    -- The reason under the shell's own loading title ("Reading"), so it names what is
+    -- read and never repeats the title's verb (the house style's loading rule).
     loading = function()
-        return label("LOGISTICS_STATE_LOADING", "reading your task list.")
+        return label("LOGISTICS_STATE_LOADING",
+            "Your task list's rows for this section are still coming in.")
     end,
     empty = function()
-        return label("LOGISTICS_STATE_EMPTY", "your task list has nothing for this section.")
+        return label("LOGISTICS_STATE_EMPTY", "Your task list has nothing for this section.")
     end,
-    ["no-plan"] = function()
+    ["no-plan"] = function(self)
+        -- An install the desktop app never wrote has no task list on its way: it is
+        -- told where one comes from, and asked to sync nothing.
+        if S.standalone(self) then
+            return label("LOGISTICS_STATE_NO_PLAN_STANDALONE",
+                "No task list on this install. Task lists come from the desktop app.")
+        end
         return label("LOGISTICS_STATE_NO_PLAN",
-            "no task list has arrived, or yours has expired; sync the helper and reload.")
+            "No task list has arrived, or yours has expired. Sync the desktop app, then reload.")
     end,
     ["no-sync-lane"] = function()
         return label("LOGISTICS_NO_SYNC_LANE",
-            "task lists are not available on this version of WoW.")
+            "Task lists are not available on this version of WoW.")
     end,
     ["adapter-off"] = function()
-        return label("LOGISTICS_ADAPTER_DISABLED", "this action is switched off in the addon.")
+        return label("LOGISTICS_ADAPTER_DISABLED", "This action is switched off in the addon.")
     end,
     -- A diagnostic, not a lock: on the shipped default the bar offers the guided row,
-    -- and nothing is attempted until the player takes the try press themselves.
+    -- and nothing is attempted until the player takes the try press themselves. It is
+    -- said on the bar's own hover (`S.notVerifiedHover`), never as the section's
+    -- headline: the shipped default is this state on every flavor, so a banner said it
+    -- to every player over every list.
     ["not-verified"] = function()
         return label("LOGISTICS_NOT_VERIFIED_ON_THIS_CLIENT",
-            "nobody has confirmed this action on this version of WoW yet.")
+            "Nobody has confirmed this action on this version of WoW yet.")
     end,
     ready = function()
-        return label("LOGISTICS_STATE_READY", "ready.")
+        return label("LOGISTICS_STATE_READY", "Ready.")
     end,
 }
 
@@ -1255,13 +1299,29 @@ function BBB:LogisticsStateText(sectionId, state, detail, total)
         local want = type(progress) == "table" and progress.requestedQty or 0
         if type(progress) == "table" and progress.interrupted then
             return BBB.FormatLabel("LOGISTICS_STATE_INTERRUPTED",
-                "this stopped part-done: %d of %d.", done, want)
+                "This stopped part-done: %d of %d.", done, want)
         end
-        return BBB.FormatLabel("LOGISTICS_STATE_IN_FLIGHT", "in progress: %d of %d.",
+        return BBB.FormatLabel("LOGISTICS_STATE_IN_FLIGHT", "In progress: %d of %d.",
             done, want)
     end
     local entry = STATE_TEXT[state]
-    return entry and entry() or nil
+    return entry and entry(self) or nil
+end
+
+-- The Mail section's banner over its four replacing states. The section's working
+-- half is the inbox pane under it, which needs no task list (A6-1), so the line it
+-- leads with says what is missing (sends from a task list) and points at what works,
+-- rather than heading a working mailbox with a task-list diagnostic.
+function S.mailPlanNone()
+    return label("LOGISTICS_MAIL_PLAN_NONE",
+        "Nothing to send from a task list. Your mailbox below works on its own.")
+end
+
+-- The Destroy section's own title over a replacing state: what the section is for,
+-- on every flavor ("Nothing here yet" on most and the section's name on Era said
+-- neither).
+function S.destroyNone()
+    return label("LOGISTICS_DESTROY_NONE_TITLE", "Nothing to destroy")
 end
 
 -- ── The count line: counts, never copper (tier (iii)) ───────────────────────
@@ -1403,8 +1463,25 @@ local COLLECT_COLUMNS = {
         priority = 2 },
     { key = "what", titleId = "WHAT", cell = "text", flex = true, min = 140,
         sortable = true },
-    -- Wider than a plan list's state: a queued cash-on-delivery mail says both.
-    { key = "state", titleId = "STATE", width = 136, cell = "badge" },
+    -- Wider than a plan list's state: a cash-on-delivery mail queued for collection
+    -- says both, and the column is measured from those words in the language and text
+    -- size on screen.
+    { key = "state", titleId = "STATE", width = 120, cell = "badge", maxWidth = 220,
+        sample = function()
+            return label("LOGISTICS_COLLECT_ROW_TO_COLLECT_COD", "To collect, on delivery")
+        end },
+}
+
+-- The same list beside the mailbox itself (`BBB:MailDockSurface`), in the dock's 356
+-- units: what the mail is and its state always, and who sent it only where a language
+-- leaves it the room. The mailbox the dock stands beside names every sender.
+S.COLLECT_DOCK_COLUMNS = {
+    { key = "from", titleId = "FROM", width = 96, cell = "text", sortable = true,
+        priority = 3, dropOrder = 1 },
+    { key = "what", titleId = "WHAT", cell = "text", flex = true, min = 120,
+        sortable = true },
+    { key = "state", titleId = "STATE", width = 96, cell = "badge", maxWidth = 200,
+        sample = COLLECT_COLUMNS[3].sample },
 }
 
 -- The captions this pane's controls carry, published through `UI.LogisticsCaption`
@@ -1415,17 +1492,17 @@ local COLLECT_COLUMNS = {
 -- that spelling would ship as an orphan nothing is proved to read.
 local COLLECT_CAPTION = {
     COLLECT_ALL = function()
-        return label("LOGISTICS_COLLECT_ALL", "Collect all")
+        return label("LOGISTICS_COLLECT_ALL", "Queue all")
     end,
     COLLECT_THIS = function()
-        return label("LOGISTICS_COLLECT_THIS", "Collect this one")
+        return label("LOGISTICS_COLLECT_THIS", "Queue this one")
     end,
-    COLLECT_STOP = function() return label("LOGISTICS_COLLECT_STOP", "Stop") end,
+    COLLECT_STOP = function() return label("LOGISTICS_COLLECT_STOP", "Clear queue") end,
     COLLECT_NEXT = function()
         return label("LOGISTICS_COLLECT_NEXT", "Collect next")
     end,
     COLLECT_PICK_ROW = function()
-        return label("LOGISTICS_COLLECT_PICK_ROW", "pick a mail in the list first.")
+        return label("LOGISTICS_COLLECT_PICK_ROW", "Pick a mail in the list first.")
     end,
     SKIP_ALWAYS = function()
         return label("LOGISTICS_SKIP_ALWAYS", "Skip this item always")
@@ -1446,16 +1523,24 @@ end
 
 local COLLECT_TEXT = {
     heading = function() return label("LOGISTICS_COLLECT_HEADING", "Your mailbox") end,
+    -- The inbox list's own state titles: the shut and the empty mailbox read
+    -- differently to a player, and a list with nothing in it says which.
+    shutTitle = function() return S.closedTitle.mail() end,
+    emptyTitle = function() return label("LOGISTICS_COLLECT_EMPTY_TITLE", "Mailbox empty") end,
+    -- Opened and not yet answered (`S.mailVisit`): never "empty" before the list came.
+    readingTitle = function()
+        return label("LOGISTICS_COLLECT_READING_TITLE", "Reading your mailbox")
+    end,
     shut = function()
         return label("LOGISTICS_COLLECT_SHUT",
-            "open a mailbox to collect what is waiting in it.")
+            "Open a mailbox to collect what is waiting in it.")
     end,
     empty = function()
-        return label("LOGISTICS_COLLECT_EMPTY", "your mailbox is empty.")
+        return label("LOGISTICS_COLLECT_EMPTY", "Your mailbox is empty.")
     end,
     unsupported = function()
         return label("LOGISTICS_COLLECT_UNSUPPORTED",
-            "the game will not let an addon empty a mailbox — use the mailbox itself.")
+            "The game will not let an addon empty a mailbox. Use the mailbox itself.")
     end,
     armed = function(count)
         if count == 1 then
@@ -1466,63 +1551,108 @@ local COLLECT_TEXT = {
             "%d mails queued.", count)
     end,
     charge = function() return label("LOGISTICS_COLLECT_CHARGE", "You will pay") end,
-    codRow = function() return label("LOGISTICS_COLLECT_ROW_COD", "on delivery") end,
-    queuedRow = function() return label("LOGISTICS_COLLECT_ROW_QUEUED", "queued") end,
-    waitingRow = function() return label("LOGISTICS_COLLECT_ROW_WAITING", "waiting") end,
-    takingRow = function() return label("LOGISTICS_COLLECT_ROW_TAKING", "collecting") end,
-    queuedCodRow = function()
-        return label("LOGISTICS_COLLECT_ROW_QUEUED_COD", "queued, on delivery")
+    codRow = function() return label("LOGISTICS_COLLECT_ROW_COD", "On delivery") end,
+    toCollectRow = function()
+        return label("LOGISTICS_COLLECT_ROW_TO_COLLECT", "To collect")
+    end,
+    inMailboxRow = function()
+        return label("LOGISTICS_COLLECT_ROW_IN_MAILBOX", "In mailbox")
+    end,
+    takingRow = function() return label("LOGISTICS_COLLECT_ROW_TAKING", "Collecting") end,
+    toCollectCodRow = function()
+        return label("LOGISTICS_COLLECT_ROW_TO_COLLECT_COD", "To collect, on delivery")
     end,
     nothingArmed = function()
         return label("LOGISTICS_COLLECT_NOTHING_ARMED",
-            "queue a mail first — nothing is waiting on a confirmation.")
+            "Queue a mail first: nothing is waiting on a confirmation.")
     end,
 }
 
 -- An inbox row's state, as a glyph and one word (rule L2: the word is neutral in a
 -- row, the glyph carries the hue). The badge takes a (key, fallback) pair; the
 -- resolvers above are the scanner's spelling of the same five keys.
+--
+-- THE INBOX'S OWN WORDS, NOT THE SHARED STATUS VOCABULARY'S (final review design-2).
+-- The kit gives each of its status words (UI.STATUS_IDS) one tone on every list, and
+-- this list drew two of them in another: "Waiting" under the muted '-' where the kit's
+-- waiting is the info 'i', and "Queued" under the ok '+' where the kit's queued is the
+-- muted '-'. Neither meant what the kit's word means — a mail no press will take waits
+-- on nothing, and the mail the next Collect press takes is not in line behind anything
+-- — so the rows say what they mean in words of their own: a mail stays "In mailbox"
+-- (muted) until the player queues it "To collect" (ok), and a cash-on-delivery mail
+-- says so in warn either way. test_ui_list's vocabulary walk holds every section to the
+-- kit's tones.
 local COLLECT_ROW_STATE = {
-    queued = { tone = "ok", key = "LOGISTICS_COLLECT_ROW_QUEUED", fallback = "queued",
-        word = COLLECT_TEXT.queuedRow },
-    cod = { tone = "warn", key = "LOGISTICS_COLLECT_ROW_COD", fallback = "on delivery",
+    toCollect = { tone = "ok", key = "LOGISTICS_COLLECT_ROW_TO_COLLECT",
+        fallback = "To collect", word = COLLECT_TEXT.toCollectRow },
+    cod = { tone = "warn", key = "LOGISTICS_COLLECT_ROW_COD", fallback = "On delivery",
         word = COLLECT_TEXT.codRow },
-    waiting = { tone = "muted", key = "LOGISTICS_COLLECT_ROW_WAITING",
-        fallback = "waiting", word = COLLECT_TEXT.waitingRow },
+    inMailbox = { tone = "muted", key = "LOGISTICS_COLLECT_ROW_IN_MAILBOX",
+        fallback = "In mailbox", word = COLLECT_TEXT.inMailboxRow },
     taking = { tone = "info", key = "LOGISTICS_COLLECT_ROW_TAKING",
-        fallback = "collecting", word = COLLECT_TEXT.takingRow },
-    queuedCod = { tone = "warn", key = "LOGISTICS_COLLECT_ROW_QUEUED_COD",
-        fallback = "queued, on delivery", word = COLLECT_TEXT.queuedCodRow },
+        fallback = "Collecting", word = COLLECT_TEXT.takingRow },
+    toCollectCod = { tone = "warn", key = "LOGISTICS_COLLECT_ROW_TO_COLLECT_COD",
+        fallback = "To collect, on delivery", word = COLLECT_TEXT.toCollectCodRow },
 }
 
 -- ── The words a section's rows and bar render ───────────────────────────────
 
 -- A plan row's own state in the list. Precedence is the order a player needs it:
--- a row they asked to skip, one they finished this session, one that cannot start,
--- one that stopped part-done, one under way, and a ready one.
+-- a row they asked to skip, one they finished this session, the stack a run is
+-- moving now, one that cannot start, one waiting on a shut window, one that stopped
+-- part-done, one under way, and a ready one.
+--
+-- THE SHARED STATUS VOCABULARY (UI.STATUS_IDS): ready, waiting, blocked, done and
+-- skipped read the same tone and word here as on every other list, through
+-- `Badge:SetStatus`. A row that only waits for a shut bank, mailbox or merchant is
+-- WAITING (info), never the amber "blocked" a fault wears, and both carry their reason
+-- after the word ("Waiting · bank closed", "Blocked · another character"), so a
+-- blocked row says why without being selected. The two states the vocabulary has no
+-- word for keep the free form, capitalised like the vocabulary's own words.
 local ROW_WORD = {
-    ready = function() return label("LOGISTICS_ROW_READY", "ready") end,
-    blocked = function() return label("LOGISTICS_ROW_BLOCKED", "blocked") end,
-    skipped = function() return label("LOGISTICS_ROW_SKIPPED", "skipped") end,
-    done = function() return label("LOGISTICS_ROW_DONE", "done") end,
-    working = function() return label("LOGISTICS_ROW_WORKING", "in progress") end,
-    stopped = function() return label("LOGISTICS_ROW_STOPPED", "stopped") end,
+    working = function() return label("LOGISTICS_ROW_WORKING", "In progress") end,
+    stopped = function() return label("LOGISTICS_ROW_STOPPED", "Stopped") end,
 }
 
 local ROW_STATE = {
-    ready = { tone = "ok", key = "LOGISTICS_ROW_READY", fallback = "ready",
-        word = ROW_WORD.ready },
-    blocked = { tone = "warn", key = "LOGISTICS_ROW_BLOCKED", fallback = "blocked",
-        word = ROW_WORD.blocked },
-    skipped = { tone = "muted", key = "LOGISTICS_ROW_SKIPPED", fallback = "skipped",
-        word = ROW_WORD.skipped },
-    done = { tone = "ok", key = "LOGISTICS_ROW_DONE", fallback = "done",
-        word = ROW_WORD.done },
-    working = { tone = "info", key = "LOGISTICS_ROW_WORKING", fallback = "in progress",
+    ready = { status = "ready" },
+    waiting = { status = "waiting" },
+    blocked = { status = "blocked" },
+    skipped = { status = "skipped" },
+    done = { status = "done" },
+    working = { tone = "info", key = "LOGISTICS_ROW_WORKING", fallback = "In progress",
         word = ROW_WORD.working },
-    stopped = { tone = "warn", key = "LOGISTICS_ROW_STOPPED", fallback = "stopped",
+    stopped = { tone = "warn", key = "LOGISTICS_ROW_STOPPED", fallback = "Stopped",
         word = ROW_WORD.stopped },
 }
+
+-- The reason a waiting or blocked row carries after its word: a fragment after
+-- " · ", so lower case. One resolver per reason, held here, so a row rebound to the
+-- same reason hands the badge the same function and its latch holds (no allocation
+-- on a scroll). A refusal with no short word here shows the word alone; the bar says
+-- the whole sentence for the selected row.
+S.rowReason = {
+    bank = function() return label("LOGISTICS_REASON_BANK_CLOSED", "bank closed") end,
+    mailbox = function() return label("LOGISTICS_REASON_MAILBOX_CLOSED", "mailbox closed") end,
+    merchant = function()
+        return label("LOGISTICS_REASON_MERCHANT_CLOSED", "merchant closed")
+    end,
+    wrong_realm = function() return label("LOGISTICS_REASON_OTHER_REALM", "another realm") end,
+    wrong_character = function()
+        return label("LOGISTICS_REASON_OTHER_CHARACTER", "another character")
+    end,
+    plan_stale = function() return label("LOGISTICS_REASON_OUT_OF_DATE", "out of date") end,
+    adapter_disabled = function()
+        return label("LOGISTICS_REASON_SWITCHED_OFF", "switched off")
+    end,
+    in_combat = function() return label("LOGISTICS_REASON_IN_COMBAT", "in combat") end,
+}
+
+-- The shut window each section's waiting rows name.
+S.waitReason = { warehouse = "bank", mail = "mailbox", vendor = "merchant" }
+
+-- The refusal words a row only WAITS on: a window to open, never a fault.
+S.waiting = { house_closed = true, mailbox_closed = true }
 
 -- The wire's location, direction and method tokens, in the player's words. A token
 -- a newer wire adds is rendered as the data it is (sanitized by the cell) rather
@@ -1554,9 +1684,6 @@ local METHOD_TEXT = {
     disenchant = function() return label("LOGISTICS_METHOD_DISENCHANT", "disenchant") end,
 }
 
--- The section lists' search placeholder.
-local function searchText() return label("LOGISTICS_SEARCH", "search") end
-
 local function wordFor(map, token)
     local entry = type(token) == "string" and map[token] or nil
     if entry ~= nil then return entry() end
@@ -1577,8 +1704,18 @@ local COVERAGE_TEXT = {
 }
 
 local BAR_TEXT = {
+    -- A bar with no row under it: titled for what it is, never "Not done".
+    nothingSelected = function()
+        return label("LOGISTICS_TITLE_NOTHING_SELECTED", "Nothing selected")
+    end,
     pickRow = function()
         return label("LOGISTICS_PICK_A_ROW", "pick a row in the list to work it.")
+    end,
+    -- The Mail bar sits under the inbox pane, so its line names the list it is about
+    -- (logistics-2): "the list" there read as the mailbox beside it.
+    pickMailRow = function()
+        return label("LOGISTICS_PICK_A_MAIL_ROW",
+            "pick a row in the task list above to send it.")
     end,
     moved = function() return label("LOGISTICS_OUTCOME_MOVED", "the stack landed.") end,
     notMoved = function()
@@ -1606,7 +1743,7 @@ local BAR_TEXT = {
     end,
     notSold = function()
         return label("LOGISTICS_OUTCOME_NOT_SOLD",
-            "nothing has left your bags yet — sell it at the merchant, then press again.")
+            "nothing has left your bags yet; sell it at the merchant, then press again.")
     end,
     doneRow = function()
         return label("LOGISTICS_DONE_THIS_SESSION", "you finished this one; pick the next row.")
@@ -1642,6 +1779,12 @@ local CONFIRM_CAPTION = {
 local REFUSAL_KIND = {
     house_closed = "guided", mailbox_closed = "guided", no_pending_cast = "guided",
     recipient_unverified = "guided",
+    -- NOT mechanic_unavailable: "the game offers no way to do that from a button" is
+    -- refused at the prepare, so no hand-off is armed and nothing would see a destroy
+    -- the player made by hand. Titled "Your move", it promised a list that follows;
+    -- it stands down as a blocked row until the destroy adapter can observe one.
+    -- A fight is its own state: every press greys, and the line says when it returns.
+    in_combat = "combat",
     slot_locked = "pending", destroy_in_flight = "pending", send_in_flight = "pending",
     throttled = "pending", take_in_flight = "pending",
     plan_stale = "stale",
@@ -1683,7 +1826,7 @@ local FIELD_TEXT = {
     attached = function() return label("LOGISTICS_FIELD_ATTACHED_MONEY", "Attached money") end,
     threshold = function() return label("LOGISTICS_FIELD_THRESHOLD", "Threshold") end,
     expected = function() return label("LOGISTICS_FIELD_EXPECTED_UNIT", "Expected each") end,
-    maxUnit = function() return label("LOGISTICS_FIELD_MAX_UNIT", "Most you will pay") end,
+    maxUnit = function() return label("LOGISTICS_FIELD_MAX_UNIT", "Max price each") end,
     inputValue = function() return label("LOGISTICS_FIELD_INPUT_VALUE", "Value in") end,
     outputValue = function() return label("LOGISTICS_FIELD_OUTPUT_VALUE", "Value out") end,
     margin = function() return label("LOGISTICS_FIELD_MARGIN", "Margin") end,
@@ -1729,12 +1872,21 @@ function BBB:LogisticsMoneyLine(action, key)
     if type(leaf.copper) ~= "number" then return nil end
     local entry = legendEntry(action, leaf)
     if entry == nil then return nil end
-    local age = "?"
-    if type(self.ScanAgeText) == "function" then
-        local ok, text = pcall(self.ScanAgeText, self, entry.asOf)
-        if ok and type(text) == "string" then age = text end
-    end
-    return leaf.copper, BBB.FormatLabel("LOGISTICS_MONEY_SOURCE", "%s · %s", entry.name, age)
+    -- THE SHARED SOURCE MAP AND AGE FORMATTER (Constants.lua): a built-in source in the
+    -- player's words ("market value", never the token "dbmarket") and its age in the
+    -- one form every surface prints ("15 m ago"). A custom source is the player's own
+    -- name and passes through, drawn sanitized by the region (`SetUntrusted`). The
+    -- third answer says which, for a caller that draws it another way.
+    --
+    -- THE ONLY WAY A SOURCE IS PRINTED: this used to fall back to the legend's raw
+    -- name beside an age of its own ("dbmarket · 15 m ago") where the shared map did
+    -- not answer. A figure whose source cannot be named in the player's words is a
+    -- figure with nothing behind it, so it renders nothing, as an unresolved legend
+    -- entry does.
+    if type(self.SourceAttributionText) ~= "function" then return nil end
+    local ok, text, builtIn = pcall(self.SourceAttributionText, self, entry.name, entry.asOf)
+    if not ok or type(text) ~= "string" or text == "" then return nil end
+    return leaf.copper, text, builtIn
 end
 
 -- ── The sections' frames ────────────────────────────────────────────────────
@@ -1817,6 +1969,11 @@ local COLLECT_PAD = 6
 local COLLECT_ROW = 26
 local CHARGE_LABEL_WIDTH = 90
 local SEARCH_WIDTH = 208
+-- The search box on a tabbed section's tab row: the width the local tabs build theirs.
+S.TABBED_SEARCH_WIDTH = 160
+-- The mailbox dock's content height: the merchant dock's own, which holds the lane's
+-- lines, ten mails (eight under a charge and its sentence) and the collect foot.
+S.MAIL_DOCK_HEIGHT = 320
 local META_GAP = 8
 local DETAIL_PAD = 4
 local DETAIL_TITLE = 20
@@ -1881,21 +2038,38 @@ local function resolveTab(self, view, rows)
         end
     end
     if view.tab == tabbed.plan and not offered then view.tab = tabbed.localTab end
-    local buttons = view.tabs and view.tabs.tabs or nil
-    local button = type(buttons) == "table" and buttons[tabbed.plan] or nil
-    if button ~= nil then call(button, offered and "Show" or "Hide") end
+    -- A LONE TAB IS NO TAB BAR (kit-4): the Vendor with no task list offered only its
+    -- History tab, and a strip holding one tab read as a broken control. The bar steps
+    -- aside, the row stays for the search box, and the local pane is told so it can
+    -- put its own controls at the row's left (VendorHistory.lua's range chips).
+    if view.tabs ~= nil then
+        if type(view.tabs.SetTabShown) == "function" then
+            pcall(view.tabs.SetTabShown, view.tabs, tabbed.plan, offered)
+        else
+            local buttons = view.tabs.tabs
+            local button = type(buttons) == "table" and buttons[tabbed.plan] or nil
+            if button ~= nil then call(button, offered and "Show" or "Hide") end
+        end
+        call(view.tabs, offered and "Show" or "Hide")
+    end
+    if view.localPane ~= nil then call(view.localPane, "SetLoneTab", not offered) end
     return view.tab
 end
 
 -- Show the panes (and the search box) of the tab on screen, and mirror it onto the
--- bar without re-entering the selection handler.
+-- bar without re-entering the selection handler. The plan's box only while its list
+-- is on screen to filter (the final review's production-2): over the plan pane's
+-- own state view it was a dead control.
 local function applyTab(view)
     local tabbed = TABBED[view.sectionId]
     if tabbed == nil then return end
     local onPlan = view.tab == tabbed.plan
     call(view.planStack, onPlan and "Show" or "Hide")
     call(view.localPane, onPlan and "Hide" or "Show")
-    call(view.list and view.list.search or nil, onPlan and "Show" or "Hide")
+    local list = view.list
+    local planSearch = onPlan and STATE_VARIANT[view.state or ""] == nil
+        and list ~= nil and list._filterable ~= false
+    call(list and list.search or nil, planSearch and "Show" or "Hide")
     local localSearch = view.localPane ~= nil and call(view.localPane, "SearchBox") or nil
     call(localSearch, onPlan and "Hide" or "Show")
     if view.tabs ~= nil and type(view.tabs.Selected) == "function"
@@ -1918,39 +2092,61 @@ local function runMode()
     return mechanism ~= "player-executes"
 end
 
+-- Whether the client says a fight is on: feature-detected, and no fight where it
+-- cannot answer (the press itself greys on its own combat reading).
+function S.inCombat()
+    local lockdown = _G.InCombatLockdown
+    if type(lockdown) ~= "function" then return false end
+    local ok, fighting = pcall(lockdown)
+    return ok and fighting and true or false
+end
+
+-- THE FIGHT'S OWN EDGE, for the Reload press a section's state view offers.
+-- PLAYER_REGEN_DISABLED fires BEFORE InCombatLockdown answers true, so a press greyed
+-- on the lockdown alone stayed live through the edge, and a press in the fight only
+-- printed RequestSync's refusal to chat (the final review's safety-2). The observe
+-- listener sets this on the event and clears it on PLAYER_REGEN_ENABLED, as the
+-- shell's own edge does for its Reload (UI/Window.lua `combat.fighting`).
+S.fighting = false
+
+function S.fightingNow()
+    return S.fighting or S.inCombat()
+end
+
 -- The Warehouse banner, where the rules say more than the plan's state can. A player
 -- with rules is told what to do with THEIR list — how many moves are ready and the
 -- press that makes them, or the window they wait on — rather than the plan era's
 -- diagnostics: whether anybody has confirmed the move on this version of WoW is on
--- the Move all press's own hover. A player with no rule is told what to do in game,
--- and one whose rules are satisfied is told so. Nil leaves the state's own sentence;
--- false says nothing at all (a run is working, and the bar reports it).
+-- the Move all press's own hover. Nil leaves the state's own sentence; false says
+-- nothing at all (a run is working, and the bar reports it). A state that replaces
+-- the list (no rule yet, or nothing to move) is the plan pane's own state view's to
+-- say (`S.planStateModel`), never this line's.
 local function warehouseBanner(self, state, rows, runSteps)
+    -- A shut bank is said one way whether the moves are the rules' or the task
+    -- list's: how many wait on it.
+    if state == "frame-not-open" then
+        local count = type(rows) == "table" and #rows or 0
+        if count == 1 then
+            return label("LOGISTICS_WAREHOUSE_OPEN_BANK_ONE", "Open your bank to make this move.")
+        end
+        return BBB.FormatLabel("LOGISTICS_WAREHOUSE_OPEN_BANK_MOVES",
+            "Open your bank to make these %d moves.", count)
+    end
     if hasLocalRules(self) then
-        if state == "empty" then
-            local _, info = ask(self, "WarehouseLocalMoves")
-            if type(info) == "table" and not info.bankOpen and (info.pullsWaiting or 0) > 0 then
-                return label("LOGISTICS_WAREHOUSE_OPEN_BANK",
-                    "Nothing goes to the bank right now; open your bank to see what your rules would bring to your bags.")
-            end
-            return label("LOGISTICS_WAREHOUSE_NOTHING",
-                "Nothing to move: your bags and bank already match your rules.")
-        end
-        if state == "frame-not-open" then
-            local count = type(rows) == "table" and #rows or 0
-            if count == 1 then
-                return label("LOGISTICS_WAREHOUSE_OPEN_BANK_ONE", "Open your bank to make this move.")
-            end
-            return BBB.FormatLabel("LOGISTICS_WAREHOUSE_OPEN_BANK_MOVES",
-                "Open your bank to make these %d moves.", count)
-        end
         if (state == "ready" or state == "not-verified") and runMode() then
-            -- While a run works, the bar says how far it has got; the banner says nothing
-            -- rather than offer the press the run is already answering.
+            -- While a run works, the bar says how far it has got. The banner keeps its
+            -- line rather than fold away under the press (the list jumped 16 units at
+            -- the click, logistics-9), and says what Stop does instead of offering the
+            -- press the run is already answering.
             local run = ask(self, "MoveRunState")
             if type(run) == "table" and (run.status == "running" or run.status == "stopping") then
-                return false
+                return label("LOGISTICS_WAREHOUSE_RUNNING",
+                    "Move all is working through this list. Stop ends it after the stack in flight.")
             end
+            -- A fight greys Move all, and the bar says "In combat" and when it comes
+            -- back: "Press Move all" over the greyed press was an offer nothing could
+            -- take. Quiet, as under a run, so the bar's line is the one statement.
+            if S.inCombat() then return false end
             local steps = runSteps and runSteps() or ask(self, "WarehouseRunSteps")
             local count = type(steps) == "table" and #steps or 0
             if count == 1 then
@@ -1960,13 +2156,89 @@ local function warehouseBanner(self, state, rows, runSteps)
                     "%d moves ready. Press Move all.", count)
             end
         end
-        return nil
-    end
-    if state == "no-plan" or state == "no-sync-lane" or state == "empty" then
-        return label("LOGISTICS_WAREHOUSE_NO_RULES",
-            "Tell the warehouse what to keep in your bags: open the Rules tab and add a rule.")
     end
     return nil
+end
+
+-- THE PLAN PANE'S OWN STATE (the final review's production-2). A tabbed section's
+-- plan tab hid its list and bar under a state that replaces them, and said the state
+-- in one banner line over an empty well: the Warehouse's Moves tab, which opens for
+-- every player with rules, was a blank tab whenever the rules were met. The state
+-- now stands where the list stood, as the bank dock designs the same fact: what this
+-- is, why, and on the Warehouse the press that goes to the rules. The banner says
+-- nothing then, so the fact is said once.
+S.PLAN_STATE_TITLE = {
+    loading = function() return label("UI_STATE_LOADING_TITLE", "Reading") end,
+    empty = function() return label("UI_TASKS_TITLE_EMPTY", "Your task list is empty") end,
+    ["no-plan"] = function() return label("UI_TASKS_TITLE_NONE", "No task list yet") end,
+    ["no-sync-lane"] = function()
+        return label("UI_TASKS_TITLE_NO_LANE", "No task lists here")
+    end,
+}
+
+-- The variant and model for `sectionId`'s plan pane in a state that replaces its list.
+function S.planStateModel(self, sectionId, state, detail, total)
+    if sectionId == "warehouse" and state ~= "loading" then
+        -- The Moves tab's empty is the player's own: no rule yet, or rules that want
+        -- nothing moved. The press goes where either is changed.
+        local editRules = {
+            captionResolver = function() return ask(self, "WarehouseText", "editRules") end,
+            onClick = function() self:SelectLogisticsTab("warehouse", "rules") end,
+        }
+        if not hasLocalRules(self) then
+            return "empty", {
+                titleResolver = function() return ask(self, "WarehouseText", "emptyTitle") end,
+                becauseResolver = function()
+                    return label("LOGISTICS_WAREHOUSE_NO_RULES",
+                        "Tell the warehouse what to keep in your bags: open the Rules tab and add a rule.")
+                end,
+                action = editRules,
+            }
+        end
+        local _, info = ask(self, "WarehouseLocalMoves")
+        if type(info) == "table" and not info.bankOpen and (info.pullsWaiting or 0) > 0 then
+            return "empty", {
+                titleResolver = S.closedTitle.warehouse,
+                becauseResolver = function()
+                    return label("LOGISTICS_WAREHOUSE_OPEN_BANK",
+                        "Nothing goes to the bank right now; open your bank to see what your rules would bring to your bags.")
+                end,
+                action = editRules,
+            }
+        end
+        -- The bank dock's own sentence for the same fact, under the section's own
+        -- title for it: "Nothing to move: your bags…" under "Nothing to move" said it
+        -- twice.
+        return "empty", {
+            titleResolver = function()
+                return label("UI_SECTION_EMPTY_TITLE_WAREHOUSE", "Nothing to move")
+            end,
+            becauseResolver = function() return ask(self, "WarehouseText", "dockNothing") end,
+            action = editRules,
+        }
+    end
+    local titleResolver = S.PLAN_STATE_TITLE[state]
+    if state == "no-plan" and S.standalone(self) then
+        titleResolver = function() return label("UI_TASKS_TITLE_STANDALONE", "No task list") end
+    end
+    return STATE_VARIANT[state] or "empty", {
+        titleResolver = titleResolver,
+        becauseResolver = function()
+            return self:LogisticsStateText(sectionId, state, detail, total)
+        end,
+    }
+end
+
+-- Show the plan pane's state view for `state`, or hide it (`state` nil).
+function S.paintPlanState(self, view, state, detail, total)
+    local pane = view.planState
+    if pane == nil then return end
+    if state == nil then
+        call(pane, "Hide")
+        return
+    end
+    local variant, model = S.planStateModel(self, view.sectionId, state, detail, total)
+    if pane:Set(variant, model) then call(pane, "Show") end
 end
 
 -- The columns each section's list carries. Header ids come from the widget
@@ -1993,8 +2265,14 @@ local COLUMNS = {
     -- The other three the same way (round-1 hunt LOGI-13): a right-aligned count
     -- before a left-aligned word read "20 Bankalt-Atiesh" and "5 mill", and the
     -- headers "QtyFor" and "QtyKind".
+    -- Every section's rows carry the item the task is about, with its icon and hover,
+    -- as the Warehouse's do (logistics-10): the task list's own sentence ("Mail 20 Linen
+    -- Cloth to Bankalt") said the verb and the count the columns beside it say again.
+    -- The sentence stays the row's hover, the detail pane's heading and a search
+    -- term; a row whose item the client cannot name (a mail of several items) shows
+    -- the sentence instead.
     mail = {
-        { key = "item", titleId = "ITEM", cell = "text", flex = true, min = 140,
+        { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 140,
             sortable = true },
         { key = "for", titleId = "FOR", width = 128, cell = "text", sortable = true,
             priority = 3 },
@@ -2003,7 +2281,7 @@ local COLUMNS = {
             priority = 2 },
     },
     vendor = {
-        { key = "item", titleId = "ITEM", cell = "text", flex = true, min = 140,
+        { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 140,
             sortable = true },
         { key = "action", titleId = "ACTION", width = 72, cell = "text", sortable = true,
             priority = 3 },
@@ -2012,7 +2290,7 @@ local COLUMNS = {
             priority = 2 },
     },
     destroy = {
-        { key = "item", titleId = "ITEM", cell = "text", flex = true, min = 140,
+        { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 140,
             sortable = true },
         { key = "kind", titleId = "KIND", width = 84, cell = "text", sortable = true,
             priority = 3 },
@@ -2024,11 +2302,100 @@ local COLUMNS = {
     },
 }
 
--- The row cache's key set: every column, plus nothing a column does not read.
+-- The State column is as wide as its longest word and reason in the language on
+-- screen, within a ceiling, rather than a typed 104 that cut every reason: the item
+-- column, whose icon and hover name it, gives up the room. Measured again on a scale
+-- change (UI/List.lua `column.sample`).
+--
+-- EVERY PAIR A ROW CAN SHOW, not one guessed to be the longest: "Blocked · another
+-- character" was the sample, and German's "Wartet · Briefkasten geschlossen" (and
+-- French's and Portuguese's longer still) was cut under it. A waiting row names the
+-- shut window, a blocked one its refusal (`rowStateOf`).
+S.stateReasons = {
+    waiting = { "bank", "mailbox", "merchant" },
+    blocked = { "wrong_realm", "wrong_character", "plan_stale", "adapter_disabled",
+        "in_combat" },
+}
+S.STATE_ORDER = { "waiting", "blocked" }
+S.probe = { text = "" }
+function S.probe.read() return S.probe.text end
+
+-- How wide `text` draws in the row face: one hidden probe label, written through a
+-- resolver that reads a slot on S, so measuring builds no closure. Its length where
+-- no client measures it.
+function S.textWidth(text)
+    local probe = S.probe.label
+    if probe == nil then
+        local create = _G.CreateFrame
+        local ok, host = false, nil
+        if type(create) == "function" then ok, host = pcall(create, "Frame") end
+        host = ok and host or nil
+        if host ~= nil then call(host, "Hide") end
+        probe = host ~= nil and UI.Label(host, { font = "body" }) or false
+        S.probe.label = probe
+    end
+    if probe then
+        S.probe.text = text
+        probe:SetResolver(S.probe.read)
+        S.probe.text = ""
+        local width = UI.TextWidth(probe, 0)
+        if width > 0 then return width end
+    end
+    return #text
+end
+
+function S.stateSample()
+    local best, widest = nil, -1
+    local function consider(text)
+        if type(text) ~= "string" or text == "" then return end
+        local width = S.textWidth(text)
+        if width > widest then best, widest = text, width end
+    end
+    for _, status in ipairs(S.STATE_ORDER) do
+        local word = type(UI.StatusWord) == "function" and UI.StatusWord(status) or status
+        for _, id in ipairs(S.stateReasons[status]) do
+            consider(BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", word or "",
+                S.rowReason[id]()))
+        end
+    end
+    consider(ROW_WORD.working())
+    consider(ROW_WORD.stopped())
+    return best
+end
+for _, columns in pairs(COLUMNS) do
+    for _, column in ipairs(columns) do
+        if column.key == "state" then
+            column.sample, column.maxWidth = S.stateSample, 230
+        end
+    end
+end
+
+-- The row cache's key set: every column, plus the two keys a bind or a search reads
+-- that no column shows: a row's reason, and the words its search matches.
 local function cacheKeys(columns)
     local keys = {}
     for i = 1, #columns do keys[i] = { key = columns[i].key } end
+    keys[#keys + 1] = { key = "why" }
+    keys[#keys + 1] = { key = "find" }
+    keys[#keys + 1] = { key = "title" }
     return keys
+end
+
+-- The client's name for an item id, or nil: names only, never a price (property 1).
+function S.itemNameOf(id)
+    if type(id) ~= "number" then return nil end
+    local c = _G.C_Item
+    local fn = type(c) == "table" and c.GetItemNameByID or nil
+    if type(fn) == "function" then
+        local ok, name = pcall(fn, id)
+        if ok and type(name) == "string" and name ~= "" then return name end
+    end
+    fn = _G.GetItemInfo
+    if type(fn) == "function" then
+        local ok, name = pcall(fn, id)
+        if ok and type(name) == "string" and name ~= "" then return name end
+    end
+    return nil
 end
 
 -- One memoized cell. Hoisted to file scope rather than written as a closure
@@ -2044,8 +2411,13 @@ end
 -- every `SetState`, so a bind that called it for a row showing the same state would
 -- paint a string per row per scroll step for nothing. The latch reads the badge's
 -- own state and its word as drawn, so a pooled row the list blanked is repainted.
-local function bindBadge(cell, entry)
+local function bindBadge(cell, entry, reason)
     if cell == nil or entry == nil then return end
+    -- A vocabulary status: the badge latches on (id, reason) itself.
+    if entry.status ~= nil then
+        if type(cell.SetStatus) == "function" then cell:SetStatus(entry.status, reason) end
+        return
+    end
     local text = cell.text
     if type(cell.StateKey) == "function" and cell:StateKey() == entry.tone
         and text ~= nil and type(text.GetText) == "function"
@@ -2094,9 +2466,17 @@ local function makeProvider(sectionId)
                 if column.cell == "num" then
                     cell:SetNumber(cache:Get(id, column.key))
                 elseif column.cell == "item" then
-                    cell:SetItem(self.itemIds[id])
+                    local itemId = self.itemIds[id]
+                    if itemId then
+                        cell:SetItem(itemId)
+                    else
+                        -- No one item to name: the task list's own words, drawn as a
+                        -- label and never looked up as an item's name.
+                        cell:SetItem(nil, nil, cache:Get(id, "title"), true)
+                    end
                 elseif column.cell == "badge" then
-                    bindBadge(cell, ROW_STATE[cache:Get(id, column.key)])
+                    bindBadge(cell, ROW_STATE[cache:Get(id, column.key)],
+                        S.rowReason[cache:Get(id, "why")])
                 else
                     cell:SetUntrusted(cache:Get(id, column.key))
                 end
@@ -2125,8 +2505,10 @@ local function makeProvider(sectionId)
         for i = 1, #self.rows do
             local keep = wanted == nil
             if not keep then
-                local hay = self.cache:Get(i, "item")
-                keep = type(hay) == "string" and hay:lower():find(wanted, 1, true) ~= nil
+                -- The task list's words AND the item's name, lower-cased once in
+                -- `Fill`: the row shows the item, and its sentence is still a search.
+                local hay = self.cache:Get(i, "find")
+                keep = type(hay) == "string" and hay:find(wanted, 1, true) ~= nil
             end
             if keep then
                 write = write + 1
@@ -2148,11 +2530,20 @@ local function makeProvider(sectionId)
         for i = #itemIds, #self.rows + 1, -1 do itemIds[i] = nil end
         for i = 1, #self.rows do
             local row = self.rows[i]
-            memo(cache, i, "item", row.title)
-            -- An item cell's id, read here once rather than parsed in `bind`.
-            itemIds[i] = tonumber(row.itemId)
-                or tonumber(type(row.itemKey) == "string" and row.itemKey:match("^i:(%d+)") or nil)
-                or false
+            -- An item cell's id, read here once rather than parsed in `bind`. A mail of
+            -- several items names none of them: its row shows the task list's words.
+            local several = type(row.itemKeys) == "table" and #row.itemKeys > 1
+            local itemId = (not several) and (tonumber(row.itemId)
+                or tonumber(type(row.itemKey) == "string" and row.itemKey:match("^i:(%d+)")
+                    or nil)) or nil
+            itemIds[i] = itemId or false
+            local name = itemId and S.itemNameOf(itemId) or nil
+            -- Sorted by what the cell shows: the item's name, else the row's words.
+            memo(cache, i, "item", name or row.title)
+            memo(cache, i, "title", row.title)
+            local find = type(row.title) == "string" and row.title or ""
+            if name ~= nil then find = find .. "\n" .. name end
+            memo(cache, i, "find", find:lower())
             memo(cache, i, "qty", row.qty)
             if sectionId == "warehouse" then
                 memo(cache, i, "from", wordFor(PLACE_TEXT, row.from))
@@ -2169,7 +2560,9 @@ local function makeProvider(sectionId)
                         .. tostring(progress.requestedQty))
                 end
             end
-            memo(cache, i, "state", stateOf(row))
+            local state, why = stateOf(row)
+            memo(cache, i, "state", state)
+            memo(cache, i, "why", why)
         end
         self.index = {}
         for i = 1, #self.rows do self.index[i] = i end
@@ -2196,10 +2589,11 @@ end
 --- The inbox pane's own provider. The same shape the plan lists use — every display
 --- string memoized once per data change, `bind` reading and writing only — over the
 --- rows `BBB:MailCollectRows()` hands back. NO MONEY CELL: see the pane's header.
-local function makeCollectProvider()
+local function makeCollectProvider(columns)
+    columns = columns or COLLECT_COLUMNS
     local provider = {
-        columns = COLLECT_COLUMNS,
-        cache = UI.RowCache(cacheKeys(COLLECT_COLUMNS)),
+        columns = columns,
+        cache = UI.RowCache(cacheKeys(columns)),
         rows = {},
         index = {},
     }
@@ -2243,15 +2637,15 @@ local function makeCollectProvider()
             -- The STATE cell is a word, never a figure: `on delivery` is what a COD
             -- row says about itself, and the copper it will cost is beside the
             -- confirmation rather than in a column.
-            -- A queued COD mail keeps saying it costs gold (round-1 hunt LOGI-08):
-            -- queued, it read exactly like the free mails around it.
-            local state = "waiting"
+            -- A COD mail queued for collection keeps saying it costs gold (round-1
+            -- hunt LOGI-08): queued, it read exactly like the free mails around it.
+            local state = "inMailbox"
             if row.taking then
                 state = "taking"
             elseif row.armed and row.cod then
-                state = "queuedCod"
+                state = "toCollectCod"
             elseif row.armed then
-                state = "queued"
+                state = "toCollect"
             elseif row.cod then
                 state = "cod"
             end
@@ -2277,7 +2671,19 @@ local function makeCollectProvider()
 end
 
 -- ── The detail pane ─────────────────────────────────────────────────────────
---
+
+-- The figure column: the measured worst case the table form holds
+-- (UI.MoneyColumnWidth, spec 2026-09-22 section 2.3), never under the 120 it always
+-- had. Read where it is used, because the legibility floor can raise the number face.
+function S.detailValueWidth()
+    local width = DETAIL_VALUE_WIDTH
+    if type(UI.MoneyColumnWidth) == "function" then
+        local ok, measured = pcall(UI.MoneyColumnWidth)
+        if ok and type(measured) == "number" and measured > width then width = measured end
+    end
+    return width
+end
+
 -- The ONE place in this file that builds a money region for a plan row, and the
 -- only place tier (ii) permits one. Every row it holds is cleared on deselection
 -- rather than left standing, because a stale figure under a new selection is a lie
@@ -2294,6 +2700,8 @@ local function buildDetail(parent)
             { "TOPRIGHT", panel, "TOPRIGHT", -8, -DETAIL_PAD } },
     })
     panel.rows = {}
+    local valueWidth = S.detailValueWidth()
+    panel._valueWidth = valueWidth
     for i = 1, 3 do
         local row = {}
         local top = -(DETAIL_PAD + DETAIL_TITLE + (i - 1) * DETAIL_ROW)
@@ -2302,8 +2710,12 @@ local function buildDetail(parent)
             width = DETAIL_SOURCE_WIDTH,
             point = { "TOPRIGHT", panel, "TOPRIGHT", -8, top - 2 },
         })
+        -- TABLE money (the final review's production-5): the figures stack in a
+        -- column, so they are spelled as a column spells them ("1g 00s 01c", never
+        -- "1g 0s 1c") and their coins line up, as Crafting's pane beside this one
+        -- does (spec 2026-09-22 section 9: a figure in a column takes the padded form).
         row.value = UI.MoneyText(panel, {
-            width = DETAIL_VALUE_WIDTH, justify = "RIGHT",
+            mode = "table", width = valueWidth, justify = "RIGHT",
             point = { "TOPRIGHT", panel, "TOPRIGHT",
                 -(8 + DETAIL_SOURCE_WIDTH + 8), top },
         })
@@ -2311,7 +2723,7 @@ local function buildDetail(parent)
             font = "body", color = "text.mid",
             point = { { "TOPLEFT", panel, "TOPLEFT", 8, top },
                 { "TOPRIGHT", panel, "TOPRIGHT",
-                    -(8 + DETAIL_SOURCE_WIDTH + 8 + DETAIL_VALUE_WIDTH + 8), top } },
+                    -(8 + DETAIL_SOURCE_WIDTH + 8 + valueWidth + 8), top } },
         })
         panel.rows[i] = row
         -- Handles on the panel too, so the derived frame walk reaches them: the
@@ -2383,6 +2795,35 @@ local function paintDetail(self, view, row)
             for _, key in ipairs(DETAIL_PARTS) do call(target[key], "Show") end
         end
     end
+    -- The source column as wide as its widest attribution in the language and text
+    -- size on screen (never under its built width): "market value · 15 m ago" ran past
+    -- 150 units at 1.4x text. The figures and the labels move left with it, so the
+    -- three stay one grid.
+    local sourceWidth = DETAIL_SOURCE_WIDTH
+    for i = 1, slot do
+        local region = panel.rows[i].source
+        if region ~= nil then
+            sourceWidth = math.max(sourceWidth, math.ceil(UI.TextWidth(region, 0)) + 2)
+        end
+    end
+    sourceWidth = math.min(sourceWidth, 2 * DETAIL_SOURCE_WIDTH)
+    -- The figure column follows the money face too (a scale broadcast can widen it).
+    local valueWidth = S.detailValueWidth()
+    if panel._sourceWidth ~= sourceWidth or panel._valueWidth ~= valueWidth then
+        panel._sourceWidth, panel._valueWidth = sourceWidth, valueWidth
+        for i = 1, #panel.rows do
+            local row = panel.rows[i]
+            local top = -(DETAIL_PAD + DETAIL_TITLE + (i - 1) * DETAIL_ROW)
+            call(row.source, "SetWidth", sourceWidth)
+            call(row.value, "SetWidth", valueWidth)
+            call(row.value, "ClearAllPoints")
+            call(row.value, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -(8 + sourceWidth + 8), top)
+            call(row.name, "ClearAllPoints")
+            call(row.name, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 8, top)
+            call(row.name, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT",
+                -(8 + sourceWidth + 8 + valueWidth + 8), top)
+        end
+    end
     panel._shownRows = slot
     call(panel, "Show")
     return true
@@ -2410,6 +2851,27 @@ end
 local function buildChargeRow(pane, parent)
     local row = UI.Frame(parent, { height = 18 })
     if row == nil then return nil end
+    if pane.docked then
+        -- THE DOCK'S CHARGE LINE reads as the last line of a receipt: who is paid on
+        -- the left, the figure at the right edge, over the press that pays it. The
+        -- dock's list has no room for the From column, so the payee is named here
+        -- (`S.chargeWords`): a charge with no name beside it is how a scam mail gets
+        -- paid. The sentence saying this press IS the payment takes two whole lines of
+        -- its own under the figure, where one line beside it cut it.
+        pane.charge = UI.MoneyText(row, {
+            mode = "table", width = chargeWidth(),
+            point = { "RIGHT", row, "RIGHT", 0, 0 },
+        })
+        pane.chargeLabel = UI.Label(row, {
+            font = "small", color = "text.mid",
+            point = { { "LEFT", row, "LEFT", 0, 0 },
+                { "RIGHT", pane.charge or row, pane.charge and "LEFT" or "RIGHT", -8, 0 } },
+        })
+        pane.pays = UI.TextBlock(parent, { maxLines = 2, font = "small", color = "text.mid" })
+        call(pane.pays, "Hide")
+        call(row, "Hide")
+        return row
+    end
     pane.chargeLabel = UI.Label(row, {
         font = "small", color = "text.mid", width = CHARGE_LABEL_WIDTH,
         point = { "LEFT", row, "LEFT", 0, 0 },
@@ -2435,7 +2897,11 @@ end
 local function clearCollectCharge(pane)
     if pane.chargeLabel then pane.chargeLabel:SetUntrusted(nil) end
     if pane.charge then pane.charge:SetUntrusted(nil) end
-    if pane.pays then pane.pays:Clear() end
+    if pane.pays then
+        pane.pays:Clear()
+        -- The dock's sentence is a stack child of its own: hidden, it takes no room.
+        if pane.docked then call(pane.pays, "Hide") end
+    end
     if pane.chargeRow then call(pane.chargeRow, "Hide") end
 end
 
@@ -2474,18 +2940,78 @@ local function renderCollectResult(self, pane, answer)
     return true
 end
 
-local function buildCollect(self, parent)
-    local pane = UI.Panel(parent, {})
+-- The dock pane's collect foot, in the dock's 356 units, where the window's one row
+-- needs about 430 at the default text size: the three queue presses flow left to
+-- right in the order a player uses them, and Collect next stands at the right of the
+-- line under them. MEASURED, in the language and text size on screen: a queue press
+-- its line cannot hold starts the next line, and Collect next shares the last line
+-- with what flowed onto it where the two fit, else takes a line of its own. Answers
+-- whether the foot's height moved, for the pane's stack.
+S.COLLECT_FOOT_GAP = 4
+function S.layoutCollectFoot(pane)
+    local row = pane.row
+    if row == nil or not pane.docked then return false end
+    local width = tonumber((call(row, "GetWidth"))) or 0
+    if width <= 0 then width = UI.DOCK_COMPACT_CONTENT_WIDTH or 356 end
+    local gap, step = S.COLLECT_FOOT_GAP, COLLECT_ROW + S.COLLECT_FOOT_GAP
+    local line, x = 0, 0
+    for _, press in ipairs({ pane.armAll, pane.armOne, pane.stop }) do
+        local w = tonumber((call(press, "GetWidth"))) or 0
+        if x > 0 and x + w > width then line, x = line + 1, 0 end
+        call(press, "ClearAllPoints")
+        call(press, "SetPoint", "TOPLEFT", row, "TOPLEFT", x, -line * step)
+        x = x + w + gap
+    end
+    -- Never on the queue presses' first line: the press that takes a mail reads as
+    -- the end of the foot, under the presses that only queue.
+    local confirmWidth = tonumber((call(pane.confirm, "GetWidth"))) or 0
+    if line == 0 or x + confirmWidth > width then line = line + 1 end
+    call(pane.confirm, "ClearAllPoints")
+    call(pane.confirm, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, -line * step)
+    local height = (line + 1) * COLLECT_ROW + line * gap
+    local spec = pane.footSpec
+    if spec == nil or spec.height == height then return false end
+    spec.height = height
+    call(row, "SetHeight", height)
+    return true
+end
+
+-- `opts.dock`: the pane as the mailbox's own companion dock hosts it: no card and no
+-- heading of its own (the dock's tab names it), the list in the dock's width, the
+-- charge as a line of its own with its sentence under it, and the collect foot flowed
+-- onto lines (`S.layoutCollectFoot`). The lane, the words and every press are the
+-- window pane's own.
+local function buildCollect(self, parent, opts)
+    local docked = type(opts) == "table" and opts.dock == true
+    local pane
+    if docked then
+        pane = UI.Frame(parent, {
+            point = { { "TOPLEFT", parent, "TOPLEFT", 0, 0 },
+                { "BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0 } },
+        })
+    else
+        pane = UI.Panel(parent, {})
+    end
     if pane == nil then return nil end
+    pane.docked = docked
     pane.stack = UI.Stack(pane, {
-        gap = "xs", padding = COLLECT_PAD,
+        gap = docked and "sm" or "xs", padding = docked and 0 or COLLECT_PAD,
         point = { { "TOPLEFT", pane, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", pane, "BOTTOMRIGHT", 0, 0 } },
     })
     local host = pane.stack or pane
+    -- One repaint per press, of every pane a player can see: the window's and the
+    -- dock's are two views of one lane.
+    local function repaint()
+        if docked then return S.refreshMailDock(self) end
+        return self:RefreshMailCollect()
+    end
+    pane.repaint = repaint
 
-    pane.heading = UI.Label(host, { font = "head", color = "text.hi" })
-    if pane.heading then pane.heading:SetResolver(COLLECT_TEXT.heading) end
+    if not docked then
+        pane.heading = UI.Label(host, { font = "head", color = "text.hi" })
+        if pane.heading then pane.heading:SetResolver(COLLECT_TEXT.heading) end
+    end
 
     -- THE COST SENTENCE, always in the tree and never conditional: the granularity
     -- this lane ships (one press, one whole mail) is the fact a player has to know
@@ -2515,8 +3041,25 @@ local function buildCollect(self, parent)
     -- The pane's stack fills with this list and hands it its size.
     pane.list = UI.List(host, {
         height = INBOX_LIST_MIN,
-        -- The pane's banner carries this list's empty sentence.
-        emptyState = {},
+        -- A mailbox with nothing to list says why INSIDE the list, as a designed
+        -- state centred in its body (logistics-2): shut, empty, still being read, or
+        -- out of the addon's reach. The words follow the lane's state, read at paint time
+        -- (`pane.inboxState`, set by `RefreshMailCollect`).
+        emptyState = {
+            titleResolver = function()
+                local word = pane.inboxState
+                if word == "shut" then return COLLECT_TEXT.shutTitle() end
+                if word == "empty" then return COLLECT_TEXT.emptyTitle() end
+                if word == "reading" then return COLLECT_TEXT.readingTitle() end
+                return nil
+            end,
+            becauseResolver = function()
+                local word = pane.inboxState
+                if word == "shut" then return COLLECT_TEXT.shut() end
+                if word == "unsupported" then return COLLECT_TEXT.unsupported() end
+                return nil
+            end,
+        },
         onSelectionChanged = function(list)
             if pane.mirroring then return end
             local ordinal
@@ -2532,50 +3075,59 @@ local function buildCollect(self, parent)
             local focus = row and row.id or nil
             if focus == pane.focus then return end
             pane.focus = focus
-            self:RefreshMailCollect()
+            repaint()
         end,
     })
-    pane.provider = makeCollectProvider()
+    pane.provider = makeCollectProvider(docked and S.COLLECT_DOCK_COLUMNS or nil)
 
     pane.chargeRow = buildChargeRow(pane, host)
 
     -- The collect row: the three arming presses on the left and the confirm at the
-    -- right, one row in the action bar's own register.
-    local row = UI.Frame(host, { height = COLLECT_ROW })
+    -- right, one row in the action bar's own register; two lines or more in the dock,
+    -- which is too narrow for one (`S.layoutCollectFoot` places them and states the
+    -- height).
+    local footHeight = docked and (2 * COLLECT_ROW + S.COLLECT_FOOT_GAP) or COLLECT_ROW
+    local row = UI.Frame(host, { height = footHeight })
     pane.row = row
 
     -- The three arming controls, each with its own OnClick and each performing
     -- exactly one bounded thing. None of them takes a mail: arming is bookkeeping,
-    -- and the only control that empties anything is the confirm below.
+    -- and the only control that empties anything is the confirm below. Their words say
+    -- so (logistics-6): "Queue all" and "Clear queue", never "Collect all" over a press
+    -- that collected nothing, each press as wide as its own caption in the language on
+    -- screen.
     pane.armAll = UI.Button(row or pane, {
         kind = "secondary", width = PRESS_WIDTH.armAll, height = COLLECT_ROW - 2,
-        key = "LOGISTICS_COLLECT_ALL", fallback = "Collect all",
+        fit = true, minWidth = PRESS_WIDTH.stop,
+        key = "LOGISTICS_COLLECT_ALL", fallback = "Queue all",
         point = { "LEFT", row or pane, "LEFT", 0, 0 },
         onClick = function()
             ask(self, "MailCollectArmAll")
             setCollectResult(pane, nil, nil)
-            self:RefreshMailCollect()
+            repaint()
         end,
     })
     pane.armOne = UI.Button(row or pane, {
         kind = "secondary", width = PRESS_WIDTH.armOne, height = COLLECT_ROW - 2,
-        key = "LOGISTICS_COLLECT_THIS", fallback = "Collect this one",
+        fit = true, minWidth = PRESS_WIDTH.stop,
+        key = "LOGISTICS_COLLECT_THIS", fallback = "Queue this one",
         point = { "LEFT", pane.armAll or row, pane.armAll and "RIGHT" or "LEFT", 4, 0 },
         onClick = function()
             if pane.focus ~= nil then ask(self, "MailCollectArm", pane.focus) end
             setCollectResult(pane, nil, nil)
-            self:RefreshMailCollect()
+            repaint()
         end,
     })
     pane.stop = UI.Button(row or pane, {
         kind = "ghost", width = PRESS_WIDTH.stop, height = COLLECT_ROW - 2,
-        key = "LOGISTICS_COLLECT_STOP", fallback = "Stop",
+        fit = true, minWidth = PRESS_WIDTH.stop,
+        key = "LOGISTICS_COLLECT_STOP", fallback = "Clear queue",
         point = { "LEFT", pane.armOne or row, pane.armOne and "RIGHT" or "LEFT", 4, 0 },
         onClick = function()
             ask(self, "MailCollectStop")
             pane.focus = nil
             setCollectResult(pane, nil, nil)
-            self:RefreshMailCollect()
+            repaint()
         end,
     })
 
@@ -2592,13 +3144,27 @@ local function buildCollect(self, parent)
     })
 
     if pane.stack then
-        pane.stack:Add(pane.heading, { height = 18 })
+        if pane.heading then pane.stack:Add(pane.heading, { height = 18 }) end
         pane.stack:Add(pane.cost, { measure = true })
         pane.stack:Add(pane.banner, { measure = true })
         pane.stack:Add(pane.result, { height = 16 })
-        pane.stack:Add(pane.list, { fill = true, min = INBOX_LIST_MIN })
+        pane.stack:Add(pane.list, { fill = true,
+            min = docked and (22 + 2 * 20) or INBOX_LIST_MIN })
         pane.stack:Add(pane.chargeRow, { height = 18 })
-        pane.stack:Add(row, { height = COLLECT_ROW })
+        if docked and pane.pays then pane.stack:Add(pane.pays, { measure = true }) end
+        -- The foot's height is its own to state (`S.layoutCollectFoot`): the stack
+        -- reads this table again on every reflow.
+        pane.footSpec = { height = footHeight }
+        pane.stack:Add(row, pane.footSpec)
+    end
+    if docked then
+        S.layoutCollectFoot(pane)
+        -- The presses are as wide as their words, so a new text size moves them.
+        function pane:OnThemeChanged(kind)
+            if kind ~= nil and kind ~= "scale" then return end
+            if S.layoutCollectFoot(self) and self.stack then self.stack:Reflow() end
+        end
+        if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(pane) end
     end
 
     -- What the pane needs besides its list, for the section's split.
@@ -2683,22 +3249,34 @@ local function onScreen(frame)
     return ok and shown and true or false
 end
 
---- Repaint the Mail section's inbox pane from the lane as it reads RIGHT NOW. Safe
---- on any build: a section never opened has no pane and answers false, and a build
---- with no `MailAdapter.lua` paints the unsupported banner and offers no control.
-function BBB:RefreshMailCollect()
-    local view = views.mail
-    -- The SEND lane's press repaints with the section, ahead of the inbox pane's
-    -- own early return: the two lanes share the Mail section but not a frame, and a
-    -- build whose inbox pane failed to construct still has a send mode to restore.
-    paintSendRetry(self)
-    local pane = view and view.collect or nil
-    if pane == nil then return false end
+-- The words beside a charge: "You will pay", and in the dock, whose list has no room
+-- for the From column, who is paid. The sender is the client's own string for the
+-- mail, cut and stripped of escapes here and drawn sanitized by the label.
+function S.chargeWords(pane, confirm)
+    if pane.docked and type(confirm) == "table" and type(confirm.sender) == "string"
+        and type(BBB.SafeEcho) == "function" then
+        local sender = BBB.SafeEcho(confirm.sender, 64)
+        if type(sender) == "string" and sender:find("%S") then
+            return BBB.FormatLabel("LOGISTICS_COLLECT_CHARGE_TO", "You will pay %s", sender)
+        end
+    end
+    return COLLECT_TEXT.charge()
+end
 
+-- ONE reading of the collection lane, shared by every pane a repaint paints: the
+-- window's pane and the mailbox dock's are two views of one lane, and each walk of
+-- the inbox is up to a hundred header reads.
+function S.collectReading(self)
     local rows = ask(self, "MailCollectRows")
-    local state = ask(self, "MailCollectState")
     local capable = type(rows) == "table"
-    if not capable then rows = {} end
+    return { rows = capable and rows or {}, state = ask(self, "MailCollectState"),
+        capable = capable }
+end
+
+-- Paint ONE inbox pane from `reading`. The pane's own focus, result line and charge
+-- are its own; the queue is the lane's, so two panes on screen show one queue.
+function S.paintCollect(self, pane, reading)
+    local rows, state, capable = reading.rows, reading.state, reading.capable
 
     -- The focus survives only while its row does: a mail that was taken, returned or
     -- renumbered away is not a row this pane can act on.
@@ -2715,9 +3293,45 @@ function BBB:RefreshMailCollect()
         if row.armed then armed = armed + 1 end
     end
 
+    -- What the inbox list says when it lists nothing (its empty state, drawn in its
+    -- own body): shut, empty, or out of the addon's reach. `idle` with no rows is the
+    -- lane's own word for both "the mailbox is shut" and "it is open and empty", and
+    -- the two read differently to a player; the client's own frame tells them apart.
+    -- Set BEFORE the list is handed its rows, since that hand-over paints its state.
+    local inboxState = nil
+    if not capable then
+        inboxState = "unsupported"
+    elseif #rows == 0 then
+        local frame = _G.MailFrame
+        local open = false
+        if type(frame) == "table" and type(frame.IsShown) == "function" then
+            local ok, shown = pcall(frame.IsShown, frame)
+            open = ok and shown and true or false
+        end
+        local idle = type(state) ~= "table" or state.state == "idle"
+        if open and S.mailVisit == false then
+            -- THE MAILBOX HAS NOT ANSWERED YET. A read between MAIL_SHOW and the first
+            -- MAIL_INBOX_UPDATE reports no mail whether the mailbox is empty or only
+            -- unanswered (the capability matrix's vouching signal), and the dock opens
+            -- on exactly that edge: it said "Mailbox empty" over a full mailbox for the
+            -- moment before the list arrived, on every visit. The list says it is
+            -- reading instead: one line in its own body, as it says shut or empty.
+            inboxState = "reading"
+        else
+            inboxState = (idle and not open) and "shut" or "empty"
+        end
+    end
+    pane.inboxState = inboxState
+
     if pane.provider and pane.list then
         pane.provider:Fill(rows)
         pane.list:SetProvider(pane.provider)
+        -- A mailbox listing nothing is a designed state, not a table: no From / What /
+        -- State heads over an empty body, and the state centred in the card rather
+        -- than in its top corner (the review of logistics-2). UI.List does both for
+        -- every list now (its state view is centred, and it hides the heads while
+        -- the view stands), so the pane asks nothing of its own; the heads come back
+        -- with the first mail, and the pane itself stays (A6-1).
         -- The highlight follows the focus: a focus that went with its row takes the
         -- highlight with it rather than leaving it on whatever took that slot.
         local _, ordinal = pane.provider:RowFor(pane.focus)
@@ -2727,27 +3341,6 @@ function BBB:RefreshMailCollect()
             pane.list:SetSelection(ordinal and { ordinal } or {})
             pane.mirroring = nil
         end
-    end
-
-    -- The section's meta line counts the inbox too, from this one walk — alone where
-    -- the plan half has nothing to count.
-    if view.meta ~= nil then
-        local meta = view.metaBase
-        if capable and #rows > 0 then
-            -- The character's own count where the client holds fewer than it has
-            -- (round-1 hunt LOGI-09): the rest arrive as mails are collected.
-            local total = ask(self, "MailInboxTotal")
-            local inbox
-            if type(total) == "number" and total > #rows then
-                inbox = BBB.FormatLabel("LOGISTICS_META_INBOX_OF", "%d of %d in your mailbox",
-                    #rows, total)
-            else
-                inbox = BBB.FormatLabel("LOGISTICS_META_INBOX", "%d in your mailbox", #rows)
-            end
-            meta = meta ~= nil
-                and BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", meta, inbox) or inbox
-        end
-        view.meta:SetUntrusted(meta)
     end
 
     -- The confirmation's own facts, resolved BEFORE the banner: a refusal from the
@@ -2784,30 +3377,20 @@ function BBB:RefreshMailCollect()
 
     if pane.banner then
         local text
-        if not capable then
-            text = COLLECT_TEXT.unsupported()
-        elseif refusalText ~= nil then
+        if refusalText ~= nil then
             text = refusalText
-        elseif type(state) == "table" and state.state == "idle" and #rows == 0 then
-            -- `idle` with no rows is the lane's own word for both "the mailbox is
-            -- shut" and "it is open and empty", and the two read differently to a
-            -- player. The client's own frame is what tells them apart.
-            local frame = _G.MailFrame
-            local open = false
-            if type(frame) == "table" and type(frame.IsShown) == "function" then
-                local ok, shown = pcall(frame.IsShown, frame)
-                open = ok and shown and true or false
-            end
-            text = open and COLLECT_TEXT.empty() or COLLECT_TEXT.shut()
         elseif armed > 0 then
             text = COLLECT_TEXT.armed(armed)
-        elseif #rows == 0 then
-            text = COLLECT_TEXT.empty()
         else
+            -- A mailbox with nothing listed says so in its list, once.
             text = nil
         end
         say(pane.banner, text)
     end
+    -- The collect row stands only over mail it can act on: away from the mailbox (or
+    -- at an empty one) its four presses could only ever be grey, and they read as a
+    -- broken tool (logistics-2). The pane itself never hides (A6-1).
+    if pane.row ~= nil then call(pane.row, (capable and #rows > 0) and "Show" or "Hide") end
     -- The cost sentence is the adapter's, re-resolved on every paint; it is only ever
     -- missing where the lane itself is.
     if pane.cost then
@@ -2821,7 +3404,7 @@ function BBB:RefreshMailCollect()
         if capable and #rows > 0 then
             pane.armAll:SetReason(nil)
         else
-            pane.armAll:SetReason("LOGISTICS_COLLECT_EMPTY", "your mailbox is empty.")
+            pane.armAll:SetReason("LOGISTICS_COLLECT_EMPTY", "Your mailbox is empty.")
         end
     end
     if pane.armOne then
@@ -2829,7 +3412,7 @@ function BBB:RefreshMailCollect()
             pane.armOne:SetReason(nil)
         else
             pane.armOne:SetReason("LOGISTICS_COLLECT_PICK_ROW",
-                "pick a mail in the list first.")
+                "Pick a mail in the list first.")
         end
     end
     if pane.stop then
@@ -2837,7 +3420,7 @@ function BBB:RefreshMailCollect()
             pane.stop:SetReason(nil)
         else
             pane.stop:SetReason("LOGISTICS_COLLECT_NOTHING_ARMED",
-                "queue a mail first — nothing is waiting on a confirmation.")
+                "Queue a mail first: nothing is waiting on a confirmation.")
         end
     end
 
@@ -2853,7 +3436,7 @@ function BBB:RefreshMailCollect()
                 prepared = prepared,
                 onResult = function(answer)
                     renderCollectResult(self, pane, answer)
-                    self:RefreshMailCollect()
+                    pane.repaint()
                 end,
             }) == true then
             pane.confirm:SetReason(nil)
@@ -2861,7 +3444,7 @@ function BBB:RefreshMailCollect()
             local cod = type(confirm) == "table" and tonumber(confirm.codCopper) or nil
             if cod ~= nil and cod > 0 then
                 if pane.chargeLabel then
-                    pane.chargeLabel:SetUntrusted(COLLECT_TEXT.charge())
+                    pane.chargeLabel:SetUntrusted(S.chargeWords(pane, confirm))
                 end
                 if pane.charge then
                     call(pane.charge, "SetWidth", chargeWidth())
@@ -2869,6 +3452,7 @@ function BBB:RefreshMailCollect()
                 end
                 if pane.pays then
                     pane.pays:SetResolver(function() return ask(self, "MailCollectPaysText") end)
+                    call(pane.pays, "Show")
                 end
                 call(pane.chargeRow, "Show")
             end
@@ -2877,7 +3461,7 @@ function BBB:RefreshMailCollect()
             -- there was one; the control says only that there is nothing to confirm,
             -- which is a fact about the control rather than about the mailbox.
             pane.confirm:SetReason("LOGISTICS_COLLECT_NOTHING_ARMED",
-                "queue a mail first — nothing is waiting on a confirmation.")
+                "Queue a mail first: nothing is waiting on a confirmation.")
         end
     end
 
@@ -2895,9 +3479,164 @@ function BBB:RefreshMailCollect()
         end
         setCollectResult(pane, tone, because)
     end
-    if view.stack ~= nil then view.stack:Reflow() end
-    if pane.stack then pane.stack:Reflow() end
+    if pane.docked then S.layoutCollectFoot(pane) end
     return true
+end
+
+--- Repaint the Mail section's inbox pane from the lane as it reads RIGHT NOW, and
+--- the mailbox dock's with it while that is on screen. Safe on any build: a section
+--- never opened has no pane, and with no dock on screen either this answers false; a
+--- build with no `MailAdapter.lua` paints the unsupported state and offers no control.
+function BBB:RefreshMailCollect()
+    local view = views.mail
+    -- The SEND lane's press repaints with the section, ahead of the inbox pane's
+    -- own early return: the two lanes share the Mail section but not a frame, and a
+    -- build whose inbox pane failed to construct still has a send mode to restore.
+    paintSendRetry(self)
+    local pane = view and view.collect or nil
+    local dock = S.mailDock
+    -- A dock nobody can see reads no mailbox: it is marked, and repaints as it shows.
+    if dock ~= nil and not onScreen(dock) then
+        dock.dirty = true
+        dock = nil
+    end
+    if pane == nil and dock == nil then return false end
+
+    local reading = S.collectReading(self)
+    if pane ~= nil then
+        S.paintCollect(self, pane, reading)
+        local rows, capable = reading.rows, reading.capable
+        -- The section's meta line counts the inbox too, from this one walk — alone
+        -- where the plan half has nothing to count.
+        if view.meta ~= nil then
+            local meta = view.metaBase
+            if capable and #rows > 0 then
+                -- The character's own count where the client holds fewer than it has
+                -- (round-1 hunt LOGI-09): the rest arrive as mails are collected.
+                local total = ask(self, "MailInboxTotal")
+                local inbox
+                if type(total) == "number" and total > #rows then
+                    inbox = BBB.FormatLabel("LOGISTICS_META_INBOX_OF",
+                        "%d of %d in your mailbox", #rows, total)
+                else
+                    inbox = BBB.FormatLabel("LOGISTICS_META_INBOX", "%d in your mailbox",
+                        #rows)
+                end
+                meta = meta ~= nil
+                    and BBB.FormatLabel("LOGISTICS_META_JOIN", "%s · %s", meta, inbox) or inbox
+            end
+            view.meta:SetUntrusted(meta)
+        end
+        if view.stack ~= nil then view.stack:Reflow() end
+        if pane.stack then pane.stack:Reflow() end
+    end
+    if dock ~= nil then
+        S.paintCollect(self, dock, reading)
+        dock.dirty, dock.fresh = nil, true
+        if dock.stack then dock.stack:Reflow() end
+    end
+    return true
+end
+
+-- ── The mailbox's companion dock ────────────────────────────────────────────
+--
+-- UI/AHDock.lua mounts this beside the mailbox (`UI.MailDock`, on MAIL_SHOW): the
+-- inbox pane itself, so the player collects where the mail is without opening the
+-- BootyBayBroker window. It is the window pane's own build and its own paint over the
+-- same lane: every press is the same adapter binding, one press takes one whole mail,
+-- and the one figure it can show is the charge on the mail the press is about. It
+-- reads no price and names no task list.
+
+-- Repaint after a press in the dock, or a mailbox event while it shows: the dock's
+-- pane, and the window's with it only while a player can see that one too (off
+-- screen it is marked, and repaints with its section when it shows).
+function S.refreshMailDock(self)
+    local dock = S.mailDock
+    if dock == nil then return false end
+    local view = views.mail
+    if view ~= nil and view.collect ~= nil then
+        if onScreen(view.container) then return self:RefreshMailCollect() end
+        view.dirty = true
+    end
+    if not onScreen(dock) then
+        dock.dirty = true
+        return false
+    end
+    S.paintCollect(self, dock, S.collectReading(self))
+    dock.dirty, dock.fresh = nil, true
+    if dock.stack then dock.stack:Reflow() end
+    return true
+end
+
+function S.buildMailDock(self, container)
+    if type(container) ~= "table" or not widgetsReady() then return false end
+    local pane = buildCollect(self, container, { dock = true })
+    if pane == nil then return false end
+    -- On the container under a plain key, where the frame walks every fence runs
+    -- reach it (`views`' own rule).
+    container.collect = pane
+    S.mailDock = pane
+    -- The host windows' events reach the dock through the sections' own listener:
+    -- one look a frame, and never a path from an event to a press (`observeFn`).
+    S.ensureObserveListener()
+    call(container, "SetScript", "OnShow", function()
+        if S.mailDock == pane then S.refreshMailDock(BBB) end
+    end)
+    -- The mailbox shut: the focus goes, and the charge and the last press's answer
+    -- with it. A figure left standing in a dock nobody can see is a figure this
+    -- surface still holds.
+    call(container, "SetScript", "OnHide", function()
+        pane.focus, pane.awaitingTake = nil, nil
+        clearCollectCharge(pane)
+        setCollectResult(pane, nil, nil)
+    end)
+    S.refreshMailDock(self)
+    return true
+end
+
+-- THE VISIT'S VOUCH: whether the mailbox has answered since it opened. nil where no
+-- visit has been seen (and wherever this watch could not be armed), false between
+-- MAIL_SHOW and the first MAIL_INBOX_UPDATE, true after it. Three events on a frame
+-- of its own, armed when the dock surface is published, which is before the dock
+-- wires its own MAIL_SHOW: the dock's first paint on a visit already reads `false`.
+-- It sets one flag and paints nothing; the repaint is the observer's (`observeFn`).
+function S.watchMailVisit()
+    if S.mailVisitFrame ~= nil or type(_G.CreateFrame) ~= "function" then return end
+    local ok, frame = pcall(_G.CreateFrame, "Frame")
+    if not ok or type(frame) ~= "table" or type(frame.RegisterEvent) ~= "function"
+        or type(frame.SetScript) ~= "function" then
+        return
+    end
+    frame:SetScript("OnEvent", function(_, event)
+        if event == "MAIL_SHOW" then
+            S.mailVisit = false
+        elseif event == "MAIL_CLOSED" then
+            S.mailVisit = nil
+        elseif S.mailVisit == false then
+            -- Only inside a visit: the update also fires for mail arriving far from
+            -- any mailbox, where the inbox answers nothing.
+            S.mailVisit = true
+        end
+    end)
+    for _, event in ipairs({ "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED" }) do
+        pcall(frame.RegisterEvent, frame, event)
+    end
+    S.mailVisitFrame = frame
+end
+
+--- The mailbox dock's surface entry (UI/AHDock.lua's `Dock:AddSurface` contract), in
+--- the shape `BBB:VendorDockSurface` and `BBB:WarehouseDockSurface` answer. nil under
+--- this file's own kill switch, where the lane arms nothing and a dock of presses
+--- that all refuse would be a broken tool beside the mailbox.
+function BBB:MailDockSurface()
+    if BBB.LOGISTICS_ENABLED == false then return nil end
+    S.watchMailVisit()
+    return {
+        tabKey = "LOGISTICS_TAB_MAIL", tabFallback = TAB_TEXT.mail(),
+        build = function(container) return S.buildMailDock(BBB, container) end,
+        contentWidth = function() return UI.DOCK_COMPACT_CONTENT_WIDTH or 356 end,
+        contentHeight = function() return S.MAIL_DOCK_HEIGHT end,
+    }
 end
 
 --- The inbox pane's frames, for a sibling surface and for the frame walk.
@@ -3007,8 +3746,13 @@ local function rowIdent(row)
     return row.taskUid or row.key
 end
 
--- The row's state word for the list's state column.
-local function rowStateOf(self, row, sequence)
+-- The row's state word for the list's state column, and the reason it carries (a
+-- `S.rowReason` id, or nil). `view` is optional: where given, the stack a Move all run
+-- is moving now reads "In progress" (`view.runKey`), and a selected row whose prepare
+-- refused it with a word no press clears reads "Blocked" (`view.refused`), the
+-- refusal the bar under it is saying. Only the one prepare the bar already ran is
+-- read: no row is prepared for its badge (spec section 7).
+local function rowStateOf(self, row, sequence, view)
     local item = soleItem(row)
     local skipped = false
     if type(row.itemKeys) == "table" then
@@ -3020,7 +3764,17 @@ local function rowStateOf(self, row, sequence)
     end
     if skipped then return "skipped" end
     if self:LogisticsTicked(row.key, sequence) then return "done" end
-    if row.blocked then return "blocked" end
+    if view ~= nil and view.runKey ~= nil and row.key == view.runKey then return "working" end
+    if row.blocked then
+        if S.waiting[row.reason] then
+            return "waiting", view and S.waitReason[view.sectionId] or nil
+        end
+        return "blocked", S.rowReason[row.reason] and row.reason or nil
+    end
+    local refused = view and view.refused and view.refused[row.key] or nil
+    if refused ~= nil then
+        return "blocked", S.rowReason[refused] and refused or nil
+    end
     local progress = row.progress
     if type(progress) == "table" then
         if progress.interrupted == true then return "stopped" end
@@ -3028,6 +3782,53 @@ local function rowStateOf(self, row, sequence)
         if done > 0 and done < want then return "working" end
     end
     return "ready"
+end
+
+-- The rows the task list refused for a reason other than a shut window: the count the
+-- "blocked" state's banner says (`LogisticsState`, refused = blocked less closed).
+function S.refusedRows(rows)
+    local refused = 0
+    for i = 1, #(rows or {}) do
+        local row = rows[i]
+        if row.blocked and not S.waiting[row.reason] then refused = refused + 1 end
+    end
+    return refused
+end
+
+-- What a section's nav badge counts, from ONE walk of its rows: the state, how many
+-- rows the list reads Blocked, how many a press can work now (ready, part-done or
+-- stopped part-way: the rows `nextRow` moves on to), and how many there are. The
+-- state is nil outside the four that leave a workable list on screen, where the
+-- section's own banner or state view already says why there is nothing to count.
+-- "not-verified" is one of the four: it is the shipped default on every flavor (no
+-- evidence cell ships true), a diagnostic on the try press's hover and never a lock,
+-- and a badge that skipped it was a badge no player's client ever drew.
+--
+-- EACH ROW AS THE LIST READS IT (`rowStateOf` with the section's own view): the task
+-- list and the host windows, which need no frame and answer for a section never
+-- opened, and the one refusal the bar read for the selected row (`view.refused`), so
+-- "+ 1" never stands in the sidebar beside a list whose one row reads Blocked. That
+-- refusal goes with the selection, and the badge is re-read when it does
+-- (`S.noteRefusal`, and the section's own leaving edge).
+function S.badgeReading(self, sectionId)
+    local rows = self:LogisticsRows(sectionId)
+    local state = self:LogisticsState(sectionId, rows)
+    if state ~= "blocked" and state ~= "ready" and state ~= "in-flight"
+        and state ~= "not-verified" then
+        return nil
+    end
+    local sequence = self:LogisticsPlanSequence()
+    local view = views[sectionId]
+    local blocked, ready = 0, 0
+    for i = 1, #rows do
+        local word = rowStateOf(self, rows[i], sequence, view)
+        if word == "blocked" then
+            blocked = blocked + 1
+        elseif word == "ready" or word == "working" or word == "stopped" then
+            ready = ready + 1
+        end
+    end
+    return state, blocked, ready, #rows
 end
 
 -- The adapter's own sentence for its own refusal word, never the word itself.
@@ -3335,7 +4136,7 @@ end
 
 -- Stand the press down and say why on the state line, greyed: a control that greys
 -- without saying why is the silence invariant 9 forbids.
-local function standDown(view, primary, kind, sentenceFn)
+local function standDown(view, primary, kind, sentenceFn, titleFn)
     if primary ~= nil then
         call(primary, "Disarm")
         call(primary, "SetUIEnabled", false)
@@ -3346,8 +4147,32 @@ local function standDown(view, primary, kind, sentenceFn)
         call(primary.tryMechanism, "Hide")
     end
     if view.bar ~= nil then
-        view.bar:SetState(kind or "disarmed", { becauseResolver = sentenceFn })
+        -- A fight says its own sentence ("this comes back when the fight ends"): the
+        -- refusal's "not while you are in combat" under "In combat" said it twice.
+        if kind == "combat" then sentenceFn = nil end
+        view.bar:SetState(kind or "disarmed",
+            { becauseResolver = sentenceFn, titleResolver = titleFn })
     end
+end
+
+-- The title a stand-down for `word` wears on `sectionId`'s bar: the shut window's own
+-- name for a window to open; else the kind's own (nil).
+function S.stoppedTitle(sectionId, word)
+    if S.waiting[word] then return S.closedTitle[sectionId] end
+    return nil
+end
+
+-- The kind a stand-down for `word` takes on the bar. A plain stand-down over a row
+-- the list reads as blocked is the bar's own "blocked" kind: the row badge's amber
+-- "!" and its word "Blocked", so the row and the bar under it say one state in one
+-- glyph and one hue. Borrowing only the word over `disarmed`'s muted "-" put the
+-- one state in two (the final review's production-3; the review of logistics-3 had
+-- "! Blocked" over "Not done"). A window to open keeps its own kind.
+function S.stoppedKind(word, kind)
+    if kind == "disarmed" and type(word) == "string" and not S.waiting[word] then
+        return "blocked"
+    end
+    return kind
 end
 
 local refreshSection, scheduleObserve
@@ -3481,7 +4306,7 @@ local function onOutcome(self, view, family, ctx, result, code)
         -- A state, not a difference: stand down so the next paint re-arms the
         -- moment it clears.
         standDown(view, view.primary, REFUSAL_KIND[word] or "disarmed",
-            function() return sentence end)
+            function() return sentence end, S.stoppedTitle(view.sectionId, word))
         return
     end
     if result == "failed" then
@@ -3505,6 +4330,31 @@ local function onOutcome(self, view, family, ctx, result, code)
         elseif flight.family == "destroy" then ask(self, "DestroySettleOutcome", flight.prepared)
         end
     end
+end
+
+-- WHERE "NOBODY HAS CONFIRMED THIS YET" IS SAID. The shipped default is the
+-- not-verified state on every flavor and family, and the banner said it over every
+-- list as the section's headline. It belongs with the press it is about: the guided
+-- row's try press ("Enable Send next"), whose hover already says what a refusing game
+-- answers. This hook runs after the row's own (the bar attaches that one when the
+-- press is mounted) and draws the same caption and warning with the fact as its
+-- reason line, only while the family's evidence is not in. Once per press.
+function S.notVerifiedHover(self, primary, family)
+    local try = type(primary) == "table" and primary.tryMechanism or nil
+    local press = type(try) == "table" and try.press or nil
+    if press == nil or press._notVerifiedHover or type(UI.AttachTooltip) ~= "function" then
+        return false
+    end
+    press._notVerifiedHover = true
+    return (pcall(UI.AttachTooltip, press, {
+        captionFn = function() return call(try, "Words") end,
+        bodyFn = UI.TryWarningText,
+        reasonFn = function()
+            local verdict = familyEvidence(self, family)
+            if verdict == "available" or verdict == "harness_only" then return nil end
+            return STATE_TEXT["not-verified"]()
+        end,
+    }))
 end
 
 -- Build (once per family and mechanism) and mount the press this row needs.
@@ -3569,6 +4419,7 @@ local function mountPrimary(self, view, family)
         end
         bar:SetPrimary(primary)
     end
+    S.notVerifiedHover(self, primary, family)
     view.primary, view.family, view.mechanism = primary, family, mechanism
     return primary
 end
@@ -3598,6 +4449,63 @@ local function skipPresses(self, view, row)
     return { fitPress(view.skip) }
 end
 
+-- What the bar's one prepare said about the selected row, kept for its badge
+-- (logistics-3): a refusal no press clears ("this version never sends gold") reads
+-- "Blocked" on the row the bar is saying it under, where the list's own reading still
+-- said "Ready". `word` nil clears it (the row prepared cleanly). The row's cell
+-- follows at once, through one cache write and a rebind of what is on screen: no
+-- refill, and no prepare for any row the player did not select.
+--
+-- ONLY THE SELECTED ROW'S (the review of logistics-3): the badge shows the one
+-- prepare the bar is showing. A refusal kept on a row the player moved off outlived
+-- what caused it (bag space, funds, a stack moved) until that row was selected again,
+-- so every other row's goes, and `row` nil (nothing selected) drops them all.
+function S.noteRefusal(self, view, row, word, sequence)
+    local map = view.refused
+    local key = type(row) == "table" and row.key or nil
+    local touched = nil
+    if map ~= nil then
+        for other in pairs(map) do
+            if other ~= key then
+                touched = touched or {}
+                touched[#touched + 1] = other
+            end
+        end
+    end
+    if touched == nil and (map and key and map[key] or nil) == word then return end
+    if map == nil then
+        map = {}
+        view.refused = map
+    end
+    for i = 1, touched and #touched or 0 do map[touched[i]] = nil end
+    if key ~= nil then
+        map[key] = word
+        touched = touched or {}
+        touched[#touched + 1] = key
+    end
+    local provider, list = view.provider, view.list
+    if provider == nil or list == nil then return end
+    for i = 1, #touched do
+        local shown, ordinal = provider:RowFor(touched[i])
+        if ordinal ~= nil then
+            local state, why = rowStateOf(self, shown, sequence, view)
+            provider.cache:Set(ordinal, "state", state)
+            provider.cache:Set(ordinal, "why", why or "")
+        end
+    end
+    call(list, "Refresh")
+    -- The sidebar counts the rows as this list reads them, so a row that just turned
+    -- Blocked (or back) moves the section's badge with it: one more walk of the rows,
+    -- only on the paint where a refusal came or went.
+    if S.announceBadge ~= nil then S.announceBadge(view.sectionId) end
+end
+
+-- The refusal words no press on the bar can clear: a row the bar stands down under
+-- one of these is a blocked row, where a window to open, a cast to make or a call
+-- with the game is not. `blocked` is `disarmed` as `S.stoppedKind` says it over a
+-- refusal word, and the same fault.
+S.faults = { disarmed = true, blocked = true, refused = true, stale = true }
+
 -- Paint the bar for the selected row, from the lane as it reads right now. A press
 -- with the game or a stop the player has not read is left exactly as it stands.
 local standDownRun
@@ -3615,6 +4523,9 @@ local function paintBar(self, view, row, sequence)
     if inFlight(primary) then return end
     local phase = primaryPhase(primary)
     if phase == "review" and row ~= nil and view.armedKey == row.key then return end
+    -- The refusal another row's prepare left on its badge goes with the selection.
+    S.noteRefusal(self, view, row, row and view.refused and view.refused[row.key] or nil,
+        sequence)
 
     -- A family whose hand-off its adapter arms holds none while its row cannot be
     -- worked: a reading kept through a refusal would count whatever happened
@@ -3630,7 +4541,11 @@ local function paintBar(self, view, row, sequence)
         view.armedKey = nil
         bar:ClearContext()
         bar:SetTertiary({})
-        standDown(view, primary, "guided", BAR_TEXT.pickRow)
+        -- A prompt, not the player's move and not a stop: the neutral register (the
+        -- muted mark), where the guided kind's amber '!' read as something to fix.
+        standDown(view, primary, "disarmed",
+            view.sectionId == "mail" and BAR_TEXT.pickMailRow or BAR_TEXT.pickRow,
+            BAR_TEXT.nothingSelected)
         -- No row, no press: the guided row's "try the button" over nothing would be
         -- an affordance with no subject. The next selection mounts it again.
         bar:SetPrimary(nil)
@@ -3670,9 +4585,10 @@ local function paintBar(self, view, row, sequence)
     if row.blocked then
         dropHandoff()
         bar:SetContext(contextFor(self, view, row, nil, family))
-        standDown(view, primary, REFUSAL_KIND[row.reason] or "disarmed", function()
+        local kind = S.stoppedKind(row.reason, REFUSAL_KIND[row.reason] or "disarmed")
+        standDown(view, primary, kind, function()
             return self:LogisticsBlockedText(row.reason)
-        end)
+        end, S.stoppedTitle(view.sectionId, row.reason))
         return
     end
 
@@ -3727,11 +4643,14 @@ local function paintBar(self, view, row, sequence)
     if prepared == nil then
         dropHandoff()
         local sentence = refusalSentence(self, family, word)
-        standDown(view, primary, REFUSAL_KIND[word] or "disarmed", function()
+        local kind = S.stoppedKind(word, REFUSAL_KIND[word] or "disarmed")
+        S.noteRefusal(self, view, row, S.faults[kind] and word or nil, sequence)
+        standDown(view, primary, kind, function()
             return sentence
-        end)
+        end, S.stoppedTitle(view.sectionId, word))
         return
     end
+    S.noteRefusal(self, view, row, nil, sequence)
 
     if family == "vendor_sell" then
         ask(self, "VendorSellBindMark", primary, {
@@ -3959,9 +4878,15 @@ end
 
 -- ── Painting a section ──────────────────────────────────────────────────────
 
--- The Mail section's split: the plan rows take 45% of what the title, the banner,
--- the send detail and the bar leave, and the inbox pane the rest — the plan never
--- under two rows, the inbox list never under one, the pane's own lines always whole.
+-- The Mail section's split: the plan rows take what they need of what the title,
+-- the banner, the send detail and the bar leave (logistics-2: one row in a
+-- 45%-tall table was a well of nothing), never under two rows and never past 45%
+-- while the inbox lists mail; the inbox pane takes the rest, its list never under
+-- one row (three while it shows its own empty state), its own lines always whole.
+S.INBOX_STATE_MIN = 22 + 3 * 20
+-- The inset a list keeps around its state view (UI/List.lua `placeStateView`).
+S.STATE_PAD = 8
+
 local function mailSplit(view, height)
     local spec = view.planSpec
     if spec == nil or type(height) ~= "number" or height <= 0 then return end
@@ -3978,7 +4903,23 @@ local function mailSplit(view, height)
     -- The plan list and the pane, and the two gaps around them.
     local rest = height - used - 2 * SECTION_GAP
     local lists = rest - paneFixed
-    local plan = math.floor(lists * 0.45)
+    local inboxEmpty = pane ~= nil and pane.inboxState ~= nil
+    local inboxMin = inboxEmpty and S.INBOX_STATE_MIN or INBOX_LIST_MIN
+    -- What the plan's rows need: the header, each row, and the card's edge.
+    local list = view.list
+    local rowHeight = list and tonumber(list._rowHeight) or 20
+    local headerHeight = list and tonumber(list._headerHeight) or 22
+    local count = view.provider and view.provider:count() or 0
+    local need = headerHeight + math.max(2, count) * rowHeight + 2
+    -- A plan list showing a state of its own (a search that matched nothing, with its
+    -- Clear search press) needs that state's whole height: two rows' worth cut it.
+    local said = list and list.stateView or nil
+    if count == 0 and said ~= nil and call(said, "IsShown") ~= false
+        and type(said.ContentHeight) == "function" then
+        need = math.max(need, (tonumber(said:ContentHeight()) or 0) + 2 * S.STATE_PAD + 2)
+    end
+    local cap = inboxEmpty and (lists - inboxMin) or math.floor(lists * 0.45)
+    local plan = math.min(need, cap)
     if plan < MAIL_LIST_MIN then plan = MAIL_LIST_MIN end
     if lists - plan < INBOX_LIST_MIN then plan = math.max(MAIL_LIST_MIN, lists - INBOX_LIST_MIN) end
     spec.height = plan
@@ -4002,8 +4943,11 @@ local function nextRow(self, view, fromKey, sequence)
     local after = false
     for _, row in ipairs(provider.rows) do
         if after then
+            -- The plain reading (no view): the list moves on to a row a press can
+            -- work, and the stack a run is moving is one.
             local state = rowStateOf(self, row, sequence)
-            if state ~= "skipped" and state ~= "done" and state ~= "blocked" then
+            if state ~= "skipped" and state ~= "done" and state ~= "blocked"
+                and state ~= "waiting" then
                 return row
             end
         elseif row.key == fromKey then
@@ -4011,6 +4955,32 @@ local function nextRow(self, view, fromKey, sequence)
         end
     end
     return nil
+end
+
+-- THE MAIL SECTION'S SEARCH BOX GOES WITH ITS TASK LIST (the final review's
+-- production-1). The box hangs off the title row, not off the list, so a state that
+-- hid the plan half left it standing: "Search, or shift-click an item link" beside
+-- "100 in your mailbox", over an inbox it never filters (the inbox list has no
+-- search). Shown only while the task list is on screen and filterable; the count
+-- line runs to the box while it stands and to the row's own end while it does not.
+function S.placeMailSearch(view, shown)
+    local list = view.list
+    local search = list and list.search or nil
+    if search == nil then return end
+    shown = shown and type(list.IsFilterable) == "function" and list:IsFilterable() or false
+    call(search, shown and "Show" or "Hide")
+    local meta = view.meta
+    local row = view.container and view.container.titleRow or nil
+    if meta == nil or row == nil or view.metaToSearch == shown then return end
+    view.metaToSearch = shown
+    local heading = view.heading
+    call(meta, "ClearAllPoints")
+    call(meta, "SetPoint", "LEFT", heading or row, heading and "RIGHT" or "LEFT", META_GAP, 0)
+    if shown then
+        call(meta, "SetPoint", "RIGHT", search, "LEFT", -META_GAP, 0)
+    else
+        call(meta, "SetPoint", "RIGHT", row, "RIGHT", 0, 0)
+    end
 end
 
 --- Repaint one section from the plan as it reads RIGHT NOW. Safe to call on any
@@ -4057,15 +5027,53 @@ function BBB:RefreshLogisticsSection(sectionId)
     local text = self:LogisticsStateText(sectionId, state, detail, total)
     local own = nil
     if sectionId == "warehouse" then own = warehouseBanner(self, state, rows, runSteps) end
+    if sectionId == "mail" and STATE_VARIANT[state] ~= nil and state ~= "loading" then
+        own = S.mailPlanNone()
+    end
+    -- A tabbed section says a state that replaces its list in the plan pane's own
+    -- state view, where the list stood (`S.paintPlanState`), and nowhere else.
+    if tabbed and STATE_VARIANT[state] ~= nil then own = false end
+    -- The section's headline says what the player can act on. Two states have
+    -- nothing to say there: a ready list, and the shipped default's "nobody has
+    -- confirmed this yet", which is the bar's hover (`S.notVerifiedHover`) rather than
+    -- a line over every list on every flavor.
+    local quiet = state == "ready" or state == "not-verified"
+    -- THE SHIPPED DEFAULT STILL HEADLINES ITS BLOCKED ROWS. Every evidence cell ships
+    -- false, so a real client's section reads "not-verified" ahead of "blocked", and
+    -- the count of rows that cannot start ("1 of 3 rows ...") was said only where a
+    -- family was verified, which is the harness's pictures and no player's client. A
+    -- view-only reading: the state, and the receipts it writes, stay as they are.
+    if state == "not-verified" then
+        local refused = S.refusedRows(rows)
+        if refused > 0 then
+            text = self:LogisticsStateText(sectionId, "blocked", refused, #rows)
+            quiet = false
+        end
+    end
     if own ~= nil then
         -- false: the Warehouse has nothing to say right now, and neither does the state.
         say(view.banner, own or nil)
     else
-        say(view.banner, state ~= "ready" and text or nil)
+        say(view.banner, (not quiet) and text or nil)
     end
 
+    -- A refusal the bar read for a row belongs to the task list it was read under.
+    if view.refusedSequence ~= sequence then
+        view.refused, view.refusedSequence = nil, sequence
+    end
+    -- The stack a Move all run is moving now, marked on its row (logistics-9): read
+    -- off the run's own snapshot, display only; each stack's settle repaints this.
+    view.runKey = nil
+    if sectionId == "warehouse" then
+        local run = ask(self, "MoveRunState")
+        if type(run) == "table" and (run.status == "running" or run.status == "stopping")
+            and type(run.steps) == "table" then
+            local step = run.steps[tonumber(run.index) or 0]
+            view.runKey = type(step) == "table" and step.key or nil
+        end
+    end
     if view.provider and view.list then
-        view.provider:Fill(rows, function(row) return rowStateOf(self, row, sequence) end)
+        view.provider:Fill(rows, function(row) return rowStateOf(self, row, sequence, view) end)
         view.list:SetProvider(view.provider)
     end
     if view.meta then
@@ -4096,20 +5104,46 @@ function BBB:RefreshLogisticsSection(sectionId)
     -- hides only its plan half, because its inbox pane works with no plan at all.
     local replaced = STATE_VARIANT[state] ~= nil
     local win = view.window
+    -- The state pinned with a Reload press, re-pinned on the fight's edges (below).
+    view.reloadPin = nil
     if sectionId == "mail" or tabbed then
         for _, part in ipairs({ view.list, view.bar }) do
             call(part, replaced and "Hide" or "Show")
         end
+        -- After the provider above: a list shows its box again whenever it is handed
+        -- a new one. A tabbed section's box is the tab's (`applyTab`).
+        if sectionId == "mail" then S.placeMailSearch(view, not replaced) end
+        if tabbed then S.paintPlanState(self, view, replaced and state or nil, detail, total) end
         if win ~= nil and type(win.ClearSectionState) == "function" then
             pcall(win.ClearSectionState, win, sectionId)
         end
     elseif win ~= nil then
         local variant = STATE_VARIANT[state]
         if variant ~= nil and type(win.SetSectionState) == "function" then
-            pcall(win.SetSectionState, win, sectionId, variant,
-                { becauseResolver = function()
-                    return self:LogisticsStateText(sectionId, state, detail, total)
-                end })
+            local model = { becauseResolver = function()
+                return self:LogisticsStateText(sectionId, state, detail, total)
+            end }
+            if sectionId == "destroy" and state ~= "loading" then
+                model.titleResolver = S.destroyNone
+            end
+            -- A list that has expired comes back with the desktop app's next sync and a
+            -- reload, and the reload is a press here (the player's own click calls it),
+            -- never a slash command to type. A standalone install has nothing to reload
+            -- for, so it is offered none. In a fight the press is offered GREYED with the
+            -- shared reason, and comes back when the fight ends (`S.syncReloadPins`):
+            -- RequestSync refuses a reload in combat, into a chat line behind this window.
+            if state == "no-plan" and not S.standalone(self) then
+                model.action = {
+                    captionResolver = function() return label("LOGISTICS_RELOAD", "Reload") end,
+                    onClick = function()
+                        if S.fightingNow() then return end
+                        ask(self, "RequestSync")
+                    end,
+                    reason = S.fightingNow() and "IN_COMBAT" or nil,
+                }
+                view.reloadPin = { variant = variant, model = model }
+            end
+            pcall(win.SetSectionState, win, sectionId, variant, model)
         elseif type(win.ClearSectionState) == "function" then
             pcall(win.ClearSectionState, win, sectionId)
         end
@@ -4150,7 +5184,19 @@ function BBB:RefreshLogisticsSection(sectionId)
         paintDetail(self, view, row)
     end
     if view.note ~= nil then
-        say(view.note, (not replaced) and noteFor(self, row) or nil)
+        local note = nil
+        if not replaced then
+            -- Under Move all the bar speaks for the whole list, so a selected row the
+            -- list cannot move says why here, under the list (logistics-4): its badge
+            -- names the reason, this line the whole sentence.
+            if row ~= nil and row.blocked and not S.waiting[row.reason] and runMode() then
+                local why = self:LogisticsBlockedText(row.reason)
+                note = why and BBB.FormatLabel("LOGISTICS_NOTE_BLOCKED",
+                    "This move cannot be made: %s", why) or nil
+            end
+            note = note or noteFor(self, row)
+        end
+        say(view.note, note)
     end
     if not ((sectionId == "mail" or tabbed) and replaced) then
         if sectionId == "warehouse" and runMode() then
@@ -4488,9 +5534,17 @@ local function announceBadge(sectionId)
     local ok, win = pcall(UI.WindowFrame)
     if ok and onScreen(win) then pcall(UI.RefreshSectionBadge, sectionId) end
 end
+-- Published on S for the bar's refusal note, which is defined above this point.
+S.announceBadge = announceBadge
 
 observeFn = function()
     observePending = false
+    -- The mailbox dock's look, taken with the sections': it is painted by the Mail
+    -- section's own repaint where that runs in this pass (`fresh`), and on its own
+    -- where the window is shut or showing another section.
+    local dock = S.mailDock
+    local dockLooks = dock ~= nil and dock.looks == true
+    if dock ~= nil then dock.looks, dock.fresh = nil, nil end
     for _, sectionId in ipairs(SECTIONS) do
         local view = views[sectionId]
         -- Read before the section's own look clears it: the badge follows the event
@@ -4529,6 +5583,7 @@ observeFn = function()
             announceBadge(sectionId)
         end
     end
+    if dockLooks and not dock.fresh then S.refreshMailDock(BBB) end
 end
 
 scheduleObserve = function()
@@ -4544,6 +5599,25 @@ scheduleObserve = function()
 end
 
 local observeListener = nil
+
+-- Every section whose pinned state offers the Reload press, re-pinned with the press
+-- greyed for the fight or handed back after it. ON THE EDGE ITSELF, not on the
+-- observe pass a frame later: a section showing a state view has its own container
+-- hidden, so the observe pass would only mark it dirty and the press would stay live
+-- for the whole fight.
+function S.syncReloadPins()
+    local reason = S.fightingNow() and "IN_COMBAT" or nil
+    for _, sectionId in ipairs(SECTIONS) do
+        local view = views[sectionId]
+        local pin = view and view.reloadPin or nil
+        local win = view and view.window or nil
+        if pin ~= nil and pin.model.action ~= nil and win ~= nil
+            and type(win.SetSectionState) == "function" and pin.model.action.reason ~= reason then
+            pin.model.action.reason = reason
+            pcall(win.SetSectionState, win, sectionId, pin.variant, pin.model)
+        end
+    end
+end
 
 local function ensureObserveListener()
     if observeListener ~= nil then return observeListener end
@@ -4561,11 +5635,20 @@ local function ensureObserveListener()
             local destroy = views.destroy
             if destroy ~= nil then destroy.destroyStale = true end
         end
+        -- The fight's own edge, ahead of the lockdown (`S.fighting`).
+        if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+            S.fighting = event == "PLAYER_REGEN_DISABLED"
+            S.syncReloadPins()
+        end
         local only = EVENT_SECTION[event]
         for _, sectionId in ipairs(SECTIONS) do
             local view = views[sectionId]
             if view ~= nil and (only == nil or only == sectionId) then view.looks = true end
         end
+        -- The mailbox dock looks only on the mailbox's own events: the bags move with
+        -- every mail collected, and the inbox update that follows is the one that
+        -- changes what the dock lists.
+        if only == "mail" and S.mailDock ~= nil then S.mailDock.looks = true end
         -- A client event is a reason to LOOK, one frame later, when every adapter's
         -- own listener has set its flags; never a reason to act.
         scheduleObserve()
@@ -4576,6 +5659,8 @@ local function ensureObserveListener()
     observeListener = frame
     return frame
 end
+-- Published on S for the mailbox dock's build, which is defined above this point.
+S.ensureObserveListener = ensureObserveListener
 
 -- ── The registration seam ───────────────────────────────────────────────────
 
@@ -4596,11 +5681,15 @@ local function buildSection(self, sectionId, container, win)
         if view.dirty then BBB:RefreshLogisticsSection(sectionId) end
     end)
 
-    -- The title row: the section's name, its counts, and the list's search box.
+    -- The title row: the section's name, its counts, and the list's search box. The
+    -- name in the title face UI.SectionHeader draws every other section's in (the
+    -- final review's design-1): in the heading face it stood at the size of the panel
+    -- headings under it ("Mail" over "Your mailbox"), so the page had two first
+    -- lines and no name, and the window two header patterns.
     local titleRow = UI.Frame(stack, { height = TITLE_HEIGHT })
     container.titleRow = titleRow
     container.heading = UI.Label(titleRow, {
-        font = "head", color = "text.hi",
+        font = "title", color = "text.hi",
         point = { "LEFT", titleRow, "LEFT", 0, 0 },
     })
     if container.heading then
@@ -4629,7 +5718,7 @@ local function buildSection(self, sectionId, container, win)
             -- tab (the Warehouse's Rules tab for a player with no rule yet).
             view.mirroringTab = true
             container.tabs = UI.TabBar(tabRow, {
-                tabs = tabs, tabWidth = TABBED_TAB_WIDTH,
+                tabs = tabs, tabWidth = TABBED_TAB_WIDTH, fit = true,
                 width = #tabs * TABBED_TAB_WIDTH + (#tabs - 1) * 4,
                 selected = view.tab or (sectionId == "vendor" and tabbed.localTab or nil),
                 point = { "TOPLEFT", tabRow, "TOPLEFT", 0, 0 },
@@ -4653,6 +5742,19 @@ local function buildSection(self, sectionId, container, win)
         container.planPane, view.planStack = plan, plan
         planParent = plan or body
         searchParent, searchPoint = tabRow, { "RIGHT", tabRow, "RIGHT", 0, 0 }
+        -- The plan pane's own state view (`S.paintPlanState`): over the whole pane,
+        -- centred, while a state replaces the list, the bar and the banner's line. On
+        -- the pane but not in its stack, so it goes with the pane when the other tab
+        -- is chosen and takes no slot from the rows it stands in for.
+        if plan ~= nil and type(UI.StateView) == "function" then
+            container.planState = UI.StateView(plan, {
+                placement = "center",
+                point = { { "TOPLEFT", plan, "TOPLEFT", 0, 0 },
+                    { "BOTTOMRIGHT", plan, "BOTTOMRIGHT", 0, 0 } },
+            })
+            view.planState = container.planState
+            call(view.planState, "Hide")
+        end
     end
 
     -- The banner: one state sentence (two lines at most), empty and taking no room
@@ -4669,8 +5771,15 @@ local function buildSection(self, sectionId, container, win)
     -- following its frame.
     container.list = UI.List(planParent, {
         height = 160, sectionId = sectionId,
-        search = true, searchParent = searchParent, searchWidth = SEARCH_WIDTH,
+        -- A tabbed section's box is the width its local tab's is (Warehouse.lua's
+        -- Rules, VendorHistory.lua's History): the two share one place on the tab row,
+        -- and a box that changed width with the tab read as two controls.
+        search = true, searchParent = searchParent,
+        searchWidth = tabbed and S.TABBED_SEARCH_WIDTH or SEARCH_WIDTH,
         searchPoint = searchPoint,
+        -- A search that matched nothing says so and offers Clear search, where the
+        -- section's own "nothing here yet" over a filtered list was untrue.
+        noMatchState = true,
         -- The list announces a selection by handing back ITSELF (UI/List.lua's
         -- `announceSelection`), so the ids are read off it rather than expected as
         -- an argument — and they are ORDINALS, which the provider maps back to the
@@ -4688,25 +5797,23 @@ local function buildSection(self, sectionId, container, win)
         end,
     })
     view.list = container.list
-    -- The search box's placeholder is anchored on its LEFT alone (UI.EditBox), so a
-    -- sentence longer than this box ran past its right edge over the title row. Pinned
-    -- on the right as well, it truncates inside the box.
-    local search = container.list and container.list.search or nil
-    if search ~= nil and search.placeholder ~= nil then
-        -- The box's own short placeholder, and the shared sentence ("search, or
-        -- shift-click an item link") on its hover: the sentence is wider than a box
-        -- that shares the title row with the section's name and counts — the Ledger's
-        -- answer to the same box.
-        search.placeholder:SetResolver(searchText)
-        if type(UI.AttachTooltip) == "function" and type(UI.SearchPlaceholder) == "function" then
-            pcall(UI.AttachTooltip, search, { captionFn = UI.SearchPlaceholder })
-        end
-        -- Short of the magnifier where the box draws one, which sits over its right
-        -- end: text running under the glyph is text the glyph hides.
-        if search.icon ~= nil then
-            call(search.placeholder, "SetPoint", "RIGHT", search.icon, "LEFT", -2, 0)
-        else
-            call(search.placeholder, "SetPoint", "RIGHT", search, "RIGHT", -4, 0)
+    -- The search box's hint is the kit's (UI.SearchBox): the shared sentence where the
+    -- box has room for it, one capitalised word with the sentence on its hover where
+    -- it has not, measured again when the box or the text size changes.
+    --
+    -- THE MAIL SECTION'S SPLIT FOLLOWS A SEARCH. Its task-list rows share the height
+    -- with the inbox pane by how many rows they are (`mailSplit`), so a search that
+    -- narrows them, or matches nothing and shows the list's own state with its Clear
+    -- search press, is a new split: the list is painted now rather than on its next
+    -- frame, and the section re-flowed over what it shows.
+    local planList = container.list
+    if sectionId == "mail" and planList ~= nil and type(planList.SetFilter) == "function" then
+        local setFilter = planList.SetFilter
+        function planList:SetFilter(...)
+            local a, b = setFilter(self, ...)
+            call(self, "Refresh")
+            reflow(view)
+            return a, b
         end
     end
 
@@ -4783,13 +5890,13 @@ local function buildSection(self, sectionId, container, win)
         call(view.unskip, "Hide")
         if sectionId == "mail" then
             container.sendRetry = UI.Button(slots.secondary, {
-                kind = "secondary", width = 240,
+                kind = "secondary", width = 160, fit = true, minWidth = 120,
                 -- `MailAdapter.lua`'s OWN key, read a second time rather than
                 -- re-minted: the lane hands a sentence to a caller and a button takes
                 -- a (key, fallback) pair, and a second key for one press is a second
                 -- string a translator has to keep in step with the first.
                 key = "MAIL_SEND_TRY_AGAIN",
-                fallback = "try letting the addon send it again",
+                fallback = "Try sending again",
                 onClick = function()
                     -- Re-asked at click time rather than trusted to the hide above:
                     -- this press clears a PERSISTED mode and the session latch with
@@ -4879,6 +5986,10 @@ for i = 1, #SECTIONS do
             -- A section the player left observes nothing: its guided reading goes
             -- with the selection, and the next hand-off takes a fresh one.
             view.baseline = nil
+            -- The refusal the bar read for the selected row goes with the selection
+            -- too: the shell re-reads every badge after this edge, and a row nobody
+            -- has selected is counted on the task list's own reading.
+            view.refused = nil
         end
         -- The inbox pane's own leaving edge, and the charge goes with it: a COD
         -- figure standing over a section the player walked away from is a figure
@@ -4897,13 +6008,24 @@ for i = 1, #SECTIONS do
         ensureObserveListener()
         -- One walk here too, for the reason the refresh states: the badge is
         -- recomputed on every section selection and on every state pin.
-        local rows = BBB:LogisticsRows(sectionId)
-        local state = BBB:LogisticsState(sectionId, rows)
-        if state == "blocked" then return "warn" end
-        if state == "ready" or state == "in-flight" then
-            return "ok", rows and #rows or nil
-        end
+        local state, blocked, ready = S.badgeReading(BBB, sectionId)
+        -- THE SHELL'S CONTRACT (UI/Window.lua, as UI/ViewTasks.lua answers it): warn
+        -- with the number of blocked rows while any row is blocked, else ok with the
+        -- number of rows a press can work, else nothing. It answered ok with every row
+        -- on the list, so "+ 3" stood beside a list of one ready row, one finished and
+        -- one waiting on the bank.
+        if state == nil then return nil end
+        if blocked > 0 then return "warn", blocked end
+        if ready > 0 then return "ok", ready end
         return nil
+    end
+    -- The nav row's hover over a warn badge: the banner's own sentence, with the
+    -- counts the badge shows ("1 of 3 rows cannot be started right now."). An ok badge
+    -- keeps the shell's "Ready: 2".
+    entry.badgeText = function()
+        local state, blocked, _, total = S.badgeReading(BBB, sectionId)
+        if state == nil or blocked == 0 then return nil end
+        return BBB:LogisticsStateText(sectionId, "blocked", blocked, total)
     end
     -- File scope, the way UI/ViewDashboard.lua registers: the seam is
     -- order-tolerant in both directions, so a registration made before the player

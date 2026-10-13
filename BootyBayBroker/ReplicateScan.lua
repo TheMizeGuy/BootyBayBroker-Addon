@@ -745,8 +745,8 @@ local function settleAnswerTimeout(announce)
     settle(visit.dropSeen and "throttle-dropped" or "replicate-timeout", false)
     if announce and manual then
         BBB:Print(BBB.LocaleLabel("SCANMSG_ANSWER_TIMEOUT",
-            "the auction house sent no listing within two"
-            .. " minutes, so the scan was cancelled. try again in a few minutes."))
+            "The auction house sent no listing within two minutes, so the"
+            .. " scan was cancelled. Try again in a few minutes."))
     end
 end
 
@@ -1211,7 +1211,7 @@ local function requestMarket(announce)
         if visit.answerArm == nil then armAnswerDeadline() end
         if announce then
             BBB:Print(BBB.LocaleLabel("SCANMSG_THROTTLE_BUSY",
-                "can't query the auction house right now — wait a few seconds."))
+                "Can't query the auction house right now. Wait a few seconds."))
         end
         return true
     end
@@ -1227,7 +1227,7 @@ local function requestMarket(announce)
     -- visit that waited out a throttle window still gets its own two minutes.
     armAnswerDeadline()
     if announce then
-        BBB:Print(BBB.LocaleLabel("SCANMSG_START_FULL", "reading the whole auction house…"))
+        BBB:Print(BBB.LocaleLabel("SCANMSG_START_FULL", "Reading the whole auction house…"))
     end
     return true
 end
@@ -1267,22 +1267,22 @@ local function beginVisit(manual)
                 and BBB:ForeverRulesetUnreadable() then
                 -- /bbb status's own sentence for this refusal, so the two agree.
                 BBB:Print(BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
-                    "WoW Forever ruleset unreadable — no capture") .. ".")
+                    "WoW Forever ruleset unreadable: no capture") .. ".")
             elseif not region or not BBB:IsScanUploadSupported(region) then
                 BBB:Print(BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
-                    "auction scan sharing is not available for this game version or region")
+                    "Auction scan sharing is not available for this game version or region")
                     .. ".")
             elseif BBB:CollectionPolicyUnwritten() then
                 -- ScanStatusText's own discriminator: no policy in AppData.lua is the
                 -- app's sync still to land, not a signed-out app.
                 BBB:Print(BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                    "the desktop app has not written its settings to this install yet (an addon"
-                    .. " manager may have replaced AppData.lua) — /reload after the app's next sync")
+                    "The desktop app has not written its settings to this install yet (an addon manager"
+                    .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
                     .. ".")
             else
                 BBB:Print(BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
-                    "auction scans are not collected — open the BootyBayBroker desktop app and"
-                    .. " follow its prompts, then /reload") .. ".")
+                    "Auction scans are not collected; open the BootyBayBroker"
+                    .. " desktop app and follow its prompts, then /reload") .. ".")
             end
         end
         return nil
@@ -1296,7 +1296,7 @@ local function beginVisit(manual)
         and BBB:IsAuctionHouseOpen() == false
     then
         BBB:Print(BBB.LocaleLabel("SCANMSG_NEEDS_AUCTION_HOUSE",
-            "open the auction house first — a scan reads the auctioneer's listing."))
+            "Open the auction house first. A scan reads the auctioneer's listing."))
         return nil
     end
     -- A NEUTRAL HOUSE IS A MARKET OF ITS OWN, and no key this lane writes can hold it.
@@ -1326,8 +1326,8 @@ local function beginVisit(manual)
         if read and neutral then
             if manual then
                 BBB:Print(BBB.LocaleLabel("SCANMSG_NEUTRAL_HOUSE",
-                    "this is a neutral auction house, a market of its own that this addon "
-                        .. "does not scan — use your faction's auction house."))
+                    "This is a neutral auction house, a market of its own that this"
+                        .. " addon does not scan. Use your faction's auction house."))
             end
             return nil
         end
@@ -1340,8 +1340,8 @@ local function beginVisit(manual)
     if wait then
         if manual then
             BBB:Print(BBB.FormatLabel("SCANMSG_REPLICATE_WAIT",
-                "the auction house allows one whole-market scan every 15 minutes"
-                    .. " — the next is available in %d min.",
+                "The auction house allows one whole-market scan every"
+                    .. " 15 minutes. The next is available in %d min.",
                 math.max(1, math.ceil(wait / 60))))
         end
         return nil
@@ -1442,7 +1442,7 @@ function BBB:StartReplicateScan(manual)
             visit.manual = true
             if visit.requested then
                 self:Print(BBB.LocaleLabel("SCANMSG_ALREADY_RUNNING",
-                    "a scan is already running — it will report when it finishes."))
+                    "A scan is already running. It will report when it finishes."))
             else
                 -- Parked on the throttle rather than waiting on an answer: the
                 -- player's command is a fresh attempt at the gate, which may have

@@ -605,23 +605,54 @@ local function bagLineEnabled(addon)
     return preference.enabled and true or false
 end
 
+-- The line's two registers, inside the string: the label keeps the font's gold, the
+-- money figure is white, as a tooltip's figures are, and a count or a no-price
+-- sentence is the palette's secondary grey, so the figure is the one thing that reads
+-- as a value. The words carry every state; the colours only rank them.
+local bagInk = {}
+
+function bagInk.figure(text)
+    return "|cffffffff" .. text .. "|r"
+end
+
+function bagInk.note(text)
+    if type(BBB.PaletteText) == "function" then
+        return BBB.PaletteText("token", "text.mid", "b9b4a8", text)
+    end
+    return "|cffb9b4a8" .. text .. "|r"
+end
+
 -- The same line for the row INSIDE the backpack: the label, the figure and the
 -- unpriced count each on a line of their own (`|n`). That row wraps at 154 px on the
 -- separate backpack (163 on Classic's strip), narrower than the one-line form, and a
 -- word wrap broke the figure itself — "48g 20s 0" above, the copper coin below. With
 -- the three parts stacked every money figure stays whole on its own line. `figure`
 -- goes where BAG_TOTAL_LABEL's "%s" is, after a break; the space before the break is
--- dropped, and so is the count's joining space.
-local function stackedLine(figure, count)
-    local text = BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBay · bag value: %s", "|n" .. figure)
+-- dropped. `figure` and `count` arrive coloured and trimmed.
+--
+-- `count` may also ride the figure's own line (the short form, `layoutFooter` picks
+-- it where both of its lines fit): pass it as `sameLine`.
+local function stackedLine(figure, count, sameLine)
+    local text = BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBayBroker · bag value: %s",
+        "|n" .. figure)
     text = text:gsub("[ \t]+|n", "|n")
-    if count then text = text .. "|n" .. (count:gsub("^%s+", "")) end
+    if sameLine then
+        text = text .. sameLine
+    elseif count then
+        text = text .. "|n" .. count
+    end
     return text
 end
 
 -- The rendered line, or nil when there is nothing this client may say. A SECOND
 -- return is the same line stacked for the row inside the backpack (stackedLine); the
--- one-line form is the one the line hangs beneath a bag with.
+-- one-line form is the one the line hangs beneath a bag with. A THIRD, where there is
+-- an unpriced count, is the short two-line form: the label, then the figure and a
+-- short count on one line ("48g 20s 0c · 3 unpriced"). Inside a window the row takes
+-- the first of the one-line, short and stacked forms whose every line fits it
+-- (`footerForm`), so the merged bag shows one line and the backpack two where the
+-- figure fits. A row narrower than the label itself draws the short or stacked form
+-- with the label broken after the brand (`brandBroken`).
 --
 -- TOTAL BY CONSTRUCTION. The container walk reads client APIs any addon in the chain
 -- may have hooked, and this is called from frame scripts the client runs with errors
@@ -673,7 +704,9 @@ function BBB:BagValueText()
         else
             none = BBB.FormatLabel("BAG_NONE_PRICED_MANY", "no prices for %d items", carried)
         end
-        return BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBay · bag value: %s", none),
+        -- Grey, not the figure's white: it stands where a value would and is not one.
+        none = bagInk.note(none)
+        return BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBayBroker · bag value: %s", none),
             stackedLine(none)
     end
     -- The same callability posture carriedValue takes with GetPriceRow and
@@ -683,7 +716,8 @@ function BBB:BagValueText()
     if type(self.FormatMoneyIcons) ~= "function" then return nil end
     local text = self:FormatMoneyIcons(total)
     if not text then return nil end
-    local line = BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBay · bag value: %s", text)
+    text = bagInk.figure(text)
+    local line = BBB.FormatLabel("BAG_TOTAL_LABEL", "BootyBayBroker · bag value: %s", text)
     -- A complete subtotal needs no qualification. An incomplete one does: without
     -- this suffix, one priced item beside twenty absent ones reads as the value of
     -- the whole bag. The count discloses only aggregate local coverage — never names,
@@ -694,8 +728,13 @@ function BBB:BagValueText()
     elseif unpriced > 1 then
         count = BBB.FormatLabel("BAG_UNPRICED_MANY", " (%d items unpriced)", unpriced)
     end
-    if count then line = line .. count end
-    return line, stackedLine(text, count)
+    if not count then return line, stackedLine(text) end
+    -- The joining space stays outside the colour, so a translation's own spacing is
+    -- kept and the escape wraps the words alone.
+    local gap, words = count:match("^(%s*)(.-)$")
+    line = line .. gap .. bagInk.note(words)
+    local short = bagInk.note(BBB.FormatLabel("BAG_UNPRICED_SHORT", " · %d unpriced", unpriced))
+    return line, stackedLine(text, bagInk.note(words)), stackedLine(text, nil, short)
 end
 
 -- ── The line itself ─────────────────────────────────────────────────────────
@@ -915,8 +954,18 @@ local STRIP_TEXT_INSET = 10   -- the text's room inside the bar, per side
 local STRIP_TEXT_PAD = 2
 
 -- A figure that does not fit on one line wraps rather than truncating: the separate
--- backpack is 178 wide on Mainline and 192 on Classic, narrower than the line.
-local FOOTER_MAX_LINES = 3
+-- backpack is 178 wide on Mainline and 192 on Classic, narrower than the line. Four,
+-- for the tallest form the row picks: the brand, the label's own words, the figure and
+-- the unpriced count, one line each (`footerForm`).
+local FOOTER_MAX_LINES = 4
+-- How many forms the row picks from (`place` fills them, `footerForm` takes the first
+-- that fits): one line, short, stacked, then short and stacked with the label broken
+-- after the brand.
+local FOOTER_FORMS = 5
+-- A form's line must clear the row by this much to be drawn unwrapped (footerForm):
+-- the client's wrap and its measured width can disagree by a rounding step, and a line
+-- that wraps after all would split a figure, where one line more costs nothing.
+local FOOTER_FIT_SLACK = 2
 -- One line of GameFontNormalSmall, for a client that cannot measure the text.
 local FALLBACK_TEXT_HEIGHT = 12
 
@@ -935,6 +984,28 @@ local function measure(region, method)
     value = ok and tonumber(value) or nil
     if not value or value ~= value or value <= 0 or value == math.huge then return nil end
     return value
+end
+
+-- A string's WHOLE width, however the string is bounded now, or nil where `measure`
+-- would answer nil. A modern client answers GetStringWidth with the CUT width of a
+-- string that has been given a width (or is pinned on both edges), so a frame sized
+-- from that read is sized to what the string was cut to, not to its text. The kit's
+-- UI.TextWidth asks GetUnboundedStringWidth first and is the one reader where the kit
+-- loaded; a file set without it asks the same two methods in the same order.
+--
+-- Both strings measured through this have no width today (`buildLine`'s hanging
+-- string, which is also `footerForm`'s probe), so the two reads agree on them. This
+-- keeps the answer the whole text on the day one of them is bounded.
+local function stringWidth(region)
+    local kit = BBB.UI
+    if type(kit) == "table" and type(kit.TextWidth) == "function" then
+        local ok, width = pcall(kit.TextWidth, region)
+        if ok and type(width) == "number" and width == width and width > 0
+            and width < math.huge then
+            return width
+        end
+    end
+    return measure(region, "GetUnboundedStringWidth") or measure(region, "GetStringWidth")
 end
 
 local function near(a, b)
@@ -1121,23 +1192,91 @@ end
 -- when this window cannot be measured or grown — before touching anything when it
 -- cannot be measured — and the caller then hangs the line beneath it instead, which
 -- re-anchors the line and gives back anything grown.
+local function setText(fs, text)
+    if type(fs) == "table" and type(fs.SetText) == "function" then pcall(fs.SetText, fs, text) end
+end
+
+-- A stacked or short form with its LABEL broken after the brand: "BootyBayBroker" on
+-- the first line and "bag value:" on the second, above the lines the form already
+-- had. The label is the widest thing the row draws that is not a figure, and in
+-- several translations (and under a wider client font) it is wider than the separate
+-- backpack's row. Left whole there, the row's own word wrap broke it wherever it
+-- liked and the extra line pushed the unpriced count past the row's cap.
+--
+-- Broken at the label's first " · ", the separator every locale's BAG_TOTAL_LABEL
+-- carries after the brand (Locales/enUS.lua says to keep it). nil for a one-line form
+-- and for a label with no separator, which keeps the form it had.
+local function brandBroken(form)
+    if type(form) ~= "string" then return nil end
+    local label, rest = form:match("^(.-)|n(.+)$")
+    if not label then return nil end
+    local brand, name = label:match("^(.-) · (.+)$")
+    if not brand or brand == "" then return nil end
+    return brand .. "|n" .. name .. "|n" .. rest
+end
+
+-- Which of the line's forms the row inside `host` draws: the first of the one-line,
+-- short and stacked forms (BagValueText's returns, kept on the frame as `footForms`),
+-- then the short and stacked forms with the label broken after the brand
+-- (`brandBroken`), whose EVERY line fits `textWidth` unwrapped, so a form that is
+-- drawn never wraps and no figure is split across lines. Each line is measured on its
+-- own with the string the line hangs beneath a bag with: it has no width, so it is
+-- exactly as wide as its text, and it is hidden whenever the row is inside a window.
+-- Asked again on every layout, because the client shows a backpack before it sizes
+-- it. A client that cannot measure gets the stacked form, the one that never splits a
+-- figure.
+local function footerForm(frame, textWidth)
+    local forms = frame.footForms
+    if type(forms) ~= "table" then return nil end
+    local stacked = forms[3] or forms[1]
+    local probe = frame.hangText
+    if type(probe) ~= "table" or type(probe.SetText) ~= "function" then return stacked end
+    local chosen
+    for i = 1, FOOTER_FORMS do
+        local form = forms[i]
+        if type(form) == "string" then
+            local fits = true
+            for part in (form .. "|n"):gmatch("(.-)|n") do
+                setText(probe, part)
+                local width = stringWidth(probe)
+                if not width or width > textWidth - FOOTER_FIT_SLACK then
+                    fits = false
+                    break
+                end
+            end
+            if fits then
+                chosen = form
+                break
+            end
+        end
+    end
+    setText(probe, "")
+    return chosen or stacked
+end
+
+-- The width the text gets inside `host`'s foot, or nil where it cannot be measured.
+local function footerTextWidth(host)
+    local hostWidth = measure(host, "GetWidth")
+    if not hostWidth then return nil end
+    if footerStyle(host) == "panel" then
+        return hostWidth - 2 * PANEL_INSET_X - 2 * PANEL_TEXT_INSET
+    end
+    return STRIP_WIDTH - 2 * STRIP_TEXT_INSET
+end
+
 local function layoutFooter(frame, host, fresh)
     local fs = frame.footText
-    local hostWidth = measure(host, "GetWidth")
-    if type(fs) ~= "table" or not hostWidth or not measure(host, "GetHeight")
+    local textWidth = footerTextWidth(host)
+    if type(fs) ~= "table" or not textWidth or not measure(host, "GetHeight")
         or type(host.SetHeight) ~= "function" or type(frame.SetPoint) ~= "function"
         or type(frame.SetHeight) ~= "function" or type(fs.SetPoint) ~= "function" then
         return false
     end
     local style = footerStyle(host)
-    local textWidth
-    if style == "panel" then
-        textWidth = hostWidth - 2 * PANEL_INSET_X - 2 * PANEL_TEXT_INSET
-    else
-        textWidth = STRIP_WIDTH - 2 * STRIP_TEXT_INSET
-    end
     if textWidth <= 0 then return false end
     if type(fs.SetWidth) == "function" then pcall(fs.SetWidth, fs, textWidth) end
+    local form = footerForm(frame, textWidth)
+    if form then setText(fs, form) end
     local textHeight = measure(fs, "GetStringHeight") or FALLBACK_TEXT_HEIGHT
 
     if type(frame.SetParent) == "function" then pcall(frame.SetParent, frame, host) end
@@ -1331,14 +1470,10 @@ local TEXT_PAD = 1
 -- always had.
 local function fitToText(frame)
     if type(frame.SetSize) ~= "function" then return end
-    local width = measure(frame.text, "GetStringWidth")
+    local width = stringWidth(frame.text)
     if not width then return end
     local height = measure(frame.text, "GetStringHeight") or 1
     pcall(frame.SetSize, frame, width + 2 * TEXT_PAD, height + 2 * TEXT_PAD)
-end
-
-local function setText(fs, text)
-    if type(fs) == "table" and type(fs.SetText) == "function" then pcall(fs.SetText, fs, text) end
 end
 
 -- Switch the frame to one of its two strings, and give that one the figure.
@@ -1390,10 +1525,17 @@ end
 -- Re-parented on every draw because the anchor can change between draws (see
 -- bagAnchor). Parenting is what makes the line vanish with the window it belongs to
 -- even on a path that never dispatched OnHide.
-local function place(frame, anchor, inside, text, stacked)
+local function place(frame, anchor, inside, text, stacked, short)
     if inside then
         local fs = footText(frame)
         if fs then
+            -- The forms the row picks from on every layout (footerForm): BagValueText's
+            -- three, then the short and the stacked one with the label broken after
+            -- the brand, for a row narrower than the label.
+            local forms = frame.footForms or {}
+            forms[1], forms[2], forms[3] = text, short, stacked or text
+            forms[4], forms[5] = brandBroken(short), brandBroken(stacked)
+            frame.footForms = forms
             useText(frame, fs, stacked or text)
             if layoutFooter(frame, anchor, false) then return end
         end
@@ -1501,8 +1643,8 @@ local function drawInstant()
     return frameTime, serverNow
 end
 
--- The figure walked in THIS instant while the line is up, or nil — in both of its
--- forms (BagValueText's two returns).
+-- The figure walked in THIS instant while the line is up, or nil — in every one of
+-- its forms (BagValueText's returns).
 local function reusableText(frame)
     if not lastDraw or not isShown(frame) then return nil end
     local frameTime, serverNow = drawInstant()
@@ -1510,7 +1652,7 @@ local function reusableText(frame)
         or serverNow ~= lastDraw.serverNow then
         return nil
     end
-    return lastDraw.text, lastDraw.stacked
+    return lastDraw.text, lastDraw.stacked, lastDraw.short
 end
 
 -- Recompute and draw, or hide. The ONE render path: every trigger funnels through
@@ -1529,17 +1671,17 @@ refresh = function(force)
     if not anchor then return hideLine(true) end
     local frame = ensureLine()
     if not (frame and frame.text) then return end
-    local text, stacked
-    if not force then text, stacked = reusableText(frame) end
+    local text, stacked, short
+    if not force then text, stacked, short = reusableText(frame) end
     local walked = text == nil
     if walked then
-        text, stacked = BBB:BagValueText()
+        text, stacked, short = BBB:BagValueText()
         if not text then return hideLine() end
         local frameTime, serverNow = drawInstant()
-        lastDraw = frameTime and { text = text, stacked = stacked, frameTime = frameTime,
-            serverNow = serverNow } or nil
+        lastDraw = frameTime and { text = text, stacked = stacked, short = short,
+            frameTime = frameTime, serverNow = serverNow } or nil
     end
-    place(frame, anchor, inside, text, stacked)
+    place(frame, anchor, inside, text, stacked, short)
     if type(frame.Show) == "function" then pcall(frame.Show, frame) end
     if walked then armRetraction(frame) end
 end

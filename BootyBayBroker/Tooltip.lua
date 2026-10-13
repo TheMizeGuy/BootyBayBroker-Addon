@@ -48,6 +48,42 @@ local function label(key, fallback)
     return resolve(key, fallback)
 end
 
+-- THE BLOCK'S SHAPE: label and figure pairs under one branded row, and ages as notes.
+--
+-- Indents, which are layout and live here rather than in a locale value: a row that
+-- belongs to the addon's block (the market value, an age) is indented one step, and
+-- the stack row, which is the figure directly above it multiplied, one step further,
+-- so it reads as that figure's and not as a third metric. Every age row takes the
+-- block's one step, in the countdown forms and in the ticking Forever form alike (the
+-- ticker rewrites its row through `ageRow` too, so a tick cannot lose the indent).
+--
+-- Colours, from the window's palette at call time (Constants.lua `BBB.PaletteRGB`,
+-- with these numbers as the fallback): the branded label in the tooltip's own gold,
+-- every figure white, a secondary label in the palette's secondary grey, and an age
+-- in its metadata grey, the dimmest of the four, so a row with no figure reads as a
+-- note on the rows above it. The words carry every fact; the colours only rank them.
+local layout = { block = "  ", nested = "    " }
+
+local function ink(token, r, g, b)
+    if type(BBB.PaletteRGB) == "function" then return BBB.PaletteRGB("token", token, r, g, b) end
+    return r, g, b
+end
+
+function layout.labelColor() return ink("text.mid", 0.73, 0.71, 0.66) end
+function layout.ageColor() return ink("text.low", 0.58, 0.56, 0.52) end
+
+-- An age row: the block's indent, the dimmest grey.
+local function addAgeRow(tooltip, text)
+    local r, g, b = layout.ageColor()
+    tooltip:AddLine(layout.block .. text, r, g, b)
+end
+
+-- A secondary label and figure pair: grey label, white figure.
+local function addFigureRow(tooltip, indent, text, money)
+    local r, g, b = layout.labelColor()
+    tooltip:AddDoubleLine(indent .. text, money, r, g, b, 1, 1, 1)
+end
+
 -- Money rendering lives in Bridge.lua as `BBB:FormatMoneyIcons` — validated by
 -- FormatMoney, icons this addon builds itself (never `GetCoinTextureString`, whose
 -- zero-dropping is the 2026-08-20 missing-copper bug), copper always rendered. This
@@ -64,7 +100,7 @@ end
 -- UP and floors at "1m", so a passive row would stall on a minute that is not there
 -- and then vanish. That argument stopped holding when the age became unconditional:
 -- the row is drawn either way now, so the floor was not choosing between a row and
--- silence, it was choosing to replace "window closes in 1m" with "updated just now"
+-- silence, it was choosing to replace "prices end in 1m" with "updated just now"
 -- — dropping the one fact that matters at that instant, and replacing it with the
 -- most reassuring sentence the row can print, at the least reassuring moment.
 --
@@ -72,7 +108,7 @@ end
 -- and defends in Bridge.lua's own words: "1m" for forty seconds beats "0m", which a
 -- player reads as expired while their tooltips are still drawing. The same reading
 -- is right here. So the countdown now runs to the wire, and the last minute of every
--- window says "window closes in 1m" until the rows stop.
+-- window says "prices end in 1m" until the rows stop.
 local WINDOW_SOON_SECONDS = 30 * 60
 
 -- How old a delivered STAMP is, in the shared phrasing `/bbb status` already uses,
@@ -418,7 +454,7 @@ refreshItemAge = function(state)
         stopItemAge(state.tooltip)
         return
     end
-    local okSet = pcall(state.line.SetText, state.line, text)
+    local okSet = pcall(state.line.SetText, state.line, layout.block .. text)
     if not okSet then
         stopItemAge(state.tooltip)
         return
@@ -428,7 +464,7 @@ end
 
 local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan)
     local text, tickable = itemAgeText(stamp, fromScan)
-    tooltip:AddLine(text, 0.6, 0.6, 0.6)
+    addAgeRow(tooltip, text)
     if not tickable then return nil end
     local line = metadataFontString(tooltip)
     if not line then return nil end
@@ -520,8 +556,7 @@ end
 local function addScanMetadataLine(tooltip, scanAt, now)
     local age = priceAge(scanAt, now)
     if not age then return end
-    tooltip:AddLine(BBB.FormatLabel("TOOLTIP_SCAN_AGED", "from your scan · updated %s", age),
-        0.6, 0.6, 0.6)
+    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_SCAN_AGED", "from your scan · updated %s", age))
 end
 
 -- THE MARKET VALUE'S OWN AGE, when the row above credits the sweep. The metadata
@@ -546,8 +581,7 @@ local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedA
         age = BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", stamp)
     end
     if type(age) ~= "string" then return end
-    tooltip:AddLine(BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age),
-        0.6, 0.6, 0.6)
+    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age))
 end
 
 local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
@@ -580,7 +614,7 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
     local age = priceAge(observedAt, now) or priceAge(downloadTime, now)
     local remaining = expiresAt - now
     -- THE COUNTDOWN IS ABOUT THE SURFACE, NOT ABOUT ONE SOURCE, and that distinction
-    -- is what the second source made load-bearing. "window closes in 10m" is a
+    -- is what the second source made load-bearing. "prices end in 10m" is a
     -- promise the player reads as "these figures are about to go" — and with an open
     -- scan window extending past the delivered close, they are not: the delivered
     -- figures give way to the sweep's and the row keeps drawing. Measured: a hover at
@@ -621,8 +655,7 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
             noteWordsChange(math.floor(expiresAt - WINDOW_SOON_SECONDS) + 1)
         end
         if not age then return end
-        tooltip:AddLine(BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age),
-            0.6, 0.6, 0.6)
+        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age))
         return
     end
     -- The second resolution of the draw (the sweep's own read above is the only
@@ -641,12 +674,12 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
     if not left then return end
     local text
     if age then
-        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON_AGED", "window closes in %s · updated %s",
+        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON_AGED", "prices end in %s · updated %s",
             left, age)
     else
-        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON", "window closes in %s", left)
+        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON", "prices end in %s", left)
     end
-    tooltip:AddLine(text, 0.6, 0.6, 0.6)
+    addAgeRow(tooltip, text)
     -- The countdown reads in whole minutes rounded UP (Bridge's remainingText), so it
     -- next changes when the remainder falls to the minute below; "1m" runs to the
     -- close, which the retraction owns.
@@ -742,7 +775,7 @@ local function noteWindowClosed()
     --
     -- NO FACTION SUFFIX, unlike `/bbb status`'s sentence about the same window. That
     -- line prints beside `key US/<Realm>-<Faction>` and the suffix disambiguates it;
-    -- this is prose, where "your window for Atiesh-Alliance has closed" reads as a
+    -- this is prose, where "your prices for Atiesh-Alliance have ended" reads as a
     -- key rather than a sentence. The ambiguity a Classic player might fear — two
     -- factions on one realm — cannot bite inside a session: `windowSeen` is a
     -- file-local, and switching faction means switching character, which means a
@@ -750,10 +783,10 @@ local function noteWindowClosed()
     local spelled = BBB.GetDisplayRealmName and BBB:GetDisplayRealmName() or realm
     BBB:Print(renewable
         and BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED_RENEWABLE",
-            "your in-game price window for %s has closed — scan its auction house"
-            .. " again to renew it", spelled)
+            "Your in-game prices for %s have ended. Scan its auction house again to bring"
+            .. " them back.", spelled)
         or BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED",
-            "your in-game price window for %s has closed", spelled))
+            "Your in-game prices for %s have ended.", spelled))
 end
 
 -- Is the player's tooltip price line switched on? Answers a plain boolean, and
@@ -1048,10 +1081,11 @@ local function addStackLine(tooltip, unit, count)
     if total >= 2 ^ 53 then return end
     local text = BBB:FormatMoneyIcons(total)
     if not text then return end
-    -- Muted and indented like the market-value row: it belongs to the row above it.
-    -- The indent is layout, applied here rather than baked into the locale value.
-    tooltip:AddDoubleLine("  " .. BBB.FormatLabel("TOOLTIP_STACK_TOTAL", "stack of %d", count),
-        text, 0.6, 0.6, 0.6, 0.8, 0.8, 0.8)
+    -- Nested one step under the figure it multiplies (`layout`), so it reads as that
+    -- figure's and not as a metric of its own. The indent is layout, applied here
+    -- rather than baked into the locale value.
+    addFigureRow(tooltip, layout.nested,
+        BBB.FormatLabel("TOOLTIP_STACK_TOTAL", "stack of %d", count), text)
 end
 
 local function addPriceLine(tooltip, itemId, slotOf)
@@ -1122,15 +1156,29 @@ local function addPriceLine(tooltip, itemId, slotOf)
     local variant = showsVariantOf(tooltip, itemId)
     -- The stack on show, or nil (see shownStack) — asked only now that a row draws.
     local stack = shownStack(tooltip, itemId, slotOf)
+    -- TWO FIGURES OF TWO PROVENANCES (the player's sweep leads, a delivered market
+    -- value under it): each age sits directly under the figure it dates, the sweep's
+    -- under the leading row and its stack, the delivery's under the market row, so
+    -- no age has to be matched to its figure by wording alone. With one provenance
+    -- the age row stays last, where it speaks for the whole block (addMetadataLine).
+    local twoSources = fromScan and minBuyout and marketValue
+    local itemAge
     if minBuyout then
         -- The branded row, gold label and white value, naming the metric its
         -- figure actually is, and that it is the figure for ONE (owner 2026-09-25).
         local primary = variant
-            and label("TOOLTIP_LABEL_ANY_VARIANT", "BootyBay · min buyout each, any variant")
-            or label("TOOLTIP_LABEL", "BootyBay · min buyout each")
+            and label("TOOLTIP_LABEL_ANY_VARIANT",
+                "BootyBayBroker · min buyout each, any variant")
+            or label("TOOLTIP_LABEL", "BootyBayBroker · min buyout each")
         tooltip:AddDoubleLine(primary, minBuyout, 1, 0.82, 0, 1, 1, 1)
         -- The same figure for the whole stack, directly under it.
         addStackLine(tooltip, buyout, stack)
+        if twoSources then
+            windowSeen = true
+            itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
+                fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous,
+                scanContinuous)
+        end
         if marketValue then
             -- Muted secondary row, indented UNDER the row above. The indent is
             -- applied here rather than baked into the locale value, so a
@@ -1141,7 +1189,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
             local secondary = variant
                 and label("TOOLTIP_MARKET_LABEL_ANY_VARIANT", "market value each, any variant")
                 or label("TOOLTIP_MARKET_LABEL", "market value each")
-            tooltip:AddDoubleLine("  " .. secondary, marketValue, 0.6, 0.6, 0.6, 0.8, 0.8, 0.8)
+            addFigureRow(tooltip, layout.block, secondary, marketValue)
         end
     else
         -- PROMOTED, not orphaned. The two rows are gated independently on cells
@@ -1152,8 +1200,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
         -- and the row's palette.
         local only = variant
             and label("TOOLTIP_MARKET_ONLY_LABEL_ANY_VARIANT",
-                "BootyBay · market value each, any variant")
-            or label("TOOLTIP_MARKET_ONLY_LABEL", "BootyBay · market value each")
+                "BootyBayBroker · market value each, any variant")
+            or label("TOOLTIP_MARKET_ONLY_LABEL", "BootyBayBroker · market value each")
         tooltip:AddDoubleLine(only, marketValue, 1, 0.82, 0, 1, 1, 1)
         -- Promoted, the market value is the leading figure, so the stack row is
         -- its multiple. The copper comes from the validator that just rendered it.
@@ -1164,10 +1212,13 @@ local function addPriceLine(tooltip, itemId, slotOf)
     end
     -- A row really drew, so this player has a window to be told about the end of.
     windowSeen = true
-    local itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
-        fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous)
-    -- Two figures of two provenances: the delivered market value states its own age.
-    if fromScan and minBuyout and marketValue then
+    if not twoSources then
+        itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
+            fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous)
+    end
+    -- Two figures of two provenances: the delivered market value states its own age,
+    -- directly under the market row drawn above.
+    if twoSources then
         addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedAt, deliveredContinuous)
     end
     -- Re-run the frame's own layout around what we just appended. On Classic the

@@ -24,9 +24,10 @@
 --     a post-hook draws the detail block — profit on its title row, then cost, sells
 --     for and auction-house cut, each with its source and age — in the first free
 --     place inside the form: under Retail's quality panel, below the materials,
---     beside them; where the full block does not fit (Forever's narrow form under four
---     materials), the same lines with one age, the oldest price's; and only where even
---     that does not fit, on a small shelf hung outside the window's right edge. A
+--     beside them; where the full block fits none of those (Forever's narrow form
+--     under four materials), the same lines with one age there, the oldest price's;
+--     then anywhere down the form's right side; and only where even that does not
+--     fit, on a small shelf hung outside the window's right edge. A
 --     recraft (however Blizzard's Init came to it) and Runeforging show nothing, and
 --     the block reads the recipe at the level the form shows.
 --
@@ -90,6 +91,22 @@ local function part(object, key)
     local value = object[key]
     if type(value) == "table" then return value end
     return nil
+end
+
+-- A region's WHOLE string width, through the kit's one measure where it is loaded
+-- (UI.TextWidth reads the unbounded width first: a modern client answers
+-- GetStringWidth with the width a bounded region was cut to), else the region's own
+-- read. nil where neither answers a number. A read only, on Blizzard's regions too.
+local function stringWidth(region)
+    if type(region) ~= "table" then return nil end
+    local measure = type(BBB.UI) == "table" and BBB.UI.TextWidth or nil
+    if callable(measure) then
+        local ok, width = pcall(measure, region, 0)
+        if ok and type(width) == "number" and width == width and width >= 0 then
+            return width
+        end
+    end
+    return number(region, "GetStringWidth")
 end
 
 -- ── What a row or the form shows ────────────────────────────────────────────
@@ -225,8 +242,8 @@ local function rowRoom(frame)
     local width = number(frame, "GetWidth")
     if width == nil then return nil end
     local used = ROW.LABEL_LEFT
-        + (number(label, "GetWidth") or number(label, "GetStringWidth") or 0)
-    if counted then used = used + (number(count, "GetStringWidth") or 0) end
+        + (number(label, "GetWidth") or stringWidth(label) or 0)
+    if counted then used = used + (stringWidth(count) or 0) end
     local right = width - ROW.INSET
     if locked then right = width - (number(lock, "GetWidth") or 0) - ROW.LOCK_GAP end
     return right - used - ROW.GAP
@@ -521,12 +538,15 @@ end
 
 -- Place the holder for a block `height` tall. Measured, it takes the first free
 -- place in the order a reader's eye looks for it: under Retail's quality panel,
--- below the materials, beside them, anywhere down the form's right side; and with
--- none free, the shelf outside the window — or, `insideOnly`, nowhere (nil, the
--- holder left where it was). Unmeasured (a client that answers no geometry), below
--- the materials, which is where the form keeps the most room. Answers where it went:
--- "details", "below", "beside", "right", "outside" or "default".
-local function placeHolder(form, held, height, insideOnly)
+-- below the materials, beside them (the three NAMED places, each lined up with
+-- something the form draws), anywhere down the form's right side; and with none
+-- free, the shelf outside the window. `reach` bounds how far it may go: "named" stops
+-- after the three named places and "inside" after the scan, each answering nil with
+-- the holder left where it was; nil goes on to the shelf. Unmeasured (a client that
+-- answers no geometry), below the materials, which is where the form keeps the most
+-- room. Answers where it went: "details", "below", "beside", "right", "outside" or
+-- "default".
+local function placeHolder(form, held, height, reach)
     local width = BLOCK_WIDTH + 2 * PAD
     local tall = height + 2 * PAD
     call(held.holder, "SetSize", width, tall)
@@ -563,7 +583,7 @@ local function placeHolder(form, held, height, insideOnly)
         if spot == nil and extent then
             spot, where = try(extent.right + MARGIN, extent.top + PAD), "beside"
         end
-        if spot == nil then
+        if spot == nil and reach ~= "named" then
             local x = bounds.right - width
             local y = extent and (extent.top + PAD) or bounds.top
             if y > bounds.top then y = bounds.top end
@@ -577,7 +597,7 @@ local function placeHolder(form, held, height, insideOnly)
             showShelf(held, false)
             return where
         end
-        if insideOnly then return nil end
+        if reach ~= nil then return nil end
         anchorHolder(held, form, outsideLeft(formRect) - formRect.left, 0)
         showShelf(held, true)
         return "outside"
@@ -603,19 +623,38 @@ end
 
 local COMPACT = { compact = true }
 
--- Lay `detail` and find it a place: the full block inside the form; else the same
--- lines with one source line (the oldest price's, `Block:SetDetail`'s compact form)
--- inside the form — Forever's narrow form under four materials has room for the lines
--- and not for every age under them; else the full block on the shelf outside the
--- window. Answers the height laid, where it went, and whether it is the compact form.
+-- Lay `detail` and find it a place. In order: the full block at a named place; the
+-- same lines with one source line (the oldest price's, `Block:SetDetail`'s compact
+-- form) at a named place — Forever's narrow form under four materials has room for
+-- the lines and not for every age under them; then each form again anywhere down the
+-- form's right side; else the full block on the shelf outside the window. Answers the
+-- height laid, where it went, and whether it is the compact form.
+--
+-- THE COMPACT BLOCK IN ITS PLACE BEFORE THE FULL ONE OUT OF IT. The scan finds room
+-- wherever the right side has some, level with nothing: a block two ages tall landed
+-- 67 units right of the materials' edge on the four-material recipe while every other
+-- recipe's block hung under them. The block's place is what a player learns, so it
+-- gives up its extra age lines (the verdict keeps the oldest) before it moves.
 local function fitBlock(form, held, detail)
     local height = held.block:SetDetail(detail)
-    local where = placeHolder(form, held, height, true)
+    local where = placeHolder(form, held, height, "named")
     if where ~= nil then return height, where, false end
+    -- Only a detail with an age line to give up has a shorter form to try.
     local compactHeight = held.block:SetDetail(detail, COMPACT)
-    where = placeHolder(form, held, compactHeight, true)
-    if where ~= nil then return compactHeight, where, true end
+    local shorter = compactHeight < height
+    if shorter then
+        where = placeHolder(form, held, compactHeight, "named")
+        if where ~= nil then return compactHeight, where, true end
+    end
     height = held.block:SetDetail(detail)
+    where = placeHolder(form, held, height, "inside")
+    if where ~= nil then return height, where, false end
+    if shorter then
+        compactHeight = held.block:SetDetail(detail, COMPACT)
+        where = placeHolder(form, held, compactHeight, "inside")
+        if where ~= nil then return compactHeight, where, true end
+        height = held.block:SetDetail(detail)
+    end
     return height, placeHolder(form, held, height), false
 end
 

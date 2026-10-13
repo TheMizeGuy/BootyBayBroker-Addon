@@ -1282,7 +1282,7 @@ function BBB:CaptureInventory()
         -- bank — so what a cap drops is the tail of this character's stock, which is
         -- the one fact that makes the number actionable.
         self:Print(BBB.FormatLabel("CMD_INVENTORY_CAPPED",
-            "inventory capped at %d unique items — the rest of this character's stock"
-            .. " was not recorded.", maxItems))
+            "Inventory capped at %d unique items: the rest of"
+            .. " this character's stock was not recorded.", maxItems))
     end
 end

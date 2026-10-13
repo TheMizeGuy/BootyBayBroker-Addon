@@ -3349,23 +3349,22 @@ end
 -- rule this file already applies to money: a hardened formatter that gets
 -- duplicated is how two surfaces come to disagree about the same value.
 --
--- The unit letters are the LOCALE TABLE's (#164), in the same spelling as the
--- "updated 2h ago" ages the same tooltip row carries beside this one — which is why
--- they are keys of their own rather than the client's one-letter globals, whose enUS
--- form ("2 h") would put two spellings of an hour on one row. Read at call time; this
--- file loads ahead of Locales\enUS.lua.
+-- The unit letters are the client's own (Constants.lua `BBB.DurationUnitText`, #164),
+-- in the same spelling as the "updated 2 h ago" ages the same tooltip row carries
+-- beside this one: one hour is written one way on the row, and in every menu.
 local function remainingText(self, endsAt)
     local now = self:ServerNow()
     if type(now) ~= "number" then return nil end
     local minutes = math.ceil((endsAt - now) / 60)
     if minutes < 1 then minutes = 1 end
     local hours, rest = math.floor(minutes / 60), minutes % 60
-    if hours == 0 then return BBB.FormatLabel("TIME_LEFT_MINUTES", "%dm", rest) end
-    if rest == 0 then return BBB.FormatLabel("TIME_LEFT_HOURS", "%dh", hours) end
-    return BBB.FormatLabel("TIME_LEFT_HOURS_MINUTES", "%dh %dm", hours, rest)
+    local unit = BBB.DurationUnitText
+    if hours == 0 then return unit("minute", rest) end
+    if rest == 0 then return unit("hour", hours) end
+    return unit("hour", hours) .. " " .. unit("minute", rest)
 end
 
--- How long the current realm's window has left, as "2h 47m" / "47m" / "3h", or
+-- How long the current realm's window has left, as "2 h 47 m" / "47 m" / "3 h", or
 -- nil when no window is open. `/bbb status` is the caller; the subsystem owns the
 -- phrasing for the same reason ScanOutcomeText does, so the panel and the slash
 -- command cannot drift about what a window is.
@@ -3600,11 +3599,17 @@ end
 -- `BBB.DurationUnitText` — "3 d 2 h" on enUS, "3 j 2 h" on frFR, "3 д. 2 ч." on ruRU.
 -- An unreadable stamp or clock is stated as UNKNOWN rather than dropped: on a
 -- surface with no expiry, the age is the only freshness claim the row makes.
-local function continuousAgeText(self, stamp, fromScan)
+local TICKING_AGE = { ticking = true }
+-- The same age for a surface that paints it once and does not refresh it every
+-- second (a list cell, a detail line): two units, never seconds, so a frozen line
+-- can never read "16 m 0 s".
+local STILL_AGE = { units = 2 }
+
+local function continuousAgeText(self, stamp, fromScan, still)
     local unknown
     if fromScan then
         unknown = BBB.LocaleLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE_UNKNOWN",
-            "from your scan · last scanned unknown")
+            "your scan · age unknown")
     else
         unknown = BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_UNKNOWN", "last scanned unknown")
     end
@@ -3616,26 +3621,25 @@ local function continuousAgeText(self, stamp, fromScan)
         return unknown, false
     end
     local seconds = math.floor(now - stamp)
-    local days = math.floor(seconds / 86400)
-    local hours = math.floor(seconds / 3600)
-    local minutes = math.floor((seconds % 3600) / 60)
-    local remainder = seconds % 60
-    local unit = BBB.DurationUnitText
-    local age
-    if days > 0 then
-        age = unit("day", days) .. " " .. unit("hour", hours % 24)
-    elseif hours > 0 then
-        age = unit("hour", hours) .. " " .. unit("minute", minutes)
-    elseif minutes > 0 then
-        age = unit("minute", minutes) .. " " .. unit("second", remainder)
-    else
-        age = unit("second", remainder)
+    -- Under a minute the row says "just now" (and keeps ticking, so it turns into
+    -- "1 m 0 s" on the second it should); past that, the shared ticking span
+    -- (Constants.lua `BBB.AgeSpanText`): days and hours, hours and minutes, or minutes
+    -- and seconds, a zero hour or minute dropped ("3 d", never "3 d 0 h").
+    local age = BBB.AgeSpanText(seconds, still and STILL_AGE or TICKING_AGE)
+    local ticking = not still
+    if age == nil then
+        if fromScan then
+            return BBB.LocaleLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE_JUST_NOW",
+                "your scan · just now"), ticking
+        end
+        return BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_JUST_NOW", "last scanned just now"),
+            ticking
     end
     if fromScan then
         return BBB.FormatLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE",
-            "from your scan · last scanned %s ago", age), true
+            "your scan · %s ago", age), ticking
     end
-    return BBB.FormatLabel("TOOLTIP_FOREVER_ITEM_AGE", "last scanned %s ago", age), true
+    return BBB.FormatLabel("TOOLTIP_FOREVER_ITEM_AGE", "last scanned %s ago", age), ticking
 end
 
 -- A FINITE source's age, in `/bbb status`'s own ladder (Core.lua's ScanAgeText), or
@@ -3662,13 +3666,21 @@ end
 --- provenance (`marketSource`/`marketAsOf`).
 ---
 ---   continuous  "last scanned 3 m 12 s ago" / "from your scan · last scanned …"
----   scan        "from your scan · updated 3h ago"
----   delivered   "updated 3h ago"
+---   scan        "from your scan · updated 3 h ago"
+---   delivered   "updated 3 h ago"
+---
+--- Every age in those sentences is the shared form (Constants.lua `BBB.AgeSpanText`):
+--- "just now" under a minute, the client's own unit letters, no trailing zero unit.
+---
+--- `still` (optional, true) is for a surface that paints the sentence once and does
+--- NOT refresh it every second: the continuous form then counts minutes at most
+--- ("last scanned 16 m ago", never a frozen "16 m 0 s") and answers `ticking` false.
+--- The tooltip and UI.SourceAgeChip tick, and pass nothing.
 ---
 --- The countdown the tooltip shows in a delivered window's last half hour is the
 --- tooltip's own row and is not composed here; a surface that wants a deadline reads
 --- `PriceSurfaceExpiresAt`.
-function BBB:PriceAgeText(quote, figure)
+function BBB:PriceAgeText(quote, figure, still)
     if type(quote) ~= "table" then return nil end
     local source, asOf, fromScan
     if figure == "market" then
@@ -3676,7 +3688,9 @@ function BBB:PriceAgeText(quote, figure)
     else
         source, asOf, fromScan = quote.source, quote.asOf, quote.fromScan == true
     end
-    if source == "continuous" then return continuousAgeText(self, asOf, fromScan) end
+    if source == "continuous" then
+        return continuousAgeText(self, asOf, fromScan, still == true)
+    end
     local age
     if source == "scan" or source == "delivered" then age = finiteAge(self, asOf) end
     if not age then return nil end
@@ -4344,13 +4358,13 @@ function BBB:PrintWorkflowTasks()
         -- sentence says where the player's own lists are instead.
         if self:IsStandalone() then
             self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE",
-                "no task list is on this device — the desktop app delivers them; your own"
-                .. " lists are in Shopping, Auctioning and Crafting"))
+                "No task list is on this device. The desktop app delivers them;"
+                .. " your own lists are in Shopping, Auctioning and Crafting."))
             return
         end
         self:Print(BBB.LocaleLabel("CMD_TASKS_NONE",
-            "no task list is on this device — /reload after the desktop app"
-            .. " delivers one"))
+            "No task list is on this device. /reload"
+            .. " after the desktop app delivers one."))
         return
     end
     if status == "expired" then
@@ -4359,13 +4373,13 @@ function BBB:PrintWorkflowTasks()
         -- plan_rejected(expired), once per sequence — is the WorkflowReceipts
         -- collector's (ECW-W1-10), reading the same state this file surfaces.
         self:Print(BBB.LocaleLabel("CMD_TASKS_EXPIRED",
-            "your task list has expired — the desktop app fetches a fresh one;"
-            .. " /reload picks it up"))
+            "Your task list has expired. The desktop app"
+            .. " fetches a fresh one; /reload picks it up."))
         return
     end
     if status == "clockless" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_NO_CLOCK",
-            "the game has not given a time yet, so the task list cannot be shown"))
+            "The game has not given a time yet, so the task list cannot be shown."))
         return
     end
     local plan = currentWorkflowPlan(self)
@@ -4375,10 +4389,10 @@ function BBB:PrintWorkflowTasks()
         -- removal — and reads as one; folding it into "none" would tell the
         -- player nothing arrived when something did.
         self:Print(BBB.LocaleLabel("CMD_TASKS_EMPTY",
-            "your task list is empty — nothing is published for this account right now"))
+            "Your task list is empty: nothing is published for this account right now."))
     else
         self:Print(BBB.FormatLabel("CMD_TASKS_HEADER",
-            "your task list — %d to do", #plan.tasks))
+            "Your task list: %d to do", #plan.tasks))
         for i, task in ipairs(plan.tasks) do
             self:Print("  " .. BBB.FormatLabel("CMD_TASKS_ROW", "%d. %s",
                 i, BBB.SafeEcho(task.title, MAX_WORKFLOW_TITLE_BYTES)))
@@ -5918,8 +5932,8 @@ function BBB:WorkflowSearchAllowed()
         workflowSearchAnnounced = true
         if type(self.Print) == "function" then
             pcall(self.Print, self, BBB.FormatLabel("CMD_TASKS_SEARCH_BUDGET_SPENT",
-                "this visit's auction house searches are spent (%d of %d) —"
-                .. " close and reopen the auction house to continue",
+                "This visit's auction house searches are spent (%d of %d)."
+                .. " Close and reopen the auction house to continue.",
                 spent, ceiling))
         end
     end

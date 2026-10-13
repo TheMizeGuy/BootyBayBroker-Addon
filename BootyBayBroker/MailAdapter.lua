@@ -349,7 +349,7 @@ local REASON_TEXT = {
         return label("MAIL_SEND_BLOCK_VALIDATION_FAILED", "this task is not sendable")
     end,
     plan_stale = function()
-        return label("MAIL_SEND_BLOCK_PLAN_STALE", "this plan is out of date; sync again")
+        return label("MAIL_SEND_BLOCK_PLAN_STALE", "your task list is out of date; reload once the desktop app has fetched a new one")
     end,
     wrong_character = function()
         return label("MAIL_SEND_BLOCK_WRONG_CHARACTER",
@@ -357,7 +357,7 @@ local REASON_TEXT = {
     end,
     money_unsupported = function()
         return label("MAIL_SEND_BLOCK_MONEY_UNSUPPORTED",
-            "this version never sends gold or takes payment on delivery")
+            "the addon never sends gold or takes payment on delivery; send this one from the mailbox yourself")
     end,
     attachments_over_cap = function()
         return label("MAIL_SEND_BLOCK_ATTACHMENTS_OVER_CAP",
@@ -365,7 +365,7 @@ local REASON_TEXT = {
     end,
     item_ignored = function()
         return label("MAIL_SEND_BLOCK_ITEM_IGNORED",
-            "you asked to skip an item in this mail always — nothing will be sent")
+            "you asked to skip an item in this mail always; nothing will be sent")
     end,
     recipient_incompatible = function()
         return label("MAIL_SEND_BLOCK_RECIPIENT_INCOMPATIBLE",
@@ -373,7 +373,7 @@ local REASON_TEXT = {
     end,
     recipient_unverified = function()
         return label("MAIL_SEND_BLOCK_RECIPIENT_UNVERIFIED",
-            "this addon has never seen that character — allow the name with /bbb logistics allow <name>")
+            "this addon has never seen that character; allow the name with /bbb logistics allow <name>")
     end,
     cod_not_clearable = function()
         return label("MAIL_SEND_BLOCK_COD_NOT_CLEARABLE",
@@ -395,27 +395,27 @@ local REASON_TEXT = {
     end,
     variant_unresolved = function()
         return label("MAIL_SEND_BLOCK_VARIANT_UNRESOLVED",
-            "the game has not told us which version of that item this is yet")
+            "the game has not said yet which version of that item this is")
     end,
     cursor_stuck = function()
         return label("MAIL_SEND_BLOCK_CURSOR_STUCK",
-            "your cursor was holding something — nothing was attached")
+            "your cursor was holding something; nothing was attached")
     end,
     staging_refused = function()
         return label("MAIL_SEND_BLOCK_STAGING_REFUSED",
-            "the game will not let the addon attach items — drag them in yourself")
+            "the game will not let the addon attach items; drag them in yourself")
     end,
     staging_mismatch = function()
         return label("MAIL_SEND_BLOCK_STAGING_MISMATCH",
-            "the mail is holding something else — nothing was sent")
+            "the mail is holding something else; nothing was sent")
     end,
     send_in_flight = function()
         return label("MAIL_SEND_BLOCK_SEND_IN_FLIGHT",
-            "a mail is already on its way — wait for it to finish")
+            "a mail is already on its way; wait for it to finish")
     end,
     revalidation_diff = function()
         return label("MAIL_SEND_BLOCK_REVALIDATION_DIFF",
-            "this mail changed since you read it — nothing was sent")
+            "this mail changed since you read it; nothing was sent")
     end,
     send_failed = function()
         return label("MAIL_SEND_BLOCK_SEND_FAILED", "the game refused this mail")
@@ -425,7 +425,7 @@ local REASON_TEXT = {
     end,
     action_blocked = function()
         return label("MAIL_SEND_BLOCK_ACTION_BLOCKED",
-            "the game blocked this action — it may not be allowed here")
+            "the game blocked this action; it may not be allowed here")
     end,
     action_forbidden = function()
         return label("MAIL_SEND_BLOCK_ACTION_FORBIDDEN",
@@ -446,7 +446,7 @@ end
 --- verified and the client will not make the call for us.
 function BBB:MailSendGuidedText()
     return label("MAIL_SEND_GUIDED",
-        "attachments staged and checked — click Send on the mailbox")
+        "attachments staged and checked; click Send on the mailbox")
 end
 
 --- The sentence for a closed observation window, or nil outside the three outcomes.
@@ -457,10 +457,10 @@ function BBB:MailSendOutcomeText(outcome)
         return label("MAIL_SEND_OUTCOME_FAILED", "the mail was not sent")
     elseif outcome == "cancelled" then
         return label("MAIL_SEND_OUTCOME_CANCELLED",
-            "you declined the game's confirmation — the mail was not sent")
+            "you declined the game's confirmation; the mail was not sent")
     elseif outcome == "unknown" then
         return label("MAIL_SEND_OUTCOME_UNKNOWN",
-            "the game never said whether the mail went — check your mailbox")
+            "the game never said whether the mail went; check your mailbox")
     end
     return nil
 end
@@ -469,12 +469,12 @@ end
 --- dialog: the player answers Blizzard's dialog, and this lane only waits.
 function BBB:MailSendSecureConfirmText()
     return label("MAIL_SEND_SECURE_CONFIRM",
-        "the game is asking you to confirm this mail — answer its own dialog")
+        "the game is asking you to confirm this mail; answer its own dialog")
 end
 
 --- The "try the button again" affordance's own sentence.
 function BBB:MailSendTryAgainText()
-    return label("MAIL_SEND_TRY_AGAIN", "try letting the addon send it again")
+    return label("MAIL_SEND_TRY_AGAIN", "Try sending again")
 end
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
@@ -2763,26 +2763,26 @@ local COLLECT_TEXT = {
     end,
     revalidation_diff = function()
         return label("MAIL_COLLECT_BLOCK_REVALIDATION_DIFF",
-            "this mail changed since you read it — nothing was taken")
+            "this mail changed since you read it; nothing was taken")
     end,
     evidence_full = function()
         return label("MAIL_COLLECT_BLOCK_EVIDENCE_FULL",
-            "your device is holding all the records it can — sync before paying")
+            "your device is holding all the records it can; sync before paying")
     end,
     take_in_flight = function()
         return label("MAIL_COLLECT_BLOCK_TAKE_IN_FLIGHT",
-            "a mail is already being collected — wait for it to finish")
+            "a mail is already being collected; wait for it to finish")
     end,
     inventory_full = function()
         return label("MAIL_COLLECT_BLOCK_INVENTORY_FULL",
-            "your bags are full — make room and try again")
+            "your bags are full; make room and try again")
     end,
     client_refused = function()
         return label("MAIL_COLLECT_BLOCK_CLIENT_REFUSED", "the game refused this mail")
     end,
     action_blocked = function()
         return label("MAIL_COLLECT_BLOCK_ACTION_BLOCKED",
-            "the game blocked this action — it may not be allowed here")
+            "the game blocked this action; it may not be allowed here")
     end,
     action_forbidden = function()
         return label("MAIL_COLLECT_BLOCK_ACTION_FORBIDDEN",
@@ -2803,7 +2803,7 @@ end
 function BBB:MailCollectOutcomeText(outcome)
     if outcome == "requested" then
         return label("MAIL_COLLECT_OUTCOME_REQUESTED",
-            "collecting — the mailbox will answer in a moment")
+            "collecting; the mailbox will answer in a moment")
     elseif outcome == "taken" then
         return label("MAIL_COLLECT_OUTCOME_TAKEN", "the mail was collected")
     elseif outcome == "partial" then
@@ -2811,10 +2811,10 @@ function BBB:MailCollectOutcomeText(outcome)
             "part of that mail is still in your inbox")
     elseif outcome == "failed" then
         return label("MAIL_COLLECT_OUTCOME_FAILED",
-            "the mailbox did not hand that mail over — it is still there")
+            "the mailbox did not hand that mail over; it is still there")
     elseif outcome == "unknown" then
         return label("MAIL_COLLECT_OUTCOME_UNKNOWN",
-            "this client never said whether the mail was collected — check your mailbox")
+            "the game never said whether the mail was collected; check your mailbox")
     end
     return nil
 end
@@ -2827,7 +2827,7 @@ end
 --- so a sentence carrying either number was wrong on the other.
 function BBB:MailCollectCostText()
     return label("MAIL_COLLECT_COST",
-        "one press collects one whole mail — each mail is its own press")
+        "One press collects one whole mail.")
 end
 
 --- The sentence a payment-on-delivery confirmation carries beside its charge. The
@@ -2835,7 +2835,7 @@ end
 --- front of that same call — so this press, not a later prompt, is the purchase.
 function BBB:MailCollectPaysText()
     return label("MAIL_COLLECT_PAYS",
-        "this press pays the charge on delivery — there is no second prompt")
+        "This press pays the charge on delivery. There is no second prompt.")
 end
 
 -- ── The lane's state ────────────────────────────────────────────────────────

@@ -2471,7 +2471,7 @@ end
 local function batchLine(casts)
     local n = positiveInt(casts)
     if n == nil then return nil end
-    return BBB.FormatLabel("CRAFT_BATCH_SIZE", "this makes %d.", n)
+    return BBB.FormatLabel("CRAFT_BATCH_SIZE", "This press makes %d.", n)
 end
 
 -- ── The difference a stop draws ─────────────────────────────────────────────
@@ -2885,11 +2885,11 @@ function BBB:CraftSlashCommand(arg)
         local standing = self:CraftClearLatch()
         if standing then
             self:Print(label("CRAFT_LATCH_CLEARED",
-                "crafting is allowed again; the game had refused a craft call"
+                "Crafting is allowed again; the game had refused a craft call"
                 .. " this session."))
         else
             self:Print(label("CMD_CRAFT_LATCH_NONE",
-                "the craft family is not latched."))
+                "The craft family is not latched."))
         end
         return true
     end
@@ -2922,7 +2922,7 @@ function BBB:CraftSlashCommand(arg)
 
     local open = openProfession()
     if open == nil then
-        self:Print(label("CRAFT_PROFESSION_NOT_OPEN", "open a profession window first."))
+        self:Print(label("CRAFT_PROFESSION_NOT_OPEN", "Open a profession window first."))
     end
     if write == "none" or write == "craft" then
         self:Print(label("CRAFT_UNSUPPORTED_CLIENT",

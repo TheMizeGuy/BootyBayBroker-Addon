@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction House companion. Supported realms get tooltip prices in game. On WoW Forever, prices come from player scans made with this addon and the desktop helper.
 ## Author: mize
-## Version: 0.36.0
+## Version: 0.37.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick

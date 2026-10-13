@@ -161,15 +161,15 @@ local REASON_TEXT = {
     end,
     variant_unresolved = function()
         return label("AH_POST_BLOCK_VARIANT_UNRESOLVED",
-            "the game has not told us which version of that item this is yet")
+            "the game has not said yet which version of that item this is")
     end,
     cursor_stuck = function()
         return label("AH_POST_BLOCK_CURSOR_STUCK",
-            "your cursor is holding something — drop it first")
+            "your cursor is holding something; drop it first")
     end,
     staging_mismatch = function()
         return label("AH_POST_BLOCK_STAGING_MISMATCH",
-            "the auction house is holding something else — nothing was posted")
+            "the auction house is holding something else; nothing was posted")
     end,
     insufficient_funds = function()
         return label("AH_POST_BLOCK_INSUFFICIENT_FUNDS",
@@ -180,7 +180,7 @@ local REASON_TEXT = {
     end,
     action_blocked = function()
         return label("AH_POST_BLOCK_ACTION_BLOCKED",
-            "the game blocked this action — it may not be allowed here")
+            "the game blocked this action; it may not be allowed here")
     end,
     action_forbidden = function()
         return label("AH_POST_BLOCK_ACTION_FORBIDDEN",
@@ -188,7 +188,7 @@ local REASON_TEXT = {
     end,
     awaiting_client_confirmation = function()
         return label("AH_POST_BLOCK_AWAITING_CONFIRMATION",
-            "the game wants a second confirmation — click again to post")
+            "the game wants a second confirmation; click again to post")
     end,
 }
 
@@ -205,7 +205,7 @@ end
 --- under the price the player set is never right, so the row says why and waits.
 function BBB:AHPostSkipText()
     return label("AH_POST_SKIP_BELOW_MIN",
-        "the price this would post at is under your minimum")
+        "the price this would post at is under your min price")
 end
 
 --- The note a refusal carries when it stranded a split portion in the player's bags.
@@ -886,7 +886,7 @@ function BBB:AHPostPrepare(request)
     if itemId == PET_CAGE_ITEM_ID or itemKey.battlePetSpeciesID ~= nil then
         return refuse("adapter_unsupported", {
             sentence = label("AH_POST_BLOCK_CAGED_PET",
-                "caged pets are not supported yet — post them by hand"),
+                "caged pets are not supported yet; post them by hand"),
         })
     end
 
@@ -1108,8 +1108,8 @@ local function warningRecordExtras()
         warning = true,
         warningText = type(text) == "string" and text or nil,
         sentence = label("AH_POST_BLOCK_CLIENT_WARNING",
-            "the auction house warned about posting right now, so nothing was posted"
-            .. " — post it in the auction house's own window to accept the warning"),
+            "the auction house warned about posting right now, so nothing was posted;"
+            .. " post it in the auction house's own window to accept the warning"),
     }
 end
 
@@ -1723,11 +1723,11 @@ local DEFER_TEXT = {
     end,
     scan_running = function()
         return label("AH_POST_DEFER_SCAN_RUNNING",
-            "a market scan is running — it finishes first")
+            "a market scan is running; it finishes first")
     end,
     budget_spent = function()
         return label("AH_POST_DEFER_BUDGET_SPENT",
-            "this visit's searches are spent — close and reopen the auction house")
+            "this visit's searches are spent; close and reopen the auction house")
     end,
     price_stale = function()
         return label("AH_POST_DEFER_PRICE_STALE", "re-checking the price")
@@ -1738,7 +1738,7 @@ local DEFER_TEXT = {
     end,
     needs_price = function()
         return label("AH_POST_DEFER_NEEDS_PRICE",
-            "nothing prices this item yet — type the price you want")
+            "Nothing prices this item yet. Type the price you want.")
     end,
 }
 
@@ -1754,13 +1754,13 @@ end
 --- The sentence for an outcome the observation window closed on.
 function BBB:AHPostOutcomeText(outcome)
     if outcome == "confirmed" then
-        return label("AH_POST_OUTCOME_CONFIRMED", "listed")
+        return label("AH_POST_OUTCOME_CONFIRMED", "Listed")
     elseif outcome == "failed" then
         return label("AH_POST_OUTCOME_FAILED",
-            "the game refused the post — nothing was listed")
+            "the game refused the post; nothing was listed")
     elseif outcome == "unknown" then
         return label("AH_POST_OUTCOME_UNKNOWN",
-            "we could not confirm — check your auctions")
+            "the post could not be confirmed; check your auctions")
     end
     return nil
 end
@@ -1797,7 +1797,7 @@ end
 -- not name: an undercut against a read that cannot support it.
 local function lowestUnknownText()
     return label("AH_POST_BLOCK_LOWEST_UNKNOWN",
-        "the whole market could not be read — nothing was undercut")
+        "the whole market could not be read; nothing was undercut")
 end
 
 -- The choke's own words, which the queue renders VERBATIM rather than folding into
@@ -1811,15 +1811,15 @@ local ROW_TEXT = {
     end,
     schema_unsupported = function()
         return label("AH_POST_ROW_SCHEMA_UNSUPPORTED",
-            "this task list is newer than this addon — update it")
+            "this task list is newer than this addon; update it")
     end,
     revalidation_diff = function()
         return label("AH_POST_ROW_REVALIDATION_DIFF",
-            "something changed — check the difference before posting")
+            "something changed; check the difference before posting")
     end,
     throttled = function()
         return label("AH_POST_ROW_THROTTLED",
-            "the auction house is busy — try again in a moment")
+            "the auction house is busy; try again in a moment")
     end,
     cap_exceeded = function()
         return label("AH_POST_ROW_CAP_EXCEEDED",
@@ -1827,7 +1827,7 @@ local ROW_TEXT = {
     end,
     -- A task-list row that has listed all its task asked for this visit (done).
     task_listed = function()
-        return label("AH_POST_ROW_TASK_LISTED", "listed in full — nothing left to post")
+        return label("AH_POST_ROW_TASK_LISTED", "listed in full; nothing left to post")
     end,
 }
 
@@ -2858,15 +2858,15 @@ end
 local DEFAULT_REFUSAL_TEXT = {
     invalid = function()
         return label("AUC_DEFAULT_REFUSED_INVALID",
-            "that is not a value this setting takes — nothing was changed")
+            "That is not a value this setting takes. Nothing was changed.")
     end,
     order = function()
         return label("AUC_DEFAULT_REFUSED_ORDER",
-            "the lowest price has to stay at or under the highest — nothing was changed")
+            "Your min price has to stay at or under your max price. Nothing was changed.")
     end,
     unreadable = function()
         return label("AUC_DEFAULT_REFUSED_UNREADABLE",
-            "your auctioning settings could not be read — nothing was changed")
+            "Your auctioning settings could not be read. Nothing was changed.")
     end,
 }
 
@@ -3546,7 +3546,7 @@ function BBB:AHPostSyncLocalRows()
                 if group.kind == "pet" then
                     setState(self, row, "blocked", "adapter_unsupported")
                     row.sentence = label("AH_POST_BLOCK_CAGED_PET",
-                        "caged pets are not supported yet — post them by hand")
+                        "caged pets are not supported yet; post them by hand")
                 elseif group.kind == "unresolved" then
                     setState(self, row, "blocked", "variant_unresolved")
                 else
@@ -3617,14 +3617,14 @@ function BBB:AHPostSetTerms(taskUid, terms)
     local row = rowsByUid[taskUid]
     if not row or not isLocalUid(taskUid) or row.kind ~= nil then
         return nil, "not_local", label("AUC_TERMS_REFUSED_NOT_LOCAL",
-            "only an item from your bags takes your own price")
+            "Only an item from your bags takes your own price.")
     end
     if type(terms) ~= "table" then
         return nil, "invalid", DEFAULT_REFUSAL_TEXT.invalid()
     end
     if attempt ~= nil and not attempt.done and attempt.taskUid == taskUid then
         return nil, "in_flight", label("AUC_TERMS_REFUSED_IN_FLIGHT",
-            "a post of this item is still being confirmed — wait for it first")
+            "A post of this item is still being confirmed. Wait for it first.")
     end
     local current = localTerms[row.identity] or {}
     local nextTerms = {}
@@ -3640,7 +3640,7 @@ function BBB:AHPostSetTerms(taskUid, terms)
         if grain > 1 then copper = math.floor(copper / grain) * grain end
         if copper < 1 then
             return nil, "too_low", label("AUC_TERMS_REFUSED_TOO_LOW",
-                "this auction house takes whole silver — type at least 1 silver")
+                "This auction house takes whole silver. Type at least 1 silver.")
         end
         nextTerms.unitCopper = copper
     end
@@ -3772,7 +3772,7 @@ end
 -- The sentence a bag row says when the reading behind it could not be taken.
 local function unreadText()
     return label("AUC_NEEDS_PRICE_UNREAD",
-        "no listings could be read for this item yet — type the price you want")
+        "No listings could be read for this item yet. Type the price you want.")
 end
 
 -- What decided a live figure: the player's own price (`fixed`), the competing lowest
@@ -4266,7 +4266,7 @@ function BBB:AHPostQueueBuild(opts)
     -- EXCEPT WHAT THE PLAN'S ROWS LISTED THIS VISIT. The re-read tells a post that
     -- went through by the bags, and bags that hold more of the item say nothing about
     -- a task's own share: a task listed in full, re-minted with nothing listed, armed
-    -- again for its whole quantity ("Check live prices" beside a finished task listed
+    -- again for its whole quantity ("Price all items" beside a finished task listed
     -- it twice). A post the client refused already gave its count back
     -- (settleAttempt), so what carries is what went out. Only a task at the same
     -- revision carries it: a revised task is a new ask.
@@ -4274,7 +4274,7 @@ function BBB:AHPostQueueBuild(opts)
     -- AND THE CAP ITS POSTS STILL HOLD (capLeft), at any revision: those listings are
     -- on the auction house whatever the task now asks, and a row minted without them
     -- measured its cap against a read that had not counted them yet — three stacks
-    -- listed beside eight by hand under a cap of twenty-four when "Check live prices"
+    -- listed beside eight by hand under a cap of twenty-four when "Price all items"
     -- came between two fast presses.
     local listed = {}
     for _, row in ipairs(queue) do
@@ -4363,7 +4363,7 @@ function BBB:AHPostRowGates(row)
     if row.itemId == PET_CAGE_ITEM_ID or action.itemKey.battlePetSpeciesID ~= nil then
         setState(self, row, "blocked", "adapter_unsupported")
         row.sentence = label("AH_POST_BLOCK_CAGED_PET",
-            "caged pets are not supported yet — post them by hand")
+            "caged pets are not supported yet; post them by hand")
         return false
     end
 

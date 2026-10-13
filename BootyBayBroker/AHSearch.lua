@@ -632,19 +632,19 @@ end
 function BBB:AHSearchRefusalText(reason)
     if reason == "item_info_unavailable" then
         return BBB.LocaleLabel("AH_SEARCH_ITEM_INFO_UNAVAILABLE",
-            "the game has not loaded this item yet — try again in a moment")
+            "the game has not loaded this item yet; try again in a moment")
     elseif reason == "item_key_ambiguous" then
         return BBB.LocaleLabel("AH_SEARCH_ITEM_KEY_AMBIGUOUS",
-            "this item has variants the auction house search cannot tell apart"
-            .. " — not supported yet")
+            "the auction house search cannot tell this item's"
+            .. " variants apart; use the auction house window")
     elseif reason == "search_shape_unverified" then
         return BBB.LocaleLabel("AH_SEARCH_SHAPE_UNVERIFIED",
-            "the auction house answered in a way this addon has not seen before"
-            .. " — use the auction house's own search")
+            "the auction house answered in a way this addon has not"
+            .. " seen before; use the auction house's own search")
     elseif reason == "name_too_long_for_search" then
         return BBB.LocaleLabel("AH_SEARCH_NAME_TOO_LONG",
-            "this item's name is too long to search for from here"
-            .. " — try the auction house's own search")
+            "this item's name is too long to search for from"
+            .. " here; try the auction house's own search")
     elseif reason == "own_auction_only" then
         return BBB.LocaleLabel("AH_SEARCH_OWN_ONLY",
             "every listing for this item is your own")
@@ -694,16 +694,16 @@ function BBB:AHSearchOutcomeText(result)
     local bidOnly = tonumber(result.bidOnlyCount) or 0
     if bidOnly == 1 then
         return BBB.FormatLabel("AH_SEARCH_SOLD_OUT_BID_ONLY_ONE",
-            "nothing at or below your cap (%d bid-only listing not shown — guided"
-            .. " buying buys at buyout)", bidOnly)
+            "nothing at or below your max price (%d bid-only"
+            .. " listing not shown; guided buying buys at buyout)", bidOnly)
     end
     if bidOnly > 0 then
         return BBB.FormatLabel("AH_SEARCH_SOLD_OUT_BID_ONLY",
-            "nothing at or below your cap (%d bid-only listings not shown — guided"
-            .. " buying buys at buyout)", bidOnly)
+            "nothing at or below your max price (%d bid-only"
+            .. " listings not shown; guided buying buys at buyout)", bidOnly)
     end
     return BBB.LocaleLabel("AH_SEARCH_SOLD_OUT",
-        "nothing at or below your cap right now")
+        "nothing at or below your max price right now")
 end
 
 -- ── Session state ───────────────────────────────────────────────────────────

@@ -127,6 +127,15 @@ UI.DOCK_TOGGLE_LEVEL_LIFT = 2
 UI.DOCK_TITLE_BAR = 26
 -- The breathing room between the panel's own edge (or its inset's) and our content.
 UI.DOCK_BODY_PAD = 12
+-- The legacy well's inset. Inside the shipped panel's 736 x 332 well the dock is ONE
+-- ground with the tab row and the selected pane on it, every edge one `lg` step in, so
+-- no word, list or press of ours stands on the line it sits inside (the well used to
+-- put the status text and the surfaces' first rows on its 1-unit border).
+UI.DOCK_WELL_INSET = 12
+-- The room between the tab row's rule and the pane under it, on the companion mount
+-- (the embedded well keeps its own inset there, so its panes and the status view's
+-- inset cells start on one line).
+UI.DOCK_NAV_GAP = 8
 -- What a section is worth when it cannot say. Every surface in this dock is an empty
 -- state until its own story lands, and `UI.StateView` draws a glyph, a title and a
 -- sentence — four theme rows plus the padding it sits in.
@@ -165,6 +174,12 @@ local TEXT = {
     -- noun the player reads as a place; the key is named for where the button puts
     -- the lists rather than for the word on it.
     toggle = function() return label("UI_DOCK_IN_AH", "BootyBayBroker") end,
+    -- The same toggle on the LEGACY row, where the player kept a separate window: that
+    -- row already ends in our own "BootyBay" tab (AuctionTab.lua's status panel), and
+    -- a "BootyBayBroker" tab flush beside it was two tabs of one name opening two
+    -- different things (final review hosts-5). There it is named for what it opens,
+    -- still a noun the player reads as a place.
+    toggleLegacy = function() return label("UI_DOCK_IN_AH_LEGACY", "Buying and selling") end,
 }
 
 -- The (key, fallback) pairs the widget catalog needs, because `UI.Button` captions
@@ -181,6 +196,7 @@ local CAPTION = {
     auctioning = { "UI_DOCK_TAB_AUCTIONING", "Auctioning" },
     cancel = { "UI_DOCK_TAB_CANCEL", "Cancel scan" },
     toggle = { "UI_DOCK_IN_AH", "BootyBayBroker" },
+    toggleLegacy = { "UI_DOCK_IN_AH_LEGACY", "Buying and selling" },
 }
 
 -- The one door onto that vocabulary, published so a sibling surface reads the same
@@ -476,26 +492,39 @@ local SCAN_TEXT = {
     end,
     now = function() return label("UI_DOCK_SCAN_NOW", "Scan now") end,
     tip = function()
-        return label("UI_DOCK_SCAN_TIP", "asks this auction house for every listing"
-            .. " at once. leave the window open until it finishes.")
+        return label("UI_DOCK_SCAN_TIP", "Asks this auction house for every listing"
+            .. " at once. Leave the window open until it finishes.")
     end,
-    -- The flush rule, in the one voice every save-now surface uses (Core's
-    -- `BBB:SyncHintText`, the tail of the chat capture line). It names the reload and
-    -- not where a scan goes after it (owner 2026-09-25), and on an install running
-    -- without the desktop app it names no sync at all: Core answers the standalone
-    -- sentence there, so this line follows it with no branch of its own.
+    -- The flush rule, said only once there is a scan to keep (`scanCaptured`), beside
+    -- the press that does it: the game writes an addon's saved data at a reload or a
+    -- logout, and a crash before either loses the sweep. It names neither a sync nor
+    -- where a scan goes after it (owner 2026-09-25), so it is the same sentence on an
+    -- install the desktop app manages and on one running without it.
     hint = function()
-        local text = ask("SyncHintText")
-        if type(text) == "string" then return text end
-        return label("SCANMSG_SYNC_HINT", "/reload or log out to sync.")
+        return label("UI_DOCK_SCAN_SAVE_HINT",
+            "This scan is saved when you reload or log out.")
+    end,
+    -- The press beside that sentence, and its hover: `BBB:RequestSync`, the legacy
+    -- panel's own Sync now, which reloads the interface from the player's own click.
+    save = function() return label("UI_DOCK_SCAN_SAVE", "Save now") end,
+    saveTip = function()
+        return label("UI_DOCK_SCAN_SAVE_TIP",
+            "Reloads your interface to save this scan now.")
+    end,
+    -- What a scan does for the player on Forever, where the window it opens does not
+    -- close: the scan-fresh source prices the tooltip and the bag line on this realm
+    -- at once. No window, no figure and no site: a promise about the next scan.
+    rewardForever = function()
+        return label("UI_DOCK_SCAN_REWARD_FOREVER",
+            "A finished scan prices your item tooltips and bags on this realm.")
     end,
     -- THE LANE'S OWN SENTENCE for the allowance window, with the minutes filled in: it
     -- is what `/bbb scan` prints in the same state, and one state gets one wording.
     wait = function()
         local wait = replicateWait()
         if wait == nil then return nil end
-        return BBB.FormatLabel("SCANMSG_REPLICATE_WAIT", "the auction house allows one"
-            .. " whole-market scan every 15 minutes — the next is available in %d min.",
+        return BBB.FormatLabel("SCANMSG_REPLICATE_WAIT", "The auction house allows one whole-market scan every"
+            .. " 15 minutes. The next is available in %d min.",
             waitMinutes(wait))
     end,
     -- The FINITE window a scan earns off Forever, in the legacy panel's own words
@@ -503,29 +532,56 @@ local SCAN_TEXT = {
     -- lanes: the Classic grant and the scan-fresh window both close after hours.
     reward = function()
         return label("AH_TAB_SCAN_REWARD",
-            "a completed scan opens item-tooltip prices on this realm for a few hours")
+            "A completed scan opens item-tooltip prices on this realm for a few hours.")
     end,
     -- The greyed button's reason inside the allowance window: the RULE, without the
     -- minutes, because a hover reason is resolved when the player hovers and the line
     -- above the button already carries the number that moves.
     waitReason = function()
         return label("UI_DOCK_SCAN_WAIT_REASON",
-            "the auction house allows one whole-market scan every 15 minutes.")
+            "The auction house allows one whole-market scan every 15 minutes.")
     end,
 }
 
 local SCAN_PAIR = {
     now = { "UI_DOCK_SCAN_NOW", "Scan now" },
-    tip = { "UI_DOCK_SCAN_TIP", "asks this auction house for every listing"
-        .. " at once. leave the window open until it finishes." },
+    tip = { "UI_DOCK_SCAN_TIP", "Asks this auction house for every listing"
+        .. " at once. Leave the window open until it finishes." },
     waitReason = { "UI_DOCK_SCAN_WAIT_REASON",
-        "the auction house allows one whole-market scan every 15 minutes." },
+        "The auction house allows one whole-market scan every 15 minutes." },
+    save = { "UI_DOCK_SCAN_SAVE", "Save now" },
+    saveTip = { "UI_DOCK_SCAN_SAVE_TIP", "Reloads your interface to save this scan now." },
+}
+
+-- The section's state line: a title in the player's words over the lane's own
+-- sentence, and a glyph in the title's tone (state is never carried by hue alone).
+-- One resolver per title, the literal key beside its fallback where the locale
+-- scanner reads it; `scanVerdict` hands back the one that applies.
+local SCAN_STATE = {
+    ready = function() return label("UI_DOCK_SCAN_STATE_READY", "Ready to scan") end,
+    running = function() return label("UI_DOCK_SCAN_STATE_RUNNING", "Scanning") end,
+    waiting = function() return label("UI_DOCK_SCAN_STATE_WAITING", "Waiting to scan") end,
+    done = function() return label("UI_DOCK_SCAN_DONE", "Scan complete") end,
+    partial = function()
+        return label("UI_DOCK_SCAN_STATE_PARTIAL", "Scan incomplete")
+    end,
+    stopped = function() return label("UI_DOCK_SCAN_STATE_STOPPED", "Scan stopped") end,
+    unavailable = function()
+        return label("UI_DOCK_SCAN_STATE_UNAVAILABLE", "Scans are not available here")
+    end,
+    off = function() return label("UI_DOCK_SCAN_STATE_OFF", "Scans are off") end,
+    setup = function()
+        return label("UI_DOCK_SCAN_STATE_SETUP", "Waiting for the desktop app")
+    end,
+    neutral = function()
+        return label("UI_DOCK_SCAN_STATE_NEUTRAL", "Neutral auction house")
+    end,
 }
 
 -- The scan section's vocabulary by id, published for the caption pin and for any
 -- sibling surface that has to say the same words.
 function UI.ScanSurfaceText(id)
-    local resolver = SCAN_TEXT[id]
+    local resolver = SCAN_TEXT[id] or SCAN_STATE[id]
     if type(resolver) ~= "function" then return nil end
     local ok, text = pcall(resolver)
     if not ok or type(text) ~= "string" then return nil end
@@ -539,12 +595,14 @@ end
 -- greyed button and `/bbb scan` cannot come to disagree about why.
 --
 -- Returns nil when the lane is open, and otherwise the (key, fallback) pair naming the
--- refusal.
+-- refusal and the state title it goes under: a limit of the game version reads as a
+-- fact (`unavailable`, muted), a closed lane the player can reopen as a warning.
 local function scanLaneShut()
     local region = ask("GetUploadRegionKey")
     if not region or ask("IsScanUploadSupported", region) ~= true then
         return "STATUS_SCAN_UNSUPPORTED",
-            "auction scan sharing is not available for this game version or region"
+            "Auction scan sharing is not available for this game version or region",
+            "unavailable"
     end
     if ask("ScanSweepAllowed", region) ~= true then
         -- WHICH closed state, as `Core.lua`'s `ScanStatusText` asks it: an AppData.lua
@@ -554,12 +612,14 @@ local function scanLaneShut()
         -- written to is standalone, and the seam above has already opened its lane.
         if ask("CollectionPolicyUnwritten") == true then
             return "STATUS_POLICY_UNWRITTEN",
-                "the desktop app has not written its settings to this install yet (an addon"
-                    .. " manager may have replaced AppData.lua) — /reload after the app's next sync"
+                "The desktop app has not written its settings to this install yet (an addon manager"
+                    .. " may have replaced AppData.lua); /reload after the desktop app's next sync",
+                "setup"
         end
         return "STATUS_SCAN_SHARING_OFF",
-            "auction scans are not collected — open the BootyBayBroker desktop app and"
-                .. " follow its prompts, then /reload"
+            "Auction scans are not collected; open the BootyBayBroker"
+                .. " desktop app and follow its prompts, then /reload",
+            "off"
     end
     return nil
 end
@@ -576,8 +636,8 @@ end
 
 -- The scanner's refusal sentence at a neutral house, the one `/bbb scan` prints there.
 local function neutralText()
-    return label("SCANMSG_NEUTRAL_HOUSE", "this is a neutral auction house, a market of"
-        .. " its own that this addon does not scan — use your faction's auction house.")
+    return label("SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of its own that this"
+        .. " addon does not scan. Use your faction's auction house.")
 end
 
 -- The server-clock instant THIS visit began, stamped at the dock's show edge
@@ -586,6 +646,10 @@ end
 -- this visit's record, so a visit in flight at the edge moves the stamp back to its
 -- own start: that record is this visit's, whichever second the two reads landed in.
 local visitSince = nil
+-- The first such instant of the SESSION. The lane's record outlives a reload, so a
+-- verdict reached inside the allowance window may belong to a sweep the last session
+-- already wrote out at its reload; only one this session reached is still unsaved.
+local sessionSince = nil
 
 local function markVisit()
     local now = tonumber(ask("ServerNow"))
@@ -595,6 +659,7 @@ local function markVisit()
         if started ~= nil and (now == nil or started < now) then now = started end
     end
     visitSince = now
+    if sessionSince == nil then sessionSince = now end
 end
 
 -- Is the lane's last verdict this house's to show? `scanner.lastVisit` is account-wide
@@ -606,19 +671,81 @@ end
 -- market's freshest reading: reached during this visit, or inside the allowance window
 -- where the lane asks for nothing new (the rule `Scanner.lua`'s OnAuctionHouseShow
 -- keeps for the legacy verdict).
-local function verdictIsThisVisits(last)
+local function recordIsThisHouses(last)
     if type(last) ~= "table" then return false end
     local region = ask("GetUploadRegionKey")
     local realm = ask("GetRealmKey")
     if type(region) ~= "string" or type(realm) ~= "string" then return false end
-    if last.key ~= region .. "/" .. realm then return false end
+    return last.key == region .. "/" .. realm
+end
+
+local function verdictIsThisVisits(last)
+    if not recordIsThisHouses(last) then return false end
     local started = tonumber(last.visitStartedAt)
     if started ~= nil and visitSince ~= nil and started >= visitSince then return true end
     return replicateWait() ~= nil
 end
 
--- The phase, as one sentence: what this auction house is doing for the player RIGHT
--- NOW, or what it last did.
+-- Was the sweep this section would tell the player to save reached THIS session, at
+-- this house, and did it bank rows? Only then is there something a reload writes out,
+-- so only then does the save sentence (and its press) show: a first visit, a shut lane
+-- and a neutral house have nothing to save, and "reload or log out to sync" under "no
+-- scan saved for this auction house yet" was a sentence about nothing. The lane's
+-- record has no `stored` field, so "captured" is read off its own three: the stop
+-- reason, the rows banked, and when the visit began.
+local CAPTURED = {
+    ["replicate-complete"] = true, ["replicate-unresolved"] = true,
+    ["replicate-row-cap"] = true,
+}
+
+-- NOT `verdictIsThisVisits`, and the difference is the session: that rule decides what
+-- the STATE LINE may claim (this visit's verdict, or the allowance window's), and a
+-- verdict 20 minutes old is no longer this visit's. But the sweep it settled is still
+-- unwritten until a reload, so the save sentence and its press stay up on every later
+-- visit to this house in the same session: the player who scans, closes the auction
+-- house and comes back is the commonest path on Forever.
+local function scanCaptured()
+    local last = ask("ReplicateLastVisit")
+    if not recordIsThisHouses(last) or not CAPTURED[last.stopReason] then return false end
+    if (tonumber(last.rowsBanked) or 0) <= 0 then return false end
+    local started = tonumber(last.visitStartedAt)
+    if started == nil or sessionSince == nil then return false end
+    return started >= sessionSince
+end
+
+-- Did THIS visit settle on a sweep (the state line's own reading)? Then the section is
+-- reporting a result, and the promise of what a scan earns stands down under it, as
+-- the legacy panel's reward line shows only while idle.
+local function settledThisVisit()
+    local last = ask("ReplicateLastVisit")
+    return verdictIsThisVisits(last) and CAPTURED[last.stopReason] == true
+end
+
+-- Is the player in combat? `BBB:RequestSync` refuses a reload there and prints its
+-- refusal to chat, behind the auction house window, so Save now greys instead.
+--
+-- THE EDGE FIRST, then the lockdown. The client fires PLAYER_REGEN_DISABLED BEFORE
+-- InCombatLockdown answers true, so the repaint `watchCombat` runs inside that handler
+-- read "not fighting" off the lockdown alone and left Save now live for the fight: the
+-- section does not tick, and nothing else repainted it until the fight was over.
+-- `fighting` is the edge the combat watch heard (Window.lua's `combat.fighting` keeps
+-- the same one for the same reason); the lockdown still answers for a fight that began
+-- before the watch was built.
+local fighting = false
+
+local function inCombat()
+    if fighting then return true end
+    local f = _G.InCombatLockdown
+    if type(f) ~= "function" then return false end
+    local ok, locked = pcall(f)
+    return (ok and locked) and true or false
+end
+
+-- The state line, as three answers: the lane's own sentence for what this auction
+-- house is doing for the player RIGHT NOW (or what it last did), the tone of the glyph
+-- in front of it, and the title it goes under. The sentence may be nil where the title
+-- already says it all ("Scan complete") or where another row carries the detail (the
+-- allowance countdown).
 --
 -- A LADDER rather than a lookup table, and the reason is mechanical rather than
 -- stylistic: `test_locales` scans the shipped sources for a resolver call whose
@@ -629,10 +756,15 @@ end
 --
 -- An outcome this ladder does not know falls to the idle sentence rather than being
 -- narrated by a guess, which is the posture every other verdict reader in this
--- program keeps.
-local function scanPhaseText()
-    local shutKey, shutFallback = scanLaneShut()
-    if shutKey then return label(shutKey, shutFallback) end
+-- program keeps. The tones follow the panel's register: a limit of the game or of the
+-- house is muted (a fact, not a fault), a state the player can clear or wait out is a
+-- warning, and danger is kept for a scan the game refused or abandoned.
+local function scanVerdict()
+    local shutKey, shutFallback, shutRung = scanLaneShut()
+    if shutKey then
+        local tone = shutRung == "unavailable" and "muted" or "warn"
+        return label(shutKey, shutFallback), tone, SCAN_STATE[shutRung] or SCAN_STATE.off
+    end
     local live = ask("ReplicateScanState")
     if type(live) == "table" then
         if live.read then
@@ -640,154 +772,209 @@ local function scanPhaseText()
             -- listings" is grouped and pluralised here exactly as it is in chat.
             local total = BBB.ListingPhrase and BBB:ListingPhrase(live.listingsSeen)
             if total then
-                return BBB.FormatLabel("UI_DOCK_SCAN_READING", "read %s of %s",
-                    tostring(live.rows), total)
+                return BBB.FormatLabel("UI_DOCK_SCAN_READING", "Read %s of %s.",
+                    tostring(live.rows), total), "info", SCAN_STATE.running
             end
-            return label("UI_DOCK_SCAN_ASKED", "waiting for the auction house to answer")
+            return label("UI_DOCK_SCAN_ASKED", "Waiting for the auction house to answer."),
+                "info", SCAN_STATE.running
         end
         if live.waitingForThrottle then
             return label("UI_DOCK_SCAN_WAITING",
-                "waiting for the auction house to allow a scan")
+                "The auction house has not allowed a scan yet."), "warn", SCAN_STATE.waiting
         end
-        return label("UI_DOCK_SCAN_ASKED", "waiting for the auction house to answer")
+        return label("UI_DOCK_SCAN_ASKED", "Waiting for the auction house to answer."),
+            "info", SCAN_STATE.running
     end
     -- AHEAD OF THE LAST VERDICT: that verdict belongs to another house the player
     -- visited, and the question at a neutral auctioneer is why nothing runs HERE.
-    if neutralHouse() then return neutralText() end
+    if neutralHouse() then return neutralText(), "muted", SCAN_STATE.neutral end
     local last = ask("ReplicateLastVisit")
     local reason = verdictIsThisVisits(last) and last.stopReason or nil
     if reason == "replicate-complete" then
-        return label("UI_DOCK_SCAN_DONE", "scan complete")
+        -- The title is the whole verdict; the saved line under it carries the count.
+        return nil, "ok", SCAN_STATE.done
     elseif reason == "replicate-refused" then
         return label("UI_DOCK_SCAN_REFUSED",
-            "the game refused the scan request — try /reload")
+            "The game refused the scan request. Try again after a reload."),
+            "danger", SCAN_STATE.stopped
     elseif reason == "no-replicate-api" then
         return label("UI_DOCK_SCAN_NO_API",
-            "this version of WoW does not provide the auction-house scan call")
+            "This version of WoW does not provide the auction house scan call."),
+            "muted", SCAN_STATE.unavailable
     elseif reason == "replicate-timeout" then
         -- THE SAME SENTENCE THE LANE PRINTS. `ReplicateScan.lua` prints this one to a
         -- player who asked for the scan; the section shows it to one who did not, and
         -- a second wording would be two accounts of one visit. It is also the only
         -- verdict here that carries an instruction, because it is the only one whose
         -- retry has to wait for the throttle allowance.
-        return label("SCANMSG_ANSWER_TIMEOUT", "the auction house sent no listing"
-            .. " within two minutes, so the scan was cancelled. try again in a few"
-            .. " minutes.")
+        return label("SCANMSG_ANSWER_TIMEOUT", "The auction house sent no listing within"
+            .. " two minutes, so the scan was"
+            .. " cancelled. Try again in a few minutes."), "danger", SCAN_STATE.stopped
     elseif reason == "throttle-dropped" then
         return label("UI_DOCK_SCAN_DROPPED",
-            "the auction house dropped the request — try again in a few minutes")
+            "The auction house dropped the request. Try again in a few minutes."),
+            "warn", SCAN_STATE.stopped
     elseif reason == "replicate-unresolved" then
-        return label("UI_DOCK_SCAN_PARTIAL",
-            "scan incomplete: the game could not read some listings")
+        return label("UI_DOCK_SCAN_PARTIAL", "The game could not read some listings."),
+            "warn", SCAN_STATE.partial
     elseif reason == "replicate-row-cap" then
         -- A DIFFERENT PARTIAL from the one above, and the difference is whose limit
         -- stopped it: the client answered for every listing, and the addon's own
         -- export ceiling refused the rest (40,000 rows off Forever, 120,000 on it).
         -- Said plainly because the player can do nothing about it — there is no "try
-        -- again" that fits a market larger than one scan holds — and it LEADS with the
-        -- word, so a capped scan is never read as a whole one.
+        -- again" that fits a market larger than one scan holds — under the title that
+        -- calls it incomplete, so a capped scan is never read as a whole one.
         return label("UI_DOCK_SCAN_CAPPED",
-            "scan incomplete: stopped at this addon's listing limit — the auction house"
-            .. " holds more than one scan can save")
+            "Stopped at this addon's listing limit. The auction house holds more than"
+            .. " one scan can save."), "warn", SCAN_STATE.partial
     end
     -- Nothing to report and nothing to press: inside the allowance window the lane
-    -- will not ask, so the prompt to press would contradict the greyed button under it.
-    if replicateWait() ~= nil then
-        return label("UI_DOCK_SCAN_WAITING", "waiting for the auction house to allow a scan")
-    end
-    return label("UI_DOCK_SCAN_IDLE", "press Scan now to read this auction house")
+    -- will not ask, so the prompt to press would contradict the greyed button. The
+    -- countdown row under the title carries the minutes.
+    if replicateWait() ~= nil then return nil, "warn", SCAN_STATE.waiting end
+    return label("UI_DOCK_SCAN_IDLE", "Press Scan now to read every listing in this"
+        .. " auction house."), "info", SCAN_STATE.ready
 end
 
--- The saved scan, which is a different question from the phase above: the phase is
--- about this visit, this is about what is on disk for the helper to upload. Both
+-- The last scan this house banked, which is a different question from the state
+-- above: the state is about this visit, this is about the sweep the store holds. Both
 -- figures come off ONE envelope (`GetLastScanAt` and `GetLastScanRows` are twins over
 -- the same fail-closed key), so the line cannot pair one realm's clock with another's
--- count.
+-- count. NOT "saved": the store reaches disk at the next reload, and the save sentence
+-- under this line (with Save now beside it) is the one place this section says when,
+-- so calling the banked sweep "saved" here contradicted it one row down.
 local function scanLastText()
     local at = ask("GetLastScanAt")
     local rows = ask("GetLastScanRows")
     if at == nil or rows == nil then
         return label("UI_DOCK_SCAN_LAST_NEVER",
-            "no scan saved for this auction house yet")
+            "No finished scan of this auction house yet.")
     end
     local age = ask("ScanAgeText", at)
     local phrase = BBB.ListingPhrase and BBB:ListingPhrase(rows)
     if type(age) ~= "string" or not phrase then
         return label("UI_DOCK_SCAN_LAST_NEVER",
-            "no scan saved for this auction house yet")
+            "No finished scan of this auction house yet.")
     end
-    return BBB.FormatLabel("UI_DOCK_SCAN_LAST", "last saved scan: %s, %s", age, phrase)
+    return BBB.FormatLabel("UI_DOCK_SCAN_LAST", "Last scan: %s, %s", age, phrase)
 end
 
--- Two cells stand down whenever they have nothing true to say: `scanWait`, the
--- allowance countdown, outside the window, and `scanReward`, the finite window a scan
--- earns, on Forever (whose prices do not expire) and wherever no scan can run. A hidden
--- cell takes no row and no gap (`stackScan`).
-local SCAN_CELLS = { "scanTitle", "scanNow", "scanPhase", "scanWait", "scanLast",
-    "scanReward", "scanHint" }
+-- ── The section's layout: one heading, one state line, the facts, one foot ──
+--
+-- The other tabs of this dock open on a heading row where they carry one (a heading
+-- at the head step, with a meta line on the right: Auctioning's "My auctions",
+-- Cancel's count), a list or a pane, and a bar whose primary press is right-aligned at
+-- the foot; this section had none of that: its cells were inset 8 units further than every
+-- other tab's, its one press sat alone at the top-left over 220 units of nothing, and
+-- one-line cells were floored to a 20-unit row so the gaps alternated 8 and 16. It now
+-- keeps the same frame: the heading, then a STATE LINE (a glyph in the state's tone,
+-- a title in the player's words, and the lane's own sentence under it), the progress
+-- bar while the read is counted, the facts, and the foot.
+--
+-- Each row in stacking order, with the gap it is owed from the row above it (a theme
+-- spacing token) and whether it hangs under the state title's indent. A row that is
+-- hidden takes no room and no gap. The foot row is the Scan now press, right-aligned;
+-- Save now, when there is a scan to save, stands to its left on the same row.
+local SCAN_ROWS = {
+    { key = "scanTitle", gap = nil },
+    { key = "scanState", gap = "md" },
+    { key = "scanPhase", gap = "xs", indent = true, font = "small" },
+    { key = "scanBar", gap = "sm", indent = true },
+    { key = "scanWait", gap = "sm", indent = true, font = "small" },
+    { key = "scanLast", gap = "lg", font = "small" },
+    { key = "scanReward", gap = "xs", font = "small" },
+    -- The save sentence is a note about the facts above, not one of them: a step of
+    -- its own, so a wrapped saved-scan line and it never read as one paragraph.
+    { key = "scanHint", gap = "md", font = "small" },
+    { key = "scanNow", gap = "lg", foot = true },
+}
 
--- The width a cell in this section actually gets. The dock is 380 wide, the chrome
--- keeps a body padding on both sides and this section keeps its own inset on both
--- sides — so the line is 380 less BOTH, and the reading that took only the section's
--- inset off over-stated it by the whole of the chrome. A wrap width that is too wide
--- is not a cosmetic error: the client folds the paragraph at the REAL width and draws
--- the extra line through the row beneath it.
-local function scanCellWidth(pad)
-    return UI.DOCK_COMPANION_WIDTH - (UI.DOCK_BODY_PAD * 2) - (pad * 2)
+-- The section's width: the compact column the chrome leaves (the companion less its
+-- body padding on both sides). Every cell takes all of it; the dock's own padding is
+-- the only inset, so the left edge does not move when the player changes tab.
+local function scanCellWidth()
+    return UI.DOCK_COMPACT_CONTENT_WIDTH
 end
 
--- One cell's height, and the two readings it can come from. A LABEL is measured —
--- three of the five wrap and no constant in this file knows how many lines the client
--- will fold a sentence into. A BUTTON is its own frame's height, because a Blizzard
--- template's art decides that and its caption never wraps.
-local function scanCellHeight(cell, row)
-    local height = row
-    if cell.caption ~= nil then
-        local own = call(cell, "GetHeight")
-        if type(own) == "number" and own > height then height = own end
-        return height
-    end
-    if type(UI.TextHeight) == "function" then
-        local ok, measured = pcall(UI.TextHeight, cell, row)
-        if ok and type(measured) == "number" and measured > height then
-            height = measured
+-- The state badge's box, and how far the lines under the state title hang in: the
+-- badge and one small gap, so the title and the sentence under it start on one x. The
+-- legacy panel's verdict keeps the same box and the same indent in front of its line.
+local SCAN_BADGE_BOX = 16
+
+local function scanIndent()
+    return SCAN_BADGE_BOX + themeSpace("sm", 4)
+end
+
+-- One line of a font step, the floor a measured cell with text never goes under: a
+-- string the client has not folded yet answers 0 for its height, and the deferred
+-- refit (`deferFirstRefit`) re-measures it a frame later.
+local function lineFloor(token)
+    local t = theme()
+    if t and type(t.font) == "function" then
+        local ok, descriptor = pcall(t.font, token or "body")
+        if ok and type(descriptor) == "table" and type(descriptor.size) == "number" then
+            return math.ceil(descriptor.size * 1.2)
         end
     end
-    return height
+    return 12
 end
 
--- Stack the section's cells from their MEASURED heights, top to bottom, and answer
--- how tall the stack came out.
+-- One row's height. A LABEL is measured, because three of them wrap and no constant
+-- here knows how many lines the client folds a sentence into; a FRAME (the heading,
+-- the state line, the bar, the press) is its own height.
+local function scanRowHeight(cell, row)
+    if row.font ~= nil and type(UI.TextHeight) == "function" then
+        local ok, measured = pcall(UI.TextHeight, cell, lineFloor(row.font))
+        if ok and type(measured) == "number" then return measured end
+        return lineFloor(row.font)
+    end
+    if type(cell.ContentHeight) == "function" then
+        local ok, height = pcall(cell.ContentHeight, cell)
+        if ok and type(height) == "number" and height > 0 then return height end
+    end
+    local own = call(cell, "GetHeight")
+    if type(own) == "number" and own > 0 then return own end
+    return themeRow("regular", 20)
+end
+
+-- Stack the section's rows from their MEASURED heights, top to bottom, and answer how
+-- tall the stack came out.
 --
 -- ONE WALK, TWO CALLERS, and that is the point: `contentHeight` (the dock sizing
--- itself) and the repaint (the cells moving) must agree about what is drawn and how
+-- itself) and the repaint (the rows moving) must agree about what is drawn and how
 -- tall it is, and two copies of this arithmetic would be two answers. `place = false`
 -- measures without touching an anchor, which is what a dock asks for before the
 -- section has been laid out at all.
---
--- A cell that stood down — the title, where the chrome's own bar carries it — occupies
--- nothing and is owed no gap either, so the cells below move up into its row rather
--- than sitting under a hole.
 local function stackScan(container, place)
     if type(container) ~= "table" then return nil end
-    local pad = themeSpace("md", 8)
-    local gap = themeSpace("md", 8)
-    local row = themeRow("regular", 20)
-    local y, shown = pad, 0
-    for i = 1, #SCAN_CELLS do
-        local cell = container[SCAN_CELLS[i]]
+    local indent = scanIndent()
+    local y, shown = 0, 0
+    for i = 1, #SCAN_ROWS do
+        local row = SCAN_ROWS[i]
+        local cell = container[row.key]
         if cell ~= nil and call(cell, "IsShown") ~= false then
+            if shown > 0 and row.gap ~= nil then y = y + themeSpace(row.gap, 8) end
             if place then
                 call(cell, "ClearAllPoints")
-                call(cell, "SetPoint", "TOPLEFT", container, "TOPLEFT", pad, -y)
+                if row.foot then
+                    call(cell, "SetPoint", "TOPRIGHT", container, "TOPRIGHT", 0, -y)
+                    local save = container.scanSave
+                    if save ~= nil then
+                        call(save, "ClearAllPoints")
+                        call(save, "SetPoint", "TOPRIGHT", cell, "TOPLEFT",
+                            -themeSpace("sm", 4), 0)
+                    end
+                else
+                    call(cell, "SetPoint", "TOPLEFT", container, "TOPLEFT",
+                        row.indent and indent or 0, -y)
+                end
             end
-            y = y + scanCellHeight(cell, row) + gap
+            y = y + scanRowHeight(cell, row)
             shown = shown + 1
         end
     end
     if shown == 0 then return nil end
-    -- The last cell is owed the inset, not another gap.
-    return y - gap + pad
+    return y
 end
 
 -- What a built section is actually drawing, published for the suite and for
@@ -844,29 +1031,80 @@ end
 -- scan lane's own state hook and by the countdown's one timer; nothing else polls.
 local function paintScan(view)
     if type(view) ~= "table" then return false end
-    -- EVERY cell, including the two whose text never changes: `Refresh` is also how a
+    -- EVERY cell, including the ones whose text never changes: `Refresh` is also how a
     -- translation installed after the build reaches a rendered string, which is the
     -- whole reason this toolkit resolves at call time rather than at construction.
     if view.title then pcall(view.title.Refresh, view.title) end
-    if view.phase then pcall(view.phase.Refresh, view.phase) end
     if view.last then pcall(view.last.Refresh, view.last) end
-    if view.hint then pcall(view.hint.Refresh, view.hint) end
+    -- THE STATE LINE, read once: the sentence, the glyph's tone and the title come off
+    -- one pass of the ladder, so the three cannot describe two different states.
+    local detail, tone, title = scanVerdict()
+    view.detail = detail
+    local state = view.state
+    if state ~= nil then
+        if state.title then pcall(state.title.SetResolver, state.title, title) end
+        if state.badge then pcall(state.badge.SetState, state.badge, tone) end
+    end
+    showCell(view.phase, view.phaseResolver, detail ~= nil)
     -- The gates, read ONCE for the whole paint, in the order the lane itself refuses:
     -- a shut lane, then a visit already in flight, then a neutral house, then the
     -- allowance window. Each later reading is only asked where every earlier one let a
     -- scan through, so the button and the lines cannot answer two different gates.
     local shutKey, shutFallback = scanLaneShut()
-    local live = shutKey == nil and ask("ReplicateScanState") ~= nil
+    local liveState = shutKey == nil and ask("ReplicateScanState") or nil
+    local live = type(liveState) == "table"
     local neutral = shutKey == nil and not live and neutralHouse()
     local wait = nil
     if shutKey == nil and not live and not neutral then wait = replicateWait() end
     showCell(view.wait, SCAN_TEXT.wait, wait ~= nil)
-    -- The finite window a scan earns, where one is earned: never on Forever, whose
-    -- prices carry no expiry; never with the kill switch off, which grants nothing; and
-    -- never where no scan can run, where naming the reward would read as a taunt (the
-    -- legacy panel's own rule for the same sentence).
-    showCell(view.reward, SCAN_TEXT.reward, not foreverClient()
-        and BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not neutral)
+    -- THE BAR, while the read is counted: the lane's own rows against the listings the
+    -- house advertised. It draws no number (the sentence above it carries both), so the
+    -- price fence's walk has nothing new to classify here.
+    if view.bar ~= nil then
+        local seen = live and liveState.read and tonumber(liveState.listingsSeen) or nil
+        if seen ~= nil and seen > 0 then
+            pcall(view.bar.SetProgress, view.bar, tonumber(liveState.rows) or 0, seen)
+            call(view.bar, "Show")
+        else
+            call(view.bar, "Hide")
+        end
+    end
+    -- What a scan earns, where one is earned: never with the kill switch off, which
+    -- grants nothing, and never where no scan can run, where naming the reward would
+    -- read as a taunt (the legacy panel's own rule for the same sentence). Off Forever
+    -- the window it opens is FINITE and the sentence says so; on Forever, whose prices
+    -- carry no expiry, it names no window at all.
+    --
+    -- IDLE ONLY, as the legacy panel's own reward line is: it is a promise about the
+    -- next press, so it stands down while a scan runs and under a verdict this visit
+    -- reached ("Scan complete" over "A finished scan prices ..." described a scan that
+    -- had already happened).
+    local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not neutral
+        and not live and not settledThisVisit()
+    showCell(view.reward, foreverClient() and SCAN_TEXT.rewardForever or SCAN_TEXT.reward,
+        earns and true or false)
+    -- THE SAVE SENTENCE AND ITS PRESS, only over a sweep this session reached and has
+    -- not written out yet (`scanCaptured`): before the first scan, with the lane shut
+    -- or at a neutral house there is nothing a reload would keep.
+    local captured = shutKey == nil and not live and not neutral and scanCaptured()
+    showCell(view.hint, SCAN_TEXT.hint, captured and true or false)
+    if view.save ~= nil then
+        if type(view.save.Refresh) == "function" then pcall(view.save.Refresh, view.save) end
+        -- GREYED IN COMBAT, with the refusal's own words: `BBB:RequestSync` declines a
+        -- reload in combat and says so in chat, behind the auction house window, so an
+        -- enabled press there did nothing the player could see. The legacy panel's
+        -- Sync now greys for the same state with the same sentence; the combat edges
+        -- repaint the section (`watchCombat`).
+        if type(view.save.SetReason) == "function" then
+            if captured and inCombat() then
+                pcall(view.save.SetReason, view.save, "AH_TAB_SYNC_TIP_COMBAT",
+                    "Not while you're in combat. Try again after the fight.")
+            else
+                pcall(view.save.SetReason, view.save, nil)
+            end
+        end
+        call(view.save, captured and "Show" or "Hide")
+    end
     local button = view.button
     if type(button) == "table" and type(button.Refresh) == "function" then
         pcall(button.Refresh, button)
@@ -878,11 +1116,11 @@ local function paintScan(view)
             pcall(button.SetReason, button, shutKey, shutFallback)
         elseif live then
             pcall(button.SetReason, button, "AH_TAB_SCAN_TIP_BUSY",
-                "a scan is already running.")
+                "A scan is already running.")
         elseif neutral then
-            pcall(button.SetReason, button, "SCANMSG_NEUTRAL_HOUSE", "this is a neutral"
-                .. " auction house, a market of its own that this addon does not scan"
-                .. " — use your faction's auction house.")
+            pcall(button.SetReason, button, "SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of"
+                .. " its own that this addon does not scan."
+                .. " Use your faction's auction house.")
         elseif wait then
             pcall(button.SetReason, button, SCAN_PAIR.waitReason[1],
                 SCAN_PAIR.waitReason[2])
@@ -895,10 +1133,10 @@ local function paintScan(view)
 end
 
 -- Repaint, THEN re-stack. Every sentence in this section changes length as a scan
--- runs — "read 4,210 of 21,095 listings" is two lines at this width where "scan
--- complete" is one — so a layout anchored once at build draws the next row through the
--- last one the moment the phase gets longer. The measurement is the same walk the dock
--- sizes itself from, which is why the two cannot disagree.
+-- runs — "Read 4,210 of 21,095 listings." is longer than "Scan complete" — so a layout
+-- anchored once at build draws the next row through the last one the moment the
+-- sentence gets longer. The measurement is the same walk the dock sizes itself from,
+-- which is why the two cannot disagree.
 local function repaintScan(view)
     if not paintScan(view) then return false end
     stackScan(view.container, true)
@@ -913,10 +1151,9 @@ local scanViews = {}
 -- the addon table and has to reach this file-local.
 function UI.ScanSurfaceRefresh()
     for _, view in ipairs(scanViews) do pcall(repaintScan, view) end
-    -- AND THE DOCK WITH THEM. This section's sentences change length as a scan runs —
-    -- "read 4,210 of 21,095 listings" is two lines where "scan complete" is one — and a
-    -- dock sized to its content at the mount would clip the taller state. Re-measured
-    -- rather than grown: the reading is the same walk either way.
+    -- AND THE DOCK WITH THEM. This section's sentences change length as a scan runs,
+    -- and a dock sized to its content at the mount would clip the taller state.
+    -- Re-measured rather than grown: the reading is the same walk either way.
     local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
     if dock ~= nil and type(dock.Refit) == "function" then pcall(dock.Refit, dock) end
     return #scanViews
@@ -938,9 +1175,46 @@ function UI.ScanSurfaceViews() return scanViews end
 -- auction-house visits, into a chain as long as the visits.
 local scanHookInstalled = false
 
+-- THE COMBAT EDGES, for Save now's greyed state (`paintScan`). Combat begins and ends
+-- with no scan event behind it, and this section does not tick, so a private frame
+-- hears the two edges and repaints the views on screen, re-stacking their own children
+-- only: the dock is not refit here, because nothing in the section changes size with
+-- combat and a refit in combat would move a frame for no reason. One frame per session,
+-- built with the first scan view, so a player who never opens an auction house pays
+-- for none.
+local combatWatch = nil
+
+local function watchCombat()
+    if combatWatch ~= nil then return true end
+    local create = _G.CreateFrame
+    if type(create) ~= "function" then return false end
+    local ok, frame = pcall(create, "Frame")
+    if not ok or type(frame) ~= "table" or type(frame.SetScript) ~= "function"
+        or type(frame.RegisterEvent) ~= "function" then
+        return false
+    end
+    -- The edge is recorded BEFORE the repaint reads it (`inCombat`): inside this
+    -- handler the lockdown has not begun yet, so the event is the only witness.
+    -- Only a section on screen is repainted: every way back onto it (the auction
+    -- house's show edge, the dock's own Show, its tab's `shown`) repaints it, so a
+    -- section nobody is looking at costs nothing per pull.
+    frame:SetScript("OnEvent", function(_, event)
+        fighting = event == "PLAYER_REGEN_DISABLED"
+        for _, view in ipairs(scanViews) do
+            if call(view.container, "IsVisible") == true then pcall(repaintScan, view) end
+        end
+    end)
+    -- Each in its own pcall: a client that does not publish one edge keeps the other.
+    pcall(frame.RegisterEvent, frame, "PLAYER_REGEN_DISABLED")
+    pcall(frame.RegisterEvent, frame, "PLAYER_REGEN_ENABLED")
+    combatWatch = frame
+    return true
+end
+
 local function installScanHook()
     if scanHookInstalled then return true end
     scanHookInstalled = true
+    watchCombat()
     local previous = BBB.OnScanStateChanged
     BBB.OnScanStateChanged = function(...)
         if type(previous) == "function" then pcall(previous, ...) end
@@ -953,51 +1227,140 @@ end
 -- The surface. `container` is the frame `paintSurface` built for the tab; `dock` is
 -- passed for parity with the registered surfaces' `build(container, host)` and is not
 -- read, because this section renders nothing about the window it is docked to.
--- The cells this section stacks, in the order it stacks them, under the handle each
--- is hung on the container by. Declared once so the height measurement below reads the
--- same list the build writes rather than a second copy of it.
-
 local SCAN_SURFACE = {
     tabKey = "UI_DOCK_TAB_SCAN",
     tabFallback = "Scan",
-    -- The dock's chrome asks for this when it has a title bar to put it in; see the
-    -- title's own stand-down inside `build`.
-    titleResolver = SCAN_TEXT.title,
     -- What this section is worth to a dock sizing itself to its content. MEASURED, not
-    -- declared: three of the five cells wrap, and the client folds a paragraph at the
+    -- declared: three of the cells wrap, and the client folds a paragraph at the
     -- region's width using the shipped font's own advances — which is exactly the
     -- reading `UI.TextHeight` exists to take and no constant in this file knows.
     contentHeight = function(container) return stackScan(container, false) end,
-    build = function(container, dock)
+    build = function(container)
         if type(UI.Label) ~= "function" or type(UI.Button) ~= "function" then
             return false
         end
-        local pad = themeSpace("md", 8)
-        local width = scanCellWidth(pad)
+        local width = scanCellWidth()
+        local indent = scanIndent()
         local view = { container = container }
+        -- The resolver the sentence row reads, off the one ladder pass `paintScan`
+        -- took; one closure per view, built once.
+        view.phaseResolver = function() return view.detail end
 
         -- NO OFFSETS HERE. Every cell is created at the section's top-left and the
         -- stack below re-anchors all of them from their measured heights — once at the
         -- end of this build and again after every repaint, because the sentences these
-        -- cells carry change length as a scan runs and a layout fixed at build time
-        -- draws the next row through the last one.
-        local anchorTop = { { "TOPLEFT", container, "TOPLEFT", pad, -pad } }
-        local titled = type(dock) == "table" and type(dock.HasTitleBar) == "function"
-            and dock:HasTitleBar() == true
+        -- cells carry change length as a scan runs.
+        local anchorTop = { { "TOPLEFT", container, "TOPLEFT", 0, 0 } }
 
-        view.title = UI.Label(container, {
-            font = "head", width = width, wrap = true, point = anchorTop,
-        })
-        if view.title then
-            pcall(view.title.SetResolver, view.title, SCAN_TEXT.title)
-            -- THE CHROME'S TITLE BAR WINS. The panel already names the selected
-            -- section in Blizzard's own title font, and a second copy of the same
-            -- sentence a row below it is the double-title the owner would read as a
-            -- mistake. The cell is kept and kept CURRENT — a client whose dock built
-            -- no chrome still draws it here, and the handle is what the price fence
-            -- walks — it simply stands down where it would be saying it twice.
-            if titled then pcall(view.title.Hide, view.title) end
+        -- THE HEADING ROW: the section's own name in the HEADING face (font.head, 14),
+        -- left-aligned, the step the dock's other headings take (Auctioning's "My
+        -- auctions", Cancel's count). The band's default is the title step (16), which
+        -- made this the largest text in the 356-unit dock, a step above every heading
+        -- of the tabs beside it, under a tab that already names the surface. The
+        -- chrome's title bar names the product (`paintPanelTitle`), so this is the one
+        -- place the scan is named, and on Forever it names the market a scan there
+        -- feeds.
+        if type(UI.SectionHeader) == "function" then
+            view.title = UI.SectionHeader(container, {
+                width = width, point = anchorTop, titleResolver = SCAN_TEXT.title,
+                titleFont = "head",
+            })
+        else
+            view.title = UI.Label(container, {
+                font = "head", width = width, point = anchorTop,
+            })
+            if view.title then pcall(view.title.SetResolver, view.title, SCAN_TEXT.title) end
         end
+
+        -- THE STATE LINE: a glyph in the state's tone (never the hue alone) in front of
+        -- a title in the player's words. `paintScan` sets both from one ladder pass.
+        local row = themeRow("regular", 20)
+        view.state = UI.Frame(container, { width = width, height = row, point = anchorTop })
+        if view.state then
+            if type(UI.Badge) == "function" then
+                view.state.badge = UI.Badge(view.state, {
+                    width = SCAN_BADGE_BOX, height = SCAN_BADGE_BOX,
+                    point = { "TOPLEFT", view.state, "TOPLEFT", 0, -2 },
+                })
+            end
+            view.state.title = UI.Label(view.state, {
+                font = "body", color = "text.hi", width = width - indent,
+                point = { "TOPLEFT", view.state, "TOPLEFT", indent, -2 },
+            })
+            -- THE MARK SITS ON THE TITLE'S LINE. The badge centres its glyph in its own
+            -- box, and that box was the whole 20-unit row while the title stands 2 units
+            -- down from the row's top, so the mark hung 2 units below the words it marks.
+            -- Centred on the title's own line instead, whatever height the line comes to.
+            if view.state.badge and view.state.title then
+                call(view.state.badge, "ClearAllPoints")
+                call(view.state.badge, "SetPoint", "LEFT", view.state.title, "LEFT",
+                    -indent, 0)
+            end
+        end
+
+        -- THE LANE'S OWN SENTENCE under the title, hung on its indent. FIVE LINES: the
+        -- longest sentence it carries is the unwritten-policy wait (`scanLaneShut`'s
+        -- STATUS_POLICY_UNWRITTEN), four lines in English at this width and five in
+        -- German, and a lower cap cuts the one instruction at its end.
+        view.phase = UI.Label(container, {
+            font = "small", color = "text.mid", width = width - indent, wrap = true,
+            maxLines = 5, point = anchorTop,
+        })
+
+        -- The read counted, while the lane is reading: the theme's accent on a row
+        -- track, as wide as the sentence above it. Built hidden.
+        if type(UI.ProgressBar) == "function" then
+            view.bar = UI.ProgressBar(container, {
+                width = width - indent, height = 6, point = anchorTop,
+            })
+            -- A client StatusBar draws its fill from a TEXTURE, and a colour with
+            -- nothing behind it paints nothing: the flat white, tinted the accent, as
+            -- the kit's own working view does with the same bar.
+            if view.bar and view.bar._statusBar then
+                call(view.bar, "SetStatusBarTexture", "Interface\\Buttons\\WHITE8X8")
+                local t = theme()
+                if t and type(t.color) == "function" then
+                    local ok, r, g, b, a = pcall(t.color, "accent")
+                    if ok and r ~= nil then call(view.bar, "SetStatusBarColor", r, g, b, a) end
+                end
+            end
+            if view.bar then call(view.bar, "Hide") end
+        end
+
+        -- The allowance countdown, under the state it qualifies. Built hidden and
+        -- empty; `paintScan` shows it while the lane is inside its window.
+        --
+        -- THREE LINES for every small-print row below: the countdown, the saved scan,
+        -- the reward and the save sentence run 64 to 123 glyphs once translated
+        -- (#164), and at the dock's width a German or Spanish one folds to three. The
+        -- stack re-anchors each row from its measured height, so a third line moves
+        -- the rows under it.
+        view.wait = UI.Label(container, {
+            font = "small", color = "text.mid", width = width - indent, wrap = true,
+            maxLines = 3, point = anchorTop,
+        })
+        if view.wait then call(view.wait, "Hide") end
+
+        view.last = UI.Label(container, {
+            font = "small", color = "text.mid", width = width, wrap = true,
+            maxLines = 3, point = anchorTop,
+        })
+        if view.last then pcall(view.last.SetResolver, view.last, scanLastText) end
+
+        -- What a scan earns. Built hidden and empty; `paintScan` shows it wherever a
+        -- scan can run.
+        view.reward = UI.Label(container, {
+            font = "small", color = "text.mid", width = width, wrap = true,
+            maxLines = 3, point = anchorTop,
+        })
+        if view.reward then call(view.reward, "Hide") end
+
+        -- The flush rule, beside the press that saves now. Built hidden.
+        view.hint = UI.Label(container, {
+            font = "small", color = "text.low", width = width, wrap = true,
+            maxLines = 3, point = anchorTop,
+        })
+        if view.hint then call(view.hint, "Hide") end
 
         -- THE SAME ENTRY `/bbb scan` USES, and that is the whole point of the button:
         -- `BBB:StartScan(true)` is where Core's slash arm dispatches, where the legacy
@@ -1005,15 +1368,12 @@ local SCAN_SURFACE = {
         -- on to the replicate lane. A button that called `C_AuctionHouse.ReplicateItems`
         -- itself would be a second scan lane with none of the consent, throttle or
         -- record handling the first one carries.
-        -- BLIZZARD'S OWN PUSH BUTTON where the client has one. `UIPanelButtonTemplate`
-        -- is the shape every "do the thing" control in the game wears, it brings its
-        -- own pressed and DISABLED textures — which is what the greyed-while-in-flight
-        -- state below has been asking the theme to fake — and `native` keeps this
-        -- theme's accent fill off it. A client without the template keeps the primary
-        -- chip this section has always drawn.
+        --
+        -- THE THEME'S PRIMARY PRESS, at the foot and on the right, where every other tab
+        -- of this dock keeps its primary: one style of press and one place for it in
+        -- one frame. It greys with a reason (`SetReason`), the catalog's rule 9.
         view.button = UI.Button(container, {
-            kind = "primary", native = true,
-            templates = { "UIPanelButtonTemplate" }, width = 120,
+            kind = "primary", fit = true, minWidth = 120,
             key = SCAN_PAIR.now[1], fallback = SCAN_PAIR.now[2],
             tooltipKey = SCAN_PAIR.tip[1], tooltipFallback = SCAN_PAIR.tip[2],
             point = anchorTop,
@@ -1025,53 +1385,29 @@ local SCAN_SURFACE = {
             end,
         })
 
-        -- FIVE LINES for the phase: the longest sentence this cell carries is the
-        -- unwritten-policy wait (`scanLaneShut`'s STATUS_POLICY_UNWRITTEN), four lines
-        -- in English at this width and five in German, and a lower cap cuts the one
-        -- instruction at its end (the /reload after the app's next sync). The
-        -- scanner's neutral-house refusal folds to three.
-        view.phase = UI.Label(container, {
-            font = "body", width = width, wrap = true, maxLines = 5, point = anchorTop,
-        })
-        if view.phase then pcall(view.phase.SetResolver, view.phase, scanPhaseText) end
-
-        -- The allowance countdown, under the phase it qualifies. Built hidden and
-        -- empty; `paintScan` shows it while the lane is inside its window.
+        -- SAVE NOW, the legacy panel's Sync now under the word this section's sentence
+        -- uses: `BBB:RequestSync` reloads the interface, straight from the player's own
+        -- click (ReloadUI is restricted, so it is never deferred), and refuses in combat
+        -- with its own sentence. Built hidden; shown with the save sentence.
         --
-        -- THREE LINES for every small-print row below, like the phase: the countdown,
-        -- the saved scan, the reward and the reload hint run 64 to 123 glyphs once
-        -- translated (#164), and at the dock's width a German or Spanish hint folds
-        -- to three — a cap of two cut the reload it names. The stack re-anchors each
-        -- row from its measured height, so a third line moves the rows under it.
-        view.wait = UI.Label(container, {
-            font = "small", color = "text.mid", width = width, wrap = true,
-            maxLines = 3, point = anchorTop,
+        -- THE CLICK RE-CHECKS THE FIGHT, as the window's own Reload press does: a press
+        -- that reached here in combat (a client that published only one of the two
+        -- edges, say) greys under its reason instead of asking for a reload whose
+        -- refusal lands in chat, behind the auction house window.
+        view.save = UI.Button(container, {
+            kind = "secondary", fit = true,
+            key = SCAN_PAIR.save[1], fallback = SCAN_PAIR.save[2],
+            tooltipKey = SCAN_PAIR.saveTip[1], tooltipFallback = SCAN_PAIR.saveTip[2],
+            point = anchorTop,
+            onClick = function()
+                if inCombat() then
+                    pcall(repaintScan, view)
+                    return
+                end
+                if type(BBB.RequestSync) == "function" then pcall(BBB.RequestSync, BBB) end
+            end,
         })
-        if view.wait then call(view.wait, "Hide") end
-
-        view.last = UI.Label(container, {
-            font = "small", color = "text.mid", width = width, wrap = true,
-            maxLines = 3, point = anchorTop,
-        })
-        if view.last then pcall(view.last.SetResolver, view.last, scanLastText) end
-
-        -- What a scan earns off Forever: a FINITE window, said once and statically, in
-        -- the legacy panel's own sentence. Built hidden and empty; `paintScan` shows it
-        -- off Forever wherever a scan can run.
-        view.reward = UI.Label(container, {
-            font = "small", color = "text.mid", width = width, wrap = true,
-            maxLines = 3, point = anchorTop,
-        })
-        if view.reward then call(view.reward, "Hide") end
-
-        -- The one line that is neither a phase nor a figure: the SavedVariables flush
-        -- rule. A finished scan is not written until a /reload or logout, so the
-        -- sentence names the reload.
-        view.hint = UI.Label(container, {
-            font = "small", color = "text.low", width = width, wrap = true,
-            maxLines = 3, point = anchorTop,
-        })
-        if view.hint then pcall(view.hint.SetResolver, view.hint, SCAN_TEXT.hint) end
+        if view.save then call(view.save, "Hide") end
 
         -- THE HANDLES GO ON THE CONTAINER as well as in the view table, and that is
         -- load-bearing rather than tidy: every price fence in this program is a
@@ -1081,12 +1417,15 @@ local SCAN_SURFACE = {
         -- be rendered text no fence can see. The labels are named for the same
         -- reason a failure should read `scan.container.phase` and not `region 2`.
         container.scanTitle = view.title
-        container.scanNow = view.button
+        container.scanState = view.state
         container.scanPhase = view.phase
+        container.scanBar = view.bar
         container.scanWait = view.wait
         container.scanLast = view.last
         container.scanReward = view.reward
         container.scanHint = view.hint
+        container.scanNow = view.button
+        container.scanSave = view.save
 
         scanViews[#scanViews + 1] = view
         installScanHook()
@@ -1097,6 +1436,18 @@ local SCAN_SURFACE = {
     -- but `paintSurface` in this file does not — and teaching it to would fire
     -- `CancelScan`'s activate, which spends the visit's owned-auction query, on every
     -- flavor. The show edge below is where this section is brought current instead.
+    --
+    -- AND ITS OWN TAB'S SHOW EDGE (`shown`, which `paintSurface` calls for the dock's
+    -- own sections alone). A tab change shows a built section without painting it, and
+    -- the countdown ticks only while the section is on screen (`armWaitTick`), so a
+    -- player back from the Shopping tab read the minute the section last showed, over a
+    -- Scan now still greyed after the window had refilled.
+    shown = function(container)
+        for _, view in ipairs(scanViews) do
+            if view.container == container then return repaintScan(view) end
+        end
+        return false
+    end,
 }
 
 -- The dock's own surfaces, by section id. One entry today.
@@ -1232,6 +1583,11 @@ local function paintSurface(dock, id)
         call(frame.container, "Show")
         -- Built under the other mount: lay it out for this one before it is seen.
         if dock.modes[id] ~= mountMode(dock) then applyLayout(dock, id) end
+        -- The dock's OWN sections are brought current as their tab comes up (the scan
+        -- section's `shown`); a registered surface keeps the contract it was given.
+        if BUILTIN[id] == entry and type(entry.shown) == "function" then
+            pcall(entry.shown, frame.container)
+        end
         return true
     end
     if frame.container then call(frame.container, "Hide") end
@@ -1240,12 +1596,10 @@ local function paintSurface(dock, id)
 end
 
 -- The height the nav row really occupies, and it is a READING of the bar rather than
--- the theme's own number. A tab wearing Blizzard's art is 32 tall because the art is
--- (`PanelTabButtonTemplate`, `Blizzard_SharedXML/Mainline/SharedUIPanelTemplates
--- .xml:932-933`, `<Size x="10" y="32"/>`) and `UI.TabBar` leaves a native tab's own
--- height alone — so a budget fixed at the theme's 22-unit row overhangs the section
--- frames by ten and leaves the panel ten shorter than the content it was measured
--- for. The theme row is the floor, for the ghost bar and for a bar not built yet.
+-- the theme's own number: a tab is as tall as the bar made it, and a budget fixed at a
+-- number the bar did not use either overhangs the section frames or leaves the panel
+-- shorter than the content it was measured for. The theme row is the floor, for a bar
+-- not built yet.
 local function tabHeight(bar)
     local row = themeRow("header", 22)
     if type(bar) ~= "table" or type(bar.order) ~= "table" then return row end
@@ -1258,50 +1612,25 @@ local function tabHeight(bar)
     return tallest
 end
 
--- Blizzard's own padding around a tab caption, and it is THEIR number rather than an
--- approximation of it: `PanelTemplates_TabResize` — the function this file may not
--- name and does not need — lays a tab out as its text plus `TAB_SIDES_PADDING`
--- (`Blizzard_SharedXML/Mainline/SharedUIPanelTemplates.lua:473`, which is 20) plus the
--- parent's own `tabPadding`, which our bar declares none of. It was 24 while the
--- template's own `OnShow` was still re-running that resizer over every tab on every
--- show and handing each one back four pixels narrower than the slot it was laid in;
--- with those scripts cleared (`UI.Button`'s native block) our width is the one that
--- stands, so it had better be the width Blizzard would have chosen.
---
--- Published because the suite states the fit as a comparison against it rather than
--- as a literal that could drift from this one.
+-- The padding a caption gets inside a press this file sizes by hand (the degraded
+-- close button below): Blizzard's own `TAB_SIDES_PADDING`
+-- (`Blizzard_SharedXML/Mainline/SharedUIPanelTemplates.lua:473`). The nav row's tabs
+-- no longer use it: they are the theme's own fitted tabs (`UI.TabBar`'s `fit`, the
+-- caption's ink plus `md` each side).
 UI.DOCK_NAV_TEXT_PADDING = 20
 local NAV_TEXT_PADDING = UI.DOCK_NAV_TEXT_PADDING
 
--- Size every tab to ITS OWN CAPTION, and answer what the row came to.
+-- Size every tab to ITS OWN CAPTION, and answer what the row came to: the bar's own
+-- fitted layout, which closes up round a hidden tab.
 --
 -- THE FIXED 96 WAS A DEFECT. Four tabs at 96 with the theme's gap between them is 396,
 -- and the dock is 380 wide with a body padding inside that — so the last tab ran off
--- the panel, which is what the owner's screenshot shows the nav row doing. Measured
--- widths put the same four captions in 300-odd, and they are ALSO what Blizzard does:
--- no two tabs in a live row are the same width.
+-- the panel, which is what the owner's screenshot shows the nav row doing.
 local function fitTabs(bar)
-    if type(bar) ~= "table" or type(bar.order) ~= "table" then return 0 end
-    local gap = themeSpace("sm", 4)
-    local total = 0
-    for i = 1, #bar.order do
-        local button = bar.tabs[bar.order[i]]
-        if button ~= nil then
-            local caption = button.caption
-            if caption ~= nil and type(UI.TextWidth) == "function" then
-                local ok, measured = pcall(UI.TextWidth, caption, 0)
-                if ok and type(measured) == "number" and measured > 0 then
-                    call(button, "SetWidth", measured + NAV_TEXT_PADDING)
-                end
-            end
-            local width = call(button, "GetWidth")
-            if type(width) == "number" then
-                if total > 0 then total = total + gap end
-                total = total + width
-            end
-        end
-    end
-    return total
+    if type(bar) ~= "table" or type(bar.Layout) ~= "function" then return 0 end
+    local ok, width = pcall(bar.Layout, bar)
+    if not ok or type(width) ~= "number" then return 0 end
+    return width
 end
 
 -- The MINIMUM width the nav row has to live in: the compact dock, less the chrome's
@@ -1312,35 +1641,75 @@ function UI.DockNavWidth()
     return UI.DOCK_COMPANION_WIDTH - (UI.DOCK_BODY_PAD * 2)
 end
 
--- Re-anchor the visible tabs so a hidden one leaves no hole. The bar is built ONCE
--- with every tab it can ever carry (rule 3) and the mount decides which of them
--- apply, so the only thing a mode change moves is where the survivors sit.
-local function relayoutTabs(bar, hidden)
-    if type(bar) ~= "table" or type(bar.order) ~= "table" then return 0 end
+-- What the nav row the bar LAID OUT comes to: its shown tabs' own widths and the
+-- bar's gap between them. A READING, with no layout of its own, because every refit
+-- asks and the bar re-fits itself when a translation or a text scale moves its words
+-- (`UI.TabBar`'s Refresh). The gap is the kit's (the theme's `sm` step).
+--
+-- THE COMPANION IS NEVER NARROWER THAN THIS (`measureWidth`). Four fitted words are
+-- 323 of the 356 the compact dock leaves in the widest shipped translation, and a
+-- client font or a text scale a tenth wider than the one that was measured puts the
+-- last tab past the rule it stands on and, at a 1024-wide UI, past the screen. The
+-- words cannot be squeezed back in (at that width their ink alone fills the row), so
+-- the window takes the width its own tabs need, as it does for a surface's.
+local function navRowWidth(bar)
+    if type(bar) ~= "table" or type(bar.order) ~= "table" or type(bar.tabs) ~= "table" then
+        return 0
+    end
     local gap = themeSpace("sm", 4)
-    local x, shown = 0, 0
+    local total, shown = 0, 0
     for i = 1, #bar.order do
-        local id = bar.order[i]
-        local button = bar.tabs[id]
-        if button ~= nil then
-            if hidden and hidden[id] then
-                call(button, "Hide")
-            else
-                call(button, "ClearAllPoints")
-                call(button, "SetPoint", "TOPLEFT", bar, "TOPLEFT", x, 0)
-                call(button, "Show")
-                local width = call(button, "GetWidth")
-                x = x + (type(width) == "number" and width or 96) + gap
+        local button = bar.tabs[bar.order[i]]
+        -- In the row unless it ANSWERS that it is hidden, the bar's own rule for which
+        -- tabs take room: a tab that cannot say is one the bar laid out.
+        local hidden = false
+        if type(button) == "table" and type(button.IsShown) == "function" then
+            local ok, visible = pcall(button.IsShown, button)
+            hidden = ok and visible == false
+        end
+        if type(button) == "table" and not hidden then
+            local width = call(button, "GetWidth")
+            -- `x ~= x` is NaN, which every comparison below would wave through.
+            if type(width) == "number" and width == width and width > 0 then
+                if shown > 0 then total = total + gap end
+                total = total + width
                 shown = shown + 1
             end
         end
     end
+    return total
+end
+
+-- Published for the suite and the captures: the row's width as the dock budgets it.
+function UI.DockNavRowWidth(bar)
+    return navRowWidth(bar)
+end
+
+-- Show the tabs this mount carries and hide the rest, so a hidden one leaves no hole.
+-- The bar is built ONCE with every tab it can ever carry (rule 3) and the mount decides
+-- which of them apply; the bar's own `SetTabShown` closes the row up round a hidden tab
+-- and lays its survivors out again. Answers how many are shown.
+local function relayoutTabs(bar, hidden)
+    if type(bar) ~= "table" or type(bar.order) ~= "table" then return 0 end
+    local shown = 0
+    for i = 1, #bar.order do
+        local id = bar.order[i]
+        local visible = not (hidden and hidden[id])
+        if type(bar.SetTabShown) == "function" then
+            pcall(bar.SetTabShown, bar, id, visible)
+        else
+            call(bar.tabs[id], visible and "Show" or "Hide")
+        end
+        if visible then shown = shown + 1 end
+    end
+    fitTabs(bar)
     return shown
 end
 
 -- Forward-declared: the chrome belongs to the companion mount and is built far below,
--- but `selectTab` is where a tab change happens and the panel's title bar names the
--- SELECTED section — so the repaint has to be reachable from up here.
+-- but `selectTab` is where a tab change happens and the title is repainted with it
+-- (a translation installed after the build reaches it there) — so the repaint has to
+-- be reachable from up here.
 local paintPanelTitle
 
 local function selectTab(dock, id)
@@ -1366,10 +1735,11 @@ local function selectTab(dock, id)
         if id == "status" then call(dock.statusFrame, "Show")
         else call(dock.statusFrame, "Hide") end
     end
-    -- The embedded well's ground goes up under a surface tab and down under Status,
-    -- whose own view carries the identical ground (see `buildContent`).
+    -- The embedded well's ground is up under EVERY tab, Status included: the tab row
+    -- and the pane stand on one ground (see `buildContent`). The companion's chrome is
+    -- its own ground, so there it stays down.
     if dock.ground ~= nil then
-        if dock.mode == "embedded" and id ~= "status" then call(dock.ground, "Show")
+        if dock.mode == "embedded" then call(dock.ground, "Show")
         else call(dock.ground, "Hide") end
     end
     if type(paintPanelTitle) == "function" then paintPanelTitle(dock) end
@@ -1412,14 +1782,46 @@ local function resolveSections(dock)
     return true
 end
 
--- Where a section frame hangs: under the nav row, across the whole content frame.
--- One definition because it is applied TWICE — once as the frames are built, against
--- the theme's floor, and again once the bar exists and can be measured.
-local function anchorSectionFrame(frame, content, height, pad)
-    call(frame, "ClearAllPoints")
-    call(frame, "SetPoint", "TOPLEFT", content, "TOPLEFT", 0, -(height + pad))
-    call(frame, "SetPoint", "BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
-    return true
+-- Lay the tab row and the frames under it out for the mount the dock is in, and answer
+-- how far below the content's top the panes start.
+--
+-- COMPANION: the chrome already pads the content, so the row starts at the content's
+-- own top-left and the panes `UI.DOCK_NAV_GAP` under its rule.
+--
+-- EMBEDDED: the legacy well is one ground (`dock.ground`, the whole content) with the
+-- tab row `md` from its top and every pane `UI.DOCK_WELL_INSET` in from its other three
+-- edges and from the row's rule — so nothing of ours touches the line it sits inside.
+-- The status slot is the one exception, and it is deliberate: the shipped panel's
+-- status view keeps that same inset INSIDE its own frame (it also stands alone in the
+-- well when the dock is a separate window), so its slot is the pane's rect grown by
+-- the inset and its cells land on the panes' own lines.
+local function placeWell(dock)
+    local content = dock.content
+    if content == nil or dock.frames == nil then return nil end
+    local embedded = dock.mode == "embedded"
+    local inset = embedded and UI.DOCK_WELL_INSET or 0
+    local top = embedded and themeSpace("md", 8) or 0
+    local bar = content.tabBar
+    local row = tabHeight(bar)
+    if bar ~= nil then
+        call(bar, "ClearAllPoints")
+        call(bar, "SetPoint", "TOPLEFT", content, "TOPLEFT", inset, -top)
+        call(bar, "SetPoint", "TOPRIGHT", content, "TOPRIGHT", -inset, -top)
+        call(bar, "SetHeight", row)
+    end
+    local below = top + row + (embedded and UI.DOCK_WELL_INSET or UI.DOCK_NAV_GAP)
+    for _, frame in pairs(dock.frames) do
+        call(frame, "ClearAllPoints")
+        call(frame, "SetPoint", "TOPLEFT", content, "TOPLEFT", inset, -below)
+        call(frame, "SetPoint", "BOTTOMRIGHT", content, "BOTTOMRIGHT", -inset, inset)
+    end
+    if dock.statusFrame ~= nil then
+        call(dock.statusFrame, "ClearAllPoints")
+        call(dock.statusFrame, "SetPoint", "TOPLEFT", content, "TOPLEFT", 0,
+            -(below - inset))
+        call(dock.statusFrame, "SetPoint", "BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
+    end
+    return below
 end
 
 local function buildContent(dock)
@@ -1436,21 +1838,18 @@ local function buildContent(dock)
     dock.content = content
     dock.frames = {}
 
-    local pad = themeSpace("sm", 4)
-    local height = tabHeight()
-
-    -- THE EMBEDDED WELL'S GROUND. Inside the legacy panel the status view stands on a
-    -- toolkit panel of its own, and a surface tab takes that view down — so every
-    -- surface drew straight over the auction house's parchment, the "no surface" look
-    -- the owner rejected in the panel itself (2026-09-04). The same ground over the same
-    -- rect as the section frames, shown only under a surface tab of the EMBEDDED mount:
-    -- the companion's chrome is its own ground. Created FIRST so the section frames,
-    -- one level up by creation order, draw over it.
+    -- THE EMBEDDED WELL'S GROUND, under the tab row and every pane alike. Inside the
+    -- legacy panel the dock used to draw its tabs straight on the auction house's
+    -- parchment and only its panes on a ground — the "no surface" look the owner
+    -- rejected in the panel itself (2026-09-04), and two visual languages in one well.
+    -- One ground over the whole content, shown on the EMBEDDED mount only: the
+    -- companion's chrome is its own ground. Created FIRST so the bar and the section
+    -- frames, a level up by creation order, draw over it.
     if type(UI.Panel) == "function" then
         dock.ground = UI.Panel(content, {
             bg = "bg.panel", border = "line.hard",
             point = {
-                { "TOPLEFT", content, "TOPLEFT", 0, -(height + pad) },
+                { "TOPLEFT", content, "TOPLEFT", 0, 0 },
                 { "BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0 },
             },
         })
@@ -1462,19 +1861,24 @@ local function buildContent(dock)
 
     -- The surface frames FIRST, so the tab bar's own initial selection has something
     -- to select. `UI.TabBar` selects its first tab as it is built and calls back into
-    -- `onSelect`, which is a live handler the moment the bar exists.
+    -- `onSelect`, which is a live handler the moment the bar exists. Placed by
+    -- `placeWell` once the bar exists and the mount is known.
+    -- A provisional anchor (the companion's) until then, so a surface the bar's first
+    -- selection builds is never laid out into a frame with no size.
+    local provisional = {
+        { "TOPLEFT", content, "TOPLEFT", 0, -(tabHeight() + UI.DOCK_NAV_GAP) },
+        { "BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0 },
+    }
     for _, id in ipairs(dock.spec.sections) do
-        local frame = UI.Frame(content, {
-            point = {
-                { "TOPLEFT", content, "TOPLEFT", 0, -(height + pad) },
-                { "BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0 },
-            },
-        })
+        local frame = UI.Frame(content, { point = provisional })
         if frame ~= nil then
             call(frame, "Hide")
+            -- A section with nothing to show yet states it in the MIDDLE of its pane,
+            -- the place every list and whole section of the kit puts one.
             frame.state = UI.StateView(frame, {
                 point = { { "TOPLEFT", frame, "TOPLEFT", 0, 0 },
                           { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0 } },
+                placement = "center",
                 variant = "empty", model = stateModel(id, "empty"),
             })
             dock.frames[id] = frame
@@ -1487,14 +1891,9 @@ local function buildContent(dock)
         end
     end
     -- A placeholder for the host's own view, so the walk has a handle for that tab
-    -- and ES-UI-10 has a frame to move the panel's content into. It draws nothing.
+    -- and the shipped panel has a frame to move its status view into. It draws nothing.
     if dock.spec.statusTab then
-        dock.statusFrame = UI.Frame(content, {
-            point = {
-                { "TOPLEFT", content, "TOPLEFT", 0, -(height + pad) },
-                { "BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0 },
-            },
-        })
+        dock.statusFrame = UI.Frame(content, { point = provisional })
         if dock.statusFrame then
             call(dock.statusFrame, "Hide")
             content.status = dock.statusFrame
@@ -1510,18 +1909,13 @@ local function buildContent(dock)
         local key, fallback = captionPair(dock, id)
         tabs[#tabs + 1] = { id = id, key = key, fallback = fallback }
     end
+    -- THE THEME'S OWN TABS, fitted to their words, on the rule they stand on — the tab
+    -- strip the BootyBayBroker window and every surface inside this dock already speak.
+    -- Blizzard's art stays where it meets Blizzard's frame (the companion's own
+    -- nine-slice, title bar and close X, and the toggle in Blizzard's tab row); inside,
+    -- a red-and-gold tab strip over flat panes was two visual languages in one frame.
     content.tabBar = UI.TabBar(content, {
-        tabs = tabs, size = "sm",
-        -- BLIZZARD'S OWN TOP TABS where the client has them. This is the family the
-        -- Classic auction house's own top tabs wear
-        -- (`Blizzard_AuctionHouseTab.xml`: AuctionHouseFrameTopTabTemplate ->
-        -- PanelTopTabButtonTemplate), so the dock's nav reads as a tab strip rather
-        -- than as four flat chips. The template carries `parentArray="Tabs"` and that
-        -- is SAFE here and only here: the parent is a tab bar of OURS, so the array it
-        -- grows is ours. A client without it keeps the ghost tabs.
-        native = true, tabTemplates = { "PanelTopTabButtonTemplate" },
-        point = { { "TOPLEFT", content, "TOPLEFT", 0, 0 },
-                  { "TOPRIGHT", content, "TOPRIGHT", 0, 0 } },
+        tabs = tabs, fit = true,
         onSelect = function(id) selectTab(dock, id) end,
     })
     -- Each tab button gets a DIRECT handle on the content frame as well as its place
@@ -1532,35 +1926,10 @@ local function buildContent(dock)
     if content.tabBar ~= nil and type(content.tabBar.order) == "table" then
         for i = 1, #content.tabBar.order do
             local id = content.tabBar.order[i]
-            local button = content.tabBar.tabs[id]
-            content["tab_" .. id] = button
-            -- A native tab takes its height from its art (32 on every client that
-            -- ships the template); one whose template sized nothing still gets the
-            -- theme's header row rather than drawing as a zero-tall control.
-            local height = button ~= nil and call(button, "GetHeight") or nil
-            if button ~= nil and (type(height) ~= "number" or height <= 0) then
-                call(button, "SetHeight", themeRow("header", 22))
-            end
+            content["tab_" .. id] = content.tabBar.tabs[id]
         end
     end
-    -- THE ROW'S REAL HEIGHT, now that there is a row to read. The section frames have
-    -- to exist BEFORE the bar — it selects its first tab as it is built, and a
-    -- selection with nothing to show is a callback into nothing — so the anchor above
-    -- uses the theme's floor and this is the correction a native 32-px tab needs.
-    local measured = tabHeight(content.tabBar)
-    -- The bar's own frame takes the row's real height too: a 32-px native tab in a bar
-    -- sized to the theme's small row hangs half out of the frame that holds it, which
-    -- every layout check reads as a control outside its parent.
-    if content.tabBar ~= nil then call(content.tabBar, "SetHeight", measured) end
-    if measured ~= height then
-        for _, frame in pairs(dock.frames) do
-            anchorSectionFrame(frame, content, measured, pad)
-        end
-        if dock.statusFrame ~= nil then
-            anchorSectionFrame(dock.statusFrame, content, measured, pad)
-        end
-        if dock.ground ~= nil then anchorSectionFrame(dock.ground, content, measured, pad) end
-    end
+    placeWell(dock)
     return content
 end
 
@@ -1717,26 +2086,22 @@ local function panelTopInset(panel)
     return UI.DOCK_TITLE_BAR + UI.DOCK_BODY_PAD
 end
 
--- The title the panel's own bar carries: the SELECTED section's, because the bar is
--- the only place in this window where a section can be named at full size and the tab
--- above it is four words wide. A surface states its own through `titleResolver`; one
--- that does not is named by its tab, which is the word the player just pressed.
-local function surfaceTitle(dock, id)
-    local entry = surfaceEntry(dock, id)
-    if entry ~= nil and type(entry.titleResolver) == "function" then
-        local ok, text = pcall(entry.titleResolver)
-        if ok and type(text) == "string" and text ~= "" then return text end
-    end
-    return UI.DockTabCaption(id)
+-- The title the panel's own bar carries: THE PRODUCT, on every tab, in the words the
+-- legacy panel's title and the BootyBayBroker window already use. The bar used to name
+-- the selected section, which put "Cancel scan" in the title, on the selected tab and
+-- at the head of the pane within 60 units of each other, and left this the one window
+-- of ours that never said whose it was. The tab names the surface; each surface's own
+-- heading row names what is in it.
+local function chromeTitle()
+    return label("AH_TAB_TITLE", "BootyBayBroker")
 end
 
--- Repaint the panel's title from whatever is selected. Called on every select and on
--- every mount, for the reason every cell in this file is re-resolved rather than
--- captured: a translation installed after the build reaches a rendered string only
--- through a repaint.
+-- Repaint the panel's title. Called on every select and on every mount, for the reason
+-- every cell in this file is re-resolved rather than captured: a translation installed
+-- after the build reaches a rendered string only through a repaint.
 paintPanelTitle = function(dock)
     if dock.panel == nil or type(UI.SetNativeTitle) ~= "function" then return nil end
-    local text = surfaceTitle(dock, dock.selected or dock.spec.sections[1])
+    local text = chromeTitle()
     if type(text) ~= "string" then return nil end
     return UI.SetNativeTitle(dock.panel, text)
 end
@@ -1818,6 +2183,38 @@ local function ensurePanel(dock)
     call(panel, "SetToplevel", true)
     call(panel, "EnableMouse", true)
     call(panel, "SetClampedToScreen", true)
+    -- THE PLAYER CAN MOVE IT. At a narrow UI (under ~1204 units wide: a UI scale above
+    -- about 1.13 on 16:9, or any 4:3 screen) no rung of the ladder fits beside the
+    -- house and the dock overlaps its right column; with no way to move it, the player
+    -- lost that column for the visit. A drag anywhere on the dock's own ground moves it
+    -- (moving a frame is not protected on any client), and where it is dropped is kept
+    -- as an offset from the HOST's top-right corner for the rest of the session, so a
+    -- refit or the next auctioneer puts it back where the player wanted it rather than
+    -- where the ladder would. Kept in memory only: no saved variable carries it.
+    if call(panel, "SetMovable", true) and type(panel.RegisterForDrag) == "function" then
+        -- Called with its one argument and no trailing nils: the client rejects a nil
+        -- mouse button, which `call`'s fixed arity would hand it.
+        pcall(panel.RegisterForDrag, panel, "LeftButton")
+        call(panel, "SetScript", "OnDragStart", function(self)
+            pcall(self.StartMoving, self)
+        end)
+        call(panel, "SetScript", "OnDragStop", function(self)
+            pcall(self.StopMovingOrSizing, self)
+            -- The client may file a moved frame in its layout cache and restore it there
+            -- over our anchor at the next load; the dock's place is ours to set.
+            if type(self.SetUserPlaced) == "function" then
+                pcall(self.SetUserPlaced, self, false)
+            end
+            local host = dock.host
+            local _, right, _, top = hostEdges(host)
+            local left, panelTop = call(self, "GetLeft"), call(self, "GetTop")
+            if type(right) == "number" and type(top) == "number"
+                and type(left) == "number" and type(panelTop) == "number" then
+                dock.moved = { x = left - right, y = panelTop - top }
+            end
+            pcall(dock.Refit, dock)
+        end)
+    end
     dock.panel = panel
     ensureClose(dock)
     return panel
@@ -1869,14 +2266,28 @@ local function measureContent(dock)
     local height, declared = sectionHeight(dock, id)
     local top = dock.panel ~= nil and panelTopInset(dock.panel) or 0
     local bar = dock.content ~= nil and dock.content.tabBar or nil
-    return top + tabHeight(bar) + themeSpace("sm", 4) + height + UI.DOCK_BODY_PAD,
+    return top + tabHeight(bar) + UI.DOCK_NAV_GAP + height + UI.DOCK_BODY_PAD,
         declared
 end
 
+-- The companion's width: the compact column, or what the selected surface declared,
+-- or what the dock's own nav row came to (`navRowWidth`), whichever is widest. The
+-- row's claim stops at the screen less a gap on each side: a window wider than the
+-- screen shows no more of its tabs, and the client's clamp would only move it.
 local function measureWidth(dock)
     local id = dock.selected or dock.spec.sections[1]
-    local width = sectionWidth(dock, id)
-    return math.max(UI.DOCK_COMPANION_WIDTH, width + (2 * UI.DOCK_BODY_PAD))
+    local pad = 2 * UI.DOCK_BODY_PAD
+    local width = math.max(UI.DOCK_COMPANION_WIDTH, sectionWidth(dock, id) + pad)
+    local bar = dock.content ~= nil and dock.content.tabBar or nil
+    local nav = navRowWidth(bar) + pad
+    if nav > width then
+        local screenWidth = screenSize()
+        if screenWidth ~= nil then
+            nav = math.min(nav, screenWidth - (2 * UI.DOCK_COMPANION_GAP))
+        end
+        if nav > width then width = nav end
+    end
+    return width
 end
 
 -- The rise that keeps a column's bottom on screen: 0 while the host's top leaves room
@@ -2046,10 +2457,15 @@ end
 -- host's height and above the action row, and raised again only as far as keeping its
 -- bottom on screen demands. Over the X is the lesser trade there: Escape stands in for
 -- it, and nothing stands in for Buyout.
-local function clampOffset(dock, host, width, height)
+--
+-- THE READINGS, apart from the decision, so the room they leave can be published
+-- (`Dock:CornerRoom`) from the one arithmetic the rung itself runs: `clear` is how far
+-- below the screen's top the dock starts under the corner's controls, `floor` how far
+-- down it may end. nil where the screen cannot be measured.
+local function overlapReadings(dock, host, width)
     local gap = UI.DOCK_COMPANION_GAP
     local screenWidth, screenHeight = screenSize()
-    if screenWidth == nil or screenHeight == nil then return -gap end
+    if screenWidth == nil or screenHeight == nil then return nil end
     local dockRight = screenWidth - gap
     local dockLeft = dockRight - width
     local down = gap
@@ -2067,6 +2483,17 @@ local function clampOffset(dock, host, width, height)
         floor = math.min(floor, screenHeight - bottom)
     end
     if row ~= nil then floor = math.min(floor, screenHeight - row - gap) end
+    return { clear = clear, floor = floor, down = down, corner = corner, row = row,
+        bottom = bottom, screenHeight = screenHeight }
+end
+
+local function clampOffset(dock, host, width, height)
+    local gap = UI.DOCK_COMPANION_GAP
+    local read = overlapReadings(dock, host, width)
+    if read == nil then return -gap end
+    local clear, floor, down = read.clear, read.floor, read.down
+    local corner, row, bottom = read.corner, read.row, read.bottom
+    local screenHeight = read.screenHeight
     if clear + height <= floor then return -clear end
 
     if corner ~= nil then
@@ -2134,6 +2561,18 @@ local function anchorCompanion(dock, host)
         elseif available < need then
             height = available
         end
+    end
+    -- WHERE THE PLAYER PUT IT, ahead of the ladder: a dock dragged this session keeps
+    -- its offset from the host's top-right corner (see `ensurePanel`), and the client's
+    -- own clamp keeps it on screen. With nothing stored the ladder runs as it always has.
+    local moved = dock.moved
+    if moved ~= nil and hostEdges(host) ~= nil then
+        call(frame, "ClearAllPoints")
+        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", moved.x, moved.y)
+        call(frame, "SetWidth", width)
+        call(frame, "SetHeight", height)
+        dock.height, dock.width, dock.side = height, width, "moved"
+        return "moved"
     end
     -- A band has to hold what a hard minimum measured, never merely the floor.
     local side = UI.DockSide(host, width, hardMinimum and need or nil) or "right"
@@ -2215,8 +2654,35 @@ local function rightmostShownTab(tabs)
     return best
 end
 
-local function lastHostTab(host)
+-- The LEGACY row, by name: the legacy `AuctionFrame` publishes no `Tabs` array and no
+-- `AuctionsTab`; its tabs are the globals `<name>Tab1..n` (ours among them), contiguous
+-- from 1, the first gap ending the row — the walk `tabRowReaches` already takes. READ
+-- ONLY, like every other reading of the host's row. Answers the row as a list.
+local function namedHostTabs(host)
+    local name = call(host, "GetName")
+    if type(name) ~= "string" then return nil end
+    local row = {}
+    for i = 1, 16 do
+        local tab = frameOrNil(_G[name .. "Tab" .. i])
+        if tab == nil then break end
+        row[#row + 1] = tab
+    end
+    if #row == 0 then return nil end
+    return row
+end
+
+-- The row the toggle joins: the `Tabs` array where the host publishes one, else the
+-- legacy named row. Without the second the toggle on a legacy house (a player who
+-- picked "Keep a separate window") hung alone under the frame's bottom-right corner,
+-- far from the row whose last tab is our own.
+local function hostTabRow(host)
     local tabs = field(host, "Tabs")
+    if type(tabs) == "table" and rightmostShownTab(tabs) ~= nil then return tabs end
+    return namedHostTabs(host) or tabs
+end
+
+local function lastHostTab(host)
+    local tabs = hostTabRow(host)
     if type(tabs) == "table" then
         local measured = rightmostShownTab(tabs)
         if measured ~= nil then return measured end
@@ -2242,7 +2708,7 @@ end
 -- tab, or a client whose edges are not laid out yet — and it is refused so the
 -- declared fallback stands.
 local function tabRowGap(host, last)
-    local tabs = field(host, "Tabs")
+    local tabs = hostTabRow(host)
     if type(tabs) ~= "table" then return nil end
     local index = nil
     for i = 1, #tabs do
@@ -2258,6 +2724,10 @@ local function tabRowGap(host, last)
     local width = call(last, "GetWidth")
     if type(width) ~= "number" or width <= 0 then return nil end
     if gap < -width or gap > width then return nil end
+    -- ON THE LEGACY ROW THE LAST TAB IS OUR OWN (AuctionTab.lua's), so a toggle laid
+    -- over its cap at the row's overlapping rhythm would take the clicks of a tab of
+    -- ours for nothing: it stands at the tab's edge instead.
+    if gap < 0 and tabs ~= field(host, "Tabs") then return 0 end
     return gap
 end
 
@@ -2430,6 +2900,18 @@ local function ensureToggle(dock, host)
             call(dock.toggle, "SetHeight", drop)
         end
     end
+    -- THE CAPTION FOR THE ROW IT JOINS. On the legacy named row the last tab is our own
+    -- "BootyBay", so the toggle there is named for what it opens (`TEXT.toggleLegacy`)
+    -- rather than wearing the product's name a second time; on the modern row it is
+    -- the one tab of ours and keeps the name. Chosen on every mount, from the row this
+    -- mount reads.
+    local captionId = hostTabRow(host) ~= field(host, "Tabs") and "toggleLegacy" or "toggle"
+    if dock.toggleCaption ~= captionId and type(dock.toggle.SetKey) == "function" then
+        local pair = CAPTION[captionId]
+        if pcall(dock.toggle.SetKey, dock.toggle, pair[1], pair[2]) then
+            dock.toggleCaption = captionId
+        end
+    end
     -- Re-measured on every mount, not once at build: a translation installed after
     -- the first auctioneer of the session reaches the caption through `Refresh`, and
     -- a tab still sized to the English word would clip the German one.
@@ -2442,7 +2924,12 @@ local function ensureToggle(dock, host)
         -- the one this client drew is the one a fourth tab has to join. See
         -- `tabRowGap` and `UI.DOCK_TAB_OVERLAP`.
         local gap = tabRowGap(host, last)
-        if type(gap) ~= "number" then gap = -UI.DOCK_TAB_OVERLAP end
+        if type(gap) ~= "number" then
+            -- The legacy named row's last tab is our own (see `tabRowGap`), so an
+            -- unmeasured row there gets the tab's edge rather than the overlap.
+            local named = hostTabRow(host) ~= field(host, "Tabs")
+            gap = named and 0 or -UI.DOCK_TAB_OVERLAP
+        end
         call(dock.toggle, "SetPoint", "LEFT", last, "RIGHT", gap, 0)
     else
         call(dock.toggle, "SetPoint", "TOPRIGHT", host, "BOTTOMRIGHT", -pad, 0)
@@ -2546,6 +3033,7 @@ local function mount(dock, host)
         -- number is going to land.
         region.content = content
         relayoutTabs(content.tabBar, nil)
+        placeWell(dock)
         if dock.toggle then call(dock.toggle, "Hide") end
         -- A dock that mounted companion earlier in the session still owns its chrome;
         -- the panel's reserved region is the window here and a second frame around our
@@ -2579,8 +3067,8 @@ local function mount(dock, host)
             -- window's own title is still a number the fence has to classify.
             content.chrome = panel
         end
-        fitTabs(content.tabBar)
         relayoutTabs(content.tabBar, { status = true })
+        placeWell(dock)
         ensureToggle(dock, host)
         local first = dock.spec.sections[1]
         local wanted = (dock.selected ~= nil and dock.selected ~= "status")
@@ -2657,6 +3145,24 @@ function Dock:Refit()
 end
 function Dock:Height() return self.height end
 function Dock:Width() return self.width end
+-- THE TALLEST COMPANION THE OVERLAP RUNG STARTS UNDER THE CORNER'S CONTROLS (the
+-- host's close button, the minimap, the launcher), as the rung itself reads them
+-- (`overlapReadings`): from one gap under the lowest of them down to the floor, which
+-- the legacy house's action row and a tab row reaching the column lower. A panel
+-- taller than this goes back up over them. Published for a surface that holds its
+-- compact height under the corner (Shopping's own room estimate took the floor as the
+-- screen's bottom gap, which is exact on the modern house and not on the legacy one).
+-- In UIParent's units, the whole panel's height, chrome included; nil while the dock
+-- has no host or the screen cannot be measured.
+function Dock:CornerRoom(width)
+    if self.host == nil then return nil end
+    local w = tonumber(width) or tonumber(self.width) or UI.DOCK_COMPANION_WIDTH
+    local read = overlapReadings(self, self.host, w)
+    if read == nil then return nil end
+    local room = read.floor - read.clear
+    if room < 0 then room = 0 end
+    return room
+end
 -- The mode a section was last laid out in ("compact" | "wide"), or nil before its build.
 function Dock:LayoutMode(id) return self.modes[id] end
 function Dock:CloseButton() return self.closeButton end
@@ -2920,6 +3426,10 @@ function UI.MailDock()
         priority = UI.DOCK_PRIORITY,
         sections = { "mail" },
         ownSurfaces = true,
+        -- On a private frame, like the merchant's and the bank's: MAIL_SHOW is heard
+        -- by files that hold it already (the Dashboard's mailbox reading among them),
+        -- and a fan-out registration would take it from whichever holds it bare.
+        privateEvents = true,
     })
 end
 
@@ -3036,15 +3546,19 @@ function BBB:InitAHDock()
     return wired
 end
 
--- The merchant and bank docks, each with the one surface its owning file builds.
--- Feature-detected: a build without VendorHistory.lua or Warehouse.lua mounts no
--- dock over that window, which is exactly what those windows had before. Answers
--- how many were wired.
+-- The merchant, bank and mail docks, each with the one surface its owning file
+-- builds. Feature-detected: a build without VendorHistory.lua, Warehouse.lua or a
+-- published mail builder mounts no dock over that window, which is exactly what those
+-- windows had before. Answers how many were wired.
 function BBB:InitLogisticsDocks()
     local wired = 0
     for _, pair in ipairs({
         { dock = UI.MerchantDock, surface = "VendorDockSurface", id = "vendor" },
         { dock = UI.BankDock, surface = "WarehouseDockSurface", id = "warehouse" },
+        -- The mailbox, the one host window of the four with no dock beside it: it
+        -- mounts the moment the file that owns the mail pane publishes its builder,
+        -- and is exactly what the mailbox had before until then.
+        { dock = UI.MailDock, surface = "MailDockSurface", id = "mail" },
     }) do
         local build = self[pair.surface]
         if type(build) == "function" then

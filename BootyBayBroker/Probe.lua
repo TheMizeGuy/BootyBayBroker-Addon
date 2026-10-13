@@ -1863,7 +1863,7 @@ function BBB:RunCapabilityProbe()
     end
 
     self:Print(BBB.LocaleLabel("PROBE_HEADER",
-        "capability probe — it reads this client and changes nothing."))
+        "Capability probe: it reads this client and changes nothing."))
     self:Print(BBB.FormatLabel("PROBE_IDENTITY",
         "v%s · %s · build %s · interface %s · project %s · key %s · faction %s",
         tostring(BBB.version), token(versionToken), token(buildVersion), token(iface),
@@ -1968,11 +1968,11 @@ function BBB:RunCapabilityProbe()
     -- that claims the record names what has to happen for it to exist on disk.
     self:Print(stored
         and BBB.LocaleLabel("PROBE_RECORDED",
-            "copy the lines above into the probe result file;"
-            .. " /reload or log out also writes them to SavedVariables.")
+            "Copy the lines above into the probe result file; /reload"
+            .. " or log out also writes them to SavedVariables.")
         or BBB.LocaleLabel("PROBE_NOT_RECORDED",
-            "copy the lines above into the probe result file — this client could not"
-            .. " store the record."))
+            "Copy the lines above into the probe result file."
+            .. " This client could not store the record."))
 end
 
 -- The shipped descriptor table, for the merge gate to walk. Exposed because the

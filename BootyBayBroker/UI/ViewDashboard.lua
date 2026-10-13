@@ -5,14 +5,16 @@
 -- THE PAGE, top to bottom, all of it driven by one range (1, 3, 7 or 30 days) and
 -- one scope (every character on this game version, or one of them):
 --
---   header      "Dashboard", the four range chips and the scope picker
+--   header      the kit's section band, PINNED above the scroll frame: "Dashboard",
+--               the four range chips (UI.ChipGroup) and the scope field
 --   KPI strip   gold now · change over the range · profit · item value
 --   gold        the balance over the range: an area with its top edge, gridlines
 --               at whole-gold marks, time labels and a hover readout
 --   flow | top  sales up and spending down from a zero line, the range's sold,
---               spent and fees under it | the items that made the most
+--               spent and fees under it | the items that made the most (on an
+--               account with nothing on it yet, the first steps in its place)
+--   auctions | to do | prices and sync, each as tall as its content, above
 --   recent      the newest sales and purchases, with the item's own icon
---   auctions | to do | prices and sync
 --   characters  every character's gold, mailbox gold, item value and when it was
 --               last seen; a row's hover names each part's age
 --
@@ -62,13 +64,15 @@ local SECTION_ID = "dashboard"
 
 local GAP = 8            -- between cards
 local PAD = 10           -- inside a card
-local HEADER_H = 26
 local KPI_H = 74         -- a KPI tile at its shortest; taller where a sub wraps to 3
 local KPI_SUB_Y = 46     -- where a tile's sub line starts
 local KPI_SUB_PAD = 6    -- under the sub's last line
 local TITLE_H = 18
 local ROW_H = 20
 local LINE_H = 18
+-- A table's header band (the List's convention: one bg.window bar, small text.mid
+-- captions, a line.hard rule at its foot), one row high inside a card.
+local HEAD_H = 20
 local GOLD_PLOT_H = 128
 local FLOW_PLOT_H = 96
 local XLABEL_H = 16
@@ -76,18 +80,24 @@ local XLABEL_H = 16
 local PAIR_H = PAD + TITLE_H + 6 + FLOW_PLOT_H + 4 + 3 * LINE_H + 4 + PAD
 local GOLD_H = PAD + TITLE_H + 6 + GOLD_PLOT_H + 4 + XLABEL_H + PAD
 local RECENT_ROWS = 6
-local TOP_ROWS = 5
+-- The pool: the model keeps eight, and the card shows as many as its height holds.
+local TOP_ROWS = 6
 local TODO_ROWS = 5
 local CHAR_ROWS = 10
 local SCOPE_ROWS = 16
--- The scope button and its picker at their narrowest; both grow to hold their names.
+-- The scope field and its picker at their narrowest; both grow to hold their names.
 local SCOPE_MIN_W = 150
 local POPUP_MIN_W = 180
 local TRIO_LINES = 4
-local TRIO_H = PAD + TITLE_H + 8 + TODO_ROWS * ROW_H + LINE_H + PAD
+-- A status card at its shortest: its title and two lines. The trio row stands as tall
+-- as the tallest card's own content, never under this.
+local TRIO_MIN_H = PAD + TITLE_H + 8 + 2 * LINE_H + PAD
 -- Under this canvas width the page is one column: the KPIs go two by two and every
 -- card takes the whole width (the in-game overhaul spec's 600-unit rule).
 local ONE_COLUMN_BELOW = 600
+-- Between the page and the scrollbar's band (spec 1.3's list gutter), so a card's
+-- right edge never doubles the bar's own edge.
+local GUTTER = 8
 
 -- The pools: the widest series each chart draws. The gold chart's week of hours is
 -- 168 buckets; the flow chart's widest is one bar a day for thirty days, or one an
@@ -116,27 +126,27 @@ local TEXT = {
     kpiChange = function() return label("UI_DASH_KPI_CHANGE", "Change") end,
     kpiProfit = function() return label("UI_DASH_KPI_PROFIT", "Profit") end,
     kpiValue = function() return label("UI_DASH_KPI_VALUE", "Item value") end,
-    noHistory = function() return label("UI_DASH_KPI_NO_HISTORY", "no history yet") end,
-    valueOff = function() return label("UI_DASH_VALUE_OFF", "item values are off") end,
-    valueClosed = function() return label("UI_DASH_VALUE_CLOSED", "no prices open right now") end,
+    noHistory = function() return label("UI_DASH_KPI_NO_HISTORY", "No history yet") end,
+    valueOff = function() return label("UI_DASH_VALUE_OFF", "Item values are off") end,
+    valueClosed = function() return label("UI_DASH_VALUE_CLOSED", "No prices open right now") end,
     valueClosedScan = function()
-        return label("UI_DASH_VALUE_CLOSED_SCAN", "no prices open — scan the auction house")
+        return label("UI_DASH_VALUE_CLOSED_SCAN", "No prices open: scan the auction house")
     end,
-    valueEmpty = function() return label("UI_DASH_VALUE_EMPTY", "nothing counted yet") end,
-    valueNoPool = function() return label("UI_DASH_VALUE_NO_POOL", "no prices for this realm") end,
+    valueEmpty = function() return label("UI_DASH_VALUE_EMPTY", "Nothing counted yet") end,
+    valueNoPool = function() return label("UI_DASH_VALUE_NO_POOL", "No prices for this realm") end,
     valueNotHere = function()
-        return label("UI_DASH_VALUE_NOT_HERE", "not priced at this auction house")
+        return label("UI_DASH_VALUE_NOT_HERE", "Not priced at this auction house")
     end,
-    unreadable = function() return label("UI_DASH_BLOCK_UNREADABLE", "could not be read") end,
+    unreadable = function() return label("UI_DASH_BLOCK_UNREADABLE", "Could not be read") end,
     ledgerUnrecorded = function()
-        return label("UI_DASH_LEDGER_UNRECORDED", "recorded once the desktop app is connected")
+        return label("UI_DASH_LEDGER_UNRECORDED", "Recorded once the desktop app is connected")
     end,
-    ledgerOff = function() return label("UI_DASH_LEDGER_OFF", "transaction recording is off") end,
+    ledgerOff = function() return label("UI_DASH_LEDGER_OFF", "Transaction recording is off") end,
     ledgerUnplayed = function()
-        return label("UI_DASH_LEDGER_UNPLAYED", "shown after you next play this character")
+        return label("UI_DASH_LEDGER_UNPLAYED", "Shown after you next play this character")
     end,
     ledgerUnreadable = function()
-        return label("UI_LEDGER_STORE_UNREADABLE", "this character's ledger could not be read.")
+        return label("UI_LEDGER_STORE_UNREADABLE", "This character's ledger could not be read.")
     end,
     auctionsPartial = function() return label("UI_DASH_AUC_PARTIAL", "part of the list") end,
     scopeFirst = function() return label("UI_DASH_SCOPE_FIRST", "Back to the first") end,
@@ -152,6 +162,9 @@ local TEXT = {
     sold = function() return label("UI_DASH_SOLD", "Sold") end,
     spent = function() return label("UI_DASH_SPENT", "Spent") end,
     fees = function() return label("UI_DASH_FEES", "Fees") end,
+    -- A bar's spent figure is purchases and the house's cut together (Dashboard.lua
+    -- ledgerBlock), so its hover says so rather than borrowing the footer's "Spent".
+    spentFees = function() return label("UI_DASH_SPENT_FEES", "Spent incl. fees") end,
     topTitle = function() return label("UI_DASH_TOP_TITLE", "Top items") end,
     topNone = function()
         return label("UI_DASH_TOP_NONE", "The items you sell and buy are ranked here.")
@@ -173,30 +186,34 @@ local TEXT = {
     endingSoon = function() return label("UI_DASH_AUC_SHORT", "Ending soon") end,
     auctionsPending = function()
         return label("UI_DASH_AUCTIONS_PENDING",
-            "nothing has been read from your auction house yet — open it once.")
+            "Nothing read from your auction house yet. Open it once to count your listings.")
     end,
     auctionsClient = function()
         return label("UI_DASH_AUCTIONS_NO_CLIENT",
-            "auctions are not tracked in this version of WoW.")
+            "Auctions are not tracked in this version of WoW.")
     end,
     todoTitle = function() return label("UI_DASH_TODO_TITLE", "To do") end,
     todoNone = function()
         return label("UI_DASH_TODO_NONE", "Nothing is waiting in your lists, queues or rules.")
     end,
     statusTitle = function() return label("UI_DASH_STATUS_TITLE", "Prices and sync") end,
-    prices = function() return label("UI_DASH_STATUS_PRICES", "Prices") end,
-    lastScan = function() return label("UI_DASH_STATUS_SCAN", "Your last scan") end,
+    -- Two names for two ages: the price data's (on WoW Forever, the delivery's "last
+    -- scanned") and the player's own sweep's, which "Prices" over "Your last scan"
+    -- read as one contradicting the other.
+    prices = function() return label("UI_DASH_STATUS_PRICES", "Price data") end,
+    lastScan = function() return label("UI_DASH_STATUS_SCAN", "Your own scan") end,
     app = function() return label("UI_DASH_STATUS_APP", "Desktop app") end,
-    taskList = function() return label("UI_DASH_STATUS_TASKS", "Task list") end,
-    noneOpen = function() return label("UI_DASH_STATUS_NONE_OPEN", "none open") end,
-    off = function() return label("UI_DASH_STATUS_OFF", "off") end,
-    notConnected = function() return label("UI_DASH_STATUS_NO_APP", "not connected") end,
+    noneOpen = function() return label("UI_DASH_STATUS_NONE_OPEN", "None open") end,
+    off = function() return label("UI_DASH_STATUS_OFF", "Off") end,
+    notConnected = function() return label("UI_DASH_STATUS_NO_APP", "Not connected") end,
     -- Beside the "Desktop app" line name, on an install no desktop app has ever
     -- written: the addon runs on its own there, which "not connected" made sound
     -- like a fault.
-    standalone = function() return label("UI_DASH_STATUS_STANDALONE", "not in use") end,
-    connected = function() return label("UI_DASH_STATUS_APP_ON", "connected") end,
-    taskExpired = function() return label("UI_DASH_STATUS_TASKS_EXPIRED", "expired") end,
+    standalone = function() return label("UI_DASH_STATUS_STANDALONE", "Not in use") end,
+    connected = function() return label("UI_DASH_STATUS_APP_ON", "Connected") end,
+    taskExpired = function()
+        return label("UI_DASH_STATUS_TASKS_EXPIRED", "Task list expired")
+    end,
     charsTitle = function() return label("UI_DASH_CHARS_TITLE", "Characters") end,
     colCharacter = function() return label("UI_DASH_COL_CHARACTER", "Character") end,
     colGold = function() return label("UI_DASH_GOLD", "Gold") end,
@@ -209,13 +226,39 @@ local TEXT = {
     colKind = function() return UI.ColumnLabel("KIND") end,
     colQty = function() return UI.ColumnLabel("QTY") end,
     colAmount = function() return UI.ColumnLabel("AMOUNT") end,
+    colNet = function() return label("UI_LEDGER_COL_NET", "Net") end,
+    -- Top items' count column where a row carries both counts ("2 / 1,005").
+    colSoldBought = function() return label("UI_DASH_COL_SOLD_BOUGHT", "Sold / bought") end,
+    -- The first screen of an account with nothing on it yet (journey-7): what fills
+    -- the page, and the first steps, each in game.
+    startTitle = function() return label("UI_DASH_START_TITLE", "Start here") end,
+    startWhy = function()
+        return label("UI_DASH_START_WHY", "This page fills in as you play and trade.")
+    end,
+    startScan = function()
+        return label("UI_DASH_START_SCAN",
+            "Visit an auctioneer and scan the auction house.")
+    end,
+    startVisit = function()
+        return label("UI_DASH_START_VISIT",
+            "Visit an auctioneer to count the auctions you have listed.")
+    end,
+    startLists = function()
+        return label("UI_DASH_START_LISTS", "Make a shopping list of the items you want to buy.")
+    end,
+    startRules = function()
+        return label("UI_DASH_START_RULES",
+            "Set warehouse rules for what stays in your bags and what goes to the bank.")
+    end,
     partBags = function() return label("UI_DASH_PART_BAGS", "Bags") end,
     partBank = function() return label("UI_DASH_PART_BANK", "Bank") end,
     partAuctions = function() return label("UI_DASH_PART_AUCTIONS", "Auctions") end,
     partMail = function() return label("UI_DASH_PART_MAIL", "Mailbox") end,
     topHoldings = function() return label("UI_DASH_VALUE_TOP", "Largest holdings") end,
-    -- A trade row's item the client has not cached and the ledger kept no name for.
-    itemFallback = function(id) return BBB.FormatLabel("UI_DASH_ITEM_FALLBACK", "item %d", id) end,
+    -- A trade row's item the client has not cached and the ledger kept no name for:
+    -- a name's stand-in in a name's place, so capitalised as the Ledger writes it
+    -- (UI_LEDGER_ITEM_FALLBACK), since a drill shows the same item on both.
+    itemFallback = function(id) return BBB.FormatLabel("UI_DASH_ITEM_FALLBACK", "Item %d", id) end,
     dash = function() return "—" end,
 }
 
@@ -313,7 +356,7 @@ local function readText(age)
 end
 
 local function unpricedText(n)
-    return BBB.FormatLabel("UI_DASH_KPI_UNPRICED", "%d unpriced", n)
+    return BBB.FormatLabel("UI_DASH_KPI_UNPRICED", "%d without a price", n)
 end
 
 local function notHereText(n)
@@ -341,17 +384,17 @@ local function moreText(n)
     return BBB.FormatLabel("CMD_CHAR_MORE_MANY", "… and %d more characters", n)
 end
 
-local function planText(sequence, deadline)
-    return BBB.FormatLabel("UI_DASH_SYNC_PLAN", "task list #%d, good until %s",
-        sequence, deadline)
+-- The task list by its deadline alone: its sequence is the delivery's generation, a
+-- number that means nothing to a player ("task list #42").
+local function planText(deadline)
+    if deadline == nil then return label("UI_DASH_SYNC_PLAN_PLAIN", "Task list active") end
+    return BBB.FormatLabel("UI_DASH_SYNC_PLAN", "Task list good until %s", deadline)
 end
 
-local function planPlainText(sequence)
-    return BBB.FormatLabel("UI_DASH_SYNC_PLAN_PLAIN", "task list #%d", sequence)
-end
-
+-- The Desktop app line's value: the version alone, beside a name that already says
+-- whose it is ("Desktop app  v1.2.0", never "Desktop app  desktop app v1.2.0").
 local function appText(version)
-    return BBB.FormatLabel("AH_TAB_APP_VERSION", "desktop app v%s", version)
+    return BBB.FormatLabel("UI_DASH_STATUS_APP_VERSION", "v%s", version)
 end
 
 local function dayUtcText(day)
@@ -494,14 +537,21 @@ local function setValue(region, text)
     return setText(region, function() return text end)
 end
 
--- The width a label's text takes. With `at`, read with the label widened to `at` first
--- and left there for the caller to size: a client may bound the reading by the label's
--- own width, and a string read at the width the last layout gave it never reads wider
--- than that, so whatever is sized from the reading could never grow.
+-- The width a label's text takes: THE WHOLE STRING, through the kit's one measure
+-- (UI.TextWidth, which asks the client for the unbounded width first). A modern client
+-- answers GetStringWidth with the CUT width of a region already given a width, so a
+-- label sized once to a short word measured that word's room ever after and whatever
+-- was sized from the reading could never grow. With `at`, the label is also widened to
+-- `at` first and left there for the caller to size, which is what keeps the reading
+-- whole on a client with no unbounded read.
 local function textWidth(region, at)
     if at ~= nil and type(region) == "table" then
         call(region, "SetWidth", at)
         region._pw = at
+    end
+    if type(UI.TextWidth) == "function" then
+        local ok, w = pcall(UI.TextWidth, region)
+        if ok and type(w) == "number" and w == w and w >= 0 then return w end
     end
     local ok, w = call(region, "GetStringWidth")
     if not ok or type(w) ~= "number" or w ~= w or w < 0 then return 0 end
@@ -592,15 +642,23 @@ local function goldMark(copper)
     return gold
 end
 
--- A KPI figure, written so it fits its tile. The exact amount in table money where it
--- fits; where it is wider than the tile (a Retail balance in the tens of millions,
--- the change of an account at the gold cap), the whole gold alone — the same string
--- cut after its gold coin, so the silver and copper are dropped, never rounded up —
--- and the exact amount is the tile's hover. `layout` fits it once the tile has its
--- width (fitFigure).
+-- A KPI figure, written so it fits its tile, EVERY DENOMINATION KEPT (owner decision
+-- 4, the Ledger's summary rule, final review window-6): the strip steps its figures
+-- down to the table's number face, then goes two across, before anything is cut
+-- (`layout`'s KPI pass). Only where neither holds a figure — wider than half the
+-- page at the table face, which no balance under the gold cap is — does it fall to
+-- the whole gold alone, the same string cut after its gold coin (never rounded up),
+-- with the exact amount on the tile's hover (fitFigure).
 local function wholeGoldOf(text)
     if type(text) ~= "string" then return nil end
     return text:match("^(.-UI%-GoldIcon.-|t)")
+end
+
+-- The face the strip's figures wear ("numLarge", or "num" where only that fits), and
+-- the coins' size beside its digits: a little smaller, so the headline reads as a
+-- number.
+local function kpiCoinSize(face)
+    return math.floor(numberSize(face or view.kpiFace or "numLarge") * 0.8 + 0.5)
 end
 
 local function setFigure(tile, copper, signed, size)
@@ -755,12 +813,69 @@ local function hookTooltip(frame, build)
     end)
 end
 
-local function tipLine(tip, left, right)
-    if right ~= nil and type(tip.AddDoubleLine) == "function" then
-        pcall(tip.AddDoubleLine, tip, left, right, 0.73, 0.71, 0.66, 1, 1, 1)
-    elseif type(tip.AddLine) == "function" then
-        pcall(tip.AddLine, tip, left, 1, 1, 1, true)
+-- THE HOVERS' REGISTERS, the item tooltip's own (Tooltip.lua's `layout`), so a line
+-- reads the same on the page's tooltips as on the one the player sees on every item:
+--
+--   head   a tooltip's subject, or a section of it, in the tooltip's gold (tip.head),
+--          with the subject's own figure in white at its right where it has one
+--   row    a label in the secondary grey beside its figure in white
+--   note   an age or a remark in the metadata grey, the dimmest of the three, so a
+--          line with no figure reads as a note on the rows above it
+--
+-- A row or a note that belongs to the row above it is indented one step (`block`).
+-- The words carry every fact; the colours only rank them.
+local tips = { block = "  " }
+
+function tips.ink(token, r, g, b)
+    local tr, tg, tb = themeColor(token)
+    if tr == nil then return r, g, b end
+    return tr, tg, tb
+end
+
+function tips.head(tooltip, text, figure)
+    if type(text) ~= "string" then return end
+    local r, g, b = tips.ink("tip.head", 1, 0.82, 0)
+    if figure ~= nil and type(tooltip.AddDoubleLine) == "function" then
+        local fr, fg, fb = tips.ink("tip.body", 1, 1, 1)
+        pcall(tooltip.AddDoubleLine, tooltip, text, figure, r, g, b, fr, fg, fb)
+    elseif type(tooltip.AddLine) == "function" then
+        pcall(tooltip.AddLine, tooltip, text, r, g, b, true)
     end
+end
+
+function tips.row(tooltip, left, right)
+    local r, g, b = tips.ink("text.mid", 0.73, 0.71, 0.66)
+    if right ~= nil and type(tooltip.AddDoubleLine) == "function" then
+        local fr, fg, fb = tips.ink("tip.body", 1, 1, 1)
+        pcall(tooltip.AddDoubleLine, tooltip, left, right, r, g, b, fr, fg, fb)
+    elseif type(tooltip.AddLine) == "function" then
+        pcall(tooltip.AddLine, tooltip, left, r, g, b, true)
+    end
+end
+
+function tips.note(tooltip, text, indent)
+    if type(text) ~= "string" or type(tooltip.AddLine) ~= "function" then return end
+    local r, g, b = tips.ink("text.low", 0.58, 0.56, 0.52)
+    pcall(tooltip.AddLine, tooltip, (indent or "") .. text, r, g, b, true)
+end
+
+function tips.gap(tooltip)
+    if type(tooltip.AddLine) == "function" then pcall(tooltip.AddLine, tooltip, " ") end
+end
+
+-- A label with the age of its own reading, in the one age form every surface writes
+-- ("Bags · 6 h ago", Constants.lua's BBB.AgeAgoText): joined the way a meta line joins
+-- two short facts, where a bracket ("Bags (6 h ago)") was a second form of the same
+-- age beside the "last scanned 3 d ago" under it. A reading nobody can date (no
+-- stamp, or one ahead of the clock) names no age.
+function tips.aged(name, at)
+    local stamp = tonumber(at)
+    if stamp == nil or stamp ~= stamp or stamp <= 0 or type(BBB.AgeSinceText) ~= "function" then
+        return name
+    end
+    local ok, age = pcall(BBB.AgeSinceText, BBB, stamp)
+    if not ok or type(age) ~= "string" or age == "" then return name end
+    return name .. " · " .. age
 end
 
 -- ── The header ──────────────────────────────────────────────────────────────
@@ -795,54 +910,109 @@ local function selectWindowSection(id)
     return (pcall(win.Select, win, id, true))
 end
 
-local function buildHeader(surface)
-    local header = UI.Frame(surface, { width = 600, height = HEADER_H })
+-- THE HEADER IS THE KIT'S SECTION BAND, PINNED ABOVE THE SCROLL (design-4,
+-- dashboard-9): it scrolled away with the page, so a player reading "Sold in range"
+-- at the foot no longer saw which range or whose characters it counted. Row 1 is the
+-- nav name; row 2 holds the range (UI.ChipGroup, the one segmented control every
+-- range shares) and the scope field on the right.
+--
+-- THE SCOPE IS A FIELD THAT LOOKS LIKE ONE: UI.Dropdown's closed control (an input's
+-- ground and edge, the word at its left, the disclosure mark at its right), so it no
+-- longer reads as a fifth, selected range chip. Its list is this page's own, because
+-- UI.Dropdown's list does not page and the roll-up keeps fifty characters, a list
+-- 1,000 units tall: the press opens the paged picker below instead.
+local function buildHeader(container)
+    if type(UI.SectionHeader) ~= "function" then return nil end
+    local header = UI.SectionHeader(container, { titleResolver = TEXT.title })
     if header == nil then return nil end
-    header.title = newLabel(header, "title", "text.hi", "LEFT")
-    setText(header.title, TEXT.title)
     header.chips = {}
-    for i = 1, #RANGES do
-        local spec = RANGES[i]
-        local chip = UI.Button(header, {
-            kind = "ghost", width = 56, height = 22,
-            onClick = function() BBB:SetDashboardRange(spec.id) end,
+    if type(UI.ChipGroup) == "function" then
+        local specs = {}
+        for i = 1, #RANGES do specs[i] = { id = RANGES[i].id, text = RANGES[i].text } end
+        -- Each control is the CHILD of the slot it is mounted in, never its sibling,
+        -- so the slot's own box cannot read as a frame lying over the control.
+        header.range = UI.ChipGroup(header.slots.tabs, {
+            chips = specs, selected = view.range,
+            onSelect = function(id) BBB:SetDashboardRange(id) end,
         })
-        if chip ~= nil then
-            chip.text = newLabel(chip, "body", "text.hi", "CENTER", { width = 56 })
-            call(chip.text, "SetPoint", "CENTER", chip, "CENTER", 0, 0)
-            setText(chip.text, spec.text)
-            chip.selection = newTexture(chip, "BACKGROUND")
-            if chip.selection ~= nil then
-                call(chip.selection, "SetAllPoints", chip)
-                paint(chip.selection, themeColor("bg.active"))
+        if header.range ~= nil then
+            for i = 1, #RANGES do
+                local chip = header.range:Chip(RANGES[i].id)
+                if chip ~= nil then
+                    chip.rangeId = RANGES[i].id
+                    chip.text = chip.caption
+                    header.chips[i] = chip
+                    header["range" .. i] = chip
+                end
             end
-            chip.rangeId = spec.id
-            header.chips[i] = chip
-            header["range" .. i] = chip
+            header:Mount("tabs", header.range, header.range:Width())
         end
     end
-    -- The scope picker: a button naming the scope, and a popup of pooled rows. Built
-    -- here rather than through UI.Dropdown, whose rows are fixed at build: the
-    -- characters on this computer change as the player logs new ones in.
-    header.scope = UI.Button(header, {
-        kind = "secondary", width = 150, height = 22,
-        onClick = function() BBB:ToggleDashboardScopePicker() end,
-    })
-    if header.scope ~= nil then
-        header.scope.text = newLabel(header.scope, "body", "text.hi", "LEFT", { width = 132 })
-        call(header.scope.text, "SetPoint", "LEFT", header.scope, "LEFT", 8, 0)
+    if type(UI.Dropdown) == "function" then
+        header.scope = UI.Dropdown(header.slots.actions, { dynamic = true, width = SCOPE_MIN_W,
+            emptyText = TEXT.scopeAll })
     end
-    local popup = UI.Frame(surface, {
-        width = 180, height = SCOPE_ROWS * ROW_H + 8, bg = "bg.panel", border = "line.hard",
-        strata = "DIALOG",
+    if header.scope ~= nil then
+        header.scope.text = header.scope.caption
+        function header.scope:Toggle() return BBB:ToggleDashboardScopePicker() end
+        header:Mount("actions", header.scope, SCOPE_MIN_W)
+    end
+    -- THE PICKER IS A LAYER ABOVE THE PAGE: a lighter ground than the panels it hangs
+    -- over, the hard edge, and a shadow under its lower-right edges, so the tiles it
+    -- covers read as covered page rather than as part of it (dashboard-6). Parented to
+    -- the container, never to the scroll frame, which would clip it.
+    local shadow = UI.Frame(container, { strata = "DIALOG" })
+    local popup = UI.Frame(container, {
+        width = POPUP_MIN_W, height = SCOPE_ROWS * ROW_H + 2, bg = "bg.row",
+        border = "line.hard", strata = "DIALOG",
     })
     header.popup = popup
     if popup ~= nil then
         call(popup, "Hide")
+        if shadow ~= nil then
+            local ground = newTexture(shadow, "BACKGROUND")
+            call(ground, "SetAllPoints", shadow)
+            paint(ground, 0, 0, 0, 0.45)
+            show(ground, true)
+            call(shadow, "SetPoint", "TOPLEFT", popup, "TOPLEFT", 3, -3)
+            call(shadow, "SetPoint", "BOTTOMRIGHT", popup, "BOTTOMRIGHT", 3, -3)
+            call(shadow, "Hide")
+            local okLevel, level = call(popup, "GetFrameLevel")
+            if okLevel and type(level) == "number" and level > 0 then
+                call(shadow, "SetFrameLevel", level - 1)
+            end
+            call(popup, "HookScript", "OnShow", function() call(shadow, "Show") end)
+            call(popup, "HookScript", "OnHide", function() call(shadow, "Hide") end)
+            popup.shadow = shadow
+        end
+        -- A CLICK ANYWHERE ELSE CLOSES IT, the way the kit's dropdown list closes
+        -- (Widgets.lua ctl.dropCatcher): the field looks like a dropdown, and the list
+        -- stood open over the tiles and the chart until its own field, a pick or a
+        -- range chip was pressed. One transparent, unnamed frame across the screen,
+        -- under the picker and its shadow, shown only while the picker is open; a
+        -- press on it closes the picker and picks nothing. Every road that hides the
+        -- picker takes it down too.
+        local root = _G.UIParent
+        local catcher = type(root) == "table" and UI.Frame(root, { strata = "DIALOG" }) or nil
+        if catcher ~= nil then
+            call(catcher, "SetAllPoints", root)
+            call(catcher, "EnableMouse", true)
+            call(catcher, "SetScript", "OnMouseDown", function() call(popup, "Hide") end)
+            call(catcher, "Hide")
+            call(popup, "HookScript", "OnShow", function()
+                local okLevel, level = call(popup, "GetFrameLevel")
+                if okLevel and type(level) == "number" and level >= 3 then
+                    call(catcher, "SetFrameLevel", level - 2)
+                end
+                call(catcher, "Show")
+            end)
+            call(popup, "HookScript", "OnHide", function() call(catcher, "Hide") end)
+            popup.catcher = catcher
+        end
         popup.rows = {}
         for i = 1, SCOPE_ROWS do
             local row = UI.Button(popup, {
-                kind = "ghost", width = 172, height = ROW_H,
+                kind = "flat", border = false, width = POPUP_MIN_W - 2, height = ROW_H,
                 onClick = function(self)
                     if self.pageTo ~= nil then
                         BBB:PageDashboardScopePicker(self.pageTo)
@@ -852,9 +1022,19 @@ local function buildHeader(surface)
                 end,
             })
             if row ~= nil then
-                row.text = newLabel(row, "body", "text.hi", "LEFT", { width = 160 })
+                -- The current scope's marks, the dropdown's and the nav's pair: the
+                -- bg.active ground over the hover, and the accent bar at the edge.
+                row.selection = newTexture(row, "BACKGROUND")
+                call(row.selection, "SetAllPoints", row)
+                paint(row.selection, themeColor("bg.active"))
+                row.mark = newTexture(row, "ARTWORK")
+                call(row.mark, "SetWidth", 2)
+                call(row.mark, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, 0)
+                call(row.mark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+                paint(row.mark, themeColor("select.mark"))
+                row.text = newLabel(row, "body", "text.hi", "LEFT", { width = POPUP_MIN_W - 22 })
                 call(row.text, "SetPoint", "LEFT", row, "LEFT", 8, 0)
-                place(row, popup, 4, 4 + (i - 1) * ROW_H)
+                place(row, popup, 1, 1 + (i - 1) * ROW_H)
                 call(row, "Hide")
                 popup.rows[i] = row
                 popup["row" .. i] = row
@@ -864,15 +1044,15 @@ local function buildHeader(surface)
     return header
 end
 
--- The picker hangs under the scope button with its right edge on the button's, and
+-- The picker hangs under the scope field with its right edge on the field's, and
 -- never past the page's left edge however wide its rows made it.
 local function placePopup(header)
     local popup = header.popup
-    if popup == nil or header._scopeX == nil then return end
+    if popup == nil or header._scopeRight == nil then return end
     local popupW = popup.width or POPUP_MIN_W
-    local x = header._scopeX + (header._scopeW or SCOPE_MIN_W) - popupW
+    local x = header._scopeRight - popupW
     if x < 0 then x = 0 end
-    place(popup, view.surface, x, HEADER_H, popupW)
+    place(popup, view.container, x, (header._height or 0) + 1, popupW)
 end
 
 -- ── The KPI strip ───────────────────────────────────────────────────────────
@@ -987,7 +1167,8 @@ local function buildFlowCard(surface)
     end
     card.markUp = newLabel(card, "small", "text.low", "RIGHT", { width = 44 })
     card.markDown = newLabel(card, "small", "text.low", "RIGHT", { width = 44 })
-    card.readout = newLabel(card, "small", "text.mid", "RIGHT")
+    -- The zero line's own mark, so the two peak marks read as a scale around it.
+    card.markZero = newLabel(card, "small", "text.low", "RIGHT", { width = 44 })
     card.xlabels = {}
     for i = 1, X_LABELS do
         local x = newLabel(card, "small", "text.low", "CENTER", { width = 80 })
@@ -996,6 +1177,8 @@ local function buildFlowCard(surface)
         card["x" .. i] = x
     end
     card.empty = newLabel(card, "body", "text.low", "LEFT", { wrap = true, maxLines = 2 })
+    -- The figures are justified by layoutFlow: left under their words in three
+    -- columns, or right to the card's inner edge where one is wider than its third.
     card.soldLabel = newLabel(card, "small", "text.mid", "LEFT")
     setText(card.soldLabel, TEXT.sold)
     card.soldValue = newLabel(card, "num", "text.hi", "LEFT")
@@ -1040,8 +1223,8 @@ local function topRowTooltip(row)
         if type(tip.SetOwner) ~= "function" then return end
         pcall(tip.SetOwner, tip, row.item, "ANCHOR_RIGHT")
     end
-    tipLine(tip, KIND_TEXT.sale_invoice_observed(), countText(sold))
-    tipLine(tip, KIND_TEXT.purchase_observed(), countText(bought))
+    tips.row(tip, KIND_TEXT.sale_invoice_observed(), countText(sold))
+    tips.row(tip, KIND_TEXT.purchase_observed(), countText(bought))
     if type(tip.Show) == "function" then pcall(tip.Show, tip) end
 end
 
@@ -1096,13 +1279,45 @@ local function otherCharacterLine(item, key)
         if type(tip.SetOwner) ~= "function" then return end
         pcall(tip.SetOwner, tip, item, "ANCHOR_RIGHT")
     end
-    tipLine(tip, TEXT.colCharacter(), name)
+    tips.row(tip, TEXT.colCharacter(), name)
     if type(tip.Show) == "function" then pcall(tip.Show, tip) end
+end
+
+-- A table's header band, the List's convention (UI/List.lua): one bg.window bar no
+-- row uses, small text.mid captions on the cells' own grid, and a line.hard rule at
+-- its foot. The three tables on this page drew three different heads (none, and two
+-- of text over a soft rule); built once here, and placed by placeHeadBand.
+local band = {}
+
+function band.build(card, specs)
+    card.headGround = newTexture(card, "BACKGROUND")
+    call(card.headGround, "SetDrawLayer", "BACKGROUND", 1)
+    paint(card.headGround, themeColor("bg.window"))
+    card.rule = newTexture(card, "ARTWORK")
+    paint(card.rule, themeColor("line.hard"))
+    card.heads = {}
+    for _, spec in ipairs(specs) do
+        local head = newLabel(card, "small", "text.mid", spec[3] or "LEFT")
+        setText(head, spec[2])
+        card.heads[spec[1]] = head
+    end
+    return card.heads
+end
+
+function band.place(card, y, inner, shown)
+    place(card.headGround, card, PAD - 4, y, inner + 8, HEAD_H)
+    place(card.rule, card, PAD - 4, y + HEAD_H - 1, inner + 8, 1)
+    show(card.headGround, shown)
+    show(card.rule, shown)
+    for _, head in pairs(card.heads) do show(head, shown) end
 end
 
 local function buildTopCard(surface)
     local card = newCard(surface, TEXT.topTitle)
     if card == nil then return nil end
+    band.build(card, { { "item", TEXT.colItem }, { "qty", TEXT.colQty, "RIGHT" },
+        { "net", TEXT.colNet, "RIGHT" } })
+    card.headItem, card.headQty, card.headNet = card.heads.item, card.heads.qty, card.heads.net
     card.rows = {}
     for i = 1, TOP_ROWS do
         local row = {}
@@ -1135,29 +1350,20 @@ end
 local function buildRecentCard(surface)
     local card = newCard(surface, TEXT.recentTitle)
     if card == nil then return nil end
-    card.open = UI.Button(card, { kind = "ghost", width = 96, height = 20,
+    -- Navigation, not an action: a ghost press with its caption centred, as every
+    -- other press centres its word (it hugged the right border at -2).
+    card.open = UI.Button(card, { kind = "ghost", size = "sm", width = 96, height = 20,
         onClick = function() selectWindowSection("ledger") end })
     if card.open ~= nil then
-        card.open.text = newLabel(card.open, "small", "text.mid", "RIGHT", { width = 92 })
-        call(card.open.text, "SetPoint", "RIGHT", card.open, "RIGHT", -2, 0)
+        card.open.text = newLabel(card.open, "small", "text.mid", "CENTER", { width = 92 })
+        call(card.open.text, "SetPoint", "CENTER", card.open, "CENTER", 0, 0)
         setText(card.open.text, TEXT.openLedger)
     end
-    card.heads = {
-        when = newLabel(card, "small", "text.mid", "LEFT"),
-        item = newLabel(card, "small", "text.mid", "LEFT"),
-        kind = newLabel(card, "small", "text.mid", "LEFT"),
-        qty = newLabel(card, "small", "text.mid", "RIGHT"),
-        amount = newLabel(card, "small", "text.mid", "RIGHT"),
-    }
-    setText(card.heads.when, TEXT.colWhen)
-    setText(card.heads.item, TEXT.colItem)
-    setText(card.heads.kind, TEXT.colKind)
-    setText(card.heads.qty, TEXT.colQty)
-    setText(card.heads.amount, TEXT.colAmount)
+    band.build(card, { { "when", TEXT.colWhen }, { "item", TEXT.colItem },
+        { "kind", TEXT.colKind }, { "qty", TEXT.colQty, "RIGHT" },
+        { "amount", TEXT.colAmount, "RIGHT" } })
     card.headWhen, card.headItem, card.headKind = card.heads.when, card.heads.item, card.heads.kind
     card.headQty, card.headAmount = card.heads.qty, card.heads.amount
-    card.rule = newTexture(card, "ARTWORK")
-    paint(card.rule, themeColor("line.soft"))
     card.rows = {}
     for i = 1, RECENT_ROWS do
         local row = {}
@@ -1204,7 +1410,9 @@ local function buildLines(card, count, valueFont, wrapValues)
         card.lines[i] = line
         card["name" .. i], card["value" .. i] = line.name, line.value
     end
-    card.empty = newLabel(card, "body", "text.low", "LEFT", { wrap = true, maxLines = 3 })
+    -- Four lines: a state's two sentences (why, then what to do) in a third of the
+    -- page at a large text scale. The card grows to hold them (layoutLines).
+    card.empty = newLabel(card, "body", "text.low", "LEFT", { wrap = true, maxLines = 4 })
     card.foot = newLabel(card, "small", "text.low", "LEFT", { wrap = true, maxLines = 2 })
 end
 
@@ -1213,17 +1421,20 @@ local function buildTodoCard(surface)
     if card == nil then return nil end
     card.rows = {}
     for i = 1, TODO_ROWS do
-        local row = UI.Button(card, { kind = "ghost", width = 180, height = ROW_H,
+        -- Borderless (kit-1): a row of a list, not an outlined press; the hover ground
+        -- says it is one, and the glyph and count sit inside its edges.
+        local row = UI.Button(card, { kind = "ghost", border = false, width = 180,
+            height = ROW_H,
             onClick = function(self)
                 if self.section then selectWindowSection(self.section) end
             end })
         if row ~= nil then
             row.glyph = newLabel(row, "small", "text.hi", "LEFT", { width = 14 })
-            call(row.glyph, "SetPoint", "LEFT", row, "LEFT", 0, 0)
+            call(row.glyph, "SetPoint", "LEFT", row, "LEFT", 4, 0)
             row.name = newLabel(row, "body", "text.mid", "LEFT")
-            call(row.name, "SetPoint", "LEFT", row, "LEFT", 16, 0)
+            call(row.name, "SetPoint", "LEFT", row, "LEFT", 20, 0)
             row.count = newLabel(row, "num", "text.hi", "RIGHT", { width = 40 })
-            call(row.count, "SetPoint", "RIGHT", row, "RIGHT", 0, 0)
+            call(row.count, "SetPoint", "RIGHT", row, "RIGHT", -4, 0)
             call(row, "Hide")
             card.rows[i] = row
             card["row" .. i] = row
@@ -1234,34 +1445,61 @@ local function buildTodoCard(surface)
     return card
 end
 
+-- ── The first steps ─────────────────────────────────────────────────────────
+
+-- An account with nothing on this page yet (journey-7): every card said when its
+-- figures would appear and none said what to do first. In the Top items card's place,
+-- three steps, each in game: the auction house (a sentence, since no press can take a
+-- player to an auctioneer), and the two sections a player sets up before trading,
+-- each with the press that opens it. It names no site and shows no price.
+local function buildStartCard(surface)
+    local card = newCard(surface, TEXT.startTitle)
+    if card == nil then return nil end
+    card.why = newLabel(card, "body", "text.mid", "LEFT", { wrap = true, maxLines = 2 })
+    setText(card.why, TEXT.startWhy)
+    card.steps = {}
+    for i = 1, 3 do
+        local step = {}
+        step.number = newLabel(card, "num", "accent", "LEFT", { width = 14 })
+        setValue(step.number, tostring(i))
+        step.text = newLabel(card, "body", "text.hi", "LEFT", { wrap = true, maxLines = 4 })
+        -- Not `fit`: the layout gives every press the widest one's width (lay.start),
+        -- so the presses share a left edge and the steps wrap at one width.
+        step.press = UI.Button(card, { kind = "secondary", size = "sm", height = 20,
+            onClick = function(self)
+                if self.section then selectWindowSection(self.section) end
+            end })
+        if step.press ~= nil then call(step.press, "Hide") end
+        card.steps[i] = step
+        card["step" .. i] = step.text
+        card["go" .. i] = step.press
+    end
+    call(card, "Hide")
+    return card
+end
+
 -- ── The characters table ────────────────────────────────────────────────────
 
 local function buildCharsCard(surface)
     local card = newCard(surface, TEXT.charsTitle)
     if card == nil then return nil end
-    card.heads = {
-        name = newLabel(card, "small", "text.mid", "LEFT"),
-        gold = newLabel(card, "small", "text.mid", "RIGHT"),
-        mail = newLabel(card, "small", "text.mid", "RIGHT"),
-        items = newLabel(card, "small", "text.mid", "RIGHT"),
-        updated = newLabel(card, "small", "text.mid", "RIGHT"),
-    }
-    setText(card.heads.name, TEXT.colCharacter)
-    setText(card.heads.gold, TEXT.colGold)
-    setText(card.heads.mail, TEXT.colMail)
-    setText(card.heads.items, TEXT.colItems)
     -- "Last seen" and not "Updated": the column is when the character was last read
     -- (the balance it left), and an item value beside it has ages of its own, which
     -- the row's tooltip names part by part.
-    setText(card.heads.updated, TEXT.colSeen)
+    band.build(card, { { "name", TEXT.colCharacter }, { "gold", TEXT.colGold, "RIGHT" },
+        { "mail", TEXT.colMail, "RIGHT" }, { "items", TEXT.colItems, "RIGHT" },
+        { "updated", TEXT.colSeen, "RIGHT" } })
     card.headName, card.headGold, card.headMail = card.heads.name, card.heads.gold, card.heads.mail
     card.headItems, card.headUpdated = card.heads.items, card.heads.updated
-    card.rule = newTexture(card, "ARTWORK")
-    paint(card.rule, themeColor("line.soft"))
+    -- The total row is the table's foot: a hard rule over it and the header band's own
+    -- ground under it, so it never reads as one more character.
+    card.totalRule = newTexture(card, "ARTWORK")
+    paint(card.totalRule, themeColor("line.hard"))
     card.rows = {}
     for i = 1, CHAR_ROWS + 1 do
         local row = {}
-        row.button = UI.Button(card, { kind = "ghost", width = 200, height = ROW_H,
+        row.button = UI.Button(card, { kind = "ghost", border = false, width = 200,
+            height = ROW_H,
             onClick = function(self)
                 if self.scopeKey then BBB:SetDashboardScope(self.scopeKey) end
             end })
@@ -1270,7 +1508,12 @@ local function buildCharsCard(surface)
             hookTooltip(row.button, function(tip) return charTooltip(tip, index) end)
         end
         row.stripe = newTexture(card, "BACKGROUND")
-        paint(row.stripe, themeColor(i % 2 == 0 and "bg.rowAlt" or "bg.row"))
+        if i > CHAR_ROWS then
+            call(row.stripe, "SetDrawLayer", "BACKGROUND", 1)
+            paint(row.stripe, themeColor("bg.window"))
+        else
+            paint(row.stripe, themeColor(i % 2 == 0 and "bg.rowAlt" or "bg.row"))
+        end
         row.name = newLabel(card, "body", "text.hi", "LEFT")
         row.gold = newLabel(card, "num", "text.hi", "RIGHT")
         row.mail = newLabel(card, "num", "text.mid", "RIGHT")
@@ -1413,20 +1656,25 @@ end
 local function paintHeader(model)
     local header = view.header
     if header == nil then return end
-    for _, chip in ipairs(header.chips or {}) do
-        show(chip.selection, chip.rangeId == model.range.id)
-    end
+    if header.range ~= nil then pcall(header.range.Select, header.range, model.range.id, true) end
     local scope = header.scope
     if scope ~= nil then
+        -- A character's name came off disk: through the press's sanitized route.
         local name = scopeCaption(model)
-        if name ~= nil then setUntrusted(scope.text, name) else setText(scope.text, TEXT.scopeAll) end
+        if name ~= nil then
+            pcall(scope.SetUntrusted, scope, name, 64)
+        else
+            pcall(scope.SetWords, scope, TEXT.scopeAll)
+        end
     end
 end
 
--- One price's source-and-age sentence, in the tooltip's own words.
+-- One price's source-and-age sentence, in the tooltip's own words. STILL: the page
+-- paints an age once a repaint (the coarse tick at the most), so it names minutes and
+-- never a "12 m 0 s" that stands frozen until the next one.
 local function quoteAge(quote)
     if type(quote) ~= "table" or type(BBB.PriceAgeText) ~= "function" then return nil end
-    local ok, text = pcall(BBB.PriceAgeText, BBB, quote)
+    local ok, text = pcall(BBB.PriceAgeText, BBB, quote, nil, true)
     if ok and type(text) == "string" and text ~= "" then return text end
     return nil
 end
@@ -1477,14 +1725,106 @@ local function valueReason(items)
     return TEXT.valueEmpty
 end
 
+-- A KPI tile's sub line, as CLAUSES: joined " · " where the line holds them all, and
+-- one clause a line where it does not (fitSub, once the tile has its width). Joined
+-- into one wrapping label, the client broke wherever the width ran out: "3 d" on one
+-- line and "0 h ago" on the next, "mail" alone under the rest of its clause.
+local subline = {}
+
+-- `halves` (optional): per clause, the two lines a sentence breaks into when it folds
+-- on its own and has no colon to break after ("+216.7%" over "since Aug 28 16:00").
+-- The sentence stands whole wherever it fits.
+function subline.set(tile, clauses, halves)
+    tile.clauses = (type(clauses) == "table" and #clauses > 0) and clauses or nil
+    tile.halves = tile.clauses and halves or nil
+    if tile.clauses == nil then
+        setText(tile.sub, nil)
+    else
+        setValue(tile.sub, table.concat(tile.clauses, " · "))
+    end
+end
+
+-- A sentence (a resolver) or an off-disk name in the sub: one clause, nothing to fit.
+function subline.text(tile, resolver, untrusted)
+    tile.clauses, tile.halves = nil, nil
+    if untrusted ~= nil then setUntrusted(tile.sub, untrusted) else setText(tile.sub, resolver) end
+end
+
+-- Where a clause too long for one line may break, in the order they are tried: after
+-- its colon ("oldest price:" over "last scanned 3 d ago"), at the caller's halves, and
+-- at its LAST " · ", where a price's own sentence joins its source to its age
+-- (BBB:PriceAgeText: "from your scan" over "last scanned 1 h ago"; every locale keeps
+-- the " · "). Each is a pair of strings, the line before the break and the one after.
+function subline.breaks(tile, i, clause)
+    local out = {}
+    local at = clause:find(": ", 1, true)
+    if at ~= nil then out[#out + 1] = { clause:sub(1, at), clause:sub(at + 2) } end
+    local halves = type(tile.halves) == "table" and tile.halves[i] or nil
+    if type(halves) == "table" then out[#out + 1] = halves end
+    local dot, from = nil, 1
+    while true do
+        local found = clause:find(" · ", from, true)
+        if found == nil then break end
+        dot, from = found, found + 1
+    end
+    if dot ~= nil and dot > 1 then
+        out[#out + 1] = { clause:sub(1, dot - 1), clause:sub(dot + #" · ") }
+    end
+    return out
+end
+
+function subline.fit(tile, width)
+    local clauses = tile and tile.clauses
+    if clauses == nil then return end
+    local joined = table.concat(clauses, " · ")
+    setValue(tile.sub, joined)
+    -- Read at four times the room, as a single line, then given the room back.
+    local need = textWidth(tile.sub, 4 * width)
+    call(tile.sub, "SetWidth", width)
+    tile.sub._pw = width
+    if need <= width then return end
+    -- One clause a line; a clause that folds on its own breaks at the first of its
+    -- breaks (subline.breaks) where both halves hold a line, rather than leaving
+    -- "ago" alone under the rest of it.
+    local lines = {}
+    for i = 1, #clauses do
+        local clause = clauses[i]
+        setValue(tile.sub, clause)
+        if textWidth(tile.sub, 4 * width) > width then
+            for _, pair in ipairs(subline.breaks(tile, i, clause)) do
+                local head, tail = pair[1], pair[2]
+                if type(head) == "string" and type(tail) == "string" and head ~= ""
+                    and tail ~= "" then
+                    setValue(tile.sub, head)
+                    local headW = textWidth(tile.sub, 4 * width)
+                    setValue(tile.sub, tail)
+                    if headW <= width and textWidth(tile.sub, 4 * width) <= width then
+                        clause = head .. "\n" .. tail
+                        break
+                    end
+                end
+            end
+        end
+        lines[i] = clause
+    end
+    call(tile.sub, "SetWidth", width)
+    tile.sub._pw = width
+    setValue(tile.sub, table.concat(lines, "\n"))
+    -- Unless a clause that itself folds (German, Russian) would push the lines past
+    -- the sub's three: then the joined line, which packs tighter, stands whole.
+    local okLine, lineH = call(tile.sub, "GetLineHeight")
+    if not okLine or type(lineH) ~= "number" or lineH <= 0 then lineH = 13 end
+    if textHeight(tile.sub) > 3 * lineH + 0.5 then setValue(tile.sub, joined) end
+end
+
 local function paintKpis(model)
     local tiles = view.tiles
     if tiles == nil then return end
     local gold = type(model.gold) == "table" and model.gold or {}
     local ledger = type(model.ledger) == "table" and model.ledger or {}
     local items = type(model.items) == "table" and model.items or {}
-    -- The coins a little smaller than the digits, so the headline reads as a number.
-    local big = math.floor(numberSize("numLarge") * 0.8 + 0.5)
+    -- The coins a little smaller than the digits, at the face the strip wears.
+    local big = kpiCoinSize()
 
     -- Gold now.
     if tiles.gold then
@@ -1495,21 +1835,20 @@ local function paintKpis(model)
         local mailText = mail > 0 and plainMoney(mail) or nil
         local share = mailText and mailShareText(mailText) or nil
         if gold.state == "error" then
-            setText(tiles.gold.sub, TEXT.unreadable)
+            subline.text(tiles.gold, TEXT.unreadable)
         elseif model.scope == "all" then
-            local chars = charsText(#(model.characters or {}))
-            setValue(tiles.gold.sub, share and (chars .. " · " .. share) or chars)
+            subline.set(tiles.gold, { charsText(#(model.characters or {})), share })
         else
             -- A character's name came off disk: alone it goes through the label's own
             -- untrusted path, and beside the share (which this file composed) through
             -- the one escaping helper, so no pipe in it can open an escape.
             local name = scopeCaption(model)
             if name and share and type(BBB.SafeEcho) == "function" then
-                setValue(tiles.gold.sub, BBB.SafeEcho(name, 64) .. " · " .. share)
+                subline.set(tiles.gold, { BBB.SafeEcho(name, 64), share })
             elseif name then
-                setUntrusted(tiles.gold.sub, name)
+                subline.text(tiles.gold, nil, name)
             else
-                setValue(tiles.gold.sub, share)
+                subline.set(tiles.gold, { share })
             end
         end
     end
@@ -1519,15 +1858,18 @@ local function paintKpis(model)
             setFigure(tiles.change, gold.change, true, big)
             local day = gold.startBucket and bucketStamp(gold.series, gold.startBucket) or nil
             if day and type(gold.pct) == "number" then
-                setValue(tiles.change.sub, sinceText(pctText(gold.pct), day))
+                -- One sentence; where it folds, it breaks between the percentage and
+                -- its date rather than inside the date ("since Aug" over "28 16:00").
+                local pct = pctText(gold.pct)
+                subline.set(tiles.change, { sinceText(pct, day) }, { { pct, sincePlainText(day) } })
             elseif day then
-                setValue(tiles.change.sub, sincePlainText(day))
+                subline.set(tiles.change, { sincePlainText(day) })
             else
-                setText(tiles.change.sub, nil)
+                subline.set(tiles.change, nil)
             end
         else
             setFigure(tiles.change, nil)
-            setText(tiles.change.sub, gold.state == "error" and TEXT.unreadable or TEXT.noHistory)
+            subline.text(tiles.change, gold.state == "error" and TEXT.unreadable or TEXT.noHistory)
         end
     end
     -- Profit: sales less purchases less fees, the ledger's own arithmetic — or, where
@@ -1537,20 +1879,21 @@ local function paintKpis(model)
         local reason = ledgerReason(ledger)
         if reason == nil and type(ledger.net) == "number" then
             setFigure(tiles.profit, ledger.net, true, big)
-            local trades = tradesText(ledger.soldCount or 0, ledger.boughtCount or 0)
+            local clauses = { tradesText(ledger.soldCount or 0, ledger.boughtCount or 0) }
             -- A full standalone ledger says how much of the trading the figure leaves
             -- out, beside the trades it counts.
             local refused = ledger.status == "full" and tonumber(ledger.refused) or nil
-            if refused ~= nil and refused > 0 then
-                trades = trades .. " · " .. ledgerFullText(refused)
-            end
-            setValue(tiles.profit.sub, trades)
+            if refused ~= nil and refused > 0 then clauses[2] = ledgerFullText(refused) end
+            subline.set(tiles.profit, clauses)
         else
             setFigure(tiles.profit, nil)
-            setText(tiles.profit.sub, reason)
+            subline.text(tiles.profit, reason)
         end
     end
-    -- The item value, with its source and age, or the sentence saying why not.
+    -- The item value, with its source and age (always on the tile, first, owner
+    -- decision 1) and how many held items no price reaches, or the sentence saying
+    -- why not. How many characters were not priced at this house is the tile's hover
+    -- (valueTooltip): a third clause ran the strip past three lines in German.
     if tiles.value then
         if items.state == "ok" and type(items.total) == "number" then
             setFigure(tiles.value, items.total, false, big)
@@ -1558,12 +1901,10 @@ local function paintKpis(model)
             parts[#parts + 1] = valueAgeText(items)
             local unpriced = tonumber(items.unpriced) or 0
             if unpriced > 0 then parts[#parts + 1] = unpricedText(unpriced) end
-            local notHere = tonumber(items.elsewhere) or 0
-            if notHere > 0 then parts[#parts + 1] = notHereText(notHere) end
-            setValue(tiles.value.sub, #parts > 0 and table.concat(parts, " · ") or nil)
+            subline.set(tiles.value, parts)
         else
             setFigure(tiles.value, nil)
-            setText(tiles.value.sub, valueReason(items))
+            subline.text(tiles.value, valueReason(items))
         end
     end
 end
@@ -1679,8 +2020,13 @@ local function paintGold(model)
         place(plot.marks[i], card, PAD, card._plotTop + y - 7, (card._axisW or 56) - 6)
     end
 
-    -- The columns: one per bucket, spanning the plot. Each overlaps its neighbour by
-    -- half a unit so no seam shows between two, and the last ends on the plot's edge.
+    -- The columns: one per bucket, spanning the plot, the last ending on its edge.
+    -- EACH RUNS FROM ONE WHOLE UNIT TO THE NEXT, its share of the width rounded at
+    -- both edges, so two neighbours meet on one line at any width: on the fractional
+    -- edges a share alone gives, each of two translucent columns covered part of the
+    -- unit between them and the pair drew a seam down the area (four of them across
+    -- a 724-unit plot). No overlap either, which would draw the area twice where two
+    -- columns meet and stripe the fill.
     local colW = width / n
     record.columnWidth = colW
     local tops = record.tops or {}
@@ -1690,22 +2036,28 @@ local function paintGold(model)
         local value = i <= n and values[i] or nil
         if type(value) == "number" and value ~= gap then
             local h = math.max(1, (value - floor) * scale)
-            local x = (i - 1) * colW
-            -- Exactly its share: an overlap would draw the translucent area twice
-            -- where two columns meet, and the fill would read as stripes.
-            local w = (i < n) and colW or (width - x)
-            call(column, "ClearAllPoints")
-            call(column, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", x, 0)
-            call(column, "SetSize", w, h)
-            show(column, true)
+            local x = math.floor((i - 1) * colW + 0.5)
+            local w = ((i < n) and math.floor(i * colW + 0.5) or width) - x
+            -- A plot narrower than its buckets gives some no unit of their own: the
+            -- edge line still passes through them (a zero width is no size at all to
+            -- the client, which would draw the texture at its file's own).
+            local drawn = w > 0
+            if drawn then
+                call(column, "ClearAllPoints")
+                call(column, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", x, 0)
+                call(column, "SetSize", w, h)
+            end
+            show(column, drawn)
             tops[i] = h
             shown = shown + 1
             local cap = plot.caps[i]
             if cap ~= nil then
-                call(cap, "ClearAllPoints")
-                call(cap, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", x, math.max(0, h - 2))
-                call(cap, "SetSize", w, math.min(2, h))
-                show(cap, true)
+                if drawn then
+                    call(cap, "ClearAllPoints")
+                    call(cap, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", x, math.max(0, h - 2))
+                    call(cap, "SetSize", w, math.min(2, h))
+                end
+                show(cap, drawn)
             end
         else
             show(column, false)
@@ -1781,6 +2133,7 @@ local function paintFlow(model)
         show(plot.zero, false)
         setText(card.markUp, nil)
         setText(card.markDown, nil)
+        setText(card.markZero, nil)
         for i = 1, #card.xlabels do setText(card.xlabels[i], nil) end
         setText(card.empty, reason or TEXT.flowNone)
         show(card.empty, true)
@@ -1801,6 +2154,16 @@ local function paintFlow(model)
     place(plot.zero, plot, 0, zeroY, width, 1)
     show(plot.zero, true)
     record.zeroY = zeroY
+    -- "0" beside the zero line, where it clears the two peak marks: with it the marks
+    -- read as a scale around the line, not as two stray figures.
+    local markY = math.max(0, math.min(height - 12, zeroY - 6))
+    local clear = (maxUp <= 0 or markY >= 13) and (maxDown <= 0 or markY + 12 <= height - 13)
+    if clear then
+        setValue(card.markZero, "0")
+        place(card.markZero, card, PAD, (card._plotTop or 0) + markY, card._markW or 44)
+    else
+        setText(card.markZero, nil)
+    end
     -- EACH BAR STANDS OVER THE TIME IT HOLDS: a bar is a block of the player's own
     -- clock (Dashboard.lua's ledgerBlock), so the range's two ends are part-blocks,
     -- and a bar's slot is its share of the range's buckets rather than an even share
@@ -1894,6 +2257,13 @@ local function paintTop(model)
     local reason = ledgerReason(ledger)
     local top = reason == nil and ledger.top or {}
     local shown = 0
+    -- Where any row was both sold and bought, the column is "Sold / bought" and every
+    -- row reads in that form ("3 / 0"), so a lone count never stands under a pair head.
+    local both = false
+    for i = 1, TOP_ROWS do
+        local item = top[i]
+        if item ~= nil and (item.soldQty or 0) > 0 and (item.boughtQty or 0) > 0 then both = true end
+    end
     for i = 1, TOP_ROWS do
         local row = card.rows[i]
         local item = top[i]
@@ -1909,11 +2279,12 @@ local function paintTop(model)
             -- misread the row. Sold first, as the Ledger's kind words on the hover say.
             local sold, bought = item.soldQty or 0, item.boughtQty or 0
             row.soldQty, row.boughtQty, row.top = sold, bought, item
+            -- A count reads as a number, as the Recent table's Qty does: no "x".
             local qty = nil
-            if sold > 0 and bought > 0 then
+            if both then
                 qty = countText(sold) .. " / " .. countText(bought)
             elseif sold > 0 or bought > 0 then
-                qty = "x" .. countText(sold > 0 and sold or bought)
+                qty = countText(sold > 0 and sold or bought)
             end
             setValue(row.qty, qty)
             setSigned(row.value, item.net or 0, numberSize("num"))
@@ -1925,6 +2296,9 @@ local function paintTop(model)
         end
     end
     view.topShown = shown
+    -- The count column is headed by what it holds: "Sold / bought" where a row carries
+    -- both, which only the hover explained.
+    setText(card.heads.qty, both and TEXT.colSoldBought or TEXT.colQty)
     setText(card.empty, shown == 0 and (reason or TEXT.topNone) or nil)
     show(card.empty, shown == 0)
     setText(card.note, (shown > 0 and ledger.partial) and TEXT.topPartial or nil)
@@ -1952,7 +2326,7 @@ local function paintRecent(model)
                 show(row.item, true)
             end
             setValue(row.kind, kindText(entry))
-            setValue(row.qty, entry.qty and tostring(math.floor(entry.qty)) or nil)
+            setValue(row.qty, entry.qty and countText(entry.qty) or nil)
             setSigned(row.amount, entry.signedNet or 0, numberSize("num"))
             show(row.stripe, true)
         else
@@ -1970,8 +2344,6 @@ local function paintRecent(model)
     -- nothing, so the card says why instead.
     setText(card.empty, shown == 0 and (reason or TEXT.recentNone) or nil)
     show(card.empty, shown == 0)
-    for _, head in pairs(card.heads) do show(head, shown > 0) end
-    show(card.rule, shown > 0)
 end
 
 local function paintLine(card, i, nameResolver, valueText, money)
@@ -2064,9 +2436,9 @@ local function paintTodo(model)
     local plan = todo.plan or {}
     if plan.status == "active" and plan.sequence then
         local deadline = plan.expiresAt and shortDate(plan.expiresAt, false) or nil
-        setValue(card.foot, deadline and planText(plan.sequence, deadline) or planPlainText(plan.sequence))
+        setValue(card.foot, planText(deadline))
     elseif plan.status == "expired" then
-        setValue(card.foot, TEXT.taskList() .. ": " .. TEXT.taskExpired())
+        setText(card.foot, TEXT.taskExpired)
     else
         setText(card.foot, nil)
     end
@@ -2181,7 +2553,8 @@ local function paintChars(model)
         setText(totalRow.updated, nil)
     end
     show(totalRow.button, false)
-    show(totalRow.stripe, false)
+    show(totalRow.stripe, showTotal)
+    show(card.totalRule, showTotal)
     view.charsShown, view.charsTotal = shown, showTotal
     if #chars > CHAR_ROWS then
         setValue(card.more, moreText(#chars - CHAR_ROWS))
@@ -2190,7 +2563,70 @@ local function paintChars(model)
     end
 end
 
+local paintStart
+do
+-- Whether the page has nothing of the player's on it yet: a ledger that records and
+-- holds no trade in the range, no gold history, no listings read and no scan. Any of
+-- them ends it. A ledger that records nothing here keeps its own sentence instead.
+local function firstRun(model)
+    local ledger = type(model.ledger) == "table" and model.ledger or {}
+    if ledgerReason(ledger) ~= nil then return false end
+    if (tonumber(ledger.trades) or 0) > 0 or #(ledger.top or {}) > 0 then return false end
+    local gold = type(model.gold) == "table" and model.gold or {}
+    if type(gold.change) == "number" then return false end
+    local auctions = type(model.auctions) == "table" and model.auctions or {}
+    if auctions.state == "numbers" then return false end
+    local status = type(model.status) == "table" and model.status or {}
+    return status.lastScanAt == nil
+end
+
+-- The steps, in order: where a price comes from on this client (its own scan, or,
+-- where a scan prices nothing, the listings the auction house shows), then the two
+-- sections a player sets up before trading.
+local START_PLAN = {
+    { scan = true },
+    { text = TEXT.startLists, section = "shopping" },
+    { text = TEXT.startRules, section = "warehouse" },
+}
+
+paintStart = function(model)
+    local card = view.start
+    view.firstRun = card ~= nil and firstRun(model)
+    show(card, view.firstRun)
+    show(view.top, not view.firstRun)
+    if not view.firstRun then return end
+    -- A scan prices what the player holds only where the realm has a price source:
+    -- plain Classic Era and Hardcore scan, but their own sweep opens nothing there
+    -- (the value tile says "no prices for this realm"), so the first step is the one
+    -- every client keeps, counting the listings. The pool answer is the model's own
+    -- (Dashboard.lua asks it while it values the holdings): this view asks the price
+    -- surface nothing, and the window builds it under every section (the fence).
+    local items = type(model.items) == "table" and model.items or {}
+    local scanPrices = flavorScans() and items.pool ~= false
+    for i, spec in ipairs(START_PLAN) do
+        local step = card.steps[i]
+        if step ~= nil then
+            local words = spec.text
+            if spec.scan then words = scanPrices and TEXT.startScan or TEXT.startVisit end
+            setText(step.text, words)
+            local press = step.press
+            local section = spec.section
+            local caption = section and UI.SectionLabel and UI.SectionLabel(section) or nil
+            if press ~= nil then
+                press.section = caption and section or nil
+                if caption then pcall(press.SetWords, press, function() return UI.SectionLabel(section) end) end
+                show(press, caption ~= nil)
+            end
+        end
+    end
+end
+end
+
 -- ── Layout ──────────────────────────────────────────────────────────────────
+
+-- The layout's own helpers and measures, in one table: this file's main chunk sits
+-- near Lua 5.1's 200-local ceiling.
+local lay = {}
 
 local function measuredWidth(frame)
     local ok, w = call(frame, "GetWidth")
@@ -2242,14 +2678,49 @@ local function setScrollOffset(offset)
     return wanted
 end
 
--- One row of a table card: the cells placed across `inner`, right to left, each at
--- its own width; the flexible first column takes what is left.
-local function layoutTop(card, width)
+function lay.hasText(region)
+    local ok, text = call(region, "GetText")
+    return ok and type(text) == "string" and text ~= ""
+end
+
+-- A TABLE ROW'S HEIGHT FOLLOWS THE ROW HEIGHT SETTING (final review window-8): the
+-- player's density (Theme.row: regular 20, compact 16), read at layout time, the way
+-- every list in the window reads it; the density broadcast repaints the page
+-- (themeListener). The Top items, Recent, To do and Characters rows take it, and a
+-- row's text stands centred in it: `lay.rowText` units down for the words, one less
+-- for the number face's figures.
+function lay.rowH()
+    local t = UI.Theme
+    if type(t) == "table" and type(t.row) == "function" then
+        local ok, h = pcall(t.row)
+        if ok and type(h) == "number" and h == h and h >= 14 and h <= 32 then
+            return math.floor(h)
+        end
+    end
+    return ROW_H
+end
+
+function lay.rowText(rowH)
+    return math.max(1, math.floor((rowH - 12) / 2))
+end
+
+-- Top items: the header band, then as many rows as the card's height holds under it
+-- (the model keeps eight; the pair gives it about six), and the note, where one
+-- stands, under the last row shown rather than at a fixed foot it could collide with.
+local function layoutTop(card, width, height)
     local inner = width - 2 * PAD
-    local valueW = moneyColumn() + 10
+    -- The figures' column as wide as the widest net it holds, never over the table
+    -- money width: in a half card the item names are what run short of room. Each is
+    -- read at that ceiling, not at the width the last layout gave it.
+    local money = moneyColumn() + 10
+    local valueW = 60
+    for i = 1, TOP_ROWS do
+        local w = math.ceil(textWidth(card.rows[i].value, money)) + 4
+        if w > valueW then valueW = w end
+    end
+    valueW = math.min(valueW, money)
     -- As wide as the widest count it holds ("200 / 1,005"), never under 44 and never
-    -- over a quarter of the card, so the item names keep the most of it. Each count
-    -- is read at that quarter, not at the width the last layout gave it (textWidth).
+    -- over a quarter of the card, so the item names keep the most of it.
     local most = math.max(44, math.floor(inner / 4))
     local qtyW = 44
     for i = 1, TOP_ROWS do
@@ -2258,19 +2729,45 @@ local function layoutTop(card, width)
     end
     qtyW = math.min(qtyW, most)
     local nameW = inner - valueW - qtyW - 8
-    local y = PAD + TITLE_H + 8
+    local headY = PAD + TITLE_H + 6
+    local shownRows = view.topShown or 0
+    band.place(card, headY, inner, shownRows > 0)
+    -- A head wider than its counts ("Sold / bought" over "3 / 0") reaches left over
+    -- the Item head's unused room, right-aligned on its column, rather than widening
+    -- the column the item names need.
+    local headW = math.ceil(textWidth(card.heads.qty, inner)) + 4
+    headW = math.min(math.max(qtyW, headW), qtyW + math.floor(nameW / 2))
+    local qtyX = PAD + nameW + 4
+    place(card.heads.item, card, PAD, headY + 4, nameW - (headW - qtyW) - 4)
+    place(card.heads.qty, card, qtyX + qtyW - headW, headY + 4, headW)
+    place(card.heads.net, card, width - PAD - valueW, headY + 4, valueW)
+    local y = headY + HEAD_H
+    local noteH = 0
+    if lay.hasText(card.note) then
+        call(card.note, "SetWidth", inner)
+        card.note._pw = inner
+        noteH = math.ceil(textHeight(card.note)) + 4
+    end
+    local rowH = lay.rowH()
+    local figureY = lay.rowText(rowH) - 1
+    local fit = math.max(1, math.floor(((height or PAIR_H) - PAD - noteH - y) / rowH))
     for i = 1, TOP_ROWS do
         local row = card.rows[i]
+        local rowY = y + (i - 1) * rowH
+        local visible = i <= fit and row.top ~= nil
         if row.item then
-            place(row.item, card, PAD, y, nameW, ROW_H)
+            place(row.item, card, PAD, rowY, nameW, rowH)
             if type(row.item.SetCellWidth) == "function" then pcall(row.item.SetCellWidth, row.item, nameW) end
+            show(row.item, visible)
         end
-        place(row.qty, card, PAD + nameW + 4, y + 3, qtyW)
-        place(row.value, card, width - PAD - valueW, y + 3, valueW)
-        y = y + ROW_H
+        place(row.qty, card, PAD + nameW + 4, rowY + figureY, qtyW)
+        place(row.value, card, width - PAD - valueW, rowY + figureY, valueW)
+        show(row.qty, visible)
+        show(row.value, visible)
     end
+    view.topFit = fit
     place(card.empty, card, PAD, PAD + TITLE_H + 10, inner)
-    place(card.note, card, PAD, PAIR_H - PAD - 2 * LINE_H, inner)
+    place(card.note, card, PAD, y + math.min(fit, shownRows) * rowH + 4, inner)
 end
 
 layoutFlow = function(card, width)
@@ -2286,27 +2783,45 @@ layoutFlow = function(card, width)
     end
     markW = math.min(math.max(44, math.ceil(markW) + 2), most)
     card._markW = markW
+    local inner = width - 2 * PAD
+    -- THE FOOTER DECIDES THE PLOT'S HEIGHT. Three columns, each its word over its
+    -- figure, where every figure holds its third; where one does not (a seven-digit
+    -- range of sales, a long translation of the coins), three lines, each word on the
+    -- left and its figure right-aligned to the card's inner edge, and the plot gives
+    -- up the line they need. Money keeps every denomination in both (owner decision
+    -- 4): whole gold is the KPI tiles' rule alone.
+    local third = math.floor(inner / 3)
+    local values = { card.soldValue, card.spentValue, card.feesValue }
+    local words = { card.soldLabel, card.spentLabel, card.feesLabel }
+    local need, widest = {}, 0
+    for i = 1, 3 do
+        need[i] = math.ceil(textWidth(values[i], inner))
+        if need[i] > widest then widest = need[i] end
+    end
+    local lines = widest > third - 4
+    card._footLines = lines
+    local plotH = lines and (FLOW_PLOT_H - LINE_H) or FLOW_PLOT_H
     local plotLeft = PAD + markW + 4
     local plotW = width - plotLeft - PAD
     local plotTop = PAD + TITLE_H + 6
     card._plotLeft, card._plotTop = plotLeft, plotTop
-    if card.plot then place(card.plot, card, plotLeft, plotTop, plotW, FLOW_PLOT_H) end
+    if card.plot then place(card.plot, card, plotLeft, plotTop, plotW, plotH) end
     place(card.markUp, card, PAD, plotTop, markW)
-    place(card.markDown, card, PAD, plotTop + FLOW_PLOT_H - 12, markW)
-    place(card.readout, card, PAD, PAD + 2, width - 2 * PAD)
-    place(card.empty, card, plotLeft, plotTop + FLOW_PLOT_H / 2 - 10, plotW)
-    -- The footer, under the time labels: three columns, each its word over its
-    -- figure, so a figure has the whole third to itself.
-    local footY = plotTop + FLOW_PLOT_H + 4 + LINE_H + 4
-    local third = math.floor((width - 2 * PAD) / 3)
-    local pairs3 = {
-        { card.soldLabel, card.soldValue }, { card.spentLabel, card.spentValue },
-        { card.feesLabel, card.feesValue },
-    }
-    for i, pair in ipairs(pairs3) do
-        local x = PAD + (i - 1) * third
-        place(pair[1], card, x, footY, third - 4)
-        place(pair[2], card, x, footY + LINE_H - 2, third - 4)
+    place(card.markDown, card, PAD, plotTop + plotH - 12, markW)
+    place(card.empty, card, plotLeft, plotTop + plotH / 2 - 10, plotW)
+    local footY = plotTop + plotH + 4 + LINE_H + 4
+    for i = 1, 3 do
+        if lines then
+            local valueW = need[i] + 2
+            call(values[i], "SetJustifyH", "RIGHT")
+            place(words[i], card, PAD, footY + (i - 1) * LINE_H + 2, inner - valueW - 8)
+            place(values[i], card, PAD + inner - valueW, footY + (i - 1) * LINE_H, valueW)
+        else
+            local x = PAD + (i - 1) * third
+            call(values[i], "SetJustifyH", "LEFT")
+            place(words[i], card, x, footY, third - 4)
+            place(values[i], card, x, footY + LINE_H - 2, third - 4)
+        end
     end
 end
 
@@ -2337,10 +2852,40 @@ layoutGold = function(card, width)
     place(card.empty, card, PAD, PAD + TITLE_H + 8, width - 2 * PAD)
 end
 
-local function layoutRecent(card, width, narrow)
+-- The Recent table's Kind column never under its shortest words' room, and the item
+-- names beside it never under an icon and a short name's.
+lay.KIND_MIN_W = 56
+lay.RECENT_ITEM_MIN_W = 96
+
+-- One of the Recent table's word or count columns, as wide as what it holds: its
+-- head, and the widest value on show, between a floor and a ceiling. Each is read at
+-- the ceiling, never at the width the last layout gave it.
+function lay.recentColumn(card, id, low, high)
+    local w = math.ceil(textWidth(card.heads[id], high)) + 4
+    for i = 1, RECENT_ROWS do
+        local cell = card.rows[i][id]
+        if lay.hasText(cell) then
+            local need = math.ceil(textWidth(cell, high)) + 4
+            if need > w then w = need end
+        end
+    end
+    return math.min(high, math.max(low, w))
+end
+
+local function layoutRecent(card, width)
     local inner = width - 2 * PAD
-    local whenW, kindW, qtyW = 72, narrow and 76 or 110, 40
     local amountW = moneyColumn() + 10
+    -- THE COLUMNS ARE AS WIDE AS WHAT THEY HOLD, the Ledger's own rule for the same
+    -- words. The Kind column was a fixed 110 (76 in one column), which cut the two
+    -- long kinds this table shares with the Ledger, "Bought from a vendor" and "Bought
+    -- at auction", and left a week of "Sold" and "Bought" forty units of nothing; the
+    -- When column kept 72 for a clock time. Kind takes its widest word, up to what
+    -- the item names can spare, and the names take everything else.
+    local whenW = lay.recentColumn(card, "when", 40, 96)
+    local qtyW = lay.recentColumn(card, "qty", 40, 72)
+    local kindMost = math.max(lay.KIND_MIN_W,
+        inner - whenW - qtyW - amountW - 16 - lay.RECENT_ITEM_MIN_W)
+    local kindW = lay.recentColumn(card, "kind", lay.KIND_MIN_W, kindMost)
     local itemW = inner - whenW - kindW - qtyW - amountW - 16
     if card.open then
         -- As wide as its caption and a little room, measured at up to half the card:
@@ -2348,10 +2893,10 @@ local function layoutRecent(card, width, narrow)
         local most = math.floor(inner / 2)
         call(card.open.text, "SetWidth", most)
         card.open.text._pw = most
-        local openW = math.min(most, math.max(96, math.ceil(textWidth(card.open.text)) + 12))
+        local openW = math.min(most, math.max(96, math.ceil(textWidth(card.open.text)) + 16))
         place(card.open, card, width - PAD - openW, PAD - 2, openW, 20)
-        call(card.open.text, "SetWidth", openW - 4)
-        card.open.text._pw = openW - 4
+        call(card.open.text, "SetWidth", openW - 8)
+        card.open.text._pw = openW - 8
     end
     local headY = PAD + TITLE_H + 6
     local x = PAD
@@ -2363,23 +2908,25 @@ local function layoutRecent(card, width, narrow)
         xs[col[1]] = x
         x = x + col[2] + 4
     end
+    band.place(card, headY, inner, (view.recentShown or 0) > 0)
     for _, col in ipairs(cols) do
-        place(card.heads[col[1]], card, xs[col[1]], headY, col[2])
+        place(card.heads[col[1]], card, xs[col[1]], headY + 4, col[2])
     end
-    place(card.rule, card, PAD, headY + 15, inner, 1)
-    local y = headY + 18
+    local y = headY + HEAD_H
+    local rowH = lay.rowH()
+    local textY = lay.rowText(rowH)
     for i = 1, RECENT_ROWS do
         local row = card.rows[i]
-        place(row.stripe, card, PAD - 4, y, inner + 8, ROW_H)
-        place(row.when, card, xs.when, y + 4, whenW)
+        place(row.stripe, card, PAD - 4, y, inner + 8, rowH)
+        place(row.when, card, xs.when, y + textY, whenW)
         if row.item then
-            place(row.item, card, xs.item, y, itemW, ROW_H)
+            place(row.item, card, xs.item, y, itemW, rowH)
             if type(row.item.SetCellWidth) == "function" then pcall(row.item.SetCellWidth, row.item, itemW) end
         end
-        place(row.kind, card, xs.kind, y + 4, kindW)
-        place(row.qty, card, xs.qty, y + 3, qtyW)
-        place(row.amount, card, xs.amount, y + 3, amountW)
-        y = y + ROW_H
+        place(row.kind, card, xs.kind, y + textY, kindW)
+        place(row.qty, card, xs.qty, y + textY - 1, qtyW)
+        place(row.amount, card, xs.amount, y + textY - 1, amountW)
+        y = y + rowH
     end
     place(card.empty, card, PAD, PAD + TITLE_H + 10, inner)
     return y + PAD
@@ -2387,56 +2934,117 @@ end
 
 -- The widest a line's value may take; a wrapping value (a price's source and age)
 -- folds at it, and a short one (a count, one money figure) takes only its own width.
-local LINE_VALUE_SHARE = 0.62
-local NAME_MIN_W = 40
+lay.VALUE_SHARE = 0.62
+lay.NAME_MIN_W = 40
 
+-- A status card's lines for one width. Answers the height its content needs: the
+-- lines it holds (a cleared line takes no room), or its sentence, and its foot two
+-- under the last of them.
 local function layoutLines(card, width)
     local inner = width - 2 * PAD
-    local share = math.floor(inner * LINE_VALUE_SHARE)
-    local y = PAD + TITLE_H + 8
+    local share = math.floor(inner * lay.VALUE_SHARE)
+    local top = PAD + TITLE_H + 8
+    local y = top
     for i = 1, #card.lines do
         local line = card.lines[i]
-        -- A short name ("Prices") leaves its value more than the share: the rest of the
-        -- line, so a price's age reads on one line where it fits on one.
-        call(line.name, "SetWidth", inner)
-        line.name._pw = inner
-        -- Never the whole line: the name keeps a width of its own even beside a long
-        -- value or none (a width of 0 is no bound at all to the client).
-        local cap = math.min(inner - NAME_MIN_W - 4,
-            math.max(share, inner - math.ceil(textWidth(line.name)) - 4))
-        -- THE VALUE IS MEASURED, AND THE NAME TAKES THE REST: a fixed share left a
-        -- translated name ("Verkauft im Zeitraum", "Настольное приложение") cut at 72
-        -- units beside a one-digit count with 150 units free. Measured at the cap, so
-        -- a client that bounds the reading by the region's own width still answers
-        -- the whole string up to it.
-        call(line.value, "SetWidth", cap)
-        line.value._pw = cap
-        local need = math.ceil(textWidth(line.value))
-        local valueW = need > 0 and math.min(cap, need + 2) or share
-        place(line.name, card, PAD, y + 1, inner - valueW - 4)
-        place(line.value, card, PAD + inner - valueW, y, valueW)
-        -- A value or a name that wrapped pushes the next line down by the height it
-        -- drew past one line; one-line pairs keep the card's steady rhythm.
-        local drawn = math.max(textHeight(line.value), textHeight(line.name))
-        y = y + LINE_H + ((drawn > LINE_H) and (math.ceil(drawn) - LINE_H + 4) or 0)
+        -- Both read whole, each as one line, at four times the room: a client that
+        -- bounds the reading by the region's own width still answers the whole string.
+        local nameNeed = math.ceil(textWidth(line.name, 4 * inner))
+        local valueNeed = math.ceil(textWidth(line.value, 4 * inner))
+        local both = nameNeed > 0 and valueNeed > 0
+        if both and nameNeed + 4 + valueNeed + 2 > inner then
+            -- A PAIR THAT CANNOT SHARE ONE LINE STACKS: the name on its own line, the
+            -- value under it at the right edge. Split across the line, both folded
+            -- mid-phrase ("Price / data" beside "last scanned 3 d / ago" at a large
+            -- text scale, "Данные о / ценах" in Russian).
+            place(line.name, card, PAD, y + 1, inner)
+            local valueY = y + 2 + math.ceil(textHeight(line.name))
+            local valueW = math.min(inner, valueNeed + 2)
+            place(line.value, card, PAD + inner - valueW, valueY, valueW)
+            y = valueY + math.max(LINE_H, math.ceil(textHeight(line.value)) + 4)
+        else
+            -- Never the whole line: the name keeps a width of its own even beside a
+            -- long value or none (a width of 0 is no bound at all to the client).
+            local cap = math.min(inner - lay.NAME_MIN_W - 4, math.max(share, inner - nameNeed - 4))
+            -- THE VALUE IS MEASURED, AND THE NAME TAKES THE REST: a fixed share left a
+            -- translated name ("Verkauft im Zeitraum", "Настольное приложение") cut at
+            -- 72 units beside a one-digit count with 150 units free. A pair that fits
+            -- gives the value exactly its own width.
+            local valueW = valueNeed > 0 and math.min(both and inner or cap, valueNeed + 2) or share
+            place(line.name, card, PAD, y + 1, inner - valueW - 4)
+            place(line.value, card, PAD + inner - valueW, y, valueW)
+            if lay.hasText(line.name) or lay.hasText(line.value) then
+                -- A value alone that wrapped pushes the next line down by the height it
+                -- drew past one line; one-line pairs keep the card's steady rhythm.
+                local drawn = math.max(textHeight(line.value), textHeight(line.name))
+                y = y + LINE_H + ((drawn > LINE_H) and (math.ceil(drawn) - LINE_H + 4) or 0)
+            end
+        end
     end
-    place(card.empty, card, PAD, PAD + TITLE_H + 8, inner)
+    place(card.empty, card, PAD, top, inner)
+    if lay.hasText(card.empty) then y = math.max(y, top + math.ceil(textHeight(card.empty))) end
     place(card.foot, card, PAD, y + 2, inner)
+    if lay.hasText(card.foot) then y = y + 2 + math.ceil(textHeight(card.foot)) end
+    return y + PAD
 end
 
+-- The To do card for one width. Answers its content's height: the rows shown, or its
+-- sentence, and the task list's foot four under them (it was pinned to the foot of a
+-- box sized for five rows, 80 units under a lone row).
 local function layoutTodo(card, width)
     local inner = width - 2 * PAD
-    local y = PAD + TITLE_H + 8
+    local top = PAD + TITLE_H + 8
+    local rowH = lay.rowH()
     for i = 1, TODO_ROWS do
         local row = card.rows[i]
         if row ~= nil then
-            place(row, card, PAD, y, inner, ROW_H)
-            if row.name then call(row.name, "SetWidth", inner - 16 - 44) end
+            place(row, card, PAD, top + (i - 1) * rowH, inner, rowH)
+            if row.name then call(row.name, "SetWidth", inner - 20 - 48) end
         end
-        y = y + ROW_H
     end
-    place(card.empty, card, PAD, PAD + TITLE_H + 8, inner)
-    place(card.foot, card, PAD, TRIO_H - PAD - LINE_H, inner)
+    local shown = view.todoShown or 0
+    local y = top + shown * rowH
+    place(card.empty, card, PAD, top, inner)
+    if shown == 0 and lay.hasText(card.empty) then y = top + math.ceil(textHeight(card.empty)) end
+    place(card.foot, card, PAD, y + 4, inner)
+    if lay.hasText(card.foot) then y = y + 4 + math.ceil(textHeight(card.foot)) end
+    return y + PAD
+end
+
+-- The first steps for one width. Answers the card's content height.
+function lay.start(card, width)
+    local inner = width - 2 * PAD
+    local y = PAD + TITLE_H + 8
+    place(card.why, card, PAD, y, inner)
+    y = y + math.ceil(textHeight(card.why)) + 8
+    -- ONE PRESS WIDTH, the widest caption's: sized each to its own word, "Shopping"
+    -- and "Warehouse" stood 9 units apart on the left and their steps wrapped at two
+    -- widths, a stacked column of presses that looked laid by hand.
+    local pressW = 0
+    for _, step in ipairs(card.steps) do
+        local press = step.press
+        if press ~= nil and press.section ~= nil and lay.hasText(step.text) then
+            local ok, w = false, nil
+            if type(press.FitWidth) == "function" then ok, w = pcall(press.FitWidth, press) end
+            if not ok or type(w) ~= "number" or w <= 0 then w = measuredWidth(press) or 96 end
+            if w > pressW then pressW = math.ceil(w) end
+        end
+    end
+    local textW = inner - 18 - (pressW > 0 and (pressW + 8) or 0)
+    for _, step in ipairs(card.steps) do
+        local shown = lay.hasText(step.text)
+        show(step.number, shown)
+        show(step.text, shown)
+        if shown then
+            if step.press ~= nil and step.press.section ~= nil then
+                place(step.press, card, PAD + inner - pressW, y, pressW, 20)
+            end
+            place(step.number, card, PAD, y + 3, 14)
+            place(step.text, card, PAD + 18, y + 3, textW)
+            y = y + math.max(ROW_H, math.ceil(textHeight(step.text)) + 6) + 6
+        end
+    end
+    return y + PAD - 6
 end
 
 local function layoutChars(card, width, narrow)
@@ -2461,41 +3069,162 @@ local function layoutChars(card, width, narrow)
     col("gold", money, true)
     local nameW = right - PAD
     local headY = PAD + TITLE_H + 6
-    place(card.heads.name, card, PAD, headY, nameW)
+    band.place(card, headY, inner, true)
+    place(card.heads.name, card, PAD, headY + 4, nameW)
     for _, id in ipairs({ "gold", "mail", "items", "updated" }) do
         local c = cols[id]
         show(card.heads[id], c ~= nil)
-        if c then place(card.heads[id], card, c.x, headY, c.w) end
+        if c then place(card.heads[id], card, c.x, headY + 4, c.w) end
     end
-    place(card.rule, card, PAD, headY + 15, inner, 1)
-    local y = headY + 18
-    local rows = (view.charsShown or 0) + (view.charsTotal and 1 or 0)
+    local y = headY + HEAD_H
+    local shownRows = view.charsShown or 0
+    local rows = shownRows + (view.charsTotal and 1 or 0)
+    local rowH = lay.rowH()
+    local textY = lay.rowText(rowH)
     for i = 1, CHAR_ROWS + 1 do
         local row = card.rows[i]
-        local rowY = y + (i - 1) * ROW_H
-        if i == CHAR_ROWS + 1 then rowY = y + (view.charsShown or 0) * ROW_H end
-        place(row.stripe, card, PAD - 4, rowY, inner + 8, ROW_H)
-        if row.button then place(row.button, card, PAD - 4, rowY, inner + 8, ROW_H) end
-        place(row.name, card, PAD, rowY + 4, nameW)
+        local rowY = y + (i - 1) * rowH
+        if i == CHAR_ROWS + 1 then
+            -- The foot, a unit under the last character for its rule.
+            rowY = y + shownRows * rowH + 1
+            place(card.totalRule, card, PAD - 4, rowY - 1, inner + 8, 1)
+        end
+        place(row.stripe, card, PAD - 4, rowY, inner + 8, rowH)
+        if row.button then place(row.button, card, PAD - 4, rowY, inner + 8, rowH) end
+        place(row.name, card, PAD, rowY + textY, nameW)
         for _, id in ipairs({ "gold", "mail", "items", "updated" }) do
             local c = cols[id]
             show(row[id], c ~= nil and row.used == true)
-            if c then place(row[id], card, c.x, rowY + 3, c.w) end
+            if c then place(row[id], card, c.x, rowY + textY - 1, c.w) end
         end
     end
-    local bottom = y + rows * ROW_H
+    local bottom = y + rows * rowH + (view.charsTotal and 1 or 0)
     place(card.more, card, PAD, bottom + 2, inner)
     local moreH = 0
     if card.more and textWidth(card.more) > 0 then moreH = LINE_H end
     return bottom + moreH + PAD
 end
 
+-- The pinned header for one canvas width: the band at the container's top, as wide
+-- as the page under it; the chips at their words' widths; the scope field as wide as
+-- the name it carries (a WoW Forever first-and-last name), up to the room the chips
+-- leave and never under 150. Answers the band's height.
+lay.SCOPE_CAPTION_PAD = 28    -- the field's own insets: md left, the wedge and md right
+
+function lay.header(width)
+    local header = view.header
+    if header == nil then return 0 end
+    place(header, view.container, 0, 0, width)
+    local chipsW = 0
+    if header.range ~= nil then
+        local ok, w = pcall(header.range.Layout, header.range)
+        chipsW = (ok and tonumber(w)) or 0
+        if header._chipsW ~= chipsW then
+            header._chipsW = chipsW
+            header:Mount("tabs", header.range, chipsW)
+        end
+    end
+    local scope = header.scope
+    if scope ~= nil then
+        -- The name is read at the room it may take: read at the width the last
+        -- layout gave it, a client that bounds the reading by the label's width
+        -- never grows the field.
+        local room = width - chipsW - GAP
+        local need = math.ceil(textWidth(scope.text,
+            math.max(SCOPE_MIN_W, room) - lay.SCOPE_CAPTION_PAD)) + lay.SCOPE_CAPTION_PAD
+        local scopeW = math.max(SCOPE_MIN_W, math.min(need, room))
+        -- A row too narrow for even the floor (a large text scale under 600): the
+        -- field takes what is left, and its list still names every character whole.
+        if scopeW > room then scopeW = math.max(96, room) end
+        call(scope, "SetWidth", scopeW)
+        call(scope.text, "SetWidth", scopeW - lay.SCOPE_CAPTION_PAD)
+        scope.text._pw = scopeW - lay.SCOPE_CAPTION_PAD
+        if header._scopeW ~= scopeW then
+            header._scopeW = scopeW
+            header:Mount("actions", scope, scopeW)
+        end
+        header._scopeRight = width
+    end
+    local ok, h = pcall(header.Layout, header)
+    view.headerHeight = (ok and tonumber(h)) or 0
+    placePopup(header)
+    return view.headerHeight
+end
+
+-- The scroll frame and its bar start under the pinned header.
+function lay.scroll(top)
+    local scroll, container = view.scrollFrame, view.container
+    if scroll == nil or view.scrollTop == top then return end
+    view.scrollTop = top
+    call(scroll, "ClearAllPoints")
+    call(scroll, "SetPoint", "TOPLEFT", container, "TOPLEFT", 0, -top)
+    call(scroll, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", -scrollbarBand(), 0)
+    local bar = view.scrollBar
+    if bar ~= nil then
+        call(bar, "ClearAllPoints")
+        call(bar, "SetPoint", "TOPRIGHT", container, "TOPRIGHT", 0, -top)
+        call(bar, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
+    end
+end
+
+-- THE KPI STRIP KEEPS EVERY FIGURE WHOLE (final review window-6, the Ledger's summary
+-- rule): four across at the large face where every figure fits its tile, four across
+-- at the table's number face where only that fits, then two across, the large face
+-- first. Each figure is measured once, whole, at the face it wears and scaled for the
+-- other: its digits and its coins scale together. Answers how many stand across; the
+-- whole-gold cut (fitFigure) is left for a figure none of these holds.
+lay.KPI_FACES = { "numLarge", "num" }
+
+-- Dress the figures in `face` and write them again at its coin size.
+function lay.setKpiFace(order, face)
+    if (view.kpiFace or "numLarge") == face then return false end
+    view.kpiFace = face
+    local t = UI.Theme
+    for i = 1, 4 do
+        local tile = order[i]
+        if tile ~= nil then
+            if type(t) == "table" and type(t.applyFont) == "function" then
+                pcall(t.applyFont, tile.figure, face)
+            end
+            if tile.figureCopper ~= nil then
+                setFigure(tile, tile.figureCopper, tile.figureSigned, kpiCoinSize(face))
+            end
+        end
+    end
+    return true
+end
+
+function lay.kpiStrip(order, width, narrow)
+    local from = numberSize(view.kpiFace or "numLarge")
+    local need = 0
+    for i = 1, 4 do
+        local tile = order[i]
+        if tile ~= nil and tile.figureFull ~= nil then
+            setValue(tile.figure, tile.figureFull)
+            local w = textWidth(tile.figure, 4 * width)
+            if w > need then need = w end
+        end
+    end
+    local choices = narrow and { 2 } or { 4, 2 }
+    for _, across in ipairs(choices) do
+        local inner = math.floor((width - (across - 1) * GAP) / across) - 2 * PAD
+        for _, face in ipairs(lay.KPI_FACES) do
+            if math.ceil(need * numberSize(face) / from) <= inner then
+                lay.setKpiFace(order, face)
+                return across
+            end
+        end
+    end
+    lay.setKpiFace(order, "num")
+    return choices[#choices]
+end
+
 -- The whole page for one canvas width. Answers the content height.
 local function layout()
     local surface = view.surface
-    if surface == nil then return 0 end
+    if surface == nil or view.container == nil then return 0 end
     local well = wellWidth()
-    local width = (well and (well - scrollbarBand())) or 676
+    local width = (well and (well - scrollbarBand() - GUTTER)) or 668
     if width < 200 then width = 200 end
     if view.canvasWidth ~= width and view.scrollCanvas ~= nil then
         call(view.scrollCanvas, "SetWidth", width)
@@ -2503,56 +3232,19 @@ local function layout()
     end
     local narrow = width < ONE_COLUMN_BELOW
     view.columns = narrow and 1 or 2
-    local y = 0
 
-    -- The header: title left; the chips and the scope picker right.
-    local header = view.header
-    if header ~= nil then
-        place(header, surface, 0, y, width, HEADER_H)
-        place(header.title, header, 0, 4)
-        local chipW, chipsW = {}, 0
-        for i = 1, #RANGES do
-            local chip = header.chips[i]
-            if chip then
-                chipW[i] = math.max(44, math.ceil(textWidth(chip.text)) + 16)
-                chipsW = chipsW + chipW[i] + 2
-            end
-        end
-        local x = width
-        if header.scope then
-            -- As wide as the name it carries (a WoW Forever first-and-last name), up
-            -- to the room the title and the chips leave, never under 150. The name is
-            -- read at that room: read at the width the last layout gave it, a client
-            -- that bounds the reading by the label's width never grows the button.
-            local room = width - math.ceil(textWidth(header.title)) - 12 - chipsW - 10
-            local need = math.ceil(textWidth(header.scope.text,
-                math.max(SCOPE_MIN_W, room) - 18)) + 18
-            local scopeW = math.max(SCOPE_MIN_W, math.min(need, room))
-            x = x - scopeW
-            place(header.scope, header, x, 2, scopeW, 22)
-            call(header.scope.text, "SetWidth", scopeW - 18)
-            header.scope.text._pw = scopeW - 18
-            header._scopeX, header._scopeW = x, scopeW
-            placePopup(header)
-        end
-        x = x - 10
-        for i = #RANGES, 1, -1 do
-            local chip = header.chips[i]
-            if chip then
-                local w = chipW[i]
-                x = x - w
-                place(chip, header, x, 2, w, 22)
-                call(chip.text, "SetWidth", w)
-                x = x - 2
-            end
-        end
-    end
-    y = y + HEADER_H + GAP
+    -- The header, pinned: the page scrolls under it.
+    local headerH = lay.header(width)
+    local top = headerH > 0 and (headerH + GAP) or 0
+    lay.scroll(top)
+    -- Without a scroll frame the page shares the container with the header.
+    local y = view.scrollFrame ~= nil and 0 or top
 
-    -- The KPI strip: four across, or two by two.
+    -- The KPI strip: four across, or two by two, at the face that holds every figure
+    -- whole (lay.kpiStrip).
     local tiles = view.tiles or {}
     local order = { tiles.gold, tiles.change, tiles.profit, tiles.value }
-    local perRow = narrow and 2 or 4
+    local perRow = lay.kpiStrip(order, width, narrow)
     local tileW = math.floor((width - (perRow - 1) * GAP) / perRow)
     -- The widths first, then the height: every tile stands as tall as the tallest sub
     -- in the strip needs, never under KPI_H, so a third wrapped line is drawn rather
@@ -2563,6 +3255,7 @@ local function layout()
             call(tile.figure, "SetWidth", tileW - 2 * PAD)
             fitFigure(tile, tileW - 2 * PAD)
             call(tile.sub, "SetWidth", tileW - 2 * PAD)
+            subline.fit(tile, tileW - 2 * PAD)
             call(tile.caption, "SetWidth", tileW - 2 * PAD)
             -- Never past the sub's own three-line cap: a longer sentence is cut there
             -- (with its ellipsis) rather than growing the strip without end.
@@ -2582,7 +3275,8 @@ local function layout()
         place(tile, surface, col * (tileW + GAP), y + rowIndex * (kpiH + GAP), tileW, kpiH)
     end
     view.kpiHeight = kpiH
-    y = y + (narrow and 2 or 1) * (kpiH + GAP)
+    view.kpiAcross = perRow
+    y = y + math.ceil(4 / perRow) * (kpiH + GAP)
 
     -- The gold chart, the whole width.
     if view.gold then
@@ -2593,51 +3287,70 @@ local function layout()
         y = y + goldH + GAP
     end
 
-    -- Flow and top items: side by side, or one above the other.
+    -- Flow and top items (or, on an account with nothing yet, the first steps): side
+    -- by side, or one above the other.
     local half = narrow and width or math.floor((width - GAP) / 2)
+    local first = view.firstRun == true and view.start ~= nil
+    local startH = first and math.max(PAIR_H, lay.start(view.start, half)) or PAIR_H
+    local pairH = narrow and PAIR_H or startH
     if view.flow then
-        place(view.flow, surface, 0, y, half, PAIR_H)
+        place(view.flow, surface, 0, y, half, pairH)
         layoutFlow(view.flow, half)
     end
+    local bx, by = width - half, y
+    if narrow then bx, by = 0, y + PAIR_H + GAP end
     if view.top then
-        if narrow then
-            place(view.top, surface, 0, y + PAIR_H + GAP, half, PAIR_H)
-        else
-            place(view.top, surface, width - half, y, half, PAIR_H)
-        end
-        layoutTop(view.top, half)
+        place(view.top, surface, bx, by, half, PAIR_H)
+        layoutTop(view.top, half, PAIR_H)
     end
-    y = y + (narrow and 2 or 1) * (PAIR_H + GAP)
+    if view.start then place(view.start, surface, bx, by, half, narrow and startH or pairH) end
+    y = y + (narrow and (PAIR_H + GAP + startH + GAP) or (pairH + GAP))
+
+    -- The trio, ABOVE the recent table: To do is the card a player acts on, and at
+    -- the window's default size it stood past the fold (dashboard-9). Each card is as
+    -- tall as its own content; side by side, the row takes the tallest, never under
+    -- a title and two lines.
+    local trio = { view.auctions, view.todo, view.status }
+    local third = narrow and width or math.floor((width - 2 * GAP) / 3)
+    local heights = {}
+    for i, card in ipairs(trio) do
+        if card then
+            local x = narrow and 0 or ((i == 3) and (width - third) or ((i - 1) * (third + GAP)))
+            place(card, surface, x, y, third)
+        end
+    end
+    heights[1] = view.auctions and layoutLines(view.auctions, third) or 0
+    heights[2] = view.todo and layoutTodo(view.todo, third) or 0
+    heights[3] = view.status and layoutLines(view.status, third) or 0
+    if narrow then
+        for i, card in ipairs(trio) do
+            if card then
+                local h = math.max(TRIO_MIN_H, heights[i])
+                place(card, surface, 0, y, third, h)
+                y = y + h + GAP
+            end
+        end
+    else
+        local rowH = math.max(TRIO_MIN_H, heights[1], heights[2], heights[3])
+        for i, card in ipairs(trio) do
+            if card then
+                local x = (i == 3) and (width - third) or ((i - 1) * (third + GAP))
+                place(card, surface, x, y, third, rowH)
+            end
+        end
+        y = y + rowH + GAP
+    end
 
     -- Recent sales and purchases.
     if view.recent then
         -- As tall as the rows it is showing; the empty sentence takes two lines.
         local rows = view.recentShown or 0
-        local recentH = PAD + TITLE_H + 6 + 18 + math.max(rows, 1) * ROW_H + PAD
+        local recentH = PAD + TITLE_H + 6 + HEAD_H + math.max(rows, 1) * lay.rowH() + PAD
         if rows == 0 then recentH = PAD + TITLE_H + 10 + 2 * LINE_H + PAD end
         place(view.recent, surface, 0, y, width, recentH)
-        layoutRecent(view.recent, width, narrow)
+        layoutRecent(view.recent, width)
         y = y + recentH + GAP
     end
-
-    -- The trio: auctions, to do, prices and sync.
-    local trio = { view.auctions, view.todo, view.status }
-    local third = narrow and width or math.floor((width - 2 * GAP) / 3)
-    for i, card in ipairs(trio) do
-        if card then
-            if narrow then
-                place(card, surface, 0, y + (i - 1) * (TRIO_H + GAP), width, TRIO_H)
-            else
-                local x = (i - 1) * (third + GAP)
-                if i == 3 then x = width - third end
-                place(card, surface, x, y, third, TRIO_H)
-            end
-        end
-    end
-    if view.auctions then layoutLines(view.auctions, third) end
-    if view.todo then layoutTodo(view.todo, third) end
-    if view.status then layoutLines(view.status, third) end
-    y = y + (narrow and 3 or 1) * (TRIO_H + GAP)
 
     -- The characters.
     if view.chars then
@@ -2646,8 +3359,10 @@ local function layout()
         y = y + charsH
     end
 
-    -- The canvas and the scrollbar follow what the page needs against the well.
+    -- The canvas and the scrollbar follow what the page needs against the well under
+    -- the header.
     local host = wellHeight()
+    if host ~= nil and view.scrollFrame ~= nil then host = host - top end
     local canvasH = y
     if host ~= nil and host > canvasH then canvasH = host end
     if view.scrollCanvas ~= nil and view.canvasHeight ~= canvasH then
@@ -2668,6 +3383,73 @@ local function layout()
     view.content = { height = y, host = host, width = width, columns = view.columns,
         scrollMax = view.scrollMax, scrollOffset = view.scrollOffset or 0 }
     return y
+end
+
+-- A re-lay with no fresh read: a resize changes no figure. The charts after the
+-- layout (a plot draws across the width the layout gave it), then the layout again
+-- (a scale column is as wide as the marks the chart just wrote).
+function lay.pass()
+    if view.model == nil then return end
+    pcall(layout)
+    pcall(paintGold, view.model)
+    pcall(paintFlow, view.model)
+    pcall(layout)
+end
+
+-- A RESIZE RE-LAYS AT ONCE, AND A DRAG ONCE A TENTH OF A SECOND.
+--
+-- One change of the well (the sidebar collapsing, the window restored at its stored
+-- size) re-lays the page in the call that hears it. Every change used to wait out the
+-- whole debounce, so a collapsed sidebar left the page six frames at its old width, a
+-- 124-unit band of nothing beside it inside a scroll frame that had already grown.
+--
+-- A drag is a change on every frame, and a pass is some thousands of widget calls
+-- (both charts redraw across the new width), so a drag is still held to one pass per
+-- RESIZE_DEBOUNCE: the first changes of a burst (lay.RESIZE_LEADS of them: an open
+-- followed at once by a collapse is two) re-lay as they are heard, the rest are
+-- swallowed until the hold ends, and the hold's end re-lays once for all of them and
+-- holds again, with no lead, while they keep arriving. Nothing re-arms itself once
+-- the well is still: a hold that swallowed nothing ends there.
+--
+-- A page nobody is looking at, and one not painted yet, keep the one deferred pass
+-- they always took: nobody sees the frames it waits, and it is never dropped (the
+-- shell does not activate a section again when the whole interface comes back from
+-- being hidden, so a pass skipped there would leave the page at its old size).
+lay.RESIZE_LEADS = 2
+
+function lay.resized()
+    local container = view.container
+    if container == nil then return end
+    local okShown, shown = call(container, "IsVisible")
+    if view.model == nil or (okShown and shown ~= true) then
+        BBB:ScheduleDashboardRefresh("resize", RESIZE_DEBOUNCE, true)
+        return
+    end
+    local timer = _G.C_Timer
+    if not view.pending.resizeHold and type(timer) == "table"
+        and type(timer.After) == "function" then
+        view.resizeLeads = lay.RESIZE_LEADS
+        view.pending.resizeHold = pcall(timer.After, RESIZE_DEBOUNCE, lay.resizeHeld) or nil
+    end
+    -- A client with no timer cannot hold, so it re-lays on every change.
+    if view.pending.resizeHold and (view.resizeLeads or 0) <= 0 then
+        view.resizeSwallowed = true
+        return
+    end
+    view.resizeLeads = (view.resizeLeads or 1) - 1
+    lay.pass()
+end
+
+function lay.resizeHeld()
+    view.pending.resizeHold = nil
+    if view.container == nil or not view.resizeSwallowed then return end
+    view.resizeSwallowed = nil
+    local timer = _G.C_Timer
+    if type(timer) == "table" and type(timer.After) == "function" then
+        view.resizeLeads = 0
+        view.pending.resizeHold = pcall(timer.After, RESIZE_DEBOUNCE, lay.resizeHeld) or nil
+    end
+    lay.pass()
 end
 
 -- ── The hover ───────────────────────────────────────────────────────────────
@@ -2694,9 +3476,15 @@ local function clearHover()
     end
     local flow = view.flow
     if flow then
-        setText(flow.readout, nil)
-        show(flow.title, true)
         if flow.plot then show(flow.plot.cursor, false) end
+        -- The bar's tooltip goes with the cursor; one another frame owns stays.
+        local tip = _G.GameTooltip
+        if type(tip) == "table" and type(tip.GetOwner) == "function" then
+            local ok, owner = pcall(tip.GetOwner, tip)
+            if ok and owner ~= nil and owner == flow.hover and type(tip.Hide) == "function" then
+                pcall(tip.Hide, tip)
+            end
+        end
     end
 end
 
@@ -2754,14 +3542,20 @@ local function hoverFlow(index)
     view.hover = { chart = "flow", index = index }
     place(plot.cursor, plot, math.floor(x), 0, math.max(1, math.floor(w)), plot._ph or FLOW_PLOT_H)
     show(plot.cursor, true)
+    -- THE BAR IS READ IN THE TOOLTIP AT THE CURSOR, its figures named: a half-width
+    -- card has no room beside its title, and taking the title's place left two signed
+    -- figures with no word for either while the card lost its heading (dashboard-8).
+    -- A bar's spent is purchases and fees together, and says so.
+    local tip = _G.GameTooltip
+    if type(tip) ~= "table" or type(tip.SetOwner) ~= "function" then return end
     local stamp = flowStamp(flow, index)
     local size = numberSize("small")
-    local up = signedString(flow.sales[index] or 0, size)
-    local down = signedString(-(flow.spent[index] or 0), size)
-    -- A half-width card has no room for its title and a readout side by side, so
-    -- the title gives way while a bar is read, and comes back when the cursor leaves.
-    show(card.title, false)
-    setValue(card.readout, (stamp or "") .. "   " .. (up or "") .. "  " .. (down or ""))
+    pcall(tip.SetOwner, tip, card.hover, "ANCHOR_CURSOR")
+    if type(tip.ClearLines) == "function" then pcall(tip.ClearLines, tip) end
+    if stamp then tips.head(tip, stamp) end
+    tips.row(tip, TEXT.sold(), signedString(flow.sales[index] or 0, size))
+    tips.row(tip, TEXT.spentFees(), signedString(-(flow.spent[index] or 0), size))
+    if type(tip.Show) == "function" then pcall(tip.Show, tip) end
 end
 
 local function hoverTick(frame, elapsed)
@@ -2815,11 +3609,12 @@ end
 
 -- ── Tooltips ────────────────────────────────────────────────────────────────
 
--- A tile whose figure was cut to its whole gold: the exact amount on the hover.
+-- A tile whose figure was cut to its whole gold: the exact amount on the hover, at
+-- the right of the tile's own name.
 local function figureTooltip(tip, tile, caption)
     local exact = exactFigure(tile, numberSize("small"))
     if exact == nil then return false end
-    tipLine(tip, caption(), exact)
+    tips.head(tip, caption(), exact)
     return true
 end
 
@@ -2827,14 +3622,15 @@ local function goldTooltip(tip)
     local model = view.model
     if type(model) ~= "table" then return false end
     local size = numberSize("small")
-    tipLine(tip, TEXT.kpiGold(), exactFigure(view.tiles and view.tiles.gold, size))
+    tips.head(tip, TEXT.kpiGold(), exactFigure(view.tiles and view.tiles.gold, size))
     for _, c in ipairs(model.characters or {}) do
         if type(c.gold) == "number" then
             local name = BBB.SafeEcho and BBB.SafeEcho(c.name or c.key, 64) or nil
             if type(name) == "string" then
-                local age = (not c.current) and ageText(c.at) or nil
-                if age then name = name .. " (" .. age .. ")" end
-                tipLine(tip, name, moneyString(c.gold + (c.mail or 0), size))
+                -- The character playing is read now; another's balance is as old as
+                -- its last visit, and says so.
+                if not c.current then name = tips.aged(name, c.at) end
+                tips.row(tip, name, moneyString(c.gold + (c.mail or 0), size))
             end
         end
     end
@@ -2849,19 +3645,17 @@ local function valueTooltip(tip)
     local items = type(model) == "table" and model.items or nil
     if type(items) ~= "table" or items.state ~= "ok" then return false end
     local size = numberSize("small")
-    tipLine(tip, TEXT.kpiValue(), exactFigure(view.tiles and view.tiles.value, size))
+    tips.head(tip, TEXT.kpiValue(), exactFigure(view.tiles and view.tiles.value, size))
     for _, part in ipairs({ "bags", "bank", "auctions", "mail" }) do
         local info = items.parts and items.parts[part]
         if info ~= nil then
-            local name = PART_TEXT[part]()
-            local age = ageText(info.oldest or info.at)
-            if age then name = name .. " (" .. age .. ")" end
-            tipLine(tip, name, moneyString(info.value or 0, size))
+            tips.row(tip, tips.aged(PART_TEXT[part](), info.oldest or info.at),
+                moneyString(info.value or 0, size))
         end
     end
     if #(items.top or {}) > 0 then
-        tipLine(tip, " ")
-        tipLine(tip, TEXT.topHoldings())
+        tips.gap(tip)
+        tips.head(tip, TEXT.topHoldings())
         for _, held in ipairs(items.top) do
             local name = nil
             local getter = (type(_G.C_Item) == "table" and _G.C_Item.GetItemInfo) or _G.GetItemInfo
@@ -2869,19 +3663,21 @@ local function valueTooltip(tip)
                 local ok, itemName = pcall(getter, held.itemId)
                 if ok and type(itemName) == "string" then name = itemName end
             end
-            name = (name or ("#" .. tostring(held.itemId))) .. " x" .. tostring(held.count)
-            tipLine(tip, name, moneyString(held.value, size))
+            -- An item the client has not cached reads as the tables name it ("Item
+            -- 8831"), and the count as every count on a line does ("×640").
+            name = (name or TEXT.itemFallback(held.itemId)) .. " ×" .. countText(held.count or 0)
+            tips.row(tip, name, moneyString(held.value, size))
             -- Each holding's own price age, where the prices differ: from one
             -- delivery read at one instant, the value's own line below says it once.
             local age = (items.spread or items.mixed) and quoteAge(held.quote) or nil
-            if age then tipLine(tip, "   " .. age) end
+            if age then tips.note(tip, age, tips.block) end
         end
     end
     local age = valueAgeText(items)
     local notHere = tonumber(items.elsewhere) or 0
-    if age or notHere > 0 then tipLine(tip, " ") end
-    if age then tipLine(tip, age) end
-    if notHere > 0 then tipLine(tip, notHereText(notHere)) end
+    if age or notHere > 0 then tips.gap(tip) end
+    if age then tips.note(tip, age) end
+    if notHere > 0 then tips.note(tip, notHereText(notHere)) end
     return true
 end
 
@@ -2900,36 +3696,34 @@ charTooltip = function(tip, index)
         local realm = BBB.SafeEcho(tostring(c.realm), 64)
         if type(realm) == "string" then name = name .. " · " .. realm end
     end
-    tipLine(tip, name)
+    tips.head(tip, name)
     local size = numberSize("small")
     if type(c.gold) == "number" then
-        local age = ageText(c.at)
-        tipLine(tip, TEXT.colGold() .. (age and (" (" .. age .. ")") or ""),
-            moneyString(c.gold, size))
+        tips.row(tip, tips.aged(TEXT.colGold(), c.at), moneyString(c.gold, size))
     end
-    if type(c.mail) == "number" then tipLine(tip, TEXT.colMail(), moneyString(c.mail, size)) end
+    if type(c.mail) == "number" then tips.row(tip, TEXT.colMail(), moneyString(c.mail, size)) end
     local items = type(model.items) == "table" and model.items or {}
     local detail = type(items.perCharacter) == "table" and items.perCharacter[c.key] or nil
     if type(detail) ~= "table" then return true end
     local priced = detail.market == "here" and items.state == "ok" and type(c.value) == "number"
     if detail.market ~= "here" then
-        tipLine(tip, TEXT.colItems(), TEXT.valueNotHere())
+        tips.row(tip, TEXT.colItems(), TEXT.valueNotHere())
     elseif priced then
-        tipLine(tip, TEXT.colItems(), moneyString(c.value, size))
+        tips.row(tip, TEXT.colItems(), moneyString(c.value, size))
     else
-        tipLine(tip, TEXT.colItems(), valueReason(items)())
+        tips.row(tip, TEXT.colItems(), valueReason(items)())
     end
+    -- The parts the value sums, one step under it, and the value's own price age as a
+    -- note at the same step.
     for _, part in ipairs({ "bags", "bank", "auctions", "mail" }) do
         local info = detail.parts and detail.parts[part]
         if info ~= nil then
-            local line = "   " .. PART_TEXT[part]()
-            local age = ageText(info.at)
-            if age then line = line .. " (" .. age .. ")" end
-            tipLine(tip, line, (priced and info.value) and moneyString(info.value, size) or nil)
+            tips.row(tip, tips.block .. tips.aged(PART_TEXT[part](), info.at),
+                (priced and info.value) and moneyString(info.value, size) or nil)
         end
     end
     local age = priced and valueAgeText(detail) or nil
-    if age then tipLine(tip, "   " .. age) end
+    if age then tips.note(tip, age, tips.block) end
     return true
 end
 
@@ -2956,8 +3750,12 @@ local function buildSection(container, win)
     view.heardWidth, view.heardHeight = nil, nil
     view.scrollFrame, view.scrollCanvas, view.scrollBar = nil, nil, nil
     view.canvasWidth, view.canvasHeight = nil, nil
-    view.scrollMax, view.scrollOffset = 0, nil
+    view.scrollMax, view.scrollOffset, view.scrollTop = 0, nil, nil
+    view.headerHeight, view.firstRun = 0, false
+    -- The tiles are built in the large face; the strip steps down from there.
+    view.kpiFace, view.kpiAcross = nil, nil
     view.pending = {}
+    view.resizeLeads, view.resizeSwallowed = nil, nil
     view.hover = nil
     view.model = nil
     view.plots = { gold = newPlotRecord("gold"), flow = newPlotRecord("flow") }
@@ -2996,6 +3794,10 @@ local function buildSection(container, win)
         end
         call(scroll, "EnableMouseWheel", true)
         call(scroll, "SetScript", "OnMouseWheel", function(_, delta)
+            -- The page moving under the picker closes it, as a click elsewhere does: a
+            -- list left hanging would point at tiles that have scrolled away.
+            local popup = view.header and view.header.popup
+            if popup then call(popup, "Hide") end
             local step = ROW_H * SCROLL_WHEEL_ROWS
             setScrollOffset((view.scrollOffset or 0) - (tonumber(delta) or 0) * step)
         end)
@@ -3005,7 +3807,9 @@ local function buildSection(container, win)
     end
     view.surface = surface
 
-    view.header = buildHeader(surface)
+    -- The header on the CONTAINER, above the scroll frame, so it stays put while the
+    -- page scrolls under it.
+    view.header = buildHeader(container)
     view.tiles = {
         gold = buildTile(surface, TEXT.kpiGold),
         change = buildTile(surface, TEXT.kpiChange),
@@ -3023,6 +3827,7 @@ local function buildSection(container, win)
     view.gold = buildGoldCard(surface)
     view.flow = buildFlowCard(surface)
     view.top = buildTopCard(surface)
+    view.start = buildStartCard(surface)
     view.recent = buildRecentCard(surface)
     view.auctions = newCard(surface, TEXT.auctionsTitle)
     if view.auctions then buildLines(view.auctions, TRIO_LINES) end
@@ -3044,7 +3849,7 @@ local function buildSection(container, win)
         profitTile = view.tiles.profit, valueTile = view.tiles.value, graph = view.gold,
         flowCard = view.flow, topCard = view.top, recentCard = view.recent,
         auctionsCard = view.auctions, todoCard = view.todo, statusCard = view.status,
-        charsCard = view.chars,
+        charsCard = view.chars, startCard = view.start,
     }
     for key, frame in pairs(handles) do
         surface[key] = frame
@@ -3059,14 +3864,19 @@ local function buildSection(container, win)
         local w, h = tonumber(width), tonumber(height)
         view.heardWidth = (w and w > 0 and w == w) and w or nil
         view.heardHeight = (h and h > 0 and h == h) and h or nil
-        BBB:ScheduleDashboardRefresh("resize", RESIZE_DEBOUNCE, true)
+        lay.resized()
     end)
     -- The picker is a transient dropdown: the page going out of sight (the window
     -- closed, whether or not the shell also deactivates the section) closes it, so a
     -- reopened window does not come back with it hanging over the tiles.
     call(container, "HookScript", "OnHide", function()
         local popup = view.header and view.header.popup
-        if popup then call(popup, "Hide") end
+        if popup then
+            call(popup, "Hide")
+            -- Its catcher hangs off the screen, not the page: a client that sends no
+            -- hide to a picker already out of sight must not leave it swallowing clicks.
+            call(popup.catcher, "Hide")
+        end
     end)
     if type(UI.OnThemeChange) == "function" then pcall(UI.OnThemeChange, themeListener) end
     return true
@@ -3080,6 +3890,7 @@ local function paintAll(model)
     paintKpis(model)
     paintFlow(model)
     paintTop(model)
+    paintStart(model)
     paintRecent(model)
     paintAuctions(model)
     paintTodo(model)
@@ -3164,22 +3975,9 @@ function BBB:RefreshDashboardView()
     return painted
 end
 
---- Collapse every notice that arrives inside `delay` into ONE repaint. A client with
---- no timer repaints now: a stale page is a worse answer than an eager one. `layoutOnly`
---- re-lays the page without re-reading the stores (a resize changes no figure).
-function BBB:ScheduleDashboardRefresh(slot, delay, layoutOnly)
-    if view.container == nil then return false end
-    local function run()
-        if view.container == nil then return end
-        if layoutOnly and view.model ~= nil then
-            pcall(layout)
-            pcall(paintGold, view.model)
-            pcall(paintFlow, view.model)
-            pcall(layout)
-        else
-            BBB:RefreshDashboardView()
-        end
-    end
+-- One run per `slot` for every call inside `delay`. A client with no timer runs it
+-- now: a stale page is a worse answer than an eager one.
+function lay.later(slot, delay, run)
     local timer = _G.C_Timer
     if type(timer) ~= "table" or type(timer.After) ~= "function" then
         run()
@@ -3196,6 +3994,61 @@ function BBB:ScheduleDashboardRefresh(slot, delay, layoutOnly)
         run()
     end
     return true
+end
+
+--- Collapse every notice that arrives inside `delay` into ONE repaint. `layoutOnly`
+--- re-lays the page without re-reading the stores (a resize changes no figure).
+function BBB:ScheduleDashboardRefresh(slot, delay, layoutOnly)
+    if view.container == nil then return false end
+    return lay.later(slot, delay, function()
+        if view.container == nil then return end
+        if layoutOnly and view.model ~= nil then
+            lay.pass()
+        else
+            BBB:RefreshDashboardView()
+        end
+    end)
+end
+
+-- What the To do card shows, as one string: each row's section, mark and count, and
+-- the task list's line under them. Two reads that draw the same card read the same.
+function lay.todoKey(todo)
+    if type(todo) ~= "table" then return "" end
+    local parts = {}
+    for _, row in ipairs(type(todo.rows) == "table" and todo.rows or {}) do
+        parts[#parts + 1] = ("%s=%s:%s"):format(tostring(row.section), tostring(row.state),
+            tostring(row.count))
+    end
+    local plan = type(todo.plan) == "table" and todo.plan or {}
+    parts[#parts + 1] = ("plan=%s:%s:%s"):format(tostring(plan.status), tostring(plan.sequence),
+        tostring(plan.expiresAt))
+    return table.concat(parts, ";")
+end
+
+-- THE TO DO CARD ALONE, from the badges as they stand now. A sidebar badge that moves
+-- under the open page (a profession window or the mailbox opening) changes the card
+-- and nothing else on the page, so the card is read again and the page re-laid around
+-- it (its height moves the cards under it); no store is read and no chart redrawn. A
+-- read that draws the card already on screen paints nothing.
+function lay.todoPass()
+    local model = view.model
+    -- Never inside itself: a client with no timer runs a notice in the call that
+    -- raised it, and a badge read must not start a second pass over the first.
+    if view.container == nil or model == nil or view.todoBusy then return false end
+    if type(BBB.DashboardTodo) ~= "function" then return BBB:RefreshDashboardView() end
+    view.todoBusy = true
+    local ok, todo = pcall(BBB.DashboardTodo, BBB)
+    local painted = false
+    if ok and type(todo) == "table" and lay.todoKey(todo) ~= lay.todoKey(model.todo) then
+        model.todo = todo
+        pcall(paintTodo, model)
+        pcall(layout)
+        pcall(armPlanExpiry, model)
+        view.todoPaints = (view.todoPaints or 0) + 1
+        painted = true
+    end
+    view.todoBusy = false
+    return painted
 end
 
 -- Whether the section is on screen: a hidden page is marked dirty and repaints when
@@ -3220,6 +4073,18 @@ function BBB:NotifyDashboardSeries() return notice("series") end
 function BBB:NotifyDashboardLedger() return notice("ledger") end
 --- An item reading changed (Dashboard.lua).
 function BBB:NotifyDashboardItems() return notice("items") end
+--- A section's nav badge moved (Window.lua): the To do card reads the same badges, so
+--- it follows them while the page is on screen, on the next frame, once for however
+--- many rows moved in this one (the shell re-reads every row on a click). A hidden
+--- page waits for its next showing, whose paint reads them all again.
+function BBB:NotifyDashboardTodo()
+    if view.container == nil then return false end
+    if not visible() then
+        view.dirty = true
+        return false
+    end
+    return lay.later("todo", 0, lay.todoPass)
+end
 
 --- The player pressed a range chip. Stored as their choice, and the page repaints.
 function BBB:SetDashboardRange(id)
@@ -3293,7 +4158,15 @@ local function fillScopePicker(popup, chars, first)
             end
         end
     end
-    call(popup, "SetHeight", used * ROW_H + 8)
+    -- The current scope wears the marks on every page the picker turns to: a page is
+    -- a re-fill, and a pager row is never a scope.
+    for i = 1, #rows do
+        local row = rows[i]
+        local current = row.scopeKey ~= nil and row.scopeKey == view.scope
+        show(row.selection, current)
+        show(row.mark, current)
+    end
+    call(popup, "SetHeight", used * ROW_H + 2)
     -- AS WIDE AS ITS WIDEST ROW, never under the 180 it was built at and never past
     -- the page: a fixed 160-unit row cut every WoW Forever first-and-last name and
     -- its realm. Measured at the widest the page allows, so the reading is whole.
@@ -3312,7 +4185,7 @@ local function fillScopePicker(popup, chars, first)
     call(popup, "SetWidth", popupW)
     popup._pw = popupW
     for i = 1, #rows do
-        call(rows[i], "SetWidth", popupW - 8)
+        call(rows[i], "SetWidth", popupW - 2)
         call(rows[i].text, "SetWidth", popupW - 20)
     end
     if view.header ~= nil then placePopup(view.header) end
@@ -3403,11 +4276,17 @@ function BBB:DashboardViewState()
     local content = view.content
     return {
         range = view.range, scope = view.scope, paints = view.paints or 0,
+        -- The To do card's own repaints, apart from the page's (lay.todoPass).
+        todoPaints = view.todoPaints or 0,
+        -- The face the KPI figures wear and how many tiles stand across (lay.kpiStrip).
+        kpiFace = view.kpiFace or "numLarge", kpiAcross = view.kpiAcross,
         hovering = view.hover ~= nil, retraction = view.retractionArmed == true,
         content = content and {
             height = content.height, host = content.host, width = content.width,
             columns = content.columns, scrollMax = content.scrollMax or 0,
-            scrollOffset = content.scrollOffset or 0,
+            -- Where the page stands NOW: the layout's own copy is as old as the last
+            -- layout, and a wheel turn or a bar drag moves the page without one.
+            scrollOffset = view.scrollOffset or content.scrollOffset or 0,
             fits = content.host == nil or content.height <= content.host,
         } or nil,
     }

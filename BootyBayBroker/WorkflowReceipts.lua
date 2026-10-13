@@ -1345,8 +1345,8 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
     local index = tonumber(indexArg)
     if not index or index < 1 or index ~= math.floor(index) then
         self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_USAGE",
-            "acknowledge which task? type /bbb tasks ack <number> — the numbers"
-            .. " are on /bbb tasks"))
+            "Acknowledge which task? Type /bbb tasks ack"
+            .. " <number>. The numbers are on /bbb tasks."))
         return
     end
     if type(self.WorkflowPlanState) ~= "function" then return end
@@ -1363,24 +1363,24 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
         end
         if standalone then
             self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE",
-                "no task list is on this device — the desktop app delivers them; your own"
-                .. " lists are in Shopping, Auctioning and Crafting"))
+                "No task list is on this device. The desktop app delivers them;"
+                .. " your own lists are in Shopping, Auctioning and Crafting."))
             return
         end
         self:Print(BBB.LocaleLabel("CMD_TASKS_NONE",
-            "no task list is on this device — /reload after the desktop app"
-            .. " delivers one"))
+            "No task list is on this device. /reload"
+            .. " after the desktop app delivers one."))
         return
     end
     if status == "expired" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_EXPIRED",
-            "your task list has expired — the desktop app fetches a fresh one;"
-            .. " /reload picks it up"))
+            "Your task list has expired. The desktop app"
+            .. " fetches a fresh one; /reload picks it up."))
         return
     end
     if status == "clockless" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_NO_CLOCK",
-            "the game has not given a time yet, so the task list cannot be shown"))
+            "The game has not given a time yet, so the task list cannot be shown."))
         return
     end
     local tasks = self:WorkflowTasks()
@@ -1388,19 +1388,19 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
     local task = tasks[index]
     if type(task) ~= "table" then
         self:Print(BBB.FormatLabel("CMD_TASKS_ACK_NO_SUCH",
-            "there is no task %d on your list — /bbb tasks shows the numbers", index))
+            "There is no task %d on your list. /bbb tasks shows the numbers.", index))
         return
     end
     if not self:TaskSyncAllowed() then
         self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_NO_CONSENT",
-            "task sync is off, so acknowledgements are not recorded — turn it on"
-            .. " in the desktop app"))
+            "Task sync is off, so acknowledgements are not"
+            .. " recorded. Turn it on in the desktop app."))
         return
     end
     local held = peekStore(self)
     if held and alreadyAcknowledged(held, task.taskUid, task.revision) then
         self:Print(BBB.FormatLabel("CMD_TASKS_ACK_ALREADY",
-            "task %d is already acknowledged — /reload or log out to sync.", index))
+            "Task %d is already acknowledged. /reload or log out to sync.", index))
         return
     end
     local ok = self:StoreWorkflowReceipt("task_acknowledged", {
@@ -1411,7 +1411,7 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
     })
     if ok then
         self:Print(BBB.FormatLabel("CMD_TASKS_ACK_OK",
-            "task %d acknowledged — /reload or log out to sync.", index))
+            "Task %d acknowledged. /reload or log out to sync.", index))
     else
         -- Reachable, not decorative: a legacy unsequenced plan has no wire
         -- sequence to key the row by, a clock can fail between the choke's
@@ -1419,7 +1419,7 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
         -- asked for something and it did not happen; the fault tail is the
         -- same next-action every other fault print in this addon carries.
         self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_FAILED",
-            "the acknowledgement could not be recorded")
+            "The acknowledgement could not be recorded")
             .. BBB.LocaleLabel("CMD_FAULT_REPORT",
                 " — please report it at bootybaybroker.com."))
     end

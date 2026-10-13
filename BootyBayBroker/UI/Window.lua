@@ -200,16 +200,25 @@ local NAV = {
 -- widget below is therefore fed a RESOLVER, never a (key, fallback) pair.
 local TEXT = {
     title = function() return label("UI_WINDOW_TITLE", "BootyBayBroker") end,
+    -- The footer's right-hand fact: the build a player names when they report a
+    -- problem, shown nowhere else in the window.
+    version = function()
+        return BBB.FormatLabel("UI_WINDOW_VERSION", "Version %s", tostring(BBB.version or "?"))
+    end,
     settingsWindow = function() return label("UI_SETTINGS_WINDOW", "Window") end,
+    settingsDisplay = function() return label("UI_SETTINGS_DISPLAY", "Display") end,
     scale = function() return label("UI_SETTINGS_SCALE", "Scale") end,
-    scaleDown = function() return label("UI_SETTINGS_SCALE_DOWN", "-") end,
-    scaleUp = function() return label("UI_SETTINGS_SCALE_UP", "+") end,
+    -- The read-out between the stepper's two presses: the scale as a percentage of
+    -- the shipped size, unit and all, in the locale's own spelling of a percentage.
+    scaleValue = function(value)
+        return BBB.FormatLabel("UI_SETTINGS_SCALE_VALUE", "%d%%", value)
+    end,
+    reset = function() return label("UI_SETTINGS_RESET", "Reset size and position") end,
     density = function() return label("UI_SETTINGS_DENSITY", "Row height") end,
     densityRegular = function() return label("UI_SETTINGS_DENSITY_REGULAR", "Regular") end,
     densityCompact = function() return label("UI_SETTINGS_DENSITY_COMPACT", "Compact") end,
-    sidebar = function()
-        return label("UI_SETTINGS_SIDEBAR", "Keep the sidebar expanded")
-    end,
+    sidebarLabel = function() return label("UI_SETTINGS_SIDEBAR_LABEL", "Sidebar") end,
+    sidebar = function() return label("UI_SETTINGS_SIDEBAR", "Keep it expanded") end,
     colour = function() return label("UI_SETTINGS_COLOUR", "Colour vision") end,
     colourOff = function() return label("UI_SETTINGS_COLOUR_OFF", "Standard") end,
     colourDeuter = function() return label("UI_SETTINGS_COLOUR_DEUTER", "Deuteranopia") end,
@@ -217,16 +226,21 @@ local TEXT = {
     colourTritan = function() return label("UI_SETTINGS_COLOUR_TRITAN", "Tritanopia") end,
     access = function()
         return label("UI_SETTINGS_ACCESS",
-            "Every state also carries a glyph, so none of these settings is needed"
-            .. " to read one.")
+            "Status marks always show a symbol as well as a colour.")
     end,
-    minimap = function() return label("UI_SETTINGS_MINIMAP", "Show the minimap button") end,
+    minimapLabel = function() return label("UI_SETTINGS_MINIMAP_LABEL", "Minimap") end,
+    minimap = function() return label("UI_SETTINGS_MINIMAP", "Show the button") end,
     dock = function() return label("UI_SETTINGS_DOCK", "Auction house") end,
     dockAuto = function()
         return label("UI_SETTINGS_DOCK_AUTO", "Dock into the auction house")
     end,
     dockCompanion = function()
         return label("UI_SETTINGS_DOCK_COMPANION", "Keep a separate window")
+    end,
+    -- The press on the same row: it puts that separate window back beside the house
+    -- after the player dragged it somewhere else.
+    dockReset = function()
+        return label("UI_SETTINGS_DOCK_RESET", "Reset window position")
     end,
     help = function() return label("UI_SETTINGS_HELP", "Help") end,
     diagnostics = function()
@@ -237,21 +251,26 @@ local TEXT = {
             "The shopping, auctioning and cancel lists move to the auction house"
             .. " while it is open.")
     end,
-    slash = function()
-        return label("UI_SETTINGS_SLASH",
-            "/bbb opens this window; /bbb help lists every command.")
+    -- The help list's right-hand column: what each way in does. The left-hand column
+    -- is the command itself, which is typed the same in every language, or the
+    -- binding's own label.
+    slash = function() return label("UI_SETTINGS_SLASH", "Open or close this window") end,
+    slashHelp = function() return label("UI_SETTINGS_SLASH_HELP", "List every command") end,
+    keybindingLabel = function()
+        return label("UI_SETTINGS_KEYBINDING_LABEL", "Key binding")
     end,
+    -- Names the binding's own header (BINDING_HEADER_BOOTYBAYBROKER), so the player
+    -- finds it without searching a panel of hundreds of bindings.
     keybinding = function()
         return label("UI_SETTINGS_KEYBINDING",
-            "Assign a key in the game menu's Key Bindings panel, under BootyBayBroker.")
+            "Set one in the game menu: Key Bindings, then BootyBayBroker")
     end,
     probe = function()
-        return label("UI_SETTINGS_PROBE",
-            "/bbb probe reports what the game can and cannot do.")
+        return label("UI_SETTINGS_PROBE", "Check what this version of WoW can do")
     end,
     noEscape = function()
         return label("UI_SETTINGS_NO_ESC",
-            "this version of WoW has no Escape list, so the Close button is the only"
+            "This version of WoW has no Escape list, so the Close button is the only"
             .. " way out.")
     end,
     -- The Auctioning panel: the posting rules live on the Auctioning section, and
@@ -263,6 +282,25 @@ local TEXT = {
             .. " duration.")
     end,
     auctioningRules = function() return label("AUC_RULES_OPEN", "Posting rules") end,
+    -- The press under a section's error state: the one in-game step that reads
+    -- everything again (house style: a press, never "/reload" as an instruction).
+    reload = function() return label("UI_STATE_RELOAD", "Reload") end,
+    -- The press under the dock hand-off on the modern house: it brings the window
+    -- beside the auction house, open on this list, to the front.
+    heldShow = function() return label("UI_STATE_HELD_SHOW", "Show the list") end,
+    -- And on the legacy house, where the list sits in our tab of the auction house
+    -- the window covers: the press puts the window away so the house is in view.
+    heldShowHouse = function()
+        return label("UI_STATE_HELD_SHOW_AH", "Show the auction house")
+    end,
+}
+
+-- The help list's commands, in the order they read. Typed the same in every
+-- language: the slash command is the client's own, so it is not a locale string.
+local HELP_COMMANDS = {
+    slash = function() return "/bbb" end,
+    slashHelp = function() return "/bbb help" end,
+    probe = function() return "/bbb probe" end,
 }
 
 -- The twelve ids in nav order, and the closed set a stored `section` is checked
@@ -473,6 +511,24 @@ local function clampOffset(raw)
     return value
 end
 
+-- WHERE THE PLAYER DROPPED THE AUCTION-HOUSE DOCK, as the offset of its top-left
+-- corner from the house's top-right one (UI/AHDock.lua `ensurePanel` measures it that
+-- way), or nil, nil for a dock nobody moved. The dock decides when a place is worth
+-- storing and writes both cells through UI.SaveWindowState; this file bounds what is
+-- read back, and clears it (UI.ResetDockPosition).
+--
+-- ABSENT IS NOT ZERO. (0, 0) is a place — the dock flush against the house's corner —
+-- while "nothing stored" means the dock's own placement ladder decides, so the pair
+-- has no shipped default to fall back to. Both cells readable or neither is used: one
+-- half of a place is not a place, and an x with a guessed y would put the dock where
+-- nobody dropped it.
+local function storedDockOffset()
+    local x = BBB.StoredBound(storedField("dockX"), nil)
+    local y = BBB.StoredBound(storedField("dockY"), nil)
+    if x == nil or y == nil then return nil, nil end
+    return clampOffset(x), clampOffset(y)
+end
+
 -- The whole persisted table, resolved. NEVER nil: a client with no readable
 -- profile still opens a window, at the shipped numbers, which is the difference
 -- between a degraded surface and an absent one.
@@ -488,6 +544,10 @@ function UI.WindowState()
         UI.WINDOW_MIN_WIDTH, maxW)
     local height = clampSize(pick("height", boundedInt, UI.WINDOW_DEFAULT_HEIGHT),
         UI.WINDOW_MIN_HEIGHT, maxH)
+    -- Written plainly rather than as `future and nil or ...`: that idiom cannot answer
+    -- nil, and nil is this pair's shipped default.
+    local dockX, dockY = nil, nil
+    if not future then dockX, dockY = storedDockOffset() end
     return {
         v = storedVersion(),
         future = future,
@@ -516,6 +576,8 @@ function UI.WindowState()
         -- wrong for a default of `true`, so the field is written plainly instead.
         -- Only the shipped default has moved (see `dockOpenDefault`).
         dockOpen = boolField(storedField("dockOpen"), dockOpenDefault()),
+        dockX = dockX,
+        dockY = dockY,
         minimapHide = future and false or boolField(storedField("minimapHide"), false),
         minimapAngle = future and 220 or (function()
             local angle = boundedNumber(storedField("minimapAngle"), 220)
@@ -557,6 +619,45 @@ function UI.SaveWindowState(fields, player)
     -- addon touches this table, so the stamp is the only claim about who wrote it.
     section.v = UI.UI_STATE_VERSION
     return true
+end
+
+-- PUT THE AUCTION-HOUSE DOCK BACK WHERE ITS LADDER PLACES IT. Two halves, and either
+-- can be the whole of it: the stored pair is removed (a pair is cleared by deleting
+-- it, which `UI.SaveWindowState` cannot say, since a nil in its field table is no
+-- field at all), and a dock on screen lets go of the place it was dragged to and is
+-- placed again now, rather than at the next auctioneer.
+--
+-- Always the player's own press (the Settings row is the one caller), so the write is
+-- stamped the way every player write is. Nothing is created to clear a pair that was
+-- never stored: the table is touched only when it held one.
+--
+-- The dock's half goes through `Dock:ResetPosition` where the dock publishes one.
+-- Where it does not, the place a drag left is the dock's `moved` field (UI/AHDock.lua:
+-- `ensurePanel`'s OnDragStop writes it, `anchorCompanion` reads it), so that is what
+-- is let go, and `Dock:Refit` places the frame again. Answers whether anything was
+-- put back.
+function UI.ResetDockPosition()
+    local changed = false
+    local section = uiTable()
+    if section ~= nil and (section.dockX ~= nil or section.dockY ~= nil) then
+        section.dockX, section.dockY = nil, nil
+        section.v = UI.UI_STATE_VERSION
+        changed = true
+    end
+    local byId = UI.DockById
+    if type(byId) ~= "function" then return changed end
+    local ok, dock = pcall(byId, "auction")
+    if not ok or type(dock) ~= "table" then return changed end
+    if type(dock.ResetPosition) == "function" then
+        local okReset, moved = pcall(dock.ResetPosition, dock)
+        return changed or (okReset and moved == true)
+    end
+    if dock.moved ~= nil then
+        dock.moved = nil
+        changed = true
+    end
+    if type(dock.Refit) == "function" then pcall(dock.Refit, dock) end
+    return changed
 end
 
 -- ── Theme reads, each guarded ───────────────────────────────────────────────
@@ -652,6 +753,17 @@ local function cueTexture(frame, token, points)
     return texture
 end
 
+-- A FontString repainted with a palette token. The shell's own labels take their
+-- colour once at build; the nav's two that follow the selection (a row's word and,
+-- under the pointer, its lift) come through here.
+local function paintWord(region, token)
+    local t = theme()
+    if region == nil or not (t and type(t.color) == "function") then return false end
+    local ok, r, g, b, a = pcall(t.color, token)
+    if not ok or type(r) ~= "number" then return false end
+    return call(region, "SetTextColor", r, g, b, a) and true or false
+end
+
 -- ── The window ──────────────────────────────────────────────────────────────
 
 local window = nil
@@ -722,16 +834,26 @@ end
 
 -- ── Section selection ───────────────────────────────────────────────────────
 
+-- One row's paint. THE SELECTED ROW CARRIES FOUR CUES and an idle row none: the
+-- accent bar and the bg.active fill (two, never colour alone), plus its word and its
+-- icon at full strength. Every other row draws its word and its icon in text.mid, so
+-- the eye finds the open section first instead of reading twelve rows at one
+-- brightness. Under the pointer an idle row lifts its word to text.hi over the hover
+-- ground, as a tab does.
+local function paintNavRow(row, active)
+    if row.accent then call(row.accent, active and "Show" or "Hide") end
+    if row.fill then call(row.fill, active and "Show" or "Hide") end
+    local token = (active or row._navHovered) and "text.hi" or "text.mid"
+    if row.text then paintWord(row.text, token) end
+    if row.iconTexture and type(UI.TintIcon) == "function" then
+        pcall(UI.TintIcon, row.iconTexture, active and "text.hi" or "text.mid")
+    end
+end
+
 local function paintNav(win)
     if not win or type(win.navRows) ~= "table" then return end
     for id, row in pairs(win.navRows) do
-        local active = (id == win._section)
-        if row.accent then
-            if active then call(row.accent, "Show") else call(row.accent, "Hide") end
-        end
-        if row.fill then
-            if active then call(row.fill, "Show") else call(row.fill, "Hide") end
-        end
+        paintNavRow(row, id == win._section)
     end
 end
 
@@ -745,9 +867,12 @@ end
 --
 -- `unsupported` has no `next` and never will: the row is muted because the client
 -- cannot do the thing at all, and a next step there would be offering the player
--- something to do about a call their client does not publish. `refused` reuses the
--- confirmation half's own two lines rather than minting a parallel pair — a
--- refusal reads the same whether it happened inside a section or under a button.
+-- something to do about a call their client does not publish. `refused` says the
+-- confirmation half's own title and next step rather than minting a parallel pair —
+-- a refusal reads the same whether it happened inside a section or under a button —
+-- but as SENTENCES. The action bar splices its fragments after a title and a colon
+-- ("The game refused that: the game blocked the addon's Buy next press."), so they
+-- open in lower case; a section's state draws each on a row of its own.
 UI.SECTION_STATE_VARIANTS = { "empty", "loading", "error", "unsupported", "refused" }
 
 local function refusedTitle()
@@ -759,14 +884,58 @@ local function refusedTitle()
     return label("UI_STATE_ERROR_TITLE", "That could not be read")
 end
 
+-- WHY, when the section that pinned the state names no reason of its own: the game
+-- blocked the press. A section that knows which press, or a different reason, passes
+-- its own `becauseResolver` and it wins (see `showState`). Without this row the view
+-- was a title over a next step, with no reason between them.
+local function refusedBecause()
+    return label("UI_STATE_REFUSED_BECAUSE", "The game blocked the addon's press.")
+end
+
+-- The kit's standalone next step (UI.RefusedNextStep), never the bar's fragment
+-- (UI.RefusedNext, which stays the bar's).
 local function refusedNext()
-    local fn = UI.RefusedNext
+    local fn = UI.RefusedNextStep
     if type(fn) == "function" then
         local ok, text = pcall(fn)
         if ok and type(text) == "string" then return text end
     end
     return nil
 end
+
+-- Whether the client is in a fight right now, read the way Core.lua's RequestSync
+-- reads it: by TYPE and pcall'd, and a client that cannot answer has not said "in
+-- combat".
+--
+-- `combat.fighting` is the shell's own edge, set by BBB:OnUIWindowCombatStart and
+-- cleared by its End: PLAYER_REGEN_DISABLED fires BEFORE InCombatLockdown answers
+-- true, so a press greyed on that edge cannot wait for the lockdown to say so.
+local combat = { fighting = false }
+
+local function inCombat()
+    if combat.fighting then return true end
+    local api = _G.InCombatLockdown
+    if type(api) ~= "function" then return false end
+    local ok, fighting = pcall(api)
+    return ok and fighting == true
+end
+
+-- THE RELOAD PRESS, the one in-game step that reads everything again. C_UI.Reload
+-- and ReloadUI are restricted to a hardware event, so this runs synchronously from
+-- the player's own click and nowhere else: no timer, no deferral, no confirmation
+-- dialog in between (Core.lua's RequestSync states the same rule). A reload in a
+-- fight is refused, as /bbb sync refuses it: the press is greyed with its reason for
+-- the fight (BBB:OnUIWindowCombatStart), and the click re-checks in case it came
+-- first.
+local function reloadFromClick()
+    if inCombat() then return false end
+    local c = _G.C_UI
+    if type(c) == "table" and type(c.Reload) == "function" then return (pcall(c.Reload)) end
+    if type(_G.ReloadUI) == "function" then return (pcall(_G.ReloadUI)) end
+    return false
+end
+
+local RELOAD_ACTION = { captionResolver = TEXT.reload, onClick = reloadFromClick }
 
 -- `empty` HAS NO SHARED NEXT STEP. The only step every section could share was "lists
 -- are built on the site", and no menu sends the player to the site to build something
@@ -778,15 +947,12 @@ local STATE_TEXT = {
             return label("UI_STATE_EMPTY_BECAUSE", "There is nothing on this list.")
         end,
     },
+    -- No next step: the wait carries its own deadline, and a view that outlives it is
+    -- re-titled and says so (UI.TimedOutTitle).
     loading = {
         title = function() return label("UI_STATE_LOADING_TITLE", "Reading") end,
         because = function()
-            return label("UI_STATE_LOADING_BECAUSE",
-                "This is being read from what the game already knows.")
-        end,
-        next = function()
-            return label("UI_STATE_LOADING_NEXT",
-                "It gives up on its own if it takes too long.")
+            return label("UI_STATE_LOADING_BECAUSE", "This takes a moment.")
         end,
     },
     error = {
@@ -801,11 +967,12 @@ local STATE_TEXT = {
                 local ok, standalone = pcall(fn, BBB)
                 if ok and standalone == true then
                     return label("UI_STATE_ERROR_NEXT_STANDALONE",
-                        "Type /reload to read it again.")
+                        "Reload to read it again.")
                 end
             end
-            return label("UI_STATE_ERROR_NEXT", "Sync from the app, then /reload.")
+            return label("UI_STATE_ERROR_NEXT", "Sync with the desktop app, then reload.")
         end,
+        action = RELOAD_ACTION,
     },
     unsupported = {
         title = function()
@@ -813,11 +980,10 @@ local STATE_TEXT = {
         end,
         because = function()
             return label("UI_STATE_UNSUPPORTED_BECAUSE",
-                "This version of WoW does not offer what this needs, or the addon does"
-                .. " not ship it yet.")
+                "The addon does not offer this on this version of WoW.")
         end,
     },
-    refused = { title = refusedTitle, next = refusedNext },
+    refused = { title = refusedTitle, because = refusedBecause, next = refusedNext },
 }
 
 -- WHERE THE SECTION'S CONTENT WENT, said in the section's own words. One sentence
@@ -870,6 +1036,27 @@ local SECTION_EMPTY = {
     end,
 }
 
+-- AND ONE TITLE PER SECTION, over that sentence. A shared "Nothing here yet" stood
+-- over every empty list in the window, so the title said nothing the sentence under
+-- it did not, and two empty sections looked identical at a glance. Each names what
+-- there is none of, in the section's own terms.
+local SECTION_EMPTY_TITLE = {
+    dashboard = function() return label("UI_SECTION_EMPTY_TITLE_DASHBOARD", "No history yet") end,
+    tasks = function() return label("UI_SECTION_EMPTY_TITLE_TASKS", "All clear") end,
+    shopping = function() return label("UI_SECTION_EMPTY_TITLE_SHOPPING", "Nothing to buy") end,
+    auctioning = function()
+        return label("UI_SECTION_EMPTY_TITLE_AUCTIONING", "Nothing to post")
+    end,
+    cancel = function() return label("UI_SECTION_EMPTY_TITLE_CANCEL", "Nothing to cancel") end,
+    crafting = function() return label("UI_SECTION_EMPTY_TITLE_CRAFTING", "Nothing to craft") end,
+    mail = function() return label("UI_SECTION_EMPTY_TITLE_MAIL", "Nothing to collect") end,
+    vendor = function() return label("UI_SECTION_EMPTY_TITLE_VENDOR", "Nothing to trade") end,
+    warehouse = function() return label("UI_SECTION_EMPTY_TITLE_WAREHOUSE", "Nothing to move") end,
+    destroy = function() return label("UI_SECTION_EMPTY_TITLE_DESTROY", "Nothing to destroy") end,
+    ledger = function() return label("UI_SECTION_EMPTY_TITLE_LEDGER", "No records yet") end,
+    settings = function() return label("UI_SECTION_EMPTY_TITLE_SETTINGS", "Nothing to set") end,
+}
+
 -- How the auction house dock is mounted right now: "embedded" in our tab of the
 -- legacy AuctionFrame, "companion" as its own window beside the house, or nil where
 -- no dock answers. Read off the dock at call time, never remembered here, because the
@@ -885,25 +1072,131 @@ local function heldMount()
     return mode
 end
 
+-- The words on the dock's tab for one of the three lists it holds, in the order the
+-- dock itself resolves them (UI/AHDock.lua `captionPair`): the pair the surface
+-- registered through UI.RegisterDockSurface, which wins on the tab, then the dock's
+-- own caption, then the sidebar row's word. Read at call time, so the sentence below
+-- names the tab by what is written on it, whichever file wrote it.
+local function heldTabCaption(sectionId)
+    local surface = type(UI.DockSurface) == "function" and UI.DockSurface(sectionId) or nil
+    if type(surface) == "table" and type(surface.tabKey) == "string"
+        and type(surface.tabFallback) == "string" then
+        local text = label(surface.tabKey, surface.tabFallback)
+        if type(text) == "string" and text ~= "" then return text end
+    end
+    local caption = UI.DockTabCaption
+    if type(caption) == "function" then
+        local ok, text = pcall(caption, sectionId)
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
+    return UI.SectionLabel(sectionId)
+end
+
 -- The hand-off sentence, and it is this file's rather than the dock's: the dock
 -- names its own tab, this names the hole the tab left behind in the window. It says
 -- WHERE the list is, in the words on the thing the player clicks to reach it — our
--- tab's caption on the legacy house, the dock toggle's on the modern one — because a
--- player looking at Blizzard's Browse tab is not looking at the list, and "open in
--- the auction house" alone named no place they could find it.
-local function heldByDockText()
+-- tab's caption on the legacy house, the list's own tab in the dock on the modern
+-- one — because a player looking at Blizzard's Browse tab is not looking at the
+-- list, and "open in the auction house" alone named no place they could find it.
+local function heldByDockText(sectionId)
     local mount = heldMount()
     if mount == "embedded" then
         return BBB.FormatLabel("UI_STATE_HELD_TAB",
             "This list is open on the %s tab of the auction house.",
-            label("AH_TAB_LABEL", "BootyBay"))
+            label("AH_TAB_LABEL", "BootyBayBroker"))
     elseif mount == "companion" then
-        return BBB.FormatLabel("UI_STATE_HELD_WINDOW",
-            "This list is open in the %s window beside the auction house.",
-            label("UI_DOCK_IN_AH", "BootyBayBroker"))
+        -- Named by the TAB it is on, beside the house, and never by the dock's title:
+        -- the window the player is reading is titled BootyBayBroker too, so "the
+        -- BootyBayBroker window" named the one on screen, and "the window beside the
+        -- auction house" left them to find the list among its tabs. The press under
+        -- it (heldShowAction) goes there.
+        local tab = heldTabCaption(sectionId)
+        if type(tab) == "string" and tab ~= "" then
+            return BBB.FormatLabel("UI_STATE_HELD_WINDOW",
+                "This list is open on the %s tab beside the auction house.", tab)
+        end
     end
-    return label("UI_STATE_EMPTY_IN_AH",
-        "this list is open in the auction house window right now.")
+    return label("UI_STATE_EMPTY_IN_AH", "This list is open at the auction house.")
+end
+
+-- One resolver per section, built once: the model is rebuilt on every paint and a
+-- state row takes a resolver with no arguments.
+local heldSentences = {}
+
+local function heldSentence(sectionId)
+    local resolver = heldSentences[sectionId]
+    if resolver == nil then
+        resolver = function() return heldByDockText(sectionId) end
+        heldSentences[sectionId] = resolver
+    end
+    return resolver
+end
+
+-- THE PRESS THAT GOES THERE. On the modern house's companion mount the window covers
+-- the dock beside the house (both sit over the house's own frame), so the press opens
+-- the dock on this section's tab, brings it to the front and puts this window away.
+-- Show and Select, never the dock's Toggle: the toggle is the player's own and writes
+-- the stored open preference.
+local function showHeldList(sectionId)
+    local byId = UI.DockById
+    if type(byId) ~= "function" then return false end
+    local ok, dock = pcall(byId, "auction")
+    if not ok or type(dock) ~= "table" then return false end
+    if type(dock.IsOpen) == "function" and type(dock.Show) == "function" then
+        local okOpen, open = pcall(dock.IsOpen, dock)
+        if okOpen and open ~= true then pcall(dock.Show, dock) end
+    end
+    if type(dock.Select) == "function" then pcall(dock.Select, dock, sectionId) end
+    if type(dock.Panel) == "function" then
+        local okPanel, panel = pcall(dock.Panel, dock)
+        if okPanel and panel ~= nil then
+            call(panel, "Show")
+            call(panel, "Raise")
+        end
+    end
+    if type(BBB.HideUIWindow) == "function" then pcall(BBB.HideUIWindow, BBB) end
+    return true
+end
+
+-- On the legacy house the list sits in our tab of Blizzard's AuctionFrame, which the
+-- window covers. The press touches only frames of ours: it selects this section's
+-- sub-tab in our dock and puts the window away, so the house comes into view with the
+-- list waiting on our tab. It never clicks Blizzard's tab: the sentence names the tab
+-- and the player clicks it.
+local function showHeldTab(sectionId)
+    local byId = UI.DockById
+    if type(byId) == "function" then
+        local ok, dock = pcall(byId, "auction")
+        if ok and type(dock) == "table" and type(dock.Select) == "function" then
+            pcall(dock.Select, dock, sectionId)
+        end
+    end
+    if type(BBB.HideUIWindow) == "function" then pcall(BBB.HideUIWindow, BBB) end
+    return true
+end
+
+-- One action per mount and section, built once: the model is rebuilt on every paint
+-- and the state view keeps the press it was handed.
+local HELD_PRESS = {
+    companion = { caption = TEXT.heldShow, go = showHeldList },
+    embedded = { caption = TEXT.heldShowHouse, go = showHeldTab },
+}
+local heldShowActions = {}
+
+local function heldShowAction(sectionId)
+    local mount = heldMount()
+    local press = HELD_PRESS[mount]
+    if press == nil then return nil end
+    local cacheKey = mount .. ":" .. tostring(sectionId)
+    local action = heldShowActions[cacheKey]
+    if action == nil then
+        action = {
+            captionResolver = press.caption,
+            onClick = function() return press.go(sectionId) end,
+        }
+        heldShowActions[cacheKey] = action
+    end
+    return action
 end
 
 -- ── The registration seam ───────────────────────────────────────────────────
@@ -948,15 +1241,18 @@ function UI.StateModel(variant, sectionId)
         titleResolver = text.title,
         becauseResolver = text.because,
         nextResolver = text.next,
+        action = text.action,
     }
     if variant == "empty" then
         if dockHeld[sectionId] then
             -- The list is not empty, it is somewhere else: the section's own word as
             -- the title, rather than "Nothing here yet" over a sentence saying the
-            -- list is open.
+            -- list is open, and the press that goes there where one can.
             if NAV_BY_ID[sectionId] then model.titleResolver = NAV_BY_ID[sectionId].text end
-            model.becauseResolver = heldByDockText
+            model.becauseResolver = heldSentence(sectionId)
+            model.action = heldShowAction(sectionId)
         elseif SECTION_EMPTY[sectionId] then
+            model.titleResolver = SECTION_EMPTY_TITLE[sectionId] or model.titleResolver
             model.becauseResolver = SECTION_EMPTY[sectionId]
         end
     elseif variant == "unsupported" and NAV_BY_ID[sectionId] then
@@ -1011,7 +1307,30 @@ end
 local function stateView(record)
     if record.view ~= nil then return record.view end
     if type(UI.StateView) ~= "function" then return nil end
+    -- THE SECTION KEEPS ITS NAME OVER ITS STATE (final review design-10): the state
+    -- hides the section's own content, header and all, so an error or a wait stood
+    -- untitled in the well with the sidebar's highlight its only cue. The kit's section
+    -- band names it in the title font at the well's top, where every section's own
+    -- header stands, whenever the state's title is not already that name.
+    local nav = NAV_BY_ID[record.id]
+    if type(UI.SectionHeader) == "function" and nav ~= nil then
+        record.stateHeader = UI.SectionHeader(record.host, {
+            titleResolver = nav.text,
+            point = {
+                { "TOPLEFT", record.host, "TOPLEFT", 0, 0 },
+                { "TOPRIGHT", record.host, "TOPRIGHT", 0, 0 },
+            },
+        })
+        if record.stateHeader ~= nil then
+            call(record.stateHeader, "Hide")
+            record.host.stateHeader = record.stateHeader
+        end
+    end
+    -- CENTRED: a section's state stands in for the whole section, so it sits across
+    -- the well about two fifths down rather than as one line in its top-left corner
+    -- over 600 units of nothing.
     record.view = UI.StateView(record.host, {
+        placement = "center",
         point = {
             { "TOPLEFT", record.host, "TOPLEFT", 0, 0 },
             { "BOTTOMRIGHT", record.host, "BOTTOMRIGHT", 0, 0 },
@@ -1023,6 +1342,33 @@ local function stateView(record)
     return record.view
 end
 
+-- The state's place: under the section's name, or across the whole well where the
+-- state's own title IS that name (a section this version does not offer, a list the
+-- auction house's dock holds), which is not said twice.
+local function placeStateView(record, titled)
+    local view, header = record.view, record.stateHeader
+    if view == nil then return end
+    record.stateTitled = (titled and header ~= nil) or nil
+    -- Both of the view's anchors stay on the host, the band's height and an md gap
+    -- down from its top, so the view's own height resolves as it always did and a
+    -- centred block still centres in what is left of the well.
+    local top = 0
+    if record.stateTitled then
+        call(header, "Show")
+        local height = tonumber(call(header, "Layout"))
+        if height == nil or height <= 1 then height = UI.SECTION_TITLE_ROW or 24 end
+        top = height + themeSpace("md", 8)
+    elseif header ~= nil then
+        call(header, "Hide")
+    end
+    if (record.stateTop or 0) == top then return false end
+    record.stateTop = top
+    call(view, "ClearAllPoints")
+    call(view, "SetPoint", "TOPLEFT", record.host, "TOPLEFT", 0, -top)
+    call(view, "SetPoint", "BOTTOMRIGHT", record.host, "BOTTOMRIGHT", 0, 0)
+    return true
+end
+
 -- The variant on screen, read off the VIEW rather than off a field of our own: a
 -- `loading` view converts itself to `error` on its own deadline, and a second
 -- record of what is showing would be wrong from that moment on.
@@ -1032,6 +1378,22 @@ local function shownVariant(record)
     local ok, variant = pcall(record.view.Variant, record.view)
     if not ok then return nil end
     return variant
+end
+
+-- The Reload press greys for a fight with its reason, and only a press WE greyed is
+-- handed back: StateView reuses one press for every action a view shows, so a grey
+-- left on it would carry over to the next variant's press.
+local function syncReloadPress(view, reload)
+    view._shellReload = reload or nil
+    local press = view.action
+    if press == nil or type(press.SetReason) ~= "function" then return end
+    if reload and inCombat() then
+        press:SetReason("IN_COMBAT")
+        view._shellGreyed = true
+    elseif view._shellGreyed then
+        press:SetReason(nil)
+        view._shellGreyed = nil
+    end
 end
 
 local function showState(record, variant, model)
@@ -1057,13 +1419,25 @@ local function showState(record, variant, model)
         for key, value in pairs(model) do base[key] = value end
     end
     if not view:Set(variant, base) then return false end
+    -- The shell's own Reload press, or a section's that reloads too and says so with
+    -- `reload = true` (a sync from the player's click, which a fight refuses): both
+    -- grey for the fight on the shell's own combat edge (syncReloadPresses).
+    local action = base.action
+    syncReloadPress(view, action == RELOAD_ACTION
+        or (type(action) == "table" and action.reload == true))
     if record.container then call(record.container, "Hide") end
+    -- Under the section's name, re-laid in the room that leaves it when it moved.
+    local nav = NAV_BY_ID[record.id]
+    if placeStateView(record, nav == nil or base.titleResolver ~= nav.text) then
+        call(view, "Layout")
+    end
     call(view, "Show")
     return true
 end
 
 local function hideState(record)
     if record.view then call(record.view, "Hide") end
+    if record.stateHeader then call(record.stateHeader, "Hide") end
 end
 
 local function activateSection(record)
@@ -1121,6 +1495,7 @@ local function paintSection(win, record)
     if dockHeld[record.id] then return showState(record, "empty") end
     if record.pinned and record.view ~= nil then
         if record.container then call(record.container, "Hide") end
+        if record.stateTitled then call(record.stateHeader, "Show") end
         return (call(record.view, "Show")) and true or false
     end
     local entry = sectionEntries[record.id]
@@ -1153,25 +1528,36 @@ end
 -- Where a row's badge sits in the sidebar's current state (spec 2026-09-22 section
 -- 2.7): at the row's right edge beside the label, or — with the label gone and the
 -- row 36 units wide — on the icon's top-right corner as a dot, still inside its own
--- row. The count beside it needs the room the label had, so it shows only while the
--- sidebar is expanded.
+-- row. The count needs the room the label had, so it shows only while the sidebar is
+-- expanded.
+--
+-- THE MARK FIRST, THEN THE COUNT, in one badge ("! 2"): the count used to sit in a
+-- field of its own LEFT of the mark, so the row read "2 !", the number first and on
+-- its own. The badge's own count (UI.Badge:SetCount) follows the mark, and every
+-- row's mark starts at one x, NAV_BADGE_SLOT in from the row's right edge less its
+-- inset, so the marks read as one column whatever count follows them (three digits
+-- still end inside the row).
+local NAV_BADGE_SLOT = 32
+
 local function placeBadge(row)
     local badge = row.badge
     if badge == nil then return end
     local expanded = sidebarExpanded(row._window)
     call(badge, "ClearAllPoints")
     if expanded then
-        call(badge, "SetPoint", "RIGHT", row, "RIGHT", -4, 0)
+        call(badge, "SetPoint", "LEFT", row, "RIGHT", -(4 + NAV_BADGE_SLOT), 0)
     else
         call(badge, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", -2, -2)
     end
-    if row.badgeCount ~= nil then
-        if expanded and row._badgeCounted then
-            call(row.badgeCount, "Show")
-        else
-            call(row.badgeCount, "Hide")
-        end
+    local counted = expanded and row._badgeCount ~= nil
+    if type(badge.SetCount) == "function" then
+        badge:SetCount(counted and row._badgeCount or nil)
     end
+    -- The badge's count region, published as the row's own handle (win:BadgeCount):
+    -- hidden as well as emptied while it says nothing, so a reader of the region
+    -- cannot mistake a collapsed row's count for one on screen.
+    row.badgeCount = badge.count
+    if badge.count ~= nil then call(badge.count, counted and "Show" or "Hide") end
 end
 
 local function ensureBadge(row)
@@ -1193,8 +1579,23 @@ local function refreshBadge(win, id)
             state, count = answered, tonumber(number)
         end
     end
+    -- A count is a whole, finite number or it is not drawn.
+    if count ~= nil and (count ~= count or count == math.huge or count == -math.huge) then
+        count = nil
+    end
+    if count ~= nil then count = math.floor(count) end
+    local was, wasCount = row._badgeState, row._badgeCount
+    row._badgeState, row._badgeCount = state, (state ~= nil) and count or nil
+    -- THE DASHBOARD'S TO DO CARD reads these same answers (UI.SectionBadgeState), but
+    -- only when it paints, so a badge that moved under the open page (a profession
+    -- window or the mailbox opening) left the card a step behind the sidebar. It is
+    -- told on a real change only, and never about the two rows the card leaves out.
+    if id ~= "dashboard" and id ~= "settings"
+        and (was ~= row._badgeState or wasCount ~= row._badgeCount) then
+        local notify = BBB.NotifyDashboardTodo
+        if type(notify) == "function" then pcall(notify, BBB) end
+    end
     if state == nil then
-        row._badgeCounted = nil
         if row.badge then call(row.badge, "Hide") end
         if row.badgeCount then call(row.badgeCount, "Hide") end
         return nil
@@ -1203,19 +1604,30 @@ local function refreshBadge(win, id)
     if badge == nil then return nil end
     badge:SetState(state, nil, nil)
     call(badge, "Show")
-    row._badgeCounted = count ~= nil or nil
-    if count ~= nil then
-        if row.badgeCount == nil then
-            row.badgeCount = UI.Value(row, {
-                font = "small", color = "text.mid", justify = "RIGHT", width = 28,
-                point = { "RIGHT", badge, "LEFT", -2, 0 },
-            })
-        end
-        if row.badgeCount then row.badgeCount:SetNumber(count) end
-    end
     -- The count's visibility is the sidebar's to decide, not the answer's alone.
     placeBadge(row)
     return state, count
+end
+
+-- WHAT A BADGE MEANS, in words, for the row's hover: the section's own sentence when
+-- it registered one (`entry.badgeText`), else the status word the mark stands for and
+-- the count, "Blocked: 2". A mark and a number mean something different on each row,
+-- and the hover is where a player finds out which.
+local BADGE_STATUS = { ok = "ready", warn = "blocked", danger = "attention", info = "waiting" }
+
+local function badgeWords(row, id)
+    local state = row._badgeState
+    if state == nil then return nil end
+    local entry = sectionEntries[id]
+    if entry ~= nil and type(entry.badgeText) == "function" then
+        local ok, text = pcall(entry.badgeText)
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
+    local status = BADGE_STATUS[state]
+    local word = status and type(UI.StatusWord) == "function" and UI.StatusWord(status) or nil
+    if type(word) ~= "string" or word == "" then return nil end
+    if row._badgeCount == nil then return word end
+    return BBB.FormatLabel("UI_NAV_BADGE_COUNT", "%s: %d", word, row._badgeCount)
 end
 
 -- ── Applying a registration ─────────────────────────────────────────────────
@@ -1296,10 +1708,11 @@ end
 
 -- What a section's nav badge says, READ-ONLY: `state, count` exactly as the sidebar
 -- would draw them, or nil for a section with nothing to say (or none registered).
--- The Dashboard's to-do card reads every section through here, so the card and the
--- badges beside the section names can never disagree (the overhaul spec's
--- dashboard map). It builds no badge, touches no row and needs no open window; a
--- section the shell pins `unsupported` answers nothing, the rule refreshBadge keeps.
+-- The Dashboard's to-do card reads every section through here, so it says what the
+-- badges beside the section names say (the overhaul spec's dashboard map), and
+-- refreshBadge tells the open card whenever a row's badge moves, so it follows them.
+-- It builds no badge, touches no row and needs no open window; a section the shell
+-- pins `unsupported` answers nothing, the rule refreshBadge keeps.
 function UI.SectionBadgeState(id)
     if type(id) ~= "string" or not SECTION_SET[id] then return nil end
     local entry = sectionEntries[id]
@@ -1331,16 +1744,53 @@ local function buildTitleBar(win)
         },
     })
     if not win.titleBar then return end
+    -- THE SIDEBAR'S OWN TOGGLE, where it costs the sidebar no height (shell-5). The
+    -- collapsed sidebar is what makes the 720-unit minimum usable, and the only way
+    -- to collapse it was a box in Settings. A flat press at the hit-target floor with
+    -- a mark drawn from the palette (three bars, no font glyph), its hover naming what
+    -- a press does now.
+    win.sidebarToggle = UI.Button(win.titleBar, {
+        kind = "flat", border = false,
+        width = UI.WINDOW_HIT_TARGET, height = UI.WINDOW_HIT_TARGET,
+        point = { "LEFT", win.titleBar, "LEFT", pad - 4, 0 },
+        onClick = function() win:SetSidebarExpanded(not sidebarExpanded(win)) end,
+    })
+    local toggle = win.sidebarToggle
+    if toggle then
+        toggle.bars = {}
+        for i = 1, 3 do
+            local bar = cueTexture(toggle, "text.mid",
+                { { "CENTER", toggle, "CENTER", 0, (2 - i) * 4 } })
+            if bar then
+                call(bar, "SetDrawLayer", "ARTWORK")
+                call(bar, "SetWidth", 10)
+                call(bar, "SetHeight", 2)
+                call(bar, "Show")
+                toggle.bars[i] = bar
+            end
+        end
+        if type(UI.AttachTooltip) == "function" then
+            UI.AttachTooltip(toggle, { captionFn = function()
+                if sidebarExpanded(win) then
+                    return label("UI_SIDEBAR_COLLAPSE", "Collapse the sidebar")
+                end
+                return label("UI_SIDEBAR_EXPAND", "Expand the sidebar")
+            end })
+        end
+    end
     win.title = UI.Label(win.titleBar, {
         font = "title", color = "text.hi",
-        point = { "LEFT", win.titleBar, "LEFT", pad, 0 },
+        point = toggle and { "LEFT", toggle, "RIGHT", themeSpace("sm", 4), 0 }
+            or { "LEFT", win.titleBar, "LEFT", pad, 0 },
     })
     if win.title then win.title:SetResolver(TEXT.title) end
     -- AT THE HIT-TARGET FLOOR, not at the compact row: at 16 units the one press that
     -- always closes the window was a strip a player misses, and the 28-unit bar has
     -- the room for 20.
+    -- Sized to its word (never under 60): a fixed 60 held "Close" and cut a longer
+    -- translation ("Schließen") to the press's edges.
     win.close = UI.Button(win.titleBar, {
-        kind = "ghost", caption = "CLOSE", width = 60,
+        kind = "ghost", caption = "CLOSE", fit = true, minWidth = 60,
         height = UI.WINDOW_HIT_TARGET,
         point = { "RIGHT", win.titleBar, "RIGHT", -pad, 0 },
         onClick = function() BBB:HideUIWindow() end,
@@ -1348,6 +1798,44 @@ local function buildTitleBar(win)
     UI.Divider(win.titleBar, { color = "line.hard",
         point = { { "BOTTOMLEFT", win.titleBar, "BOTTOMLEFT", 0, 0 },
                   { "BOTTOMRIGHT", win.titleBar, "BOTTOMRIGHT", 0, 0 } } })
+end
+
+-- The character the window reads, "Name · Realm", off the client: a Forever name is
+-- kept whole (BBB:GetPlayerName joins a first and last name), and the realm is the
+-- one the player sees. nil when the client will not say who is playing.
+--
+-- The realm comes ONLY from BBB:GetDisplayRealmName, which answers nil when the
+-- client cannot say: GetRealmDisplayName falls back to the normalized spelling
+-- ("TwistingNether") and GetRealmName to the "UnknownRealm" placeholder, and neither
+-- is a realm the player knows. With no realm the name stands alone.
+local function characterLine()
+    local nameFn = BBB.GetPlayerName
+    if type(nameFn) ~= "function" then return nil end
+    local ok, name = pcall(nameFn, BBB)
+    if not ok or type(name) ~= "string" or name == "" then return nil end
+    local realmFn = BBB.GetDisplayRealmName
+    local realm = nil
+    if type(realmFn) == "function" then
+        local okRealm, value = pcall(realmFn, BBB)
+        if okRealm and type(value) == "string" and value ~= "" then realm = value end
+    end
+    if realm == nil then return name end
+    return BBB.FormatLabel("UI_WINDOW_CHARACTER", "%s · %s", name, realm)
+end
+
+-- THE FOOTER CARRIES WHAT NOTHING ELSE IN THE WINDOW SAYS: whose data this is on the
+-- left, the build on the right. It used to repeat the open section's name, the word
+-- the highlighted nav row and the section's own heading already showed, so the bar
+-- was three copies of one fact. Never a price or an item value: this file is off the
+-- price fence's allowlist.
+local function paintStatusBar(win)
+    if win.status then
+        local line = characterLine()
+        -- Off the client, so through the sanitized route; nothing at all when the
+        -- client does not say, rather than a placeholder name.
+        if line ~= nil then win.status:SetUntrusted(line) else win.status:Clear() end
+    end
+    if win.version then win.version:Refresh() end
 end
 
 local function buildStatusBar(win)
@@ -1360,10 +1848,25 @@ local function buildStatusBar(win)
         },
     })
     if not win.statusBar then return end
+    UI.Divider(win.statusBar, { color = "line.hard",
+        point = { { "TOPLEFT", win.statusBar, "TOPLEFT", 0, 0 },
+                  { "TOPRIGHT", win.statusBar, "TOPRIGHT", 0, 0 } } })
+    -- Short of the resize grip (UI.WINDOW_HIT_TARGET wide at the bar's right edge).
+    win.version = UI.Label(win.statusBar, {
+        font = "small", color = "text.low", justify = "RIGHT",
+        point = { "RIGHT", win.statusBar, "RIGHT", -(UI.WINDOW_HIT_TARGET + pad), 0 },
+    })
+    if win.version then win.version:SetResolver(TEXT.version) end
+    -- BOUNDED ON BOTH EDGES: the name is the client's, of any length, so it is cut
+    -- short of the version rather than drawn under it.
     win.status = UI.Label(win.statusBar, {
         font = "small", color = "text.mid",
-        point = { "LEFT", win.statusBar, "LEFT", pad, 0 },
+        point = { { "LEFT", win.statusBar, "LEFT", pad, 0 },
+                  { "RIGHT", win.version or win.statusBar, win.version and "LEFT" or "RIGHT",
+                    -themeSpace("lg", 12), 0 } },
     })
+    if win.status then call(win.status, "SetWordWrap", false) end
+    paintStatusBar(win)
 end
 
 -- ── The sidebar's two widths (spec 2026-09-22 section 2.7, A8-8) ────────────
@@ -1376,12 +1879,32 @@ end
 -- Settings still said collapsed. The rows, the headers and the badges now move with
 -- the width, from the same call, in both directions.
 
--- The collapsed row's hover: its word, since the label that carried it is hidden.
--- Nothing while expanded — the label is on screen, and a tooltip would only repeat
--- it. Drawn and dismissed OURS-ONLY, as every hover in the toolkit is: the shared
--- GameTooltip may be carrying another addon's content when the pointer leaves.
+-- A tooltip register's colour, from the theme's own tooltip tokens.
+local function tipColor(token, r, g, b)
+    local t = theme()
+    if t and type(t.color) == "function" then
+        local fine, cr, cg, cb = pcall(t.color, token)
+        if fine and type(cr) == "number" then return cr, cg, cb end
+    end
+    return r, g, b
+end
+
+-- The row's hover. Collapsed, it names the section, since the label that carried
+-- the word is hidden; under a badge, in either state, it says what the badge means
+-- ("Blocked: 2"). An expanded row with no badge shows nothing — its label is on
+-- screen, and a tooltip would only repeat it. Drawn and dismissed OURS-ONLY, as every
+-- hover in the toolkit is: the shared GameTooltip may be carrying another addon's
+-- content when the pointer leaves.
+--
+-- An idle row's word also lifts to text.hi under the pointer (paintNavRow).
 local function navHoverEnter(row)
-    if sidebarExpanded(row._window) then return end
+    row._navHovered = true
+    local win = row._window
+    paintNavRow(row, type(win) == "table" and win.navRows ~= nil
+        and win.navRows[win._section] == row)
+    local expanded = sidebarExpanded(win)
+    local meaning = badgeWords(row, row._navId)
+    if expanded and meaning == nil then return end
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
         or type(tip.AddLine) ~= "function" or type(tip.Show) ~= "function" then
@@ -1391,19 +1914,23 @@ local function navHoverEnter(row)
     if type(resolver) ~= "function" then return end
     local ok, word = pcall(resolver)
     if not ok or type(word) ~= "string" or word == "" then return end
-    local r, g, b = 1, 1, 1
-    local t = theme()
-    if t and type(t.color) == "function" then
-        local fine, cr, cg, cb = pcall(t.color, "text.hi")
-        if fine and type(cr) == "number" then r, g, b = cr, cg, cb end
-    end
     pcall(tip.SetOwner, tip, row, "ANCHOR_RIGHT")
-    pcall(tip.AddLine, tip, word, r, g, b)
+    if type(tip.ClearLines) == "function" then pcall(tip.ClearLines, tip) end
+    pcall(tip.AddLine, tip, word, tipColor("tip.head", 1, 0.82, 0))
+    if meaning ~= nil then
+        pcall(tip.AddLine, tip, meaning, tipColor("tip.body", 1, 1, 1))
+    end
     pcall(tip.Show, tip)
     row._navTipShown = true
 end
 
 local function navHoverLeave(row)
+    if row._navHovered then
+        row._navHovered = nil
+        local win = row._window
+        paintNavRow(row, type(win) == "table" and win.navRows ~= nil
+            and win.navRows[win._section] == row)
+    end
     if not row._navTipShown then return end
     row._navTipShown = nil
     local tip = _G.GameTooltip
@@ -1430,6 +1957,17 @@ local function applySidebar(win, expanded)
         for _, row in pairs(win.navRows) do
             call(row, "SetWidth", rowWidth)
             if row.text then call(row.text, expanded and "Show" or "Hide") end
+            -- The icon leads its label while there is one, and is centred in the
+            -- 36-unit row once there is not: left at +4 it sat six units off the
+            -- row's middle with nothing beside it.
+            if row.iconTexture then
+                call(row.iconTexture, "ClearAllPoints")
+                if expanded then
+                    call(row.iconTexture, "SetPoint", "LEFT", row, "LEFT", 4, 0)
+                else
+                    call(row.iconTexture, "SetPoint", "CENTER", row, "CENTER", 0, 0)
+                end
+            end
             placeBadge(row)
             -- A tooltip the collapsed row put up does not outlive the collapse.
             if expanded then navHoverLeave(row) end
@@ -1447,6 +1985,44 @@ local function applySidebar(win, expanded)
     return win._sidebarExpanded
 end
 
+-- THE SIDEBAR'S FOOT. Settings is not a record, and filed as the last row under
+-- "Records" it read as one; it sits at the sidebar's foot instead, where a settings
+-- row conventionally lives. Its place in NAV — and so UI.WINDOW_SECTIONS, which the
+-- Tasks list's labels and every test walk read in order — does not move.
+--
+-- AT THE FOOT WHERE THERE IS ROOM, IN THE FLOW WHERE THERE IS NOT. At the minimum
+-- window (440 tall) the sidebar is 390 units and the rows above take 364 of them, so a
+-- foot anchored to the bottom would land on the Ledger row; there the row follows the
+-- flow instead, exactly where it sat before. Decided from the sidebar's own height
+-- whenever it changes, latched so an unchanged answer re-anchors nothing.
+local NAV_FOOT = { settings = true }
+
+local function placeNavFoot(win, sidebarHeight)
+    if type(win.navRows) ~= "table" or win._navFlowEnd == nil then return end
+    local pad = themeSpace("sm", 4)
+    local rowHeight = themeRow("nav", 24)
+    local height = tonumber(sidebarHeight)
+    if height == nil or height <= 0 then
+        local winHeight = tonumber(call(win, "GetHeight")) or UI.WindowState().height
+        height = winHeight - UI.WINDOW_TITLE_BAR_HEIGHT - UI.WINDOW_STATUS_BAR_HEIGHT
+    end
+    local atFoot = height - pad - rowHeight >= win._navFlowEnd
+    if win._navFootPlaced == atFoot then return end
+    win._navFootPlaced = atFoot
+    for id in pairs(NAV_FOOT) do
+        local row = win.navRows[id]
+        if row ~= nil then
+            call(row, "ClearAllPoints")
+            if atFoot then
+                call(row, "SetPoint", "BOTTOMLEFT", win.sidebar, "BOTTOMLEFT", pad, pad)
+            else
+                call(row, "SetPoint", "TOPLEFT", win.sidebar, "TOPLEFT", pad,
+                    -win._navFlowEnd)
+            end
+        end
+    end
+end
+
 local function buildSidebar(win)
     local pad = themeSpace("sm", 4)
     win.sidebar = UI.Frame(win, {
@@ -1459,6 +2035,10 @@ local function buildSidebar(win)
     if not win.sidebar then return end
     win.navRows, win.navGroups = {}, {}
     local rowHeight = themeRow("nav", 24)
+    -- Where a row's icon sits, and so where a group header's word starts: the header
+    -- names the rows under it, and hung four units left of their icons it read as a
+    -- separate column.
+    local iconInset = 4
     local offset = pad
     for i = 1, #NAV do
         local entry = NAV[i]
@@ -1468,7 +2048,7 @@ local function buildSidebar(win)
             -- flush under the row above and read as that row's caption.
             local header = UI.Label(win.sidebar, {
                 font = "small", color = "text.low",
-                point = { "BOTTOMLEFT", win.sidebar, "TOPLEFT", pad,
+                point = { "BOTTOMLEFT", win.sidebar, "TOPLEFT", pad + iconInset,
                     -(offset + rowHeight - themeSpace("xs", 2)) },
             })
             if header then
@@ -1477,14 +2057,18 @@ local function buildSidebar(win)
             end
             offset = offset + rowHeight
         else
+            -- FLAT, with no edge: a nav row is a row, not a form button. Each row wore
+            -- a four-sided line.hard box, and two neighbours' edges met as a doubled
+            -- rule, so the sidebar read as a stack of buttons. The hover ground and
+            -- the selection's two cues are the whole of a row's chrome now.
             local row = UI.Button(win.sidebar, {
-                kind = "ghost", height = rowHeight,
+                kind = "flat", border = false, height = rowHeight,
                 width = UI.WINDOW_NAV_ROW_WIDTH,
                 point = { "TOPLEFT", win.sidebar, "TOPLEFT", pad, -offset },
                 onClick = function() win:Select(entry.id, true) end,
             })
             if row then
-                row._window, row._navText = win, entry.text
+                row._window, row._navText, row._navId = win, entry.text, entry.id
                 -- Hooked rather than set where the client can hook, so a script the
                 -- button's own template carries is kept rather than replaced.
                 local hook = type(row.HookScript) == "function" and "HookScript"
@@ -1505,8 +2089,9 @@ local function buildSidebar(win)
                     { "TOPLEFT", row, "TOPLEFT", 3, 0 },
                     { "BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0 },
                 })
+                -- text.mid at rest; the selected row's word is text.hi (paintNavRow).
                 row.text = UI.Label(row, {
-                    font = "body", color = "text.hi",
+                    font = "body", color = "text.mid",
                     point = { "LEFT", row, "LEFT", rowHeight, 0 },
                 })
                 if row.text then row.text:SetResolver(entry.text) end
@@ -1531,9 +2116,16 @@ local function buildSidebar(win)
                 -- say — twelve frames and a row of dashes, both of them noise.
                 win.navRows[entry.id] = row
             end
-            offset = offset + rowHeight
+            -- A foot row takes no slot in the flow (placeNavFoot places it).
+            if not NAV_FOOT[entry.id] then offset = offset + rowHeight end
         end
     end
+    win._navFlowEnd = offset
+    placeNavFoot(win)
+    local hook = type(win.sidebar.HookScript) == "function" and "HookScript" or "SetScript"
+    call(win.sidebar, hook, "OnSizeChanged", function(_, _, height)
+        placeNavFoot(win, height)
+    end)
     UI.Divider(win.sidebar, { orientation = "V", color = "line.hard",
         point = { { "TOPRIGHT", win.sidebar, "TOPRIGHT", 0, 0 },
                   { "BOTTOMRIGHT", win.sidebar, "BOTTOMRIGHT", 0, 0 } } })
@@ -1657,114 +2249,92 @@ end
 -- display toggles over it are `/bbb tooltip` and `/bbb bags`; a third switch on this
 -- surface would turn a gate into a preference.
 --
+-- ONE FORM, GROUPED. The section opens on the shared section header (the title every
+-- section carries), then four measured panels in a scrolling UI.Stack: Window (the
+-- scale, the size reset, the sidebar, the minimap button and the auction house row:
+-- the dock's mount on the legacy house, and the press that puts its separate window
+-- back), Display (row height and colour vision), Auctioning (the door to the posting
+-- rules) and Help. Every labelled row in the first two puts its label in one column
+-- and its control at one x, the longest label's end plus a gutter, so the controls
+-- line up down the page. A one-of choice is the kit's segmented UI.ChipGroup and a
+-- switch is the kit's check row (UI.CheckBox{ row = true }): the choices used to be
+-- rows of independent check boxes, which invited ticking two.
+--
 -- EVERY POSITION IS MEASURED. The section used to be typed: a Window panel nine rows
 -- tall with its rows running to eleven, so the dock choice and the Reset press drew
--- across the diagnostics panel's heading; and a choice row that stepped its options
--- 150 units apart whatever their captions measured, so a second box sat on the first
--- option's caption. Now the section is a scrolling UI.Stack of two panels, each as
--- tall as the rows it lays out, and a choice row places each option after the one
--- before it has ended — wrapping under its label when the well runs out.
-
--- The check box drawn inside a Settings press, at the hit-target floor.
-local SETTINGS_CHECK_BOX = UI.WINDOW_HIT_TARGET
+-- across the diagnostics panel's heading. Each panel is now as tall as the rows it
+-- lays out, and a choice group that does not fit beside its label takes its own line
+-- under it.
 
 -- A titled panel: UI.Panel's own title takes a (key, fallback) pair, which is
 -- invisible to the locale scanner, so the heading is a Label of ours fed a resolver.
 -- Unanchored: the section's stack places the panel and the panel's layout places the
--- heading.
+-- heading. text.hi, the register of every other panel heading in the window: in
+-- text.mid it sat at the brightness of the row labels under it ("Scale", "Row
+-- height") and read as one of them.
 local function titledPanel(parent, resolver)
     local panel = UI.Panel(parent, {})
     if not panel then return nil end
-    panel.heading = UI.Label(panel, { font = "head", color = "text.mid" })
+    panel.heading = UI.Label(panel, { font = "head", color = "text.hi" })
     if panel.heading then panel.heading:SetResolver(resolver) end
     return panel
 end
 
--- ONE PRESS PER CHOICE, AS WIDE AS ITS BOX AND ITS CAPTION TOGETHER. The catalog's
--- UI.CheckBox is a box whose caption hangs outside it, so the control a player aimed
--- at was the box alone — 18 units, under the hit-target floor — and the caption drew
--- past its own frame's edge. Here the box is the catalog's, drawn at the floor with
--- its mouse off, and the press is a row-high Button spanning the box and a caption of
--- ours: a click anywhere on the words ticks the box, and nothing sits outside the
--- frame that owns it.
-local function checkControl(parent, resolver, checked, onToggle)
-    local press = UI.Frame(parent, { kind = "Button", height = themeRow("nav", 24) })
-    if not press then return nil end
-    call(press, "RegisterForClicks", "LeftButtonUp")
-    press.box = UI.CheckBox(press, {
-        size = SETTINGS_CHECK_BOX, checked = checked,
-        point = { "LEFT", press, "LEFT", 0, 0 },
-    })
-    local gap = themeSpace("sm", 4)
-    if press.box then
-        call(press.box, "EnableMouse", false)
-        -- The box's own caption slot hangs outside the box; this press carries the
-        -- caption, so the slot is put away rather than left empty past the box's edge.
-        if press.box.text then call(press.box.text, "Hide") end
-    end
-    press.text = UI.Label(press, {
-        font = "body", color = "text.hi",
-        point = { "LEFT", press.box or press, press.box and "RIGHT" or "LEFT", gap, 0 },
-    })
-    if press.text then press.text:SetResolver(resolver) end
-    press._checked = checked and true or false
-
-    function press:GetChecked()
-        if self.box then return self.box:GetChecked() end
-        return self._checked
-    end
-
-    function press:SetChecked(on)
-        self._checked = on and true or false
-        if self.box then self.box:SetChecked(self._checked) end
-        return self._checked
-    end
-
-    -- The width the press needs: the box, the gap and the caption as it measures now.
-    function press:Measure()
-        local caption = self.text and UI.TextWidth(self.text, 0) or 0
-        return SETTINGS_CHECK_BOX + gap + caption + gap
-    end
-
-    call(press, "SetScript", "OnClick", function(self)
-        local nextState = not self:GetChecked()
-        self:SetChecked(nextState)
-        if type(onToggle) == "function" then pcall(onToggle, nextState) end
-    end)
-    return press
+-- A row's label in the shared label column.
+local function rowLabel(panel, resolver)
+    local region = UI.Label(panel, { font = "body", color = "text.mid" })
+    if region then region:SetResolver(resolver) end
+    return region
 end
 
--- ONE CHOICE OUT OF A CLOSED SET, rendered as a row of check presses rather than as a
--- dropdown. Three of this section's settings are closed sets of two to four members;
--- a dropdown hides the members behind a click, and the members here are exactly what
--- a player is choosing between. Ticking one unticks the others, which is what makes
--- it a choice rather than four independent switches.
+-- ONE SWITCH: the kit's check row, the box and its words as one press at the
+-- hit-target floor, so a click anywhere on the words ticks it.
+local function checkRow(parent, resolver, checked, onToggle)
+    return UI.CheckBox(parent, {
+        row = true, text = resolver, checked = checked,
+        height = UI.WINDOW_HIT_TARGET + 2,
+        onToggle = function(on) if type(onToggle) == "function" then onToggle(on) end end,
+    })
+end
+
+-- ONE CHOICE OUT OF A CLOSED SET, as the kit's segmented group: the members side by
+-- side in one outline, the chosen one on the bg.active ground with its word in
+-- text.hi and the gold underline (two cues, never hue alone). A press on the chosen
+-- member does nothing; a press on another chooses it and reports it once.
 --
--- Every press is also kept as a HANDLE on the panel, under a key no frame method can
--- collide with: the derived frame walk every fence runs follows handles, and a press
--- reachable only through this plain table would be invisible to it.
+-- Every member is also kept as a HANDLE on the panel, under a key no frame method can
+-- collide with: the derived frame walk every fence runs follows handles, and a member
+-- reachable only through this plain table would be invisible to it. Each answers
+-- GetChecked, the question a reader of the old check presses asked.
 local function choiceRow(panel, name, labelResolver, options, current, onChoose)
     local row = { boxes = {} }
-    row.label = UI.Label(panel, { font = "body", color = "text.mid" })
-    if row.label then row.label:SetResolver(labelResolver) end
-    for i = 1, #options do
-        local option = options[i]
-        local box = checkControl(panel, option.text, option.id == current, function()
-            row:Choose(option.id)
-            if type(onChoose) == "function" then onChoose(option.id) end
-        end)
-        if box then
-            box._optionId = option.id
-            row.boxes[#row.boxes + 1] = box
-            panel["choice:" .. name .. ":" .. option.id] = box
+    row.label = rowLabel(panel, labelResolver)
+    local chips = {}
+    for i = 1, #options do chips[i] = { id = options[i].id, text = options[i].text } end
+    row.group = UI.ChipGroup(panel, {
+        chips = chips, selected = current,
+        onSelect = function(id)
+            row._chosen = id
+            if type(onChoose) == "function" then onChoose(id) end
+        end,
+    })
+    if row.group then
+        panel["choices:" .. name] = row.group
+        for i = 1, #options do
+            local chip = row.group:Chip(options[i].id)
+            if chip then
+                chip._optionId = options[i].id
+                function chip:GetChecked() return self._chipActive == true end
+                row.boxes[#row.boxes + 1] = chip
+                panel["choice:" .. name .. ":" .. options[i].id] = chip
+            end
         end
     end
 
+    -- What is IN FORCE, set by RefreshSettings: quiet, because the change that moved
+    -- it was already made.
     function row:Choose(id)
-        for i = 1, #self.boxes do
-            local box = self.boxes[i]
-            box:SetChecked(box._optionId == id)
-        end
+        if self.group then self.group:Select(id, true) end
         self._chosen = id
         return id
     end
@@ -1773,26 +2343,6 @@ local function choiceRow(panel, name, labelResolver, options, current, onChoose)
 
     row._chosen = current
     return row
-end
-
--- A STEPPER RATHER THAN A SLIDER. The widget catalog ships no slider factory, and
--- the offered range is fifteen discrete steps of 0.05 — so two buttons and a readout
--- express exactly what the control can produce, where a slider would imply a
--- continuum the clamp does not offer. Each button's caption is a LABEL OF OURS
--- rather than the button's own (key, fallback) caption, for the reason titledPanel
--- states.
-local function stepper(panel, resolver, onClick)
-    local button = UI.Button(panel, {
-        kind = "secondary", width = 24, height = UI.WINDOW_HIT_TARGET,
-        onClick = onClick,
-    })
-    if not button then return nil end
-    button.glyph = UI.Label(button, {
-        font = "body", color = "text.hi", justify = "CENTER",
-        point = { "CENTER", button, "CENTER", 0, 0 },
-    })
-    if button.glyph then button.glyph:SetResolver(resolver) end
-    return button
 end
 
 -- WHETHER THE AUCTION-HOUSE CHOICE MEANS ANYTHING HERE. The dock embeds only into
@@ -1824,10 +2374,21 @@ local function remountOpenDock()
     return (pcall(dock.Open, dock))
 end
 
+-- WHETHER THE AUCTION-HOUSE LISTS HAVE A WINDOW OF THEIR OWN HERE. That mount is the
+-- one the player can drag (UI/AHDock.lua `ensurePanel`), so it is the one with a
+-- place to put back: always where the dock cannot embed (Retail, WoW Forever, MoP
+-- Classic's modern house), and on the legacy house while the player keeps a separate
+-- window. Read off the stored choice at call time, so the press follows the chips.
+local function dockIsWindow()
+    if type(UI.DockById) ~= "function" then return false end
+    if not dockChoiceOffered() then return true end
+    return UI.WindowState().dockMount == "companion"
+end
+
 -- A sentence in a panel: a bounded, wrapping block (UI.TextBlock) whose width is the
 -- panel's, so it folds inside the panel rather than running past it (A8-16).
-local function sentence(panel, resolver, color)
-    local block = UI.TextBlock(panel, { maxLines = 2, font = "small", color = color })
+local function sentence(panel, resolver, color, font)
+    local block = UI.TextBlock(panel, { maxLines = 2, font = font or "small", color = color })
     if block and resolver then block:SetResolver(resolver) end
     return block
 end
@@ -1839,101 +2400,192 @@ local function placeAt(region, point, panel, x, y)
     call(region, "SetPoint", point, panel, "TOPLEFT", x, -y)
 end
 
--- The width both panels are laid out at: the section's own, less the scrollbar band
--- the stack reserves beside its canvas. Taken from the SECTION rather than from a
--- panel, because the stack asks a panel for its height before it has placed it.
+-- A sentence block pinned across a panel from `x` to the panel's padding, folded at
+-- that width; answers the height it takes (0 when it says nothing).
+local function placeBlock(block, panel, x, y, width, pad)
+    if block == nil then return 0 end
+    block:SetTextWidth(math.max(width - x - pad, 1))
+    call(block, "ClearAllPoints")
+    call(block, "SetPoint", "TOPLEFT", panel, "TOPLEFT", x, -y)
+    call(block, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -pad, -y)
+    return block:ContentHeight()
+end
+
+-- The band the Settings stack holds beside its canvas for the pass in hand: nothing
+-- while the page fits the well, and the scrollbar's band with an md gutter before it
+-- while it scrolls (the Dashboard's own gutter), so a panel's edge never runs into
+-- the bar's rule. The stack keeps the band only while it scrolls (`scrollBand =
+-- "auto"`), and its canvas gives up the gutter with it (buildSettings).
+local function settingsBand(section)
+    local band = type(section.ScrollBand) == "function" and tonumber(section:ScrollBand())
+        or (UI.SCROLLBAR_WIDTH or 12)
+    if band == nil or band <= 0 then return 0 end
+    return band + themeSpace("md", 8)
+end
+
+-- The width every panel is laid out at: the section's own, less that band. Taken from
+-- the SECTION rather than from a panel, because the stack asks a panel for its height
+-- before it has placed it.
 local function settingsWidth(section)
     local width = type(section.Width) == "function" and section:Width() or nil
-    width = tonumber(width) or 0
-    width = width - (UI.SCROLLBAR_WIDTH or 12)
+    width = (tonumber(width) or 0) - settingsBand(section)
     if width < 0 then width = 0 end
     return width
 end
 
--- Lay the Window panel's rows out for `width` and answer the height they take.
+-- THE LABEL COLUMN, shared by the Window and Display panels: every labelled row
+-- starts its control at the same x, the longest label's measured end plus a gutter,
+-- so the controls line up down the page across both panels.
+local function labelColumn(section)
+    local regions = {
+        section.scaleLabel, section.sidebarLabel, section.minimapLabel,
+        section.dock and section.dock.label, section.dockLabel,
+        section.density and section.density.label,
+        section.colour and section.colour.label,
+    }
+    local widest = 0
+    for i = 1, 7 do
+        local region = regions[i]
+        if region ~= nil then
+            local w = UI.TextWidth(region, 0)
+            if w > widest then widest = w end
+        end
+    end
+    return themeSpace("md", 8) + math.ceil(widest) + themeSpace("lg", 12)
+end
+
+-- One labelled row at `y` (a row is a nav row tall): the label in the column, the
+-- control centred on the row at `column`. Answers the row's foot.
+local function layoutRow(panel, labelRegion, control, column, y)
+    local pad = themeSpace("md", 8)
+    local rowH = themeRow("nav", 24)
+    placeAt(labelRegion, "LEFT", panel, pad, y + rowH / 2)
+    placeAt(control, "LEFT", panel, column, y + rowH / 2)
+    return y + rowH
+end
+
+-- A choice group beside its label, or — where the panel cannot hold the label column
+-- and the whole group on one line — on a line of its own under its label, from the
+-- panel's padding. A segmented group does not break between its members: a group cut
+-- in two would read as two choices.
+local function layoutChoices(panel, row, column, right, y)
+    if row == nil then return y end
+    local pad = themeSpace("md", 8)
+    local rowH = themeRow("nav", 24)
+    placeAt(row.label, "LEFT", panel, pad, y + rowH / 2)
+    local group = row.group
+    if group == nil then return y + rowH end
+    local w = group:Layout()
+    local x = column
+    if x + w > right then
+        y = y + rowH
+        x = pad
+    end
+    placeAt(group, "LEFT", panel, x, y + rowH / 2)
+    -- Where the group landed, for a note that belongs to it (the colour row's).
+    row._x = x
+    return y + rowH
+end
+
+-- A check row beside its label, as wide as its words, and never past the panel.
+local function layoutCheck(panel, labelRegion, press, column, right, y)
+    if press == nil then return y end
+    local w = press:Measure()
+    if column + w > right then w = math.max(right - column, UI.WINDOW_HIT_TARGET) end
+    call(press, "SetWidth", w)
+    return layoutRow(panel, labelRegion, press, column, y)
+end
+
+-- THE AUCTION HOUSE ROW: the mount choice where this client offers one, then the
+-- press that puts the separate window back. The press follows the choice on its line
+-- or, where the line cannot hold both, takes a line of its own under it, starting
+-- where the choice starts; with no choice to follow (the modern house) it is the
+-- row's control. A press that does not apply, because the lists are docked into the
+-- house, is hidden and still anchored, so nothing in the panel is without a place.
+local function layoutDockRow(section, column, right, y)
+    local panel = section.window
+    local press = section.dockReset
+    local choice = section.dock
+    if choice == nil then
+        if press == nil then return y end
+        press:FitWidth()
+        return layoutRow(panel, section.dockLabel, press, column, y)
+    end
+    y = layoutChoices(panel, choice, column, right, y)
+    if press == nil then return y end
+    local rowH = themeRow("nav", 24)
+    local line = y - rowH
+    local start = choice._x or column
+    local x = start + (choice.group and choice.group:Width() or 0) + themeSpace("lg", 12)
+    if x + press:FitWidth() > right then
+        x = start
+        if call(press, "IsShown") == true then
+            line = y
+            y = y + rowH
+        end
+    end
+    placeAt(press, "LEFT", panel, x, line + rowH / 2)
+    return y
+end
+
+-- The Window panel: the scale with its reset on the same row, the sidebar, the
+-- minimap button and the auction house row. Answers its height.
 local function layoutWindowPanel(section, width)
     local panel = section.window
     local pad = themeSpace("md", 8)
     local gapX = themeSpace("lg", 12)
-    local gapY = themeSpace("sm", 4)
     local rowH = themeRow("nav", 24)
     local right = width - pad
-
-    -- The label column: every labelled row starts its controls at the same x, which
-    -- is the longest label's measured end plus a gutter.
-    local labelWidth = 0
-    for _, region in ipairs({ section.scaleLabel, section.density and section.density.label,
-        section.colour and section.colour.label, section.dock and section.dock.label }) do
-        if region then
-            local w = UI.TextWidth(region, 0)
-            if w > labelWidth then labelWidth = w end
-        end
-    end
-    local column = pad + labelWidth + gapX
-
-    local function choices(row, y)
-        if row == nil then return y end
-        placeAt(row.label, "LEFT", panel, pad, y + rowH / 2)
-        local x, line = column, y
-        for i = 1, #row.boxes do
-            local box = row.boxes[i]
-            local w = box:Measure()
-            call(box, "SetWidth", w)
-            -- An option that would pass the panel's edge wraps to a fresh line in the
-            -- same column, under the ones before it.
-            if x > column and x + w > right then
-                line = line + rowH
-                x = column
-            end
-            placeAt(box, "TOPLEFT", panel, x, line)
-            call(box, "SetHeight", rowH)
-            x = x + w + gapX
-        end
-        return line + rowH
-    end
-
-    local function check(press, y)
-        if press == nil then return y end
-        call(press, "SetWidth", press:Measure())
-        call(press, "SetHeight", rowH)
-        placeAt(press, "TOPLEFT", panel, pad, y)
-        return y + rowH
-    end
+    local column = labelColumn(section)
 
     local y = pad
     placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
     y = y + rowH
 
     placeAt(section.scaleLabel, "LEFT", panel, pad, y + rowH / 2)
-    local x = column
-    placeAt(section.scaleDown, "LEFT", panel, x, y + rowH / 2)
-    x = x + 24 + gapY
-    placeAt(section.scaleValue, "LEFT", panel, x, y + rowH / 2)
-    x = x + 40 + gapY
-    placeAt(section.scaleUp, "LEFT", panel, x, y + rowH / 2)
+    local stepW = 0
+    if section.scale then
+        placeAt(section.scale, "LEFT", panel, column, y + rowH / 2)
+        stepW = tonumber(call(section.scale, "GetWidth")) or 0
+    end
+    if section.reset then
+        -- After the stepper it resets, on the same row; under it where the row has
+        -- no room.
+        local resetW = section.reset:FitWidth()
+        local x = column + stepW + gapX
+        if x + resetW > right then
+            y = y + rowH
+            x = column
+        end
+        placeAt(section.reset, "LEFT", panel, x, y + rowH / 2)
+    end
     y = y + rowH
 
-    y = choices(section.density, y)
-    y = check(section.sidebar, y)
-    y = choices(section.colour, y)
+    y = layoutCheck(panel, section.sidebarLabel, section.sidebar, column, right, y)
+    y = layoutCheck(panel, section.minimapLabel, section.minimap, column, right, y)
+    y = layoutDockRow(section, column, right, y)
+    return y + pad
+end
 
-    local access = section.access
-    if access then
-        access:SetTextWidth(width - 2 * pad)
-        call(access, "ClearAllPoints")
-        call(access, "SetPoint", "TOPLEFT", panel, "TOPLEFT", pad, -y)
-        call(access, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -pad, -y)
-        local h = access:ContentHeight()
-        if h > 0 then y = y + h + gapY end
-    end
+-- The Display panel: the row height, the colour vision and the note under it.
+local function layoutDisplayPanel(section, width)
+    local panel = section.display
+    local pad = themeSpace("md", 8)
+    local gapY = themeSpace("sm", 4)
+    local rowH = themeRow("nav", 24)
+    local right = width - pad
+    local column = labelColumn(section)
 
-    y = check(section.minimap, y)
-    y = choices(section.dock, y)
-
-    if section.reset then
-        placeAt(section.reset, "LEFT", panel, pad, y + rowH / 2)
-        y = y + rowH
-    end
+    local y = pad
+    placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
+    y = y + rowH
+    y = layoutChoices(panel, section.density, column, right, y)
+    y = layoutChoices(panel, section.colour, column, right, y)
+    -- The note belongs to the colour row: it starts where the group does, in the
+    -- control column or, with the group on a line of its own, under it.
+    local noteX = section.colour and section.colour._x or column
+    local h = placeBlock(section.access, panel, noteX, y, width, pad)
+    if h > 0 then y = y + h + gapY end
     return y + pad
 end
 
@@ -1947,30 +2599,21 @@ local function layoutAuctioningPanel(section, width)
     local y = pad
     placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
     y = y + rowH
-    local note = panel.note
-    if note then
-        note:SetTextWidth(width - 2 * pad)
-        call(note, "ClearAllPoints")
-        call(note, "SetPoint", "TOPLEFT", panel, "TOPLEFT", pad, -y)
-        call(note, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -pad, -y)
-        local h = note:ContentHeight()
-        if h > 0 then y = y + h + gapY end
-    end
-    local open = panel.rules
-    if open then
-        local caption = open.glyph and UI.TextWidth(open.glyph, 0) or 0
-        local w = math.ceil(caption + 2 * pad)
-        if w < 140 then w = 140 end
-        call(open, "SetWidth", w)
-        placeAt(open, "LEFT", panel, pad, y + rowH / 2)
+    local h = placeBlock(panel.note, panel, pad, y, width, pad)
+    if h > 0 then y = y + h + gapY end
+    if panel.rules then
+        panel.rules:FitWidth()
+        placeAt(panel.rules, "LEFT", panel, pad, y + rowH / 2)
         y = y + rowH
     end
     return y + pad
 end
 
--- The help lines, in the order they read: how to reach the window and what it does,
--- true on every client.
-local HELP_LINES = { "ah", "slash", "binding", "probe" }
+-- THE HELP LIST, in the order it reads: the command (or the binding's own label) in
+-- text.hi on the left, what it does in text.mid in a column after the longest. It
+-- was four sentences at one weight with the commands buried mid-line. Each entry is
+-- [key region, meaning block], under `help.<name>Key` and `help.<name>`.
+local HELP_ROWS = { "slash", "slashHelp", "probe", "binding" }
 -- Statements about THIS client, each shown only while true, under their own
 -- "does without" heading that shows only while one of them does.
 local WITHOUT_LINES = { "noEscape", "noMinimap", "themeNotes" }
@@ -1984,29 +2627,44 @@ local UNSEEN_THEME_NOTES = { UI_THEME_FALLBACK_BORDER = true }
 local function layoutHelpPanel(section, width)
     local panel = section.help
     local pad = themeSpace("md", 8)
+    local gapX = themeSpace("lg", 12)
     local gapY = themeSpace("sm", 4)
     local rowH = themeRow("nav", 24)
     local y = pad
-    local function lines(names)
-        for _, name in ipairs(names) do
-            local block = panel[name]
-            if block and call(block, "IsShown") == true then
-                block:SetTextWidth(width - 2 * pad)
-                call(block, "ClearAllPoints")
-                call(block, "SetPoint", "TOPLEFT", panel, "TOPLEFT", pad, -y)
-                call(block, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -pad, -y)
-                local h = block:ContentHeight()
-                if h > 0 then y = y + h + gapY end
-            end
-        end
-    end
     placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
     y = y + rowH
-    lines(HELP_LINES)
+    local h = placeBlock(panel.ah, panel, pad, y, width, pad)
+    if h > 0 then y = y + h + gapY * 2 end
+
+    local keyWidth = 0
+    for _, name in ipairs(HELP_ROWS) do
+        local key = panel[name .. "Key"]
+        if key then
+            local w = UI.TextWidth(key, 0)
+            if w > keyWidth then keyWidth = w end
+        end
+    end
+    local valueX = pad + math.ceil(keyWidth) + gapX
+    for _, name in ipairs(HELP_ROWS) do
+        local key, meaning = panel[name .. "Key"], panel[name]
+        placeAt(key, "TOPLEFT", panel, pad, y)
+        local tall = key and UI.TextHeight(key, 0) or 0
+        local folded = placeBlock(meaning, panel, valueX, y, width, pad)
+        if folded > tall then tall = folded end
+        if tall > 0 then y = y + tall + gapY end
+    end
+
     if panel.without and call(panel.without, "IsShown") == true then
+        y = y + gapY
         placeAt(panel.without, "LEFT", panel, pad, y + rowH / 2)
         y = y + rowH
-        lines(WITHOUT_LINES)
+        for _, name in ipairs(WITHOUT_LINES) do
+            local block = panel[name]
+            if block and call(block, "IsShown") == true then
+                local lineH = placeBlock(block, panel, pad, y, width, pad)
+                if lineH > 0 then y = y + lineH + gapY end
+            end
+        end
     end
     return y + pad
 end
@@ -2067,14 +2725,64 @@ local function refreshHelp(section)
     toggle(help.without, noEscape or noMinimap or themeText ~= nil, TEXT.diagnostics)
 end
 
+-- The help list's rows, built in HELP_ROWS order: the command or the binding's label
+-- in the key column, what it does in the meaning column.
+local function buildHelpRows(help)
+    local keys = {
+        slash = HELP_COMMANDS.slash, slashHelp = HELP_COMMANDS.slashHelp,
+        probe = HELP_COMMANDS.probe, binding = TEXT.keybindingLabel,
+    }
+    local meanings = {
+        slash = TEXT.slash, slashHelp = TEXT.slashHelp,
+        probe = TEXT.probe, binding = TEXT.keybinding,
+    }
+    for _, name in ipairs(HELP_ROWS) do
+        local key = UI.Label(help, { font = "body", color = "text.hi" })
+        if key then key:SetResolver(keys[name]) end
+        help[name .. "Key"] = key
+        help[name] = sentence(help, meanings[name], "text.mid", "body")
+    end
+end
+
 local function buildSettings(win, host)
     local state = UI.WindowState()
+    local md = themeSpace("md", 8)
+    -- THE SECTION'S TITLE, the shared header every section opens on: Settings had none,
+    -- so the footer was the only place it was named. Outside the scroll frame, so it
+    -- stays put while the panels scroll under it.
+    local header = nil
+    if type(UI.SectionHeader) == "function" then
+        header = UI.SectionHeader(host, {
+            titleResolver = NAV_BY_ID.settings.text,
+            point = { { "TOPLEFT", host, "TOPLEFT", 0, 0 },
+                      { "TOPRIGHT", host, "TOPRIGHT", 0, 0 } },
+        })
+    end
+    -- The scrollbar's band only while the page scrolls (shell-12): a page that fits
+    -- ends at the well's edge rather than 12 units short of it.
     local section = UI.Stack(host, {
-        scroll = true, gap = "md",
-        point = { { "TOPLEFT", host, "TOPLEFT", 0, 0 },
+        scroll = true, gap = "md", scrollBand = "auto",
+        point = { { "TOPLEFT", header or host, header and "BOTTOMLEFT" or "TOPLEFT", 0,
+                    header and -md or 0 },
                   { "BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0 } },
     })
     if not section then return nil end
+    section.header = header
+    -- THE GUTTER BESIDE THE BAR (final review window-9): the panels ran their edge into
+    -- the bar's rule. The stack sizes its canvas through SizeCanvas, less the band in
+    -- hand; while that band is taken the canvas gives up the md gutter too, so every
+    -- panel, anchored across the canvas, ends a gutter short of the bar
+    -- (settingsBand). A page that fits takes neither.
+    local sizeCanvas = section.SizeCanvas
+    if type(sizeCanvas) == "function" then
+        function section:SizeCanvas(width)
+            local w = tonumber(width)
+            if w ~= nil and (tonumber(self:ScrollBand()) or 0) > 0 then
+                w = w - themeSpace("md", 8)
+            end
+            return sizeCanvas(self, w)
+        end
+    end
     -- The scroll frame shows its canvas through a window the size of the section;
     -- asked to clip, so a canvas taller than the well is cut at the well's edge on
     -- every client rather than on the ones that clip scroll children by default.
@@ -2086,39 +2794,47 @@ local function buildSettings(win, host)
     if not panel then return nil end
     section.window = panel
 
-    section.scaleLabel = UI.Label(panel, { font = "body", color = "text.mid" })
-    if section.scaleLabel then section.scaleLabel:SetResolver(TEXT.scale) end
-    -- Each press names itself, so the window keeps it under the pointer that pressed
-    -- it (win:NudgeScale).
-    section.scaleDown = stepper(panel, TEXT.scaleDown,
-        function() win:NudgeScale(-UI.WINDOW_SCALE_STEP, section.scaleDown) end)
-    -- Rendered as a PERCENTAGE of the shipped size: 1.15 is a number a player has to
-    -- interpret and 115 is one they can compare against the client's own UI scale
-    -- slider.
-    section.scaleValue = UI.Value(panel, {
-        font = "num", color = "text.hi", justify = "CENTER", width = 40,
+    -- THE SCALE, as the kit's stepper with a read-out: a percentage of the shipped
+    -- size with its unit ("100%"), each end greyed with its reason at the limit. A
+    -- press that moved nothing at 70 or 140 used to give no sign. Each press stays
+    -- under the pointer that pressed it (win:NudgeScale), so the stepper is told
+    -- which one asked.
+    section.scaleLabel = rowLabel(panel, TEXT.scale)
+    local lowest = math.floor(UI.WINDOW_MIN_SCALE * 100 + 0.5)
+    local highest = math.floor(UI.WINDOW_MAX_SCALE * 100 + 0.5)
+    section.scale = UI.Stepper(panel, {
+        editable = false, min = lowest, max = highest,
+        step = math.floor(UI.WINDOW_SCALE_STEP * 100 + 0.5),
+        value = math.floor(state.scale * 100 + 0.5),
+        width = 96, height = UI.WINDOW_HIT_TARGET,
+        format = TEXT.scaleValue,
+        onChange = function(value)
+            local st = UI.WindowState()
+            local current = math.floor(st.scale * 100 + 0.5)
+            if value == current then return end
+            local pressed = value < current and section.scaleDown or section.scaleUp
+            win:NudgeScale(value / 100 - st.scale, pressed)
+        end,
     })
-    section.scaleUp = stepper(panel, TEXT.scaleUp,
-        function() win:NudgeScale(UI.WINDOW_SCALE_STEP, section.scaleUp) end)
+    if section.scale then
+        section.scaleDown = section.scale.minus
+        section.scaleUp = section.scale.plus
+        section.scaleValue = section.scale.readout
+    end
+    -- Sized to its own words, and named for all it does: it puts back the shipped
+    -- size as well as the position.
+    section.reset = UI.Button(panel, {
+        kind = "secondary", fit = true, height = UI.WINDOW_HIT_TARGET,
+        onClick = function() win:ResetPosition() end,
+    })
+    if section.reset then section.reset:SetWords(TEXT.reset) end
 
-    section.density = choiceRow(panel, "density", TEXT.density, {
-        { id = "regular", text = TEXT.densityRegular },
-        { id = "compact", text = TEXT.densityCompact },
-    }, state.density, function(id) win:SetDensity(id) end)
-
-    section.sidebar = checkControl(panel, TEXT.sidebar, sidebarExpanded(win),
+    section.sidebarLabel = rowLabel(panel, TEXT.sidebarLabel)
+    section.sidebar = checkRow(panel, TEXT.sidebar, sidebarExpanded(win),
         function(on) win:SetSidebarExpanded(on) end)
 
-    section.colour = choiceRow(panel, "colour", TEXT.colour, {
-        { id = "off", text = TEXT.colourOff },
-        { id = "deuter", text = TEXT.colourDeuter },
-        { id = "protan", text = TEXT.colourProtan },
-        { id = "tritan", text = TEXT.colourTritan },
-    }, state.colorblind, function(id) win:SetColorVision(id) end)
-
-    section.access = sentence(panel, TEXT.access, "text.low")
-
-    section.minimap = checkControl(panel, TEXT.minimap, not state.minimapHide,
+    section.minimapLabel = rowLabel(panel, TEXT.minimapLabel)
+    section.minimap = checkRow(panel, TEXT.minimap, not state.minimapHide,
         function(on) win:SetMinimapShown(on) end)
 
     if dockChoiceOffered() then
@@ -2127,12 +2843,39 @@ local function buildSettings(win, host)
             { id = "companion", text = TEXT.dockCompanion },
         }, state.dockMount, function(id) win:SetDockMount(id) end)
     end
+    -- THE WAY BACK FOR A DRAGGED DOCK. The separate window beside the auction house
+    -- moves under the player's own drag and keeps the place it was dropped, so the
+    -- row carries the press that lets go of that place. Built wherever a dock ships,
+    -- under the row's own label where this client offers no mount choice to label it;
+    -- shown only while the lists have a window to move (RefreshSettings).
+    if type(UI.DockById) == "function" then
+        section.dockReset = UI.Button(panel, {
+            kind = "secondary", fit = true, height = UI.WINDOW_HIT_TARGET,
+            onClick = function() win:ResetDockPosition() end,
+        })
+        if section.dockReset then
+            section.dockReset:SetWords(TEXT.dockReset)
+            call(section.dockReset, dockIsWindow() and "Show" or "Hide")
+            if section.dock == nil then section.dockLabel = rowLabel(panel, TEXT.dock) end
+        end
+    end
 
-    section.reset = UI.Button(panel, {
-        kind = "secondary", caption = "RESET_POSITION", width = 140,
-        height = UI.WINDOW_HIT_TARGET,
-        onClick = function() win:ResetPosition() end,
-    })
+    -- ── The Display panel: how the window draws, apart from where it sits.
+    local display = titledPanel(canvas, TEXT.settingsDisplay)
+    if display then
+        section.density = choiceRow(display, "density", TEXT.density, {
+            { id = "regular", text = TEXT.densityRegular },
+            { id = "compact", text = TEXT.densityCompact },
+        }, state.density, function(id) win:SetDensity(id) end)
+        section.colour = choiceRow(display, "colour", TEXT.colour, {
+            { id = "off", text = TEXT.colourOff },
+            { id = "deuter", text = TEXT.colourDeuter },
+            { id = "protan", text = TEXT.colourProtan },
+            { id = "tritan", text = TEXT.colourTritan },
+        }, state.colorblind, function(id) win:SetColorVision(id) end)
+        section.access = sentence(display, TEXT.access, "text.low")
+    end
+    section.display = display
 
     -- ── The Auctioning panel: the door to the posting rules. The rules are
     -- edited in ONE place, the Auctioning section's own panel, which reads and
@@ -2142,7 +2885,7 @@ local function buildSettings(win, host)
     if auctioning then
         auctioning.note = sentence(auctioning, TEXT.auctioningNote, "text.mid")
         auctioning.rules = UI.Button(auctioning, {
-            kind = "secondary", width = 140, height = UI.WINDOW_HIT_TARGET,
+            kind = "secondary", fit = true, height = UI.WINDOW_HIT_TARGET,
             onClick = function()
                 -- Both calls guarded alike: a raise in the section switch must not
                 -- take the rules panel's own open down with it, and the click's
@@ -2155,29 +2898,18 @@ local function buildSettings(win, host)
                 end
             end,
         })
-        if auctioning.rules then
-            auctioning.rules.glyph = UI.Label(auctioning.rules, {
-                font = "body", color = "text.hi", justify = "CENTER",
-                point = { "CENTER", auctioning.rules, "CENTER", 0, 0 },
-            })
-            if auctioning.rules.glyph then
-                auctioning.rules.glyph:SetResolver(TEXT.auctioningRules)
-            end
-        end
+        if auctioning.rules then auctioning.rules:SetWords(TEXT.auctioningRules) end
     end
     section.auctioning = auctioning
 
     -- ── The help panel: how to reach this window, and what this client does
-    -- without. Every line is a locale key, because a shell that wrote a literal here
-    -- would be a shell nobody could translate. Titled as help, because that is what
-    -- its four standing lines are; the does-without heading is its own, over the
-    -- client's differences, and shows only while there is one.
+    -- without. Titled as help, because that is what its standing lines are; the
+    -- does-without heading is its own, over the client's differences, and shows only
+    -- while there is one.
     local help = titledPanel(canvas, TEXT.help)
     if help then
-        help.ah = sentence(help, TEXT.auctionHouse, "text.mid")
-        help.slash = sentence(help, TEXT.slash, "text.mid")
-        help.binding = sentence(help, TEXT.keybinding, "text.mid")
-        help.probe = sentence(help, TEXT.probe, "text.mid")
+        help.ah = sentence(help, TEXT.auctionHouse, "text.mid", "body")
+        buildHelpRows(help)
         help.without = UI.Label(help, { font = "body", color = "text.mid" })
         -- STATED, NOT SILENT. A client with no UISpecialFrames closes this window by
         -- its button alone, a client with no `Minimap` has no minimap button, and a
@@ -2192,6 +2924,12 @@ local function buildSettings(win, host)
     -- width the section is laid out at.
     function panel:ContentHeight() return layoutWindowPanel(section, settingsWidth(section)) end
     section:Add(panel, { measure = true })
+    if display then
+        function display:ContentHeight()
+            return layoutDisplayPanel(section, settingsWidth(section))
+        end
+        section:Add(display, { measure = true })
+    end
     if auctioning then
         function auctioning:ContentHeight()
             return layoutAuctioningPanel(section, settingsWidth(section))
@@ -2385,9 +3123,6 @@ local function buildWindow()
         end
         self._section = wanted
         paintNav(self)
-        if self.status and NAV_BY_ID[wanted] then
-            self.status:SetResolver(NAV_BY_ID[wanted].text)
-        end
         local record = sectionRecord(self, wanted, true)
         if record ~= nil then
             for otherId, other in pairs(self._sectionRecords) do
@@ -2574,6 +3309,11 @@ local function buildWindow()
         return self:ApplyGeometry()
     end
 
+    -- The auction-house dock's own reset: this window's geometry is not touched.
+    function win:ResetDockPosition()
+        return UI.ResetDockPosition()
+    end
+
     -- Every Settings control reads what is IN FORCE, whoever changed it: the sidebar
     -- switch follows a collapse made anywhere, and the choice rows follow the stored
     -- cells. Then the section re-lays itself, since a caption that moved changes the
@@ -2582,12 +3322,16 @@ local function buildWindow()
         local panel = self._sections and self._sections.settings
         if type(panel) ~= "table" then return false end
         local st = UI.WindowState()
-        if panel.scaleValue then panel.scaleValue:SetNumber(st.scale * 100 + 0.5) end
+        if panel.scale then panel.scale:SetValue(math.floor(st.scale * 100 + 0.5), true) end
         if panel.sidebar then panel.sidebar:SetChecked(sidebarExpanded(self)) end
         if panel.minimap then panel.minimap:SetChecked(not st.minimapHide) end
         if panel.density then panel.density:Choose(st.density) end
         if panel.colour then panel.colour:Choose(st.colorblind) end
         if panel.dock then panel.dock:Choose(st.dockMount) end
+        -- The reset press follows the mount in force: a window to move, or none.
+        if panel.dockReset then
+            call(panel.dockReset, dockIsWindow() and "Show" or "Hide")
+        end
         refreshHelp(panel)
         if type(panel.Reflow) == "function" then panel:Reflow() end
         return true
@@ -2640,6 +3384,7 @@ local function buildWindow()
         local record = sectionRecord(self, self._section, false)
         if record ~= nil then activateSection(record) end
         self:RefreshBadges()
+        paintStatusBar(self)
     end)
 
     buildTitleBar(win)
@@ -2657,9 +3402,23 @@ end
 
 -- ── Combat ──────────────────────────────────────────────────────────────────
 --
--- WHAT WE DISARMED, and what it was holding. Two facts, one table: a button that
--- held a context is re-armed by RE-RUNNING its SetContext (never by guessing), and
--- one that held nothing has only its reason cleared.
+-- WHAT WE DISARMED, and what it was showing. A button that held a context is re-armed
+-- by RE-RUNNING its SetContext (never by guessing). One that held none leaves the
+-- fight as it entered it:
+--
+--   * Its bar said something of the surface's own ("Not done: open the auction house
+--     first", a stand-down, an outcome): the bar is LEFT ALONE through the fight,
+--     because the press offers nothing and the bar already says why, and the words
+--     are the surface's, which this file cannot paint back. The press is greyed for
+--     the fight and given back the reason it carried.
+--   * Its bar was idle, or it has none: the bar says "In combat" for the fight, then
+--     goes back to idle, and the press is greyed again under its own reason (Shopping
+--     greys an idle Buy next that way, with no task picked) or handed back.
+--
+-- Clearing the reason alone handed a press back enabled while its bar still said "In
+-- combat"; standing a greyed press down again put "Not done" over a press nobody had
+-- used; and an idle bar put back over a surface's own words lost them until the
+-- surface happened to repaint.
 --
 -- Keyed by the button rather than re-walked on the way out, because the set that
 -- leaves combat must be the set that entered it: a button BUILT during the fight
@@ -2668,26 +3427,94 @@ end
 -- enabled by us.
 local combatHeld = nil
 
+-- The reason a press carried before the fight, off the button's own fields (UI.Button
+-- keeps a vocabulary id, or a key and its fallback), or nil for none. IN_COMBAT is not
+-- a reason of its own: a press the client's own regen edge already greyed is idle.
+local function priorReason(button)
+    local id, key = rawget(button, "_reasonId"), rawget(button, "_reasonKey")
+    if type(id) == "string" and id ~= "IN_COMBAT" then return { id = id } end
+    if type(key) == "string" then
+        return { key = key, fallback = rawget(button, "_reasonFallback") }
+    end
+    return nil
+end
+
+-- Whether the press's bar is saying something of the surface's own: any state but
+-- idle (nothing said), ready (an armed press, which holds a context) and combat (ours).
+-- A press with no bar says nothing.
+local QUIET_BAR = { idle = true, ready = true, combat = true }
+
+local function barSaysItsOwn(button)
+    if type(button.ActionBar) ~= "function" then return false end
+    local ok, bar = pcall(button.ActionBar, button)
+    if not ok or type(bar) ~= "table" or type(bar.State) ~= "function" then return false end
+    local okState, state = pcall(bar.State, bar)
+    return okState and type(state) == "string" and not QUIET_BAR[state]
+end
+
+-- A press greyed under the reason it carried, or handed back with none.
+local function restoreReason(button, reason)
+    if type(button.SetReason) ~= "function" then return end
+    if reason == nil then
+        pcall(button.SetReason, button, nil)
+    elseif reason.id ~= nil then
+        pcall(button.SetReason, button, reason.id)
+    else
+        pcall(button.SetReason, button, reason.key, reason.fallback)
+    end
+end
+
+-- Every section state view showing the Reload press, greyed for the fight or handed
+-- back after it (syncReloadPress keeps the rule for a view shown mid-fight).
+local function syncReloadPresses()
+    if not window or type(window._sectionRecords) ~= "table" then return end
+    for _, record in pairs(window._sectionRecords) do
+        local view = record.view
+        if view ~= nil and view._shellReload then syncReloadPress(view, true) end
+    end
+end
+
 function BBB:OnUIWindowCombatStart()
+    combat.fighting = true
     if not window then return false end
+    syncReloadPresses()
     combatHeld = {}
     for _, button in ipairs(window:ConfirmButtons()) do
         local ok, ctx = pcall(button.Context, button)
-        combatHeld[button] = (ok and type(ctx) == "table") and ctx or true
-        pcall(button.Disarm, button, "IN_COMBAT")
+        if ok and type(ctx) == "table" then
+            combatHeld[button] = { ctx = ctx }
+            pcall(button.Disarm, button, "IN_COMBAT")
+        elseif barSaysItsOwn(button) then
+            -- Greyed for the fight with its bar untouched (see above).
+            combatHeld[button] = { reason = priorReason(button), keepBar = true }
+            if type(button.SetReason) == "function" then
+                pcall(button.SetReason, button, "IN_COMBAT")
+            end
+        else
+            combatHeld[button] = { reason = priorReason(button) }
+            pcall(button.Disarm, button, "IN_COMBAT")
+        end
     end
     return true
 end
 
 function BBB:OnUIWindowCombatEnd()
+    combat.fighting = false
     local held = combatHeld
     combatHeld = nil
+    syncReloadPresses()
     if not window or not held then return false end
-    for button, ctx in pairs(held) do
-        if type(ctx) == "table" then
-            pcall(button.SetContext, button, ctx)
+    for button, was in pairs(held) do
+        if was.ctx ~= nil then
+            pcall(button.SetContext, button, was.ctx)
+        elseif was.keepBar then
+            -- The bar kept the surface's words; the press gets its reason back.
+            restoreReason(button, was.reason)
         else
-            pcall(button.SetReason, button, nil)
+            -- Idle again, the bar off "In combat", and the press greyed under the
+            -- reason it carried or handed back.
+            pcall(button.Disarm, button)
+            restoreReason(button, was.reason)
         end
     end
     return true
@@ -2826,29 +3653,34 @@ UI.LAUNCHER_FALLBACK_RADIUS = 80
 local LAUNCHER_BORDER = "Interface\\Minimap\\MiniMap-TrackingBorder"
 local LAUNCHER_ICON = "Interface\\AddOns\\BootyBayBroker\\Media\\MinimapIcon.tga"
 
--- The two hover sentences. Resolvers holding their literal keys and their literal
--- fallbacks, for the reason the TEXT table above takes the same shape.
+-- The three hover hints, one per gesture and each in the same shape, "Gesture: what
+-- it does". They were two sentences, the second carrying both the right click and
+-- the drag, and the first said "open" for a click that also closes. Resolvers holding
+-- their literal keys and their literal fallbacks, for the reason the TEXT table above
+-- takes the same shape.
 local LAUNCHER_TEXT = {
     open = function()
-        return label("UI_LAUNCHER_HINT_OPEN", "Left-click to open the BootyBayBroker window.")
+        return label("UI_LAUNCHER_HINT_OPEN", "Left-click: open or close the window")
     end,
     more = function()
-        return label("UI_LAUNCHER_HINT_MORE",
-            "Right-click for its settings, and drag it around the minimap.")
+        return label("UI_LAUNCHER_HINT_MORE", "Right-click: open the settings")
+    end,
+    drag = function()
+        return label("UI_LAUNCHER_HINT_DRAG", "Drag: move this button around the minimap")
     end,
 }
 
 local launcher = nil
 local launcherUnavailable = false
 
--- BOTH HINTS IN ONE REGION, joined by a newline that a FontString renders as a line
--- break, through `UI.AttachTooltip`'s BODY resolver: what a click does is the body,
+-- EVERY HINT IN ONE REGION, joined by newlines that a FontString renders as line
+-- breaks, through `UI.AttachTooltip`'s BODY resolver: what a click does is the body,
 -- drawn white, never the reason slot, whose orange says why a control is greyed. A
 -- resolver rather than the (key, fallback) pair, which is the shape the TEXT table's
 -- note above explains the locale scanner cannot read: a key handed through that pair
 -- would ship orphaned with its fallback unchecked against the shipped value.
 local function launcherHints()
-    return LAUNCHER_TEXT.open() .. "\n" .. LAUNCHER_TEXT.more()
+    return LAUNCHER_TEXT.open() .. "\n" .. LAUNCHER_TEXT.more() .. "\n" .. LAUNCHER_TEXT.drag()
 end
 
 -- What the Settings section says about a client with no minimap. Published rather
@@ -2856,7 +3688,7 @@ end
 -- block reads it at build time through this door.
 function UI.LauncherUnavailableText()
     return label("UI_SETTINGS_NO_MINIMAP",
-        "this version of WoW has no minimap frame, so there is no minimap button;"
+        "This version of WoW has no minimap frame, so there is no minimap button."
         .. " /bbb and a key binding still open the window.")
 end
 

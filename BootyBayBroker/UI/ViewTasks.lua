@@ -5,23 +5,27 @@
 -- on every flavor, though the task list is the product's centre and `/bbb tasks`
 -- already proved the data was there.
 --
--- FIVE RULES DECIDE EVERY SHAPE BELOW.
+-- SIX RULES DECIDE EVERY SHAPE BELOW.
 --
 -- 1. A WORKFLOW SURFACE, NOT A PRICE SURFACE (docs/workflow-plans-design.md 4.2). The
 --    section renders no money and calls no price accessor: a task's own figures stay
 --    in the section that works it, beside the live listing that backs them. What a
 --    row carries is the task's identity — its number, its title, its kind, whom it is
---    for — and the eligibility choke's verdict on it.
+--    for — and the eligibility choke's verdict on it, with where it runs or why it
+--    cannot.
 --
 -- 2. IT PERFORMS NOTHING. "Go to" is navigation and "Acknowledge" records a receipt
 --    through the very function `/bbb tasks ack <n>` calls. Neither is an economic
 --    action, so neither is a UI.ConfirmButton, and no press here reaches an adapter.
+--    The one other press, "Reload now" on a list the desktop app delivers at the next
+--    reload, is `BBB:RequestSync` from the player's own click.
 --
--- 3. THE WORDS ARE THE SLASH ARM'S. The four plan states read `/bbb tasks`'s own
---    sentences (`CMD_TASKS_*`), the rows it could not show are counted by
+-- 3. THE NUMBERS AND THE HIDDEN ROWS ARE THE SLASH ARM'S. A row's number is the
+--    number `/bbb tasks` prints, and the rows it could not show are counted by
 --    `BBB:WorkflowUndisplayableText` — so `blockedTasks` means here what it means
---    there, the action blocks refused when the plan was ACCEPTED — and a row's number
---    is the number the slash list prints. The window and the command cannot drift.
+--    there, the action blocks refused when the plan was ACCEPTED. The four list
+--    states are written for a window (UI_TASKS_*: sentence case, a press where the
+--    chat line names a command), not read from the chat line's CMD_TASKS_* words.
 --
 -- 4. WEBSITE TEXT IS UNTRUSTED. A task's title and its assigned character arrive off
 --    disk, so they reach the screen through the catalog's untrusted setter, bounded by
@@ -30,11 +34,20 @@
 --    name keeps its space.
 --
 -- 5. A ROW'S STATE IS THE CHOKE'S VERDICT, READ WHEN IT IS PAINTED. `ready` is a task
---    the choke would arm here and now; `queued` one whose window is shut, which runs
---    from its own section; `blocked` any other refusal, in the choke's own sentence;
---    `waiting` a note the player has not acknowledged, and `done` one they have. It is
---    re-read when the section opens and when a window the verdicts read opens or
---    closes — never on a timer.
+--    the choke would arm here and now; `queued` one whose window is shut (it reads
+--    "Waiting" in the shared status vocabulary, and its Details cell names the
+--    window); `blocked` any other refusal, in the choke's own sentence; `waiting` a
+--    note the player has not acknowledged, and `done` one they have. It is re-read
+--    when the section opens and when a window the verdicts read opens or closes —
+--    never on a timer. ONE ROW READS PAST THE CHOKE, for display only: a move the
+--    choke arms while its bank leg is shut reads `queued` on the bank, the way the
+--    Warehouse section it opens lists it (`moveWaitsOnBank`).
+--
+-- 6. NEVER A DEAD PAGE (owner 2026-09-25: the in-game menus work on their own). With
+--    no task list on this computer, an expired one, or an empty one, the section keeps
+--    its heading and draws its state in the list's own place, with the presses that
+--    open the player's own lists. A sentence that waits on a delivery is said only
+--    where a desktop app writes this install and the client has a lane for it.
 --
 -- LOAD POSITION. Inside the UI block, after UI\ViewLedger.lua and before
 -- Locales\enUS.lua in every TOC: it registers into the shell's section seam, which
@@ -69,15 +82,6 @@ local function themeSpace(token, fallback)
     local theme = UI.Theme
     if type(theme) == "table" and type(theme.space) == "function" then
         local ok, value = pcall(theme.space, token)
-        if ok and type(value) == "number" then return value end
-    end
-    return fallback
-end
-
-local function themeRow(token, fallback)
-    local theme = UI.Theme
-    if type(theme) == "table" and type(theme.row) == "function" then
-        local ok, value = pcall(theme.row, token)
         if ok and type(value) == "number" then return value end
     end
     return fallback
@@ -125,76 +129,192 @@ end
 local TEXT = {
     kindNote = function() return label("UI_TASKS_KIND_NOTE", "Note") end,
     forAnyone = function() return label("UI_TASKS_FOR_ANYONE", "—") end,
-    pick = function() return label("UI_TASKS_PICK", "pick a task to see where it runs.") end,
+    pick = function()
+        return label("UI_TASKS_PICK",
+            "Select a task to see where it runs. Double-click one to go there.")
+    end,
     titleNone = function() return label("UI_TASKS_TITLE_NONE", "No task list yet") end,
+    -- A standalone install waits on no delivery, so its title says no "yet".
+    titleStandalone = function() return label("UI_TASKS_TITLE_STANDALONE", "No task list") end,
     titleExpired = function()
         return label("UI_TASKS_TITLE_EXPIRED", "Your task list is out of date")
     end,
     titleNoClock = function()
         return label("UI_TASKS_TITLE_NO_CLOCK", "Waiting for the game's clock")
     end,
-    -- `/bbb tasks`'s own four sentences, read here so the two cannot drift.
+    titleEmpty = function() return label("UI_TASKS_TITLE_EMPTY", "Your task list is empty") end,
+    titleNoLane = function() return label("UI_TASKS_TITLE_NO_LANE", "No task lists here") end,
     none = function()
-        -- Standalone mode (Bridge.lua `BBB:IsStandalone`) waits on no delivery.
-        local fn = BBB.IsStandalone
-        if type(fn) == "function" then
-            local ok, standalone = pcall(fn, BBB)
-            if ok and standalone == true then
-                return label("CMD_TASKS_NONE_STANDALONE",
-                    "no task list is on this device — the desktop app delivers them; your"
-                    .. " own lists are in Shopping, Auctioning and Crafting")
-            end
-        end
-        return label("CMD_TASKS_NONE",
-            "no task list is on this device — /reload after the desktop app"
-            .. " delivers one")
+        return label("UI_TASKS_NONE",
+            "The desktop app has not delivered a task list to this computer yet.")
     end,
-    expired = function()
-        return label("CMD_TASKS_EXPIRED",
-            "your task list has expired — the desktop app fetches a fresh one;"
-            .. " /reload picks it up")
+    noneNext = function()
+        return label("UI_TASKS_NONE_NEXT", "Once it has, reload the interface to load it.")
+    end,
+    -- Standalone mode (Bridge.lua `BBB:IsStandalone`) waits on no delivery.
+    noneStandalone = function()
+        return label("UI_TASKS_NONE_STANDALONE",
+            "Task lists come from the desktop app, which is not connected to this addon.")
+    end,
+    -- A client with no character lane (plain Classic Era) has no task list to wait
+    -- for: the words Mail and Destroy use for the same fact.
+    noneNoLane = function()
+        return label("UI_TASKS_NONE_NO_LANE",
+            "Task lists are not available on this version of WoW.")
+    end,
+    expired = function() return label("UI_TASKS_EXPIRED", "It has expired.") end,
+    expiredNext = function()
+        return label("UI_TASKS_EXPIRED_NEXT",
+            "The desktop app fetches a new one; reload the interface to load it.")
     end,
     noClock = function()
-        return label("CMD_TASKS_NO_CLOCK",
-            "the game has not given a time yet, so the task list cannot be shown")
+        return label("UI_TASKS_NO_CLOCK",
+            "The game has not given a time yet, so the task list cannot be shown.")
     end,
     empty = function()
-        return label("CMD_TASKS_EMPTY",
-            "your task list is empty — nothing is published for this account right now")
+        return label("UI_TASKS_EMPTY", "Nothing on it is for this account right now.")
     end,
+    reload = function() return label("UI_TASKS_RELOAD", "Reload now") end,
+    ownLists = function()
+        return label("UI_TASKS_OWN_LISTS",
+            "Your shopping lists, posting rules and crafting queue work without one.")
+    end,
+    detailAnywhere = function() return label("UI_TASKS_DETAIL_ANYWHERE", "Anywhere") end,
+    detailNote = function()
+        return label("UI_TASKS_DETAIL_NOTE", "Read it, then acknowledge")
+    end,
+    detailAcked = function() return label("UI_TASKS_DETAIL_ACKED", "Acknowledged") end,
 }
 
-local function headerText(count)
-    return BBB.FormatLabel("CMD_TASKS_HEADER", "your task list — %d to do", count)
+local function expiredAtText(stamp)
+    return BBB.FormatLabel("UI_TASKS_EXPIRED_AT", "It expired at %s.", stamp)
+end
+
+-- The title row's meta: how many tasks the list holds.
+local function metaText(count)
+    if count == 1 then
+        return BBB.FormatLabel("UI_TASKS_META_ONE", "%d task", count)
+    end
+    return BBB.FormatLabel("UI_TASKS_META_MANY", "%d tasks", count)
 end
 
 local function goToText(sectionId)
     return BBB.FormatLabel("UI_TASKS_GO_TO", "Go to %s", sectionWord(sectionId))
 end
 
--- The five row states: the word the row shows, the register its glyph wears (rule
--- L2 — the word itself stays text.hi inside a row), the action bar's kind that wears
--- the same register on the state line, and the sentence that says why.
+-- ── Where a task runs ───────────────────────────────────────────────────────
+--
+-- The window a family's call needs open (Bridge.lua's WORKFLOW_ACTION_FRAMES), named
+-- twice: as a noun for a row that can run there now ("Auction house"), and as what to
+-- do for a row waiting on it ("Open the auction house"). Whole phrases rather than a
+-- noun spliced into a frame, because a translation's article and case follow the verb.
+-- A kind with no window runs anywhere.
+local PLACE_TEXT = {
+    auction = function() return label("UI_TASKS_PLACE_AH", "Auction house") end,
+    mailbox = function() return label("UI_TASKS_PLACE_MAILBOX", "Mailbox") end,
+    merchant = function() return label("UI_TASKS_PLACE_MERCHANT", "Merchant window") end,
+    bank = function() return label("UI_TASKS_PLACE_BANK", "Bank") end,
+    profession = function()
+        return label("UI_TASKS_PLACE_PROFESSION", "Profession window")
+    end,
+}
+
+local OPEN_TEXT = {
+    auction = function() return label("UI_TASKS_OPEN_AH", "Open the auction house") end,
+    mailbox = function() return label("UI_TASKS_OPEN_MAILBOX", "Open a mailbox") end,
+    merchant = function() return label("UI_TASKS_OPEN_MERCHANT", "Talk to a merchant") end,
+    bank = function() return label("UI_TASKS_OPEN_BANK", "Open your bank") end,
+    profession = function()
+        return label("UI_TASKS_OPEN_PROFESSION", "Open the profession window")
+    end,
+}
+
+-- And a third time, as the selected row's state line after "Waiting:": a lower-case
+-- fragment, one whole one per window, so no noun is spliced into a frame and the line
+-- carries one colon, the bar's own.
+local QUEUED_TEXT = {
+    auction = function()
+        return label("UI_TASKS_QUEUED_AH", "it runs once the auction house is open.")
+    end,
+    mailbox = function()
+        return label("UI_TASKS_QUEUED_MAILBOX", "it runs once a mailbox is open.")
+    end,
+    merchant = function()
+        return label("UI_TASKS_QUEUED_MERCHANT", "it runs while you talk to a merchant.")
+    end,
+    bank = function() return label("UI_TASKS_QUEUED_BANK", "it runs once your bank is open.") end,
+    profession = function()
+        return label("UI_TASKS_QUEUED_PROFESSION", "it runs once the profession window is open.")
+    end,
+}
+
+local PLACE_OF_KIND = {
+    buy = "auction", post = "auction", cancel_scan = "auction",
+    craft = "profession", mail = "mailbox", vendor = "merchant", move = "bank",
+}
+
+local function placeText(kind)
+    local resolver = PLACE_TEXT[PLACE_OF_KIND[kind] or ""]
+    if resolver == nil then return nil end
+    return resolver()
+end
+
+local function openText(kind)
+    local resolver = OPEN_TEXT[PLACE_OF_KIND[kind] or ""]
+    if resolver == nil then return nil end
+    return resolver()
+end
+
+-- The short reasons a blocked row's Details cell carries, by the choke's refusal
+-- word. The whole sentence is the action bar's when the row is selected; these are
+-- the cell's few words. A refusal not named here reads the general one.
+local WHY_TEXT = {
+    adapter_disabled = function() return label("UI_TASKS_WHY_OFF", "Switched off in the addon") end,
+    adapter_unsupported = function()
+        return label("UI_TASKS_WHY_UNSUPPORTED", "Not on this version of WoW")
+    end,
+    wrong_character = function()
+        return label("UI_TASKS_WHY_CHARACTER", "Another character's task")
+    end,
+    wrong_realm = function() return label("UI_TASKS_WHY_REALM", "Another realm's task") end,
+    in_combat = function() return label("UI_TASKS_WHY_COMBAT", "In combat") end,
+    plan_stale = function() return label("UI_TASKS_WHY_STALE", "Task list out of date") end,
+}
+
+local function whyNeutralText()
+    return label("UI_TASKS_WHY_NEUTRAL", "At a neutral auction house")
+end
+
+local function whyOtherText() return label("UI_TASKS_WHY_OTHER", "Cannot run here") end
+
+-- The five row states: the shared status id the row's badge wears (UI.STATUS_IDS, so
+-- "Blocked" is the same amber mark here as in every list), the action bar's kind that
+-- wears the same register on the state line, and the sentence that says why. A
+-- queued row reads "Waiting" in the info register: its window is shut, which is not a
+-- fault.
 local STATES = {
     ready = {
-        word = function() return label("UI_TASKS_STATE_READY", "ready") end,
-        badge = "ok", barKind = "done",
+        status = "ready", barKind = "done",
         because = function(row)
             return BBB.FormatLabel("UI_TASKS_READY_BECAUSE",
                 "this task can run now from the %s section.", sectionWord(row.section))
         end,
     },
     queued = {
-        word = function() return label("UI_TASKS_STATE_QUEUED", "queued") end,
-        badge = "muted", barKind = "disarmed",
+        -- The bar's info kind, so its mark is the row badge's own "i".
+        status = "waiting", barKind = "pending",
         because = function(row)
-            return BBB.FormatLabel("UI_TASKS_QUEUED_BECAUSE",
-                "this runs from the %s section; open it there.", sectionWord(row.section))
+            local resolver = row and QUEUED_TEXT[PLACE_OF_KIND[row.kind] or ""] or nil
+            if resolver ~= nil then return resolver() end
+            if type(BBB.LogisticsBlockedText) == "function" then
+                local ok, text = pcall(BBB.LogisticsBlockedText, BBB, "house_closed")
+                if ok and type(text) == "string" then return text end
+            end
+            return label("UI_TASKS_QUEUED_BECAUSE", "it runs once its window is open.")
         end,
     },
     blocked = {
-        word = function() return label("UI_TASKS_STATE_BLOCKED", "blocked") end,
-        badge = "warn", barKind = "stale",
+        status = "blocked", barKind = "stale",
         -- The choke's own sentence, unchanged: a task that belongs to another
         -- character says so in the words every section already uses for it. At a
         -- neutral auction house the scope's wire word is not the reason: the player
@@ -214,27 +334,50 @@ local STATES = {
         end,
     },
     waiting = {
-        word = function() return label("UI_TASKS_STATE_WAITING", "waiting") end,
-        badge = "warn", barKind = "guided",
+        status = "waiting", barKind = "guided",
         because = function()
             return label("UI_TASKS_WAITING_BECAUSE",
                 "a note on your task list; press Acknowledge once you have read it.")
         end,
     },
     -- Two sentences, by where the answer is: queued on this device, where the next
-    -- /reload or logout hands it to the desktop app, or already delivered by it.
+    -- reload or logout hands it to the desktop app, or already delivered by it.
     done = {
-        word = function() return label("UI_TASKS_STATE_DONE", "done") end,
-        badge = "ok", barKind = "done",
+        status = "done", barKind = "done",
         because = function(row)
             if row ~= nil and row.reason == "delivered" then
                 return label("UI_TASKS_DONE_SYNCED_BECAUSE",
                     "acknowledged; the desktop app has synced it.")
             end
-            return label("UI_TASKS_DONE_BECAUSE", "acknowledged; /reload or log out to sync.")
+            return label("UI_TASKS_DONE_BECAUSE", "acknowledged; reload or log out to sync it.")
         end,
     },
 }
+
+-- The state's word, through the shared vocabulary, resolved at call time.
+local function stateWord(state)
+    local entry = STATES[state]
+    if entry == nil or type(UI.StatusWord) ~= "function" then return nil end
+    return UI.StatusWord(entry.status)
+end
+
+-- What a row's Details cell says: where it runs, what it waits for, or why it cannot.
+local function detailText(row)
+    local state = row.state
+    if state == "ready" then
+        return placeText(row.kind) or TEXT.detailAnywhere()
+    elseif state == "queued" then
+        return openText(row.kind) or whyOtherText()
+    elseif state == "blocked" then
+        if row.cause == "neutral_house" then return whyNeutralText() end
+        local resolver = WHY_TEXT[row.reason or ""]
+        if resolver ~= nil then return resolver() end
+        return whyOtherText()
+    elseif state == "waiting" then
+        return TEXT.detailNote()
+    end
+    return TEXT.detailAcked()
+end
 
 -- ── Guarded reads of the addon's own accessors ──────────────────────────────
 
@@ -258,17 +401,52 @@ local function acknowledged(task)
     return true, delivered == true
 end
 
+-- A MOVE'S BANK LEG, FOR THE ROW'S WORDS ONLY. The choke names no window for a move
+-- (its frame table has no entry for the family: which containers a move needs is the
+-- move adapter's to state), so it arms a "Bank 20 Linen Cloth" wherever the player
+-- stands, and the row read "Ready" while the Warehouse section it opens listed the
+-- same move as waiting on the bank. The leg is read the way that section and the
+-- adapter's own final check read it — `BBB:MoveEndpoint`, shut only on the endpoint's
+-- own `house_closed`, never on a frame a bag addon may hide. `shut` keeps one answer
+-- per endpoint for the read, so a list of moves costs one container walk each way.
+--
+-- DISPLAY ONLY. This decides the row's state word and its Details cell. It arms
+-- nothing, refuses nothing and is asked by no adapter: the press that makes the move
+-- is the Warehouse section's, behind the adapter's own re-check. A client that
+-- publishes no such reader keeps the choke's answer.
+local function legShut(place, shut)
+    if type(place) ~= "string" or place == "bags" then return false end
+    local known = shut[place]
+    if known == nil then
+        local containers, why = ask("MoveEndpoint", place)
+        known = containers == nil and why == "house_closed"
+        shut[place] = known
+    end
+    return known
+end
+
+local function moveWaitsOnBank(block, shut)
+    if type(block) ~= "table" then return false end
+    return legShut(block.from, shut) or legShut(block.to, shut)
+end
+
 -- The choke's verdict on one task, as this section's five states. A done note's
 -- reason says where its answer is, for the sentence that goes with it. A refusal's
--- fourth answer (the neutral house's) rides along as its cause.
-local function verdict(task)
+-- fourth answer (the neutral house's) rides along as its cause. `shut` is the read's
+-- own memo of the move endpoints (`legShut`).
+local function verdict(task, shut)
     if isNote(task.kind) then
         local yes, delivered = acknowledged(task)
         if yes then return "done", delivered and "delivered" or "pending" end
         return "waiting"
     end
     local block, reason, _, cause = ask("WorkflowActionTask", task.taskUid)
-    if block ~= nil then return "ready" end
+    if block ~= nil then
+        if task.kind == "move" and moveWaitsOnBank(block, shut) then
+            return "queued", "house_closed"
+        end
+        return "ready"
+    end
     if reason == "house_closed" then return "queued", reason end
     return "blocked", reason or "validation_failed", cause
 end
@@ -277,25 +455,81 @@ end
 
 local view = {
     container = nil, window = nil, list = nil, provider = nil, bar = nil,
-    rows = {}, pinned = false, painting = false, dirty = true, listening = false,
+    rows = {}, painting = false, dirty = true, listening = false, emptyShown = false,
+    fighting = false,
 }
 
-local COLUMNS = {
-    -- 44 rather than section 3.2's 32: a numeric head is right-justified clear of the
-    -- 9-unit sort arrow, and "No." plus that reserve needs 33 units at the shipped
-    -- face and 41 at a translation's 1.4x width.
-    { key = "num", titleId = "NUM", cell = "num", width = 44 },
-    -- 200 rather than section 3.2's 160, measured in the 528-unit well of the minimum
-    -- window: at 160 the title column settled at 180 and cut ordinary titles by a few
-    -- units, where 200 lets the For column (priority 3) give way first and leaves
-    -- the title 258 (324 in the default window's 688-unit well).
-    { key = "task", titleId = "TASK", cell = "text", flex = true, min = 200 },
-    -- 96 rather than 80: the kind reads as a section's nav word, and "Cancel scan"
-    -- measures 87 units at a translation's 1.4x width.
-    { key = "kind", titleId = "KIND", cell = "text", width = 96 },
-    { key = "for", titleId = "FOR", cell = "text", width = 90, priority = 3 },
-    { key = "state", titleId = "STATE", cell = "badge", width = 90, priority = 2 },
-}
+-- THE COLUMNS, in two sets. The For column names the character a task is assigned
+-- to, and a list where no task names one would spend 90 units on a column of dashes,
+-- so the provider hands the list the set without it (UI.List rebuilds its heads when
+-- the set changes) and the column comes back the moment one row names a character.
+-- The Details column says where a task runs or why it cannot: the state word alone
+-- left a player to select a row to learn that "blocked" meant "another character's".
+local function statusSample()
+    local widest, wide = "", 0
+    for _, id in ipairs({ "ready", "waiting", "blocked", "done" }) do
+        local word = type(UI.StatusWord) == "function" and UI.StatusWord(id) or nil
+        if type(word) == "string" and #word > wide then widest, wide = word, #word end
+    end
+    return widest
+end
+
+-- The Details column is measured from the longest string the list's rows carry, so
+-- it is never cut: where the well cannot give it that much it gives way (dropOrder)
+-- and the selected row's state line says the same thing whole. The title column's
+-- floor is the list's longest title, up to a typical title's length, so a narrow well
+-- or a large text scale drops Details before it cuts ordinary titles; a title longer
+-- than that is cut at its column with the whole string on the row's hover.
+local TITLE_SAMPLE_BYTES = 34
+
+local function detailsSample()
+    return view.detailsSample or OPEN_TEXT.auction()
+end
+
+-- The floor every title column keeps however short the list's titles are: a typical
+-- task title, so a narrow well gives the Details column up before the titles shrink.
+local TITLE_FLOOR_SAMPLE = "Craft 4 Bolt of Linen Cloth"
+
+local function titleSample()
+    local sample = view.titleSample
+    if type(sample) ~= "string" or #sample < #TITLE_FLOOR_SAMPLE then
+        return TITLE_FLOOR_SAMPLE
+    end
+    return sample
+end
+
+local function columns(withFor)
+    local set = {
+        -- 44 rather than section 3.2's 32: a numeric head is right-justified clear of
+        -- the 9-unit sort arrow, and "No." plus that reserve needs 33 units at the
+        -- shipped face and 41 at a translation's 1.4x width.
+        { key = "num", titleId = "NUM", cell = "num", width = 44 },
+        -- The title takes twice the Details column's share of the room left over, and
+        -- never less than the list's longest title up to a typical title's length
+        -- (titleSample): in the minimum window's 528-unit well, or at a large text
+        -- scale, the For and Details columns give way before an ordinary title is cut.
+        { key = "task", titleId = "TASK", cell = "text", flex = 2,
+          sample = titleSample },
+        -- 96 rather than 80: the kind reads as a section's nav word, and "Cancel scan"
+        -- measures 87 units at a translation's 1.4x width.
+        { key = "kind", titleId = "KIND", cell = "text", width = 96 },
+    }
+    -- Where the width runs out, the Details column gives way first (the selected
+    -- row's state line says the same thing whole), then the For column.
+    if withFor then
+        set[#set + 1] = { key = "for", titleId = "FOR", cell = "text", width = 90,
+            dropOrder = 2 }
+    end
+    set[#set + 1] = { key = "state", titleId = "STATE", cell = "badge", width = 74,
+        sample = statusSample }
+    set[#set + 1] = { key = "details", titleKey = "UI_TASKS_COL_DETAILS",
+        titleFallback = "Details", cell = "text", flex = 1, maxWidth = 300,
+        dropOrder = 1, sample = detailsSample }
+    return set
+end
+
+local COLUMNS_WITH_FOR = columns(true)
+local COLUMNS_PLAIN = columns(false)
 
 -- One memoized cell. Hoisted to file scope rather than written as a closure inside
 -- the refill loop, for the reason Logistics.lua gives for its own.
@@ -309,8 +543,8 @@ end
 -- number — which is stable across a sort, so a selection survives one.
 local function makeProvider()
     local provider = {
-        columns = COLUMNS,
-        cache = UI.RowCache(COLUMNS),
+        columns = COLUMNS_PLAIN,
+        cache = UI.RowCache(COLUMNS_WITH_FOR),
         rows = {},
         index = {},
     }
@@ -323,8 +557,8 @@ local function makeProvider()
     -- column's cell back off the screen after the bind (the untrusted setter shows
     -- what it writes), so a column the width brings back shows its own row's words.
     -- The row's hover carries the whole string of every cell the client cut short —
-    -- a website-authored title, a first-and-last Forever name — which is the list's
-    -- own hover for a row with no item to show.
+    -- a website-authored title, a first-and-last Forever name, a long reason — which
+    -- is the list's own hover for a row with no item to show.
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
@@ -340,17 +574,24 @@ local function makeProvider()
         if cells["for"] then
             cells["for"]:SetUntrusted(cache:Get(id, "for"), CHARACTER_BYTES)
         end
+        if cells.details then
+            cells.details:SetUntrusted(cache:Get(id, "details"))
+        end
         local badge = cells.state
         local record = self.rows[id]
         if badge and record then
             local state = STATES[record.state]
-            badge:SetState(state.badge)
-            if badge.text then badge.text:SetResolver(state.word) end
+            if type(badge.SetStatus) == "function" then
+                badge:SetStatus(state.status)
+            else
+                badge:SetState(UI.StatusState and UI.StatusState(state.status) or "muted")
+            end
         end
     end
 
     -- Sorting: the number and the task both sort by DISPLAY ORDER (section 3.2), the
-    -- plan's own sequence; the kind, the character and the state by what they read.
+    -- plan's own sequence; the kind, the character, the state and the details by what
+    -- they read.
     function provider:sort(key, dir)
         local ascending = dir ~= "desc"
         local cache = self.cache
@@ -378,18 +619,39 @@ local function makeProvider()
         return false
     end
 
-    -- Refill from the plan. EVERY string a bind reads is built here, once per change.
+    -- Refill from the plan. EVERY string a bind reads is built here, once per change,
+    -- and the column set follows whether any row names a character.
     function provider:Fill(rows)
         self.rows = rows
         local cache = self.cache
         cache:InvalidateAll()
+        local assigned = false
         for i = 1, #rows do
             local row = rows[i]
             memo(cache, i, "num", row.ordinal)
             memo(cache, i, "task", row.title)
             memo(cache, i, "kind", row.section and sectionWord(row.section) or TEXT.kindNote())
             memo(cache, i, "for", row.assigned or TEXT.forAnyone())
-            memo(cache, i, "state", STATES[row.state].word())
+            memo(cache, i, "state", stateWord(row.state))
+            memo(cache, i, "details", detailText(row))
+            if row.assigned ~= nil then assigned = true end
+        end
+        self.columns = assigned and COLUMNS_WITH_FOR or COLUMNS_PLAIN
+        -- The two measured columns' samples: the longest details and the longest title
+        -- (bounded), sanitized, since a title arrives off disk.
+        local longestDetail, longestTitle = "", ""
+        for i = 1, #rows do
+            local detail = cache:Get(i, "details")
+            if type(detail) == "string" and #detail > #longestDetail then
+                longestDetail = detail
+            end
+            local title = rows[i].title
+            if type(title) == "string" and #title > #longestTitle then longestTitle = title end
+        end
+        view.detailsSample = longestDetail ~= "" and longestDetail or nil
+        if type(BBB.SafeEcho) == "function" then
+            local ok, safe = pcall(BBB.SafeEcho, longestTitle, TITLE_SAMPLE_BYTES)
+            view.titleSample = ok and type(safe) == "string" and safe or nil
         end
         self.index = {}
         for i = 1, #rows do self.index[i] = i end
@@ -413,10 +675,11 @@ local function readRows()
     local tasks = ask("WorkflowTasks")
     local rows = {}
     if type(tasks) ~= "table" then return rows end
+    local shut = {}
     for i = 1, #tasks do
         local task = tasks[i]
         if type(task) == "table" then
-            local state, reason, cause = verdict(task)
+            local state, reason, cause = verdict(task, shut)
             rows[#rows + 1] = {
                 ordinal = i, task = task, taskUid = task.taskUid, kind = task.kind,
                 title = task.title, assigned = task.assignedCharacter,
@@ -487,11 +750,16 @@ local function selectedRow()
     return view.rows[ordinal]
 end
 
-local function goTo(row)
-    if type(row) ~= "table" or row.section == nil then return false end
+local function openSection(sectionId)
     local win = view.window
     if win == nil or type(win.Select) ~= "function" then return false end
-    pcall(win.Select, win, row.section, true)
+    pcall(win.Select, win, sectionId, true)
+    return true
+end
+
+local function goTo(row)
+    if type(row) ~= "table" or row.section == nil then return false end
+    if not openSection(row.section) then return false end
     local select = SELECT[row.kind]
     if select then pcall(select, row) end
     return true
@@ -550,7 +818,7 @@ local function paintBar()
             ack:SetReason("UI_TASKS_DONE_SYNCED_BECAUSE",
                 "acknowledged; the desktop app has synced it.")
         elseif row.state == "done" then
-            ack:SetReason("UI_TASKS_DONE_BECAUSE", "acknowledged; /reload or log out to sync.")
+            ack:SetReason("UI_TASKS_DONE_BECAUSE", "acknowledged; reload or log out to sync it.")
         else
             ack:SetReason(nil)
         end
@@ -570,31 +838,269 @@ local function paintBar()
     bar:Layout()
     local state = STATES[row.state]
     bar:SetState(state.barKind, {
-        titleResolver = state.word,
+        titleResolver = function() return stateWord(row.state) end,
         becauseResolver = function() return state.because(row) end,
     })
 end
 
--- ── Painting ────────────────────────────────────────────────────────────────
+-- ── The header's overview ───────────────────────────────────────────────────
+--
+-- The list's state split, on the header's second row: one shared status badge per
+-- state the list holds, each with its count ("+ Ready 4", "! Blocked 2"), so the
+-- split is read before a row is. The same glyph and colour as the rows' own badges,
+-- and the word beside each mark (decision 4: never hue alone).
+local OVERVIEW = { "ready", "blocked", "waiting", "done" }
 
--- The section's own state view for the plan states that replace the list. The next
--- step is suppressed where `/bbb tasks`'s sentence already names it.
-local NO_NEXT = function() return nil end
-
-local function pin(variant, model)
-    local win = view.window
-    if win == nil or type(win.SetSectionState) ~= "function" then return false end
-    view.pinned = true
-    local ok = pcall(win.SetSectionState, win, SECTION_ID, variant, model)
-    return ok
+local function overviewCounts(rows)
+    local counts = { ready = 0, blocked = 0, waiting = 0, done = 0 }
+    for i = 1, #rows do
+        local status = STATES[rows[i].state] and STATES[rows[i].state].status
+        if status ~= nil and counts[status] ~= nil then
+            counts[status] = counts[status] + 1
+        end
+    end
+    return counts
 end
 
-local function unpin()
-    if not view.pinned then return false end
-    view.pinned = false
-    local win = view.window
-    if win == nil or type(win.ClearSectionState) ~= "function" then return false end
-    return (pcall(win.ClearSectionState, win, SECTION_ID))
+local function badgeWidth(badge)
+    local w = (tonumber(UI.BADGE_GLYPH_SLOT) or 12) + themeSpace("xs", 2)
+    if badge.text then w = w + UI.TextWidth(badge.text, 0) + themeSpace("xs", 2) end
+    if badge.count then w = w + UI.TextWidth(badge.count, 0) + themeSpace("xs", 2) end
+    return math.ceil(w)
+end
+
+local function paintOverview(rows)
+    local header, strip = view.header, view.strip
+    if header == nil or strip == nil then return end
+    if rows == nil or #rows == 0 then
+        call(header, "Mount", "tabs", nil)
+        call(strip, "Hide")
+        return
+    end
+    local counts = overviewCounts(rows)
+    local gap = themeSpace("lg", 12)
+    local x = 0
+    for i = 1, #OVERVIEW do
+        local id = OVERVIEW[i]
+        local badge = strip.badges[id]
+        if badge ~= nil then
+            if counts[id] > 0 then
+                badge:SetStatus(id)
+                badge:SetCount(counts[id])
+                local w = badgeWidth(badge)
+                call(badge, "SetWidth", w)
+                call(badge, "ClearAllPoints")
+                call(badge, "SetPoint", "LEFT", strip, "LEFT", x, 0)
+                call(badge, "Show")
+                x = x + w + gap
+            else
+                badge:SetCount(nil)
+                call(badge, "Hide")
+            end
+        end
+    end
+    local width = math.max(1, x - gap)
+    call(strip, "SetWidth", width)
+    call(strip, "Show")
+    call(header, "Mount", "tabs", strip, width)
+end
+
+-- ── The section's own state, in the list's place ────────────────────────────
+--
+-- Rule 6. The four plan states draw here, under the section's heading, rather than
+-- as a shell state that replaces the whole section: the title row stays, and the
+-- presses to the player's own lists stand under the state's sentences.
+
+local ROUTES = { "shopping", "auctioning", "crafting" }
+
+-- Whether the desktop app writes this install, and whether this client has a lane
+-- for a task list at all. Either answer missing reads as "it can": a sentence that
+-- waits on a reload is the safe default on a build whose readers predate this one.
+local function standalone()
+    local yes = ask("IsStandalone")
+    return yes == true
+end
+
+local function laneAvailable()
+    local fn = BBB.IsCharacterUploadSupported
+    if type(fn) ~= "function" then return true end
+    local ok, supported = pcall(fn, BBB)
+    if not ok then return true end
+    return supported and true or false
+end
+
+-- A short stamp for the expiry, in the player's own language: the clock for today,
+-- else the short date and the clock (the kit's one stamp, UI.WhenText, which reads the
+-- Dashboard's UI_DASH_DATE_* short dates).
+local function stampText(at)
+    if type(at) ~= "number" or type(UI.WhenText) ~= "function" then return nil end
+    local ok, text = pcall(UI.WhenText, at, ask("ServerNow"))
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return nil
+end
+
+-- WHETHER A FIGHT IS ON, for the Reload press. PLAYER_REGEN_DISABLED fires BEFORE
+-- InCombatLockdown answers true, and this section repaints inside that event, so the
+-- event itself is read as the fight's start (`view.fighting`, set and cleared by
+-- BBB:OnTasksViewHostChanged), with the lockdown as the answer for a fight that began
+-- before the section was listening.
+local function fighting()
+    if view.fighting then return true end
+    local api = _G.InCombatLockdown
+    if type(api) ~= "function" then return false end
+    local ok, inCombat = pcall(api)
+    return ok and inCombat == true
+end
+
+-- The model each plan state draws, built at call time. The Reload press is offered
+-- GREYED in a fight with the shared reason (UI.StateView reads `reason`):
+-- `BBB:RequestSync` refuses there, into chat behind this window, so a live press would
+-- do nothing the player could see. The section repaints on PLAYER_REGEN_ENABLED, which
+-- lifts it after the fight, and the click asks again in case it came first.
+local function reloadAction()
+    return {
+        captionResolver = TEXT.reload,
+        reason = fighting() and "IN_COMBAT" or nil,
+        onClick = function()
+            if fighting() then return end
+            ask("RequestSync")
+        end,
+    }
+end
+
+local function stateModel(status, hidden)
+    if status == "none" then
+        -- The lane first: a client with no task lane has no list to come, whether or
+        -- not a desktop app writes this install, so neither sentence below may be said.
+        if not laneAvailable() then
+            return { titleResolver = TEXT.titleNoLane, becauseResolver = TEXT.noneNoLane }
+        end
+        if standalone() then
+            return { titleResolver = TEXT.titleStandalone, becauseResolver = TEXT.noneStandalone }
+        end
+        return { titleResolver = TEXT.titleNone, becauseResolver = TEXT.none,
+            nextResolver = TEXT.noneNext, action = reloadAction() }
+    elseif status == "expired" then
+        local state = ask("WorkflowPlanState") or {}
+        local at = tonumber(state.expiresAt)
+        return {
+            titleResolver = TEXT.titleExpired,
+            becauseResolver = function()
+                local stamp = stampText(at)
+                if stamp ~= nil then return expiredAtText(stamp) end
+                return TEXT.expired()
+            end,
+            nextResolver = TEXT.expiredNext, action = reloadAction(),
+        }
+    elseif status == "clockless" then
+        return { titleResolver = TEXT.titleNoClock, becauseResolver = TEXT.noClock }
+    end
+    return { titleResolver = TEXT.titleEmpty, becauseResolver = TEXT.empty,
+        nextResolver = hidden and function() return hidden end or nil }
+end
+
+-- Lay the state out in the list's place, centred the way a list's own empty view is
+-- (UI.StateView's "center" placement): the state's block, then the line over the
+-- presses, then the presses, as one group about two fifths of the way down. The
+-- presses wrap to a second row where one row would leave the panel. Re-run when the
+-- panel's size moves (a sentence folds, a press re-fits).
+local function layoutEmpty()
+    local panel = view.empty
+    if panel == nil or panel.state == nil then return end
+    local stateView = panel.state
+    local pad = themeSpace("md", 8)
+    local sm = themeSpace("sm", 4)
+    local width = call(panel, "GetWidth")
+    local height = call(panel, "GetHeight")
+    if type(width) ~= "number" or width <= 2 * pad then width = nil end
+    if type(height) ~= "number" or height <= 0 then height = nil end
+    local blockW = UI.STATE_CENTER_MAX_WIDTH or 440
+    if width ~= nil and blockW > width - 2 * pad then blockW = width - 2 * pad end
+    -- The state's block first, at its own size: it folds its sentences at the block
+    -- width before it measures.
+    local okBlock, blockH = pcall(stateView.Layout, stateView)
+    blockH = okBlock and tonumber(blockH) or 0
+    local inset = stateView._inset or pad
+    local routes = panel.routes
+    local captionH, pressH, rows = 0, 0, {}
+    if routes ~= nil then
+        call(routes.caption, "SetTextWidth", blockW)
+        call(routes.caption, "SetWidth", blockW)
+        local measuredH = call(routes.caption, "ContentHeight")
+        captionH = (type(measuredH) == "number" and measuredH > 0) and measuredH
+            or UI.TextHeight(routes.caption, 16)
+        -- The presses, in rows that fit the panel.
+        local room = (width or blockW + 2 * pad) - 2 * pad
+        local row, rowW = {}, 0
+        for i = 1, #routes.presses do
+            local press = routes.presses[i]
+            local w = call(press, "FitWidth")
+            if type(w) ~= "number" then w = 140 end
+            call(press, "SetWidth", w)
+            local need = (#row > 0) and (rowW + sm + w) or w
+            if #row > 0 and need > room then
+                rows[#rows + 1] = { presses = row, width = rowW }
+                row, rowW = {}, 0
+                need = w
+            end
+            row[#row + 1] = { press = press, width = w }
+            rowW = need
+            local h = call(press, "GetHeight")
+            if type(h) == "number" and h > pressH then pressH = h end
+        end
+        if #row > 0 then rows[#rows + 1] = { presses = row, width = rowW } end
+        if pressH <= 0 then pressH = 22 end
+    end
+    local lg = themeSpace("lg", 12)
+    local routesH = 0
+    if #rows > 0 then routesH = lg + captionH + pad + #rows * pressH + (#rows - 1) * sm end
+    local total = blockH + routesH
+    local top = pad
+    if height ~= nil and height > total + 2 * pad then
+        top = math.max(pad, math.floor((height - total) * 0.4))
+    end
+    -- The view is exactly its block's height, inset on both sides, so its own centring
+    -- puts the block at its inset and the group's top is the one decided here.
+    call(stateView, "ClearAllPoints")
+    call(stateView, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -(top - inset))
+    call(stateView, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", 0, -(top - inset))
+    call(stateView, "SetHeight", math.max(blockH + 2 * inset, 1))
+    call(stateView, "Layout")
+    if routes == nil then return end
+    local y = top + blockH + lg
+    call(routes.caption, "ClearAllPoints")
+    call(routes.caption, "SetPoint", "TOP", panel, "TOP", 0, -y)
+    call(routes.caption, "SetJustifyH", "CENTER")
+    y = y + captionH + pad
+    for r = 1, #rows do
+        local entry = rows[r]
+        local x = -math.floor(entry.width / 2)
+        for i = 1, #entry.presses do
+            local item = entry.presses[i]
+            call(item.press, "ClearAllPoints")
+            call(item.press, "SetPoint", "TOPLEFT", panel, "TOP", x, -y)
+            x = x + item.width + sm
+        end
+        y = y + pressH + sm
+    end
+end
+
+-- Show the list, or the state in its place.
+local function showEmpty(model)
+    local panel = view.empty
+    view.emptyShown = model ~= nil
+    if view.list then call(view.list, model and "Hide" or "Show") end
+    if view.bar then call(view.bar, model and "Hide" or "Show") end
+    if panel == nil then return false end
+    if model == nil then
+        call(panel, "Hide")
+        return true
+    end
+    -- The Reload press's combat grey rides in the model (reloadAction's `reason`).
+    panel.state:Set("empty", model)
+    call(panel, "Show")
+    layoutEmpty()
+    return true
 end
 
 -- The rows this version could not show, in `/bbb tasks`'s own sentences, joined for
@@ -605,44 +1111,51 @@ local function hiddenText(state)
     return table.concat(lines, " · ")
 end
 
+local function paintBanner(hidden)
+    if view.banner == nil then return end
+    if hidden then
+        view.banner:SetResolver(function() return hidden end)
+        call(view.banner, "Show")
+    else
+        view.banner:Clear()
+        call(view.banner, "Hide")
+    end
+end
+
+local function paintMeta(count)
+    local header = view.header
+    if header == nil then return end
+    if count == nil then
+        header:SetMeta(nil)
+    else
+        header:SetMeta(function() return metaText(count) end)
+    end
+end
+
 local function paint()
     local container = view.container
     if container == nil or view.list == nil then return false end
     local state = ask("WorkflowPlanState") or {}
     local status = state.status
-    if status == "none" then
-        view.rows = {}
-        return pin("empty", { titleResolver = TEXT.titleNone, becauseResolver = TEXT.none,
-            nextResolver = NO_NEXT })
-    elseif status == "expired" then
-        view.rows = {}
-        return pin("empty", { titleResolver = TEXT.titleExpired,
-            becauseResolver = TEXT.expired, nextResolver = NO_NEXT })
-    elseif status == "clockless" then
-        view.rows = {}
-        return pin("empty", { titleResolver = TEXT.titleNoClock,
-            becauseResolver = TEXT.noClock, nextResolver = NO_NEXT })
+    local rows, hidden = {}, nil
+    if status ~= "none" and status ~= "expired" and status ~= "clockless" then
+        rows = readRows()
+        hidden = hiddenText(state)
     end
-    local rows = readRows()
     view.rows = rows
-    local hidden = hiddenText(state)
     if #rows == 0 then
-        return pin("empty", { becauseResolver = TEXT.empty,
-            nextResolver = hidden and function() return hidden end or nil })
+        paintMeta(nil)
+        paintOverview(nil)
+        -- The empty list's hidden-row lines are its next step, not a banner over it.
+        paintBanner(nil)
+        showEmpty(stateModel(status, hidden))
+        if view.stack then view.stack:Reflow() end
+        return true
     end
-    unpin()
-    if view.meta then
-        view.meta:SetResolver(function() return headerText(#rows) end)
-    end
-    if view.banner then
-        if hidden then
-            view.banner:SetResolver(function() return hidden end)
-            call(view.banner, "Show")
-        else
-            view.banner:Clear()
-            call(view.banner, "Hide")
-        end
-    end
+    showEmpty(nil)
+    paintMeta(#rows)
+    paintOverview(rows)
+    paintBanner(hidden)
     view.provider:Fill(rows)
     view.list:SetProvider(view.provider)
     view.list:Refresh()
@@ -723,7 +1236,7 @@ end
 --
 -- A row's state reads windows the player opens elsewhere — the auction house, the
 -- mailbox, the bank, a merchant, a profession — and combat. A list left saying
--- "queued" after the mailbox opened would send the player somewhere they already
+-- "Waiting" after the mailbox opened would send the player somewhere they already
 -- are, so each of these edges re-reads the verdicts: at once while the section is on
 -- screen, on its next showing otherwise. Through Collectors' fan-out, each in its
 -- own pcall, never a bare RegisterEvent (the shell's rule 5), and wired on first
@@ -766,7 +1279,15 @@ function BBB:TasksViewRefresh()
     return ok and painted == true
 end
 
-function BBB:OnTasksViewHostChanged()
+-- Collectors' fan-out hands each listener the event's name. The fight's two edges set
+-- and clear `view.fighting` BEFORE the repaint, because PLAYER_REGEN_DISABLED fires
+-- while InCombatLockdown still answers false.
+function BBB:OnTasksViewHostChanged(event)
+    if event == "PLAYER_REGEN_DISABLED" then
+        view.fighting = true
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        view.fighting = false
+    end
     invalidations = invalidations + 1
     if visible() then
         self:TasksViewRefresh()
@@ -781,20 +1302,76 @@ end
 --- The section's own container, for the frame walks and the harness.
 function BBB:TasksViewFrame() return view.container end
 
+--- Which of its own states the section shows: "empty" while a plan state stands in the
+--- list's place, nil while the list does. For the suite and the harness.
+function BBB:TasksViewState()
+    if view.container == nil then return nil end
+    return view.emptyShown and "empty" or nil
+end
+
 -- ── The build ───────────────────────────────────────────────────────────────
 --
--- One UI.Stack (spec section 3.2): the title row (24), the hidden-row banner (only
--- while there is something to say), the list taking the rest, and the action bar
--- (48) at the foot. Built once, on the section's first selection.
+-- One UI.Stack (spec section 3.2): the section header (UI.SectionHeader: the nav word,
+-- the task count, and the state split on its second row), the hidden-row banner (only
+-- while there is something to say), the list or the section's own state taking the
+-- rest, and the action bar (48) at the foot. Built once, on the section's first
+-- selection.
 
--- The meta line starts where the heading ends, so the two never share ink.
-local function placeMeta(titleRow)
-    local meta = view.meta
-    if meta == nil or titleRow == nil then return end
-    local left = UI.TextWidth(titleRow.heading, 0) + themeSpace("lg", 12)
-    call(meta, "ClearAllPoints")
-    call(meta, "SetPoint", "TOPLEFT", titleRow, "TOPLEFT", left, -4)
-    call(meta, "SetPoint", "TOPRIGHT", titleRow, "TOPRIGHT", 0, -4)
+local function buildEmpty(parent)
+    local panel = UI.Panel(parent, {
+        point = { { "TOPLEFT", parent, "TOPLEFT", 0, 0 },
+            { "BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0 } },
+    })
+    if panel == nil then return nil end
+    if type(UI.StateView) == "function" then
+        panel.state = UI.StateView(panel, {
+            placement = "center",
+            point = { { "TOPLEFT", panel, "TOPLEFT", 0, 0 },
+                { "TOPRIGHT", panel, "TOPRIGHT", 0, 0 } },
+            height = 96,
+        })
+    end
+    local routes = { presses = {} }
+    routes.caption = UI.TextBlock(panel, { maxLines = 3, font = "small", color = "text.mid",
+        justify = "CENTER" })
+    if routes.caption then routes.caption:SetResolver(TEXT.ownLists) end
+    for i = 1, #ROUTES do
+        local sectionId = ROUTES[i]
+        local press = UI.Button(panel, {
+            kind = "secondary", fit = true, minWidth = 120,
+            onClick = function() openSection(sectionId) end,
+        })
+        if press then
+            press:SetWords(function() return goToText(sectionId) end)
+            routes.presses[#routes.presses + 1] = press
+            -- A HANDLE per press, so the frame walk reaches each caption.
+            panel["route" .. i] = press
+        end
+    end
+    panel.routes = routes
+    panel.routeCaption = routes.caption
+    call(panel, "SetScript", "OnSizeChanged", function() layoutEmpty() end)
+    call(panel, "Hide")
+    return panel
+end
+
+local function buildOverview(header)
+    local strip = UI.Frame(header, { height = UI.SECTION_SUB_ROW or 22, width = 1 })
+    if strip == nil then return nil end
+    strip.badges = {}
+    for i = 1, #OVERVIEW do
+        local id = OVERVIEW[i]
+        local badge = UI.Badge(strip, { status = id, width = 60,
+            point = { "LEFT", strip, "LEFT", 0, 0 } })
+        if badge then
+            strip.badges[id] = badge
+            -- A HANDLE on the strip, so the frame walk reaches the badge's words.
+            strip[id] = badge
+            call(badge, "Hide")
+        end
+    end
+    call(strip, "Hide")
+    return strip
 end
 
 local function build(container, win)
@@ -812,23 +1389,16 @@ local function build(container, win)
     view.stack, container.stack = stack, stack
     local host = stack:Host()
 
-    local rowHeight = themeRow("nav", 24)
-    local titleRow = UI.Frame(host, { height = rowHeight })
-    container.titleRow = titleRow
-    if titleRow then
-        titleRow.heading = UI.Label(titleRow, {
-            font = "head", color = "text.hi",
-            point = { "LEFT", titleRow, "LEFT", 0, 0 },
+    if type(UI.SectionHeader) == "function" then
+        view.header = UI.SectionHeader(host, {
+            titleResolver = function() return sectionWord(SECTION_ID) end,
         })
-        if titleRow.heading then
-            titleRow.heading:SetResolver(function() return sectionWord(SECTION_ID) end)
+        container.header = view.header
+        if view.header then
+            view.strip = buildOverview(view.header)
+            view.header.overview = view.strip
+            stack:Add(view.header, { measure = true })
         end
-        view.meta = UI.TextBlock(titleRow, {
-            maxLines = 1, font = "small", color = "text.mid", justify = "RIGHT",
-        })
-        container.meta = view.meta
-        placeMeta(titleRow)
-        stack:Add(titleRow, { height = rowHeight })
     end
 
     view.banner = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
@@ -838,20 +1408,26 @@ local function build(container, win)
         stack:Add(view.banner, { measure = true })
     end
 
+    -- THE BODY is the stack's one fill child, and it holds two things pinned on all
+    -- four corners: the list, and the section's own state in its place (rule 6). One
+    -- is shown at a time, so the heading and the bar's slot never move between them.
+    local body = UI.Frame(host, { point = { "TOPLEFT", host, "TOPLEFT", 0, 0 } })
+    container.body = body
     view.provider = makeProvider()
     -- A list body wears the panel ground and a hard edge (spec section 1.3), so the
     -- table reads as one surface down to the action bar however few rows it holds.
-    -- The stack's fill slot hands the list its size (UI.List's SetListSize seam), and
-    -- a size handed over there supersedes whatever the list's own follow had armed.
-    view.list = UI.List(host, {
+    view.list = body and UI.List(body, {
         sectionId = SECTION_ID, selectionMode = "single",
-        bg = "bg.panel", border = "line.hard",
+        point = { { "TOPLEFT", body, "TOPLEFT", 0, 0 },
+            { "BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0 } },
         onSelectionChanged = function() paintBar() end,
         -- A double-click is the Go to press, for the row it lands on.
         onActivate = function(id) goTo(view.rows[id]) end,
-    })
+    }) or nil
     container.list = view.list
-    if view.list then stack:Add(view.list, { fill = true, min = 60 }) end
+    view.empty = body and buildEmpty(body) or nil
+    container.empty = view.empty
+    if body then stack:Add(body, { fill = true, min = 60 }) end
 
     view.bar = UI.ActionBar(host, {})
     container.bar = view.bar
@@ -886,10 +1462,12 @@ local function build(container, win)
         stack:Add(view.bar, { measure = true })
     end
 
-    -- A font that moved moves the heading's width, and the meta line starts after it.
+    -- A font that moved moves every measured width: the header re-lays itself, the
+    -- overview badges and the routes are sized again.
     function container:OnThemeChanged(kind)
         if kind ~= nil and kind ~= "scale" then return end
-        placeMeta(titleRow)
+        paintOverview(view.rows)
+        layoutEmpty()
         if view.stack then view.stack:Reflow() end
     end
     if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(container) end

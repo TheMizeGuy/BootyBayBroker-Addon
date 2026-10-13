@@ -2419,7 +2419,7 @@ end
 local REFUSAL_TEXT = {
     plan_stale = function()
         return label("MOVE_REFUSAL_PLAN_STALE",
-            "this plan is out of date; sync the helper and reload.")
+            "your task list is out of date; reload once the desktop app has fetched a new one.")
     end,
     schema_unsupported = function()
         return label("MOVE_REFUSAL_SCHEMA_UNSUPPORTED",
@@ -2431,7 +2431,7 @@ local REFUSAL_TEXT = {
     end,
     plan_inconsistent = function()
         return label("MOVE_REFUSAL_PLAN_INCONSISTENT",
-            "this plan moves the same item both ways; none of it will be run.")
+            "your task list moves the same item both ways; none of it will be run.")
     end,
     wrong_realm = function()
         return label("MOVE_REFUSAL_WRONG_REALM", "that move belongs to another realm.")

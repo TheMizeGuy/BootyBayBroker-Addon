@@ -193,15 +193,58 @@ local ROW_STATUS = { "ready", "short", "wrong-profession", "no-window", "blocked
 BBB.CRAFT_ROW_STATUS = ROW_STATUS
 
 local STATUS_TEXT = {
-    ready = function() return label("CRAFT_STATUS_READY", "ready") end,
-    elsewhere = function() return label("CRAFT_STATUS_ELSEWHERE", "game window") end,
+    ready = function() return label("CRAFT_STATUS_READY", "Ready") end,
+    elsewhere = function() return label("CRAFT_STATUS_ELSEWHERE", "Game window") end,
     ["wrong-profession"] = function()
-        return label("CRAFT_STATUS_WRONG_PROFESSION", "wrong profession")
+        return label("CRAFT_STATUS_WRONG_PROFESSION", "Wrong profession")
     end,
-    ["no-window"] = function() return label("CRAFT_STATUS_NO_WINDOW", "window closed") end,
-    blocked = function() return label("CRAFT_STATUS_BLOCKED", "blocked") end,
-    disabled = function() return label("CRAFT_STATUS_DISABLED", "disabled") end,
-    done = function() return label("CRAFT_STATUS_DONE", "done") end,
+    ["no-window"] = function() return label("CRAFT_STATUS_NO_WINDOW", "Window closed") end,
+    blocked = function() return label("CRAFT_STATUS_BLOCKED", "Blocked") end,
+    disabled = function() return label("CRAFT_STATUS_DISABLED", "Disabled") end,
+    done = function() return label("CRAFT_STATUS_DONE", "Done") end,
+    -- WHY A BLOCKED ROW IS BLOCKED, in the Status cell itself (crafting-1): a column of
+    -- bare "blocked" told the player nothing until they selected each row, and the
+    -- banner above said only how many. One short word per refusal the choke (or the
+    -- player's own queue) can name, keyed by the wire's word; a word not named here
+    -- keeps "blocked", and the pane under a selected row still says the whole sentence.
+    -- A table under the status table rather than a local: this file's main chunk is at
+    -- Lua's 200-local ceiling.
+    why = {
+        wrong_character = function()
+            return label("CRAFT_STATUS_OTHER_CHARACTER", "Other character")
+        end,
+        wrong_realm = function() return label("CRAFT_STATUS_OTHER_REALM", "Other realm") end,
+        adapter_disabled = function()
+            return label("CRAFT_STATUS_SWITCHED_OFF", "Switched off")
+        end,
+        adapter_unsupported = function()
+            return label("CRAFT_STATUS_UNCONFIRMED", "Not confirmed")
+        end,
+        latched = function() return label("CRAFT_STATUS_REFUSED", "Game refused") end,
+        client_refused = function() return label("CRAFT_STATUS_REFUSED", "Game refused") end,
+        plan_stale = function() return label("CRAFT_STATUS_STALE", "List out of date") end,
+        wrong_generation = function()
+            return label("CRAFT_STATUS_STALE", "List out of date")
+        end,
+        schema_unsupported = function()
+            return label("CRAFT_STATUS_UNREADABLE", "Unreadable")
+        end,
+        validation_failed = function()
+            return label("CRAFT_STATUS_UNREADABLE", "Unreadable")
+        end,
+        in_combat = function() return label("CRAFT_STATUS_IN_COMBAT", "In combat") end,
+        not_listed = function() return label("CRAFT_STATUS_NOT_LISTED", "Not listed") end,
+    },
+    -- The badge tone each row status wears, glyph and hue (owner decision 4: never hue
+    -- alone): a row one press can start is `ok`, one held by something the player fixes
+    -- in the bags or on the wire is `warn`, one waiting on a window the player opens is
+    -- `info` (the shared vocabulary's "waiting"), and one this lane never presses is
+    -- `muted`.
+    tone = {
+        ready = "ok", done = "ok", short = "warn", blocked = "warn",
+        ["wrong-profession"] = "info", ["no-window"] = "info",
+        elsewhere = "muted", disabled = "muted",
+    },
 }
 
 --- The word a row's Status cell renders. `short` takes the count of reagents this
@@ -209,11 +252,29 @@ local STATUS_TEXT = {
 --- on and the number is already computed for the Have-mats cell.
 function BBB:CraftRowStatusText(status, short)
     if status == "short" then
-        return BBB.FormatLabel("CRAFT_STATUS_SHORT", "short %d", tonumber(short) or 0)
+        return BBB.FormatLabel("CRAFT_STATUS_SHORT", "Short %d", tonumber(short) or 0)
     end
     local entry = type(status) == "string" and STATUS_TEXT[status] or nil
-    if not entry then return nil end
+    if type(entry) ~= "function" then return nil end
     return entry()
+end
+
+--- The short word naming why a blocked row cannot start, for its Status cell: the
+--- refusal the choke named (or the queue's own: a recipe the game has not listed, a
+--- task for another character), else "blocked".
+function BBB:CraftBlockedWord(row)
+    local code = type(row) == "table" and (row.why or row.reason) or nil
+    local entry = type(code) == "string" and STATUS_TEXT.why[code] or nil
+    if entry then return entry() end
+    return self:CraftRowStatusText("blocked")
+end
+
+--- The badge tone (a theme state) a queue or gather row's Status cell wears.
+function BBB:CraftStatusTone(row)
+    if type(row) ~= "table" then return "muted" end
+    -- A task the bags cover part of reads "ready 2/3", and one press can start it.
+    if row.status == "short" and (tonumber(row.covered) or 0) >= 1 then return "ok" end
+    return STATUS_TEXT.tone[row.status] or "muted"
 end
 
 --- The Status cell of one queue row. The row's own word, except over a row the bags
@@ -230,9 +291,10 @@ function BBB:CraftQueueStatusText(row)
         local queued = tonumber(row.remaining) or 0
         local covered = tonumber(row.covered) or 0
         if covered >= 1 and covered < queued then
-            return BBB.FormatLabel("CRAFT_STATUS_READY_PART", "ready %d/%d", covered, queued)
+            return BBB.FormatLabel("CRAFT_STATUS_READY_PART", "Ready %d/%d", covered, queued)
         end
     end
+    if row.status == "blocked" then return self:CraftBlockedWord(row) end
     return self:CraftRowStatusText(row.status, row.short)
 end
 
@@ -601,12 +663,19 @@ local MONEY_FIELDS = {
     { key = "marginCopper", label = "margin", signed = true },
 }
 
+-- THE OWN ROW'S NOUNS, PER ITEM (crafting-6). A task's pane said "Cost / Revenue /
+-- Margin" where the player's own row for the same recipe, in the same pane, says "Cost
+-- of one craft / Sells for / Profit per craft". The task's leaves are per output ITEM
+-- (spec 05 section 6.4: unitCost = totalReagentCost / resultQtyPerCraft), so they keep
+-- that unit and say it — "each" — rather than borrowing the per-craft labels, which
+-- would mislabel every recipe that makes more than one. The cut's label is the own
+-- row's own ("AH cut · 5%", `BBB:CraftCutRateLabel`).
 local FIELD_TEXT = {
-    cost = function() return label("CRAFT_FIELD_COST", "Cost") end,
-    revenue = function() return label("CRAFT_FIELD_REVENUE", "Revenue") end,
+    cost = function() return label("CRAFT_FIELD_COST", "Cost each") end,
+    revenue = function() return label("CRAFT_FIELD_REVENUE", "Sells for each") end,
     cut = function() return label("CRAFT_FIELD_CUT", "AH cut") end,
-    margin = function() return label("CRAFT_FIELD_MARGIN", "Margin") end,
-    loss = function() return label("CRAFT_FIELD_MARGIN_LOSS", "Margin (loss)") end,
+    margin = function() return label("CRAFT_FIELD_MARGIN", "Profit each") end,
+    loss = function() return label("CRAFT_FIELD_MARGIN_LOSS", "Loss each") end,
 }
 
 --- The legend entry a money leaf's `source` index resolves to, or nil.
@@ -633,13 +702,18 @@ function BBB:CraftMoneyLine(action, key)
     if type(leaf.copper) ~= "number" then return nil end
     local entry = legendEntry(action, leaf)
     if entry == nil then return nil end
-    local age = "?"
-    if callable(self.ScanAgeText) then
-        local ok, text = pcall(self.ScanAgeText, self, entry.asOf)
-        if ok and type(text) == "string" then age = text end
+    -- The source in the player's words and its age in the one shared form, through the
+    -- one source-name map (`BBB:SourceAttributionText`): "literal" — the wire's reserved
+    -- name for a figure the rule itself spelled out — reads "your price", "dbmarket"
+    -- reads "market value", and a custom source the player named passes as typed (the
+    -- pane draws it through the sanitized setter).
+    local source
+    if callable(self.SourceAttributionText) then
+        local ok, text = pcall(self.SourceAttributionText, self, entry.name, entry.asOf)
+        if ok and type(text) == "string" then source = text end
     end
-    return leaf.copper, BBB.FormatLabel("CRAFT_MONEY_SOURCE", "%s · %s", entry.name, age),
-        leaf.copper < 0
+    if source == nil then return nil end
+    return leaf.copper, source, leaf.copper < 0
 end
 
 --- The cut row's own LABEL, carrying the rate the cut was derived at.
@@ -655,8 +729,7 @@ function BBB:CraftCutLabel(action)
     if type(action) ~= "table" then return base end
     local bps = tonumber(action.cutRateBps)
     if bps == nil then return base end
-    return BBB.FormatLabel("CRAFT_FIELD_CUT_RATE", "AH cut · %s%% of revenue",
-        ("%.4g"):format(bps / 100))
+    return self:CraftCutRateLabel(bps)
 end
 
 -- ── The section's frames ────────────────────────────────────────────────────
@@ -665,7 +738,26 @@ end
 -- is what makes the whole tree visible to the derived frame walk every price
 -- fence in this program runs: a section that kept its regions only in a closure
 -- would be invisible to the fence that is meant to read it.
-local view = { reveal = {} }
+-- `empty` holds what each tab's empty list says this paint, and `emptyModels` the
+-- model each list was built with (the empty-state section below).
+local view = { reveal = {}, empty = {}, emptyModels = {},
+    -- Each tab's empty title, and the press an empty queue (or Materials list) offers.
+    emptyTitle = {
+        queue = function() return label("CRAFT_QUEUE_EMPTY_TITLE", "Your queue is empty") end,
+        recipes = function() return label("CRAFT_BOM_EMPTY_TITLE", "No recipes yet") end,
+        materials = function()
+            return label("CRAFT_NEEDS_EMPTY_TITLE", "No materials yet")
+        end,
+        gather = function() return label("CRAFT_GATHER_EMPTY_TITLE", "Nothing to gather") end,
+    },
+    showRecipes = {
+        captionResolver = function() return label("CRAFT_SHOW_RECIPES", "Show recipes") end,
+        onClick = function() BBB:SelectCraftingTab("recipes") end,
+    },
+}
+
+-- The Recipes tab's profession chooser (its functions are with the layout, below).
+local chooser = { line = nil, lines = {}, shown = false, WIDTH = 150, ALL = "*" }
 
 -- Whether the section is on screen. The shell deactivates a section only when
 -- another is selected, so the two paths that repaint it without a click — a settled
@@ -692,6 +784,51 @@ function BBB:AnnounceCraftingBadge()
     if okShown and shown == true then pcall(UI.RefreshSectionBadge, SECTION_ID) end
 end
 
+--- The "next" mark over a row's status word: the row Craft next acts on while nothing
+--- is selected ("next · ready 2/5").
+function BBB:CraftNextStatusText(word)
+    return BBB.FormatLabel("CRAFT_STATUS_NEXT", "Next · %s", word)
+end
+
+--- The width a Status cell needs for its mark and the widest of `words`, or nil where
+--- nothing can be measured (no word, or the section's probe is not built yet). The
+--- words are the ones THIS fill wrote, so a column takes what the rows on screen need
+--- and nothing for a word no row says: at the window's opening size the queue's recipe
+--- column stands four units over its floor, and a column sized for the widest word it
+--- could ever say ("rechazada por el juego") cost the Spanish client its Profit column
+--- at the default text scale.
+---
+--- MEASURED IN THE BADGE'S OWN FACE, on a hidden probe: UI.Badge draws its word one
+--- type step under the body, after a mark in a slot of its own. The list's own
+--- measure for a badge column (`sample`) reads the word in the body face, which is
+--- fifteen units too many at a 1.4x text scale — the units that cut "Flask of
+--- Alchemical Chaos" in the recipe column beside it.
+function BBB:CraftBadgeWidth(words)
+    local probe = view.badgeProbe
+    if type(words) ~= "table" or probe == nil or not callable(UI.TextWidth) then return nil end
+    local most = 0
+    for index = 1, #words do
+        local text = words[index]
+        if type(text) == "string" and text ~= "" then
+            probe:SetUntrusted(text)
+            local width = UI.TextWidth(probe, 0)
+            if width > most then most = width end
+        end
+    end
+    probe:Clear()
+    if most <= 0 then return nil end
+    -- The mark's slot and the gap after it (UI.Badge's own two), then the word, to
+    -- the next whole unit. No slack on top: the badge does not bound its word, so
+    -- nothing here can cut a glyph, and two spare units are two the recipe's name
+    -- beside it has to give up ("Flask of Alchemical Chaos" missed by 0.9).
+    local gap, theme = 2, UI.Theme
+    if type(theme) == "table" and callable(theme.space) then
+        local ok, step = pcall(theme.space, "xs")
+        if ok and type(step) == "number" then gap = step end
+    end
+    return math.ceil((tonumber(UI.BADGE_GLYPH_SLOT) or 12) + gap + most)
+end
+
 -- The columns the queue carries. Header ids come from the widget catalog's shared
 -- vocabulary (`UI.ColumnLabel`) where one exists: one Status column reads "Status" in
 -- every section, in every language. The ones this file names itself are Age, Queued
@@ -715,7 +852,9 @@ end
 --
 -- A FIGURE NEVER STANDS WITHOUT ITS SOURCE AND AGE (owner 2026-09-25): the Age column
 -- shares the Profit column's priority and sits BEFORE it, so when the width runs out
--- the list gives up the profit first and the age with it — never the age alone. It
+-- the list gives up the profit first and the age with it — never the age alone. It is
+-- drawn in text.mid on every tab (crafting-10): the same phrase repeated down a column
+-- at the recipe's weight read before the figures it qualifies. It
 -- sits with the words, after the recipe and its origin, as the Recipes tab's does:
 -- between the right-aligned counters it read as one phrase ("1/1 delivered"). Narrow,
 -- the list gives up the origin first (a task-list row is the one with no profit, and
@@ -733,14 +872,23 @@ local COLUMNS = {
         sortable = true },
     { key = "origin", titleId = "FROM", width = 76, cell = "text", priority = 6 },
     { key = "age", titleKey = "CRAFT_COL_AGE", titleFallback = "Age", width = 116,
-        cell = "text", priority = 4 },
+        cell = "text", priority = 4, color = "text.mid" },
     { key = "make", titleKey = "CRAFT_COL_QUEUED", titleFallback = "Queued", width = 56,
         cell = "num", justify = "RIGHT", priority = 3 },
     { key = "mats", titleId = "HAVE_MATS", width = 92, cell = "text", justify = "RIGHT",
         priority = 2 },
     { key = "profit", titleKey = "CRAFT_COL_PROFIT", titleFallback = "Profit",
         cell = "money", priority = 4 },
-    { key = "status", titleId = "STATUS", width = 130, cell = "text", justify = "RIGHT" },
+    -- A BADGE (crafting-1): the glyph and its hue say ready, held or waiting at a glance
+    -- and the word says which (a blocked row names why), the shape every other task
+    -- list's Status column has. Led, so its left-aligned caption does not run on from
+    -- the right-aligned "Have mats" before it. 122 IS ITS FLOOR, not its width: the
+    -- lead and the badge then take the 130 the word took, so a column of short words
+    -- costs the Profit column nothing at the window's opening size, and a fill whose
+    -- widest word needs more gets a wider column (`BBB:CraftListColumns`). At 122
+    -- flat, "nächstes · bereit 2/5" ran past the list's edge at a 1.4x text scale and
+    -- lost its last digit.
+    { key = "status", titleId = "STATUS", width = 122, cell = "badge", lead = true },
 }
 
 -- The column headers this file names itself, spelled at a resolver so the locale
@@ -772,8 +920,8 @@ COLUMNS.figureKeys = { age = true, profit = true }
 
 -- ── The columns one paint shows ─────────────────────────────────────────────
 --
--- A declared column set fitted what a paint drew in two ways, and both are decided
--- here, once per paint (a list only re-lays when the set it is handed changes):
+-- A declared column set fitted what a paint drew in three ways, all decided here,
+-- once per paint (a list only re-lays when the set it is handed changes):
 --
 --   * A PAINT THAT DREW NO FIGURE LEAVES ITS FIGURE COLUMNS OUT (the set's
 --     `figureKeys`). The Age and Profit columns sat empty — 212 units of the queue —
@@ -791,18 +939,33 @@ COLUMNS.figureKeys = { age = true, profit = true }
 --     on screen, where its 150 cut "short 3 × Mycobloom, 1 × Crystal Vial". Beside
 --     the figures that room is theirs, and a wider sentence is the column the list
 --     drops first, so it went off screen where its 150 had stood (RV-CRAFT-03).
+--   * A BADGE COLUMN IS AS WIDE AS ITS WIDEST WORD NEEDS, never under its declared
+--     width and never over twice it: `badge` is what the fill measured for the Status
+--     words it wrote (`BBB:CraftBadgeWidth`), or nil.
+--   * THE NAME BEFORE THE SENTENCE (production-8). What a widened age or sentence
+--     column took past its declared width is the first room the flex column (the
+--     recipe or item name) gets back: where the widening covers it, the flex column's
+--     floor rises to the widest name the paint wrote, and the widened column may
+--     shrink by the same amount (its `minWidth`), which UI.List does before it cuts a
+--     name or drops a column. "Enchant Ring - Devotion of Mastery" was cut by three
+--     units beside a Because column 54 over its declared width. Where every name
+--     already fits, the list lays exactly what it laid before; the widening gives back
+--     no more than it took, so no column drops for it that did not drop before.
 --
 -- `cache` is the provider's row cache, `count` its row count. Answers the set to hand
--- the list: the declared one itself where nothing changes.
-function BBB:CraftListColumns(columns, figures, cache, count)
+-- the list: the declared one itself where nothing changes. A text scale that changes
+-- under an open section repaints it (`view.themeListener`), so the fitted widths
+-- follow the new face.
+function BBB:CraftListColumns(columns, figures, cache, count, badge)
     local drop = type(columns.figureKeys) == "table" and columns.figureKeys or {}
     local fit = type(columns.fitKeys) == "table" and columns.fitKeys or { age = true }
     local fitBare = not figures and type(columns.fitBareKeys) == "table"
         and columns.fitBareKeys or {}
     local probe = view.ageProbe
     -- The widest string this paint wrote in one column, measured once per distinct
-    -- string; 0 where nothing can measure.
-    local function widest(key)
+    -- string; 0 where nothing can measure. With `enough`, it stops at the first string
+    -- that wide: past it the answer changes nothing.
+    local function widest(key, enough)
         if probe == nil or not callable(UI.TextWidth) or cache == nil then return 0 end
         local most, measured = 0, {}
         for index = 1, tonumber(count) or 0 do
@@ -812,11 +975,15 @@ function BBB:CraftListColumns(columns, figures, cache, count)
                 probe:SetUntrusted(text)
                 local width = UI.TextWidth(probe, 0)
                 if width > most then most = width end
+                if enough ~= nil and most >= enough then break end
             end
         end
         probe:Clear()
         return most
     end
+    -- What the age and sentence columns took past their declared widths: each one's
+    -- place in `out` and its extra (see THE NAME BEFORE THE SENTENCE above).
+    local widened, extra = {}, 0
     local out, changed = {}, false
     for index = 1, #columns do
         local column = columns[index]
@@ -824,7 +991,17 @@ function BBB:CraftListColumns(columns, figures, cache, count)
             changed = true
         else
             local declared = tonumber(column.width) or 0
-            if (fit[column.key] or fitBare[column.key]) and declared > 0 then
+            if column.cell == "badge" and declared > 0 then
+                local need = tonumber(badge) or 0
+                if need > 2 * declared then need = 2 * declared end
+                if need > declared then
+                    local wider = {}
+                    for key, value in pairs(column) do wider[key] = value end
+                    wider.width = need
+                    column = wider
+                    changed = true
+                end
+            elseif (fit[column.key] or fitBare[column.key]) and declared > 0 then
                 -- A few units over the measured string, so a rounding step in the
                 -- client's own measure never cuts the last glyph; never more than twice
                 -- the declared width, past which the cell cuts its sentence as it did.
@@ -836,19 +1013,52 @@ function BBB:CraftListColumns(columns, figures, cache, count)
                     wider.width = need
                     column = wider
                     changed = true
+                    widened[#widened + 1] = { at = #out + 1, extra = need - declared }
+                    extra = extra + need - declared
                 end
             end
             out[#out + 1] = column
         end
     end
     if not changed then return columns end
+    -- The name before the sentence: where what the widening took covers the whole
+    -- rise, the flex column's floor rises to its widest name and the widened columns
+    -- may give that much back (the rightmost first), so UI.List takes the room from
+    -- them before it cuts the name. The list lays the name its floor plus whatever
+    -- spare the row has, so the widening gives back only what that spare leaves short.
+    -- A rise the widening cannot cover is not made: on a row with little spare it
+    -- would drop a column, and on a 1.4x client it traded one cut name for an age cut
+    -- on every row. One unit over the measure, not the sentence's four: the two share
+    -- what the row has, and both fitted where four did not.
+    local flexAt = nil
+    for index = 1, #out do
+        if out[index].flex and flexAt == nil then flexAt = index end
+    end
+    if flexAt ~= nil and extra > 0 then
+        local flex = out[flexAt]
+        local floor = tonumber(flex.minWidth) or tonumber(flex.min) or 0
+        local raise = math.ceil(widest(flex.key, floor + extra)) + 1 - floor
+        if raise > extra then raise = 0 end
+        if raise > 0 then
+            local named = {}
+            for key, value in pairs(flex) do named[key] = value end
+            named.minWidth = floor + raise
+            out[flexAt] = named
+            for index = #widened, 1, -1 do
+                local entry = widened[index]
+                local give = math.min(entry.extra, raise)
+                out[entry.at].minWidth = out[entry.at].width - give
+                raise = raise - give
+            end
+        end
+    end
     return out
 end
 
 -- The origin word a queue row carries: the player's own, or the task list's.
 local ORIGIN_TEXT = {
-    ["local"] = function() return label("CRAFT_ORIGIN_LOCAL", "yours") end,
-    plan = function() return label("CRAFT_ORIGIN_PLAN", "task list") end,
+    ["local"] = function() return label("CRAFT_ORIGIN_LOCAL", "Yours") end,
+    plan = function() return label("CRAFT_ORIGIN_PLAN", "Task list") end,
 }
 
 --- The word a queue row's From cell renders.
@@ -1011,6 +1221,9 @@ local function rowRecord(self, task, carried, open, openChild)
     if not waitingOn and reason == "adapter_unsupported" and callable(self.CraftLatched) then
         local ok, latched = pcall(self.CraftLatched, self)
         waitingOn = ok and latched == true
+        -- The Status word names the latch rather than "not confirmed": the game itself
+        -- refused a craft call this session.
+        if waitingOn then row.why = "latched" end
     end
     if row.blocked and source ~= nil and waitingOn then
         local mine = false
@@ -1024,6 +1237,10 @@ local function rowRecord(self, task, carried, open, openChild)
             mine = ok and name == task.assignedCharacter
         end
         row.waiting = mine
+        -- The choke answered with its window gate before its scope gate, so the word it
+        -- named ("open the profession window") is not why this row waits: it is another
+        -- character's (or realm's) task, and the Status cell says that.
+        if not mine then row.why = "wrong_character" end
     end
     row.origin = "plan"
     -- The row's own status word, decided here so the cell, the sort and the
@@ -1129,31 +1346,53 @@ function BBB:CraftQueueState(rows)
     -- first. Spec 07's own section ordering makes the same call for `frame-not-open`.
     if openProfession() == nil then return "window-closed", nil, total end
     if not familyVerified(self) then return "not-verified", nil, total end
-    local blocked = 0
+    -- The one reason every blocked task shares, if they share one: the banner then
+    -- says it, so a list of "other character" rows is not explained only by a count.
+    -- Compared against the FIRST blocked row's word, a missing one included: a row
+    -- with no word followed by rows that share one is a mixed list in either order.
+    local blocked, first, seen, mixed = 0, nil, false, false
     for i = 1, total do
-        if rows[i].blocked then blocked = blocked + 1 end
+        if rows[i].blocked then
+            blocked = blocked + 1
+            local word = rows[i].why or rows[i].reason
+            if not seen then
+                first, seen = word, true
+            elseif first ~= word then
+                mixed = true
+            end
+        end
     end
-    if blocked > 0 then return "blocked", blocked, total end
+    if blocked > 0 then return "blocked", blocked, total, (not mixed) and first or nil end
     return "ready", nil, total
 end
 
---- The sentence a state renders into the section's banner.
-function BBB:CraftStateText(state, detail, total)
+--- The sentence a state renders into the section's banner. `why` is the refusal every
+--- blocked task shares (`CraftQueueState`'s fourth answer), or nil.
+function BBB:CraftStateText(state, detail, total, why)
     if state == "no-plan" then
         return label("CRAFT_STATE_NO_PLAN",
-            "no task list is loaded — sync the desktop app and reload.")
+            "No task list is loaded. Reload once the desktop app has fetched one.")
     elseif state == "no-tasks" then
-        return label("CRAFT_STATE_NO_TASKS", "your task list has no crafts.")
+        return label("CRAFT_STATE_NO_TASKS", "Your task list has no crafts.")
     elseif state == "adapter-off" then
         return label("CRAFT_STATE_ADAPTER_OFF",
-            "crafting is switched off in the addon.")
+            "Crafting is switched off in the addon.")
     elseif state == "not-verified" then
         return label("CRAFT_STATE_NOT_VERIFIED",
-            "crafting is not confirmed on this game version yet.")
+            "Crafting is not confirmed on this version of WoW yet.")
     elseif state == "window-closed" then
         return label("CRAFT_STATE_WINDOW_CLOSED",
-            "open a profession window — the addon only sees what the game has shown it.")
+            "Open a profession window to craft from this list.")
     elseif state == "blocked" then
+        -- The latch's own sentence is the adapter's for `adapter_unsupported`.
+        local reason = type(why) == "string"
+            and self:CraftBlockedText(why == "latched" and "adapter_unsupported" or why)
+            or nil
+        if reason ~= nil then
+            return BBB.FormatLabel("CRAFT_STATE_BLOCKED_BECAUSE",
+                "%d of %d cannot start yet: %s", tonumber(detail) or 0,
+                tonumber(total) or 0, reason)
+        end
         return BBB.FormatLabel("CRAFT_STATE_BLOCKED", "%d of %d cannot start yet.",
             tonumber(detail) or 0, tonumber(total) or 0)
     elseif state == "ready" then
@@ -1330,6 +1569,8 @@ local function makeProvider(self)
         rows = {},
         index = {},
         money = {},
+        tones = {},
+        words = {},
     }
 
     function provider:count() return #self.index end
@@ -1349,6 +1590,12 @@ local function makeProvider(self)
                     cell:SetNumber(cache:Get(id, key))
                 elseif COLUMNS[c].cell == "money" then
                     bindMoney(cell, self.money[id])
+                elseif COLUMNS[c].cell == "badge" then
+                    -- The tone and the word's resolver built at the fill: a bind that
+                    -- formats nothing. A resolver, because the word is the addon's own
+                    -- (a locale string and a count), never text off disk.
+                    cell:SetState(self.tones[id] or "muted")
+                    if cell.text then cell.text:SetResolver(self.words[id]) end
                 else
                     cell:SetUntrusted(cache:Get(id, key))
                 end
@@ -1412,11 +1659,25 @@ local function makeProvider(self)
         -- A fresh table per data change (never per bind): a figure a smaller fill no
         -- longer has must not be bound from the last one.
         self.money = {}
+        self.tones, self.words = {}, {}
         local cache = self.cache
         cache:InvalidateAll()
         local figures = false
+        -- Each distinct Status word this fill writes, once: the column is sized from
+        -- the widest (`BBB:CraftBadgeWidth`).
+        local said = {}
         for i = 1, #self.rows do
             local row = self.rows[i]
+            self.tones[i] = owner:CraftStatusTone(row)
+            local word = owner:CraftQueueStatusText(row)
+            if self.nextKey ~= nil and row.key == self.nextKey then
+                word = owner:CraftNextStatusText(word)
+            end
+            self.words[i] = function() return word end
+            if word ~= nil and not said[word] then
+                said[word] = true
+                said[#said + 1] = word
+            end
             memo(cache, i, "recipe", owner:CraftRecipeName(row))
             -- What is still QUEUED: a local row's count, a plan task's own qty.
             memo(cache, i, "make", COUNT_SORT.counts.make(row))
@@ -1437,7 +1698,8 @@ local function makeProvider(self)
             self.index[i] = i
         end
         for i = #self.rows + 1, #self.index do self.index[i] = nil end
-        self.columns = owner:CraftListColumns(COLUMNS, figures, cache, #self.rows)
+        self.columns = owner:CraftListColumns(COLUMNS, figures, cache, #self.rows,
+            owner:CraftBadgeWidth(said))
         return true
     end
 
@@ -1499,6 +1761,19 @@ function PANE.tone(region, state)
     if r ~= nil then pcall(region.SetTextColor, region, r, g, b) end
 end
 
+-- A detail pane's title is the selected row's name in text.hi; with nothing selected
+-- it is the prompt saying what selecting does, in text.mid, a hint rather than a
+-- heading (crafting-3: "select a recipe" sat in the heading's weight).
+function PANE.prompt(region, prompting)
+    local theme = UI.Theme
+    if type(region) ~= "table" or not callable(region.SetTextColor)
+        or type(theme) ~= "table" or not callable(theme.color) then
+        return
+    end
+    local ok, r, g, b = pcall(theme.color, prompting and "text.mid" or "text.hi")
+    if ok and r ~= nil then pcall(region.SetTextColor, region, r, g, b) end
+end
+
 -- THE PANE IS ONE MEASURED STACK (spec 2026-09-22 section 3.6): the title, the four
 -- money rows, the reagents in columns, and the reason sentence, each taking the
 -- height it needs and a cleared one taking none. So the pane is exactly as tall as
@@ -1530,8 +1805,8 @@ local function pinAcross(frame, parent, height)
 end
 
 -- The money column: the measured worst case the table form holds (UI.MoneyColumnWidth,
--- spec section 2.3) plus the two spaces the LINE form this pane renders carries
--- between its three denominations, and never under the 120 it always had.
+-- spec section 2.3) plus a little room before the words that follow, and never under
+-- the 120 it always had.
 local function paneValueWidth()
     local width = 120
     if callable(UI.MoneyColumnWidth) then
@@ -1556,8 +1831,10 @@ local function figureLine(host, height, nameWidth)
         font = height > PANE.REAGENT_HEIGHT and "body" or "small", color = "text.mid",
         width = nameWidth, point = { "LEFT", line, "LEFT", 0, 0 },
     })
+    -- TABLE money (R6): the figures stack in a column, so their coins line up and they
+    -- are spelled as the list above spells them ("88s 00c", never "88s 0c").
     row.value = UI.MoneyText(line, {
-        width = valueWidth,
+        mode = "table", width = valueWidth,
         point = { "LEFT", line, "LEFT", nameWidth + PANE.COLUMN_GAP, 0 },
     })
     row.source = UI.Label(line, {
@@ -1679,7 +1956,7 @@ local function buildPane(parent)
             point = { "LEFT", line, "LEFT", 0, 0 },
         })
         row.value = UI.MoneyText(line, {
-            width = valueWidth,
+            mode = "table", width = valueWidth,
             point = { "LEFT", line, "LEFT", PANE.NAME_WIDTH + PANE.COLUMN_GAP, 0 },
         })
         -- The attribution runs from the figure to the pane's edge: "literal · 10m
@@ -1742,31 +2019,25 @@ local function buildPane(parent)
         font = "body", color = "text.mid", width = PANE.NAME_WIDTH,
         point = { "LEFT", queuedRow, "LEFT", 0, 0 },
     })
-    local left = PANE.NAME_WIDTH + PANE.COLUMN_GAP
     -- One less or one more of the row's queued crafts, never under one: taking a row
-    -- off the queue is the bar's Remove, said as such.
-    local function stepQueued(delta)
-        local key = panel._queuedKey
-        if key == nil or not callable(BBB.CraftQueueSet) then return end
-        local qty = (tonumber(BBB:CraftQueueQty(key)) or 0) + delta
-        if qty >= 1 then BBB:CraftQueueSet(key, qty) end
-        view.clearArmed = nil
-        BBB:RefreshCraftingSection()
+    -- off the queue is the bar's Remove, said as such. The kit's stepper (its ends grey
+    -- at their limits, its box takes a typed count), its right edge on the figures'
+    -- column above, so the count lines up with the numbers it qualifies.
+    local valueRight = PANE.NAME_WIDTH + PANE.COLUMN_GAP + paneValueWidth()
+    panel.queued = UI.Stepper(queuedRow, {
+        min = 1, max = tonumber(BBB.CRAFT_QUEUE_MAX_QTY) or 1000, value = 1, width = 96,
+        point = { "RIGHT", queuedRow, "LEFT", valueRight, 0 },
+        onChange = function(qty)
+            local key = panel._queuedKey
+            if key == nil or not callable(BBB.CraftQueueSet) then return end
+            BBB:CraftQueueSet(key, qty)
+            view.clearArmed = nil
+            BBB:RefreshCraftingSection()
+        end,
+    })
+    if panel.queued ~= nil then
+        panel.queuedDown, panel.queuedUp = panel.queued.minus, panel.queued.plus
     end
-    panel.queuedDown = UI.Button(queuedRow, {
-        width = 24, key = "CRAFT_BOM_QTY_LESS", fallback = "−",
-        point = { "LEFT", queuedRow, "LEFT", left, 0 },
-        onClick = function() stepQueued(-1) end,
-    })
-    panel.queued = UI.Value(queuedRow, {
-        width = 40, justify = "CENTER",
-        point = { "LEFT", queuedRow, "LEFT", left + 28, 0 },
-    })
-    panel.queuedUp = UI.Button(queuedRow, {
-        width = 24, key = "CRAFT_BOM_QTY_MORE", fallback = "+",
-        point = { "LEFT", queuedRow, "LEFT", left + 72, 0 },
-        onClick = function() stepQueued(1) end,
-    })
     stack:Add(queuedRow, { height = PANE.QUEUED_ROW_HEIGHT })
     setShown(queuedRow, false)
 
@@ -1818,7 +2089,9 @@ local function clearPaneRegions(panel)
     if panel.because then panel.because:SetUntrusted(nil) end
     panel._queuedKey = nil
     if panel.queuedLabel then panel.queuedLabel:SetUntrusted(nil) end
-    if panel.queued then panel.queued:SetNumber(nil) end
+    -- The stepper's box empties with the pane: a hidden region holding a count is a
+    -- count this surface is still rendering. Its next SetValue writes it back.
+    if panel.queued and panel.queued.box then panel.queued.box:SetContents("") end
     setShown(panel.queuedRow, false)
 end
 
@@ -1908,13 +2181,10 @@ local function paintPane(self, row)
     if panel.because then
         if row.coverageIncomplete then
             panel.because:SetUntrusted(label("CRAFT_COVERAGE_INCOMPLETE",
-                "some of these materials sit where we have not looked."))
-        elseif row.slotted then
-            panel.because:SetUntrusted(self:CraftPressText("slotted"))
-        elseif row.status == "elsewhere" then
-            panel.because:SetUntrusted(self:CraftPressText("elsewhere"))
-        elseif row.status == "wrong-profession" or row.status == "no-window" then
-            panel.because:SetUntrusted(self:CraftRowStatusText(row.status))
+                "Some of these materials may be stored where the addon cannot count them."))
+        -- Where the task is made elsewhere, or waits on a window, the bar under the
+        -- pane says so (its stand-down, or the press that will stop), and the Status
+        -- cell names it: the pane does not say it a second time (crafting-11).
         elseif row.status == "short" then
             -- The row's own Status cell, so the pane and the list say one thing about
             -- a task the bags cover part of ("ready 2/3").
@@ -2016,7 +2286,9 @@ do
         { key = "note", titleId = "BECAUSE", width = 160, cell = "text", priority = 3 },
         { key = "progress", titleId = "PROGRESS", width = 84, cell = "text",
             justify = "RIGHT" },
-        { key = "status", titleId = "STATUS", width = 90, cell = "text", justify = "RIGHT" },
+        -- A badge, as the queue's Status is (crafting-1): glyph, hue and the word;
+        -- 120 is its floor, and a wider word widens it as it does that column.
+        { key = "status", titleId = "STATUS", width = 120, cell = "badge", lead = true },
     }
     BBB.CRAFT_GATHER_COLUMNS = GATHER_COLUMNS
 
@@ -2030,7 +2302,7 @@ do
         MARK = function() return label("CRAFT_GATHER_MARK_DONE", "Mark done") end,
         CLEAR = function() return label("CRAFT_GATHER_MARK_UNDONE", "Clear tick") end,
         NONE = function()
-            return label("CRAFT_GATHER_NO_SELECTION", "select a row to tick it off.")
+            return label("CRAFT_GATHER_NO_SELECTION", "Select a row to tick it off.")
         end,
     }
 
@@ -2249,7 +2521,7 @@ do
             -- ways of saying one thing.
             return self:CraftStateText("no-plan")
         elseif state == "no-tasks" then
-            return label("CRAFT_GATHER_NO_TASKS", "your task list has nothing to gather.")
+            return label("CRAFT_GATHER_NO_TASKS", "Your task list has nothing to gather.")
         elseif state == "blocked" then
             return BBB.FormatLabel("CRAFT_GATHER_BLOCKED",
                 "%d of %d cannot be read in this version of WoW.",
@@ -2277,13 +2549,13 @@ do
     function BBB:CraftGatherStatusText(row)
         if type(row) ~= "table" then return nil end
         if row.status == "blocked" then
-            return self:CraftRowStatusText("blocked")
+            return self:CraftBlockedWord(row)
         elseif row.status == "done" then
-            return label("CRAFT_GATHER_STATUS_DONE", "done")
+            return label("CRAFT_GATHER_STATUS_DONE", "Done")
         end
         local short = (tonumber(row.need) or 0) - (tonumber(row.have) or 0)
         if short < 0 then short = 0 end
-        return BBB.FormatLabel("CRAFT_GATHER_STATUS_SHORT", "short %d", short)
+        return BBB.FormatLabel("CRAFT_GATHER_STATUS_SHORT", "Short %d", short)
     end
 
     --- The counter cell. The same `have / need` shape the queue's Have-mats column
@@ -2398,6 +2670,8 @@ do
             cache = UI.RowCache(GATHER_COLUMNS),
             rows = {},
             index = {},
+            tones = {},
+            words = {},
         }
 
         function provider:count() return #self.index end
@@ -2412,7 +2686,10 @@ do
             for c = 1, #GATHER_COLUMNS do
                 local key = GATHER_COLUMNS[c].key
                 local cell = cells[key]
-                if cell ~= nil then
+                if cell ~= nil and GATHER_COLUMNS[c].cell == "badge" then
+                    cell:SetState(self.tones[id] or "muted")
+                    if cell.text then cell.text:SetResolver(self.words[id]) end
+                elseif cell ~= nil then
                     cell:SetUntrusted(cache:Get(id, key))
                 end
             end
@@ -2452,10 +2729,20 @@ do
 
         function provider:Fill(rows, owner)
             self.rows = rows or {}
+            self.tones, self.words = {}, {}
             local cache = self.cache
             cache:InvalidateAll()
+            -- The distinct Status words, for the column's width (as the queue's).
+            local said = {}
             for i = 1, #self.rows do
                 local row = self.rows[i]
+                self.tones[i] = owner:CraftStatusTone(row)
+                local word = owner:CraftGatherStatusText(row)
+                self.words[i] = function() return word end
+                if word ~= nil and not said[word] then
+                    said[word] = true
+                    said[#said + 1] = word
+                end
                 memo(cache, i, "item", owner:CraftGatherItemName(row))
                 memo(cache, i, "progress", owner:CraftGatherCounterText(row.have, row.need))
                 memo(cache, i, "via", owner:CraftGatherViaText(row))
@@ -2464,6 +2751,9 @@ do
                 self.index[i] = i
             end
             for i = #self.rows + 1, #self.index do self.index[i] = nil end
+            -- No figure column and no fitted age here: only the badge's width moves.
+            self.columns = owner:CraftListColumns(GATHER_COLUMNS, true, cache, #self.rows,
+                owner:CraftBadgeWidth(said))
             return true
         end
 
@@ -2498,7 +2788,7 @@ do
         local because = nil
         if row == nil then
             button:SetKey("CRAFT_GATHER_MARK_DONE", "Mark done")
-            button:SetReason("CRAFT_GATHER_NO_SELECTION", "select a row to tick it off.")
+            button:SetReason("CRAFT_GATHER_NO_SELECTION", "Select a row to tick it off.")
             because = self:CraftGatherCaption("NONE")
         else
             button:SetReason(nil)
@@ -2509,7 +2799,11 @@ do
             end
             if row.status == "blocked" then because = self:CraftBlockedText(row.reason) end
         end
-        if view.gatherReason ~= nil then view.gatherReason:SetUntrusted(because) end
+        local bar = view.gatherReason
+        if bar ~= nil and callable(bar.SetContext) then
+            bar:SetContext({ noteResolver = because ~= nil and function() return because end
+                or nil })
+        end
         return true
     end
 
@@ -2603,7 +2897,7 @@ local BOM_COLUMNS = {
         width = 104, cell = "text", priority = 6 },
     { key = "short", titleId = "BECAUSE", width = 150, cell = "text", priority = 7 },
     { key = "age", titleKey = "CRAFT_COL_AGE", titleFallback = "Age", width = 132,
-        cell = "text", priority = 2 },
+        cell = "text", priority = 2, color = "text.mid" },
     { key = "profit", titleKey = "CRAFT_COL_PROFIT", titleFallback = "Profit",
         cell = "money", priority = 2 },
     { key = "cost", titleKey = "CRAFT_COL_COST", titleFallback = "Cost",
@@ -2635,10 +2929,7 @@ local BOM_CAPTION = {
     QUEUE_NONE = function()
         return label("CRAFT_RECIPE_QUEUE_NONE", "select a recipe to queue it.")
     end,
-    -- The local craft lane's own three. The stepper's two glyphs are captions like
-    -- any other rather than literals in the frame builder, for the reason above.
-    QTY_LESS = function() return label("CRAFT_BOM_QTY_LESS", "−") end,
-    QTY_MORE = function() return label("CRAFT_BOM_QTY_MORE", "+") end,
+    -- The local craft lane's own sentence.
     CRAFT_NONE = function()
         return label("CRAFT_BOM_CRAFT_NONE",
             "select a recipe the game listed the materials for.")
@@ -2901,6 +3192,20 @@ local function attachMath(self, row, memo)
     end
 end
 
+--- When one figure's price was seen: the merchant's visit for a vendor price, else
+--- its quote's observation stamp (a market figure's own, where the quote has one).
+--- nil where the figure carries none. Two figures with one stamp are one age, whatever
+--- their words read at the moment: the profession-window block tells its age lines
+--- apart by it (`Block:SetDetail`, CraftOverlay.lua).
+function BBB:CraftFigureStamp(figure)
+    if type(figure) ~= "table" then return nil end
+    local at = figure.basis == "vendor" and figure.at
+        or (type(figure.quote) == "table"
+            and (figure.basis == "market" and figure.quote.marketAsOf or figure.quote.asOf))
+        or nil
+    return tonumber(at)
+end
+
 -- The figure a row's age cell names: the OLDEST figure it was computed from, which
 -- is the one a player should judge the row's freshness by.
 local function oldestFigure(sums)
@@ -2908,11 +3213,7 @@ local function oldestFigure(sums)
     local oldest, oldestAt = nil, nil
     local function consider(figure)
         if type(figure) ~= "table" then return end
-        local at = figure.basis == "vendor" and figure.at
-            or (type(figure.quote) == "table"
-                and (figure.basis == "market" and figure.quote.marketAsOf or figure.quote.asOf))
-            or nil
-        at = tonumber(at)
+        local at = BBB:CraftFigureStamp(figure)
         if oldest == nil or (at ~= nil and (oldestAt == nil or at < oldestAt)) then
             oldest, oldestAt = figure, at
         end
@@ -2940,7 +3241,7 @@ end
 -- age the pane cannot state has none in the list either.
 local function shortAgeText(self, figure)
     if type(figure) ~= "table" then return nil end
-    local whole = self:CraftFigureText(figure)
+    local whole = self:CraftFigureText(figure, true)
     if whole == nil then return nil end
     local at, form
     if figure.basis == "vendor" then
@@ -3113,7 +3414,7 @@ function BBB:CraftBomStateText(state, total)
         end
         if okRefusal and type(refusal) == "table" then
             return label("CRAFT_BOM_EMPTY_FOREIGN",
-                "the game marked the open profession window as another player's, so its"
+                "The game marked the open profession window as another player's, so its"
                     .. " recipes were not listed.")
         end
         -- WoW Forever, asked at call time: its Professions key opens an OVERVIEW that
@@ -3124,10 +3425,11 @@ function BBB:CraftBomStateText(state, total)
         if callable(self.GetGameVersion) then ok, version = pcall(self.GetGameVersion, self) end
         if ok and version == "forever" then
             return label("CRAFT_BOM_EMPTY_FOREVER",
-                "in the Professions window, click one of your professions once to list its recipes here.")
+                "In the Professions window, click one of your professions once to list its"
+                    .. " recipes here.")
         end
         return label("CRAFT_BOM_EMPTY",
-            "open one of your professions once to list its recipes here.")
+            "Open one of your professions once to list its recipes here.")
     elseif state == "listing" then
         -- One key per count form: "1 recipes" is the English a one-form key wrote.
         local count = tonumber(total) or 0
@@ -3172,7 +3474,7 @@ function BBB:CraftNoFiguresText(cause)
             "No market prices yet; counts and materials still work.")
     end
     return label("CRAFT_NO_PRICES",
-        "No market prices here yet — scan the auction house to see costs and profit.")
+        "No market prices here yet. Scan the auction house to see costs and profit.")
 end
 
 --- A material's rendered name: the client's own word for it where the live
@@ -3218,7 +3520,7 @@ function BBB:CraftBomShortText(row)
                 entry.missing, self:CraftBomReagentName(entry))
         end
     end
-    return BBB.FormatLabel("CRAFT_BOM_SHORT", "short %s", table.concat(parts, ", "))
+    return BBB.FormatLabel("CRAFT_BOM_SHORT", "Short %s", table.concat(parts, ", "))
 end
 
 -- ── The prerequisite rows ───────────────────────────────────────────────────
@@ -3582,10 +3884,10 @@ function BBB:CraftBomCastText(row, qty)
     if wanted < 1 then wanted = 1 end
     local makes = pressMakes(row, wanted)
     if wanted <= makes then
-        return BBB.FormatLabel("CRAFT_BOM_MAKE", "make %d", math.floor(wanted))
+        return BBB.FormatLabel("CRAFT_BOM_MAKE", "Make %d", math.floor(wanted))
     end
     return BBB.FormatLabel("CRAFT_BOM_MAKE_CAPPED",
-        "make %d · this click makes %d", math.floor(wanted), makes)
+        "Make %d · each press makes %d", math.floor(wanted), makes)
 end
 
 -- The local lane's request for one bill-of-materials row, or nil for a row this
@@ -4026,52 +4328,11 @@ local function buildBomDetail(parent)
         stack:Add(row.line, { height = DETAIL.LINE_HEIGHT })
     end
 
-    -- ── The quantity (spec 05 §9.3) ─────────────────────────────────────────
-    --
-    -- A stepper and the sentence saying what one click makes, on the pane's last
-    -- line; the presses themselves are in the tab's action bar below. The readout is
-    -- a COUNT cell — `UI.Value`, never `UI.MoneyText`.
-    local stepper = UI.Frame(host, { height = DETAIL.STEPPER_HEIGHT })
-    panel.stepper = stepper
-    panel.qtyDown = UI.Button(stepper, {
-        width = 24, key = "CRAFT_BOM_QTY_LESS", fallback = "−",
-        point = { "LEFT", stepper, "LEFT", 0, 0 },
-        onClick = function()
-            BBB:StepCraftBomQty(-1)
-            BBB:RefreshCraftingSection()
-        end,
-    })
-    panel.qtyValue = UI.Value(stepper, {
-        width = 34, justify = "CENTER",
-        point = { "LEFT", stepper, "LEFT", 28, 0 },
-    })
-    panel.qtyUp = UI.Button(stepper, {
-        width = 24, key = "CRAFT_BOM_QTY_MORE", fallback = "+",
-        point = { "LEFT", stepper, "LEFT", 66, 0 },
-        onClick = function()
-            BBB:StepCraftBomQty(1)
-            BBB:RefreshCraftingSection()
-        end,
-    })
-    -- The two presses the quantity feeds, at the line's right end: "Queue" (a local
-    -- list edit) and "Shop this" (the player's own shopping list). Plain presses —
-    -- nothing economic happens on either, so there is nothing to confirm.
-    panel.shop = UI.Button(stepper, {
-        width = 110, key = "CRAFT_BOM_SHOP", fallback = "Shop this",
-        point = { "RIGHT", stepper, "RIGHT", 0, 0 },
-        onClick = function() BBB:CraftBomShopThis() end,
-    })
-    panel.queue = UI.Button(stepper, {
-        width = 90, key = "CRAFT_RECIPE_QUEUE", fallback = "Queue",
-        point = { "RIGHT", stepper, "RIGHT", -(110 + PANE.COLUMN_GAP), 0 },
-        onClick = function() BBB:CraftBomQueueThis() end,
-    })
-    panel.casts = UI.Label(stepper, {
-        font = "small", color = "text.mid",
-        point = { { "LEFT", stepper, "LEFT", 98, 0 },
-            { "RIGHT", stepper, "RIGHT", -(200 + 2 * PANE.COLUMN_GAP), 0 } },
-    })
-    stack:Add(stepper, { height = DETAIL.STEPPER_HEIGHT })
+    -- The quantity and the two presses it feeds are the tab's ACTION BAR's
+    -- (crafting-7): the stepper, Queue and Shop this sit on one row beside the Craft
+    -- press they share the quantity with (buildSection), where the shape spec 2026-09-22
+    -- section 3.6 drew them. `qtyStepper`, `qtyDown`, `qtyUp`, `qtyValue`, `queue`,
+    -- `shop` and `casts` are hung on this panel there, so a reader finds them here.
 
     -- The one sentence the tab's last press left ("Queued: …", "Added 3 materials…",
     -- or a refusal), or why no figure is shown. Pinned across from the start so its
@@ -4140,10 +4401,11 @@ local function clearBomRegions(panel)
         if row.source then row.source:SetUntrusted(nil) end
     end
     greyRecipePresses()
-    if panel.qtyValue then panel.qtyValue:SetNumber(nil) end
-    if panel.casts then panel.casts:SetUntrusted(nil) end
+    view.recipesCast = nil
+    -- As the queue pane's: the quantity box empties with the detail it serves.
+    local stepper = view.bomStepper
+    if stepper ~= nil and stepper.box ~= nil then stepper.box:SetContents("") end
     if panel.said then panel.said:SetUntrusted(nil) end
-    setShown(panel.stepper, false)
 end
 
 local function clearBomDetail()
@@ -4180,17 +4442,22 @@ end
 
 --- A material's unit figure's words: "each", then its source and age.
 function BBB:CraftEachText(figure)
-    local text = self:CraftFigureText(figure)
+    local text = self:CraftFigureText(figure, true)
     if text == nil then return label("CRAFT_FIGURE_EACH_BARE", "each") end
     return BBB.FormatLabel("CRAFT_FIGURE_EACH_SOURCE", "each · %s", text)
 end
 
 --- The source-and-age words for the oldest figure behind a sum ("oldest price: …").
-function BBB:CraftOldestText(sums)
+--- `still` as `BBB:CraftFigureText` takes it: true from a pane painted once. The second
+--- answer is the source-and-age words alone, without "oldest price:", and the third
+--- that figure's stamp (`BBB:CraftFigureStamp`), for a surface that compares two
+--- figures' ages (the overlay block).
+function BBB:CraftOldestText(sums, still)
     local figure = oldestFigure(sums)
-    local text = figure and self:CraftFigureText(figure) or nil
+    local text = figure and self:CraftFigureText(figure, still) or nil
     if text == nil then return nil end
-    return BBB.FormatLabel("CRAFT_FIGURE_OLDEST", "oldest price: %s", text)
+    return BBB.FormatLabel("CRAFT_FIGURE_OLDEST", "oldest price: %s", text), text,
+        self:CraftFigureStamp(figure)
 end
 
 -- The four money lines for a row's figures, onto the pane's `figures` rows. Answers
@@ -4228,14 +4495,14 @@ local function paintFigures(self, rows, row, crafts)
     local many = (tonumber(crafts) or 1) > 1
     local costName = many and FIGURE_TEXT.costOne() or FIGURE_TEXT.cost()
     if sums.cost ~= nil then
-        put(costName, sums.cost, self:CraftOldestText({ parts = sums.parts }))
+        put(costName, sums.cost, (self:CraftOldestText({ parts = sums.parts }, true)))
     elseif sums.missing ~= nil then
         putMissing(costName, sums.missing)
     end
     local made = tonumber(sums.outputQty) or 1
     local valueName = made > 1 and FIGURE_TEXT.valueMany(made) or FIGURE_TEXT.value()
     if sums.value ~= nil then
-        put(valueName, sums.value, self:CraftFigureText(sums.valueFigure))
+        put(valueName, sums.value, self:CraftFigureText(sums.valueFigure, true))
         put(self:CraftCutRateLabel(sums.cutBps), sums.cut, nil)
     elseif not sums.noOutput and tonumber(row.outputItemId) ~= nil then
         putMissing(valueName, tonumber(row.outputItemId))
@@ -4250,7 +4517,7 @@ local function paintFigures(self, rows, row, crafts)
         else
             name = many and FIGURE_TEXT.profitOne() or FIGURE_TEXT.profit()
         end
-        put(name, negative and -sums.profit or sums.profit, self:CraftOldestText(sums),
+        put(name, negative and -sums.profit or sums.profit, self:CraftOldestText(sums, true),
             negative and "danger" or "ok")
     end
     return slot
@@ -4285,6 +4552,9 @@ local function paintBomDetail(self, rows)
     local panel = view.bomDetail
     if panel == nil then return nil end
     clearBomRegions(panel)
+    -- No detail under an empty list: "select a recipe" over nothing to select is the
+    -- void crafting-3 took down. The list's own empty view says what to do.
+    setShown(panel, #rows > 0)
     local key = bomSelection.key
     local row = nil
     if key ~= nil then
@@ -4296,11 +4566,15 @@ local function paintBomDetail(self, rows)
         clearBomDetail()
         if panel.title then
             panel.title:SetUntrusted(label("CRAFT_BOM_NO_SELECTION",
-                "select a recipe to see what it takes."))
+                "Select a recipe to see its materials and costs."))
+            PANE.prompt(panel.title, true)
         end
         return nil
     end
-    if panel.title then panel.title:SetUntrusted(self:CraftBomRecipeName(row)) end
+    if panel.title then
+        panel.title:SetUntrusted(self:CraftBomRecipeName(row))
+        PANE.prompt(panel.title, false)
+    end
     paintFigures(self, panel.figures, row, bomCraft.qty)
     local entries = detailEntries(self, row, bomCraft.qty)
     for index = 1, #panel.lineRows do
@@ -4335,20 +4609,32 @@ local function paintBomDetail(self, rows)
     -- The separate enchanting window's row (the Craft API, Vanilla and TBC). This
     -- lane cannot craft from that window — its write addresses the trade-skill list,
     -- and the Craft API's own is display-only (spec 05 section 9.7) — so neither the
-    -- quantity stepper nor the press is offered, rather than a craft that could only
+    -- quantity stepper nor a live press is offered, rather than a craft that could only
     -- ever stop, and the bar says where the recipe is made. An enchant MoP Classic
     -- lists in the trade-skill window is the same recipe in another list, and so is
     -- one a modern schematic types: the call would put it on the cursor for the
     -- player's gear rather than make anything (`CraftRowTargetBound`, condition 7).
     local elsewhere = row.family == "craft" or self:CraftRowTargetBound(row)
 
-    if not elsewhere then
-        setShown(panel.stepper, true)
-        if panel.qtyValue then panel.qtyValue:SetNumber(bomCraft.qty) end
-        if panel.casts then
-            panel.casts:SetUntrusted(self:CraftBomCastText(row, bomCraft.qty))
-        end
+    -- The stepper rides the bar's quiet presses while the row can be crafted here, and
+    -- the bar's note says what one press makes. An enchant made in the game's own
+    -- window has no stepper and no batch line, and its Craft press stands down.
+    --
+    -- IT KEEPS QUEUE, AND SHOP THIS UNDER ITS OWN RULE. The queue takes an enchant as a
+    -- planning row ("game window" in its Status cell, never armed) whose materials the
+    -- Materials tab still counts, so the press that plans it stays on the bar: one
+    -- craft per press, the quantity a newly selected recipe always stands at, since the
+    -- row has no stepper to raise it. The queue pane's own stepper changes it after.
+    local bar = view.bomBar
+    local wanted = elsewhere and "plan" or "craft"
+    if bar ~= nil and callable(bar.SetTertiary) and view.bomTertiary ~= wanted then
+        view.bomTertiary = wanted
+        local presses = { view.bomShop }
+        if not elsewhere then presses[2] = view.bomStepper end
+        pcall(bar.SetTertiary, bar, presses)
     end
+    if view.bomStepper ~= nil then view.bomStepper:SetValue(bomCraft.qty, true) end
+    if not elsewhere then view.recipesCast = self:CraftBomCastText(row, bomCraft.qty) end
     local request = self:CraftBomLocalRequest(row, bomCraft.qty)
     if elsewhere then
         standDownLane(self, "recipes", "guided", function()
@@ -4473,6 +4759,7 @@ local function localQueueRecord(self, entry, carried, open)
     if row.family == nil then row.family = lineFamily(self, row.professionLine) end
     if not row.readable then
         row.status = "blocked"
+        row.why = "not_listed"
     elseif row.family == "craft" or self:CraftRowTargetBound(row) then
         row.status = "elsewhere"
     elseif open == nil then
@@ -4567,14 +4854,15 @@ end
 
 --- The Queue tab's banner. A queue holding only the task list's crafts says what it
 --- always said (`CraftStateText`); one holding the player's own says what to do next.
-function BBB:CraftQueueBannerText(rows, localCount, state, detail, total)
+function BBB:CraftQueueBannerText(rows, localCount, state, detail, total, why)
     local count = type(rows) == "table" and #rows or 0
     if count == 0 then
         return label("CRAFT_QUEUE_EMPTY",
-            "Your queue is empty. Pick a recipe on the Recipes tab, set how many, and"
-            .. " press Queue.")
+            "Pick a recipe on the Recipes tab, set how many, and press Queue.")
     end
-    if (tonumber(localCount) or 0) == 0 then return self:CraftStateText(state, detail, total) end
+    if (tonumber(localCount) or 0) == 0 then
+        return self:CraftStateText(state, detail, total, why)
+    end
     local open = openProfession()
     if open == nil then return self:CraftStateText("window-closed") end
     if not familyEnabled(self) then return self:CraftStateText("adapter-off") end
@@ -4668,7 +4956,13 @@ local function paintLocalPane(self, row)
     end
     panel._reagentCount = 0
     layoutReagents(panel, 0)
-    if panel.because then panel.because:SetUntrusted(localBecause(self, row)) end
+    -- The bar under the pane says why a row made elsewhere, or waiting on a window,
+    -- cannot be crafted now; the pane does not say it again (crafting-11).
+    local echoed = row.status == "elsewhere" or row.status == "wrong-profession"
+        or row.status == "no-window"
+    if panel.because then
+        panel.because:SetUntrusted((not echoed) and localBecause(self, row) or nil)
+    end
     local stepper = panel.queued
     if stepper ~= nil then
         panel._queuedKey = row.recipeKey
@@ -4676,7 +4970,7 @@ local function paintLocalPane(self, row)
             panel.queuedLabel:SetUntrusted(label("CRAFT_QUEUE_QTY", "Queued"))
         end
         setShown(panel.queuedRow, true)
-        stepper:SetNumber(row.remaining)
+        stepper:SetValue(row.remaining, true)
     end
     return true
 end
@@ -4702,7 +4996,7 @@ local NEED_COLUMNS = {
     { key = "item", titleId = "ITEM", flex = true, min = 130, cell = "text",
         sortable = true },
     { key = "age", titleKey = "CRAFT_COL_AGE", titleFallback = "Age", width = 116,
-        cell = "text", priority = 2 },
+        cell = "text", priority = 2, color = "text.mid" },
     { key = "need", titleId = "NEED", width = 52, cell = "num", justify = "RIGHT" },
     { key = "bags", titleKey = "CRAFT_COL_BAGS", titleFallback = "Bags", width = 52,
         cell = "num", justify = "RIGHT", priority = 3 },
@@ -5043,6 +5337,8 @@ end
 local function paintNeedsDetail(self, rows)
     local panel = view.needDetail
     if panel == nil then return nil end
+    -- Hidden under an empty list, as the Recipes tab's detail is.
+    setShown(panel, #rows > 0)
     if panel.title then panel.title:SetUntrusted(nil) end
     clearFigureLine(panel.unit)
     for index = 1, #panel.lines do panel.lines[index]:SetUntrusted(nil) end
@@ -5053,14 +5349,18 @@ local function paintNeedsDetail(self, rows)
     if row == nil then
         if panel.title then
             panel.title:SetUntrusted(label("CRAFT_NEEDS_NO_SELECTION",
-                "select a material to see where you hold it."))
+                "Select a material to see where else you hold it."))
+            PANE.prompt(panel.title, true)
         end
         return nil
     end
-    if panel.title then panel.title:SetUntrusted(self:CraftNeedName(row)) end
+    if panel.title then
+        panel.title:SetUntrusted(self:CraftNeedName(row))
+        PANE.prompt(panel.title, false)
+    end
     if row.figures and row.figure ~= nil then
         paintFigureLine(panel.unit, FIGURE_TEXT.each(), row.figure.copper,
-            self:CraftFigureText(row.figure))
+            self:CraftFigureText(row.figure, true))
     end
     local lines = {}
     for _, prereq in ipairs(self:CraftBomPrerequisites(("i:%d"):format(row.itemId))) do
@@ -5068,8 +5368,10 @@ local function paintNeedsDetail(self, rows)
         if text ~= nil then lines[#lines + 1] = text end
     end
     if #lines == 0 then
+        -- The places CraftBomPrerequisites counts: this character's banks and mail,
+        -- the account's shared banks, and the other characters.
         lines[1] = label("CRAFT_NEEDS_HELD_NOWHERE",
-            "none held anywhere else the addon has looked.")
+            "None in your banks, your mail or on your other characters.")
     end
     for index = 1, #panel.lines do panel.lines[index]:SetUntrusted(lines[index]) end
     return row
@@ -5093,14 +5395,7 @@ local function paintNeedsFooter(self, rows, needs)
         end
     end
     local figures = type(needs) == "table" and needs.figures and short > 0
-    if figures and (needs.total or 0) > 0 then
-        footer.totalName:SetUntrusted(label("CRAFT_NEEDS_TOTAL", "To buy"))
-        footer.total:SetCopper(needs.total)
-        setShown(footer.total, true)
-    else
-        footer.totalName:SetUntrusted(nil)
-        footer.total:SetUntrusted(nil)
-    end
+    local total = (figures and (needs.total or 0) > 0) and needs.total or nil
     local note = view.needsSaid
     if note == nil and figures then
         -- The total is a sum of figures, so it names the oldest of them — and where a
@@ -5112,14 +5407,26 @@ local function paintNeedsFooter(self, rows, needs)
                 parts[#parts + 1] = { figure = rows[index].figure }
             end
         end
-        note = self:CraftOldestText({ parts = parts })
+        note = self:CraftOldestText({ parts = parts }, true)
         if (needs.unpriced or 0) > 0 then
             local unpriced = BBB.FormatLabel("CRAFT_NEEDS_UNPRICED", "plus %d with no price",
                 needs.unpriced)
             note = note and (note .. " · " .. unpriced) or unpriced
         end
+        -- Set off from the total it follows: the bar lays the note straight after
+        -- "… total", and unled it read on as "total oldest price: …".
+        if total ~= nil and note ~= nil then note = "· " .. note end
     end
-    footer.note:SetUntrusted(note)
+    -- The total of the list's To buy column and its age on the bar's context line,
+    -- beside the press that buys it; no bar under a list with no row (its empty view
+    -- says what to do).
+    setShown(footer, #(rows or {}) > 0)
+    if callable(footer.SetContext) then
+        footer:SetContext({
+            total = total,
+            noteResolver = note ~= nil and function() return note end or nil,
+        })
+    end
 end
 
 -- ── The action bars and the adapter's presses ───────────────────────────────
@@ -5222,26 +5529,31 @@ disarmLane = function(self, lane)
     return true
 end
 
+--- The BATCH a request names: what one press over it asks the client for before the
+--- click re-reads the bags — the quantity (a plan task's own remainder where the request
+--- carries none), bounded by the request's cast limit and this client's cast ceiling.
+--- `pressMakes`'s arithmetic and the adapter's own (`casts`, CraftAdapter.lua), so it
+--- is the number the surface states beside the press. nil for no request. A method
+--- rather than a local: this file's main chunk is at Lua's 200-local ceiling.
+function BBB:CraftRequestBatch(request)
+    if type(request) ~= "table" then return nil end
+    local ceiling = tonumber(BBB.CRAFT_MAX_CASTS_PER_CONFIRM) or 1
+    if ceiling ~= ceiling or ceiling < 1 then ceiling = 1 end
+    local n = tonumber(request.qty) or ceiling
+    local limit = tonumber(request.castLimit)
+    if limit ~= nil and limit < n then n = limit end
+    if ceiling < n then n = ceiling end
+    if n < 1 then n = 1 end
+    return math.floor(n)
+end
+
 -- Whether the request a press is HOLDING still says what the surface now states over
--- the same row: the same batch, the same materials and (a task's) the same revision.
---
--- The BATCH a request names is what one press over it asks the client for before the
--- click re-reads the bags — the quantity (a plan task's own remainder where the request
--- carries none), bounded by the request's cast limit and this client's cast ceiling:
--- `pressMakes`'s arithmetic, so it is the number the surface states beside the press.
--- The MATERIALS are what the request says the recipe consumes per craft.
+-- the same row: the same batch (`BBB:CraftRequestBatch`), the same materials and (a
+-- task's) the same revision. The MATERIALS are what the request says the recipe
+-- consumes per craft.
 local function sameStatement(lane, held, fresh)
     if type(held) ~= "table" or type(fresh) ~= "table" then return true end
-    local function batch(request)
-        local ceiling = tonumber(BBB.CRAFT_MAX_CASTS_PER_CONFIRM) or 1
-        if ceiling ~= ceiling or ceiling < 1 then ceiling = 1 end
-        local n = tonumber(request.qty) or ceiling
-        local limit = tonumber(request.castLimit)
-        if limit ~= nil and limit < n then n = limit end
-        if ceiling < n then n = ceiling end
-        if n < 1 then n = 1 end
-        return math.floor(n)
-    end
+    local function batch(request) return BBB:CraftRequestBatch(request) end
     local function signature(request)
         local parts = {}
         local list = type(request.reagents) == "table" and request.reagents or {}
@@ -5302,13 +5614,35 @@ end
 -- The context note a lane's bar carries: the adapter's reason where the press would
 -- refuse, else the batch it makes. While the bar shows a stop the reason is already
 -- its sentence, so the note keeps the batch alone.
+--
+-- THE QUEUE'S BATCH IS SAID IN THE SECTION'S OWN SENTENCE. The adapter's batch line
+-- ("this makes 2.") was written to follow a name on a pane, and over a selected row
+-- the bar carries no name (the pane above titles it), so the line stood alone as a
+-- lower-case fragment. The adapter's line still decides WHETHER a batch is stated: it
+-- writes one only over a press its own revalidation would run. The count is the
+-- batch the press's request names (`BBB:CraftRequestBatch`), the adapter's own
+-- arithmetic over the same request.
 local function laneNote(lane)
     local bar = laneBar(lane)
     if bar == nil then return nil end
     local spec = LANE_PRESS[lane]
-    local batch = spec.batch ~= nil and adapterLine(bar.adapterHost, spec.batch) or nil
+    local batch = nil
+    if lane == "recipes" then
+        -- The Recipes tab's own line for the quantity on its stepper ("Make 3 · each
+        -- press makes 2").
+        batch = view.recipesCast
+    elseif spec.batch ~= nil and adapterLine(bar.adapterHost, spec.batch) ~= nil then
+        local ctx = pressContext(lanePress(BBB, lane))
+        local casts = BBB:CraftRequestBatch(ctx and ctx.request or nil)
+        if casts ~= nil then
+            batch = BBB.FormatLabel("CRAFT_QUEUE_PRESS_MAKES", "This makes %d.", casts)
+        end
+    end
     local kind = callable(bar.State) and bar:State() or nil
-    if ADAPTER_STOP_KINDS[kind] then return batch end
+    -- A state line on screen already says the reason (a stop, a stand-down, a press
+    -- that will stop), so the note keeps the batch alone: one reason, said once
+    -- (crafting-11).
+    if kind ~= nil and kind ~= "idle" and kind ~= "ready" then return batch end
     return adapterLine(bar.adapterHost, spec.reason) or batch
 end
 
@@ -5326,8 +5660,8 @@ local function recipesNote() return laneNote("recipes") end
 local PRESS_TEXT = {
     unknown = function()
         return label("CRAFT_OUTCOME_UNKNOWN",
-            "the game never said whether that craft happened. Check your bags before"
-            .. " crafting again.")
+            "The game never said whether that craft happened."
+            .. " Check your bags before crafting again.")
     end,
     done = function()
         return label("CRAFT_TASK_DONE", "this task is done; nothing is left to craft.")
@@ -5481,16 +5815,28 @@ end
 
 -- Say again what the bar said about the last press on `key`, over the press a paint
 -- just re-armed. A stop said about another row is dropped: the player moved on.
-sayAgain = function(lane, key)
+sayAgain = function(lane, key, because)
     local held = said[lane]
-    if held == nil then return end
-    if held.key ~= key then
+    if held ~= nil and held.key ~= key then
         said[lane] = nil
-        return
+        held = nil
     end
     local bar = laneBar(lane)
-    if bar ~= nil and callable(bar.SetState) then
+    if bar == nil or not callable(bar.SetState) then return end
+    if held ~= nil then
         pcall(bar.SetState, bar, held.kind, { becauseResolver = held.because })
+        return
+    end
+    -- ARMED, AND THE ADAPTER ALREADY KNOWS THE PRESS WILL STOP (the profession window
+    -- this craft needs is shut, say): the press stays armed so its click shows the
+    -- stop, but the bar says so first, as the player's move under the warn glyph,
+    -- rather than in the quiet note beside a gold press that looked ready (crafting-4).
+    local reason = adapterLine(bar.adapterHost, LANE_PRESS[lane].reason)
+    if reason ~= nil and pressPhase(lanePress(BBB, lane)) == "armed" then
+        -- `because`, where the caller has a sentence naming more than the adapter's
+        -- (the profession window by name).
+        pcall(bar.SetState, bar, "guided",
+            { becauseResolver = because or function() return reason end })
     end
 end
 
@@ -5815,6 +6161,8 @@ end
 
 local function onBomPick(list)
     if view.mirroring then return end
+    -- A pick in the list is a click outside the chooser's open list.
+    chooser.close()
     view.fromList = true
     pcall(BBB.SelectCraftBomRow, BBB, listPick(list, view.bomProvider))
     view.fromList = nil
@@ -5839,7 +6187,6 @@ local METRICS = {
     SEARCH_ICON_ROOM = 34,
     LIST_MIN = 42,
     BODY_MIN = 120,
-    TICK_ROW_HEIGHT = 24,
 }
 
 local function themeSpace(token, fallback)
@@ -5870,95 +6217,49 @@ end
 -- order already groups them (`BBB:CraftBomRows`). A view of the list, never a setting:
 -- session-local, like the selection, and dropped when its profession leaves the list.
 --
--- A BUTTON AND A POOLED POPUP rather than `UI.Dropdown`, whose items are fixed when it
--- is built: the professions a character's list holds arrive as its windows are opened.
--- The popup's rows are made the first time they are needed and reused, never rebuilt,
--- and the popup hangs off the SECTION (anchored under the button) so it sits inside the
--- section it is drawn over. Every caption is a label of its own, because a profession's
--- name is the client's word and not a locale key. Nothing here reads a price.
-local chooser = { line = nil, lines = {}, rows = {}, shown = false, WIDTH = 150,
-    ROW_HEIGHT = 20, MAX_ROWS = 12 }
+-- THE KIT'S DROPDOWN (crafting-2, flags-7): an input-styled field with a disclosure
+-- mark, whose list marks the current profession with the selected row's accent bar.
+-- The hand-built chooser it replaces wore the selected tab's own fill beside the tabs,
+-- so "All professions" read as a second selected tab, and its popup marked no current
+-- line. `dynamic`, because the professions a character's list holds arrive as its
+-- windows are opened; a profession's name is the client's word, so it goes the
+-- sanitized route (`untrusted`). Built once, hung off the tab row; its list rows grow
+-- once and are reused.
+--
+-- AN OPEN LIST CLOSES ON A CLICK ANYWHERE ELSE. It stood open over the Age, Profit and
+-- Cost heads and the first row through every repaint until the chooser itself was
+-- clicked again. The kit's dropdown lays its one shared catcher under every open list
+-- (UI.Dropdown), so a press anywhere else closes it, as a pick does; this file built a
+-- second catcher of its own for that until the kit did it for every dropdown.
+-- Nothing here reads a price.
+-- (`chooser` itself is declared beside `view`, which the list picks above reach.)
 
-function chooser.caption(line)
-    if line == nil then return label("CRAFT_PROFESSION_ALL", "All professions") end
-    return line
-end
+-- "All professions" spelled at a resolver for the locale scanner (the item hands the
+-- same pair to the dropdown).
+function chooser.allText() return label("CRAFT_PROFESSION_ALL", "All professions") end
 
 function chooser.build(tabRow, container, height)
     local anchor = view.tabs or tabRow
-    local button = UI.Button(tabRow, {
-        kind = "secondary", width = chooser.WIDTH, height = height,
-        point = { "LEFT", anchor, view.tabs and "RIGHT" or "LEFT", themeSpace("sm", 4), 0 },
-        onClick = function() chooser.toggle() end,
+    local drop = UI.Dropdown(tabRow, {
+        dynamic = true, width = chooser.WIDTH, height = height,
+        point = { "LEFT", anchor, view.tabs and "RIGHT" or "LEFT", themeSpace("md", 8), 0 },
+        onSelect = function(id)
+            BBB:SetCraftBomProfession(id ~= chooser.ALL and id or nil)
+        end,
     })
-    if button == nil then return nil end
-    button.text = UI.Label(button, { font = "body", color = "text.hi",
-        point = { { "LEFT", button, "LEFT", 8, 0 }, { "RIGHT", button, "RIGHT", -8, 0 } } })
-    local popup = UI.Frame(container, {
-        width = chooser.WIDTH, height = chooser.ROW_HEIGHT + 2,
-        point = { "TOPLEFT", button, "BOTTOMLEFT", 0, -1 },
-        bg = "bg.panel", border = "line.hard", strata = "DIALOG",
-    })
-    container.professionChooser, container.professionPopup = button, popup
-    chooser.button, chooser.popup = button, popup
-    setShown(popup, false)
-    setShown(button, false)
-    return button
-end
-
--- The popup's `index`th row, made the first time it is asked for.
-function chooser.row(index)
-    local row = chooser.rows[index]
-    if row ~= nil or chooser.popup == nil then return row end
-    local popup = chooser.popup
-    row = UI.Button(popup, {
-        kind = "ghost", width = chooser.WIDTH - 2, height = chooser.ROW_HEIGHT,
-        point = { "TOPLEFT", popup, "TOPLEFT", 1, -1 - (index - 1) * chooser.ROW_HEIGHT },
-        onClick = function(self) BBB:SetCraftBomProfession(self._line) end,
-    })
-    if row == nil then return nil end
-    row.text = UI.Label(row, { font = "body", color = "text.mid",
-        point = { { "LEFT", row, "LEFT", 8, 0 }, { "RIGHT", row, "RIGHT", -8, 0 } } })
-    chooser.rows[index] = row
-    popup["row" .. index] = row
-    return row
-end
-
--- Write the popup's rows: every profession the list holds, "All professions" first.
--- Bounded: a character's list holds a handful of professions, and a popup taller than
--- the section would run off it.
-function chooser.fill()
-    local count = math.min(#chooser.lines + 1, chooser.MAX_ROWS)
-    for index = 1, count do
-        local row = chooser.row(index)
-        if row ~= nil then
-            row._line = index > 1 and chooser.lines[index - 1] or nil
-            row.text:SetUntrusted(chooser.caption(row._line))
-            setShown(row, true)
-        end
-    end
-    for index = count + 1, #chooser.rows do
-        local row = chooser.rows[index]
-        row._line = nil
-        row.text:SetUntrusted(nil)
-        setShown(row, false)
-    end
-    call(chooser.popup, "SetHeight", count * chooser.ROW_HEIGHT + 2)
+    if drop == nil then return nil end
+    container.professionChooser, container.professionPopup = drop, drop.popup
+    chooser.button, chooser.popup = drop, drop.popup
+    setShown(drop, false)
+    return drop
 end
 
 function chooser.isOpen()
-    return chooser.popup ~= nil and call(chooser.popup, "IsShown") == true
+    return chooser.button ~= nil and chooser.button:IsOpen() == true
 end
 
 function chooser.close()
-    if chooser.popup ~= nil then setShown(chooser.popup, false) end
-end
-
-function chooser.toggle()
-    if chooser.popup == nil then return end
-    if chooser.isOpen() then return chooser.close() end
-    chooser.fill()
-    setShown(chooser.popup, true)
+    if chooser.button ~= nil then chooser.button:Close() end
 end
 
 -- Narrow a Recipes reading to the chosen profession, first learning which professions
@@ -5979,18 +6280,28 @@ function chooser.narrow(self, rows)
 end
 
 -- Show the chooser over the Recipes tab of a list that spans two professions, and
--- take it (and its popup) away everywhere else.
+-- take it (and its list) away everywhere else. Its items are handed over only when the
+-- professions change, so a repaint does not re-measure the list.
 function chooser.paint()
-    local button = chooser.button
-    if button == nil then return end
+    local drop = chooser.button
+    if drop == nil then return end
     chooser.shown = view.tab == "recipes" and #chooser.lines >= 2
-    setShown(button, chooser.shown)
+    setShown(drop, chooser.shown)
     if not chooser.shown then
         chooser.close()
         return
     end
-    button.text:SetUntrusted(chooser.caption(chooser.line))
-    if chooser.isOpen() then chooser.fill() end
+    local signature = table.concat(chooser.lines, "\n")
+    if chooser.signature ~= signature then
+        chooser.signature = signature
+        local items = { { id = chooser.ALL, key = "CRAFT_PROFESSION_ALL",
+            fallback = "All professions" } }
+        for _, line in ipairs(chooser.lines) do
+            items[#items + 1] = { id = line, untrusted = line }
+        end
+        drop:SetItems(items, chooser.line or chooser.ALL)
+    end
+    drop:Select(chooser.line or chooser.ALL, true)
 end
 
 --- The professions a Recipes reading holds, the open window's first and then by name.
@@ -6029,19 +6340,6 @@ end
 local SEARCH_LIST = { queue = "list", recipes = "bomList", materials = "needList",
     gather = "gatherList" }
 
--- The hint a search box shows where the shared one cannot fit: one word. The
--- shift-click still works whichever hint is up; only the sentence saying so is cut.
-local function searchHintShort()
-    return label("CRAFT_SEARCH_SHORT", "search")
-end
-
--- Latched on the resolver, so a paint that keeps the hint writes nothing.
-local function setHint(hint, resolver)
-    if hint._craftHint == resolver then return end
-    hint._craftHint = resolver
-    pcall(hint.SetResolver, hint, resolver)
-end
-
 -- Whether the Gather tab is in the bar: only while the plan carries gather tasks
 -- (or while it is the tab on screen, so a plan that drops them cannot strand the
 -- player on a tab that has gone).
@@ -6053,21 +6351,53 @@ local function visibleTabs()
     return gatherShown() and #TABS or #TABS - 1
 end
 
+--- Fit the title row: the heading as wide as its words, never under its declared
+--- width, and the tab's counts in what the row leaves beside it. The heading names
+--- the tab on screen, and a translated one at a 1.4x text scale ("Herstellen ·
+--- Warteschlange", 234 units) was cut at its typed 200 while the counts beside it used
+--- a quarter of the row. The counts keep their own whole width: the heading gives way
+--- to them, down to its declared width. Runs with the search boxes, which share the
+--- section's width and change at the same moments (a paint, a tab, a resize).
+function BBB:CraftFitHeading(rowWidth)
+    local heading, meta = view.heading, view.meta
+    if heading == nil or not callable(UI.TextWidth) then return nil end
+    local width = math.ceil(UI.TextWidth(heading, 0))
+    if width < METRICS.HEADING_WIDTH then width = METRICS.HEADING_WIDTH end
+    if rowWidth ~= nil then
+        local counts = meta ~= nil and math.ceil(UI.TextWidth(meta, 0)) or 0
+        local most = rowWidth - themeSpace("sm", 4) - counts
+        if width > most then
+            width = most > METRICS.HEADING_WIDTH and most or METRICS.HEADING_WIDTH
+        end
+    end
+    if heading._fitWidth ~= width then
+        heading._fitWidth = width
+        call(heading, "SetWidth", width)
+    end
+    return width
+end
+
 -- The lists' search boxes share the tab row's right end: the tab on screen's is
 -- shown, the others hidden. Each is as wide as its hint needs where the row has the
 -- room (a 1.4x-wide translation ran the shipped 160 px past the box and under its
--- magnifier), and never wider than the room the tabs leave. Where even that room
--- cannot hold the shared sentence the box says one word instead, and the hint is
--- BOUNDED either way: it ends where the magnifier begins, so it can never run under
--- the glyph or out of the box.
+-- magnifier), and never wider than the room the tabs leave. The HINT is the box's own
+-- to fit (`UI.SearchBox:FitPlaceholder`): where even that room cannot hold the shared
+-- sentence the box says the kit's one word and carries the sentence on its hover, and
+-- it bounds the hint at the magnifier either way. This file only sizes the box.
 local function paintSearchBoxes()
     local rowWidth = view.tabRowWidth or stackWidth(view.stack)
-    local tabs = visibleTabs()
-    local room = rowWidth and (rowWidth - (tabs * METRICS.TAB_WIDTH + tabs * themeSpace("sm", 4)))
-        or nil
+    BBB:CraftFitHeading(rowWidth)
+    -- The tabs are as wide as their words (the bar's `fit`), so the room left is read
+    -- off the bar itself.
+    local tabsWidth = view.tabs ~= nil and tonumber(call(view.tabs, "GetWidth")) or nil
+    if tabsWidth == nil then
+        local tabs = visibleTabs()
+        tabsWidth = tabs * METRICS.TAB_WIDTH + (tabs - 1) * themeSpace("sm", 4)
+    end
+    local room = rowWidth and (rowWidth - tabsWidth - themeSpace("sm", 4)) or nil
     -- The profession chooser shares the row with the tabs while it is up.
     if room ~= nil and chooser.shown then
-        room = room - chooser.WIDTH - themeSpace("sm", 4)
+        room = room - chooser.WIDTH - themeSpace("md", 8)
     end
     for i = 1, #TABS do
         local tab = TABS[i]
@@ -6078,24 +6408,22 @@ local function paintSearchBoxes()
                 and list:IsFilterable() == true
             setShown(box, wanted)
             if wanted and room ~= nil then
-                local hint = box.placeholder
-                local canHint = type(hint) == "table" and callable(hint.SetResolver)
-                    and callable(UI.TextWidth) and callable(UI.SearchPlaceholder)
+                -- What the whole sentence needs, measured on the section's hidden
+                -- probe: the box's own hint may be standing at its one word.
                 local need = 0
-                if canHint then
-                    setHint(hint, UI.SearchPlaceholder)
-                    need = UI.TextWidth(hint, 0) + METRICS.SEARCH_ICON_ROOM
+                local probe = view.ageProbe
+                if probe ~= nil and callable(UI.TextWidth) and callable(UI.SearchPlaceholder) then
+                    probe:SetUntrusted(UI.SearchPlaceholder())
+                    need = UI.TextWidth(probe, 0) + METRICS.SEARCH_ICON_ROOM
+                    probe:Clear()
                 end
                 local width = METRICS.SEARCH_WIDTH
                 if need > width then width = need end
                 if width > room then width = room end
                 if width > 0 then call(box, "SetWidth", width) end
-                if canHint then
-                    if need > width then setHint(hint, searchHintShort) end
-                    if width > METRICS.SEARCH_ICON_ROOM then
-                        call(hint, "SetWidth", width - METRICS.SEARCH_ICON_ROOM)
-                    end
-                end
+                -- A width that did not move fires no size change, and the sentence
+                -- may have (a locale that arrived since): the box fits its hint again.
+                call(box, "FitPlaceholder")
             end
         end
     end
@@ -6107,13 +6435,11 @@ local function paintGatherTab(self, hasTasks)
     local wanted = hasTasks == true
     if view.gatherShown == wanted then return end
     view.gatherShown = wanted
+    -- The kit's own way (bar:SetTabShown): the fitted bar and its rule close up round
+    -- a hidden tab rather than keeping a Gather-sized slot.
     local tabs = view.tabs
-    local button = tabs and type(tabs.tabs) == "table" and tabs.tabs.gather or nil
-    if button ~= nil then setShown(button, wanted) end
-    if tabs ~= nil and callable(tabs.SetWidth) then
-        local gap = themeSpace("sm", 4)
-        local count = visibleTabs()
-        call(tabs, "SetWidth", count * METRICS.TAB_WIDTH + (count - 1) * gap)
+    if tabs ~= nil and callable(tabs.SetTabShown) then
+        tabs:SetTabShown("gather", wanted)
     end
     if not wanted and view.tab == "gather" then
         view.tab = "queue"
@@ -6190,8 +6516,9 @@ local function paintQueueBars(self, rows, queueRow)
         said.queue = nil
         disarmLane(self, "queue")
     end
-    paintBar(self, view.bar, "queue", armable or laneInFlight(self, "queue"),
-        planRow and planRow.outputItemId or nil, queueNote)
+    -- No item on the bar over a selected row: the pane above already titles it, and
+    -- the bar's copy was cut at the bar's item width (crafting-11).
+    paintBar(self, view.bar, "queue", armable or laneInFlight(self, "queue"), nil, queueNote)
     paintCheck(view.bar, held, view.checkQueue, nil)
 
     -- The local lane, over the player's own row.
@@ -6222,7 +6549,10 @@ local function paintQueueBars(self, rows, queueRow)
                 setLocalCraftReason(view.queueLocalBar,
                     label("CRAFT_BLOCKED_GENERIC", "this craft cannot start yet."))
             end
-            sayAgain("queueLocal", request.key)
+            sayAgain("queueLocal", request.key, (localRow.status == "wrong-profession"
+                or localRow.status == "no-window") and function()
+                    return localBecause(self, localRow)
+                end or nil)
         end
     else
         said.queueLocal = nil
@@ -6230,14 +6560,20 @@ local function paintQueueBars(self, rows, queueRow)
     end
     -- Remove names the row the press is over, and greys with its reason without one.
     -- Clear queue asks once before it empties the player's queue (up to a hundred
-    -- rows, no undo), as Shopping's delete does: its caption says the second press is
-    -- the one that clears.
+    -- rows, no undo): its caption says the second press is the one that clears.
+    -- ONE LOOK FOR AN ARMED CLEAR (final review design-5): the press rests secondary
+    -- and steps to the danger kind while it is armed, as Vendor history's clear does
+    -- (the Ledger swaps in a danger twin in the same place), because the next press
+    -- deletes the player's own queue; armed by its caption alone, "Yes, clear" read as
+    -- quiet as the press it replaced.
     local clear = view.queueClear
     if clear ~= nil then
         if view.clearArmed then
             clear:SetKey("CRAFT_QUEUE_CLEAR_YES", "Yes, clear")
+            call(clear, "SetKind", "danger")
         else
             clear:SetKey("CRAFT_QUEUE_CLEAR", "Clear queue")
+            call(clear, "SetKind", "secondary")
         end
     end
     local remove = view.queueRemove
@@ -6249,9 +6585,11 @@ local function paintQueueBars(self, rows, queueRow)
             remove:SetReason("CRAFT_QUEUE_REMOVE_NONE", "select a row of your own to remove it.")
         end
     end
+    -- The item only while nothing is selected: then it is the one name the bar has for
+    -- the row Craft next and Remove act on (marked "next" in its Status cell).
     paintBar(self, view.queueLocalBar, "queueLocal",
         (planRow == nil and localShown) or laneInFlight(self, "queueLocal"),
-        localRow and localRow.outputItemId or nil, queueLocalNote)
+        (queueRow == nil and localRow) and localRow.outputItemId or nil, queueLocalNote)
     paintCheck(view.queueLocalBar, localHeld, view.checkQueueLocal, view.queueRemove)
     -- The pane over the player's own row, where it is the one selected.
     if queueRow ~= nil and queueRow.origin == "local" then paintLocalPane(self, queueRow) end
@@ -6299,11 +6637,17 @@ function BBB:RefreshCraftingSection()
     -- ONE read of the plan per paint: the rows are read once and handed to the state,
     -- the provider, the counts, the pane and the receipts.
     local planRows = self:CraftQueueRows(carried) or {}
-    local state, detail, total = self:CraftQueueState(planRows)
+    local state, detail, total, why = self:CraftQueueState(planRows)
     view.state = state
     local rows, localCount = self:CraftQueueViewRows(carried, memo, planRows)
     view.queueRows = rows
-    local text = self:CraftQueueBannerText(rows, localCount, state, detail, total)
+    local text = self:CraftQueueBannerText(rows, localCount, state, detail, total, why)
+    -- An empty queue's list says the banner's sentence itself, under its own title and
+    -- beside a press that goes to the recipes; the banner is blank then (crafting-3).
+    if self:CraftEmptyTab("queue", view.list, #rows, view.emptyTitle.queue, text,
+            view.showRecipes) and view.tab == "queue" then
+        text = nil
+    end
 
     -- The Gather tab's rows are read on EVERY paint rather than only while it is the
     -- tab on screen: the progress evidence below is an observation of the player's
@@ -6313,6 +6657,9 @@ function BBB:RefreshCraftingSection()
     local gatherState, gatherDone, gatherTotal = self:CraftGatherState(gathered)
     view.gatherState = gatherState
     paintGatherTab(self, #gathered > 0)
+    -- The Gather tab is in the bar only while it has rows, so its list is empty only
+    -- under a search, which says so.
+    self:CraftEmptyTab("gather", view.gatherList, #gathered, view.emptyTitle.gather, nil)
     if view.tab == "gather" then
         text = self:CraftGatherStateText(gatherState, gatherDone, gatherTotal)
     end
@@ -6331,7 +6678,10 @@ function BBB:RefreshCraftingSection()
         view.bomState = bomState
         pricesOpen = memo ~= nil and self:CraftQuotesUsable(memo)
         text = self:CraftBomStateText(bomState, bomCount)
-        if bomState == "listing" and not pricesOpen then
+        if self:CraftEmptyTab("recipes", view.bomList, #bomRows, view.emptyTitle.recipes,
+                text) then
+            text = nil
+        elseif not pricesOpen then
             text = text .. " " .. self:CraftNoFiguresText()
         end
         -- The profession chooser narrows the list, its detail and the title row's
@@ -6351,9 +6701,9 @@ function BBB:RefreshCraftingSection()
     chooser.paint()
     paintBar(self, view.bomBar, "recipes",
         (view.tab == "recipes" and bomRow ~= nil) or laneInFlight(self, "recipes"),
-        bomRow and bomRow.outputItemId or nil, recipesNote)
+        nil, recipesNote)
     paintCheck(view.bomBar, view.tab == "recipes" and view.bomHeld,
-        view.checkRecipes, nil)
+        view.checkRecipes, view.bomQueue)
 
     -- The Materials tab, likewise only while it is on screen.
     local needTotal, needShort = 0, 0
@@ -6366,7 +6716,10 @@ function BBB:RefreshCraftingSection()
         end
         pricesOpen = memo ~= nil and self:CraftQuotesUsable(memo)
         text = self:CraftNeedsStateText(needRows, rows)
-        if needTotal > 0 and not pricesOpen then
+        if self:CraftEmptyTab("materials", view.needList, needTotal,
+                view.emptyTitle.materials, text, #rows == 0 and view.showRecipes or nil) then
+            text = nil
+        elseif not pricesOpen then
             text = text .. " " .. self:CraftNoFiguresText()
         end
         if view.needProvider and view.needList then
@@ -6397,6 +6750,20 @@ function BBB:RefreshCraftingSection()
     if view.banner then view.banner:SetUntrusted(text) end
 
     if view.provider and view.list then
+        -- THE ROW CRAFT NEXT ACTS ON IS MARKED (crafting-8). With nothing selected the
+        -- press is armed over the first ready row of the player's own, and Remove acts
+        -- on it too; its Status cell says "next" so the screen points at it. A word in
+        -- the cell, never a selection: the selection store is the player's.
+        local chosen = nil
+        do
+            local snap = planSnapshot(self)
+            local key = self:CraftSelected(snap and snap.planSequence or nil)
+            for index = 1, #rows do
+                if key ~= nil and rows[index].key == key then chosen = rows[index] end
+            end
+        end
+        local target = (view.tab == "queue" and chosen == nil) and nextLocalRow(rows) or nil
+        view.provider.nextKey = target and target.key or nil
         view.provider:Fill(rows, self)
         view.list:SetProvider(view.provider)
     end
@@ -6469,7 +6836,8 @@ function BBB:RefreshCraftingSection()
     local gatherKey = sequence ~= nil and self:CraftGatherSelected(sequence) or nil
     paintGatherTick(self, gathered, gatherKey)
 
-    -- A paint that drew a market figure keeps it honest while shown.
+    -- A paint that drew a market figure keeps it honest while shown. (An empty list's
+    -- view needs no centring here: UI.List centres its state views itself.)
     armRetraction(self, pricesOpen)
 
     -- REFLOWED BEFORE THE SELECTION IS MIRRORED. A pane this paint just filled takes
@@ -6601,15 +6969,48 @@ function BBB:CraftRenderedState() return view.state end
 
 -- ── The registration seam ───────────────────────────────────────────────────
 
--- The model every tab's list shows while empty: the shared title alone. The banner
--- above already says why the tab is empty in that tab's own words, and says what to
--- do in game.
-local function quietEmptyState()
-    if not callable(UI.StateModel) then return nil end
-    local ok, model = pcall(UI.StateModel, "empty", SECTION_ID)
-    if not ok or type(model) ~= "table" then return nil end
-    model.becauseResolver, model.nextResolver = nil, nil
+-- THE EMPTY TAB IS A DESIGNED STATE (crafting-3, journey-4). Each tab's list, while it
+-- has no row, shows its own title ("Your queue is empty", "No recipes yet") over the
+-- one sentence that says what to do in game, and a press where the window can do it
+-- ("Show recipes"). That sentence used to sit in the quiet banner above five column
+-- heads over a muted "Nothing here yet": the generic words in the prominent spot and
+-- the useful ones in the quiet one. Now the banner is blank in that state, the heads
+-- are taken down and the detail pane under an empty list is hidden.
+--
+-- The model is built once per list and read through resolvers, so each paint only
+-- writes `view.empty[tab]` (and the model's press) before it hands the list its rows.
+-- A list emptied by its search box says that instead, in the kit's own view (the
+-- lists' `noMatchState`: "No matches" and a Clear search press): its rows are there.
+local function quietEmptyState(tab)
+    local model = {
+        titleResolver = function() return BBB:CraftEmptyText(tab, "title") end,
+        becauseResolver = function() return BBB:CraftEmptyText(tab, "because") end,
+    }
+    view.emptyModels[tab] = model
     return model
+end
+
+--- What a tab's empty list says this paint: `part` "title" or "because". nil for a
+--- part the tab says nothing in.
+function BBB:CraftEmptyText(tab, part)
+    local said = view.empty[tab]
+    if type(said) ~= "table" then return nil end
+    local value = said[part]
+    if type(value) == "function" then return value() end
+    return value
+end
+
+--- Say what a tab's list shows while it has no row (`because` a sentence or nil,
+--- `action` the model's press or nil), take its column heads down while it has none,
+--- and answer whether it is empty. `count` is the rows the paint read for it.
+function BBB:CraftEmptyTab(tab, list, count, title, because, action)
+    count = tonumber(count) or 0
+    view.empty[tab] = { title = title, because = because }
+    local model = view.emptyModels[tab]
+    if model ~= nil then model.action = count == 0 and action or nil end
+    -- No heads over a void: a list with no row has no column to name.
+    if type(list) == "table" then setShown(list.header, count > 0) end
+    return count == 0
 end
 
 -- The container is shown with its window; a section that went dirty while it was not
@@ -6661,12 +7062,17 @@ local function buildSection(self, container, win)
     -- the list cells' own face, never shown (a measured string is cleared at once).
     view.ageProbe = UI.Label(container, { hideOnRefusal = false })
     call(view.ageProbe, "Hide")
+    -- Its twin in the face a badge draws its word in (`BBB:CraftBadgeWidth`).
+    view.badgeProbe = UI.Label(container, { font = "small", hideOnRefusal = false })
+    call(view.badgeProbe, "Hide")
 
-    -- The title row: the section and the tab on screen, and the tab's own counts.
+    -- The title row: the section and the tab on screen, and the tab's own counts. The
+    -- name at the title step UI.SectionHeader draws every section's in (design-1): at
+    -- the head step it shrank a step from the sections beside it.
     local titleRow = UI.Frame(host, { height = rowHeight })
     container.titleRow = titleRow
     container.heading = UI.Label(titleRow, {
-        font = "head", color = "text.hi", width = METRICS.HEADING_WIDTH,
+        font = "title", color = "text.hi", width = METRICS.HEADING_WIDTH,
         point = { "LEFT", titleRow, "LEFT", 0, 0 },
     })
     if container.heading then
@@ -6681,9 +7087,14 @@ local function buildSection(self, container, win)
         end)
     end
     view.heading = container.heading
+    -- The counts start where the heading ends (`BBB:CraftFitHeading` sizes it).
+    -- Pinned left and right in one literal table (the width-bound lint reads it):
+    -- after the heading when there is one, else where the heading would end.
+    local metaAfter = container.heading or titleRow
     container.meta = UI.Label(titleRow, {
         font = "small", color = "text.mid", justify = "RIGHT",
-        point = { { "LEFT", titleRow, "LEFT", METRICS.HEADING_WIDTH + gap, 0 },
+        point = { { "LEFT", metaAfter, container.heading and "RIGHT" or "LEFT",
+                container.heading and gap or (METRICS.HEADING_WIDTH + gap), 0 },
             { "RIGHT", titleRow, "RIGHT", 0, 0 } },
     })
     view.meta = container.meta
@@ -6707,7 +7118,8 @@ local function buildSection(self, container, win)
             { id = "materials", key = "CRAFT_TAB_MATERIALS", fallback = "Materials" },
             { id = "gather", key = "CRAFT_TAB_GATHER", fallback = "Gather" },
         },
-        width = 3 * METRICS.TAB_WIDTH + 2 * gap, tabWidth = METRICS.TAB_WIDTH,
+        -- As wide as their words, as every section's tabs are (the kit's `fit`).
+        fit = true, tabWidth = METRICS.TAB_WIDTH,
         point = { "TOPLEFT", tabRow, "TOPLEFT", 0, 0 },
         onSelect = function(id) BBB:SelectCraftingTab(id) end,
     })
@@ -6715,9 +7127,9 @@ local function buildSection(self, container, win)
     -- The Gather tab starts OUT of the bar: the first paint puts it in where the plan
     -- carries gather tasks.
     view.gatherShown = false
-    local gatherButton = container.tabs and type(container.tabs.tabs) == "table"
-        and container.tabs.tabs.gather or nil
-    if gatherButton ~= nil then setShown(gatherButton, false) end
+    if container.tabs ~= nil and callable(container.tabs.SetTabShown) then
+        container.tabs:SetTabShown("gather", false)
+    end
     -- The Recipes tab's profession chooser, beside the tabs; out of the row until a
     -- paint finds the list spans two professions.
     chooser.build(tabRow, container, tabHeight)
@@ -6755,6 +7167,9 @@ local function buildSection(self, container, win)
             search = true, searchParent = tabRow, searchWidth = METRICS.SEARCH_WIDTH,
             searchPoint = { "RIGHT", tabRow, "RIGHT", 0, 0 },
             sectionId = SECTION_ID, emptyState = emptyState,
+            -- A search that matched nothing is not an empty tab: the kit's view says
+            -- so and offers Clear search.
+            noMatchState = true,
             onSelectionChanged = onPick,
         }
     end
@@ -6766,27 +7181,28 @@ local function buildSection(self, container, win)
     local gatherPane = view.panes.gather
     if gatherPane ~= nil then
         local gatherHost = gatherPane:Host()
-        gatherPane.list = UI.List(gatherHost, listOpts(onGatherPick, quietEmptyState()))
+        gatherPane.list = UI.List(gatherHost,
+            listOpts(onGatherPick, quietEmptyState("gather")))
         view.gatherList = gatherPane.list
         if gatherPane.list then
             gatherPane:Add(gatherPane.list, { fill = true, min = METRICS.LIST_MIN })
         end
-        local tickRow = UI.Frame(gatherHost, { height = METRICS.TICK_ROW_HEIGHT })
-        gatherPane.tickRow = tickRow
-        gatherPane.tick = UI.Button(tickRow, {
-            width = 130,
-            key = "CRAFT_GATHER_MARK_DONE", fallback = "Mark done",
-            point = { "LEFT", tickRow, "LEFT", 0, 0 },
-            onClick = function() BBB:ToggleCraftGatherRow() end,
-        })
-        view.gatherTick = gatherPane.tick
-        gatherPane.tickReason = UI.TextBlock(tickRow, {
-            maxLines = 1, font = "small", color = "text.mid",
-            point = { { "LEFT", tickRow, "LEFT", 130 + 2 * gap, 0 },
-                { "RIGHT", tickRow, "RIGHT", 0, 0 } },
-        })
-        view.gatherReason = gatherPane.tickReason
-        gatherPane:Add(tickRow, { height = METRICS.TICK_ROW_HEIGHT })
+        -- The tick in the kit's action bar, at its right end where every tab keeps its
+        -- action (crafting-7): a plain press, never the commit slot (a tick is a
+        -- checklist mark, not an action), and the sentence about it as the context.
+        local tickBar = UI.ActionBar(gatherHost, {})
+        gatherPane.tickRow, gatherPane.bar = tickBar, tickBar
+        if tickBar ~= nil then
+            gatherPane.tick = UI.Button(tickBar.slots.secondary, {
+                width = 130,
+                key = "CRAFT_GATHER_MARK_DONE", fallback = "Mark done",
+                onClick = function() BBB:ToggleCraftGatherRow() end,
+            })
+            if gatherPane.tick ~= nil then tickBar:SetSecondary(gatherPane.tick) end
+            gatherPane.tickReason = tickBar.contextNote
+            gatherPane:Add(tickBar, { measure = true })
+        end
+        view.gatherTick, view.gatherReason = gatherPane.tick, tickBar
         view.gatherProvider = makeGatherProvider()
     end
 
@@ -6794,7 +7210,8 @@ local function buildSection(self, container, win)
     local recipesPane = view.panes.recipes
     if recipesPane ~= nil then
         local recipesHost = recipesPane:Host()
-        recipesPane.list = UI.List(recipesHost, listOpts(onBomPick, quietEmptyState()))
+        recipesPane.list = UI.List(recipesHost,
+            listOpts(onBomPick, quietEmptyState("recipes")))
         view.bomList = recipesPane.list
         if recipesPane.list then
             recipesPane:Add(recipesPane.list, { fill = true, min = METRICS.LIST_MIN })
@@ -6806,17 +7223,49 @@ local function buildSection(self, container, win)
         end
         local bar = UI.ActionBar(recipesHost, { family = QUEUE_FAMILY })
         recipesPane.bar, view.bomBar = bar, bar
-        -- "Queue" and "Shop this" live on the detail's quantity line (buildBomDetail).
-        if recipesPane.detail then
-            recipesPane.queue, view.bomQueue = recipesPane.detail.queue, recipesPane.detail.queue
-            recipesPane.shop, view.bomShop = recipesPane.detail.shop, recipesPane.detail.shop
-        end
         if bar ~= nil then
             recipesPane:Add(bar, { measure = true })
             mountPress(bar, function(addon, frame)
                 return addon:CraftMountLocalConfirm(frame, nil, "recipes")
             end, LANE_PRESS.recipes.key)
             voiceBar(bar, "recipes")
+            -- ONE ACTION ROW (crafting-7, spec 2026-09-22 section 3.6): the quantity,
+            -- "Shop this" and "Queue" share the bar with the Craft press they feed, the
+            -- stepper nearest the presses that read it. Queue and Shop this are plain
+            -- presses: a list edit and the player's own shopping list, nothing to
+            -- confirm. The stepper is the kit's (its ends grey at their limits).
+            local queue = UI.Button(bar.slots.secondary, {
+                width = 90, key = "CRAFT_RECIPE_QUEUE", fallback = "Queue",
+                onClick = function() BBB:CraftBomQueueThis() end,
+            })
+            local shop = UI.Button(bar.slots.tertiary, {
+                width = 110, key = "CRAFT_BOM_SHOP", fallback = "Shop this",
+                onClick = function() BBB:CraftBomShopThis() end,
+            })
+            local stepper = UI.Stepper(bar.slots.tertiary, {
+                min = 1, max = queueQtyMax(), value = 1, width = 96,
+                onChange = function(value)
+                    BBB:SetCraftBomQty(value)
+                    BBB:RefreshCraftingSection()
+                end,
+            })
+            recipesPane.queue, view.bomQueue = queue, queue
+            recipesPane.shop, view.bomShop = shop, shop
+            recipesPane.stepper, view.bomStepper = stepper, stepper
+            if queue ~= nil then bar:SetSecondary(queue) end
+            view.bomTertiary = "craft"
+            bar:SetTertiary({ shop, stepper })
+            local detail = recipesPane.detail
+            if detail ~= nil then
+                detail.queue, detail.shop, detail.qtyStepper = queue, shop, stepper
+                detail.stepper = stepper
+                if stepper ~= nil then
+                    detail.qtyDown, detail.qtyUp = stepper.minus, stepper.plus
+                    detail.qtyValue = stepper.box
+                end
+                -- What one press makes is the bar's note now.
+                detail.casts = bar.contextNote
+            end
             -- The player's check for a local craft nobody saw finish
             -- (`acknowledgeUnknown`): a plain press, because nothing economic happens
             -- on it, and the secondary only while the selected row is held.
@@ -6836,7 +7285,8 @@ local function buildSection(self, container, win)
     local materialsPane = view.panes.materials
     if materialsPane ~= nil then
         local materialsHost = materialsPane:Host()
-        materialsPane.list = UI.List(materialsHost, listOpts(onNeedPick, quietEmptyState()))
+        materialsPane.list = UI.List(materialsHost,
+            listOpts(onNeedPick, quietEmptyState("materials")))
         view.needList = materialsPane.list
         if materialsPane.list then
             materialsPane:Add(materialsPane.list, { fill = true, min = METRICS.LIST_MIN })
@@ -6846,29 +7296,21 @@ local function buildSection(self, container, win)
         if materialsPane.detail then
             materialsPane:Add(materialsPane.detail, { measure = true })
         end
-        local footer = UI.Frame(materialsHost, { height = METRICS.TICK_ROW_HEIGHT })
+        -- THE TAB'S ACTION IN THE PLACE EVERY TAB KEEPS IT (crafting-7): the kit's action
+        -- bar at the foot, Shop missing at its right end, and what the shortfall costs
+        -- with the age of its oldest price as the bar's context. Shop missing is a plain
+        -- press, not the gold commit slot: it writes the player's own shopping list.
+        -- `footer` keeps its name, and its `shop` and `note` handles.
+        local footer = UI.ActionBar(materialsHost, {})
         materialsPane.footer, view.needFooter = footer, footer
         if footer ~= nil then
-            footer.shop = UI.Button(footer, {
+            footer.shop = UI.Button(footer.slots.secondary, {
                 width = 130, key = "CRAFT_NEEDS_SHOP", fallback = "Shop missing",
-                point = { "LEFT", footer, "LEFT", 0, 0 },
                 onClick = function() BBB:CraftNeedsShopThis() end,
             })
-            local valueWidth = paneValueWidth()
-            footer.totalName = UI.Label(footer, {
-                font = "small", color = "text.mid", width = 90,
-                point = { "LEFT", footer, "LEFT", 130 + 2 * gap, 0 },
-            })
-            footer.total = UI.MoneyText(footer, {
-                width = valueWidth,
-                point = { "LEFT", footer, "LEFT", 130 + 3 * gap + 90, 0 },
-            })
-            footer.note = UI.TextBlock(footer, {
-                maxLines = 1, font = "small", color = "text.low",
-                point = { { "LEFT", footer, "LEFT", 130 + 4 * gap + 90 + valueWidth, 0 },
-                    { "RIGHT", footer, "RIGHT", 0, 0 } },
-            })
-            materialsPane:Add(footer, { height = METRICS.TICK_ROW_HEIGHT })
+            if footer.shop ~= nil then footer:SetSecondary(footer.shop) end
+            footer.note = footer.contextNote
+            materialsPane:Add(footer, { measure = true })
         end
         view.needProvider = makeNeedsProvider()
     end
@@ -6876,7 +7318,8 @@ local function buildSection(self, container, win)
     -- ── The queue: its list, its pane and its two bars ─────────────────────
     local queuePane = view.panes.queue
     local queueHost = queuePane and queuePane:Host() or host
-    container.list = UI.List(queueHost, listOpts(onQueuePick, quietEmptyState()))
+    container.list = UI.List(queueHost,
+        listOpts(onQueuePick, quietEmptyState("queue")))
     view.list = container.list
     if queuePane ~= nil then
         queuePane.list = container.list
@@ -6921,8 +7364,11 @@ local function buildSection(self, container, win)
         })
         if remove ~= nil then localBar:SetSecondary(remove) end
         container.remove, view.queueRemove = remove, remove
+        -- A filled press, so its armed paint can step it to danger (SetKind moves
+        -- between the filled kinds only).
         local clear = UI.Button(localBar.slots.tertiary, {
-            width = 110, key = "CRAFT_QUEUE_CLEAR", fallback = "Clear queue",
+            kind = "secondary", width = 110, key = "CRAFT_QUEUE_CLEAR",
+            fallback = "Clear queue",
             onClick = function() BBB:CraftQueueClearShown() end,
         })
         if clear ~= nil and callable(localBar.SetTertiary) then localBar:SetTertiary({ clear }) end
@@ -6944,6 +7390,15 @@ local function buildSection(self, container, win)
     view.provider = makeProvider(self)
     view.building = nil
     call(container, "SetScript", "OnShow", onContainerShow)
+    -- A text scale that changes under the section: the fitted column widths (the ages,
+    -- the Status words) were measured in the old face, so one repaint measures them
+    -- again. Held on the view, because the broadcast keeps its listeners weakly.
+    if view.themeListener == nil and callable(UI.OnThemeChange) then
+        view.themeListener = { OnThemeChanged = function(_, kind)
+            if kind == nil or kind == "scale" then scheduleRefresh() end
+        end }
+        pcall(UI.OnThemeChange, view.themeListener)
+    end
     self:SelectCraftingTab(openingTab(self))
     view.tabChosen = nil
     return true
@@ -7062,6 +7517,36 @@ function BBB:OnCraftingProfessionEdge()
     if not callable(after) or not pcall(after, 0, announce) then announce() end
 end
 
+--- What the section's nav badge says right now: its state, its count, and the
+--- sentence for the row's hover. nil where nothing here calls for attention.
+---
+--- THE COUNT IS THE STATE'S OWN (shell-4). A warn badge counts the tasks that cannot
+--- start, and an ok badge the rows one press could craft now, the player's own and
+--- the task list's alike. It used to count every queued row under the ok mark ("+ 4"
+--- beside a title row reading "4 queued · 2 ready") and nothing under the warn one.
+--- A queue with no row a press could craft carries no ok mark: a row is startable only
+--- while its profession window is open, so the mark still follows the window.
+---
+--- One walk, for the reason the refresh states: the badge is recomputed on every
+--- section selection and on every state pin. The hover's words are the section's own:
+--- the banner's count of the tasks that cannot start (without the reason they share,
+--- which the banner has the width for and a one-line hover has not), the title row's
+--- counts otherwise.
+function BBB:CraftingBadgeReading()
+    local rows = self:CraftQueueRows()
+    local state, detail, total = self:CraftQueueState(rows)
+    if state == "blocked" then
+        return "warn", detail, self:CraftStateText(state, detail, total)
+    end
+    local all = self:CraftQueueViewRows(nil, nil, rows or {})
+    local ready = 0
+    for index = 1, #all do
+        if self:CraftQueueRowStartable(all[index]) then ready = ready + 1 end
+    end
+    if ready > 0 then return "ok", ready, self:CraftFooterText(#all, ready) end
+    return nil
+end
+
 local entry = {}
 
 entry.build = function(container, win)
@@ -7114,22 +7599,14 @@ entry.badge = function()
             pcall(BBB.AddEventListener, BBB, event, "OnCraftingProfessionEdge")
         end
     end
-    -- One walk here too, for the reason the refresh states: the badge is
-    -- recomputed on every section selection and on every state pin. The plan's
-    -- blocked tasks warn; otherwise the badge counts what one press could craft now,
-    -- the player's own rows and the plan's alike.
-    local rows = BBB:CraftQueueRows()
-    local state = BBB:CraftQueueState(rows)
-    if state == "blocked" then return "warn" end
-    local all = BBB:CraftQueueViewRows(nil, nil, rows or {})
-    local ready = 0
-    for index = 1, #all do
-        if BBB:CraftQueueRowStartable(all[index]) then ready = ready + 1 end
-    end
-    if state == "ready" or (ready > 0 and openProfession() ~= nil) then
-        return "ok", #all
-    end
-    return nil
+    local state, count = BBB:CraftingBadgeReading()
+    return state, count
+end
+
+-- The row's hover says the badge in the section's own words (`CraftingBadgeReading`).
+entry.badgeText = function()
+    local _, _, text = BBB:CraftingBadgeReading()
+    return text
 end
 
 -- File scope, the way UI/ViewDashboard.lua and Logistics.lua register: the seam

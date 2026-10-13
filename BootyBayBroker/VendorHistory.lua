@@ -1395,7 +1395,7 @@ end
 function BBB:VendorWarningText(warning, after, icons)
     if type(warning) ~= "table" then return nil end
     local name = warning.name or itemFacts(warning.itemId)
-        or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "item %d", warning.itemId)
+        or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
     -- Coin textures where a frame draws the sentence, the coin letters in chat.
     local format = (icons and callable(self.FormatMoneyIcons)) and self.FormatMoneyIcons
         or self.FormatMoney
@@ -1464,20 +1464,6 @@ local function say(block, text)
     end
 end
 
--- A list's search box with the section lists' own short placeholder, and the
--- shared sentence on its hover: the long one is wider than a box that shares its row
--- with a tab bar (Logistics.lua's answer to the same box).
-local function searchWord() return label("LOGISTICS_SEARCH", "search") end
-
-local function shortSearch(list)
-    local search = type(list) == "table" and list.search or nil
-    if search == nil or search.placeholder == nil then return end
-    search.placeholder:SetResolver(searchWord)
-    if callable(UI.AttachTooltip) and callable(UI.SearchPlaceholder) then
-        pcall(UI.AttachTooltip, search, { captionFn = UI.SearchPlaceholder })
-    end
-end
-
 local function coins(self, copper)
     if copper == nil then return nil end
     local text = callable(self.FormatMoneyIcons) and self:FormatMoneyIcons(copper) or nil
@@ -1489,10 +1475,10 @@ end
 local TEXT = {
     tabHistory = function() return label("VENDOR_TAB_HISTORY", "History") end,
     tabPlan = function() return label("VENDOR_TAB_TASKS", "Task list") end,
-    range1d = function() return label("VENDOR_RANGE_1D", "24 hours") end,
+    range1d = function() return label("VENDOR_RANGE_1D", "1 day") end,
     range7d = function() return label("VENDOR_RANGE_7D", "7 days") end,
     range30d = function() return label("VENDOR_RANGE_30D", "30 days") end,
-    rangeAll = function() return label("VENDOR_RANGE_ALL", "Everything") end,
+    rangeAll = function() return label("VENDOR_RANGE_ALL", "All") end,
     colWhen = function() return label("VENDOR_COL_WHEN", "When") end,
     colSold = function() return label("VENDOR_COL_SOLD", "Sold for") end,
     colAuction = function() return label("VENDOR_COL_AUCTION", "Auction now") end,
@@ -1505,6 +1491,9 @@ local TEXT = {
     emptyRange = function()
         return label("VENDOR_EMPTY_RANGE", "Nothing was sold to a merchant in this range.")
     end,
+    emptyRangeTitle = function()
+        return label("VENDOR_EMPTY_RANGE_TITLE", "Nothing in this range")
+    end,
     off = function()
         return label("VENDOR_HISTORY_OFF", "The vendor history is switched off in the addon.")
     end,
@@ -1512,8 +1501,8 @@ local TEXT = {
         return label("VENDOR_VALUES_CLOSED",
             "No auction prices are open right now, so the Auction now column is empty.")
     end,
-    boughtBack = function() return label("VENDOR_BOUGHT_BACK", "bought back") end,
-    bound = function() return label("VENDOR_BOUND", "bound") end,
+    boughtBack = function() return label("VENDOR_BOUGHT_BACK", "Bought back") end,
+    bound = function() return label("VENDOR_BOUND", "Bound") end,
     colNote = function() return label("VENDOR_COL_NOTE", "Note") end,
     buybackPointer = function()
         return label("VENDOR_BUYBACK_POINTER",
@@ -1524,7 +1513,7 @@ local TEXT = {
     clearOlderOne = function() return label("VENDOR_CLEAR_OLDER_ONE", "Clear 1 older sale") end,
     clearTip = function()
         return label("VENDOR_CLEAR_TIP",
-            "Clears the sales older than the range chosen above and keeps the ones listed. With Everything chosen, it clears them all.")
+            "Clears the sales older than the range chosen above and keeps the ones listed. With All chosen, it clears them all.")
     end,
     clearNoneWhy = function()
         return label("VENDOR_CLEAR_NONE_WHY",
@@ -1725,18 +1714,31 @@ end
 -- The words first and the figures last, so a left-aligned name never sits against a
 -- right-aligned amount. The merchant cell names the merchant; where it stood is in
 -- the sentence under the list, which has the room.
+-- The widest date this client prints with its clock, measured rather than typed: a
+-- fixed 84 units cut eight of nine dates at 1.4x text (flags-10). Every month's day
+-- 28 at 23:59, the longest by character count in the language on screen.
+local function widestWhen()
+    local widest = ""
+    for month = 1, #MONTH_DAY do
+        local text = MONTH_DAY[month]("28") .. " 23:59"
+        if #text > #widest then widest = text end
+    end
+    return widest ~= "" and widest or "Sep 28 23:59"
+end
+
 local HISTORY_COLUMNS = {
-    -- Wide enough for the longest short date the shipped languages print with its
-    -- clock (the Russian "04 сент. 12:33", 76 units).
-    { key = "when", titleKey = "VENDOR_COL_WHEN", titleFallback = "When", width = 84,
-        cell = "text", sortable = true },
-    -- The item gives the date its room (its icon and hover name it), so the Note
-    -- column that marks a sale bought back does not drop at the window's default size.
+    { key = "when", titleKey = "VENDOR_COL_WHEN", titleFallback = "When", width = 76,
+        sample = widestWhen, cell = "text", sortable = true },
+    -- The item gives the date its room (its icon and hover name it).
     { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 96, sortable = true },
+    -- The merchant drops first as the window narrows, and the note that marks a sale
+    -- bought back outlives it (logistics-7): at 1.4x text the note dropped and a
+    -- bought-back sale read exactly like one that stands.
     { key = "merchant", titleKey = "VENDOR_COL_MERCHANT", titleFallback = "Merchant",
-        width = 136, cell = "text", priority = 3 },
-    { key = "note", titleKey = "VENDOR_COL_NOTE", titleFallback = "Note", width = 80,
-        cell = "text", priority = 4 },
+        width = 136, cell = "text", priority = 3, dropOrder = 1 },
+    { key = "note", titleKey = "VENDOR_COL_NOTE", titleFallback = "Note", width = 64,
+        sample = function() return label("VENDOR_BOUGHT_BACK", "Bought back") end,
+        maxWidth = 120, cell = "text", priority = 4, dropOrder = 2 },
     { key = "qty", titleId = "QTY", width = 36, cell = "num", justify = "RIGHT",
         sortable = true },
     { key = "sold", titleKey = "VENDOR_COL_SOLD", titleFallback = "Sold for", cell = "money",
@@ -1893,17 +1895,18 @@ function BBB:VendorHistoryBuildPane(parent, opts)
         if callable(opts.onChange) then pcall(opts.onChange) end
     end
 
-    -- The range chips.
+    -- The range chips: ONE segmented control (UI.ChipGroup), never a second strip of
+    -- tabs under the section's own (logistics-7). Parented to the pane, so they show
+    -- only while this tab does, and placed by `SetLoneTab`: in the section's tab row,
+    -- at its left, while History is the one tab offered (the row then holds nothing
+    -- else but the search box), else on a row of their own under the tabs.
     local chipRow = UI.Frame(host, { height = rowHeight })
     pane.chipRow = chipRow
-    if callable(UI.TabBar) then
-        local tabs = {}
-        for _, range in ipairs(RANGES) do
-            tabs[#tabs + 1] = { id = range.id, key = range.key, fallback = range.text() }
-        end
-        pane.chips = UI.TabBar(chipRow, {
-            tabs = tabs, tabWidth = 84, selected = pane.range,
-            width = #tabs * 84 + (#tabs - 1) * 4,
+    if callable(UI.ChipGroup) then
+        local chips = {}
+        for _, range in ipairs(RANGES) do chips[#chips + 1] = { id = range.id, text = range.text } end
+        pane.chips = UI.ChipGroup(pane, {
+            chips = chips, selected = pane.range, height = rowHeight,
             point = { "TOPLEFT", chipRow, "TOPLEFT", 0, 0 },
             onSelect = function(id)
                 pane.range = id
@@ -1916,19 +1919,55 @@ function BBB:VendorHistoryBuildPane(parent, opts)
     end
     pane:Add(chipRow, { height = rowHeight })
 
-    -- The summary band: what was sold for, what it would fetch now, and the sales
-    -- bought back it leaves out. Three lines, so a narrowed window keeps the last.
-    pane.band = UI.TextBlock(host, { maxLines = 3, font = "body", color = "text.hi" })
-    pane:Add(pane.band, { measure = true })
-    -- Three lines: the oldest-figure sentence ends on the age, and the French,
-    -- Spanish and Russian ones need a third line to keep it (round-1 hunt LOCALE-03).
-    pane.source = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.low" })
+    -- Where the chips sit. `lone` is the host's word that History is the section's
+    -- only tab: the tab row is then free on its left, and the chips take it, which
+    -- gives the table a row back.
+    function pane:SetLoneTab(lone)
+        lone = lone and opts.tabRow ~= nil
+        if pane._lone == lone then return end
+        pane._lone = lone
+        local chips = pane.chips
+        if chips ~= nil then
+            call(chips, "ClearAllPoints")
+            if lone then
+                call(chips, "SetPoint", "LEFT", opts.tabRow, "LEFT", 0, 0)
+            else
+                call(chips, "SetPoint", "TOPLEFT", chipRow, "TOPLEFT", 0, 0)
+            end
+        end
+        call(chipRow, lone and "Hide" or "Show")
+        call(pane, "Reflow")
+    end
+
+    -- The source line: the one reading every Auction now figure came from, or each
+    -- source's oldest, as one muted line above the figures it qualifies (decision 1:
+    -- on screen beside them, never only in a tooltip). Two lines at most, for the
+    -- longer languages.
+    pane.source = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.low" })
     pane:Add(pane.source, { measure = true })
 
     pane.list = UI.List(host, {
+        -- The box's hint is the kit's own (UI.SearchBox): the shared sentence where it
+        -- fits, one word with the sentence on its hover where it does not.
         search = opts.tabRow ~= nil, searchParent = opts.tabRow, searchWidth = 160,
         searchPoint = opts.tabRow and { "RIGHT", opts.tabRow, "RIGHT", 0, 0 } or nil,
-        emptyState = { titleResolver = TEXT.emptyTitle, becauseResolver = TEXT.emptyBecause },
+        -- A search that matched no sale says so and offers Clear search: "Nothing sold
+        -- yet" over a history the search hid was untrue.
+        noMatchState = true,
+        -- A history with sales outside the range is not "nothing sold yet": the empty
+        -- list says which of the two it is (`pane.rangeEmpty`, set by the repaint).
+        emptyState = {
+            titleResolver = function()
+                if pane.rangeEmpty then return TEXT.emptyRangeTitle() end
+                return TEXT.emptyTitle()
+            end,
+            becauseResolver = function()
+                if pane.rangeEmpty then return TEXT.emptyRange() end
+                return TEXT.emptyBecause()
+            end,
+        },
+        -- The history reads newest first, which is the order the arrow marks.
+        sort = { key = "when", dir = "desc", markOnly = true },
         onSelectionChanged = function(list)
             if pane.mirroring then return end
             local ok, ids = pcall(list.Selection, list)
@@ -1941,8 +1980,82 @@ function BBB:VendorHistoryBuildPane(parent, opts)
         end,
     })
     pane.provider = makeHistoryProvider()
-    shortSearch(pane.list)
     if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
+
+    -- THE TOTALS, as figures under their columns (logistics-7): what the sales that
+    -- stand were sold for under Sold for, what they would fetch now under Auction now,
+    -- full gold, silver and copper (decision 4), and on the left what they count and
+    -- the sales bought back the totals leave out. A sentence used to carry both sums,
+    -- wrapping and breaking its own words.
+    local totals = UI.Frame(host, { height = rowHeight })
+    pane.totals = totals
+    totals.sold = UI.MoneyText(totals, { mode = "table", justify = "RIGHT", width = 80 })
+    totals.auction = UI.MoneyText(totals, { mode = "table", justify = "RIGHT", width = 80 })
+    -- Two lines where the figures leave the words too little room (a longer language,
+    -- larger text); the row grows with them and the figures stay centred beside them.
+    totals.label = UI.TextBlock(totals, { maxLines = 2, font = "small", color = "text.mid",
+        point = { { "LEFT", totals, "LEFT", UI.LIST_LEFT_GUTTER or 8, 0 },
+            { "RIGHT", totals, "RIGHT", 0, 0 } } })
+    function totals:ContentHeight()
+        if type(self.IsShown) == "function" and not self:IsShown() then return 0 end
+        local words = self.label and callable(self.label.ContentHeight)
+            and self.label:ContentHeight() or 0
+        return math.max(rowHeight, words + 4)
+    end
+    pane:Add(totals, { measure = true })
+
+    -- Each figure under its own column, at the list's resolved x and width (a column
+    -- the narrowing window dropped takes its figure with it, cleared), and the words
+    -- on the left stopping short of the first figure. Run after every repaint and
+    -- every resize of the list, which is when the columns move.
+    local function columnOf(key)
+        for _, column in ipairs(pane.list and pane.list._columns or {}) do
+            if column.key == key then return column end
+        end
+        return nil
+    end
+    function pane:PlaceTotals()
+        local first = nil
+        for _, key in ipairs({ "sold", "auction" }) do
+            local money, column = totals[key], columnOf(key)
+            if money ~= nil then
+                local shown = column ~= nil and column.shown ~= false and column.x ~= nil
+                    and totals[key .. "Copper"] ~= nil
+                if shown then
+                    call(money, "ClearAllPoints")
+                    call(money, "SetPoint", "LEFT", totals, "LEFT", column.x, 0)
+                    call(money, "SetWidth", column.w or column.width or 80)
+                    money:SetCopper(totals[key .. "Copper"])
+                    call(money, "Show")
+                    if first == nil or column.x < first then first = column.x end
+                else
+                    money:SetCopper(nil)
+                    call(money, "Hide")
+                end
+            end
+        end
+        if totals.label ~= nil then
+            call(totals.label, "ClearAllPoints")
+            call(totals.label, "SetPoint", "LEFT", totals, "LEFT", UI.LIST_LEFT_GUTTER or 8, 0)
+            if first ~= nil then
+                call(totals.label, "SetPoint", "RIGHT", totals, "LEFT", first - 8, 0)
+            else
+                call(totals.label, "SetPoint", "RIGHT", totals, "RIGHT", 0, 0)
+            end
+        end
+    end
+    -- The list is sized through its own seam by the stack's fill slot (UI/List.lua
+    -- `SetListSize`), which lays its columns out: the figures follow on the same call.
+    local list = pane.list
+    if list ~= nil and callable(list.SetListSize) then
+        local laidOut = list.SetListSize
+        function list:SetListSize(...)
+            local a, b = laidOut(self, ...)
+            pane:PlaceTotals()
+            return a, b
+        end
+    end
+    hook(list, "OnSizeChanged", function() pane:PlaceTotals() end)
 
     -- The selected sale, in a sentence with its own figures' source and age.
     pane.detail = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.mid" })
@@ -1961,11 +2074,17 @@ function BBB:VendorHistoryBuildPane(parent, opts)
     -- part; under Everything it forgets them all. Its caption names that scope and the
     -- count ("Clear 1200 older sales", "Clear all 1500 sales"), and the second press
     -- names the count again.
+    --
+    -- ONE LOOK FOR AN ARMED CLEAR (the final review's design-5): the press rests as the
+    -- Ledger's clear does (secondary) and steps to the danger kind while it is armed,
+    -- because the next press deletes history and must look it; armed by its caption
+    -- alone, a ghost "Press again to clear 2" read as a quieter press than the one it
+    -- replaced. Through the button's own SetKind, which moves between filled kinds.
     local paintClear
     local foot = UI.Frame(host, { height = rowHeight })
     pane.foot = foot
     pane.clear = UI.Button(foot, {
-        kind = "ghost", width = CLEAR_MIN_WIDTH, height = rowHeight,
+        kind = "secondary", width = CLEAR_MIN_WIDTH, height = rowHeight,
         tooltipKey = "VENDOR_CLEAR_TIP", tooltipFallback = TEXT.clearTip(),
         point = { "RIGHT", foot, "RIGHT", 0, 0 },
         onClick = function()
@@ -2003,6 +2122,7 @@ function BBB:VendorHistoryBuildPane(parent, opts)
                 pane.clearArmed, pane.clearArmedAt, pane.clearArmedCount = true, now, count
                 countedCaption(pane.clear, "VENDOR_CLEAR_AGAIN", "Press again to clear %d",
                     BBB.FormatLabel("VENDOR_CLEAR_AGAIN", "Press again to clear %d", count))
+                call(pane.clear, "SetKind", "danger")
             end
         end,
     })
@@ -2019,6 +2139,8 @@ function BBB:VendorHistoryBuildPane(parent, opts)
     paintClear = function()
         local clear = pane.clear
         if clear == nil then return end
+        -- Every paint is a disarmed press: the armed look goes with the arming.
+        call(clear, "SetKind", "secondary")
         local before = pane.since
         -- The store's own row count: the summary would read every sale's name to
         -- say the same number.
@@ -2069,11 +2191,10 @@ function BBB:VendorHistoryBuildPane(parent, opts)
                 ticking = tick
                 if text ~= nil and single then
                     sourceText = BBB.FormatLabel("VENDOR_VALUES_SOURCE",
-                        "Auction now is each item at the cheapest current buyout, else the market value (%s).",
-                        text)
+                        "Auction now: min buyout, else market value · %s", text)
                 elseif text ~= nil then
                     sourceText = BBB.FormatLabel("VENDOR_VALUES_OLDEST",
-                        "Auction now is each item at the cheapest current buyout, else the market value, from more than one price reading (oldest: %s).",
+                        "Auction now: min buyout, else market value · several readings (oldest: %s)",
                         text)
                 end
             elseif pane.closed then
@@ -2107,7 +2228,7 @@ function BBB:VendorHistoryBuildPane(parent, opts)
             call(pane, "Reflow")
             return false
         end
-        local name = row.name or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "item %d", row.itemId)
+        local name = row.name or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", row.itemId)
         local parts = {}
         if row.merchantText then
             parts[#parts + 1] = BBB.FormatLabel("VENDOR_DETAIL_SOLD_AT",
@@ -2162,6 +2283,8 @@ function BBB:VendorHistoryBuildPane(parent, opts)
         pane.inBuyback = owner:VendorBuybackRows()
         local selectedIndex = pane.selected and pane.selected.index or nil
         pane.selected = nil
+        -- Read by the list's empty state as it paints, so set before it is handed rows.
+        pane.rangeEmpty = #rows == 0 and owner:VendorHistorySummary().held > 0
         pane.provider:Fill(rows)
         if pane.list then pane.list:SetProvider(pane.provider) end
         local ordinal = nil
@@ -2190,41 +2313,48 @@ function BBB:VendorHistoryBuildPane(parent, opts)
                 end
             end
         end
-        local band = nil
+        -- The totals row: the figures under their columns, and on its left what they
+        -- count. A switched-off history and an empty range say so there instead, and
+        -- carry no figure.
+        local words, soldTotal, auctionTotal = nil, nil, nil
         if BBB.VENDOR_HISTORY_ENABLED == false then
-            band = TEXT.off()
-        elseif #rows == 0 then
-            band = owner:VendorHistorySummary().held > 0 and TEXT.emptyRange() or nil
-        elseif standing == 1 then
-            local only = nil
-            for _, row in ipairs(rows) do
-                if not row.boughtBack then only = row end
+            words = TEXT.off()
+        elseif standing > 0 then
+            if standing == 1 then
+                words = label("VENDOR_TOTALS_ONE", "Total: 1 sale")
+            else
+                words = BBB.FormatLabel("VENDOR_TOTALS", "Total: %d sales, %d items",
+                    standing, items)
             end
-            band = BBB.FormatLabel("VENDOR_BAND_SOLD_ONE", "Sold %s x%d for %s.",
-                only.name or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "item %d", only.itemId),
-                only.qty, coins(owner, sold) or "?")
+            soldTotal = sold
             if standingPriced > 0 then
-                band = band .. " " .. BBB.FormatLabel("VENDOR_BAND_AUCTION_ONE",
-                    "On the auction house it would fetch %s now.", coins(owner, auction) or "?")
-            end
-        elseif standing > 1 then
-            band = BBB.FormatLabel("VENDOR_BAND_SOLD", "Sold %d items in %d sales for %s.",
-                items, standing, coins(owner, sold) or "?")
-            if standingPriced > 0 then
-                band = band .. " " .. BBB.FormatLabel("VENDOR_BAND_AUCTION",
-                    "On the auction house they would fetch %s now (%d of %d sales priced).",
-                    coins(owner, auction) or "?", standingPriced, standing)
+                auctionTotal = auction
+                -- An Auction now total over some of the sales says over how many.
+                if standingPriced < standing then
+                    words = BBB.FormatLabel("VENDOR_TOTALS_JOIN", "%s · %s", words,
+                        BBB.FormatLabel("VENDOR_TOTALS_PRICED", "%d of %d priced",
+                            standingPriced, standing))
+                end
             end
         end
-        -- The sales the list shows and the band leaves out, said: the title row counts
-        -- every listed sale, and "8 sales" over "in 7 sales" told the player nothing
-        -- about the one missing (round-1 hunt LOGI-16).
+        -- The sales the list shows and the totals leave out, said: the title row counts
+        -- every listed sale, and "8 sales" over "7 sales" told the player nothing about
+        -- the one missing (round-1 hunt LOGI-16).
         if back > 0 and BBB.VENDOR_HISTORY_ENABLED ~= false then
-            local note = BBB.FormatLabel("VENDOR_BOUGHT_BACK_NOT_COUNTED",
-                "Bought back, not counted: %d.", back)
-            band = band ~= nil and (band .. " " .. note) or note
+            local note = BBB.FormatLabel("VENDOR_TOTALS_BACK", "%d bought back, not counted", back)
+            words = words ~= nil and BBB.FormatLabel("VENDOR_TOTALS_JOIN", "%s · %s", words, note)
+                or note
         end
-        say(pane.band, band)
+        totals.soldCopper, totals.auctionCopper = soldTotal, auctionTotal
+        if totals.label ~= nil then
+            if words ~= nil then
+                totals.label:SetResolver(function() return words end)
+            else
+                totals.label:Clear()
+            end
+        end
+        call(totals, (words ~= nil or soldTotal ~= nil) and "Show" or "Hide")
+        pane:PlaceTotals()
         local ticking = paintSource()
         -- The foot.
         local summary = owner:VendorHistorySummary()
@@ -2291,11 +2421,21 @@ end
 -- Buyback pointer), and — before the player sells — the carried stacks worth five
 -- times their vendor price there.
 
+-- The item with its icon and hover, as the History tab shows it. The Vendor and
+-- Auction now figures are the whole carried stack's, so the count stays beside them
+-- at the default text size: the item's floor is MEASURED, the icon and a nine-letter
+-- name in the face on screen (never displayed, only measured), which at 1.0x fits the
+-- dock's 356 units beside the count and two full-precision money columns. Where a
+-- larger text scale widens the name and the money alike, the count and then the
+-- vendor's price give way (flags-10) rather than the names being cut: the item and
+-- what it would fetch are what the list is for. A typed floor (90, then 76) either
+-- dropped the count at 1.0x or cut every name at 1.4x.
 local WORTH_COLUMNS = {
-    { key = "item", titleId = "ITEM", cell = "text", flex = true, min = 90 },
-    { key = "qty", titleId = "QTY", width = 36, cell = "num", justify = "RIGHT" },
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, sample = "Linen Bag" },
+    { key = "qty", titleId = "QTY", width = 36, cell = "num", justify = "RIGHT",
+        priority = 3, dropOrder = 1 },
     { key = "vendor", titleKey = "VENDOR_COL_VENDOR_PAYS", titleFallback = "Vendor",
-        cell = "money" },
+        cell = "money", priority = 2, dropOrder = 2 },
     { key = "auction", titleKey = "VENDOR_COL_AUCTION", titleFallback = "Auction now",
         cell = "money" },
 }
@@ -2313,7 +2453,7 @@ local function makeWorthProvider()
         local cells = row.cells
         local record = id and self.rows[id] or nil
         if cells == nil or record == nil then return end
-        if cells.item then cells.item:SetUntrusted(self.cache:Get(id, "item")) end
+        if cells.item then cells.item:SetItem(record.itemId, nil, self.cache:Get(id, "item")) end
         if cells.qty then cells.qty:SetNumber(self.cache:Get(id, "qty")) end
         if cells.vendor then cells.vendor:SetCopper(record.vendorTotal) end
         if cells.auction then cells.auction:SetCopper(record.auctionTotal) end
@@ -2325,7 +2465,7 @@ local function makeWorthProvider()
         self.cache:InvalidateAll()
         for i, row in ipairs(self.rows) do
             memo(self.cache, i, "item", row.name and BBB.SafeEcho(row.name, 64)
-                or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "item %d", row.itemId))
+                or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", row.itemId))
             memo(self.cache, i, "qty", row.qty)
         end
         self.index = {}
@@ -2362,10 +2502,43 @@ local function buildDock(self, container)
     container.stack = stack
     local host = stack:Host()
     local rowHeight = themeRow("header", 22)
-    container.visit = UI.TextBlock(host, { maxLines = 4, font = "body", color = "text.hi" })
+    container.visit = UI.TextBlock(host, { maxLines = 3, font = "body", color = "text.hi" })
     stack:Add(container.visit, { measure = true })
-    container.warning = UI.TextBlock(host, { maxLines = 6, font = "body", color = "accent" })
-    stack:Add(container.warning, { measure = true })
+    -- A history that is full, on its own muted line under the visit's (logistics-12):
+    -- appended to the visit's white sentence it made six lines of prose.
+    container.full = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.mid" })
+    stack:Add(container.full, { measure = true })
+
+    -- THE WARNING, AS A CALLOUT (logistics-12): the warn glyph beside it, so the state
+    -- is never carried by hue alone (spec 1.4 rule 1); a title per item saying what it
+    -- is worth on the auction house, without the sale the visit line above already
+    -- says; the next step; and the figures' source and age as a muted line of their own
+    -- (decision 1: on screen, beside the figure). Full gold, silver and copper.
+    local callout = UI.Frame(host, {})
+    container.warning = callout
+    callout.glyph = UI.Badge(callout, { width = 14, state = "warn",
+        point = { "TOPLEFT", callout, "TOPLEFT", 0, -1 } })
+    callout.title = UI.TextBlock(callout, { maxLines = 4, font = "body", color = "text.hi",
+        point = { { "TOPLEFT", callout, "TOPLEFT", 18, 0 },
+            { "TOPRIGHT", callout, "TOPRIGHT", 0, 0 } } })
+    callout.next = UI.TextBlock(callout, { maxLines = 2, font = "small", color = "text.mid",
+        point = { { "TOPLEFT", callout.title or callout, "BOTTOMLEFT", 0, -2 },
+            { "TOPRIGHT", callout.title or callout, "BOTTOMRIGHT", 0, -2 } } })
+    callout.age = UI.TextBlock(callout, { maxLines = 2, font = "small", color = "text.low",
+        point = { { "TOPLEFT", callout.next or callout, "BOTTOMLEFT", 0, -2 },
+            { "TOPRIGHT", callout.next or callout, "BOTTOMRIGHT", 0, -2 } } })
+    function callout:ContentHeight()
+        if type(self.IsShown) == "function" and not self:IsShown() then return 0 end
+        local h = 0
+        for _, part in ipairs({ self.title, self.next, self.age }) do
+            if part ~= nil and callable(part.ContentHeight) then
+                local each = part:ContentHeight() or 0
+                if each > 0 then h = h + each + 2 end
+            end
+        end
+        return h
+    end
+    stack:Add(callout, { measure = true })
     local headRow = UI.Frame(host, { height = 16 })
     container.headRow = headRow
     container.heading = UI.Label(headRow, { font = "small", color = "text.mid",
@@ -2397,10 +2570,10 @@ local function buildDock(self, container)
         local text, ticking, single = ageSummary(owner, container.figures or {})
         if text ~= nil and single then
             say(container.source, BBB.FormatLabel("VENDOR_DOCK_SOURCE",
-                "Auction values: the cheapest current buyout, else the market value (%s).", text))
+                "Auction values: min buyout, else market value · %s", text))
         elseif text ~= nil then
             say(container.source, BBB.FormatLabel("VENDOR_DOCK_SOURCE_OLDEST",
-                "Auction values: the cheapest current buyout, else the market value, from more than one price reading (oldest: %s).",
+                "Auction values: min buyout, else market value · several readings (oldest: %s)",
                 text))
         else
             say(container.source, nil)
@@ -2418,9 +2591,12 @@ local function buildDock(self, container)
             local warning = owner:VendorSaleWarning(stored.itemId, stored.qty, stored.vendorTotal)
             if warning ~= nil then
                 warning.name = stored.name
-                local text = owner:VendorWarningText(warning, true, true)
-                if text then
-                    lines[#lines + 1] = text
+                local name = warning.name or itemFacts(warning.itemId)
+                    or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
+                local worth = coins(owner, warning.auctionTotal)
+                if worth ~= nil then
+                    lines[#lines + 1] = BBB.FormatLabel("VENDOR_WARN_WORTH",
+                        "%s x%d is worth %s on the auction house", name, warning.qty, worth)
                     figures[#figures + 1] = warning
                 end
             end
@@ -2428,9 +2604,17 @@ local function buildDock(self, container)
         return lines, figures
     end
 
+    -- The callout, from the warnings valued now; hidden, every line cleared, with
+    -- none. Answers the figures it shows.
     local function paintWarnings()
         local lines, figures = warningLines(owner:VendorVisit())
-        say(container.warning, #lines > 0 and table.concat(lines, "\n") or nil)
+        local shown = #lines > 0
+        say(callout.title, shown and table.concat(lines, "\n") or nil)
+        say(callout.next, shown and label("VENDOR_WARN_NEXT",
+            "Buy it back on the merchant's Buyback tab.") or nil)
+        local age = shown and ageSummary(owner, figures) or nil
+        say(callout.age, age)
+        call(callout, shown and "Show" or "Hide")
         return figures
     end
 
@@ -2453,7 +2637,7 @@ local function buildDock(self, container)
             line = BBB.FormatLabel("VENDOR_DOCK_VISIT_ONE",
                 "This visit: sold %s x%d for %s.",
                 sale.name or itemFacts(sale.itemId)
-                    or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "item %d", sale.itemId),
+                    or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", sale.itemId),
                 sale.qty, coins(owner, kept) or "?")
         elseif #standing > 1 then
             local items = 0
@@ -2475,15 +2659,17 @@ local function buildDock(self, container)
         -- A sale the full history could not keep is still this visit's, and the line
         -- that counts it says so.
         local unrecorded = visit and visit.open and visit.unrecorded or 0
+        local full = nil
         if unrecorded == 1 then
-            line = line .. " " .. label("VENDOR_DOCK_UNRECORDED_ONE",
+            full = label("VENDOR_DOCK_UNRECORDED_ONE",
                 "Your vendor history is full, so this sale was not recorded; clear older sales in the Vendor section's History tab.")
         elseif unrecorded > 1 then
-            line = line .. " " .. BBB.FormatLabel("VENDOR_DOCK_UNRECORDED",
+            full = BBB.FormatLabel("VENDOR_DOCK_UNRECORDED",
                 "Your vendor history is full, so %d sales at this visit were not recorded; clear older sales in the Vendor section's History tab.",
                 unrecorded)
         end
         say(container.visit, line)
+        say(container.full, full)
         local warned = paintWarnings()
         local list = owner:VendorWorthMoreCarried(20)
         -- Whether ANY price source is open, asked about an item the player carries:

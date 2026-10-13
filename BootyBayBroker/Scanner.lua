@@ -4324,7 +4324,7 @@ local function runGuarded(fn)
     -- and the envelope both carry "sweep-failed" for a diagnosis later.
     if wasRunning and wasManual and not salvaged then
         BBB:Print(BBB.LocaleLabel("SCANMSG_SCAN_FAILED",
-            "scan failed, so nothing was saved. /bbb scan to retry."))
+            "Scan failed, so nothing was saved. /bbb scan to retry."))
     end
 end
 
@@ -4565,7 +4565,7 @@ local function unparkCrawlAfterDownload(outcome)
     -- stored capture and nothing else.
     if scanIsManual then
         BBB:Print(BBB.LocaleLabel("SCANMSG_GETALL_FALLBACK",
-            "the full download read nothing — reading the auction house page by page instead."))
+            "The full download read nothing; reading the auction house page by page instead."))
     end
     notifyScanState()
     return true
@@ -6037,7 +6037,7 @@ function BBB:OnForeignAuctionQuery(queryName, minLevel, maxLevel, isUsable,
     if not handled then recordEmptyOutcome("list-changed") end
     if scanIsManual and not announced then
         self:Print(BBB.LocaleLabel("SCANMSG_LIST_CHANGED",
-            "auction list changed, so nothing was saved. /bbb scan to retry."))
+            "Auction list changed, so nothing was saved. /bbb scan to retry."))
     end
     notifyScanState()
 end
@@ -6091,7 +6091,7 @@ function BBB:StartScan(manual)
     if not readableClock() then
         if isManual then
             self:Print(BBB.LocaleLabel("SCANMSG_QUERY_REFUSED",
-                "this client refused the auction-house query — try /reload."))
+                "The game refused the auction-house query. Try /reload."))
         end
         return
     end
@@ -6109,18 +6109,18 @@ function BBB:StartScan(manual)
         if isManual then
             if not region or not BBB:IsScanUploadSupported(region) then
                 self:Print(BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
-                    "auction scan sharing is not available for this game version or region") .. ".")
+                    "Auction scan sharing is not available for this game version or region") .. ".")
             elseif BBB:CollectionPolicyUnwritten() then
                 -- ScanStatusText's own discriminator: no policy in AppData.lua is the
                 -- app's sync still to land, not a signed-out app.
                 self:Print(BBB.LocaleLabel("STATUS_POLICY_UNWRITTEN",
-                    "the desktop app has not written its settings to this install yet (an addon"
-                    .. " manager may have replaced AppData.lua) — /reload after the app's next sync")
+                    "The desktop app has not written its settings to this install yet (an addon manager"
+                    .. " may have replaced AppData.lua); /reload after the desktop app's next sync")
                     .. ".")
             else
                 self:Print(BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
-                    "auction scans are not collected — open the BootyBayBroker desktop app and"
-                    .. " follow its prompts, then /reload") .. ".")
+                    "Auction scans are not collected; open the BootyBayBroker"
+                    .. " desktop app and follow its prompts, then /reload") .. ".")
             end
         end
         return
@@ -6142,7 +6142,7 @@ function BBB:StartScan(manual)
     -- player has walked away from an auction house is caught.
     if isManual and ahOpen == false then
         self:Print(BBB.LocaleLabel("SCANMSG_NEEDS_AUCTION_HOUSE",
-            "open the auction house first — a scan reads the auctioneer's listing."))
+            "Open the auction house first. A scan reads the auctioneer's listing."))
         return
     end
     -- A NEUTRAL house, by the positive reading only (readAuctionHouseKind): a market of
@@ -6151,8 +6151,8 @@ function BBB:StartScan(manual)
     if auctionHouseKind == "neutral" then
         if isManual then
             self:Print(BBB.LocaleLabel("SCANMSG_NEUTRAL_HOUSE",
-                "this is a neutral auction house, a market of its own that this addon "
-                    .. "does not scan — use your faction's auction house."))
+                "This is a neutral auction house, a market of its own that this"
+                    .. " addon does not scan. Use your faction's auction house."))
         end
         return
     end
@@ -6181,7 +6181,7 @@ function BBB:StartScan(manual)
             -- manual so its completion is reported to the player who asked.
             scanIsManual = true
             self:Print(BBB.LocaleLabel("SCANMSG_ALREADY_RUNNING",
-                "a scan is already running — it will report when it finishes."))
+                "A scan is already running. It will report when it finishes."))
         end
         return
     end
@@ -6209,7 +6209,7 @@ function BBB:StartScan(manual)
     if canQuery == nil then
         if isManual then
             self:Print(BBB.LocaleLabel("SCANMSG_QUERY_REFUSED",
-                "this client refused the auction-house query — try /reload."))
+                "The game refused the auction-house query. Try /reload."))
         end
         return
     end
@@ -6231,7 +6231,7 @@ function BBB:StartScan(manual)
         if isManual and not throttleNoticeGiven then
             throttleNoticeGiven = true
             self:Print(BBB.LocaleLabel("SCANMSG_THROTTLE_BUSY",
-                "can't query the auction house right now — wait a few seconds."))
+                "Can't query the auction house right now. Wait a few seconds."))
         end
         return
     end
@@ -6404,7 +6404,7 @@ function BBB:StartScan(manual)
         -- The paged twin of the getAll arm's raise, and the same distinction.
         if isManual then
             self:Print(BBB.LocaleLabel("SCANMSG_QUERY_REFUSED",
-                "this client refused the auction-house query — try /reload."))
+                "The game refused the auction-house query. Try /reload."))
         end
         return
     end
@@ -6423,7 +6423,7 @@ function BBB:StartScan(manual)
             -- "resuming at page 0" reads as a bug rather than as a crawl that
             -- has already banked its first page.
             self:Print(BBB.FormatLabel("SCANMSG_RESUME_PAGE",
-                "resuming scan at page %d…", pagedCrawl.page + 1))
+                "Resuming scan at page %d…", pagedCrawl.page + 1))
         else
             -- "Throttled" is this file's word for the paged query mechanism; to
             -- a player it reads as "this run is degraded", when it is the
@@ -6431,7 +6431,7 @@ function BBB:StartScan(manual)
             -- for. The crawl's one real requirement goes here instead, since
             -- closing the auction house is what cuts it short.
             self:Print(BBB.LocaleLabel("SCANMSG_START_PAGED",
-                "reading the auction house page by page — leave the window open."))
+                "Reading the auction house page by page. Leave the window open."))
         end
     end
     -- At the same point in the same story: the crawl exists, its first page has been
@@ -6515,26 +6515,26 @@ reportStoreOutcome = function(complete, stored, reason, count, uniqueCount)
     if not captured then return end
     if reason == "kept-better" then
         BBB:Print(BBB.FormatLabel("SCANMSG_KEPT_BETTER",
-            "scan finished — %s captured, keeping the larger recent scan already saved.",
+            "Scan finished: %s captured, keeping the larger recent scan already saved.",
             captured))
     elseif reason == "ruleset" then
         BBB:Print(BBB.FormatLabel("SCANMSG_RULESET",
-            "scan finished — %s captured, but this character's WoW Forever ruleset could not be confirmed, so nothing was saved.",
+            "Scan finished: %s captured, but this character's WoW Forever ruleset could not be confirmed, so nothing was saved.",
             captured))
     elseif reason == "no-clock" then
         BBB:Print(BBB.FormatLabel("SCANMSG_NO_CLOCK",
-            "scan finished — %s captured, but this client published no server time to stamp them with.",
+            "Scan finished: %s captured, but the game published no server time to stamp them with.",
             captured))
     elseif BBB.IsStandalone and BBB:IsStandalone() then
         -- An install running without the desktop app uploads nothing, so "for upload"
         -- would name a lane it does not have; the refusal is the same one (StoreExport
         -- keys the local store by the same identity), and so is its outcome.
         BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY_STANDALONE",
-            "scan finished — %s captured, but this character's realm or faction could not be resolved, so nothing was saved.",
+            "Scan finished: %s captured, but this character's realm or faction could not be resolved, so nothing was saved.",
             captured))
     else
         BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY",
-            "scan finished — %s captured, but this character's realm or faction could not be resolved for upload.",
+            "Scan finished: %s captured, but this character's realm or faction could not be resolved for upload.",
             captured))
     end
 end
@@ -6695,7 +6695,7 @@ finishGetAllScan = function(work)
         retired, announced = settleOnRetiredCrawl(downloadStopReason(work, complete))
         if scanIsManual and not announced then
             BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
-                "scan finished — no listings captured (auction house empty or not ready)."))
+                "Scan finished: no listings captured (auction house empty or not ready)."))
         end
     end
     -- The download lane's twin of the crawl's visit record. `pagesSeen` is 1 exactly
@@ -6895,7 +6895,7 @@ local function bidWholeMarketDownload(crawl)
     -- nothing else.
     if scanIsManual then
         BBB:Print(BBB.LocaleLabel("SCANMSG_START_FULL",
-            "reading the whole auction house…"))
+            "Reading the whole auction house…"))
     end
     -- The TIME bound, and the only thing that ends this wait short of the download
     -- landing or the player walking away. `page == nil` is what selects
@@ -7335,10 +7335,10 @@ finishPagedSweep = function(complete, walked, resumable, takenFrameOnly, stopRea
                 or stopReason == "gate-refused" or stopReason == "listing-contended"
                 or stopReason == "query-refused" then
             BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER",
-                "scan finished — the auction house never answered; /bbb scan to retry."))
+                "Scan finished: the auction house never answered; /bbb scan to retry."))
         else
             BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
-                "scan finished — no listings captured (auction house empty or not ready)."))
+                "Scan finished: no listings captured (auction house empty or not ready)."))
         end
     end
     -- The third case the two arms above deliberately leave silent: a resumed crawl
@@ -7553,7 +7553,7 @@ scheduleResponseTimeout = function(generation, page, attempt, since)
         -- query is worth asking again.
         if scanIsManual then
             BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER",
-                "scan finished — the auction house never answered; /bbb scan to retry."))
+                "Scan finished: the auction house never answered; /bbb scan to retry."))
         end
         notifyScanState()
     end)
@@ -8850,7 +8850,7 @@ local function settleRefusedDownload(stopReason)
     -- can see is full.
     if scanIsManual and not announced then
         BBB:Print(BBB.LocaleLabel("SCANMSG_NO_ANSWER",
-            "scan finished — the auction house never answered; /bbb scan to retry."))
+            "Scan finished: the auction house never answered; /bbb scan to retry."))
     end
     notifyScanState()
 end
@@ -8900,7 +8900,7 @@ function BBB:OnAuctionListUpdate()
             -- actionable retry hint (its copy refers to the manual command).
             if scanIsManual and not announced then
                 self:Print(BBB.LocaleLabel("SCANMSG_LIST_CHANGED_LATE",
-                    "auction list changed while finalizing, so nothing was saved. /bbb scan to retry."))
+                    "Auction list changed while finalizing, so nothing was saved. /bbb scan to retry."))
             end
             notifyScanState()
             return

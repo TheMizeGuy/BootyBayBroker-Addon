@@ -2122,7 +2122,7 @@ end
 local REFUSAL_TEXT = {
     plan_stale = function()
         return label("VENDOR_REFUSAL_PLAN_STALE",
-            "this plan is out of date; sync the helper and reload.")
+            "your task list is out of date; reload once the desktop app has fetched a new one.")
     end,
     schema_unsupported = function()
         return label("VENDOR_REFUSAL_SCHEMA_UNSUPPORTED",
@@ -2160,7 +2160,8 @@ local REFUSAL_TEXT = {
     end,
     throttled = function()
         return label("VENDOR_REFUSAL_THROTTLED",
-            "there is no room to record this yet; sync the helper first.")
+            "there is no room to record this yet; /reload or log out so the desktop app"
+                .. " can collect what is waiting.")
     end,
     item_absent = function()
         return label("VENDOR_REFUSAL_ITEM_ABSENT",
@@ -2183,7 +2184,7 @@ local REFUSAL_TEXT = {
     end,
     vendor_value_changed = function()
         return label("VENDOR_REFUSAL_VALUE_CHANGED",
-            "this is worth more than the plan was willing to lose it for.")
+            "this is worth more than your task list was willing to lose it for.")
     end,
     quote_unavailable = function()
         return label("VENDOR_REFUSAL_QUOTE_UNAVAILABLE",
@@ -2195,7 +2196,7 @@ local REFUSAL_TEXT = {
     end,
     cap_exceeded = function()
         return label("VENDOR_REFUSAL_CAP_EXCEEDED",
-            "that costs more than the most you said you would pay.")
+            "that costs more than your max price.")
     end,
     insufficient_funds = function()
         return label("VENDOR_REFUSAL_INSUFFICIENT_FUNDS", "you cannot afford that.")

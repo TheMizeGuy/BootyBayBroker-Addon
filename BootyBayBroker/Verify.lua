@@ -582,7 +582,7 @@ end
 
 local function printRecord(self, record)
     emit(self, BBB.LocaleLabel("VERIFY_HEADER",
-        "action verify — it reads this client and changes nothing."))
+        "Action verify: it reads this client and changes nothing."))
     emitCells(self, identityCells(record), function(line)
         return BBB.FormatLabel("VERIFY_IDENTITY", "identity: %s", line)
     end)
@@ -593,7 +593,7 @@ local function printRecord(self, record)
         "auction generation: %s (evidence: %s)",
         record.generation, record.generationEvidence))
     emitCells(self, planCells(record), function(line)
-        return BBB.FormatLabel("VERIFY_PLAN", "plan: %s", line)
+        return BBB.FormatLabel("VERIFY_PLAN", "task list: %s", line)
     end)
 
     local lanes = {}
@@ -610,8 +610,8 @@ local function printRecord(self, record)
     -- has to stay uniform.
     if record.loadedAdapters == 0 then
         emit(self, "  " .. BBB.LocaleLabel("VERIFY_NO_ADAPTERS",
-            "no action adapter has registered on this client — every family reads"
-            .. " as absent."))
+            "No action adapter has registered on this"
+            .. " client; every family reads as absent."))
     else
         local families = {}
         for family in pairs(record.adapters) do families[#families + 1] = family end
@@ -714,9 +714,9 @@ function BBB:RunActionVerify()
     -- line that claims the record names what has to happen for it to exist on disk.
     emit(self, stored
         and BBB.LocaleLabel("VERIFY_RECORDED",
-            "copy the lines above into the in-client checklist;"
-            .. " /reload or log out also writes them to SavedVariables.")
+            "Copy the lines above into the in-client checklist; /reload"
+            .. " or log out also writes them to SavedVariables.")
         or BBB.LocaleLabel("VERIFY_NOT_RECORDED",
-            "copy the lines above into the in-client checklist — this client could"
-            .. " not store the record."))
+            "Copy the lines above into the in-client checklist."
+            .. " This client could not store the record."))
 end

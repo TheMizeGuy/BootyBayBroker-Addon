@@ -79,6 +79,53 @@ function BBB.FormatLabel(key, fallback, ...)
     return fallback
 end
 
+-- ── Colours for text this addon writes outside its own window ──────────────
+--
+-- Chat, the bag line and the tooltip rows take their colours from the window's
+-- palette (UI/Theme.lua) rather than from literals of their own, so the green a
+-- status verdict prints in chat is the green a state badge carries in the window,
+-- and a player who picked a colour-vision palette there gets it here too. READ AT
+-- CALL TIME, and fail-soft: Theme.lua loads after this file, and a build where it
+-- did not load, or answers something that is not a colour, gets the literal the
+-- caller passes, which is what that caller printed before the palette existed.
+--
+-- `kind` is "state" for the state register (ok, warn, danger, info, muted: the
+-- colour-vision palette applies) or "token" for a palette token (text.mid, accent).
+-- Answers "RRGGBB", or the fallback.
+-- The lookup itself, raising freely: its one caller pcalls it. A named function rather
+-- than a closure per call, because the tooltip asks on every hover.
+local function paletteLookup(kind, id)
+    local theme = BBB.UI and BBB.UI.Theme
+    if kind == "state" then return theme.state(id).hex end
+    return theme.hex(id)
+end
+
+function BBB.PaletteHex(kind, id, fallback)
+    local ok, hex = pcall(paletteLookup, kind, id)
+    if ok and type(hex) == "string" then
+        local digits = hex:match("^#?(%x%x%x%x%x%x)$")
+        if digits then return digits end
+    end
+    return fallback
+end
+
+-- `text` wrapped whole in a palette colour's escape: "|cffRRGGBB" .. text .. "|r".
+-- The escape wraps the whole string and nothing else, so every substring of `text`
+-- stays byte-identical inside it. State is never carried by this colour alone: the
+-- words say it, and the colour only makes the line findable.
+function BBB.PaletteText(kind, id, fallback, text)
+    return "|cff" .. BBB.PaletteHex(kind, id, fallback) .. tostring(text) .. "|r"
+end
+
+-- The same palette as r, g, b in 0..1, for a client call that takes channels
+-- (GameTooltip:AddLine and AddDoubleLine). The fallback is three numbers.
+function BBB.PaletteRGB(kind, id, r, g, b)
+    local digits = BBB.PaletteHex(kind, id, nil)
+    if not digits then return r, g, b end
+    return tonumber(digits:sub(1, 2), 16) / 255, tonumber(digits:sub(3, 4), 16) / 255,
+        tonumber(digits:sub(5, 6), 16) / 255
+end
+
 -- ── Numbers and durations in the client's own spelling (#164) ───────────────
 --
 -- THE CLIENT'S FIRST, the rule Bridge.lua's FormatMoney already applies to its unit
@@ -164,6 +211,159 @@ function BBB.DurationUnitText(unit, n)
         if ok and type(text) == "string" and text ~= "" then return text end
     end
     return fromKey(n)
+end
+
+-- ── One age, written one way (the in-game overhaul, 2026-10-12) ─────────────
+--
+-- Every "how long ago" a player reads is built here, from the client's own unit
+-- letters (DurationUnitText above): the tooltip, the menus' source-and-age chips,
+-- `/bbb status` and the auction tab's band. Five spellings had grown up for one idea
+-- ("0 s ago", "16 m 0 s ago", "30m ago", "15 min ago", "3 d 0 h ago"), and a player
+-- comparing two figures on one screen could not tell whether "3h" and "3 h" meant the
+-- same thing. Two rules hold every form:
+--
+--   * UNDER A MINUTE IS "just now". A count of seconds since a reading that young is
+--     noise, and "0 s ago" read as a broken clock.
+--   * NO TRAILING ZERO UNIT on a still age: "3 d", never "3 d 0 h". The one exception
+--     is the TICKING form's seconds (WoW Forever's continuous prices, owner
+--     2026-09-19): that counter moves every second while it is on screen, and
+--     dropping its zero would make the line jump a width once a minute.
+
+-- The span alone, "3 h" or "3 d 2 h", or nil: for a count that is not a finite
+-- non-negative number, and for anything under a minute (the caller says "just now").
+--
+-- opts.units  1 (the default): the largest whole unit only, floored, which is the
+--             ladder `/bbb status` always used ("3 h" for 3 h 59 m).
+--             2: that unit and the next one down, the lower one dropped when zero.
+-- opts.ticking  the continuous form: two units, and under an hour minutes AND
+--             seconds, the seconds kept at zero (see above).
+function BBB.AgeSpanText(seconds, opts)
+    seconds = tonumber(seconds)
+    if not seconds or seconds ~= seconds or seconds < 0 or seconds >= 2 ^ 53 then
+        return nil
+    end
+    seconds = math.floor(seconds)
+    if seconds < 60 then return nil end
+    local ticking = type(opts) == "table" and opts.ticking == true
+    local two = ticking or (type(opts) == "table" and opts.units == 2)
+    local unit = BBB.DurationUnitText
+    local days = math.floor(seconds / 86400)
+    local hours = math.floor(seconds / 3600)
+    local minutes = math.floor(seconds / 60)
+    local top, lower
+    if days > 0 then
+        top, lower = unit("day", days), two and hours % 24 > 0 and unit("hour", hours % 24)
+    elseif hours > 0 then
+        top, lower = unit("hour", hours), two and minutes % 60 > 0 and unit("minute", minutes % 60)
+    elseif ticking then
+        top, lower = unit("minute", minutes), unit("second", seconds % 60)
+    else
+        top = unit("minute", minutes)
+    end
+    if type(top) ~= "string" then return nil end
+    if type(lower) == "string" then return top .. " " .. lower end
+    return top
+end
+
+-- "just now" under a minute, else "<span> ago" in the locale's own word order ("vor
+-- 3 h", "il y a 3 h", "3 h назад"). nil only for a count that is not a readable age.
+function BBB.AgeAgoText(seconds, opts)
+    seconds = tonumber(seconds)
+    if not seconds or seconds ~= seconds or seconds < 0 or seconds >= 2 ^ 53 then
+        return nil
+    end
+    if seconds < 60 then return BBB.LocaleLabel("STATUS_AGE_JUST_NOW", "just now") end
+    local span = BBB.AgeSpanText(seconds, opts)
+    if not span then return nil end
+    return BBB.FormatLabel("UI_AGE_AGO", "%s ago", span)
+end
+
+-- The same, measured from an epoch stamp to the server clock, or nil when either is
+-- unreadable or the stamp is dated ahead of the clock: a freshness claim nobody can
+-- make is no claim, and the caller decides how to say so.
+function BBB:AgeSinceText(stamp, opts)
+    stamp = tonumber(stamp)
+    if not stamp or stamp ~= stamp or stamp <= 0 or stamp >= 2 ^ 53 then return nil end
+    local now = type(self.ServerNow) == "function" and self:ServerNow() or nil
+    if type(now) ~= "number" or now ~= now or stamp > now then return nil end
+    return BBB.AgeAgoText(now - stamp, opts)
+end
+
+-- ── One name per price source ───────────────────────────────────────────────
+--
+-- A task list names where each of its figures came from by a legend entry's `name`
+-- (docs/specs/economy-suite/02-wire-contracts.md section 5.4): "literal" for a figure
+-- the player typed into the rule itself, a built-in source's token ("market",
+-- "minbuyout", ...) or the player's own custom source name. The tokens are the
+-- site's grammar, not words, so the built-ins are shown in the player's words here
+-- and nowhere else; a custom name is the player's own and passes through as typed.
+-- The TSM-style "db" spellings are accepted for the same sources, since a player
+-- coming from that addon writes them and they read the same to a player.
+--
+-- One function per word, each holding its literal key beside its fallback where the
+-- locale scanner reads the pair. Lower case on purpose: every reader splices the
+-- name into "<name> · <age>", a fragment rather than a sentence.
+local SOURCE_WORDS = {
+    yourPrice = function() return BBB.LocaleLabel("UI_SOURCE_YOUR_PRICE", "your price") end,
+    market = function() return BBB.LocaleLabel("UI_SOURCE_MARKET", "market value") end,
+    minBuyout = function() return BBB.LocaleLabel("UI_SOURCE_MIN_BUYOUT", "min buyout") end,
+    historical = function()
+        return BBB.LocaleLabel("UI_SOURCE_HISTORICAL", "historical price")
+    end,
+    regionMarket = function()
+        return BBB.LocaleLabel("UI_SOURCE_REGION_MARKET", "region market value")
+    end,
+    regionHistorical = function()
+        return BBB.LocaleLabel("UI_SOURCE_REGION_HISTORICAL", "region historical price")
+    end,
+    regionSaleAvg = function()
+        return BBB.LocaleLabel("UI_SOURCE_REGION_SALE_AVG", "region sale average")
+    end,
+    vendorSell = function()
+        return BBB.LocaleLabel("UI_SOURCE_VENDOR_SELL", "vendor sell price")
+    end,
+    vendorBuy = function() return BBB.LocaleLabel("UI_SOURCE_VENDOR_BUY", "vendor price") end,
+    crafting = function() return BBB.LocaleLabel("UI_SOURCE_CRAFTING", "crafting cost") end,
+}
+
+-- Token (lower-cased) to word. "literal" is the protocol's reserved legend name for a
+-- compiled constant (packages/protocol WORKFLOW_PLAN_LITERAL_LEGEND_NAME); "manual"
+-- is the site's built-in for a price the player set by hand. Both are "your price".
+local SOURCE_TOKENS = {
+    literal = "yourPrice", manual = "yourPrice",
+    market = "market", dbmarket = "market",
+    minbuyout = "minBuyout", dbminbuyout = "minBuyout",
+    historical = "historical", dbhistorical = "historical",
+    regionmarket = "regionMarket", dbregionmarketavg = "regionMarket",
+    regionhistorical = "regionHistorical", dbregionhistorical = "regionHistorical",
+    regionsaleavg = "regionSaleAvg", dbregionsaleavg = "regionSaleAvg",
+    vendorsell = "vendorSell", vendorbuy = "vendorBuy",
+    crafting = "crafting",
+}
+
+-- The name a player reads for a legend entry's `name`, and whether it is one of the
+-- built-ins: `word, true` for a token this map knows (a locale string, safe to draw
+-- as it is), `name, false` for anything else (the player's own custom source, which
+-- came off disk and must still be sanitized by whatever draws it), nil for a
+-- non-string. Display only: it reads no price, and the legend entry is not changed.
+function BBB.SourceDisplayName(name)
+    if type(name) ~= "string" then return nil, false end
+    local word = SOURCE_TOKENS[name:lower()]
+    if word then return SOURCE_WORDS[word](), true end
+    return name, false
+end
+
+-- "<source> · <age>" for a legend entry, the attribution every task figure carries:
+-- the source in the player's words and its age in the one form above. nil when the
+-- name is not a string; an unreadable age reads "unknown" rather than vanishing,
+-- because the age is half of the figure's attribution and is never dropped. The
+-- second return says whether the name was a built-in (see SourceDisplayName).
+function BBB:SourceAttributionText(name, asOf)
+    local display, builtIn = BBB.SourceDisplayName(name)
+    if display == nil then return nil, false end
+    local age = self:AgeSinceText(asOf)
+        or BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown")
+    return BBB.FormatLabel("UI_SOURCE_AGE", "%s · %s", display, age), builtIn
 end
 
 -- ── Stored numbers: one rule for a tunable nobody can read ──────────────────
@@ -2372,7 +2572,7 @@ local WORKFLOW_ENUM_LABELS = {
             return BBB.LocaleLabel("CMD_TASKS_CANCEL_RULE_UNDERCUT", "undercut")
         end,
         below_min = function()
-            return BBB.LocaleLabel("CMD_TASKS_CANCEL_RULE_BELOW_MIN", "below your minimum")
+            return BBB.LocaleLabel("CMD_TASKS_CANCEL_RULE_BELOW_MIN", "below your min price")
         end,
         expiring = function()
             return BBB.LocaleLabel("CMD_TASKS_CANCEL_RULE_EXPIRING", "expiring soon")
@@ -2575,11 +2775,11 @@ function BBB:PrintWorkflowAdapters()
     local families = BBB.ACTION_FAMILIES
     if type(families) ~= "table" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_ADAPTERS_NONE",
-            "no action family is loaded at all"))
+            "No action family is loaded at all."))
         return
     end
     self:Print(BBB.LocaleLabel("CMD_TASKS_ADAPTER_HEADER",
-        "action families here:"))
+        "Action families here:"))
     local names = {}
     for family in pairs(families) do names[#names + 1] = family end
     table.sort(names)
@@ -2619,7 +2819,7 @@ function BBB:PrintWorkflowQueues()
     local indent = standalone and "" or "  "
     if not standalone then
         self:Print(BBB.LocaleLabel("CMD_TASKS_QUEUES_HEADER",
-            "evidence waiting for the desktop app:"))
+            "Evidence waiting for the desktop app:"))
     end
 
     -- The receipt queue. BBB.MAX_WORKFLOW_RECEIPT_ROWS is a READ-ONLY mirror of the
@@ -2755,11 +2955,11 @@ function BBB:PrintWorkflowSupport()
     local changed = self:PublishWorkflowSupport()
     if changed == nil then
         self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SUPPORT_UNWRITTEN",
-            "the declaration for the desktop app could not be stored"))
+            "The declaration for the desktop app could not be stored."))
     elseif changed then
         self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SUPPORT_STALE",
-            "the desktop app is still reading an older declaration — /reload or log"
-            .. " out to publish this one"))
+            "The desktop app is still reading an older"
+            .. " declaration. /reload or log out to publish this one."))
     end
 end
 
@@ -2769,20 +2969,20 @@ function BBB:PrintWorkflowSearchBudget()
     local budget = self.WorkflowSearchBudget
     if type(budget) ~= "function" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_SEARCH_UNREADABLE",
-            "the auction house search budget cannot be read"))
+            "The auction house search budget cannot be read."))
         return
     end
     local ok, spent, ceiling, remaining = pcall(budget, self)
     if not ok or type(spent) ~= "number" or type(ceiling) ~= "number" then
         self:Print(BBB.LocaleLabel("CMD_TASKS_SEARCH_UNREADABLE",
-            "the auction house search budget cannot be read"))
+            "The auction house search budget cannot be read."))
         return
     end
     remaining = tonumber(remaining) or math.max(0, ceiling - spent)
     if remaining <= 0 then
         self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_BUDGET_SPENT",
-            "this visit's auction house searches are spent (%d of %d) —"
-            .. " close and reopen the auction house to continue", spent, ceiling))
+            "This visit's auction house searches are spent (%d of %d)."
+            .. " Close and reopen the auction house to continue.", spent, ceiling))
     else
         self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_REMAINING",
             "auction house searches this visit: %d of %d used", spent, ceiling))

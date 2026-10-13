@@ -91,11 +91,11 @@ end
 local function diagnosticText(key)
     if key == FALLBACK_FONT then
         return label("UI_THEME_FALLBACK_FONT",
-            "the game refused the addon's font size, so text uses Blizzard's own"
+            "The game refused the addon's font size, so text uses Blizzard's own"
             .. " fonts instead.")
     end
     return label("UI_THEME_FALLBACK_BORDER",
-        "the game has no frame backdrop here, so borders are plain one-pixel edges.")
+        "The game has no frame backdrop here, so borders are plain one-pixel edges.")
 end
 
 -- The recorded notes, each resolved to the string a player reads AT READ TIME. A
@@ -172,6 +172,41 @@ local PALETTE = {
     -- The danger BUTTON's fill. Not the `danger` state colour, which is a hue for a
     -- glyph and a word: text.hi on that was 3.48:1, on this it is 5.55:1.
     ["danger.fill"] = { hex = "#A83A34" },
+    -- THE GREYED PRESS, a token pair of its own (rule L1 holds on it). A disabled
+    -- primary that kept the accent fill under a text.low caption read as the one
+    -- button to press at 1.65:1, the most prominent dead thing on the surface. Every
+    -- filled kind steps down to this ground while greyed: text.disabled on it is
+    -- 5.01:1, and the ground sits 1.12:1 off the window, a box that recedes.
+    ["fill.disabled"] = { hex = "#1E2128" },
+    ["text.disabled"] = { hex = "#948F85" },
+    -- The greyed primary's edge: the accent slot is still recognisable as the place
+    -- the next action lands, at 2.58:1 on the window, without reading as pressable.
+    ["accent.muted"] = { hex = "#6E5526" },
+    -- WHERE THE PLAYER IS. The selection mark (a tab's underline, a chip's underline,
+    -- the current row's leading bar in a dropdown or a list) and the focused input's
+    -- edge are both the accent, never the bg.active block a plain secondary button
+    -- also wears: 9.27:1 on the window and 5.89:1 on bg.active, a graphic everywhere.
+    ["select.mark"] = { hex = "#E8B04B" },
+    ["line.focus"]  = { hex = "#E8B04B" },
+    -- THE PROGRESS BAR'S TRACK, the share still to read. It was bg.row, 1.10:1 on the
+    -- panel and 1.19:1 on the window, so the dock's and the auction tab's scan bars
+    -- read as a gold stub with no end. A graphic now, at 3.03:1 on the panel and 3.29:1
+    -- on the window (cleanup core-5); the accent fill stays 2.82:1 off it, a 3.5x
+    -- luminance step that survives greyscale, and apart in hue. The figure the bar
+    -- draws is always written beside it, so the bar is never the only reading.
+    ["bar.track"]   = { hex = "#646973" },
+    -- The three registers of a tooltip the addon writes itself, drawn on the client's
+    -- own tooltip ground: the head in the client's gold, the body in white, and the
+    -- reason a control is greyed in the warn state's hue, the same "!" a state line
+    -- uses, rather than a hard-coded orange no other surface carried.
+    ["tip.head"]    = { hex = "#FFD100" },
+    ["tip.body"]    = { hex = "#FFFFFF" },
+    ["tip.reason"]  = { hex = "#E0A33E" },
+    -- THE SHADOW UNDER A LAYER THAT OPENS OVER THE PAGE (a dropdown's list, the
+    -- Dashboard's picker): black at 45 %, drawn 3 units right and down of the layer.
+    -- The one ground that is not opaque, because it is not a ground: nothing is ever
+    -- drawn on it, so no contrast is measured against it.
+    ["shadow"]      = { hex = "#000000", a = 0.45 },
 }
 
 -- One converter, used by the palette and by the state register, so there is exactly
@@ -297,7 +332,11 @@ end
 -- `display` is the headline-figure step (the Dashboard's KPI strip, owner 2026-09-25:
 -- "needs a huge quality upgrade"): one number a player reads at a glance, larger than
 -- any title, and only ever in the number face (`numLarge` below).
-local SIZES = { title = 16, head = 13, body = 12, small = 11, display = 18 }
+-- A REAL STEP BETWEEN A HEADING AND ITS ROWS. head sat at 13, one point over the
+-- 12-point body it titles ("Warehouse" over "Linen Cloth"), which read as the same
+-- text in a slightly larger hand. 14 is two points over body and two under title, so
+-- every step of the ladder is visible; a 14-point line still fits the 20-unit row.
+local SIZES = { title = 16, head = 14, body = 12, small = 11, display = 18 }
 
 -- The step ladder the legible-size floor climbs. head is the ceiling: raising past
 -- it would start rewriting the layout rather than rescuing the text, and title and
@@ -532,6 +571,37 @@ function Theme.row(density)
     return height or ROWS[DEFAULT_DENSITY]
 end
 
+-- ── Control heights ─────────────────────────────────────────────────────────
+--
+-- THREE HEIGHTS, EACH ONE OF THE ROW METRICS, so a press, a field and a choice on one
+-- line share a top and a bottom. Presses were sized per call site at 18, 20, 22 and
+-- 24, and a 22-unit stepper beside a 24-unit press on one baseline sat 6 units off at
+-- the top and 8 at the bottom.
+--
+--   sm  20  the hit-target floor (a regular row): a compact control inside a row
+--   md  22  every inline control: buttons, fields, steppers, dropdowns, tabs, chips
+--   lg  24  an action-bar press (the `bar` row), the one place a press is taller
+--
+-- Read from ROWS rather than restated, so a row metric that moves takes its controls
+-- with it. An unknown size is the inline one.
+local CONTROLS = { sm = "regular", md = "header", lg = "bar" }
+local DEFAULT_CONTROL = "md"
+
+function Theme.control(size)
+    local row = type(size) == "string" and CONTROLS[size] or nil
+    return ROWS[row or CONTROLS[DEFAULT_CONTROL]]
+end
+
+-- The thickness of the marks every control draws from the palette rather than from an
+-- art path: the selection underline under a tab or a chip and the leading bar beside
+-- the current row of a dropdown or a list, both `select.mark`. Units, like every
+-- other metric here; the nav row's own leading bar is three.
+local MARKS = { select = 2 }
+
+function Theme.mark(name)
+    return (type(name) == "string" and MARKS[name]) or MARKS.select
+end
+
 -- ── Borders ─────────────────────────────────────────────────────────────────
 --
 -- WoW has no corner radius, so the border is a one-pixel line.hard edge. Two paths,
@@ -554,6 +624,10 @@ local STRIPS = {
 local function drawStrips(frame, r, g, b, a)
     if type(frame.CreateTexture) ~= "function" then return nil end
     local drawn = 0
+    -- Kept on the frame, so Theme.paintBorder can re-tint the same four rather than
+    -- draw four more: a control whose edge follows its state (a greyed press, a
+    -- focused field) repaints on every change, and WoW never frees a texture.
+    local kept = {}
     for i = 1, #STRIPS do
         local spec = STRIPS[i]
         local ok, strip = pcall(frame.CreateTexture, frame, nil, "BORDER")
@@ -568,9 +642,11 @@ local function drawStrips(frame, r, g, b, a)
             local setter = spec[3] == "height" and strip.SetHeight or strip.SetWidth
             if type(setter) == "function" then pcall(setter, strip, BORDER_PIXELS) end
             drawn = drawn + 1
+            kept[#kept + 1] = strip
         end
     end
     if drawn == 0 then return nil end
+    frame._borderStrips = kept
     return "strips"
 end
 
@@ -587,11 +663,41 @@ function Theme.border(frame, token)
         })
         if ok then
             pcall(frame.SetBackdropBorderColor, frame, r, g, b, a)
+            frame._borderPath = "backdrop"
             return "backdrop"
         end
     end
     note(FALLBACK_BORDER)
-    return drawStrips(frame, r, g, b, a)
+    local arm = drawStrips(frame, r, g, b, a)
+    frame._borderPath = arm
+    return arm
+end
+
+-- Re-tint a border Theme.border already drew, on whichever path it took, and draw
+-- nothing new. `alpha` overrides the token's own (0 puts the edge away while keeping
+-- it, for a control whose edge comes and goes with its state). Answers the path
+-- repainted, or nil for a frame Theme.border never reached or a token this build
+-- does not ship: an unpainted edge is a missing tint, never a raise.
+function Theme.paintBorder(frame, token, alpha)
+    if type(frame) ~= "table" then return nil end
+    local r, g, b, a = Theme.color(token or "line.hard")
+    if r == nil then return nil end
+    if alpha ~= nil then a = alpha end
+    local path = frame._borderPath
+    if path == "backdrop" then
+        if type(frame.SetBackdropBorderColor) ~= "function" then return nil end
+        if not pcall(frame.SetBackdropBorderColor, frame, r, g, b, a) then return nil end
+        return path
+    end
+    local strips = frame._borderStrips
+    if path ~= "strips" or type(strips) ~= "table" then return nil end
+    for i = 1, #strips do
+        local strip = strips[i]
+        if type(strip.SetColorTexture) == "function" then
+            pcall(strip.SetColorTexture, strip, r, g, b, a)
+        end
+    end
+    return path
 end
 
 -- ── Icons ───────────────────────────────────────────────────────────────────

@@ -298,8 +298,8 @@ local function localeSlotAvailable(self, byLocale, locale)
         -- the call site it was the one such signal no translator would ever be
         -- offered — on a client whose own locale is the reason it fired.
         self:Print(BBB.FormatLabel("CMD_NAMES_LOCALE_CAP",
-            "item names are already indexed for %d languages, the most the"
-            .. " desktop reads — names for %s are not being recorded.",
+            "Item names are already indexed for %d languages, the most the"
+            .. " desktop app reads. Names for %s are not being recorded.",
             cap, tostring(locale)))
     end
     return false

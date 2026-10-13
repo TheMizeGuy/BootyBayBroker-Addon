@@ -389,7 +389,7 @@ local function protectedRead(self, read, trailing)
         -- the four fault prints in this addon read as one voice — the fourth is
         -- Bridge.lua's, which the count missed when the clause was added.
         self:Print(BBB.FormatLabel("CMD_FAULT_OWNER_READ",
-            "owner list read failed (reported once): %s", tostring(err))
+            "Owner list read failed (reported once): %s", tostring(err))
             .. BBB.LocaleLabel("CMD_FAULT_REPORT",
                 " — please report it at bootybaybroker.com."))
     end
@@ -785,7 +785,7 @@ local function readLegacy(self, trailing)
         if not self._ownedCountWarned then
             self._ownedCountWarned = true
             self:Print(BBB.FormatLabel("CMD_OWNED_COUNT_UNREADABLE",
-                "the owner-list count could not be read — nothing was stored."))
+                "The owner-list count could not be read. Nothing was stored."))
         end
         return
     end
@@ -965,8 +965,8 @@ local function readLegacy(self, trailing)
         -- without a line the lane is a SILENT outage — nothing captured, no error, and
         -- the desktop still reporting a healthy sync off the stale snapshot.
         self:Print(BBB.FormatLabel("CMD_OWNED_DECODE_FAILED",
-            "the owner list reported %d auctions but none could be read —"
-            .. " nothing was stored.", num))
+            "The owner list reported %d auctions but none"
+            .. " could be read. Nothing was stored.", num))
     end
     recordEntryNames(self, entries)
     self:StoreOwnedAuctions("legacy", entries, trailing, {

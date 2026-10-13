@@ -500,17 +500,17 @@ local GATE_NOTICE_SECONDS = 2
 
 local function wrapProgress(p, body)
     if p.yielded then
-        return BBB.FormatLabel("AH_TAB_SCAN_YIELD", "another search is running — %s", body)
+        return BBB.FormatLabel("AH_TAB_SCAN_YIELD", "Another search is running: %s", body)
     end
     if p.waiting == "gate" and (tonumber(p.gateRefusedFor) or 0) >= GATE_NOTICE_SECONDS then
         return BBB.FormatLabel("AH_TAB_SCAN_THROTTLE",
-            "can't query the auction house — %s", body)
+            "Can't query the auction house: %s", body)
     end
     if p.resumed then
         return BBB.FormatLabel("AH_TAB_SCAN_CONTINUE",
-            "continuing an earlier scan — %s", body)
+            "Continuing an earlier scan: %s", body)
     end
-    return BBB.FormatLabel("AH_TAB_SCAN_LINE", "scanning — %s", body)
+    return BBB.FormatLabel("AH_TAB_SCAN_LINE", "Scanning: %s", body)
 end
 
 local function progressLine(p, percent)
@@ -561,10 +561,20 @@ local function progressLine(p, percent)
             return wrapProgress(p, table.concat(segments, " · "))
         end
     end
-    -- Blizzard's own NORMAL_FONT_COLOR gold, and the only accent on this panel. It
-    -- wraps a NEW substring by itself: the body's lines are pinned verbatim by
-    -- tests, and a colour code inside one of those would break the pin.
-    if percent then segments[#segments + 1] = ("|cffffd100%d%%|r"):format(percent) end
+    -- The theme's accent, the colour the bar under this line fills in (one accent, used
+    -- twice), through the window's palette; Blizzard's NORMAL_FONT_COLOR gold where
+    -- the palette did not load, which is what this segment always was. It wraps a NEW
+    -- substring by itself: the body's lines are pinned verbatim by tests, and a colour
+    -- code inside one of those would break the pin.
+    if percent then
+        local digits = ("%d%%"):format(percent)
+        local painted = nil
+        if type(BBB.PaletteText) == "function" then
+            local ok, text = pcall(BBB.PaletteText, "token", "accent", "ffd100", digits)
+            if ok and type(text) == "string" then painted = text end
+        end
+        segments[#segments + 1] = painted or ("|cffffd100" .. digits .. "|r")
+    end
     -- The page number is the state machine's own bookkeeping, and a player acts on
     -- the percentage rather than on it. It earns its place in exactly one state: an
     -- unreadable total, where it is the only proof the sweep is moving at all.
@@ -843,10 +853,20 @@ end
 -- promoted version carries the qualifier neither had: with market consent granted
 -- and character consent withheld the count sat under a green verdict for the life of
 -- the install with nothing naming the closed axis.
+--
+-- A LINE OF ITS OWN HERE, where /bbb status joins the same words after " · " and
+-- /bbb characters prints them after the addon's name: so the copy stays lower case and
+-- the cell opens on a capital at the draw, through the kit's one raise
+-- (`UI.OpenOnCapital`), as Cancel scan's state view raises its spliced reasons.
 local function characterSummary()
     if not BBB.CharacterSummaryText then return nil end
     local ok, text = pcall(BBB.CharacterSummaryText, BBB)
     if not ok or type(text) ~= "string" then return nil end
+    local kit = BBB.UI
+    if type(kit) == "table" and type(kit.OpenOnCapital) == "function" then
+        local okRaise, raised = pcall(kit.OpenOnCapital, text)
+        if okRaise and type(raised) == "string" then text = raised end
+    end
     return text
 end
 
@@ -904,11 +924,11 @@ local function ownedAuctionLine(me)
     -- already gets: one rung lost, never the column.
     local held = formatterAnswer(BBB.AuctionCompletenessText, "string", ledger)
     if held then
-        return BBB.FormatLabel and BBB.FormatLabel("AH_TAB_AUCTIONS_HELD", "your auctions: %s", held)
+        return BBB.FormatLabel and BBB.FormatLabel("AH_TAB_AUCTIONS_HELD", "Your auctions: %s", held)
             or nil
     end
     local stored = #ledger.entries
-    return BBB.FormatLabel and BBB.FormatLabel("AH_TAB_AUCTIONS", "your auctions: %d stored", stored)
+    return BBB.FormatLabel and BBB.FormatLabel("AH_TAB_AUCTIONS", "Your auctions: %d stored", stored)
         or nil
 end
 
@@ -1041,8 +1061,8 @@ local function neutralHouse()
 end
 
 local function neutralText()
-    return label("SCANMSG_NEUTRAL_HOUSE", "this is a neutral auction house, a market of"
-        .. " its own that this addon does not scan — use your faction's auction house.")
+    return label("SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of its own that this"
+        .. " addon does not scan. Use your faction's auction house.")
 end
 
 -- Would Sync now be REFUSED if it were pressed right now? Exactly one state does it,
@@ -1113,18 +1133,19 @@ local function lastScanLine()
     -- as the argument to setTextIfChanged, and froze the whole panel. It does not make
     -- the cell safe against a RAISING resolver, and is not meant to: label() forwards
     -- to BBB.LocaleLabel and substitutes only on absence.
-    return BBB.FormatLabel("AH_TAB_LAST_SCAN", "last saved scan: %s",
+    return BBB.FormatLabel("AH_TAB_LAST_SCAN", "Last saved scan: %s",
         age or label("STATUS_AGE_UNKNOWN", "unknown"))
 end
 
 -- The panel's verdict, and one of only two lines on it that carry a colour.
 --
--- TWO STATES, keyed solely on whether Core's shared ladder names a closed axis —
--- never on matching one of its sentences, so the panel cannot drift from the ladder
--- and a translation cannot break the test. Orange rather than red for a closed axis:
--- red in this UI reads as a refusal, and four of the five rungs are states the
--- player can clear. On a PTR/beta client "test client — no capture" renders orange
--- too, which is honest — nothing is being collected there.
+-- KEYED ON THE RUNG Core's shared ladder names, never on matching one of its
+-- sentences, so the panel cannot drift from the ladder and a translation cannot break
+-- the test. The register follows the badge beside it: a limit of the game is a muted
+-- fact, a lane the player can reopen is a warning, and a capture the game or the
+-- client refused (no region, a test client, an unreadable ruleset) is danger, words
+-- and mark alike. The inks are the window's own states (`verdictInk`), not literals
+-- of this file's.
 --
 -- The escape wraps the WHOLE line from the OUTSIDE. That is the mechanical rule the
 -- file already states about the gold on the percentage: every substring inside stays
@@ -1154,10 +1175,37 @@ end
 -- unrendered verdict is not a verdict the badge may assert (refreshBadge below).
 local verdictBadgeState = "muted"
 
+-- Whether the verdict this body cadence rendered was the scan lane's own refusal (the
+-- shut-lane arm below). The band reads it so the panel states that cause once.
+local verdictNamesScanLane = false
+
+-- The verdict's sentence in the window's STATE REGISTER (`BBB.PaletteText`: ok and
+-- warn, under the colour-vision palette the player picked), which is the colour /bbb
+-- status prints the same sentence in. The panel used to carry two chat literals of its
+-- own (|cff20ff20, |cffff8000), so one verdict was two greens on one client, and a
+-- player who had picked a colour-vision palette got it in chat and not here. The
+-- literal is the fallback for a file set without the palette, and is what this line
+-- rendered before. The escape wraps the whole sentence and nothing else, so the words
+-- carry the state and every substring stays byte-identical inside it.
+local function verdictInk(state, literal, text)
+    if type(BBB.PaletteText) == "function" then
+        local ok, painted = pcall(BBB.PaletteText, "state", state, literal, text)
+        if ok and type(painted) == "string" then return painted end
+    end
+    return "|cff" .. literal .. text .. "|r"
+end
+
+-- The rungs of Core's collection ladder that name a LIMIT of the game version, region
+-- or realm rather than a closed lane the player can reopen (verdictLine below).
+local LIMIT_RUNGS = { unsupported = true, forever_hardcore = true }
+-- And the rungs that name a lane the player can reopen from the desktop app.
+local REOPENABLE_RUNGS = { sharing_off = true, policy_unwritten = true }
+
 local function verdictLine()
     -- Reset FIRST: a refresh that returns early must not leave the badge asserting
     -- the state of a read that happened a cadence ago.
     verdictBadgeState = "muted"
+    verdictNamesScanLane = false
     if not BBB.CollectionStatusText then return nil end
     -- pcall'd and TYPE-CHECKED, like this file's other promoted-formatter reads —
     -- this was the one taken raw, and its answer is CONCATENATED into the colour
@@ -1170,7 +1218,7 @@ local function verdictLine()
     -- An unreadable answer is NOT "nothing is closed". The green verdict below is an
     -- assertion, and a read that failed does not support one — the same reading the
     -- absent-formatter return one line above already takes.
-    local ok, closed = pcall(BBB.CollectionStatusText, BBB)
+    local ok, closed, rung = pcall(BBB.CollectionStatusText, BBB)
     if not ok or (closed ~= nil and type(closed) ~= "string") then return nil end
     -- The wider truth first: with nothing consented at all, naming the scan lane
     -- would answer a narrower question than the one the player has.
@@ -1202,14 +1250,53 @@ local function verdictLine()
             verdictBadgeState = "muted"
             return nil
         end
+        -- The verdict IS the scan lane's own sentence here, so the band under it has
+        -- nothing to add (idleLine).
+        verdictNamesScanLane = true
     end
-    if closed then return "|cffff8000" .. closed .. "|r" end
+    -- A LIMIT OF THE GAME, NOT A FAULT. A client whose game version or region has no
+    -- upload lane at all (plain Era, Hardcore, a region with no pool) and a WoW Forever
+    -- hardcore realm are permanent facts the player cannot clear, so they are stated in
+    -- the muted register — the plain sentence and a muted mark — and the warning hue
+    -- stays for a state the player can act on (spec section 1.4 keeps danger for a
+    -- refusal and gives an unsupported state the muted one).
+    if closed and LIMIT_RUNGS[rung] then
+        verdictBadgeState = "muted"
+        return closed
+    end
+    -- A LANE THE PLAYER CAN REOPEN is a warning, not a refusal: sharing switched off in
+    -- the desktop app, or an AppData.lua still waiting for the app's settings. The
+    -- dock's scan section titles the same two states under a warning mark
+    -- (`scanLaneShut`), and a MoP player sees both hosts, so the two speak one
+    -- register. Danger stays for a capture the game or the client refused (no region,
+    -- a test client, an unreadable ruleset).
+    if closed and REOPENABLE_RUNGS[rung] then verdictBadgeState = "warn" end
+    -- THE WORDS IN THE REGISTER OF THE MARK BESIDE THEM. A refusal (no region, a test
+    -- client, an unreadable ruleset) keeps the danger badge, and its sentence used to
+    -- go out in the warn ink regardless: a red mark beside orange words, one verdict in
+    -- two states. Danger on the panel's ground clears the small-text floor (Theme.lua
+    -- L2), so the sentence can carry it.
+    if closed and verdictBadgeState == "danger" then
+        return verdictInk("danger", "e0605c", closed)
+    end
+    if closed then return verdictInk("warn", "ff8000", closed) end
+    -- A NEUTRAL HOUSE, said plainly where the green verdict would otherwise stand: the
+    -- lane is open, but this house is a market of its own that no export key holds, so
+    -- nothing is scanned HERE. "collection is on for this realm" over the scanner's
+    -- refusal was two answers to one question; this is the one, in the muted register,
+    -- and the band under it stands down (`idleLine`).
+    if neutralHouse() then
+        verdictBadgeState = "muted"
+        return label("AH_TAB_NEUTRAL", "Neutral auction house: its market is its own,"
+            .. " so it is not scanned. Scan at your faction's auction house.")
+    end
     -- The green arm on an install running without the desktop app names what runs
     -- there — the player's own scans, nothing shared — rather than a collection that
     -- does not happen. Core's promoted sentence, the one /bbb status renders.
     local own = standalone() and formatterAnswer(BBB.StandaloneStatusText, "string")
-    if own then return "|cff20ff20" .. own .. "|r" end
-    return "|cff20ff20" .. label("AH_TAB_STATE_OK", "collection is on for this realm") .. "|r"
+    if own then return verdictInk("ok", "20ff20", own) end
+    return verdictInk("ok", "20ff20",
+        label("AH_TAB_STATE_OK", "Collection is on for this realm"))
 end
 
 -- The panel's one pointer at the site, under the verdict, when nothing is consented: the
@@ -1219,7 +1306,7 @@ end
 -- cover, so the owner ruled for the plain address (2026-10-10).
 local function appSourceLine()
     if not nothingConsented() then return nil end
-    return label("AH_TAB_APP_SOURCE", "the desktop app is at bootybaybroker.com")
+    return label("AH_TAB_APP_SOURCE", "The desktop app is at bootybaybroker.com")
 end
 
 -- The diagnostic identity, and the panel's last line. UNLABELLED and dimmed: "key"
@@ -1318,7 +1405,27 @@ end
 -- the caller's: a truthy non-table `scanner` survives AceDB's copyDefaults and
 -- indexing it throws, and a client that cannot read the preference must render NO
 -- line rather than assert one.
+-- WHERE THE SWITCH IS A CONTROL. /bbb autoscan is gated on IsScanUploadSupported
+-- (Core.lua) and falls through to the help list everywhere else, so exactly there the
+-- panel draws a check box bound to the command's own code path (`buildPanel`), and
+-- this line stands down: the box carries the state, and typing a command is no longer
+-- the only way to change it from the panel the player is looking at.
+--
+-- AND NOWHERE ELSE. Where the command does not exist (plain Era, Hardcore) no sweep can
+-- run at all: `ScanSweepAllowed` opens on that same capability on both of its arms, the
+-- consented one and the standalone one (Bridge.lua). The switch does nothing there, and
+-- its preference ships `true`, so the line read "automatic auction scanning: on" under
+-- a verdict saying nothing is scanned on this game version, a promise of a scan that
+-- never comes. The panel names no switch that cannot run.
+local function autoscanIsAControl()
+    return grants(BBB.IsScanUploadSupported, false)
+end
+
 local function autoscanLine()
+    if not autoscanIsAControl() then return nil end
+    -- The box carries the state wherever it was built; this line is its fallback for a
+    -- panel whose box could not be.
+    if panel and panel.autoscan then return nil end
     local enabled = scannerEnabled()
     if enabled == nil then return nil end
     -- The hand-written pair below is not a duplicate kept for tidiness — it is the
@@ -1328,23 +1435,34 @@ local function autoscanLine()
     local line = formatterAnswer(BBB.AutoscanStateText, "string", enabled)
         or (enabled and label("AH_TAB_AUTOSCAN_ON", "automatic auction scanning: on")
         or label("AH_TAB_AUTOSCAN_OFF", "automatic auction scanning: off"))
-    -- Name only a command the player actually has. /bbb autoscan is gated on
-    -- IsScanUploadSupported (Core.lua) and falls through to the help list
-    -- everywhere else — plain Era and Hardcore, which is exactly where this
-    -- panel used to point at it.
-    if grants(BBB.IsScanUploadSupported, false) then
-        line = line .. label("AH_TAB_AUTOSCAN_CMD", " (/bbb autoscan)")
-    end
-    -- The preference ships `true` and no capability or consent check ever
-    -- clears it, so "on" alone sat directly under this panel's own "sharing is
-    -- off" line and was then never corroborated by a single tick of the
-    -- progress section. Same qualifier /bbb autoscan prints for the same state,
-    -- so the two surfaces say one thing — which is why the token "nothing is
-    -- scanned" is shared verbatim and not reworded here.
+    -- THE SAME QUALIFIER THE BOX CARRIES (`autoscanWords`): with the lane shut, "on"
+    -- alone promised a scan that never comes.
     if enabled and not grants(BBB.ScanSweepAllowed, true) then
-        line = line .. label("AH_TAB_AUTOSCAN_IDLE", " — nothing is scanned yet")
+        line = line .. label("AH_TAB_AUTOSCAN_IDLE", " (nothing is scanned yet)")
     end
     return line
+end
+
+-- The check box's words. The preference ships `true` and no capability or consent
+-- check ever clears it, so a ticked box would sit directly under this panel's own
+-- "sharing is off" line and never be corroborated by a single tick of the progress
+-- section; while the sweep is not allowed the words say so, in the token /bbb
+-- autoscan prints for the same state ("nothing is scanned").
+local function autoscanWords()
+    local words = label("AH_TAB_AUTOSCAN_BOX", "Scan automatically when the auction house"
+        .. " opens")
+    if scannerEnabled() and not grants(BBB.ScanSweepAllowed, true) then
+        words = words .. label("AH_TAB_AUTOSCAN_IDLE", " (nothing is scanned yet)")
+    end
+    return words
+end
+
+-- The box's press: the slash command's own arm, `/bbb autoscan on|off` (the handler
+-- strips the space), so the box and the command cannot come to disagree about who may
+-- flip the switch or what it prints when they do.
+local function setAutoscan(on)
+    if type(BBB.OnSlashCommand) ~= "function" then return false end
+    return (pcall(BBB.OnSlashCommand, BBB, on and "autoscan on" or "autoscan off"))
 end
 
 -- The player's OWN switch, read the way the scanner preference above is: through
@@ -1402,8 +1520,8 @@ local function tooltipLine()
     if not ok or not deliverable then return nil end
     local showing = tooltipPreference()
     if showing == nil then return nil end
-    local line = showing and label("AH_TAB_TOOLTIP_ON", "tooltip price line: on")
-        or label("AH_TAB_TOOLTIP_OFF", "tooltip price line: off")
+    local line = showing and label("AH_TAB_TOOLTIP_ON", "Tooltip prices: on")
+        or label("AH_TAB_TOOLTIP_OFF", "Tooltip prices: off")
     -- The command pointer is unconditional here, unlike the autoscan line's: the gate
     -- above IS `/bbb tooltip`'s own arm condition (Core.lua), so a client that renders
     -- this line has the command by construction.
@@ -1462,13 +1580,22 @@ local function statusLines()
     -- — and because each was, until it was reported here, observable only by being
     -- changed. An absent cell costs its own line and nothing else (block()).
     add(block(lastScanLine(), autoscanLine(), tooltipLine()))
-    -- The sign-off: the two strings a bug report needs — the data key and the
-    -- version — and the desktop helper's own version beside them. No line here says
-    -- where prices are viewed or where a scan goes (owner 2026-09-25: a player learns
-    -- that when they sign up, and the panel does not repeat it). No price, no market
-    -- value, no "loaded" count.
-    add(block(identityLine(), appVersionLine()))
+    -- The sign-off — the data key, the versions — is no longer a block of this column:
+    -- it is the panel's dim footer on the button row (`signOffLine`), where an
+    -- identifier a bug report needs reads as an address rather than as a fact the
+    -- player came to read.
     return table.concat(blocks, "\n\n")
+end
+
+-- The sign-off: the two strings a bug report needs — the data key and the version —
+-- and the desktop app's own version beside them, as ONE dim line. No line here says
+-- where prices are viewed or where a scan goes (owner 2026-09-25: a player learns that
+-- when they sign up, and the panel does not repeat it). No price, no market value, no
+-- "loaded" count.
+local function signOffLine()
+    local identity, app = identityLine(), appVersionLine()
+    if identity and app then return identity .. " · " .. app end
+    return identity or app
 end
 
 -- The right column: what this addon HOLDS for the player, as counters. It exists
@@ -1525,34 +1652,61 @@ end
 -- band under them would state the same cause a second time: Core's
 -- CollectionStatusText names its rung as a second return.
 --
--- THE RUNG IS NOT ENOUGH ON ITS OWN. An unwritten policy is the verdict on plain
--- Classic Era too, where the game version shuts the scan lane before any policy could
--- open it: ScanStatusText answers "not available for this game version or region"
--- there, a cause the verdict does not state, and silencing the band took the one
--- sentence saying no sync will ever open that lane. So the band stands down only when
--- the scan lane's own sentence IS the verdict's — both come from Core's ladders and
--- the same locale key, so the two strings match exactly when they are one cause.
-local VERDICT_COVERS_SCAN = { policy_unwritten = true }
+-- ONE STATEMENT OF ONE CAUSE. The same desktop-app instruction used to appear two and
+-- three times on one panel — the verdict, the band under it, and the right column —
+-- and a plain-Era client read a danger "x" over "not available for this game version"
+-- and then the band's own "not available for this game version" under it. So the band
+-- stands down wherever the verdict already names why the scan lane is shut:
+--
+--   * `sharing_off` and `unsupported` when the scan lane's own sentence is the one
+--     that names the SAME cause: the two differ in words by design ("collection is
+--     off" against "auction scans are not collected") but are one cause. Read off the
+--     lane's sentence rather than assumed from the rung, because a lane can be shut
+--     for a second reason the verdict does not state (a game version with no scan
+--     lane at all, a realm whose house went modern mid-session), and that sentence is
+--     the only place the player would read it;
+--   * `policy_unwritten` only when the two STRINGS match. An unwritten policy is the
+--     verdict on plain Classic Era too, where the game version shuts the scan lane
+--     before any policy could open it, and silencing the band there took the one
+--     sentence saying no sync will ever open that lane. Both come from Core's ladders
+--     and the same locale key, so they match exactly when they are one cause.
+--
+-- The greyed Scan now still gives the lane's own sentence on hover.
+local VERDICT_COVERS_SCAN = {
+    policy_unwritten = function(verdict) return verdict end,
+    sharing_off = function()
+        return label("STATUS_SCAN_SHARING_OFF", "Auction scans are not collected; open the BootyBayBroker"
+            .. " desktop app and follow its prompts, then /reload")
+    end,
+    unsupported = function()
+        return label("STATUS_SCAN_UNSUPPORTED",
+            "Auction scan sharing is not available for this game version or region")
+    end,
+}
 
 local function verdictCoversScanLane(scanText)
     if scanText == nil or not BBB.CollectionStatusText then return false end
     local ok, text, rung = pcall(BBB.CollectionStatusText, BBB)
-    return ok and type(text) == "string" and VERDICT_COVERS_SCAN[rung] == true
-        and text == scanText
+    if not ok or type(text) ~= "string" then return false end
+    local same = VERDICT_COVERS_SCAN[rung]
+    return same ~= nil and same(text) == scanText
 end
 
 local function idleLine(p)
     if scanLaneShut() then
+        if verdictNamesScanLane then return nil end
         local text = scanStatusText()
         if verdictCoversScanLane(text) then return nil end
         return text
     end
-    if neutralHouse() then return neutralText() end
+    -- At a neutral house the verdict above already says it, in the panel's own
+    -- sentence (verdictLine), so the band says nothing a second time.
+    if neutralHouse() then return nil end
     if p and p.waiting == "starting" then
         return label("AH_TAB_IDLE_AUTO",
-            "no scan yet this visit — the automatic scan starts on its own")
+            "No scan yet this visit. The automatic scan starts on its own.")
     end
-    return label("AH_TAB_IDLE_PRESS", "press Scan now to read this auction house")
+    return label("AH_TAB_IDLE_PRESS", "Press Scan now to read this auction house.")
 end
 
 -- The dim second line under the band, and the two states share it because they can
@@ -1576,7 +1730,12 @@ end
 --     the_idle_panel_never_renders_a_price — forbids mechanically.
 local function hintLine(state)
     if state == "settled" then
-        return label("AH_TAB_SYNC_HINT", "press Sync now to save it")
+        -- On an install running without the desktop app the press is Save now, and
+        -- nothing syncs: the reload keeps the sweep (`buildPanel` captions it).
+        if standalone() then
+            return label("AH_TAB_SAVE_HINT", "Press Save now to write it to disk.")
+        end
+        return label("AH_TAB_SYNC_HINT", "Press Sync now to write it to disk.")
     end
     -- Anything else — a sweep in flight above all — has no next action to name.
     if state ~= "idle" then return nil end
@@ -1586,7 +1745,7 @@ local function hintLine(state)
     -- neutral house, where no scan runs to earn it.
     if scanLaneShut() or neutralHouse() then return nil end
     return label("AH_TAB_SCAN_REWARD",
-        "a completed scan opens item-tooltip prices on this realm for a few hours")
+        "A completed scan opens item-tooltip prices on this realm for a few hours.")
 end
 
 -- Both of these are the PANEL's regions, not the progress section's, and that is
@@ -1616,6 +1775,30 @@ local function refreshHint(state)
     end
     if hint.SetText then setTextIfChanged(hint, text) end
     if hint.Show then hint:Show() end
+end
+
+-- The bar's fill, a fraction 0..1. The kit's bar (UI.ProgressBar) takes it as a pair
+-- and draws it on either of its two bodies, a StatusBar or a texture fill; the client's
+-- own StatusBar, the build without the kit, takes it as a value against its 0..1 range.
+local function fillBar(bar, fill)
+    if type(bar.SetProgress) == "function" then
+        pcall(bar.SetProgress, bar, fill, 1)
+        return
+    end
+    bar:SetValue(fill)
+end
+
+-- Grey or offer one of the band's two presses (`bandPress`). The kit's press greys
+-- through its own state (`SetUIEnabled`: the disabled fill, ink and edge come with it),
+-- the template's through the client's Disable and Enable, whose art it already carries.
+local function offerPress(button, offered)
+    if type(button.SetUIEnabled) == "function" then
+        pcall(button.SetUIEnabled, button, offered and true or false)
+    elseif offered then
+        if button.Enable then button:Enable() end
+    elseif button.Disable then
+        button:Disable()
+    end
 end
 
 local function refreshProgress(p, percent)
@@ -1652,7 +1835,7 @@ local function refreshProgress(p, percent)
             -- does (barFill answers for every running state), so a settled sweep with
             -- nothing to report would otherwise keep both.
             if bar then
-                bar:SetValue(0)
+                fillBar(bar, 0)
                 if bar.Hide then bar:Hide() end
             end
             if section.Hide then section:Hide() end
@@ -1661,9 +1844,9 @@ local function refreshProgress(p, percent)
         if section.text and section.text.SetText then setTextIfChanged(section.text, text) end
         -- A settled sweep has no fill to claim. The clear must not wait for the
         -- Hide, for the reason the running branch states below: buildPanel probes a
-        -- bar for SetValue but not for Hide.
+        -- bar for its fill (SetProgress or SetValue) but not for Hide.
         if bar then
-            bar:SetValue(0)
+            fillBar(bar, 0)
             if bar.Hide then bar:Hide() end
         end
         if section.Show then section:Show() end
@@ -1679,7 +1862,7 @@ local function refreshProgress(p, percent)
         setTextIfChanged(section.text, progressLine(p, percent))
     end
     if bar then
-        -- SetValue needs no guard: buildPanel keeps no bar it could not probe for it.
+        -- The fill needs no guard: buildPanel keeps no bar it could not probe for one.
         --
         -- THE BAR'S OWN NUMBER, not the line's percentage divided by a hundred. That
         -- coupling is what hid the bar for the whole opening sprint and the whole
@@ -1691,18 +1874,18 @@ local function refreshProgress(p, percent)
         -- for the phase model and for why the two are allowed to differ.
         local fill = barFill(p, percent)
         if fill then
-            -- The bar is scaled 0..1 (SetMinMaxValues in buildPanel).
-            bar:SetValue(fill)
+            -- A fraction 0..1, on whichever body the bar has (fillBar).
+            fillBar(bar, fill)
             if bar.Show then bar:Show() end
         else
             -- An auction house with nothing in it: the one running state with no fill
             -- to claim. An empty bar reads as "0% done", which is a different claim
             -- from "there is nothing to read": hide it and let the line carry the
             -- whole message. The fill is cleared on the way down, and the clear needs
-            -- no Hide and must not wait for one — buildPanel probes a bar for SetValue
+            -- no Hide and must not wait for one — buildPanel probes a bar for its fill
             -- but not for Hide, so a bar that cannot hide still must not hold a stale
             -- fraction.
-            bar:SetValue(0)
+            fillBar(bar, 0)
             if bar.Hide then bar:Hide() end
         end
     end
@@ -1765,8 +1948,29 @@ end
 local statusDocked = false
 local statusHosted = false
 
+-- THE VIEW'S OWN GROUND, up while it stands alone in the well and down while the dock
+-- carries it. Docked, the dock's well is one ground under its tab row and every pane
+-- (UI/AHDock.lua `buildContent`), and a second ground and edge of ours inside it drew
+-- a box within the box under the Status tab alone. The fill is hidden and the edge put
+-- away (alpha 0) through the theme's own repaint, so nothing new is drawn and the
+-- handles a re-skin case reads stay where they were.
+local function showStatusGround(host, shown)
+    if type(host) ~= "table" then return end
+    local fill = host.bgTexture
+    if type(fill) == "table" then
+        local method = shown and fill.Show or fill.Hide
+        if type(method) == "function" then pcall(method, fill) end
+    end
+    local shell = toolkit()
+    local theme = shell and shell.Theme
+    if type(theme) == "table" and type(theme.paintBorder) == "function" then
+        pcall(theme.paintBorder, host, "line.hard", (not shown) and 0 or nil)
+    end
+end
+
 local function releaseStatus(host)
     if not pcall(host.SetParent, host, panel) then return end
+    showStatusGround(host, true)
     if host.ClearAllPoints then pcall(host.ClearAllPoints, host) end
     if host.SetPoint then
         pcall(host.SetPoint, host, "TOPLEFT", panel, "TOPLEFT", 0, 0)
@@ -1803,6 +2007,7 @@ local function ensureStatusDocked()
         pcall(host.SetPoint, host, "TOPLEFT", slot, "TOPLEFT", 0, 0)
         pcall(host.SetPoint, host, "BOTTOMRIGHT", slot, "BOTTOMRIGHT", 0, 0)
     end
+    showStatusGround(host, false)
     statusDocked = true
 end
 
@@ -1847,6 +2052,63 @@ local function fitBodyToBand()
     if pcall(body.SetMaxLines, body, cap) then panel._bodyCapApplied = cap end
 end
 
+-- The automatic-scan check box, brought to the preference's current state: shown only
+-- where the command it stands for exists and the preference can be read, ticked as the
+-- preference is, and its words re-resolved (they carry the "nothing is scanned yet"
+-- qualifier while the sweep is not allowed).
+local function refreshAutoscan()
+    local box = panel and panel.autoscan
+    if type(box) ~= "table" then return end
+    local enabled = scannerEnabled()
+    if autoscanIsAControl() and enabled ~= nil then
+        if type(box.SetChecked) == "function" then pcall(box.SetChecked, box, enabled) end
+        if type(box.Refresh) == "function" then pcall(box.Refresh, box) end
+        if box.Show then box:Show() end
+    elseif box.Hide then
+        box:Hide()
+    end
+end
+
+-- THE LEFT COLUMN, STACKED FROM WHAT IT MEASURED: the body from under its heading, the
+-- check box one gap under the body, and the band one gap under both — never lower than
+-- its floor. Re-anchored only when the stack's measured height changes (on the body's
+-- own slow cadence), and FROZEN while a sweep runs, so the band never moves under the
+-- player mid-scan and starting or settling one still moves nothing.
+local function placeBand(p)
+    local layout = panel and panel._column
+    local progress, body = panel and panel.progress, panel and panel.body
+    if type(layout) ~= "table" or type(progress) ~= "table" or type(body) ~= "table" then
+        return
+    end
+    if p and p.running and panel._bandTop ~= nil then return end
+    local host = panel.status or panel
+    local height = 0
+    local shell = toolkit()
+    if shell and type(shell.TextHeight) == "function" then
+        local ok, measured = pcall(shell.TextHeight, body, layout.lineBox)
+        if ok and type(measured) == "number" then height = measured end
+    elseif type(body.GetStringHeight) == "function" then
+        local ok, measured = pcall(body.GetStringHeight, body)
+        if ok and type(measured) == "number" then height = measured end
+    end
+    local y = layout.bodyTop + height
+    local box = panel.autoscan
+    if type(box) == "table" and box.IsShown and box:IsShown() then
+        y = y + layout.autoscanGap
+        if panel._autoscanTop ~= y and box.SetPoint then
+            panel._autoscanTop = y
+            if box.ClearAllPoints then box:ClearAllPoints() end
+            box:SetPoint("TOPLEFT", host, "TOPLEFT", layout.inset, -y)
+        end
+        y = y + layout.autoscanRow
+    end
+    local top = math.min(y + layout.bandGap, layout.bandFloor)
+    if panel._bandTop == top or type(progress.SetPoint) ~= "function" then return end
+    panel._bandTop = top
+    if progress.ClearAllPoints then progress:ClearAllPoints() end
+    progress:SetPoint("TOPLEFT", host, "TOPLEFT", layout.inset, -top)
+end
+
 -- `p` is optional so a caller that already read the scanner (the ticker) does not
 -- read it twice; every other call site just wants the panel brought up to date.
 local function refreshPanel(p, percent, force)
@@ -1872,6 +2134,10 @@ local function refreshPanel(p, percent, force)
         if panel.holdings and panel.holdings.SetText then
             setTextIfChanged(panel.holdings, holdingsLines() or "")
         end
+        if panel.signOff and panel.signOff.SetText then
+            setTextIfChanged(panel.signOff, signOffLine() or "")
+        end
+        refreshAutoscan()
         -- THE ASSEMBLY GOT ALL THE WAY HERE, counted. Both columns above are built by
         -- cross-file reads evaluated as the ARGUMENT to setTextIfChanged, so a raise
         -- in any of them unwinds past this line — and the REGION keeps the last string
@@ -1921,6 +2187,7 @@ local function refreshPanel(p, percent, force)
     -- AFTER the band, which is what it reads. pcall'd for the reason the hand-over at
     -- the top is: a presentation step that raised must not cost the buttons below.
     pcall(fitBodyToBand)
+    pcall(placeBand, p)
     if panel.scanButton then
         -- Disabled while a sweep is live: StartScan would only refuse ("a scan is
         -- already running"), and an in-flight crawl is exactly when a player is most
@@ -1937,11 +2204,7 @@ local function refreshPanel(p, percent, force)
         --
         -- And at a NEUTRAL house, where the crawl stands down on the manual path as well
         -- (`neutralHouse`): the idle band says why, and so does the hover.
-        if p.running or scanLaneShut() or neutralHouse() then
-            if panel.scanButton.Disable then panel.scanButton:Disable() end
-        elseif panel.scanButton.Enable then
-            panel.scanButton:Enable()
-        end
+        offerPress(panel.scanButton, not (p.running or scanLaneShut() or neutralHouse()))
     end
     if panel.syncButton then
         -- The SAME rule, on the button that did not have it. RequestSync refuses in
@@ -1954,11 +2217,7 @@ local function refreshPanel(p, percent, force)
         -- sweep, and Core.lua's own comment concedes the cost — so greying it there
         -- would take back a decision that file deliberately leaves with the player.
         -- The hover line says what it costs instead.
-        if syncBlocked() then
-            if panel.syncButton.Disable then panel.syncButton:Disable() end
-        elseif panel.syncButton.Enable then
-            panel.syncButton:Enable()
-        end
+        offerPress(panel.syncButton, not syncBlocked())
     end
 end
 
@@ -2080,48 +2339,32 @@ local INDICATOR_NAME = "BootyBayBrokerScanIndicator"
 -- overlap, the progress band matches the left column's width, the bar sits inside
 -- the band a text line below its top, and the second button sits a gutter past the
 -- first. A deliberate re-layout moves these numbers and keeps every pin.
+--
+-- THE WELL IS INSET (PANEL_INSET, the theme's `lg`), and that is the change from the
+-- full-bleed panel this used to be: every cell, the badge, both buttons and the band
+-- stood on the well's 1-unit border, so the first word of the verdict and the corner
+-- of Scan now touched the line they sit inside. The status view's own frame still
+-- spans the well (its ground and its border are the well's edge); everything drawn on
+-- it starts one inset in. 12 + 440 + 24 + 248 + 12 = 736.
 local PANEL_WIDTH = 736
-local COLUMN_GUTTER = 32
+local PANEL_INSET = 12
+local COLUMN_GUTTER = 24
 local COLUMN_WIDTH = 440
--- The band is FIXED, and that is what keeps the no-jump property while turning one
--- 122-px void into two breathing gaps: it used to be anchored to the panel's BOTTOM,
--- so all the slack between the body and the buttons pooled in a single hole in the
--- middle of the panel. Below the body's worst case (nine rendered lines at a 10-px
--- face with 4-px leading ≈ 140 px) with room to spare.
-local BAND_TOP = -200
-local BAND_HEIGHT = 30
 -- One text line of the panel's 10-px face, which is what the bar has to clear: the
 -- band's line and the bar were 0-2 px apart, and the strings that render there are
 -- full of descenders ("scanning", "page", "waiting").
 local LINE_BOX = 14
--- The body's leading, and its LINE CAP: every row it may occupy above the band. N rows
--- of the face take 14N + 4(N-1) px and the band starts 200 px down, so eleven (194 px)
--- is the most that clears it. The body FOLDS since the translated locales shipped
--- (#164): its verdict is the sentence naming the fix ("sharing is off — enable it in
--- the … desktop app, then /reload"), 74 glyphs in English against the column's 71 and
--- 108 in Mexican Spanish, and a single truncated row cut exactly that instruction off.
--- The cap is what keeps a long translation from growing the body onto the band: past
--- it the LAST row truncates, and that row is the version line.
+-- The body's leading: the lines are separate facts, not a paragraph.
 local BODY_SPACING = 4
-local BODY_MAX_LINES = math.floor((-BAND_TOP + BODY_SPACING) / (LINE_BOX + BODY_SPACING))
--- The idle sentence's line cap (see its cell): the longest sentence it carries takes
--- three rows of the column translated or not, and a fourth is the margin for a face
--- whose glyphs run wider than the column's 71-glyph budget assumes — Cyrillic's do.
--- Four rows from the band's top end 56 px down, well clear of the footer rule.
-local IDLE_MAX_LINES = 4
--- The body's cap while the band SHOWS NOTHING: the rows above the band plus the band's
--- own reserved rows, down to where its tallest occupant (the idle sentence's four
--- rows) would end — 14 rows, 248 px, still clear of the footer rule. The band is empty
--- exactly where the verdict already names why the scan lane is shut (an install whose
--- AppData.lua carries no policy yet), and there the verdict is the panel's longest:
--- the policy sentence plus the app-source line fill all eleven rows at the column's
--- full width in Spanish, so the badge's hanging indent tipped them past the cap. No
--- sweep can start in that state (the lane is shut until a /reload), so the band never
--- takes its rows back from under the body.
-local BODY_OPEN_MAX_LINES = math.floor((-BAND_TOP + IDLE_MAX_LINES * LINE_BOX + BODY_SPACING)
-    / (LINE_BOX + BODY_SPACING))
-local BAR_WIDTH = 240
-local BAR_HEIGHT = 10
+-- The column headings ("This auction house", "Your account"): one row of the small
+-- face, then a gap, then the column's first line. The body and the holdings start
+-- under them at BODY_TOP.
+local HEADING_GAP = 6
+local BODY_TOP = PANEL_INSET + LINE_BOX + HEADING_GAP
+-- The automatic-scan check box (where /bbb autoscan exists): one control row, a gap
+-- under the body.
+local AUTOSCAN_ROW = 22
+local AUTOSCAN_GAP = 8
 -- The buttons: a floor, the padding a caption gets past it, and the gutter between
 -- them. 120 is what "Scan now" and "Sync now" have always occupied, so enUS pixels
 -- do not move.
@@ -2129,6 +2372,50 @@ local BUTTON_MIN_WIDTH = 120
 local BUTTON_PADDING = 24
 local BUTTON_HEIGHT = 22
 local BUTTON_GUTTER = 8
+-- The re-skin's own two quantities, both derived from the button row rather than
+-- chosen: the footer rule sits one comfortable gap above the buttons, and the gutter
+-- rule keeps the same gap off it.
+local FOOTER_RULE_Y = PANEL_INSET + BUTTON_HEIGHT + 10
+local RULE_INSET = 4
+-- The well's height where it is SHORTEST: under the dock's tab row the status view's
+-- slot is the 332-px well less the row and its top gap (UI.DOCK_WELL_INSET's
+-- neighbours in UI/AHDock.lua: 8 + 22), and every cap below is derived against it so
+-- it holds in both mounts.
+local PANEL_HEIGHT = 332
+local SLOT_HEIGHT = PANEL_HEIGHT - 30
+-- The idle sentence's line cap (see its cell): the longest sentence it carries takes
+-- three rows of the column translated or not, and a fourth is the margin for a face
+-- whose glyphs run wider than the column's 71-glyph budget assumes — Cyrillic's do.
+local IDLE_MAX_LINES = 4
+-- THE BAND FOLLOWS THE BODY. It stands one BAND_GAP under the body (and the check box,
+-- where there is one), measured, so a two-line verdict no longer sits over a 100-unit
+-- void with the sentence that names Scan now stranded at the bottom of the column. It
+-- moves only when the body's rendered height changes, which happens on the body's own
+-- slow cadence and never while a sweep runs (`placeBand` freezes it then), so starting
+-- or settling a scan still moves nothing. BAND_FLOOR is the lowest it may start: its
+-- tallest occupant (the idle sentence's four rows) still ends a rule inset above the
+-- footer rule of the shortest slot.
+local BAND_GAP = 12
+local BAND_HEIGHT = 30
+local BAND_FLOOR = SLOT_HEIGHT - FOOTER_RULE_Y - RULE_INSET - IDLE_MAX_LINES * LINE_BOX
+-- The body's LINE CAP: every row it may occupy above the lowest band, with the check
+-- box under it. The body FOLDS since the translated locales shipped (#164): its verdict
+-- is the sentence naming the fix, up to three rows translated, and a single truncated
+-- row cut exactly that instruction off. Past the cap the LAST row truncates.
+local BODY_MAX_LINES = math.floor((BAND_FLOOR - BAND_GAP - AUTOSCAN_GAP - AUTOSCAN_ROW
+    - BODY_TOP + BODY_SPACING) / (LINE_BOX + BODY_SPACING))
+-- The body's cap while the band SHOWS NOTHING: down to the footer rule. The band is
+-- empty exactly where the verdict already names why the scan lane is shut, and there
+-- the verdict is the panel's longest (the policy sentence plus the app-source line).
+-- No sweep can start in that state (the lane is shut until a /reload), so the band
+-- never takes its rows back from under the body.
+local BODY_OPEN_MAX_LINES = math.floor((SLOT_HEIGHT - FOOTER_RULE_Y - RULE_INSET
+    - AUTOSCAN_GAP - AUTOSCAN_ROW - BODY_TOP + BODY_SPACING) / (LINE_BOX + BODY_SPACING))
+-- The progress bar: as wide as the line above it and as tall as the dock's scan bar
+-- (UI/AHDock.lua's Scan tab), so the two hosts of one scan draw one bar. It was 240 x
+-- 10 in Blizzard's status-bar art and gold, beside a dock bar in the theme's accent.
+local BAR_WIDTH = COLUMN_WIDTH
+local BAR_HEIGHT = 6
 -- The TITLE's bound, and the one quantity here derived from the INDICATOR's box
 -- rather than from the panel's own well: those two are the only things of ours that
 -- share Blizzard's header row. The title is anchored to the AUCTION FRAME's TOP, so
@@ -2138,28 +2425,42 @@ local BUTTON_GUTTER = 8
 -- the two would meet: 180 keeps 4 px on each side, the same clearance the box itself
 -- keeps from the search button's column.
 local TITLE_WIDTH = 180
--- The re-skin's own two quantities, both derived from the button row rather than
--- chosen: the footer rule sits one comfortable gap above the buttons, and the rules
--- keep the same gap off the well's edges. Nothing else moved — the columns, the band
--- and the buttons are where they have always been.
-local FOOTER_RULE_Y = BUTTON_HEIGHT + 10
-local RULE_INSET = 4
--- The right column's LINE CAP. It runs from the well's top to the footer rule with
--- nothing under it, so it folds into all of that (#164): "characters tracked: 0 —
--- character sync is off in the desktop app" is 306 units against the column's 264 in
--- English and 521 in Russian, and truncated it lost the half that names the fix.
--- The well is 332 tall; rows of the 14-px box with 4 px of leading that end a rule
--- inset above the rule.
-local PANEL_HEIGHT = 332
+-- The right column's LINE CAP. It runs from under its heading to the footer rule with
+-- nothing under it, so it folds into all of that (#164): "characters tracked: 0 ·
+-- character sync is off in the desktop app" (STATUS_CHARACTERS_CLOSED joins with
+-- " · ") is about 300 units against the column's 248 in English and twice that in
+-- Russian, and truncated it lost the half that names the fix.
 local HOLDINGS_MAX_LINES = math.floor(
-    (PANEL_HEIGHT - FOOTER_RULE_Y - RULE_INSET + BODY_SPACING) / (LINE_BOX + BODY_SPACING))
--- The state badge's box. Glyph-only (see refreshBadge), so it is one square of the
--- compact row height rather than a pill sized to a word.
-local BADGE_BOX = 16
+    (SLOT_HEIGHT - FOOTER_RULE_Y - RULE_INSET - BODY_TOP + BODY_SPACING)
+    / (LINE_BOX + BODY_SPACING))
+-- The state badge's box. Glyph-only (see refreshBadge), so it is one square rather
+-- than a pill sized to a word — as wide as the automatic-scan check box under it
+-- (UI.CHECK_BOX_SIZE), so the verdict and the check box's words start on one x.
+local BADGE_BOX = 20
 -- The left column's hanging indent where the badge stands in front of it: the badge's
 -- box and one gap of the panel's 4-px scale. The body keeps its column's right edge,
 -- so the gutter and the right column do not move.
 local BODY_INDENT = BADGE_BOX + 4
+
+-- The badge's box (LINE_BOX + 2 tall, room for its glyph) is CENTRED ON THE VERDICT'S
+-- FIRST LINE rather than hung from the body's top. The glyph is centred in the box,
+-- and the box used to start at the body's top while that first line is one step of
+-- the theme's `small` face tall (11): the mark hung about 2 units below the words it
+-- marks. So the box's top, below the status view's, is the line's centre less half the
+-- box. The line is the step `Theme.font` answers (a step raised for legibility is the
+-- one the body draws in); LINE_BOX where the theme cannot say.
+local function badgeTop(shell)
+    local line = LINE_BOX
+    local theme = type(shell) == "table" and shell.Theme or nil
+    if type(theme) == "table" and type(theme.font) == "function" then
+        local ok, descriptor = pcall(theme.font, "small")
+        if ok and type(descriptor) == "table" and type(descriptor.size) == "number"
+            and descriptor.size > 0 then
+            line = descriptor.size
+        end
+    end
+    return BODY_TOP + line / 2 - (LINE_BOX + 2) / 2
+end
 
 -- One panel cell.
 --
@@ -2238,18 +2539,38 @@ end
 -- The body, as a named local rather than an anonymous closure built fresh inside the
 -- pcall on every OnEnter. Per hover rather than per frame, so the cost was never the
 -- point — but the pcall wants a function and this one it can have without allocating.
+-- A tooltip line's colour from the window's palette at call time (Constants.lua
+-- `BBB.PaletteRGB`), with the numbers this file passed before as the fallback for a
+-- file set without it.
+local function tipInk(token, r, g, b)
+    if type(BBB.PaletteRGB) == "function" then
+        local ok, pr, pg, pb = pcall(BBB.PaletteRGB, "token", token, r, g, b)
+        if ok and type(pr) == "number" and type(pg) == "number" and type(pb) == "number" then
+            return pr, pg, pb
+        end
+    end
+    return r, g, b
+end
+
 local function drawTooltip(tip, owner, caption, bodyKey, bodyText, reasonFn)
     tip:SetOwner(owner, "ANCHOR_RIGHT")
-    tip:AddLine(caption, 1, 0.82, 0)
+    -- The three registers of a tooltip the addon writes itself (Theme.lua `tip.head`,
+    -- `tip.body`, `tip.reason`): the head and body are the numbers they always were.
+    local hr, hg, hb = tipInk("tip.head", 1, 0.82, 0)
+    tip:AddLine(caption, hr, hg, hb)
     -- The trailing true is wrap: these are sentences, not captions.
-    tip:AddLine(label(bodyKey, bodyText), 1, 1, 1, true)
-    -- Last, and only when there is one. Orange rather than white for the same reason
-    -- the verdict is: this is the line saying why something is not available, and the
-    -- two panel surfaces that report a closed state should not need two vocabularies
-    -- of colour.
+    local br, bg, bb = tipInk("tip.body", 1, 1, 1)
+    tip:AddLine(label(bodyKey, bodyText), br, bg, bb, true)
+    -- Last, and only when there is one. The warn hue rather than white for the same
+    -- reason the verdict is: this is the line saying why something is not available,
+    -- and the two panel surfaces that report a closed state should not need two
+    -- vocabularies of colour. Both read the palette now: the verdict its warn state
+    -- (`verdictInk`), this line the tooltip's reason register, which Theme.lua keeps
+    -- at the warn state's hue in every colour-vision column.
     local why = reasonFn and reasonFn()
     if type(why) == "string" and why ~= "" then
-        tip:AddLine(why, 1, 0.5, 0, true)
+        local rr, rg, rb = tipInk("tip.reason", 1, 0.5, 0)
+        tip:AddLine(why, rr, rg, rb, true)
     end
     tip:Show()
 end
@@ -2293,6 +2614,31 @@ end
 -- it, so both buttons stay exactly 120 wide and the second one's derived x is the
 -- same 128 the literal used to hardcode. The same treatment the tab button has
 -- always had from PanelTemplates_TabResize, which is why the tab was never at risk.
+--
+-- THE WHOLE CAPTION, whatever the region is bounded to now. A modern client answers
+-- GetStringWidth with the CUT width of a region already given a width, so a press
+-- sized once to a short word would be sized to that word ever after; the kit's one
+-- measure (`UI.TextWidth`) reads GetUnboundedStringWidth first where the client has it.
+-- Without the kit this file takes the same two reads in the same order itself.
+local CAPTION_WIDTH_READS = { "GetUnboundedStringWidth", "GetStringWidth" }
+
+local function captionInk(fs)
+    local measure = BBB.UI and BBB.UI.TextWidth
+    if type(measure) == "function" then
+        local ok, ink = pcall(measure, fs, 0)
+        -- `ink ~= ink` is NaN: a client that answers one must not size a button to
+        -- it, and math.max would happily carry it through.
+        if ok and type(ink) == "number" and ink == ink then return ink end
+    end
+    for _, method in ipairs(CAPTION_WIDTH_READS) do
+        if type(fs[method]) == "function" then
+            local ok, ink = pcall(fs[method], fs)
+            if ok and type(ink) == "number" and ink == ink and ink >= 0 then return ink end
+        end
+    end
+    return nil
+end
+
 local function sizeToCaption(button)
     local width = BUTTON_MIN_WIDTH
     -- GetFontString is the client's own accessor for a templated button's caption
@@ -2300,16 +2646,44 @@ local function sizeToCaption(button)
     -- every other client call in this file.
     if type(button.GetFontString) == "function" then
         local ok, fs = pcall(button.GetFontString, button)
-        if ok and type(fs) == "table" and type(fs.GetStringWidth) == "function" then
-            local measured, ink = pcall(fs.GetStringWidth, fs)
-            -- `ink ~= ink` is NaN: a client that answers one must not size a button
-            -- to it, and math.max would happily carry it through.
-            if measured and type(ink) == "number" and ink == ink then
-                width = math.max(width, math.floor(ink) + BUTTON_PADDING)
-            end
+        if ok and type(fs) == "table" then
+            local ink = captionInk(fs)
+            if ink then width = math.max(width, math.floor(ink) + BUTTON_PADDING) end
         end
     end
     if button.SetSize then button:SetSize(width, BUTTON_HEIGHT) end
+end
+
+-- One of the band's two presses (final review design-6). THE KIT'S PRESS where there
+-- is a kit, of the kind the caller names: Scan now the primary, Sync now (Save now) the
+-- secondary, as the dock's Scan tab and this panel's own Shopping, Auctioning and
+-- Cancel tabs already draw theirs. They were Blizzard's red UIPanelButtonTemplate
+-- presses standing under the kit's tabs, two visual languages in one well. Sized to
+-- its word over the same floor and padding the template path keeps (`fit`: the
+-- caption's ink plus `lg` each side, never under 120), and NAMED as it always was, so
+-- a macro, /framestack and the suites still reach it by its global.
+--
+-- WITHOUT THE KIT, Blizzard's template, as the panel shipped: no helper here may fail
+-- the build. A kit build that raised after the client published the name has that
+-- half-built frame hidden before the template takes the name over.
+local function bandPress(host, shell, name, kind, key, fallback)
+    if shell and type(shell.Button) == "function" then
+        local ok, made = pcall(shell.Button, host, {
+            name = name, kind = kind, fit = true, minWidth = BUTTON_MIN_WIDTH,
+            height = BUTTON_HEIGHT, key = key, fallback = fallback,
+        })
+        if ok and type(made) == "table" then return made end
+        local orphan = _G[name]
+        if type(orphan) == "table" and type(orphan.Hide) == "function" then
+            pcall(orphan.Hide, orphan)
+        end
+    end
+    local button = CreateFrame("Button", name, host, "UIPanelButtonTemplate")
+    if button then
+        if button.SetText then button:SetText(label(key, fallback)) end
+        sizeToCaption(button)
+    end
+    return button
 end
 
 local function buildPanel(af)
@@ -2436,16 +2810,43 @@ local function buildPanel(af)
         -- TWO COLUMNS. The panel is a 736 x 332 well and the content used one
         -- 460-px column of it, so 38% of the width was empty by construction while
         -- six unrelated facts read as one undifferentiated list. The split is by
-        -- QUESTION: the left column is what this addon is DOING here (the verdict,
-        -- the last saved scan, the automatic switch), the right is what it HOLDS for
-        -- you (the counters), and the diagnostic identity stays in the left
-        -- column's own closing block where it reads as a sign-off.
+        -- QUESTION, and each column now SAYS which question it answers: the left is
+        -- what this addon is doing at this auction house (the verdict, the last saved
+        -- scan, the switches), the right is what it holds for the player's account
+        -- (the counters). The diagnostic identity is the footer's (`signOffLine`).
         --
-        -- The body starts at the panel's own TOP now: the title moved out of the
-        -- panel entirely, so the 32 px it used to reserve for it is content again.
+        -- The headings are small and dim, a label over a column rather than a title:
+        -- the title of the whole panel is in Blizzard's header band above the well.
+        local holdingsX = PANEL_INSET + COLUMN_WIDTH + COLUMN_GUTTER
+        local holdingsWidth = PANEL_WIDTH - holdingsX - PANEL_INSET
+        local headHouse = cell(frame, {
+            font = "small", color = "text.mid", layer = "ARTWORK",
+            justify = "LEFT", width = COLUMN_WIDTH, wrap = false,
+            point = { "TOPLEFT", host, "TOPLEFT", PANEL_INSET, -PANEL_INSET },
+        }, "GameFontDisableSmall")
+        if headHouse then
+            if headHouse.SetText then
+                headHouse:SetText(label("AH_TAB_HEAD_HOUSE", "This auction house"))
+            end
+            if not carry(headHouse, status) then statusHosted = false end
+        end
+        frame.headHouse = headHouse
+        local headAccount = cell(frame, {
+            font = "small", color = "text.mid", layer = "ARTWORK",
+            justify = "LEFT", width = holdingsWidth, wrap = false,
+            point = { "TOPLEFT", host, "TOPLEFT", holdingsX, -PANEL_INSET },
+        }, "GameFontDisableSmall")
+        if headAccount then
+            if headAccount.SetText then
+                headAccount:SetText(label("AH_TAB_HEAD_ACCOUNT", "Your account"))
+            end
+            if not carry(headAccount, status) then statusHosted = false end
+        end
+        frame.headAccount = headAccount
+
         -- FOLDING, up to BODY_MAX_LINES rows (see its comment): a line longer than
-        -- the column takes a second row and pushes the blocks under it down, into
-        -- the space the band's fixed offset keeps free for exactly that.
+        -- the column takes a second row and pushes the blocks under it down, and the
+        -- band under the body follows it (`placeBand`).
         --
         -- INDENTED where the state badge stands in front of it (see the badge's
         -- cell below): the badge mirrors the verdict this body's first line carries,
@@ -2456,7 +2857,7 @@ local function buildPanel(af)
             font = "small", color = "text.hi", layer = "ARTWORK",
             justify = "LEFT", width = COLUMN_WIDTH - indent, wrap = true,
             maxLines = BODY_MAX_LINES,
-            point = { "TOPLEFT", host, "TOPLEFT", indent, 0 },
+            point = { "TOPLEFT", host, "TOPLEFT", PANEL_INSET + indent, -BODY_TOP },
         }, "GameFontHighlightSmall")
         if body then
             if body.SetJustifyV then body:SetJustifyV("TOP") end
@@ -2467,16 +2868,22 @@ local function buildPanel(af)
         end
         frame.body = body
         -- Both of the body's caps, for the refresh that picks between them
-        -- (fitBodyToBand), which runs above the constants' definitions.
+        -- (fitBodyToBand), which runs above the constants' definitions — and, for the
+        -- same reason, the quantities `placeBand` stacks the column with.
         frame._bodyCap, frame._bodyOpenCap = BODY_MAX_LINES, BODY_OPEN_MAX_LINES
+        frame._column = {
+            inset = PANEL_INSET, bodyTop = BODY_TOP, lineBox = LINE_BOX,
+            autoscanGap = AUTOSCAN_GAP, autoscanRow = AUTOSCAN_ROW,
+            bandGap = BAND_GAP, bandFloor = BAND_FLOOR,
+        }
 
         local holdings = cell(frame, {
             font = "small", color = "text.hi", layer = "ARTWORK",
             -- FOLDING, up to HOLDINGS_MAX_LINES rows (see its comment).
             justify = "LEFT", wrap = true, maxLines = HOLDINGS_MAX_LINES,
-            -- Stops at the panel's own right edge, which is now Blizzard's.
-            width = PANEL_WIDTH - COLUMN_WIDTH - COLUMN_GUTTER,
-            point = { "TOPLEFT", host, "TOPLEFT", COLUMN_WIDTH + COLUMN_GUTTER, 0 },
+            -- Stops one inset inside the well's right edge.
+            width = holdingsWidth,
+            point = { "TOPLEFT", host, "TOPLEFT", holdingsX, -BODY_TOP },
         }, "GameFontHighlightSmall")
         if holdings then
             if holdings.SetJustifyV then holdings:SetJustifyV("TOP") end
@@ -2484,24 +2891,40 @@ local function buildPanel(af)
             if not carry(holdings, status) then statusHosted = false end
         end
         frame.holdings = holdings
+
+        -- THE SIGN-OFF, on the button row, right-aligned and dim: the data key, the
+        -- game version and the versions a bug report needs, where an identifier
+        -- reads as an address rather than as the fourth fact of a column. Bounded to
+        -- the room the two buttons leave; past it the line truncates.
+        local signOff = cell(frame, {
+            font = "small", color = "text.low", layer = "ARTWORK",
+            justify = "RIGHT", wrap = false,
+            width = PANEL_WIDTH - 2 * PANEL_INSET - 2 * BUTTON_MIN_WIDTH
+                - BUTTON_GUTTER - 2 * BUTTON_PADDING,
+            point = { "RIGHT", host, "BOTTOMRIGHT", -PANEL_INSET,
+                PANEL_INSET + BUTTON_HEIGHT / 2 },
+        }, "GameFontDisableSmall")
+        if signOff then
+            if not carry(signOff, status) then statusHosted = false end
+        end
+        frame.signOff = signOff
     end
 
     -- ── The progress section ────────────────────────────────────────────────
-    -- A FIXED offset from the panel's top, below the body's worst case and above
-    -- the buttons, in space nothing else uses: the body is top-anchored and the
-    -- band's own anchor never moves, so a section that appears and disappears down
-    -- here cannot move a line of it. Reserved, never inserted — the layout does not
-    -- jump when a scan starts, which was true before and stays true.
+    -- UNDER THE BODY, one gap below what it measured (`placeBand`), and above the
+    -- buttons, in space nothing else uses: the body is top-anchored and the band's
+    -- anchor moves only when the body's own height does — never while a sweep runs —
+    -- so a section that appears and disappears down here cannot move a line of it.
+    -- Reserved, never inserted: the layout does not jump when a scan starts.
     --
-    -- It used to be anchored to the panel's BOTTOM instead, and the difference is
-    -- where the slack goes: bottom-anchored, every pixel between the body and the
-    -- band pooled into one 86-122 px void in the middle of the panel with the
-    -- progress line and both buttons stranded below it. Fixed, that becomes two
-    -- ordinary gaps.
+    -- It used to stand at a FIXED offset 200 units down, and the difference is where
+    -- the slack goes: under a short verdict that left a 100-130 unit void between the
+    -- body and the sentence naming Scan now. Placed here first at its floor, the
+    -- lowest it may ever stand, until the first body render measures where it goes.
     local progress = CreateFrame("Frame", nil, host)
     if progress then
         if progress.SetPoint then
-            progress:SetPoint("TOPLEFT", host, "TOPLEFT", 0, BAND_TOP)
+            progress:SetPoint("TOPLEFT", host, "TOPLEFT", PANEL_INSET, -BAND_FLOOR)
         end
         -- The band matches the left column: the line in it is a sentence about the
         -- same subject and wrapping the two differently would read as two columns.
@@ -2549,18 +2972,38 @@ local function buildPanel(af)
             progress.text = text
         end
 
-        -- CreateFrame RAISES on a frame type the client does not know, so the call
-        -- is pcall'd and the result is then probed for the two methods that drive
-        -- it. A bar we cannot drive is worse than no bar, and text-only is a
-        -- complete surface on its own: progressLine already carries the percentage,
-        -- so the degraded path loses decoration, not information.
-        local okBar, bar = pcall(_G.CreateFrame, "StatusBar", nil, progress)
+        -- THE KIT'S BAR where there is a kit (final review design-6, hosts-4): the one
+        -- the dock's Scan tab draws, the theme's accent on the flat white over the
+        -- kit's track, so one product shows one scan-progress component. It carries its
+        -- own track and its own no-StatusBar fallback (a texture fill), and is driven
+        -- by its pair (`SetProgress`, see fillBar). A whole text line below the band's
+        -- top, as the bar it replaces stood.
+        local bar = nil
+        if shell and type(shell.ProgressBar) == "function" then
+            local okKit, made = pcall(shell.ProgressBar, progress, {
+                width = BAR_WIDTH, height = BAR_HEIGHT,
+                point = { "TOPLEFT", progress, "TOPLEFT", 0, -(LINE_BOX + 4) },
+            })
+            if okKit and type(made) == "table" and type(made.SetProgress) == "function" then
+                bar = made
+                if bar.Hide then bar:Hide() end
+            end
+        end
+        -- WITHOUT THE KIT, the client's own StatusBar in Blizzard's art, as the panel
+        -- shipped. CreateFrame RAISES on a frame type the client does not know, so the
+        -- call is pcall'd and the result is then probed for the two methods that drive
+        -- it. A bar we cannot drive is worse than no bar, and text-only is a complete
+        -- surface on its own: progressLine already carries the percentage, so the
+        -- degraded path loses decoration, not information.
+        local okBar = bar ~= nil
+        if not bar then okBar, bar = pcall(_G.CreateFrame, "StatusBar", nil, progress) end
         if not (okBar and type(bar) == "table"
-            and type(bar.SetMinMaxValues) == "function"
-            and type(bar.SetValue) == "function") then
+            and (type(bar.SetProgress) == "function"
+                or (type(bar.SetMinMaxValues) == "function"
+                    and type(bar.SetValue) == "function"))) then
             bar = nil
         end
-        if bar then
+        if bar and type(bar.SetProgress) ~= "function" then
             -- A whole text line below the band's top, not 14 px into it: the line
             -- above is a 10-px face whose box runs 12-14 px, so the descenders in
             -- "scanning" and "page" were landing 0-2 px off the bar — and the bar
@@ -2675,11 +3118,11 @@ local function buildPanel(af)
         frame.hint = hint
     end
 
-    local scan = CreateFrame("Button", PANEL_NAME .. "Scan", host, "UIPanelButtonTemplate")
+    -- The panel's verb, so the kit's PRIMARY press (`bandPress`).
+    local scan = bandPress(host, shell, PANEL_NAME .. "Scan", "primary",
+        "AH_TAB_SCAN", "Scan now")
     if scan then
         local caption = label("AH_TAB_SCAN", "Scan now")
-        if scan.SetText then scan:SetText(caption) end
-        sizeToCaption(scan)
         -- FIRST, at the panel's left edge. The progress band is LEFT-anchored to the
         -- same edge, so the sentence describing the scan sits directly above the
         -- button it describes rather than above the button it does not; anchored the
@@ -2689,7 +3132,9 @@ local function buildPanel(af)
         -- Created before Sync now purely so Sync can anchor to it; the two are the
         -- same size, the same template and the same y, and nothing about the visual
         -- order changed.
-        if scan.SetPoint then scan:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", 0, 0) end
+        if scan.SetPoint then
+            scan:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", PANEL_INSET, PANEL_INSET)
+        end
         if scan.SetScript then
             scan:SetScript("OnClick", function()
                 -- The explicit manual boost, exactly as /bbb scan issues it: it
@@ -2734,15 +3179,15 @@ local function buildPanel(af)
         -- truncates a large listing, and a getAll past the client's batch cap stops
         -- short of the total by design.
         attachTooltip(scan, caption, "AH_TAB_SCAN_TIP",
-            "reads this auction house's listings from the top down. leave"
-            .. " the window open and let it work — closing the auction house cuts"
-            .. " the scan short.", function()
+            "Reads this auction house's listings from the top down. Leave the"
+            .. " window open and let it work: closing the auction house cuts the"
+            .. " scan short.", function()
                 -- The two states refreshPanel greys this button for, in the order it
                 -- greys them. Both sentences are the ones the scanner itself would
                 -- print — the refusal in chat, which is behind the auction house
                 -- window and is exactly why the panel had to learn to say it.
                 if scanProgress().running then
-                    return label("AH_TAB_SCAN_TIP_BUSY", "a scan is already running.")
+                    return label("AH_TAB_SCAN_TIP_BUSY", "A scan is already running.")
                 end
                 if scanLaneShut() then return scanStatusText() end
                 if neutralHouse() then return neutralText() end
@@ -2751,18 +3196,20 @@ local function buildPanel(af)
     end
     frame.scanButton = scan
 
-    local sync = CreateFrame("Button", PANEL_NAME .. "Sync", host, "UIPanelButtonTemplate")
+    -- SAVE, not sync, on an install running without the desktop app: nothing syncs
+    -- there, and the reload is what keeps the sweep. The word is one for the session,
+    -- so it is chosen once here. The kit's SECONDARY press beside the primary.
+    local saving = standalone()
+    local sync = bandPress(host, shell, PANEL_NAME .. "Sync", "secondary",
+        saving and "AH_TAB_SAVE" or "AH_TAB_SYNC", saving and "Save now" or "Sync now")
     if sync then
-        local caption = label("AH_TAB_SYNC", "Sync now")
-        if sync.SetText then sync:SetText(caption) end
-        sizeToCaption(sync)
-        -- SECOND, and anchored to the FIRST rather than to a literal x. Neither
-        -- button is coloured by us — both are bare UIPanelButtonTemplate, and the red
-        -- that reads as ours is Blizzard's own enabled-state art, made salient by the
-        -- greyed sibling beside it. The Classic UI has no primary/secondary
-        -- variants to reach for, so ORDER is the only prominence signal available,
-        -- and it is the one Blizzard's own dialogs use (Accept/Decline, Yes/No).
-        -- Scan now is this panel's verb, so it goes first.
+        local caption = saving and label("AH_TAB_SAVE", "Save now")
+            or label("AH_TAB_SYNC", "Sync now")
+        -- SECOND, and anchored to the FIRST rather than to a literal x. The kit's two
+        -- kinds carry the prominence (Scan now the primary, this the secondary), and
+        -- ORDER still says it once more, as Blizzard's own dialogs do (Accept/Decline,
+        -- Yes/No): Scan now is this panel's verb, so it goes first. Without the kit both
+        -- are Blizzard's own template, where order is the only signal there is.
         --
         -- The literal 128 this replaced was only ever correct while Scan now was
         -- exactly 120 wide: the two buttons could not both grow, and widening the
@@ -2770,10 +3217,20 @@ local function buildPanel(af)
         -- the gutter whatever either caption measures.
         if sync.SetPoint then
             sync:SetPoint("BOTTOMLEFT", scan or host, scan and "BOTTOMRIGHT" or "BOTTOMLEFT",
-                scan and BUTTON_GUTTER or (BUTTON_MIN_WIDTH + BUTTON_GUTTER), 0)
+                scan and BUTTON_GUTTER or (PANEL_INSET + BUTTON_MIN_WIDTH + BUTTON_GUTTER),
+                scan and 0 or PANEL_INSET)
         end
         if sync.SetScript then
             sync:SetScript("OnClick", function()
+                -- THE CLICK RE-CHECKS THE FIGHT, as the dock's Save now does: the band
+                -- greys this press on its once-a-second tick (`syncBlocked`), so a press
+                -- in the first second of a fight would reach RequestSync, whose refusal
+                -- prints to chat behind this window. Greyed now, the hover says why.
+                if syncBlocked() then
+                    local p = scanProgress()
+                    pcall(refreshPanel, p, sharePercent(p), true)
+                    return
+                end
                 if BBB.RequestSync then pcall(BBB.RequestSync, BBB) end
             end)
         end
@@ -2789,7 +3246,7 @@ local function buildPanel(af)
         -- Sync now and the chat line says "saving your collected data now", so the
         -- tooltip that never said `save` was the odd one out.
         attachTooltip(sync, caption, "AH_TAB_SYNC_TIP",
-            "saves your collected data by reloading your interface.", function()
+            "Saves your collected data by reloading your interface.", function()
                 -- THE REFUSAL FIRST, and it is the one refreshPanel greys the button
                 -- for: Core.lua's RequestSync tests combat before anything else and
                 -- returns, so nothing below can be true of a press made now.
@@ -2804,7 +3261,7 @@ local function buildPanel(af)
                 -- under a sentence, unlike the panel's cells.
                 if syncBlocked() then
                     return label("AH_TAB_SYNC_TIP_COMBAT",
-                        "not while you're in combat — try again after.")
+                        "Not while you're in combat. Try again after the fight.")
                 end
                 -- RequestSync refuses only for combat and deliberately NOT during a
                 -- sweep — the player's explicit save outranks a partial one, and
@@ -2814,7 +3271,7 @@ local function buildPanel(af)
                 -- harmless one and this enabled one beside it ends the scan.
                 if not scanProgress().running then return nil end
                 return label("AH_TAB_SYNC_TIP_RUNNING",
-                    "a scan is running — reloading now ends it.")
+                    "A scan is running. Reloading now ends it.")
             end)
     end
     frame.syncButton = sync
@@ -2841,8 +3298,8 @@ local function buildPanel(af)
         local built, made = pcall(shell.Frame, status, {
             width = COLUMN_GUTTER,
             point = {
-                { "TOPLEFT", status, "TOPLEFT", COLUMN_WIDTH, -RULE_INSET },
-                { "BOTTOMLEFT", status, "BOTTOMLEFT", COLUMN_WIDTH,
+                { "TOPLEFT", status, "TOPLEFT", PANEL_INSET + COLUMN_WIDTH, -PANEL_INSET },
+                { "BOTTOMLEFT", status, "BOTTOMLEFT", PANEL_INSET + COLUMN_WIDTH,
                   FOOTER_RULE_Y + RULE_INSET },
             },
         })
@@ -2860,8 +3317,8 @@ local function buildPanel(af)
         local madeFooter, footerFrame = pcall(shell.Frame, status, {
             height = 2,
             point = {
-                { "BOTTOMLEFT", status, "BOTTOMLEFT", 0, FOOTER_RULE_Y },
-                { "BOTTOMRIGHT", status, "BOTTOMRIGHT", 0, FOOTER_RULE_Y },
+                { "BOTTOMLEFT", status, "BOTTOMLEFT", PANEL_INSET, FOOTER_RULE_Y },
+                { "BOTTOMRIGHT", status, "BOTTOMRIGHT", -PANEL_INSET, FOOTER_RULE_Y },
             },
         })
         if madeFooter and type(footerFrame) == "table" then footer = footerFrame end
@@ -2882,10 +3339,35 @@ local function buildPanel(af)
     -- consent table the player can change.
     if status and shell and type(shell.Badge) == "function" then
         local built, badge = pcall(shell.Badge, status, {
-            width = BADGE_BOX, height = BADGE_BOX,
-            point = { "TOPLEFT", status, "TOPLEFT", 0, 0 },
+            width = BADGE_BOX, height = LINE_BOX + 2,
+            point = { "TOPLEFT", status, "TOPLEFT", PANEL_INSET, -badgeTop(shell) },
         })
         if built and type(badge) == "table" then frame.stateBadge = badge end
+    end
+
+    -- THE AUTOMATIC-SCAN SWITCH AS A CONTROL, where `/bbb autoscan` exists: a check
+    -- row bound to the command's own arm (`setAutoscan`), so the panel shows the switch
+    -- and changes it in one place instead of printing its state with a command to
+    -- type beside it. Hung under the body by `placeBand`; shown only where the command
+    -- is offered (`autoscanIsAControl`), and the body's own line stands down there.
+    -- Built on the status view, so the sub-tab takes it down with the rest.
+    if status and shell and type(shell.CheckBox) == "function" then
+        local built, box = pcall(shell.CheckBox, status, {
+            -- The box in the badge's own column (both UI.CHECK_BOX_SIZE wide), so its
+            -- words start on the body's x.
+            row = true, width = COLUMN_WIDTH, font = "small", text = autoscanWords,
+            checked = scannerEnabled() == true,
+            point = { "TOPLEFT", status, "TOPLEFT", PANEL_INSET, -BODY_TOP },
+            onToggle = function(on)
+                setAutoscan(on)
+                -- The command printed its confirmation; the panel answers at once.
+                pcall(refreshPanel, nil, nil, true)
+            end,
+        })
+        if built and type(box) == "table" then
+            frame.autoscan = box
+            pcall(box.Hide, box)
+        end
     end
 
     -- THE RESERVED DOCK REGION, and the only thing this file gives the in-game shell.
@@ -3252,7 +3734,7 @@ local function ensureTab(deferred)
     end
 
     if button.SetID then button:SetID(index) end
-    local caption = label("AH_TAB_LABEL", "BootyBay")
+    local caption = label("AH_TAB_LABEL", "BootyBayBroker")
     if button.SetText then button:SetText(caption) end
     local previous = _G["AuctionFrameTab" .. (index - 1)]
     if previous and button.SetPoint then
@@ -3267,7 +3749,7 @@ local function ensureTab(deferred)
     -- say on hover, and "BootyBay" alone does not name what is behind it. HookScript
     -- inside attachTooltip, since AuctionTabTemplate is Blizzard's.
     attachTooltip(button, caption, "AH_TAB_TAB_TIP",
-        "this addon's collection status and auction scan controls")
+        "This addon's collection status and auction scan controls")
 
     -- THE PANEL BEFORE THE COUNT. The MANDATORY ORDER above requires the named
     -- BUTTON to exist before numTabs is raised — not the panel — so building here

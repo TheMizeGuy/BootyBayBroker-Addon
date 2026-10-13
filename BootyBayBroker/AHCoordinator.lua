@@ -402,7 +402,7 @@ function BBB:AHReadyText(reason)
             "not while you are in combat")
     elseif reason == "throttled" then
         return BBB.LocaleLabel("AHC_NOT_READY_THROTTLED",
-            "the auction house is throttling — waiting for a turn")
+            "the auction house is throttling; waiting for a turn")
     elseif reason == "generation_unknown" then
         return BBB.LocaleLabel("AHC_NOT_READY_GENERATION",
             "this client's auction house is one this addon cannot identify")
@@ -421,7 +421,7 @@ end
 --- "another search is running" is the strongest claim this addon may make.
 function BBB:AHYieldText()
     return BBB.LocaleLabel("AHC_WAITING_FOREIGN",
-        "waiting — you or another addon is searching")
+        "waiting: you or another addon is searching")
 end
 
 -- ── Pacing (§9.2E) ──────────────────────────────────────────────────────────
