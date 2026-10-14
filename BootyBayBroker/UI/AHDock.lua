@@ -1404,6 +1404,11 @@ local SCAN_SURFACE = {
                     pcall(repaintScan, view)
                     return
                 end
+                -- The live-slot lane first (LiveSlots.lua): a sync press is one of its
+                -- triggers, and the reload below never returns.
+                if type(BBB.ConsumeLiveSlot) == "function" then
+                    pcall(BBB.ConsumeLiveSlot, BBB, "sync")
+                end
                 if type(BBB.RequestSync) == "function" then pcall(BBB.RequestSync, BBB) end
             end,
         })

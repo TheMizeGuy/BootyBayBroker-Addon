@@ -1595,6 +1595,41 @@ local function scanExportKey()
     return scanKeyMemo
 end
 
+-- ── Snapshot listeners: the lanes that act when the scan-fresh snapshot moves ──
+--
+-- `BBB.OnScanSnapshotChanged` is Bags.lua's one method and stays the first call. The
+-- listeners registered here are the lanes that need the envelope itself — the peer
+-- share and the screen export (docs/superpowers/specs/2026-10-14-live-lanes.md) —
+-- and they receive `(key, envelope)` when a sweep's snapshot is installed and `(nil)`
+-- when it is withdrawn. Each runs under its own pcall: a listener that raises costs
+-- its own call and never the sweep that banked.
+local snapshotListeners = {}
+function BBB:RegisterScanSnapshotListener(fn)
+    if type(fn) ~= "function" then return false end
+    snapshotListeners[#snapshotListeners + 1] = fn
+    return true
+end
+local function notifyScanSnapshotChanged(key, envelope)
+    if BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
+    for i = 1, #snapshotListeners do pcall(snapshotListeners[i], key, envelope) end
+end
+
+-- ── Export-stored listeners: the screen export's own seam ──
+--
+-- StoreExport hands these `(key, envelope)` each time it writes a sweep into the UPLOAD
+-- store, and never for the standalone store the helper does not read; the two withdrawals
+-- (ResetScanIdentity, retractSessionExports) hand them `(nil)`. The screen export
+-- (ScreenExport.lua) cannot ride the snapshot seam above: that installs a snapshot only
+-- where a sweep priced something, and says `(nil)` after a store that priced nothing, so
+-- an envelope written by a sweep with no priced row was never drawn. Each runs under its
+-- own pcall, after the write.
+local exportStoredListeners = {}
+function BBB:RegisterExportStoredListener(fn)
+    if type(fn) ~= "function" then return false end
+    exportStoredListeners[#exportStoredListeners + 1] = fn
+    return true
+end
+
 -- Forget this source's session identity: the key memo and the pool memo. Both hold a
 -- reading of the WoW Forever RULESET — the key's region half carries the `HC-` prefix
 -- and the pool memo caches a `HasPricePool` success answered from it — so a ruleset
@@ -1605,7 +1640,8 @@ end
 function BBB:ResetScanIdentity()
     scanKeyMemo = nil
     scanPricePoolEligible = false
-    if BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
+    notifyScanSnapshotChanged(nil)
+    for i = 1, #exportStoredListeners do pcall(exportStoredListeners[i], nil) end
 end
 
 -- Install a snapshot built from `map`, under the envelope `key` names.
@@ -2213,8 +2249,9 @@ local function adoptScanPrices(holder, stored)
     local key = scanExportKey()
     if not key then return end
     local store = BBB:IsStandalone() and LOCAL_SCAN_STORE or nil
-    installScanPrices(holder and holder.priceMap, key, currentEnvelope(key, store))
-    if BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
+    local envelope = currentEnvelope(key, store)
+    installScanPrices(holder and holder.priceMap, key, envelope)
+    notifyScanSnapshotChanged(scanPriceMap and key or nil, scanPriceMap and envelope or nil)
 end
 
 -- Set when the login rebuild refused because identity had not resolved yet, and
@@ -2507,6 +2544,27 @@ end
 function BBB:ScanPriceSourceOpen()
     local prices, _, _, open, continuous = openScanPrices()
     return prices ~= nil and open == true, continuous == true
+end
+
+-- The one read the guild and group share makes of this source (PeerPrices.lua, live
+-- lanes § 3): a COPY of the open snapshot's map, its stamp, the key it was written
+-- under and the game version its envelope names. With no open snapshot it answers the
+-- key alone, because an asker holds none and still has to name its market. A COPY so
+-- the snapshot itself never leaves this file, and only through the choke, so nothing
+-- is offered that this client's own surfaces would refuse to draw. `stampOnly` skips
+-- the copy for a caller that only needs to know whether there is something to offer.
+function BBB:ScanSnapshotForPeers(stampOnly)
+    local key = scanExportKey()
+    local prices, at = openScanPrices()
+    if not prices or not key or key ~= scanPriceKey or type(scanPriceEnvelope) ~= "table" then
+        return nil, nil, key, nil
+    end
+    local version = scanPriceEnvelope.gameVersion
+    if type(version) ~= "string" then return nil, nil, key, nil end
+    if stampOnly then return nil, at, key, version end
+    local copy = {}
+    for itemId, unitBuyout in pairs(prices) do copy[itemId] = unitBuyout end
+    return copy, at, key, version
 end
 
 -- THE READERS BELOW ARE StoredBound, NOT StoredBudget, and the difference is the
@@ -4823,7 +4881,10 @@ local function retractSessionExports(self)
             withdrawn = true
         end
     end
-    if withdrawn and BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
+    if withdrawn then
+        notifyScanSnapshotChanged(nil)
+        for i = 1, #exportStoredListeners do pcall(exportStoredListeners[i], nil) end
+    end
     if withdrawn and lastOutcome and lastOutcome.stored then
         lastOutcome.stored = false
         lastOutcome.reason = "ruleset"
@@ -9951,6 +10012,7 @@ function BBB:StoreExport(rows, region, stats)
     local held = self.db.global[LOCAL_SCAN_STORE]
     if type(held) == "table" then held[key] = nil end
     self:PruneExports(key)
+    for i = 1, #exportStoredListeners do pcall(exportStoredListeners[i], key, envelope) end
     return true
 end
 

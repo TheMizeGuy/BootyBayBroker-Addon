@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction House companion. Supported realms get tooltip prices in game. Supported scans remain audit-only.
 ## Author: mize
-## Version: 0.38.0
+## Version: 0.39.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -21,6 +21,7 @@ Libs\AceDB-3.0\AceDB-3.0.xml
 #@end-no-lib-strip@
 
 Constants.lua
+Pack.lua
 Core.lua
 Bridge.lua
 Collectors.lua
@@ -299,7 +300,16 @@ AHBuy.lua
 # it at CALL time, and its refusal sentences resolve at call time too.
 ShoppingLists.lua
 Scanner.lua
+# The screen export (ScreenExport.lua, lane D): a banked sweep's export envelope drawn
+# as a cell strip the desktop app reads. AFTER Scanner.lua, whose snapshot seam it
+# registers on at load.
+ScreenExport.lua
 AuctionTab.lua
+# Peer prices (PeerPrices.lua, live lanes lane B): auction prices from a guildmate's or
+# groupmate's own scan over addon messages. ALL FOUR flavors, inert where no scanner
+# loads (Retail); it uploads nothing, joins no consent lane and writes no scan store.
+# AFTER every scan lane, whose open snapshot it offers at CALL time.
+PeerPrices.lua
 # The read-only capability probe (/bbb probe, ECW-B1). ALL FOUR flavors — it is not a
 # collector (no upload, no consent lane, no server request).
 Probe.lua
@@ -464,8 +474,17 @@ CraftAdapter.lua
 # offers, and every symbol either takes from the other is resolved at CALL time --
 # which is also what makes the far side of Locales\enUS.lua safe, the argument
 # Probe.lua, Verify.lua, Recorder.lua, Logistics.lua, MoveAdapter.lua, MailAdapter.lua
-# and CraftAdapter.lua already make. It is LAST of the addon's own sources, ahead of
-# the desktop's artifact; a file added after it takes that sentence with it, exactly
-# as the LOAD_ORDER comment in verify-toc-manifests.test.mjs says.
+# and CraftAdapter.lua already make.
 DestroyAdapter.lua
+# The live lanes' two receivers (docs/superpowers/specs/2026-10-14-live-lanes.md).
+# LiveSlots.lua loads the desktop app's LoadOnDemand copies of AppData.lua after login
+# (lane A); PasteImport.lua takes the prices the desktop app copies for a paste (lane
+# C). ALL FOUR flavors: both feed the delivered price lane, which every manifest
+# carries, and neither is a collector. After every UI file and the locale tables, and
+# every symbol either reads is resolved at CALL time.
+LiveSlots.lua
+# PasteImport.lua is LAST of the addon's own sources, ahead of the desktop's artifact;
+# a file added after it takes that sentence with it, exactly as the LOAD_ORDER comment
+# in verify-toc-manifests.test.mjs says.
+PasteImport.lua
 AppData.lua

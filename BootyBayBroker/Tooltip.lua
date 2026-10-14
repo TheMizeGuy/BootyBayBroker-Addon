@@ -559,6 +559,17 @@ local function addScanMetadataLine(tooltip, scanAt, now)
     addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_SCAN_AGED", "from your scan · updated %s", age))
 end
 
+-- A guildmate's or groupmate's scan (PeerPrices.lua) leads: the row names whose scan
+-- it was and its age, in BBB:PriceAgeText's own words.
+local peerQuery = { source = "peer" }
+
+local function addPeerMetadataLine(tooltip, peerAt, peerFrom, now)
+    if not priceAge(peerAt, now) then return end
+    peerQuery.asOf, peerQuery.peerFrom = peerAt, peerFrom
+    local text = BBB:PriceAgeText(peerQuery)
+    if type(text) == "string" then addAgeRow(tooltip, text) end
+end
+
 -- THE MARKET VALUE'S OWN AGE, when the row above credits the sweep. The metadata
 -- row describes the LEADING figure, and when that is the player's own scan the
 -- delivered market value beneath it has a different source and, usually, a very
@@ -584,10 +595,22 @@ local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedA
     addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age))
 end
 
+-- The peer source's half of "does the surface outlive the delivered close": a
+-- guildmate's scan whose window runs past it AND lists this item takes the row over
+-- there, as the player's own sweep does.
+local function peerOutlivesTheClose(itemId, peerEndsAt, expiresAt)
+    if type(peerEndsAt) ~= "number" or peerEndsAt <= expiresAt then return false end
+    if type(BBB.OpenPeerPrices) ~= "function" then return false end
+    local ok, map = pcall(BBB.OpenPeerPrices, BBB)
+    return ok and type(map) == "table" and map[itemId] ~= nil
+end
+
 local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
-    fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous)
+    fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
+    fromPeer, peerAt, peerFrom, peerEndsAt)
     local now = BBB:ServerNow()
     if type(now) ~= "number" then return end
+    if fromPeer then return addPeerMetadataLine(tooltip, peerAt, peerFrom, now) end
     -- WHICH FIGURE THE ROW IS ABOUT is decided first, because it decides which of
     -- the two accounts is honest. The row describes the LEADING figure — the one
     -- the branded row carries — so a draw whose min buyout came from the player's
@@ -636,9 +659,13 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
     -- case, and an item it never listed is priced by the delivery alone, so its rows
     -- really do go at the close. Asked only inside the countdown band, the one place
     -- the answer changes the row, so a hover outside it pays no second read.
+    --
+    -- A GUILDMATE'S SCAN (the peer source) outlives the close on the same terms: its
+    -- window ends after the delivered one and it lists the item.
     local outlivesTheClose = remaining < WINDOW_SOON_SECONDS
-        and (scanContinuous or (type(scanEndsAt) == "number" and scanEndsAt > expiresAt))
-        and type(BBB.ScanPriceFor) == "function" and BBB:ScanPriceFor(itemId) ~= nil
+        and ((scanContinuous or (type(scanEndsAt) == "number" and scanEndsAt > expiresAt))
+                and type(BBB.ScanPriceFor) == "function" and BBB:ScanPriceFor(itemId) ~= nil
+            or peerOutlivesTheClose(itemId, peerEndsAt, expiresAt))
     if remaining >= WINDOW_SOON_SECONDS or outlivesTheClose then
         -- Too much window left for a countdown to be a warning, or a close the
         -- surface does not take, so the row is the age alone — at whatever rung the
@@ -1124,14 +1151,15 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- stays where it is (Bridge's one choke point); this calls it once.
     local row, fields, expiresAt, downloadTime, observedAt,
         buyout, fromScan, scanAt, scanEndsAt, deliveredOpen, scanOpen,
-        itemObservedAt, deliveredContinuous, scanContinuous = BBB:GetPriceRow(itemId)
+        itemObservedAt, deliveredContinuous, scanContinuous,
+        fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom = BBB:GetPriceRow(itemId)
     -- The stamps come back whenever a source is OPEN, whether or not this item is
     -- in it, which is what separates "nothing open" from "nothing priced for this
     -- item" without a second resolution. Only the first is worth a sentence — and
     -- it is BOTH sources now: a player whose delivered window lapsed while their
     -- own sweep is still pricing the realm has tooltips that did not go quiet, so
     -- spending the once-per-session cue there would be false as well as wasteful.
-    if not (deliveredOpen or scanOpen) then
+    if not (deliveredOpen or scanOpen or peerOpen) then
         noteWindowClosed()
         return
     end
@@ -1161,7 +1189,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- under the leading row and its stack, the delivery's under the market row, so
     -- no age has to be matched to its figure by wording alone. With one provenance
     -- the age row stays last, where it speaks for the whole block (addMetadataLine).
-    local twoSources = fromScan and minBuyout and marketValue
+    local twoSources = (fromScan or fromPeer) and minBuyout and marketValue
     local itemAge
     if minBuyout then
         -- The branded row, gold label and white value, naming the metric its
@@ -1177,7 +1205,7 @@ local function addPriceLine(tooltip, itemId, slotOf)
             windowSeen = true
             itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
                 fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous,
-                scanContinuous)
+                scanContinuous, fromPeer, peerAt, peerFrom, peerEndsAt)
         end
         if marketValue then
             -- Muted secondary row, indented UNDER the row above. The indent is
@@ -1214,7 +1242,8 @@ local function addPriceLine(tooltip, itemId, slotOf)
     windowSeen = true
     if not twoSources then
         itemAge = addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
-            fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous)
+            fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
+            fromPeer, peerAt, peerFrom, peerEndsAt)
     end
     -- Two figures of two provenances: the delivered market value states its own age,
     -- directly under the market row drawn above.

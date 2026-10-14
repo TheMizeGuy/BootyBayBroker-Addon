@@ -470,33 +470,43 @@ local ADDON_NAME, BBB = ...
 -- store is never evicted and refuses a write past its caps; a `cache` is re-creatable.
 -- Beside them, billed the same way, the post lane's own `bookkeeping` (AHPost.lua's
 -- pending log and running totals, AH_ACTION_LOG_MAX and AH_POST_LISTED_MAX rows): not
--- the player's and not re-creatable, bounded by that lane and never a rung.
+-- the player's and not re-creatable, bounded by that lane and never a rung. And the live
+-- lanes' four (owner 2026-10-14), none read by the helper either: a guildmate's scan
+-- (`global.peerPrices`, PeerPrices.lua), PEER_KEEP_MARKETS markets of the most pairs one
+-- transfer carries — PEER_MAX_PARTS parts of PEER_PART_BYTES at two bytes a row, 92,000
+-- — a re-creatable cache on the net's rung 6; the screen lane's record of what it drew
+-- (`global.screenSent`, ScreenExport.lua, SENT_KEEP stamps), its own bookkeeping; and
+-- the two switches the player sets, `/bbb peers` and `/bbb screen`.
 --
---   store                     file       class    slots     values / fields       bytes
---   global.shopping.lists     account    player   1,713      2,062 / 1,806      131,140
---   profile.warehouse         account    player     765      2,508 / 1,304       32,751
---   profile.auctioning        account    player      17         18 / 9              268
---   global.auctioningTerms    account    cache    6,023      6,062 / 3,031      208,031
---   global.ahActions          account    bookk.   1,814      4,210 / 2,205       68,429
---   global.dashboard          account    cache      153        206 / 103      3,690,572
---   profile.dashboard         account    player       5          6 / 3               96
---   global.localScanPrices    account    cache      272        322 / 281      9,605,131
---   craftQueue                character  player     332        906 / 503         11,249
---   craftKnown                character  cache       77        194 / 97         482,064
---   vendorPrices              character  cache      604        606 / 303         12,361
---   vendorHistory             character  player   1,974      1,978 / 1,971      168,472
---   localLedger               character  player   5,935      7,800 / 6,932      907,471
+--   store                       file       class    slots     values / fields       bytes
+--   global.shopping.lists       account    player   1,713      2,062 / 1,806      131,140
+--   profile.warehouse           account    player     765      2,508 / 1,304       32,751
+--   profile.auctioning          account    player      17         18 / 9              268
+--   global.auctioningTerms      account    cache    6,023      6,062 / 3,031      208,031
+--   global.ahActions            account    bookk.   1,814      4,210 / 2,205       68,429
+--   global.dashboard            account    cache      153        206 / 103      3,690,572
+--   profile.dashboard           account    player       5          6 / 3               96
+--   global.localScanPrices      account    cache      272        322 / 281      9,605,131
+--   global.peerPrices           account    cache      107        118 / 105      3,865,983
+--   global.screenSent           account    bookk.      17         18 / 9              542
+--   global.peerPricesEnabled    account    player       2          2 / 1               33
+--   global.screenExportEnabled  account    player       2          2 / 1               35
+--   craftQueue                  character  player     332        906 / 503         11,249
+--   craftKnown                  character  cache       77        194 / 97         482,064
+--   vendorPrices                character  cache      604        606 / 303         12,361
+--   vendorHistory               character  player   1,974      1,978 / 1,971      168,472
+--   localLedger                 character  player   5,935      7,800 / 6,932      907,471
 --
 -- WITH THEM, file by file. The per-character file is 23,154 slots (8.8 %), 30,999 /
 -- 27,105 nodes and 1,996,793 B (11.9 % of the stated 16 MiB): inside every gate. The
--- account-wide file gains 15,394 / 8,742 nodes and 13,736,418 B, 9,605,131 of them the
--- standalone sweep summaries — WoW Forever's is 4,222,544 values under an old helper
--- (52.8 %) and 3,381,034 under a new one, and 104,276,226 B under a new helper (62.2 % of
--- the desktop's read cap): inside both gates. On ceiling 1 the account-wide addition is
--- 10,762 slots, 2,500 of them the player's own (never dropped), 6,448 re-creatable
--- caches the logout net drops LAST (SavedVarsBudget.lua's rungs 6 and 7) and 1,814 the
--- post lane's bookkeeping, which it never drops; the pre-existing overrun above is
--- unchanged in kind.
+-- account-wide file gains 15,534 / 8,858 nodes and 17,603,011 B, 9,605,131 of them the
+-- standalone sweep summaries and 3,865,983 a guildmate's scan — WoW Forever's is
+-- 4,222,684 values under an old helper (52.8 %) and 3,381,174 under a new one, and
+-- 108,142,819 B under a new helper (64.5 % of the desktop's read cap): inside both gates.
+-- On ceiling 1 the account-wide addition is 10,890 slots, 2,504 of them the player's own
+-- (never dropped), 6,555 re-creatable caches the logout net drops LAST
+-- (SavedVarsBudget.lua's rungs 6 and 7) and 1,831 the post and screen lanes'
+-- bookkeeping, which it never drops; the pre-existing overrun above is unchanged in kind.
 -- These figures sit BESIDE the file totals itemized in the ceiling-2 block, never in
 -- them: desktop/src-tauri/src/savedvars.rs's parity test generates the file those
 -- totals name, and the helper reads none of these keys.

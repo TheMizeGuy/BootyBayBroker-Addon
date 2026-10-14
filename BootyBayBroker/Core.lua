@@ -879,6 +879,15 @@ function BBB:OnEnable()
     -- section pays for neither, and the confirm button belongs to the crafting pane.
     -- Behind step() for the reason every other seam is.
     step(self, "craft adapter", self.InitCraftAdapter)    -- CraftAdapter.lua
+    -- Peer prices (PeerPrices.lua, live lanes § 3): the addon-message prefix, the
+    -- message and auction-house listeners and the scan snapshot listener, on every
+    -- flavor that scans. Inert on Retail and on a client without addon messages.
+    step(self, "peer prices", self.InitPeerLane)          -- PeerPrices.lua
+    -- The live-slot lane (LiveSlots.lua), on every flavor and AFTER the price settle
+    -- above: it counts the login as the session's first consumption and drops what the
+    -- login file landed from the live arrivals. It joins the auction-house fan-out only
+    -- where the desktop app offers the slots, at priority 38, ahead of the dock's paint.
+    step(self, "live slots", self.InitLiveSlots)          -- LiveSlots.lua
     -- The logout safety net again (SavedVarsBudget.lua), because OnInitialize does not
     -- run again and an AceAddon :Disable() drops the addon's event registrations; the
     -- fan-out dedupes the listener and re-registers the event. Then what the net did at
@@ -2521,6 +2530,17 @@ local function closedSubcommandText(self, input, paceArg, readable)
         end
         return nil
     end
+    -- The paste arm's own two closed rungs, in the tooltip arm's order below: the kill
+    -- switch, then no pool that serves this client. A shell that will not open falls to
+    -- the command list like `/bbb shop` does.
+    if input == "paste" then
+        if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
+            return BBB.LocaleLabel("CMD_CLOSED_PASTE_OFF",
+                "No in-game prices are drawn, so there is nothing to paste.")
+        end
+        if not self:HasPricePool() then return noPriceLaneText(self) .. "." end
+        return nil
+    end
     if input == "tooltip" then
         if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
             return BBB.LocaleLabel("CMD_CLOSED_TOOLTIP_OFF",
@@ -2750,6 +2770,13 @@ end
 local function openedShell(self)
     if type(self.ShowUIWindow) ~= "function" then return false end
     local ok, shown = pcall(self.ShowUIWindow, self)
+    return ok and shown == true
+end
+
+-- The paste window (PasteImport.lua), answered the same way: on the outcome.
+local function pasteOpened(self)
+    if type(self.OpenPasteImport) ~= "function" then return false end
+    local ok, shown = pcall(self.OpenPasteImport, self)
     return ok and shown == true
 end
 
@@ -3488,6 +3515,19 @@ function BBB:OnSlashCommand(input)
     -- and `ignored` are all one word, and a token carrying anything else reaches the
     -- command list like every other unusable subcommand.
     local logisticsArg = input:match("^logistics(%a*)$")
+    -- `/bbb screen`, `/bbb screen on` and `/bbb screen off` (ScreenExport.lua, lane D),
+    -- captured here for the reason the captures above are. Any other tail is nil, so
+    -- it reaches the command list.
+    local screenArg = input:match("^screen(%a*)$")
+    if screenArg ~= nil and screenArg ~= "" and screenArg ~= "on" and screenArg ~= "off" then
+        screenArg = nil
+    end
+    -- `/bbb peers on`, `off` and `ask` arrive as one token, captured for the craft
+    -- arm's reason; which words count is PeerPrices.lua's `BBB.PEER_SLASH_WORDS`, read
+    -- at call time, so an unknown word fails the condition and reaches the list.
+    local peersArg = input:match("^peers(%a*)$")
+    local peersWord = peersArg ~= nil and type(BBB.PEER_SLASH_WORDS) == "table"
+        and BBB.PEER_SLASH_WORDS[peersArg] == true
     -- The THREE preferences this handler reads, resolved once each, ahead of every
     -- arm. Seven arms below asked `self.db and type(self.db.profile.X) == "table"`,
     -- which guards the DB and then indexes `profile` unconditionally; ProfileTable is
@@ -3889,6 +3929,10 @@ function BBB:OnSlashCommand(input)
         if type(shell) == "table" and type(shell.ShowWebsiteAddress) == "function" then
             pcall(shell.ShowWebsiteAddress)
         end
+    -- Peer prices (PeerPrices.lua, live lanes § 3): the state, the player's switch, and
+    -- an ask now. The module answers every word itself, including "not here".
+    elseif peersWord and self.PeerSlashCommand then
+        pcall(self.PeerSlashCommand, self, peersArg)
     -- ── The four logistics arms (spec 07 section 9.8, story ES-LOG-20) ──────
     --
     -- FOUR ARMS, FOUR GUARDS, FOUR PREDICATES, and the order below is load-bearing
@@ -4123,7 +4167,24 @@ function BBB:OnSlashCommand(input)
     -- already the word the scan-completion line uses for this ("/reload or log out
     -- to sync"), and a second spelling for a one-shot action is surface for nothing.
     elseif input == "sync" then
+        -- THE LIVE HALF FIRST (LiveSlots.lua): when the desktop app's slot for this
+        -- window is due it is loaded, and the line says so, before the reload that
+        -- writes the collected data out. Silent when nothing was due.
+        if self.ConsumeLiveSlot then
+            local okLive, landed = pcall(self.ConsumeLiveSlot, self, "sync")
+            if okLive and landed == true then
+                self:Print(BBB.LocaleLabel("LIVE_SYNC_LOADED",
+                    "Loaded the desktop app's newest data."))
+            end
+        end
         self:RequestSync()
+    -- The paste window (PasteImport.lua), gated on its handler and on the arm the
+    -- tooltip toggle carries — a paste carries delivered prices, so a client no delivery
+    -- can reach has nothing to paste — and opened in the CONDITION, `/bbb shop`'s shape,
+    -- so a window that did not open reaches the command list and its reason.
+    elseif input == "paste" and self.OpenPasteImport and self:CanReceivePriceDelivery()
+        and pasteOpened(self) then
+        return
     -- CAPABILITY AND THE KILL SWITCH, which is what CanReceivePriceDelivery
     -- (Constants.lua) asks in one call — the same call the `status` price segment
     -- and the help row below carry, so the three surfaces cannot open and close
@@ -4364,6 +4425,15 @@ function BBB:OnSlashCommand(input)
                 end
             end
         end
+    -- The screen export (ScreenExport.lua, lane D), gated on its own published reader
+    -- so a client without the file (Retail) reaches the command list. `on`/`off` SET
+    -- the player toggle, as `/bbb autoscan on|off` does; every form then prints the
+    -- state it leaves. Its own pcalls, because this handler is the one AceConsole does
+    -- not wrap.
+    elseif screenArg ~= nil and self.ScreenExportStatusText and self.SetScreenExportEnabled then
+        if screenArg ~= "" then pcall(self.SetScreenExportEnabled, self, screenArg == "on") end
+        local okLine, line = pcall(self.ScreenExportStatusText, self)
+        if okLine and type(line) == "string" then self:Print(line) end
     -- The in-client evidence recorder (Recorder.lua, story ES-HVR-14). Gated on the
     -- method alone, exactly as the probe arm above is and for the same reason: the
     -- recorder observes THIS CLIENT's own calls through secure post-hooks, so no
@@ -5205,6 +5275,19 @@ function BBB:OnSlashCommand(input)
         -- The in-game price window on its own row (see where `prices` is built), just
         -- above the scan row it used to end, which stays last.
         report(prices)
+        -- The screen export's row (ScreenExport.lua, lane D), only when it has something
+        -- to say: switched off, or a scan already sent. Above the scan row, which stays
+        -- last.
+        if self.ScreenExportStatusText then
+            local okScreen, screenLine = pcall(self.ScreenExportStatusText, self, true)
+            if okScreen and type(screenLine) == "string" then report({ screenLine }) end
+        end
+        -- The live-slot lane's row (LiveSlots.lua), only where the desktop app offers
+        -- the slots: which slot loaded last and when, and when the next is due.
+        if self.LiveStatusText then
+            local okLive, liveLine = pcall(self.LiveStatusText, self)
+            if okLive and type(liveLine) == "string" then report({ liveLine }) end
+        end
         report(scan)
         for _, text in ipairs(said) do self:Print(text) end
     else
@@ -5255,8 +5338,19 @@ function BBB:OnSlashCommand(input)
         -- collects something, so every flavor has something to flush. Gating it on
         -- scan support would hide it on exactly the local-gold-only clients
         -- (plain Era, Hardcore) whose only route to disk it is.
-        commands[#commands + 1] = { "sync", BBB.LocaleLabel("CMD_HELP_MEANING_SYNC",
-            "write your collected data to disk now; the UI reloads") }
+        -- Its live half is named only where the desktop app offers the slots
+        -- (LiveSlots.lua `LiveSlotState`), which is the only place the arm loads one.
+        local liveOffered = false
+        if self.LiveSlotState then
+            local okLive, live = pcall(self.LiveSlotState, self)
+            liveOffered = okLive and type(live) == "table"
+        end
+        commands[#commands + 1] = { "sync", liveOffered
+            and BBB.LocaleLabel("CMD_HELP_MEANING_SYNC_LIVE",
+                "load the desktop app's newest data if a live update is due, then write"
+                .. " your collected data to disk; the UI reloads")
+            or BBB.LocaleLabel("CMD_HELP_MEANING_SYNC",
+                "write your collected data to disk now; the UI reloads") }
         if self.PrintCharacterStatus then
             -- COMPOSED from the lanes this client actually wires, never from a fixed
             -- sentence. `PrintCharacterStatus` lives in Collectors.lua, which ships
@@ -5448,6 +5542,19 @@ function BBB:OnSlashCommand(input)
                 end
             end
         end
+        -- The screen export's row (ScreenExport.lua, lane D), beside the scan rows it
+        -- follows, on its own gate rather than the `scanner` sub-table's: its arm reads
+        -- none of it. Offered where a sweep can reach the upload store at all (the kill
+        -- switch, a scan lane, and not standalone, where no strip is ever drawn).
+        if self.ScreenExportStatusText and self.ScreenExportOffered then
+            local okOffered, offered = pcall(self.ScreenExportOffered, self)
+            if okOffered and offered == true then
+                commands[#commands + 1] = { "screen",
+                    BBB.LocaleLabel("CMD_HELP_MEANING_SCREEN",
+                        "the strip at the top of the screen that saves each scan without a /reload;"
+                        .. " /bbb screen on or /bbb screen off sets it") }
+            end
+        end
         -- The handler arm's own condition, spelled once and shared: offering a
         -- command that cannot affect anything is worse than not listing it, and a
         -- row that came and went with each realm's price window would be worse
@@ -5472,6 +5579,12 @@ function BBB:OnSlashCommand(input)
             commands[#commands + 1] = { "bags", BBB.LocaleLabel("CMD_HELP_MEANING_BAGS",
                 "show or hide the total value of your bags on the bag window") }
         end
+        -- The paste row, on its handler arm's own condition with the shell's
+        -- side-effect-free half standing in for the open, as the shop row does.
+        if self.OpenPasteImport and self:CanReceivePriceDelivery() and shellOffered then
+            commands[#commands + 1] = { "paste", BBB.LocaleLabel("CMD_HELP_MEANING_PASTE",
+                "paste the prices the desktop app copied for this game, without a reload") }
+        end
         -- THE TWO RECORD ROWS, each gated on its handler arm's own condition exactly
         -- as the tooltip and bag rows above are, and each a SEPARATE `if` for the
         -- same reason those two are: they read different profile sub-tables, so a
@@ -5490,6 +5603,11 @@ function BBB:OnSlashCommand(input)
             commands[#commands + 1] = { "dashboard",
                 BBB.LocaleLabel("CMD_HELP_MEANING_DASHBOARD",
                     "your gold across characters, your daily net, and your own auctions") }
+        end
+        -- Offered only where the peer lane runs (a scanner, not Retail, addon messages).
+        if self.PeerLaneAvailable and self:PeerLaneAvailable() then
+            commands[#commands + 1] = { "peers", BBB.LocaleLabel("CMD_HELP_MEANING_PEERS",
+                "share auction scans with your guild and group; /bbb peers on, off or ask") }
         end
         -- Unconditional, like its arm: the address is the same on every flavor.
         commands[#commands + 1] = { "website", BBB.LocaleLabel("CMD_HELP_MEANING_WEBSITE",

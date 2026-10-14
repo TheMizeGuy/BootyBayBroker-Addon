@@ -453,9 +453,11 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot)
     if not quote then return false end
     local open = tally.openSources
     if open == nil then
-        tally.openSources = { delivered = quote.deliveredOpen, scanned = quote.scanOpen }
+        tally.openSources = { delivered = quote.deliveredOpen, scanned = quote.scanOpen,
+            peer = quote.peerOpen }
     elseif (open.delivered and not quote.deliveredOpen)
         or (open.scanned and not quote.scanOpen)
+        or (open.peer and not quote.peerOpen)
     then
         return false
     end

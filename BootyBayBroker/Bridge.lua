@@ -583,6 +583,21 @@ local function resolvePending(self, key)
         return nil
     end
     if type(payload) ~= "table" then return nil end
+    -- A chunk delivered BEFORE the resident one never replaces it. Only a live slot or
+    -- a paste can reach a key that is already resident (the login file is decoded once),
+    -- and a slot the desktop app last wrote an hour ago is a real slot. The rule holds
+    -- only for a resident stamp the clock could have produced (at most the five minutes
+    -- of skew AdmitPriceTable allows ahead of ServerNow): a hand-dated chunk from the
+    -- future would otherwise pin this realm's index against every real delivery after it.
+    local resident = priceIndex[key]
+    if resident and validSafeInteger(resident.downloadTime)
+        and validSafeInteger(payload.downloadTime)
+        and payload.downloadTime < resident.downloadTime then
+        local now = self:ServerNow()
+        if type(now) == "number" and now == now and resident.downloadTime <= now + 300 then
+            return resident
+        end
+    end
     -- Contained for the same reason LoadData contains applyData: this now runs from
     -- an accessor (a tooltip hover, /bbb status) rather than from the AppData file,
     -- and a corrupt row must not throw out of whatever asked for a price.
@@ -2250,13 +2265,38 @@ function BBB:ResolveWorkflowPlans()
     end
 end
 
+-- ── The live receive (docs/superpowers/specs/2026-10-14-live-lanes.md § 2) ──
+--
+-- A live slot (LiveSlots.lua) is a copy of AppData.lua the client loads AFTER
+-- PLAYER_LOGIN, so its LoadData calls reach a session whose login file has already
+-- been settled. While a slot runs (`BeginLiveReceive` .. `EndLiveReceive`) its chunks
+-- are HELD and then applied together: the policy first, through the same sequence
+-- floor the login file met, and the slot's task list and prices only when that policy
+-- was accepted. A slot older than the login file (`sequence_regression`) or a
+-- placeholder (`unsequenced`) therefore lands nothing, and the refusal is the slot's,
+-- not the session's: `/bbb status` keeps describing the policy in force, and the
+-- receipts lane records no plan refusal a stale slot caused (the login file the
+-- desktop app writes beside the slots is where a real one is read).
+--
+-- `arrivals` names the kinds that landed since the last `LiveResettle`, which is what
+-- re-runs the post-login steps for them. ONE local for all of it: this file's main
+-- chunk sits close to Lua's 200-local ceiling.
+local live = { arrivals = {}, receive = nil }
+
 local function applyData(self, dataType, key, chunk)
     if dataType == "PRICES" then
         -- Stashed UNDECODED under the desktop's literal key (see pendingPrices).
         -- The type check keeps a nil or non-string key a plain no-op instead of a
         -- "table index is nil" throw — which is the one thing the old load-time key
         -- comparison did buy.
-        if type(key) == "string" then pendingPrices[key] = chunk end
+        if type(key) == "string" then
+            if live.receive then
+                live.receive.prices[key] = chunk
+            else
+                pendingPrices[key] = chunk
+                live.arrivals.PRICES = true
+            end
+        end
         return
     end
 
@@ -2271,6 +2311,7 @@ local function applyData(self, dataType, key, chunk)
     -- — the same line the wrong-SHAPE payloads below are on.
     if dataType == "WORKFLOW_PLAN" and type(chunk) == "string"
         and #chunk > MAX_WORKFLOW_PLAN_CHUNK_CHARS then
+        if live.receive then live.receive.unreadable[dataType] = true end
         recordWorkflowPlanFault("truncated")
         return
     end
@@ -2293,6 +2334,7 @@ local function applyData(self, dataType, key, chunk)
     -- string, and honestly so: a chunk that is unreadable for a subtler reason
     -- still fails closed, just under the wider name.
     if fault then
+        if live.receive then live.receive.unreadable[dataType] = true end
         if dataType == "WORKFLOW_PLAN" then
             recordWorkflowPlanFault(
                 tostring(fault):find("<eof>", 1, true) and "truncated"
@@ -2305,11 +2347,19 @@ local function applyData(self, dataType, key, chunk)
         error(fault, 0)
     end
     if type(payload) ~= "table" then
+        if live.receive then live.receive.unreadable[dataType] = true end
         if dataType == "WORKFLOW_PLAN" then
             recordWorkflowPlanFault("validation_failed")
         elseif dataType == "APP_INFO" then
             refuseAppInfo("unreadable")
         end
+        return
+    end
+
+    -- A live slot's policy and task list wait for the end of the slot (see `live`).
+    if live.receive and (dataType == "APP_INFO" or dataType == "WORKFLOW_PLAN") then
+        local held = live.receive[dataType]
+        held[#held + 1] = payload
         return
     end
 
@@ -2330,7 +2380,7 @@ local function applyData(self, dataType, key, chunk)
         -- last accepted in-memory policy remains in force. A corrupt persisted floor
         -- fails closed too: AppData cannot decide how to repair its own rollback
         -- guard.
-        applyAppInfo(self, payload)
+        if applyAppInfo(self, payload) then live.arrivals.APP_INFO = true end
     elseif dataType == "WORKFLOW_PLAN" then
         -- `key` is deliberately ignored, as APP_INFO's is: a plan is
         -- account-scoped and the renderer always writes "plan". This branch is
@@ -2338,7 +2388,7 @@ local function applyData(self, dataType, key, chunk)
         -- place a plan enters the addon — and it inherits the shared prologue's
         -- decode, sandbox, fault report and payload type check above; the
         -- branch adds no redundant copy of any of them.
-        applyWorkflowPlan(self, payload)
+        if applyWorkflowPlan(self, payload) then live.arrivals.WORKFLOW_PLAN = true end
     end
 end
 
@@ -2364,6 +2414,68 @@ function BBB:ResolveAppInfoPolicy()
     for _, payload in ipairs(queue) do
         applyAppInfo(self, payload)
     end
+end
+
+-- Hold every chunk a live slot hands LoadData until `EndLiveReceive` (see `live`). A
+-- second Begin before an End starts over: what the first slot held never lands.
+function BBB:BeginLiveReceive()
+    live.receive = {
+        APP_INFO = {}, WORKFLOW_PLAN = {}, prices = {}, unreadable = {},
+        priorRefusal = appInfoRefusal, priorPlanFault = workflowPlanFault,
+    }
+    return true
+end
+
+-- Apply what the slot held, and answer the kinds that landed (a list) and, when the
+-- slot landed nothing, the one word `APP_INFO_REFUSALS` names for why. The slot must
+-- carry a policy the floor accepts: every render the desktop app writes leads with
+-- one, so a slot with none is refused as `unsequenced`, the word the placeholder's
+-- empty policy earns. `discard` drops what was held unapplied (a load that failed),
+-- answered as `unreadable`.
+function BBB:EndLiveReceive(discard)
+    local held = live.receive
+    live.receive = nil
+    if held == nil then return {}, "unsequenced" end
+    local refused = nil
+    if discard or held.unreadable.APP_INFO then refused = "unreadable" end
+    if not refused and #held.APP_INFO == 0 then refused = "unsequenced" end
+    for _, payload in ipairs(held.APP_INFO) do
+        if refused then break end
+        if not applyAppInfo(self, payload) then refused = appInfoRefusal or "unreadable" end
+    end
+    if refused then
+        appInfoRefusal = held.priorRefusal
+        workflowPlanFault = held.priorPlanFault
+        return {}, refused
+    end
+    local kinds = { "APP_INFO" }
+    local planAccepted = false
+    for _, payload in ipairs(held.WORKFLOW_PLAN) do
+        if applyWorkflowPlan(self, payload) then planAccepted = true end
+    end
+    if planAccepted then
+        kinds[#kinds + 1] = "WORKFLOW_PLAN"
+    else
+        workflowPlanFault = held.priorPlanFault
+    end
+    local anyPrices = false
+    for key, chunk in pairs(held.prices) do
+        pendingPrices[key] = chunk
+        anyPrices = true
+    end
+    if anyPrices then kinds[#kinds + 1] = "PRICES" end
+    for _, kind in ipairs(kinds) do live.arrivals[kind] = true end
+    return kinds, nil
+end
+
+-- The kinds LoadData has landed since the last `LiveResettle`, as a list, cleared.
+function BBB:TakeLiveArrivals()
+    local kinds = {}
+    for _, kind in ipairs({ "APP_INFO", "WORKFLOW_PLAN", "PRICES" }) do
+        if live.arrivals[kind] then kinds[#kinds + 1] = kind end
+    end
+    live.arrivals = {}
+    return kinds
 end
 
 -- AppData.lua is arbitrary Lua run in the addon sandbox before any consumer, so
@@ -2413,6 +2525,72 @@ function BBB:HelperMaxSvSchema()
     local advertised = p and p.maxSvSchema
     if validSafeInteger(advertised) then return advertised end
     return 2
+end
+
+--- How many live slots the desktop app keeps beside this install (`APP_INFO.liveSlots`,
+--- docs/superpowers/specs/2026-10-14-live-lanes.md § 2), or nil when it keeps none: a
+--- desktop app that predates the lane writes no key, and the addon then never touches a
+--- slot. Held to 1 .. `BBB.LIVE_SLOT_COUNT`, the slot names this build can spell.
+---
+--- A CAPABILITY like `maxSvSchema` and outside `appInfoSemanticTuple` for its reason: the
+--- equal-sequence re-render that adds it after an update is the same policy.
+function BBB:HelperLiveSlots()
+    local p = policy(self)
+    local count = p and p.liveSlots
+    local most = tonumber(BBB.LIVE_SLOT_COUNT) or 24
+    if validSafeInteger(count) and count <= most then return count end
+    return nil
+end
+
+--- The seconds each live slot's window spans (`APP_INFO.liveSlotWindowSeconds`), or nil.
+--- Held to one minute .. one day: outside that no window names a slot the desktop app
+--- refreshes. Outside the semantic tuple, as `HelperLiveSlots` is.
+function BBB:HelperLiveSlotWindowSeconds()
+    local p = policy(self)
+    local seconds = p and p.liveSlotWindowSeconds
+    if validSafeInteger(seconds) and seconds >= 60 and seconds <= 86400 then
+        return seconds
+    end
+    return nil
+end
+
+--- The desktop app install's paste token (`APP_INFO.pasteToken`, live-lanes spec § 4), or
+--- nil: 32 lowercase hex characters the helper mints once and writes into every file it
+--- renders and onto every price string it copies. `/bbb paste` admits a string only when
+--- its token is this one, so text copied by another install of the desktop app imports
+--- nothing, and a standalone install (no helper has written) admits no paste at all.
+--- A CAPABILITY like `HelperLiveSlots`, outside `appInfoSemanticTuple` for its reason.
+function BBB:HelperPasteToken()
+    local p = policy(self)
+    local token = p and p.pasteToken
+    if type(token) == "string" and #token == 32 and not token:find("[^0-9a-f]") then
+        return token
+    end
+    return nil
+end
+
+--- Whether the desktop app reads the screen-export strip off this game's window
+--- (`APP_INFO.screenCapture`, docs/superpowers/specs/2026-10-14-live-lanes.md § 5): its
+--- kill switch, a build that can capture, and the player's own Settings switch, all on.
+--- Only an explicit `true` counts, so a desktop app that predates the key, or one whose
+--- player turned reading off, gets no strip drawn for a reader that is not there.
+--- A CAPABILITY like `liveSlots`, outside the semantic tuple for its reason.
+function BBB:HelperScreenCapture()
+    local p = policy(self)
+    return p ~= nil and p.screenCapture == true
+end
+
+--- The newest scan stamp the desktop app has received off the game window for market
+--- `key` (`APP_INFO.screenReceivedThrough[key]`), or nil. An acknowledgement of what
+--- reached the desktop app, never an authorization, and outside the semantic tuple like
+--- the upload acknowledgements.
+function BBB:HelperScreenReceivedThrough(key)
+    local p = policy(self)
+    local received = p and p.screenReceivedThrough
+    if type(key) ~= "string" or type(received) ~= "table" then return nil end
+    local ok, stamp = pcall(function() return received[key] end)
+    if ok and validSafeInteger(stamp) then return stamp end
+    return nil
 end
 
 -- The wire contract is a positive SAFE integer (packages/protocol
@@ -3054,26 +3232,67 @@ local UNPRICEABLE_ITEM_IDS = { [82800] = true }
 --
 -- MARKET VALUE IS NOT ARBITRATED and never can be: it is an aggregate over time and
 -- a single sweep observes one instant, so the scan source offers no candidate.
-local function arbitrateBuyout(self, bucket, itemId, scanBuyout, scanAt)
-    local delivered, deliveredAt
-    if bucket then
-        local row = bucket.rows[itemId]
-        local col = bucket.fieldCol.minBuyout
-        delivered = row and col and drawableCopper(row[col]) or nil
-        if delivered then
-            if continuousDelivery(self, bucket) then
-                deliveredAt = deliveredItemStamp(self, bucket, itemId)
-            else
-                deliveredAt = deliveredStamp(bucket)
-            end
-        end
+-- The delivered min buyout for one item, validated to copper, and the stamp it can
+-- prove, or nil for either.
+local function deliveredReading(self, bucket, itemId)
+    if not bucket then return nil, nil end
+    local row = bucket.rows[itemId]
+    local col = bucket.fieldCol.minBuyout
+    local delivered = row and col and drawableCopper(row[col]) or nil
+    if not delivered then return nil, nil end
+    if continuousDelivery(self, bucket) then
+        return delivered, deliveredItemStamp(self, bucket, itemId)
     end
+    return delivered, deliveredStamp(bucket)
+end
+
+local function arbitrateBuyout(self, bucket, itemId, scanBuyout, scanAt)
+    local delivered, deliveredAt = deliveredReading(self, bucket, itemId)
     local scanned = drawableCopper(scanBuyout)
     if not scanned then return delivered, false end
     if not delivered then return scanned, true end
     if deliveredAt == nil then return scanned, true end
     if scanAt == nil or scanAt <= deliveredAt then return delivered, false end
     return scanned, true
+end
+
+-- The PEER source (PeerPrices.lua, live lanes § 3): a guildmate's or groupmate's own
+-- scan. Its answer for one item: the figure (nil when that scan did not list it), the
+-- scan's stamp, when the source closes, and whose scan it was — the stamps whenever the
+-- source is open, as the scan source answers. Contained, because what it reads arrived
+-- from another client.
+local function peerSource(self, itemId)
+    if not priceDeliveryEnabled(self) then return nil end
+    if type(self.OpenPeerPrices) ~= "function" then return nil end
+    local ok, map, at, endsAt, from = pcall(self.OpenPeerPrices, self)
+    if not ok or type(map) ~= "table" or not validExpiry(at) or not validExpiry(endsAt)
+        or type(from) ~= "string" then
+        return nil
+    end
+    return map[itemId], at, endsAt, true, from
+end
+
+-- The arbitrated buyout with the peer source folded in: `buyout, fromScan, fromPeer`.
+--
+-- A PEER FIGURE LEADS ONLY WHEN IT IS STRICTLY NEWER THAN EVERY OTHER SOURCE HOLDING
+-- THE ITEM. The delivered/scan winner already carries the newer of those two stamps, so
+-- beating the winner's stamp is beating both. A winner with no provable stamp (an
+-- unstamped delivery nothing displaced) is never displaced by a stranger's reading it
+-- cannot be compared against. An item only the peer holds is drawn from the peer.
+local function arbitrateWithPeer(self, bucket, itemId, scanBuyout, scanAt, peerBuyout, peerAt)
+    local buyout, fromScan = arbitrateBuyout(self, bucket, itemId, scanBuyout, scanAt)
+    local peer = drawableCopper(peerBuyout)
+    if not peer or peer <= 0 or not validExpiry(peerAt) then return buyout, fromScan, false end
+    if buyout == nil then return peer, false, true end
+    local standing
+    if fromScan then
+        standing = scanAt
+    else
+        local _, deliveredAt = deliveredReading(self, bucket, itemId)
+        standing = deliveredAt
+    end
+    if not validExpiry(standing) or peerAt <= standing then return buyout, fromScan, false end
+    return peer, false, true
 end
 
 -- Returns the price bucket for the current realm, or nil — decoding the desktop's
@@ -3141,7 +3360,9 @@ function BBB:HasPrices()
     local bucket = currentBucket(self)
     if bucket ~= nil and next(bucket.rows) ~= nil then return true end
     local scanOpen = scanSourceState(self)
-    return scanOpen
+    if scanOpen then return true end
+    local _, _, _, peerOpen = peerSource(self, nil)
+    return peerOpen == true
 end
 
 -- Decode the current realm's pending price chunk and release every other one.
@@ -3187,6 +3408,119 @@ function BBB:SettlePrices()
     end
     pendingPrices = {}
     if held ~= nil then pendingPrices[twin] = held end
+end
+
+-- ── A PRICES chunk handed over as a TABLE (the paste lane, live-lanes spec § 4) ──
+--
+-- The desktop app's paste carries the same chunks it writes into AppData.lua, decoded
+-- by Pack.lua into tables, and each is admitted HERE before LoadData stashes it, under
+-- the window a file chunk is read under (windowIsOpen: an `expiresAt` in contract and
+-- ahead of the clock, or a WoW Forever continuous chunk with none on a Forever client)
+-- and two rules a file chunk is not asked at stash time: its `gameVersion` must be the
+-- running client's, because a pasted string can come from any install's card, and its
+-- `downloadTime` must be a safe integer no later than five minutes past ServerNow, so a
+-- chunk dated in the future can never sit resident and refuse every real delivery after
+-- it as "older" (resolvePending). The read-time checks in currentBucket still apply
+-- after it, so admission adds refusals and opens nothing.
+--
+-- This realm's chunk is settled at once through resolvePending, the decode SettlePrices
+-- runs, so the answer can say whether it is now the one the price surfaces read: a chunk
+-- older than the delivery already resident stays out, as it would at the settle.
+-- Answers true and whether the chunk is now this realm's resident one; or false and one
+-- word: `kill_switch`, `shape`, `game_version` or `window`.
+function BBB:AdmitPriceTable(key, payload)
+    if not priceDeliveryEnabled(self) then return false, "kill_switch" end
+    if type(key) ~= "string" or key == "" or type(payload) ~= "table"
+        or type(payload.fields) ~= "table" or type(payload.data) ~= "table" then
+        return false, "shape"
+    end
+    local okVersion, version = false, nil
+    if type(self.GetGameVersion) == "function" then
+        okVersion, version = pcall(self.GetGameVersion, self)
+    end
+    if not okVersion or type(version) ~= "string" or payload.gameVersion ~= version then
+        return false, "game_version"
+    end
+    local now = self:ServerNow()
+    if not validSafeInteger(payload.downloadTime) or type(now) ~= "number" or now ~= now
+        or payload.downloadTime > now + 300 then
+        return false, "window"
+    end
+    if not windowIsOpen(self, payload) then return false, "window" end
+    self:LoadData("PRICES", key, payload)
+    if key ~= dataKey(self) then return true, false end
+    resolvePending(self, key)
+    local bucket = priceIndex[key]
+    return true, bucket ~= nil and bucket.fields == payload.fields
+end
+
+-- Something changed what the price surfaces would draw without a bag event or a
+-- deadline: a delivered chunk arriving after login (a live slot, a paste). The bag line
+-- and the pinned item window already answer the scan snapshot's notification (Bags.lua
+-- `OnScanSnapshotChanged`, which re-arms through PriceSurfaceExpiresAt), so a delivered
+-- change sends the same one, and the window's open section runs its own refresh edge.
+-- A trigger that mints nothing: every redraw goes back through the accessors.
+function BBB:NotifyPriceSourcesChanged()
+    if type(self.OnScanSnapshotChanged) == "function" then
+        pcall(self.OnScanSnapshotChanged, self)
+    end
+    local shell = self.UI
+    if type(shell) == "table" and type(shell.RepaintOpenSection) == "function" then
+        pcall(shell.RepaintOpenSection)
+    end
+end
+
+-- Re-run the post-login steps for the kinds that arrived after PLAYER_LOGIN (a list
+-- such as { "PRICES" }; nil takes what LoadData recorded since the last resettle):
+--   APP_INFO      — the deferred policy queue, then ApplyCollectionPolicy (Core.lua), so
+--                   a revocation in a live slot reaches the game at once, then the
+--                   realm registry and the collector wiring OnEnable ran under the old
+--                   policy (both idempotent; a grant wires what it newly allows). The
+--                   upload watermarks were taken when the floor accepted the policy.
+--   WORKFLOW_PLAN — the deferred plan queue, the receipts sweep `/bbb tasks` runs, and
+--                   the Tasks section's repaint.
+--   PRICES        — SettlePrices (this realm's chunk decoded, the rest released), then
+--                   the surfaces' notification.
+-- Every step under its own pcall: a raise in one costs that step, never the others.
+-- Answers the kinds it ran.
+function BBB:LiveResettle(kinds)
+    local want = {}
+    if type(kinds) == "table" then
+        for _, kind in ipairs(kinds) do want[kind] = true end
+        for _, kind in ipairs(kinds) do live.arrivals[kind] = nil end
+    else
+        for _, kind in ipairs(self:TakeLiveArrivals()) do want[kind] = true end
+    end
+    local ran = {}
+    local function run(name)
+        local fn = self[name]
+        if type(fn) == "function" then pcall(fn, self) end
+    end
+    if want.APP_INFO then
+        run("ResolveAppInfoPolicy")
+        run("ApplyCollectionPolicy")
+        run("RecordRealm")
+        run("WireVersionGatedCollectors")
+        ran[#ran + 1] = "APP_INFO"
+    end
+    if want.WORKFLOW_PLAN then
+        run("ResolveWorkflowPlans")
+        run("CaptureWorkflowPlanReceipts")
+        run("TasksViewRefresh")
+        ran[#ran + 1] = "WORKFLOW_PLAN"
+    end
+    if want.PRICES then
+        run("SettlePrices")
+        run("NotifyPriceSourcesChanged")
+        ran[#ran + 1] = "PRICES"
+    elseif want.WORKFLOW_PLAN then
+        -- A task list feeds the local-first menus too, so the open section repaints.
+        local shell = self.UI
+        if type(shell) == "table" and type(shell.RepaintOpenSection) == "function" then
+            pcall(shell.RepaintOpenSection)
+        end
+    end
+    return ran
 end
 
 -- Residency of the price index — which keys are decoded and resident, which are
@@ -3279,20 +3613,31 @@ end
 --
 -- AN ITEM NO FIGURE CAN DESCRIBE answers like an item neither source lists: the
 -- window returns stand and the row and the buyout are nil (see UNPRICEABLE_ITEM_IDS).
+--
+-- FIVE MORE RETURNS FOR THE PEER SOURCE (live lanes § 3), additive like the four
+-- before them: `fromPeer` (the buyout is a guildmate's or groupmate's scan, so
+-- `fromScan` is false), `peerAt` / `peerEndsAt` (that scan's stamp and when the source
+-- closes, whenever it is open), `peerOpen`, and `peerFrom` (whose scan). A peer-only
+-- draw answers no delivered half and `scanOpen` false.
 function BBB:GetPriceRow(itemId)
     local bucket = currentBucket(self)
     local scanBuyout, scanAt, scanEndsAt, scanOpen, scanContinuous = scanSource(self, itemId)
+    local peerBuyout, peerAt, peerEndsAt, peerOpen, peerFrom = peerSource(self, itemId)
+    peerOpen = peerOpen == true
     local unpriceable = UNPRICEABLE_ITEM_IDS[itemId] == true
-    if unpriceable then scanBuyout = nil end
+    if unpriceable then scanBuyout, peerBuyout = nil, nil end
     if not bucket then
-        if not scanOpen then return nil end
-        local buyout = arbitrateBuyout(self, nil, itemId, scanBuyout, scanAt)
-        return nil, nil, nil, nil, nil, buyout, buyout ~= nil, scanAt, scanEndsAt,
-            false, true, nil, false, scanContinuous and true or false
+        if not scanOpen and not peerOpen then return nil end
+        local buyout, fromScan, fromPeer = arbitrateWithPeer(self, nil, itemId, scanBuyout,
+            scanAt, peerBuyout, peerAt)
+        return nil, nil, nil, nil, nil, buyout, fromScan, scanAt, scanEndsAt,
+            false, scanOpen and true or false, nil, false, scanContinuous and true or false,
+            fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom
     end
-    local buyout, fromScan, row = nil, false, nil
+    local buyout, fromScan, fromPeer, row = nil, false, false, nil
     if not unpriceable then
-        buyout, fromScan = arbitrateBuyout(self, bucket, itemId, scanBuyout, scanAt)
+        buyout, fromScan, fromPeer = arbitrateWithPeer(self, bucket, itemId, scanBuyout, scanAt,
+            peerBuyout, peerAt)
         row = bucket.rows[itemId]
     end
     local deliveredContinuous = continuousDelivery(self, bucket)
@@ -3303,7 +3648,15 @@ function BBB:GetPriceRow(itemId)
     return row, bucket.fields, expiresAt, bucket.downloadTime,
         bucket.observedAt, buyout, fromScan, scanAt, scanEndsAt, true,
         scanOpen and true or false, itemObservedAt, deliveredContinuous,
-        scanContinuous and true or false
+        scanContinuous and true or false, fromPeer, peerAt, peerEndsAt, peerOpen, peerFrom
+end
+
+-- When the current realm's delivered prices were observed, or nil: the stamp a peer ask
+-- names as "what I already hold" (PeerPrices.lua). A stamp, never a figure.
+function BBB:DeliveredObservedAt()
+    local bucket = currentBucket(self)
+    if not bucket then return nil end
+    return deliveredStamp(bucket)
 end
 
 -- Value of a named column for an item on the current realm, or nil.
@@ -3433,11 +3786,13 @@ end
 function BBB:PriceSurfaceExpiresAt()
     local delivered = self:PriceWindowExpiresAt()
     local scanOpen, scanned, scanContinuous = scanSourceState(self)
-    if delivered and scanned then
-        if delivered < scanned then return delivered end
-        return scanned
-    end
-    if delivered or scanned then return delivered or scanned end
+    -- The peer source's window is always finite (live lanes § 3), so it is a third
+    -- candidate for the earliest deadline on every edition, Forever included.
+    local _, _, peerEnds = peerSource(self, nil)
+    local earliest = delivered
+    if scanned and (earliest == nil or scanned < earliest) then earliest = scanned end
+    if peerEnds and (earliest == nil or peerEnds < earliest) then earliest = peerEnds end
+    if earliest then return earliest end
 
     -- A second return tells the one persistent surface why it has no deadline.
     -- Nil can also mean a transiently unreadable finite source, which keeps that
@@ -3530,9 +3885,11 @@ end
 ---   unreadable). All three are nil when the item has no figure;
 --- * `marketAsOf` / `marketSource` — the market value's own provenance, which differs
 ---   from the leading figure's whenever the buyout came from a sweep;
---- * `deliveredOpen` / `scanOpen` — which sources were open for this read, so a
----   surface valuing many items can refuse a total when a source that was open at
----   its first item has closed at a later one (Bags.lua's rule).
+--- * `deliveredOpen` / `scanOpen` / `peerOpen` — which sources were open for this
+---   read, so a surface valuing many items can refuse a total when a source that was
+---   open at its first item has closed at a later one (Bags.lua's rule);
+--- * `fromPeer`, `peerFrom` — the leading buyout is a guildmate's or groupmate's scan
+---   (`source` "peer", `asOf` that scan's stamp) and whose it was.
 ---
 --- NIL EXACTLY WHEN NO SOURCE IS OPEN for this realm — the kill switch, a lapsed
 --- window, no delivery and no sweep. An open source that prices neither figure
@@ -3544,13 +3901,15 @@ function BBB:ItemPriceQuote(itemId)
     if not priceDeliveryEnabled(self) then return nil end
     if type(self.GetPriceRow) ~= "function" then return nil end
     local row, fields, _, downloadTime, observedAt, buyout, fromScan, scanAt, _,
-        deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous =
-        self:GetPriceRow(itemId)
-    if not (deliveredOpen or scanOpen) then return nil end
+        deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous,
+        fromPeer, peerAt, _, peerOpen, peerFrom = self:GetPriceRow(itemId)
+    if not (deliveredOpen or scanOpen or peerOpen) then return nil end
     local quote = {
         deliveredOpen = deliveredOpen and true or false,
         scanOpen = scanOpen and true or false,
+        peerOpen = peerOpen and true or false,
         fromScan = false,
+        fromPeer = false,
     }
     if type(buyout) == "number" and buyout > 0 then quote.buyout = buyout end
     quote.market = marketCopper(fields, row)
@@ -3559,7 +3918,12 @@ function BBB:ItemPriceQuote(itemId)
         quote.marketAsOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
             observedAt, downloadTime)
     end
-    if quote.buyout and fromScan then
+    if quote.buyout and fromPeer then
+        quote.fromPeer = true
+        quote.source = "peer"
+        quote.asOf = quoteStamp(peerAt)
+        quote.peerFrom = peerFrom
+    elseif quote.buyout and fromScan then
         quote.fromScan = true
         quote.source = scanContinuous and "continuous" or "scan"
         quote.asOf = quoteStamp(scanAt)
@@ -3667,6 +4031,7 @@ end
 ---
 ---   continuous  "last scanned 3 m 12 s ago" / "from your scan · last scanned …"
 ---   scan        "from your scan · updated 3 h ago"
+---   peer        "from Mizeguy's scan · 12 m ago" (`peerFrom` names the player)
 ---   delivered   "updated 3 h ago"
 ---
 --- Every age in those sentences is the shared form (Constants.lua `BBB.AgeSpanText`):
@@ -3692,8 +4057,16 @@ function BBB:PriceAgeText(quote, figure, still)
         return continuousAgeText(self, asOf, fromScan, still == true)
     end
     local age
-    if source == "scan" or source == "delivered" then age = finiteAge(self, asOf) end
+    if source == "scan" or source == "delivered" or source == "peer" then
+        age = finiteAge(self, asOf)
+    end
     if not age then return nil end
+    if source == "peer" then
+        -- Whose scan it was is part of the provenance: another player's reading, named.
+        local from = type(quote.peerFrom) == "string" and BBB.SafeEcho(quote.peerFrom, 48) or ""
+        if from == "" then return nil end
+        return BBB.FormatLabel("TOOLTIP_PEER_AGED", "from %s's scan · %s", from, age), false
+    end
     if source == "scan" then
         return BBB.FormatLabel("TOOLTIP_SCAN_AGED", "from your scan · updated %s", age), false
     end

@@ -4434,6 +4434,9 @@ L["CRAFT_AGE_SCAN"] = "your scan · %s"
 L["CRAFT_AGE_LAST_SCANNED"] = "last scanned %s"
 L["CRAFT_AGE_VENDOR"] = "vendor · %s"
 L["CRAFT_AGE_UPDATED"] = "updated %s"
+-- A guildmate's or groupmate's scan in a list cell: whose scan it was, then the age
+-- (TOOLTIP_PEER_AGED shortened the way CRAFT_AGE_SCAN shortens TOOLTIP_SCAN_AGED).
+L["CRAFT_AGE_PEER"] = "%s's scan · %s"
 L["CRAFT_SHOP_LIST_NAME"] = "Crafting materials"
 L["CRAFT_SHOP_ADDED"] = "Added %d materials to your list '%s'."
 L["CRAFT_SHOP_ADDED_ONE"] = "Added %d material to your list '%s'."
@@ -4898,6 +4901,94 @@ L["UI_STATE_ERROR_NEXT_STANDALONE"] = "Reload to read it again."
 L["SCANMSG_SAVE_HINT_STANDALONE"] = "/reload or log out to keep it."
 L["SCANMSG_UNRESOLVED_IDENTITY_STANDALONE"] = "Scan finished: %s captured, but this character's realm or faction could not be resolved,"
     .. " so nothing was saved."
+
+-- ── Screen export (lane D) ──────────────────────────────────────────────────
+--
+-- ScreenExport.lua's strip (docs/superpowers/specs/2026-10-14-live-lanes.md § 5): the
+-- player's own sweep, drawn at the top of the screen for the desktop app to read
+-- without a /reload. No line names a recipient or the website (owner 2026-09-25).
+-- SCREEN_SENDING is the one-line caption under the strip; %d is the share of the
+-- frames shown so far, and `%%` is a literal percent sign. SCREEN_STATUS,
+-- SCREEN_STATUS_RECEIVED, SCREEN_OFF and SCREEN_NOTHING are what `/bbb screen` prints
+-- (lowercase, no closing stop, like the other `/bbb status` segments), and the first
+-- three are also its `/bbb status` row: the market key last sent, then the age of that
+-- scan in the shared age form ("5 min ago"), then whether the desktop app has said it
+-- received it. CMD_HELP_MEANING_SCREEN is the `/bbb help` row.
+L["SCREEN_SENDING"] = "BootyBayBroker: saving your scan… %d %%"
+L["SCREEN_STATUS"] = "screen export: %s, scanned %s: sent, unconfirmed"
+L["SCREEN_STATUS_RECEIVED"] = "screen export: %s, scanned %s: received by the desktop app"
+L["SCREEN_OFF"] = "screen export: off"
+L["SCREEN_NOTHING"] = "screen export: on, nothing to send yet"
+L["CMD_HELP_MEANING_SCREEN"] = "the strip at the top of the screen that saves each scan without a /reload;"
+    .. " /bbb screen on or /bbb screen off sets it"
+-- ── Peer prices (lane B) ────────────────────────────────────────────────────
+--
+-- PeerPrices.lua: a guildmate's or groupmate's own scan, carried over addon messages.
+-- `/bbb peers` prints PEER_STATUS or PEER_STATUS_OFF (also the confirmation of
+-- `/bbb peers on|off`) and, while a peer scan prices this auction house,
+-- PEER_STATUS_HOLDING with TOOLTIP_PEER_AGED inside it. `/bbb peers ask` answers
+-- PEER_ASKED, PEER_ASK_WAIT (the minutes left), PEER_ASK_NOBODY or PEER_NO_OFFERS. A
+-- transfer the player took ends in PEER_RECEIVED (whose scan, how many items),
+-- PEER_REFUSED, PEER_TIMED_OUT (no new part for a while) or PEER_TOO_SLOW (past the
+-- deadline its part count set); one the player was sending ends early in
+-- PEER_SEND_STOPPED (whom to) when the game throttled it six times in a row.
+-- TOOLTIP_PEER_AGED is the tooltip's source-and-age row
+-- for a peer figure, "from Name's scan · 12 m ago", the age in /bbb status's own form.
+-- No sentence here names the website: the lane never reaches it.
+L["PEER_STATUS"] = "Sharing auction scans with your guild and group is on."
+L["PEER_STATUS_OFF"] = "Sharing auction scans with your guild and group is off."
+L["PEER_STATUS_HOLDING"] = "In use here: %s"
+L["PEER_ASKED"] = "Asked your guild and group for a newer scan of this auction house."
+L["PEER_ASK_WAIT"] = "You asked a moment ago; ask again in %s."
+L["PEER_ASK_NOBODY"] = "Join a guild or a group to ask for a scan."
+L["PEER_NO_OFFERS"] = "Nobody in your guild or group has a newer scan of this auction house right now."
+L["PEER_RECEIVED"] = "Prices for this auction house arrived from %s's scan (%s items)."
+L["PEER_REFUSED"] = "The scan %s sent was not used: it did not check out."
+L["PEER_TIMED_OUT"] = "The scan %s was sending stopped arriving, so it was dropped."
+L["PEER_TOO_SLOW"] = "The scan %s was sending took too long, so it was dropped."
+L["PEER_SEND_STOPPED"] = "Stopped sending your scan to %s: the game kept holding the messages back."
+L["PEER_UNAVAILABLE"] = "Sharing auction scans is not available on this client."
+L["TOOLTIP_PEER_AGED"] = "from %s's scan · %s"
+L["CMD_HELP_MEANING_PEERS"] = "share auction scans with your guild and group; /bbb peers on, off or ask"
+-- ── Live slots and paste (lanes A and C, docs/superpowers/specs/2026-10-14-live-lanes.md) ──
+--
+-- LiveSlots.lua's two once-per-session chat lines, each a whole sentence, also the
+-- `/bbb status` row in those two states: the game reads its addon list at launch, so
+-- slots the desktop app created later need a restart (not a /reload); and a session
+-- loads each of its slots once.
+L["LIVE_RESTART_NEEDED"] = "Live updates from the desktop app start after you restart the game."
+L["LIVE_SLOTS_EXHAUSTED"] = "Live updates are used up for this session; /reload resets them."
+-- `/bbb status`'s slot row, a fragment of a " · " report: the slot that loaded last (%d
+-- of %d), how long ago (a STATUS_AGE form, "12 m ago"), and how long until the next is
+-- due ("3 m"). The second is the same row before any slot has loaded.
+L["LIVE_STATUS"] = "live updates: slot %d of %d, loaded %s, next in %s"
+L["LIVE_STATUS_WAITING"] = "live updates: none loaded yet, next in %s"
+-- `/bbb sync`'s line when it loaded a slot, printed before the reload's own line.
+L["LIVE_SYNC_LOADED"] = "Loaded the desktop app's newest data."
+-- The paste window (PasteImport.lua): its title, the one instruction under it (the
+-- desktop app's button is named in English, as that app shows it; "Import" is this
+-- window's own press, PASTE_IMPORT), and the press.
+L["PASTE_TITLE"] = "Paste prices"
+L["PASTE_HELP"] = "Press Copy for in-game paste in the desktop app, paste the text here, then press Import."
+L["PASTE_IMPORT"] = "Import"
+-- The outcome, in chat and under the box: refused (any reason), a scan pasted where
+-- prices go, text another install of the desktop app copied (or any paste where no
+-- desktop app writes this install), a paste holding only other realms' prices, and
+-- imported (the count of realms whose prices changed here and the newest delivery's age,
+-- a STATUS_AGE form), with its singular twin.
+L["PASTE_REFUSED"] = "Those prices could not be imported; copy them again from the desktop app."
+L["PASTE_WRONG_KIND"] = "That text carries a scan rather than the desktop app's prices, so nothing was imported."
+L["PASTE_WRONG_INSTALL"] = "That text was copied for another install of the desktop app, so nothing was imported."
+L["PASTE_IMPORTED_NONE_HERE"] = "Those prices are for other realms; nothing changed for this one."
+L["PASTE_IMPORTED"] = "Prices imported for %d realms, the newest updated %s."
+L["PASTE_IMPORTED_ONE"] = "Prices imported for 1 realm, updated %s."
+-- `/bbb help`'s rows: `sync` where the desktop app offers live slots (it replaces
+-- CMD_HELP_MEANING_SYNC there), and `paste`.
+L["CMD_HELP_MEANING_SYNC_LIVE"] = "load the desktop app's newest data if a live update is due, then write"
+    .. " your collected data to disk; the UI reloads"
+L["CMD_HELP_MEANING_PASTE"] = "paste the prices the desktop app copied for this game, without a reload"
+-- `/bbb paste` where the in-game price kill switch is thrown.
+L["CMD_CLOSED_PASTE_OFF"] = "No in-game prices are drawn, so there is nothing to paste."
 
 
 -- ── Key binding (addon/Bindings.xml) ────────────────────────────────────────

@@ -3231,6 +3231,9 @@ local function buildPanel(af)
                     pcall(refreshPanel, p, sharePercent(p), true)
                     return
                 end
+                -- The live-slot lane first (LiveSlots.lua): a sync press is one of its
+                -- triggers, and the reload below never returns.
+                if BBB.ConsumeLiveSlot then pcall(BBB.ConsumeLiveSlot, BBB, "sync") end
                 if BBB.RequestSync then pcall(BBB.RequestSync, BBB) end
             end)
         end

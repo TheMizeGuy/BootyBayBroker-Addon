@@ -1470,6 +1470,18 @@ local function deactivateSection(record, entry)
     return (pcall(entry.deactivate))
 end
 
+-- An active section told its data changed while the player stays on it: its own
+-- `refresh` where it registered one, else `activate` again. Never `deactivate`, which
+-- is where a section drops the selection, scroll and pane the player is still using.
+local function refreshSection(record)
+    local entry = record.activated
+    if entry == nil then return false end
+    local edge = entry.refresh
+    if type(edge) ~= "function" then edge = entry.activate end
+    if type(edge) ~= "function" then return false end
+    return (pcall(edge))
+end
+
 local function buildSection(win, record)
     local entry = sectionEntries[record.id]
     if entry == nil then return false end
@@ -3532,6 +3544,10 @@ local function buildWindow()
         if record ~= nil then activateSection(record) end
         self:RefreshBadges()
         paintStatusBar(self)
+        -- A window opening is one of the live-slot lane's triggers (LiveSlots.lua).
+        if type(BBB.OnLiveSlotWindowShown) == "function" then
+            pcall(BBB.OnLiveSlotWindowShown, BBB)
+        end
     end)
 
     buildTitleBar(win)
@@ -3711,6 +3727,21 @@ function BBB:InitUIWindow()
 end
 
 function UI.WindowFrame() return window end
+
+-- The open section's refresh edge, run for a change of data no section heard: prices
+-- or a task list a live slot or a paste landed (Bridge.lua `LiveResettle`). A refresh
+-- in place (refreshSection), not the leave-and-arrive of the window's hide and show:
+-- the player did not leave, so the section keeps its selection and scroll. Truthy only
+-- when a shown window had an active section to repaint.
+function UI.RepaintOpenSection()
+    local win = window
+    if win == nil or call(win, "IsShown") ~= true then return false end
+    local record = sectionRecord(win, win._section, false)
+    if record == nil or record.activated == nil then return false end
+    refreshSection(record)
+    win:RefreshBadges()
+    return true
+end
 
 function BBB:ShowUIWindow()
     if not UI.ShellEnabled() then return false end

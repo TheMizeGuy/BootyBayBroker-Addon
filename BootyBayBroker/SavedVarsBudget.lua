@@ -53,10 +53,12 @@
 --      pays for, small counts, and the mail-gold stamp's own value), so this rung
 --      drops a reading only where dropping it SAVES a slot: a reading whose every
 --      literal lives elsewhere in the file would be lost for nothing;
---   6. the in-game menus' RE-CREATABLE CACHES (the local-first overhaul, owner
---      2026-09-25), each under the same saves-a-slot rule: the dashboard's
---      per-character roll-ups and item snapshots (`global.dashboard.rollup` and
---      `.items`, one packed string per character, rebuilt at that character's next
+--   6. the RE-CREATABLE CACHES, each under the same saves-a-slot rule: first the
+--      prices a guildmate's or groupmate's scan delivered (`global.peerPrices`,
+--      PeerPrices.lua, oldest received first: a three-hour reading the next ask brings
+--      back), then the in-game menus' (the local-first overhaul, owner 2026-09-25): the
+--      dashboard's per-character roll-ups and item snapshots (`global.dashboard.rollup`
+--      and `.items`, one packed string per character, rebuilt at that character's next
 --      login), then the remembered post terms per market (`global.auctioningTerms`,
 --      oldest market first), which the next post writes again;
 --   7. a STANDALONE install's own sweep summaries (`global.localScanPrices`, Scanner.lua's
@@ -383,10 +385,27 @@ local function ladder(root, locale)
     end
     table.sort(mail, byStampThenOwner)
 
-    -- Rung 6: the menus' re-creatable caches. The dashboard's two per-character maps
-    -- by character key (a packed string carries no stamp the net can read), then the
-    -- remembered post terms by each market's own `at`, oldest first.
+    -- Rung 6: the re-creatable caches. A peer scan's prices first, oldest received
+    -- first; then the menus' own: the dashboard's two per-character maps by character
+    -- key (a packed string carries no stamp the net can read), then the remembered post
+    -- terms by each market's own `at`, oldest first.
     local caches = {}
+    local peers = {}
+    local received = rawget(global, "peerPrices")
+    if type(received) == "table" then
+        for key, envelope in next, received do
+            if type(envelope) == "table" then
+                local stamp = 0
+                if type(BBB.NormalizeStamp) == "function" then
+                    stamp = BBB.NormalizeStamp(envelope, "receivedAt")
+                end
+                peers[#peers + 1] = { parent = received, key = key, kind = "cache",
+                    store = "peerPrices", stamp = stamp }
+            end
+        end
+    end
+    table.sort(peers, byStampThenKey)
+    for _, entry in ipairs(peers) do caches[#caches + 1] = entry end
     local dashboard = rawget(global, "dashboard")
     if type(dashboard) == "table" then
         for _, store in ipairs({ "rollup", "items" }) do

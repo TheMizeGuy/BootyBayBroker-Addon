@@ -3227,18 +3227,18 @@ end
 -- (`BBB:PriceAgeText`, through `BBB:CraftFigureText`), so a list, the pane beside it
 -- and the tooltip say one thing about one price: "updated 30m ago" for a finite
 -- delivery, "last scanned" for WoW Forever's continuous source, "your scan" for the
--- player's own sweep, "vendor" for a merchant's price. The list used to say
--- "delivered" of a price the pane beside it said was "last scanned", which is the
--- disagreement F3 exists to end.
+-- player's own sweep, the guildmate's or groupmate's name for their scan, "vendor" for
+-- a merchant's price. The list used to say "delivered" of a price the pane beside it
+-- said was "last scanned", which is the disagreement F3 exists to end.
 --
 -- SHORTENED, NOT REWORDED. The pane's sentences run wider than a list column — the
 -- continuous one counts seconds ("last scanned 16 m 0 s ago"), the sweep's reads "from
 -- your scan · updated 3h ago", a merchant's "vendor · seen 3h ago", and a translated
 -- client's are longer still — so a cell keeps the source's word over the list's own
 -- age ladder (`BBB:ScanAgeText`): "last scanned 16m ago", "your scan · 3h ago",
--- "vendor · 3h ago", "updated 30m ago". Each form is its own key, so a translation
--- picks the short spelling of the tooltip's word that fits a column. A figure whose
--- age the pane cannot state has none in the list either.
+-- "Seller's scan · 20m ago", "vendor · 3h ago", "updated 30m ago". Each form is its own
+-- key, so a translation picks the short spelling of the tooltip's word that fits a
+-- column. A figure whose age the pane cannot state has none in the list either.
 local function shortAgeText(self, figure)
     if type(figure) ~= "table" then return nil end
     local whole = self:CraftFigureText(figure, true)
@@ -3255,6 +3255,8 @@ local function shortAgeText(self, figure)
         if not market and (source == "scan"
             or (source == "continuous" and quote.fromScan == true)) then
             form = "scan"
+        elseif not market and source == "peer" then
+            form = "peer"
         elseif source == "continuous" then
             form = "continuous"
         elseif source == "delivered" then
@@ -3268,6 +3270,11 @@ local function shortAgeText(self, figure)
     if not ok or type(age) ~= "string" or age == "" then return whole end
     if form == "vendor" then
         return BBB.FormatLabel("CRAFT_AGE_VENDOR", "vendor · %s", age)
+    elseif form == "peer" then
+        local from = type(figure.quote.peerFrom) == "string"
+            and BBB.SafeEcho(figure.quote.peerFrom, 48) or ""
+        if from == "" then return whole end
+        return BBB.FormatLabel("CRAFT_AGE_PEER", "%s's scan · %s", from, age)
     elseif form == "scan" then
         return BBB.FormatLabel("CRAFT_AGE_SCAN", "your scan · %s", age)
     elseif form == "continuous" then
@@ -7556,6 +7563,12 @@ end
 entry.activate = function()
     view.active = true
     armBagRepaint()
+    return BBB:RefreshCraftingSection()
+end
+
+-- New data under the open section (a live slot's prices or plan, a paste): a repaint
+-- in place, keeping the selection, the pane and the scroll that `deactivate` drops.
+entry.refresh = function()
     return BBB:RefreshCraftingSection()
 end
 

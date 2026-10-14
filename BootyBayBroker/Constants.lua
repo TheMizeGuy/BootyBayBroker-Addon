@@ -708,6 +708,12 @@ end
 -- mid-session stops drawing on its next hover rather than at its next /reload.
 BBB.IN_GAME_PRICE_DELIVERY_ENABLED = true
 
+-- ── Screen export (lane D) ──────────────────────────────────────────────────
+-- The kill switch over ScreenExport.lua's strip (docs/superpowers/specs/
+-- 2026-10-14-live-lanes.md § 5): false draws nothing, whatever the player's own
+-- `/bbb screen` toggle says. Read at call time; the helper carries its own switch.
+BBB.SCREEN_EXPORT_ENABLED = true
+
 -- ── The widest HORIZON either price lane will honour ────────────────────────
 --
 -- The paragraph above claims "a stale AppData.lua cannot outlive its window", and
@@ -752,6 +758,15 @@ function BBB.PriceWindowMaxSeconds()
     if v < 0 then return 0 end
     return v
 end
+
+-- ── Peer prices (lane B) ────────────────────────────────────────────────────
+--
+-- How long a guildmate's or groupmate's scan may price this client's surfaces after
+-- the instant it was taken (PeerPrices.lua), on EVERY edition: a stranger's reading is
+-- one instant, never WoW Forever's continuous feed. Read through StoredBound under a
+-- three-hour ceiling in that file, so AppData.lua may lower it (0 closes the source)
+-- and never lift it.
+BBB.PEER_PRICE_WINDOW_SECONDS = BBB.PEER_PRICE_WINDOW_SECONDS or 3 * 60 * 60
 
 -- The in-game SHELL kill switch, beside the price one for the reason this file is
 -- first in every TOC and uses no external libs: a switch that has to be readable on
@@ -3330,3 +3345,14 @@ BBB.VENDOR_HISTORY_MAX_MERCHANTS = 64
 --   * Re-creatable, account-wide: the player's own sweep summaries
 --     (`db.global.localScanPrices`, Scanner.lua's LOCAL_SCAN_STORE), LOCAL_SCAN_KEEP
 --     markets, oldest dropped first by StoreExport, and the logout ladder's last rung.
+
+-- ── Live slots (lane A, docs/superpowers/specs/2026-10-14-live-lanes.md § 2) ──
+--
+-- The desktop app keeps LIVE_SLOT_COUNT LoadOnDemand copies of AppData.lua beside the
+-- addon (BootyBayBroker_Live01 .. _Live24) and, on every write, refreshes the copy for
+-- the current LIVE_SLOT_WINDOW_SECONDS window and the next one; LiveSlots.lua loads the
+-- current window's copy, once per session per slot. The two numbers are the desktop
+-- app's own as well, which it advertises in APP_INFO (Bridge.lua `HelperLiveSlots`):
+-- the count here is also the most slot names this build can spell.
+BBB.LIVE_SLOT_COUNT = 24
+BBB.LIVE_SLOT_WINDOW_SECONDS = 600

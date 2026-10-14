@@ -1192,10 +1192,11 @@ end
 --
 -- ONE RESOLUTION PER ITEM PER PAINT. A memo is made at the top of a paint and handed
 -- to every figure the paint takes, so a reagent five recipes share is read once, and
--- the paint's figures are consistent: if a source that was open at the first read has
--- closed by a later one (a window lapsing mid-paint), the memo is BROKEN and the paint
--- shows no figure at all — the Bags.lua rule, because a total mixing two sources is
--- wrong about no single item and wrong in sum.
+-- the paint's figures are consistent: if a source that was open at the first read (a
+-- delivery, the player's own sweep or a guildmate's scan) has closed by a later one (a
+-- window lapsing mid-paint), the memo is BROKEN and the paint shows no figure at all —
+-- the Bags.lua rule, because a total mixing two sources is wrong about no single item
+-- and wrong in sum.
 
 --- A fresh memo for one paint.
 function BBB:CraftQuoteMemo()
@@ -1222,10 +1223,12 @@ local function marketFigure(self, memo, itemId)
         return nil
     end
     local deliveredOpen, scanOpen = quote.deliveredOpen == true, quote.scanOpen == true
+    local peerOpen = quote.peerOpen == true
     if memo.open == nil then
         if memo.closed then memo.broken = true end
-        memo.open = { delivered = deliveredOpen, scan = scanOpen }
-    elseif (memo.open.delivered and not deliveredOpen) or (memo.open.scan and not scanOpen) then
+        memo.open = { delivered = deliveredOpen, scan = scanOpen, peer = peerOpen }
+    elseif (memo.open.delivered and not deliveredOpen) or (memo.open.scan and not scanOpen)
+        or (memo.open.peer and not peerOpen) then
         memo.broken = true
     end
     local figure = false
