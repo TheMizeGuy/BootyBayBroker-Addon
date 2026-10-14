@@ -8,10 +8,11 @@
 -- 1. ONE NEW GLOBAL EACH SIDE OF THE FENCE. `CreateFrame` publishes a NAMED frame
 --    as a `_G` key, so exactly one frame here is named — BootyBayBrokerWindow, and
 --    it is named because `UISpecialFrames` is a list of NAMES and Escape can close
---    nothing it cannot name. Every child is created with `nil`. The one deliberate
---    function global is `BBB_ToggleWindow`, published at FILE SCOPE on every load
---    (see its block at the foot of this file), following the shipped
---    `BBB_OnAddonCompartmentClick` precedent in Constants.lua.
+--    nothing it cannot name. The website popup (UI.ShowWebsiteAddress) is named for
+--    the same reason, and only once a player opens it. Every child is created with
+--    `nil`. The one deliberate function global is `BBB_ToggleWindow`, published at
+--    FILE SCOPE on every load (see its block at the foot of this file), following the
+--    shipped `BBB_OnAddonCompartmentClick` precedent in Constants.lua.
 --
 -- 2. `db.profile.ui` IS OUTSIDE `DB_DEFAULTS`, AND EVERY FIELD IS BOUNDED ON READ.
 --    Core.lua:241-245 records the reason in the codebase's own words — AceDB
@@ -204,6 +205,17 @@ local TEXT = {
     -- problem, shown nowhere else in the window.
     version = function()
         return BBB.FormatLabel("UI_WINDOW_VERSION", "Version %s", tostring(BBB.version or "?"))
+    end,
+    -- The footer's link and the popup it opens. The address reads the same in every
+    -- language, so it is Constants.lua's BBB.WEBSITE_HOST rather than a locale key.
+    websiteHost = function() return tostring(BBB.WEBSITE_HOST or "") end,
+    websiteTitle = function()
+        return label("UI_WINDOW_WEBSITE_TITLE", "BootyBayBroker website")
+    end,
+    websiteHint = function()
+        return label("UI_WINDOW_WEBSITE_HINT",
+            "Press Ctrl+C (Cmd+C on a Mac) to copy the address, then paste it into your"
+            .. " browser.")
     end,
     settingsWindow = function() return label("UI_SETTINGS_WINDOW", "Window") end,
     settingsDisplay = function() return label("UI_SETTINGS_DISPLAY", "Display") end,
@@ -1857,17 +1869,152 @@ local function buildStatusBar(win)
         point = { "RIGHT", win.statusBar, "RIGHT", -(UI.WINDOW_HIT_TARGET + pad), 0 },
     })
     if win.version then win.version:SetResolver(TEXT.version) end
+    -- The site's address as a link, in the accent: a click opens it ready to copy
+    -- (UI.ShowWebsiteAddress), because an addon cannot open a browser.
+    local gap = themeSpace("sm", 4)
+    win.website = UI.Button(win.statusBar, {
+        kind = "flat", border = false, font = "small", textColor = "accent", fit = true,
+        height = UI.WINDOW_HIT_TARGET,
+        point = { "RIGHT", win.version or win.statusBar, win.version and "LEFT" or "RIGHT",
+                  -gap, 0 },
+        onClick = function() UI.ShowWebsiteAddress() end,
+    })
+    if win.website then win.website:SetWords(TEXT.websiteHost) end
     -- BOUNDED ON BOTH EDGES: the name is the client's, of any length, so it is cut
-    -- short of the version rather than drawn under it.
+    -- short of the link (or the version) rather than drawn under it.
+    local bound = win.website or win.version
     win.status = UI.Label(win.statusBar, {
         font = "small", color = "text.mid",
         point = { { "LEFT", win.statusBar, "LEFT", pad, 0 },
-                  { "RIGHT", win.version or win.statusBar, win.version and "LEFT" or "RIGHT",
-                    -themeSpace("lg", 12), 0 } },
+                  { "RIGHT", bound or win.statusBar, bound and "LEFT" or "RIGHT",
+                    -(win.website and gap or themeSpace("lg", 12)), 0 } },
     })
     if win.status then call(win.status, "SetWordWrap", false) end
     paintStatusBar(win)
 end
+
+-- ── The website's address (the footer's link and `/bbb website`) ───────────
+--
+-- An addon cannot open a browser, so the link opens the address in an edit box with
+-- all of it selected, for the player to copy. Parented to UIParent rather than to the
+-- window, because `/bbb website` opens it with the window closed; built on the first
+-- open and kept. Its state is ONE table: the main chunk is near Lua 5.1's limit of
+-- 200 locals.
+UI.WEBSITE_FRAME_NAME = "BootyBayBrokerWebsite"
+
+local website = { frame = nil, escape = nil }
+
+-- Focus and the whole address selected, so Ctrl+C copies it as it stands.
+function website.select()
+    local box = website.frame and website.frame.box
+    if box == nil then return false end
+    call(box, "SetFocus")
+    call(box, "HighlightText")
+    return true
+end
+
+-- Escape's list names the popup once per session, the way registerEscape names the
+-- window. An absent list leaves the Close press and the box's own Escape.
+function website.registerEscape()
+    if website.escape ~= nil then return website.escape end
+    local list = _G.UISpecialFrames
+    if type(list) ~= "table" then return nil end
+    for i = 1, #list do
+        if list[i] == UI.WEBSITE_FRAME_NAME then
+            website.escape = "already"
+            return website.escape
+        end
+    end
+    if not pcall(table.insert, list, UI.WEBSITE_FRAME_NAME) then return nil end
+    website.escape = "inserted"
+    return website.escape
+end
+
+function website.build()
+    if not widgets() or type(UI.EditBox) ~= "function" then return nil end
+    if type(_G.CreateFrame) ~= "function" then return nil end
+    local pad = themeSpace("lg", 12)
+    local frame = UI.Frame(_G.UIParent, {
+        name = UI.WEBSITE_FRAME_NAME, width = 380, height = 130,
+        bg = "bg.window", border = "line.hard", strata = "DIALOG",
+        point = { "CENTER", _G.UIParent, "CENTER", 0, 0 },
+    })
+    if not frame then return nil end
+    call(frame, "Hide")
+    call(frame, "EnableMouse", true)
+    call(frame, "SetClampedToScreen", true)
+    call(frame, "SetToplevel", true)
+    frame.title = UI.Label(frame, {
+        font = "head", color = "text.hi",
+        point = { { "TOPLEFT", frame, "TOPLEFT", pad, -pad },
+                  { "TOPRIGHT", frame, "TOPRIGHT", -pad, -pad } },
+    })
+    if frame.title then
+        call(frame.title, "SetWordWrap", false)
+        frame.title:SetResolver(TEXT.websiteTitle)
+    end
+    local gap = themeSpace("md", 8)
+    local above = frame.title or frame
+    local top = frame.title and -gap or -pad
+    frame.box = UI.EditBox(frame, {
+        point = { { "TOPLEFT", above, frame.title and "BOTTOMLEFT" or "TOPLEFT",
+                    frame.title and 0 or pad, top },
+                  { "TOPRIGHT", above, frame.title and "BOTTOMRIGHT" or "TOPRIGHT",
+                    frame.title and 0 or -pad, top } },
+        -- Any edit puts the address back, so a stray key cannot change what is copied.
+        onChange = function(text)
+            if text == BBB.WEBSITE_URL then return end
+            local box = website.frame and website.frame.box
+            if box == nil then return end
+            box:SetContents(BBB.WEBSITE_URL)
+            website.select()
+        end,
+    })
+    if frame.box then
+        -- Escape in the focused box closes the popup in one press; the edit box's own
+        -- handler only drops the focus.
+        call(frame.box, "SetScript", "OnEscapePressed", function(self)
+            call(self, "ClearFocus")
+            call(frame, "Hide")
+        end)
+    end
+    frame.hint = UI.Label(frame, {
+        font = "small", color = "text.mid", wrap = true, maxLines = 2,
+        point = { { "TOPLEFT", frame.box or frame, frame.box and "BOTTOMLEFT" or "TOPLEFT",
+                    frame.box and 0 or pad, -gap },
+                  { "TOPRIGHT", frame.box or frame, frame.box and "BOTTOMRIGHT" or "TOPRIGHT",
+                    frame.box and 0 or -pad, -gap } },
+    })
+    if frame.hint then frame.hint:SetResolver(TEXT.websiteHint) end
+    frame.close = UI.Button(frame, {
+        kind = "ghost", caption = "CLOSE", fit = true, minWidth = 60,
+        height = UI.WINDOW_HIT_TARGET,
+        point = { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, pad },
+        onClick = function() call(frame, "Hide") end,
+    })
+    return frame
+end
+
+-- Opens the popup with the address in its box, focused and selected. Truthy only
+-- when the popup is on screen.
+function UI.ShowWebsiteAddress()
+    if not UI.ShellEnabled() then return false end
+    if website.frame == nil then website.frame = website.build() end
+    local frame = website.frame
+    if frame == nil then return false end
+    website.registerEscape()
+    if frame.title then frame.title:Refresh() end
+    if frame.hint then frame.hint:Refresh() end
+    local shown = (call(frame, "Show")) and true or false
+    if not shown then return false end
+    call(frame, "Raise")
+    if frame.box then frame.box:SetContents(BBB.WEBSITE_URL) end
+    website.select()
+    return true
+end
+
+function UI.WebsiteAddressFrame() return website.frame end
+function UI.WebsiteEscapeRegistration() return website.escape end
 
 -- ── The sidebar's two widths (spec 2026-09-22 section 2.7, A8-8) ────────────
 --

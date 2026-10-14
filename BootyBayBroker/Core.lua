@@ -3878,6 +3878,17 @@ function BBB:OnSlashCommand(input)
     elseif input == "dashboard" and recordReadable.dashboard and self.DashboardBlockIds then
         selectedSection(self, "dashboard")
         printRecordLines(self, dashboardLines, dashboardUnbuiltText)
+    -- The website's address (Constants.lua `BBB.WEBSITE_URL`), on every flavor. It
+    -- prints first and opens second, the `ledger` arm's order: the line is the answer,
+    -- and the popup holding the address ready to copy is the courtesy, feature-detected
+    -- and in its own pcall because this handler is the one AceConsole does not wrap.
+    elseif input == "website" then
+        self:Print(BBB.FormatLabel("CMD_WEBSITE", "The BootyBayBroker website is %s",
+            tostring(BBB.WEBSITE_URL)))
+        local shell = self.UI
+        if type(shell) == "table" and type(shell.ShowWebsiteAddress) == "function" then
+            pcall(shell.ShowWebsiteAddress)
+        end
     -- ── The four logistics arms (spec 07 section 9.8, story ES-LOG-20) ──────
     --
     -- FOUR ARMS, FOUR GUARDS, FOUR PREDICATES, and the order below is load-bearing
@@ -5480,6 +5491,9 @@ function BBB:OnSlashCommand(input)
                 BBB.LocaleLabel("CMD_HELP_MEANING_DASHBOARD",
                     "your gold across characters, your daily net, and your own auctions") }
         end
+        -- Unconditional, like its arm: the address is the same on every flavor.
+        commands[#commands + 1] = { "website", BBB.LocaleLabel("CMD_HELP_MEANING_WEBSITE",
+            "the website's address, ready to copy") }
         -- Unconditional, and last: `/bbb help` and `/bbb ?` already worked by falling
         -- through to this block, so naming the row costs nothing and turns an
         -- accident into a promise. It is also the row that makes the outcome line

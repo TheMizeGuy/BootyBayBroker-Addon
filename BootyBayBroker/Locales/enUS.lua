@@ -2221,6 +2221,13 @@ L["UI_WINDOW_TITLE"] = "BootyBayBroker"
 -- build a player names when they report a problem (%s is the addon's version).
 L["UI_WINDOW_VERSION"] = "Version %s"
 L["UI_WINDOW_CHARACTER"] = "%s · %s"
+-- The small window the footer's bootybaybroker.com link opens: the site's address in a
+-- box, all of it selected. A game addon cannot open a browser, so the player copies
+-- the address. The title names the site; keep BootyBayBroker as it is. The hint is
+-- one plain instruction: name the copy keys the player's keyboard shows (Ctrl+C, and
+-- Cmd+C on a Mac) and nothing that invites them to the site.
+L["UI_WINDOW_WEBSITE_TITLE"] = "BootyBayBroker website"
+L["UI_WINDOW_WEBSITE_HINT"] = "Press Ctrl+C (Cmd+C on a Mac) to copy the address, then paste it into your browser."
 
 -- The twelve sidebar rows and the four group headers above them. Declared once and
 -- read by the nav builder alone, which is what stops twelve sections minting twelve
@@ -3687,6 +3694,12 @@ L["CMD_HELP_MEANING_LEDGER"] =
     "the sales, purchases and fees this character has recorded"
 L["CMD_HELP_MEANING_DASHBOARD"] =
     "your gold across characters, your daily net, and your own auctions"
+-- `/bbb website`: one chat line naming the site's address (%s is
+-- https://bootybaybroker.com, the same in every language), then the small window that
+-- holds it ready to copy. Its help row is in the block's "what is this command for"
+-- voice, lower case like the rows above it.
+L["CMD_WEBSITE"] = "The BootyBayBroker website is %s"
+L["CMD_HELP_MEANING_WEBSITE"] = "the website's address, ready to copy"
 
 -- ── The Ledger section (addon/UI/ViewLedger.lua) ────────────────────────────
 --

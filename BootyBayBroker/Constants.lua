@@ -8,6 +8,12 @@ BBB.ADDON_NAME = ADDON_NAME
 local GetAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or _G.GetAddOnMetadata
 BBB.version = (GetAddOnMetadata and GetAddOnMetadata(ADDON_NAME, "Version")) or "dev"
 
+-- The addon's home page: every TOC's `## X-Website:` names the same address
+-- (test_toc.lua holds them equal), and the window's footer and `/bbb website` hand it
+-- to the player. The host is the same address as it reads on screen.
+BBB.WEBSITE_URL = "https://bootybaybroker.com"
+BBB.WEBSITE_HOST = BBB.WEBSITE_URL:match("^%a+://([^/]+)") or BBB.WEBSITE_URL
+
 -- ── Locale resolution ───────────────────────────────────────────────────────
 -- Published from THIS file because it is the first entry in every TOC, and the two
 -- helpers below are the only ones a file loading before Locales\enUS.lua may use.
