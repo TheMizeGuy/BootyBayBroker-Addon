@@ -1825,11 +1825,12 @@ end
 --                       one corrupt chunk costs at 1,000 rows of a sweep.
 --   EXPORT_PACK_PAIRS — `id:unit` pairs a summary chunk: at most 10 chunks at 20,000 items.
 --
--- EVERY CELL IS AN EXACT DECIMAL INTEGER, formatted `%.0f` — never `%d`, never
--- `tostring`. `tostring` is %.14g on PUC 5.1 and LuaJIT and rounds the sixteenth digit
--- (Bridge.lua's note on the collection generation); PUC 5.1's `%d` casts through a
--- `long`, 32 bits on Windows builds, and wraps past 2^31 — and Forever copper past 2^31
--- is real. `%.0f` spells an integral double exactly up to 2^53 on every build.
+-- EVERY CELL IS AN EXACT DECIMAL INTEGER. Rows whose cells all fit a signed 32-bit
+-- integer use `%d`; wider rows use `%.0f`. PUC 5.1's `%d` casts through a `long`,
+-- 32 bits on Windows builds, so it must never see a value above 2147483647.
+-- `tostring` is %.14g on PUC 5.1 and LuaJIT and rounds the sixteenth digit
+-- (Bridge.lua's note on the collection generation). `%.0f` spells an integral
+-- double exactly up to 2^53 on every build, including Forever copper past 2^31.
 --
 -- THE PER-CELL RULE mirrors flattenExportRows, held to the grammar the readers parse
 -- (non-negative decimal integers, no sign): a cell that is not a number is 0, as the
@@ -1855,11 +1856,13 @@ do
     local EXPORT_PACK_ROWS = 1000
     local EXPORT_PACK_PAIRS = 2000
     local format, floor, concat, byte = string.format, math.floor, table.concat, string.byte
+    local valueType = type
     local ROW_FORMAT = "%.0f,%.0f,%.0f,%.0f,%.0f"
+    local INTEGER_ROW_FORMAT = "%d,%d,%d,%d,%d"
     local PAIR_FORMAT = "%.0f:%.0f"
 
     local function cell(v)
-        if type(v) ~= "number" or v ~= v or v <= 0 then return 0 end
+        if valueType(v) ~= "number" or v ~= v or v <= 0 then return 0 end
         return floor(v)
     end
 
@@ -1944,9 +1947,16 @@ do
             n = 0
         end
         function packer:add(itemId, quantity, unitBuyout, minBid, timeLeft)
+            itemId, quantity, unitBuyout, minBid, timeLeft = cell(itemId), cell(quantity),
+                cell(unitBuyout), cell(minBid), cell(timeLeft)
+            local rowFormat = ROW_FORMAT
+            if itemId <= 2147483647 and quantity <= 2147483647 and unitBuyout <= 2147483647
+                and minBid <= 2147483647 and timeLeft <= 2147483647
+            then
+                rowFormat = INTEGER_ROW_FORMAT
+            end
             n = n + 1
-            pending[n] = format(ROW_FORMAT, cell(itemId), cell(quantity), cell(unitBuyout),
-                cell(minBid), cell(timeLeft))
+            pending[n] = format(rowFormat, itemId, quantity, unitBuyout, minBid, timeLeft)
             count = count + 1
             if n == EXPORT_PACK_ROWS then close() end
         end
