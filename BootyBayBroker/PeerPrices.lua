@@ -1,67 +1,13 @@
--- PeerPrices.lua — lane B of the live lanes: auction prices from a guildmate's or a
--- groupmate's own scan, carried over addon messages, with no /reload, no desktop app
--- and no website (docs/superpowers/specs/2026-10-14-live-lanes.md § 3).
---
--- THE PROTOCOL, prefix "BBBPeer". The guild channel carries bytes only when somebody
--- wants them:
---   W|<key>|<myStamp>       on GUILD, PARTY or RAID: "I want a scan of market <key>
---                           newer than <myStamp>" (0 when this client holds none).
---                           At most once per PEER_ASK_INTERVAL_SECONDS.
---   O|<key>|<stamp>|<count> WHISPER to the asker, from a peer whose own open
---                           snapshot is newer by PEER_MIN_GAIN_SECONDS. One offer per
---                           asker per interval, and none from inside an instance,
---                           where whispers are throttled.
---   T|<key>|<stamp>         WHISPER to the chosen offerer, PEER_OFFER_WAIT_SECONDS
---                           after the ask: the newest offer, the larger count on a tie.
---   B|<key>                 WHISPER back to the taker when the offerer cannot stream
---                           now (another transfer, an instance, a moved snapshot): the
---                           taker falls through to its next-best offer at once.
---   D|<id>|<i>|<n>|<bytes>  WHISPER to the taker: the snapshot as pack v1 kind 2
---                           (Pack.encodeScan), escaped for the wire (Pack.escapeComm),
---                           cut into parts of PEER_PART_BYTES and paced at
---                           PEER_PARTS_PER_SECOND; one a second for a while after the
---                           client throttles a part, and given up after
---                           PEER_MAX_THROTTLES throttles in a row. A new part that does
---                           not arrive within PEER_PART_TIMEOUT_SECONDS, or a transfer
---                           still incomplete PEER_DEADLINE_SLACK_SECONDS past its parts'
---                           own pace, abandons it.
--- One transfer in flight per side. A late offer (a peer whose own sweep finished after
--- the ask, answering through the scan snapshot listener) opens a fresh offer window
--- while the ask is still inside its interval.
---
--- TRUST. A message counts only from a guildmate, party or raid member AT RECEIPT, never
--- from this character, and at most one transfer per sender per interval is accepted.
--- The guild half reads the client's roster cache, which the server fills only when
--- asked: the lane asks at login and before each want, and a want sent before the
--- roster arrived would find every guildmate's offer untrusted, so it waits for
--- GUILD_ROSTER_UPDATE (at most PEER_ROSTER_WAIT_SECONDS).
--- The receiver re-checks everything the offer claimed: the key is this client's market,
--- the game version is the live client's, the stamp is the one it took, in contract, not
--- ahead of the clock, inside the window and newer than anything it already holds; the
--- bytes pass Pack's own bounds and its Fletcher-32 trailer. Every refusal drops the
--- transfer whole.
---
--- QUARANTINE. What arrives lives in `db.global.peerPrices[key]`, one envelope per
--- market and at most PEER_KEEP_MARKETS of them, in the `priceSummaryPacked` shape
--- ("id:unit" pairs, comma-joined chunks). It is never written to the scan exports, the
--- standalone sweep store, a scan record or any upload lane, it never signals a
--- collector, and it is never offered onward: an offer is built from Scanner.lua's own
--- open snapshot (BBB:ScanSnapshotForPeers) and nothing else. It is a re-creatable cache
--- on SavedVarsBudget.lua's ladder.
---
--- A FOURTH SOURCE IN BRIDGE'S ARBITRATION. BBB:OpenPeerPrices() answers the map, its
--- stamp, the instant it closes and whose scan it was, mirroring Scanner.openScanPrices:
--- closed on the kill switch, the player's toggle, a key that is not the live client's,
--- a game version that is not, a stamp outside validExpiry's shape or ahead of the clock,
--- and past PEER_PRICE_WINDOW_SECONDS on every edition, WoW Forever included: a
--- stranger's reading is one instant, never the continuous feed. Bridge's GetPriceRow
--- lets a peer figure lead only when it is strictly newer than every other source that
--- holds the item. This file is the peer source's home (price_fence.lua's READER_HOMES):
--- it reads this client's own snapshot through ScanSnapshotForPeers and draws nothing.
---
--- INERT where the client cannot scan: Retail loads no Scanner.lua, so no guildmate there
--- can hold a snapshot either. Every client API is feature-detected; a client without
--- addon messages simply never opens the lane.
+-- PeerPrices.lua — lane B of the live lanes: auction prices from a guildmate's or
+-- groupmate's own scan over addon messages (prefix "BBBPeer": want W, offer O, take T,
+-- busy B, data D as pack v1 kind 2), with no /reload, desktop app or website
+-- (docs/addon-design.md decision 23 has the protocol and its pacing).
+-- Invariants: a message counts only from a guild, party or raid member at receipt, and
+-- the receiver re-checks every claim (key, game version, stamp, bounds, trailer).
+-- Received prices live in db.global.peerPrices alone: never an export, scan store, scan
+-- record or upload lane, never a collector signal, never offered onward.
+-- BBB:OpenPeerPrices is the fourth source in Bridge's arbitration, closed past
+-- PEER_PRICE_WINDOW_SECONDS on every edition; offers read only ScanSnapshotForPeers.
 local _, BBB = ...
 
 local PREFIX = "BBBPeer"
@@ -480,11 +426,9 @@ local function forgetHeld()
     held.key, held.envelope, held.map, held.at, held.from = nil, nil, nil, nil, nil
 end
 
--- Every surface that outlives a read redraws when a price source moves: the bag line
--- and the pinned item window through Bags.lua, and the open window section (Crafting
--- reads peer quotes) through Bridge's `NotifyPriceSourcesChanged`, the same notifier a
--- live delivery uses, so a finished transfer or `/bbb peers off` never leaves a
--- section showing a peer figure its source no longer draws.
+-- Every surface that outlives a read redraws when a price source moves (Bags.lua, and
+-- Bridge's NotifyPriceSourcesChanged), so no section keeps a peer figure its source no
+-- longer draws.
 local function notifySurfaces(self)
     if type(self.NotifyPriceSourcesChanged) == "function" then
         pcall(self.NotifyPriceSourcesChanged, self)

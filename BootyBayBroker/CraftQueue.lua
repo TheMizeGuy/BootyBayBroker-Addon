@@ -1,89 +1,13 @@
--- CraftQueue.lua — the crafting menu's model: what this character knows, what the
--- player queued in game, and what each recipe costs and earns. No frames and no
--- client writes; Crafting.lua is the view and CraftAdapter.lua performs the craft.
---
--- WHY IT EXISTS (owner 2026-09-25, "the crafting menu in the bbb addon UI does
--- nothing"): the section used to open on the website's task list and nothing else,
--- so a player with task sync off landed on a sentence telling them to go to the
--- desktop app. The menu now works on its own in game — the recipes this character
--- knows, a queue the player builds, the materials it needs and what they cost —
--- and a delivered plan's craft tasks still arrive as an extra source beside it
--- (docs/superpowers/specs/2026-09-25-ingame-local-first-overhaul.md).
---
--- WHY A FILE OF ITS OWN. Crafting.lua is a view of four thousand lines, and the model
--- being here keeps the price reads out of that file's source fence:
--- tests/support/price_fence.lua allows THIS file to read prices at the QUOTE tier —
--- `BBB:ItemUnitValue` (and through it `BBB:ItemPriceQuote`) and nothing under them —
--- and keeps Crafting.lua and CraftAdapter.lua off the list. The view asks this file
--- for a figure and renders what it is handed.
---
--- THE API THIS FILE PUBLISHES:
---   known recipes    BBB:CraftKnownCapture(event)   the profession-window hook
---                    BBB:CraftEnsureLive(restart?)  the paged read of the open window
---                    BBB:CraftLiveRows() / BBB:CraftLiveLine() / BBB:CraftLiveRow(key)
---                    BBB:CraftKnownRecipes(line?)   { { key, line }, ... }
---                    BBB:CraftKnownLineOf(key) / BBB:CraftKnownLines()
---                    BBB:CraftLineFamily(line)      the read family a line was walked in
---                    BBB:CraftForeignWindow()       whether the open window is not ours
---   the queue        BBB:CraftQueueLocalRows()      fresh copies, in order
---                    BBB:CraftQueueAdd(key, qty, line) / BBB:CraftQueueSet(key, qty)
---                    BBB:CraftQueueRemove(key) / BBB:CraftQueueClear()
---                    BBB:CraftQueueRecordCrafted(key, crafts)
---                    BBB:CraftQueueQty(key) / BBB:CraftQueueGeneration()
---   figures          BBB:CraftQuoteMemo()           one paint's memo
---                    BBB:CraftQuote(itemId, memo)   one item's unit figure
---                    BBB:CraftQuotesUsable(memo)    whether this paint may show any
---                    BBB:CraftRowMath(recipe, memo) cost, value, cut, profit
---                    BBB:CraftMathForRecord(record, memo) the same, for one read recipe
---                    BBB:CraftFigureText(fig)       the figure's source and age
---                    BBB:CraftCutBps()              the auction-house cut assumed
---                    BBB:CraftNoFiguresCause()      why a paint shows no figure
---   the shortfall    BBB:CraftNeeds(opts)           the queue's bill of materials
---                    BBB:CraftShopShortfall(lines)  hand what is short to a list
---
--- THE STORES, both in the per-character file (`BootyBayBrokerCharDB`), both billed in
--- Collectors.lua's LOCAL-FIRST block and never read by the helper:
---   craftQueue = { v = 1, rows = { { k = "s:123", q = 5, line = "Alchemy", at = <secs> } } }
---     PLAYER-AUTHORED: at most BBB.CRAFT_QUEUE_MAX_ROWS rows, `q` in
---     1..BBB.CRAFT_QUEUE_MAX_QTY; a write past either is refused with a sentence and
---     nothing here ever evicts a row. A crafted row counts itself down and leaves the
---     queue at zero, which is the player's own instruction finished, not an eviction.
---   craftKnown = { [<line name>] = { at = <secs>, keys = "s:1,*s:2,>Child,s:3",
---     held = true } }
---     RE-CREATABLE: at most BBB.CRAFT_KNOWN_MAX_LINES lines, each key string at most
---     BBB.CRAFT_KNOWN_MAX_CHARS; rebuilt on every profession window open, whatever
---     the professions consent says — never from another player's window, and REPLACED
---     only by a walk of a view that listed the whole line (a narrowed one only adds).
---     The string's tokens: a key; a key the walk read as cast on a target (an
---     enchant), `*s:2`; and `>Child`, which opens the keys of one Retail expansion
---     ("Khaz Algar Blacksmithing" under "Blacksmithing"), so a whole walk of that
---     expansion replaces its own keys and no other's. An older build reads the plain
---     keys and skips the rest. `held` (absent otherwise) marks a line a
---     `GetProfessions` slot has named: such a line the enumeration stops naming goes
---     at the next write, and a line no slot names (Runeforging, Poisons) is never
---     dropped for it. Capture is local (Ledger.lua's precedent: "the capture is local
---     and unconsented; only the drain is consented") and nothing here is ever
---     uploaded — Professions.lua's consented store and drain are untouched.
---
--- PRICES, AND WHAT NEVER HAPPENS TO THEM. A figure is the owner's value rule read
--- through `BBB:ItemUnitValue` (cheapest current min buyout, else the delivered market
--- value), one read per item per paint, for the reagents and products of recipes this
--- character knows — never an arbitrary item. Each figure keeps the quote it came from
--- so the view can name its source and age (`BBB:PriceAgeText`). A reagent a merchant
--- sells may be costed at the price the merchant charged this character, recorded by
--- VendorHistory.lua (`BBB:VendorPriceFor`), when that is cheaper — labelled "vendor".
--- When no market source is open (the kill switch, a lapsed window, no delivery and no
--- sweep) the paint shows NO figure at all, vendor ones included: the surface's money
--- is one layer that is on or off, so it cannot be half a sum. Nothing here saves a
--- price.
---
--- WHAT STAYS BINDING: every craft is player-confirmed through the confirm press
--- (CraftAdapter.lua); WoW Forever casts a whole batch per press, one elsewhere, until
--- the owner's in-game check IC24 records the evidence; no timer starts the next craft.
--- The one timer here paces a READ of the open profession window, one bounded window
--- per frame, exactly as the section's own walk did before it moved here.
+-- CraftQueue.lua — the crafting menu's model: the recipes this character knows, the queue
+-- the player builds in game, and what each recipe costs and earns. No frames and no client
+-- writes (Crafting.lua is the view, CraftAdapter.lua crafts). Price reads live here, at the
+-- quote tier only (`BBB:ItemUnitValue`), so the view stays off the price fence's allowlist.
+-- Stores in BootyBayBrokerCharDB, never read by the helper: `craftQueue` is
+-- player-authored (a write past a cap is refused, never evicted); `craftKnown` is
+-- re-creatable, rebuilt from walks of this character's own windows only.
+-- When no market source is open the paint shows no figure at all, vendor ones included.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 local label = BBB.LocaleLabel
 
@@ -201,13 +125,8 @@ end
 
 -- ── The queue store ─────────────────────────────────────────────────────────
 
--- A session counter every successful write bumps, for the view's memo.
-local generation = 0
-
--- The stored queue, or nil where there is none or it is not this file's shape. READ
--- DEFENSIVELY: the store comes off disk, so a row whose key, quantity or line is not
--- what this file writes is hidden — hidden, never deleted, so a newer build that
--- understands it still can.
+-- The stored queue, or nil where absent or not this file's shape. Read defensively: a row
+-- this file did not write is hidden, never deleted, so a newer build can still read it.
 local function storedQueue()
     local db = charDb(false)
     local store = db and db.craftQueue or nil
@@ -262,10 +181,6 @@ local function countReadable(store)
     return count
 end
 
-local function touched()
-    generation = generation + 1
-end
-
 -- Every public write is TOTAL: a raise inside answers as a refusal, never out of the
 -- click that called it.
 local function guarded(fn, ...)
@@ -300,11 +215,6 @@ function BBB:CraftQueueQty(key)
     return row and row.qty or 0
 end
 
---- A counter every successful queue write bumps. Session-only.
-function BBB:CraftQueueGeneration()
-    return generation
-end
-
 --- Queue `qty` crafts of the recipe `key` from the profession `line`: a new row at
 --- the end, or the existing row raised. Answers the row's new quantity, or
 --- `nil, code, sentence`.
@@ -321,7 +231,6 @@ function BBB:CraftQueueAdd(key, qty, line)
             if total > queueQtyMax() then return refuse("qty_invalid") end
             store.rows[index].q = total
             if validLine(line) then store.rows[index].line = line end
-            touched()
             armCastWatch(self)
             return total
         end
@@ -329,7 +238,6 @@ function BBB:CraftQueueAdd(key, qty, line)
         store.rows[#store.rows + 1] = {
             k = key, q = qty, line = validLine(line) and line or nil, at = now(),
         }
-        touched()
         armCastWatch(self)
         return qty
     end)
@@ -354,7 +262,6 @@ function BBB:CraftQueueSet(key, qty)
         local index = rowIndex(store, key)
         if index == nil then return refuse("not_queued") end
         store.rows[index].q = wanted
-        touched()
         return wanted
     end)
 end
@@ -368,7 +275,6 @@ function BBB:CraftQueueRemove(key)
         local index = rowIndex(store, key)
         if index == nil then return refuse("not_queued") end
         table.remove(store.rows, index)
-        touched()
         return true
     end)
 end
@@ -389,7 +295,6 @@ function BBB:CraftQueueClear()
             end
         end
         store.rows = kept
-        if removed > 0 then touched() end
         return removed
     end)
 end
@@ -411,7 +316,6 @@ function BBB:CraftQueueRecordCrafted(key, crafts)
         else
             store.rows[index].q = remaining
         end
-        touched()
         return remaining
     end)
     if not ok then return 0 end
@@ -419,18 +323,10 @@ function BBB:CraftQueueRecordCrafted(key, crafts)
 end
 
 -- ── Counting crafts the game made ───────────────────────────────────────────
---
--- A queued recipe made ANYWHERE counts down: this menu's press, the Recipes tab's
--- press, or the game's own profession window, as TSM's queue does — anywhere but the
--- task list's own press, whose craft is the task's (`planLaneCast` below). The one signal
--- all three share is the player's own `UNIT_SPELLCAST_SUCCEEDED` for the recipe's
--- spell, so that is the ONE place the queue counts a spell-keyed row — never also a
--- settlement, or one craft would count twice. It records and never acts: nothing here
--- reaches a craft call.
---
--- On a PRIVATE UNNAMED frame, registered for the player alone where the frame can say
--- so (Retail 12.x marks every other unit's payload secret), and only while the queue
--- holds a spell-keyed row: a player with an empty queue pays for no listener at all.
+-- A queued recipe made anywhere but the task list's own press counts down on the one
+-- signal every path shares, the player's `UNIT_SPELLCAST_SUCCEEDED` for its spell (never a
+-- settlement too, or one craft counts twice). It records and never acts. The private frame
+-- listens for the player alone, and only while the queue holds a spell-keyed row.
 local castFrame, castArmed = nil, false
 
 local function queuedSpell(spellId)
@@ -441,10 +337,8 @@ local function queuedSpell(spellId)
     return nil
 end
 
--- ONE LIST, TWO ORIGINS, NEVER SUMMED: a craft the task list's press made is the
--- task's (CraftAdapter.lua books it on the task), so it does not also count down the
--- player's own row for the same recipe. Feature-detected: a build without the adapter
--- has no plan press to tell apart.
+-- A craft the task list's press made is the task's (CraftAdapter.lua books it there), so
+-- it does not also count down the player's own row: one list, two origins, never summed.
 local function planLaneCast(spellId, castGUID)
     if not callable(BBB.CraftCastIsPlanLane) then return false end
     local ok, answer = pcall(BBB.CraftCastIsPlanLane, BBB, spellId, castGUID)
@@ -494,11 +388,6 @@ armCastWatch = function(_self)
     return castArmed
 end
 
---- Arm the queue's cast counter if the queue needs one. Answers whether it is armed.
-function BBB:CraftQueueWatch()
-    return armCastWatch(self)
-end
-
 -- ── The known recipes ───────────────────────────────────────────────────────
 
 local function storedKnown()
@@ -514,11 +403,10 @@ local function validChild(name)
     return validLine(name) and not name:find(",", 1, true)
 end
 
--- One stored line read into its groups (the store's header states the grammar):
--- `own`, the keys a walk of the whole line wrote; `kids`, each expansion's
--- `{ name, keys }` in stored order; `cast`, the keys a walk read as cast on a target;
--- and `all`, every key once, in order. A token outside the grammar is skipped, never
--- carried forward, and so is every key of a group whose name is not one.
+-- One stored line read into its groups. The keys string's tokens: a key; `*s:2`, a key
+-- the walk read as cast on a target; and `>Child`, which opens one Retail expansion's
+-- keys. Answers `own`, `kids` ({ name, keys }), `cast` and `all`; a token outside that
+-- grammar is skipped, never carried forward.
 local function readLine(entry)
     local line = { own = {}, kids = {}, cast = {}, all = {} }
     if type(entry) ~= "table" or type(entry.keys) ~= "string" then return line end
@@ -549,10 +437,8 @@ local function readLine(entry)
     return line
 end
 
--- ONE READING PER STORED STRING. The surfaces ask whether a key is cast on a target
--- once per row per paint, and a line's string runs to thousands of keys, so each
--- entry's reading is kept until its string changes. Weak, so a replaced entry takes
--- its reading with it; nothing a caller is handed from here may be changed.
+-- One reading per stored string, kept until the string changes: a line runs to thousands
+-- of keys and the surfaces ask per row per paint. Weak-keyed; callers must not mutate it.
 local readings = setmetatable({}, { __mode = "k" })
 
 local function parsedLine(entry)
@@ -609,10 +495,9 @@ function BBB:CraftKnownLineOf(key)
     return nil
 end
 
---- Whether this character's own walk read `key` as CAST ON A TARGET (an enchant, which
---- has a cost and nothing to sell). The client answers a Retail recipe's type only
---- while that profession's window is the loaded one, so the walk's reading is what a
---- surface asks after another window opened or a /reload. Reads only.
+--- Whether this character's own walk read `key` as cast on a target (an enchant). The
+--- client answers a Retail recipe's type only while its window is loaded, so the walk's
+--- reading is what a surface asks later.
 function BBB:CraftKnownOnTarget(key)
     if not validKey(key) then return false end
     local store = storedKnown()
@@ -623,11 +508,9 @@ function BBB:CraftKnownOnTarget(key)
     return false
 end
 
--- The profession names the client says this character HAS (`GetProfessions` and
--- `GetProfessionInfo`: MoP Classic and every modern client), as a set, or nil where
--- the enumeration is absent, raises, lists nothing, or leaves any slot unnamed. An
--- enumeration that cannot say what the character has is no evidence that it lacks
--- anything, so it removes nothing.
+-- The profession names the client says this character has (`GetProfessions`), as a set,
+-- or nil where the enumeration is absent, raises, lists nothing or leaves a slot unnamed:
+-- an enumeration that cannot say what the character has removes nothing.
 local function heldProfessions()
     local list, info = rawget(_G, "GetProfessions"), rawget(_G, "GetProfessionInfo")
     if not callable(list) or not callable(info) then return nil end
@@ -646,21 +529,11 @@ local function heldProfessions()
     return any and held or nil
 end
 
--- Record one line's keys. A walk that ran to the end with the window still showing
--- that line, over a view that listed EVERYTHING the line holds, REPLACES the line's
--- index (a recipe the character no longer has goes); any other walk ADDS to it — one
--- the player cut short by closing the window, and one over a legacy list the player
--- had narrowed (a typed search, a slot or sub-class filter, "have materials", a
--- collapsed header), because what a partial or narrowed read did not see is not
--- evidence that it is gone. `complete` is that whole verdict (`authoritative`).
---
--- `child` is the Retail expansion the walk listed, whose window shows that
--- expansion's recipes alone: the walk writes that expansion's group of the line, and
--- a whole walk of it replaces that group and no other, so a key filed on the wrong
--- line is pruned again and another expansion's recipes stay. The keys an earlier
--- build filed under the profession with no expansion cannot be told apart, so a
--- whole expansion walk replaces them too; the rest come back when their expansion's
--- window opens.
+-- Record one line's keys. A walk that ran to the end over a view listing everything the
+-- line holds (`complete`, from `authoritative`) replaces the line's index; any other walk
+-- only adds, since what a partial or narrowed read missed is not gone. `child` is the
+-- Retail expansion walked: only its group (and keys filed under no expansion, which
+-- cannot be told apart) is replaced.
 local function writeKnown(line, rows, complete, child)
     if not validLine(line) or type(rows) ~= "table" then return false end
     -- An expansion the string cannot name is filed as the line's own, and only adds.
@@ -750,15 +623,10 @@ local function writeKnown(line, rows, complete, child)
     if type(db.craftKnown) ~= "table" then db.craftKnown = {} end
     store = db.craftKnown
     local wasHeld = type(store[line]) == "table" and store[line].held == true
-    -- A PROFESSION THE CHARACTER DROPPED. Its window never opens again to replace its
-    -- line, so the Recipes tab kept offering its recipes and the queue took them. But
-    -- the enumeration names the character's PROFESSIONS, not every window that lists
-    -- recipes — a death knight's Runeforging and a rogue's Poisons have no slot, and
-    -- WoW Forever's First Aid may have none — so leaving a line out is no evidence on
-    -- its own. A line a slot has named is marked `held`, and only a marked line the
-    -- enumeration stops naming goes. Never the one just written, whose window the
-    -- character's own walk listed; where the enumeration can read and does not name
-    -- it, its mark goes instead, since that window is plainly the character's.
+    -- A dropped profession's window never opens again to replace its line, but the
+    -- enumeration names professions, not every recipe window (Runeforging, Poisons and
+    -- Forever's First Aid have no slot). So only a `held` line the enumeration stops naming
+    -- goes, never the one just written; a just-walked line it does not name loses `held`.
     local held = heldProfessions()
     local mark = wasHeld
     if held ~= nil then mark = held[line] == true end
@@ -794,31 +662,11 @@ local function writeKnown(line, rows, complete, child)
 end
 
 -- ── The live window, one bounded read per frame ─────────────────────────────
---
--- ONE walk per profession WINDOW, never per paint: the client republishes the same
--- list for as long as one window is open, and `CaptureCraftSchematics` carries its own
--- ceiling rather than one minted here. And ONE BOUNDED WINDOW PER FRAME: the walk
--- takes `PROFESSIONS_ROWS_PER_TICK` rows a read, the first in the call that asked and
--- each following one through a zero-delay timer — a READ, which is all a timer may
--- pace — and the view repaints once when the walk ends. A client with no timer
--- finishes the walk on later paints instead.
---
--- The rows are kept after the window closes, deliberately: they carry the client's
--- own recipe NAMES, which the packed stores cannot, and a view that forgot them the
--- moment the player shut the window would go back to "loading...". `epoch` names one
--- walk, so a continuation scheduled for a window the player has since left does
--- nothing. `seen` keeps every line walked this session, so a queue holding recipes of
--- two professions names both.
---
--- `family` is the read family the walk is on (modern, legacy or craft), kept per line
--- walked this session in `families`: the crafting view asks it whether a recipe's
--- line is the separate enchanting window's, which the craft lane cannot press
--- (`BBB:CraftLineFamily`). `startView`, `collapsed` and `viewUnknown` are what the
--- walk saw of a legacy list's narrowing (`authoritative` below). `child` is the
--- expansion line Retail names apart from its profession ("Dragon Isles
--- Blacksmithing" under "Blacksmithing"), whose window lists that expansion's recipes
--- alone: the index keys the PROFESSION, so a child's walk writes its own group of
--- that line (`writeKnown`), and moving to another child is another walk.
+-- One walk per profession window, never per paint, `PROFESSIONS_ROWS_PER_TICK` rows a
+-- read: the first in the asking call, the rest through zero-delay timers (a read, which is
+-- all a timer may pace). The rows outlive the window because they carry the client's
+-- recipe names; `epoch` voids a continuation for a window since left, and `seen` /
+-- `families` keep every line walked this session.
 local live = { line = nil, named = false, rows = nil, cursor = 1, done = false,
     pending = false, epoch = 0, family = nil, startView = nil, collapsed = false,
     viewUnknown = false, child = nil }
@@ -831,10 +679,8 @@ local function rowsPerRead()
     return math.floor(n)
 end
 
--- How many of the window's indexes one read accounted for: the rows it produced plus
--- the four kinds of index the walk visits and cannot turn into one. The reader
--- partitions its window that way (see `CaptureCraftSchematics`), so the next read
--- starts exactly where this one stopped.
+-- How many of the window's indexes one read accounted for (rows plus the four unproduced
+-- kinds, `CaptureCraftSchematics`'s partition), so the next read starts where this stopped.
 local function coveredRows(result)
     local skipped = type(result.skipped) == "table" and result.skipped or {}
     return (tonumber(result.read) or 0) + (tonumber(skipped.header) or 0)
@@ -842,11 +688,9 @@ local function coveredRows(result)
         + (tonumber(skipped.unreadable) or 0)
 end
 
--- The write lane addresses a legacy list by INDEX, and this walk is the only place in
--- the addon that reads the client's own list POSITIONS: the packed schematic store
--- deliberately holds none. So the seats it saw are handed to CraftAdapter.lua here
--- rather than left for a click to re-derive from row one (PR #430 finding
--- BBB-430-05). Feature-detected: a build whose adapter did not load still lists.
+-- The write lane addresses a legacy list by index, and this walk is the only reader of
+-- the client's list positions (the schematic store holds none), so the seats it saw go to
+-- CraftAdapter.lua here. Feature-detected.
 local function rememberSeats(self, rows)
     if not callable(self.CraftRememberIndex) then return 0 end
     local seeded = 0
@@ -875,19 +719,11 @@ local function openLine(self)
 end
 
 -- ── What a walk was a view of ──────────────────────────────────────────────
---
--- The legacy list (`GetNumTradeSkills` / `GetTradeSkillInfo`) is the FILTERED and
--- COLLAPSED list the player is looking at: a typed search, a slot or sub-class
--- filter, "have materials" or a collapsed header each hide recipes the character
--- knows. So a legacy walk may REPLACE a line's index only when the client positively
--- says nothing narrowed it — the filter reads Professions.lua samples for its own
--- store (`BBB:ProfessionsLegacyViewSample`), unchanged from the walk's first read to
--- its last, and no collapsed header anywhere in the list. An unreadable read of any
--- of that makes the view unknown, and an unknown view only adds. The modern
--- enumeration (`GetAllRecipeIDs`) ignores every filter, so a modern walk is whole —
--- of the line, or of the Retail expansion child it lists (`child`).
--- The separate Craft API publishes no filter read at all, so a craft-window walk only
--- ever adds — Professions.lua's own `viewFor` rule for each of the three.
+-- The legacy list is the filtered, collapsed list the player sees, so a legacy walk
+-- replaces a line's index only when the filter reads (`BBB:ProfessionsLegacyViewSample`)
+-- stayed unnarrowed from first read to last and no header was collapsed; unknown only
+-- adds. A modern walk (`GetAllRecipeIDs`, filter-blind) is whole; a craft-window walk
+-- only adds (Professions.lua's `viewFor` rule).
 local function legacyView(self)
     if not callable(self.ProfessionsLegacyViewSample) then return nil end
     local ok, sample = pcall(self.ProfessionsLegacyViewSample, self)
@@ -905,10 +741,8 @@ local function authoritative(self)
     return first.key == last.key
 end
 
--- The indexes one legacy read covered and produced no row for are headers (or
--- unreadable ones): each is asked whether it is expanded, which is the one narrowing
--- the filter reads cannot see. Only those indexes, so the cost is the headers a list
--- carries rather than a second walk of it.
+-- The indexes one legacy read covered without a row are headers (or unreadable); each is
+-- asked whether it is expanded, the one narrowing the filter reads cannot see.
 local function noteCollapsed(first, covered, rows)
     local produced = {}
     for index = 1, #rows do
@@ -984,12 +818,9 @@ continueLive = function(self)
     local scheduled = pcall(after, 0, function()
         if live.epoch ~= epoch then return end
         live.pending = false
-        -- A LATER FRAME MAY SHOW ANOTHER WINDOW. WoW Forever fires no event when the
-        -- player clicks another profession, so a read here took whatever list was
-        -- open and filed the new line's recipes under the one this walk is on. Where
-        -- the window no longer names that line, the walk ends on the rows it read,
-        -- which only ADD (`finishWalk` asks the same question), and the next ask walks
-        -- the window that is open — Professions.lua's sweep stops the same way.
+        -- WoW Forever fires no event when the player clicks another profession: where the
+        -- window no longer names this walk's line, the walk ends on what it read (which
+        -- only adds) and the next ask walks the open window.
         local name, child = openLine(self)
         if name ~= (live.named and live.line or nil) or child ~= live.child then
             live.done = true
@@ -1007,21 +838,14 @@ end
 --- the line the walk is on, which survive the window closing.
 function BBB:CraftEnsureLive(restart)
     if not callable(self.CraftReadFamily) then return live.rows end
-    -- ANOTHER PLAYER'S BOOK IS NOT THIS CHARACTER'S. A linked profession, a guild's
-    -- view or an order window lists recipes this character may not know, so it is
-    -- never walked: no index write, no live rows, and the last own window's reading
-    -- stands.
+    -- Another player's book (linked, guild or order window) is never walked, and the
+    -- last own window's reading stands.
     if self:CraftForeignWindow() then return live.rows end
     local ok, family = pcall(self.CraftReadFamily, self)
     if not ok or family == nil or family == "none" then return live.rows end
-    -- The separate Craft window serves Enchanting AND a hunter's Beast Training, and
-    -- only the first is a recipe book: Blizzard's own CraftUI asks
-    -- `CraftIsEnchanting()` before it draws a material list, and Professions.lua and
-    -- CraftSchematics.lua's one-recipe read refuse the other window the same way.
-    -- Walked, the pet's abilities were listed on the Recipes tab and could be queued.
-    -- FAIL CLOSED: a client that does not answer has not said this is Enchanting. A
-    -- window that positively says it is not heals the line an earlier build indexed
-    -- off it, as Professions.lua's heal drops the upload's.
+    -- The Craft window serves Enchanting and Beast Training; only the first is a recipe
+    -- book (`CraftIsEnchanting()`, failing closed). A window that positively says it is
+    -- not heals the line an earlier build indexed off it.
     local name, child = openLine(self)
     if family == "craft" then
         local answered, enchanting = BBB.ClientCallAll(rawget(_G, "CraftIsEnchanting"))
@@ -1031,11 +855,8 @@ function BBB:CraftEnsureLive(restart)
             return live.rows
         end
     end
-    -- Keyed by the OPEN LINE, so switching from Alchemy to Tailoring re-reads and
-    -- scrolling the same window does not; so is moving to another expansion of one
-    -- profession, which Retail's expansion menu does with a list update alone. A
-    -- client that answers a live family and no line name still gets one walk, keyed
-    -- by the family, and records no index.
+    -- Keyed by the open line, so switching profession or expansion re-reads and scrolling
+    -- does not; a client that answers a family and no line name gets one walk, no index.
     local line = name or family
     if restart or live.line ~= line or live.child ~= child then
         live.line, live.named, live.rows, live.child = line, name ~= nil, {}, child
@@ -1070,11 +891,8 @@ function BBB:CraftLineFamily(line)
     return families[line]
 end
 
--- The predicates that say the open window is not this character's own book: another
--- player's linked profession, the guild's view, and a crafting-order (NPC) window.
--- Each feature-detected in both spellings — the modern namespace's and the older
--- globals — and read through the client-call guard. A 1 counts as yes, the older
--- clients' spelling of true.
+-- The predicates that say the open window is not this character's own book (linked,
+-- guild, crafting-order), each in the modern and the older spelling; 1 counts as yes.
 local FOREIGN_READS = {
     { space = "C_TradeSkillUI", name = "IsTradeSkillLinked" },
     { space = "C_TradeSkillUI", name = "IsTradeSkillGuild" },
@@ -1112,13 +930,9 @@ function BBB:CraftForeignWindow()
     return self:CraftForeignRead() ~= nil
 end
 
--- THE LAST REFUSED CAPTURE, for the session. The menu's recipe index fills only from
--- a walk of the player's OWN window, so a predicate above misfiring on a client this
--- code has not been checked on (WoW Forever's own book) would leave the Crafting menu
--- empty with nothing to say why. The refusal is kept here — which predicate said
--- "not yours", on which line and family, how many rows the live walk held, and who
--- asked (a window event or the overlay's nudge) — for `/bbb probe`'s craftread block
--- and the menu's empty state; a capture that goes ahead clears it.
+-- The last refused capture this session (predicate, line, family, live row count, asker),
+-- for `/bbb probe`'s craftread block and the menu's empty state: a misfiring predicate
+-- would otherwise leave the menu empty with no reason. A capture that goes ahead clears it.
 local refusal = nil
 
 --- Record that a capture of the open window was refused because `read` (a
@@ -1166,11 +980,9 @@ function BBB:CraftLiveRow(key)
     return nil
 end
 
---- The profession-window hook (Professions.lua's panel listener calls it on every
---- window edge, whatever the professions consent says). A window OPENING starts a
---- fresh walk; a list update starts one only where the line changed or the last walk
---- found nothing yet (the modern list is empty until the client has loaded it); a
---- close keeps what was read.
+--- The profession-window hook (Professions.lua's panel listener, whatever the consent):
+--- an open starts a fresh walk; a list update only where the line changed or the last
+--- walk found nothing yet; a close keeps what was read.
 function BBB:CraftKnownCapture(event)
     if event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then return false end
     armCastWatch(self)
@@ -1189,14 +1001,9 @@ function BBB:CraftKnownCapture(event)
 end
 
 -- ── Figures ─────────────────────────────────────────────────────────────────
---
--- ONE RESOLUTION PER ITEM PER PAINT. A memo is made at the top of a paint and handed
--- to every figure the paint takes, so a reagent five recipes share is read once, and
--- the paint's figures are consistent: if a source that was open at the first read (a
--- delivery, the player's own sweep or a guildmate's scan) has closed by a later one (a
--- window lapsing mid-paint), the memo is BROKEN and the paint shows no figure at all —
--- the Bags.lua rule, because a total mixing two sources is wrong about no single item
--- and wrong in sum.
+-- One resolution per item per paint through one memo; if a source open at the first read
+-- has closed by a later one the memo breaks and the paint shows no figure at all (the
+-- Bags.lua rule: a total mixing two sources is wrong in sum).
 
 --- A fresh memo for one paint.
 function BBB:CraftQuoteMemo()
@@ -1279,11 +1086,9 @@ function BBB:CraftQuote(itemId, memo, vendor)
     return market
 end
 
---- Why a paint shows no figure, as one word, so the view can say what is true and what
---- to do in game: `off` (the addon's own price switch), `no_pool` (this realm has no
---- market prices at all — plain Era, Hardcore), `no_scan` (priced only by what arrives
---- — Retail, where the scanner never loads) or `scan` (a client whose own auction-house
---- scan prices it, with no window open yet or one that has lapsed). Reads no price.
+--- Why a paint shows no figure: `off` (the addon's price switch), `no_pool` (no market
+--- prices here: plain Era, Hardcore), `no_scan` (priced only by delivery: Retail) or
+--- `scan` (an own scan would price it; no window open yet or one lapsed). Reads no price.
 function BBB:CraftNoFiguresCause()
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return "off" end
     if callable(self.HasPricePool) then
@@ -1303,14 +1108,9 @@ function BBB:CraftQuotesUsable(memo)
     return memo.open ~= nil and not memo.broken
 end
 
---- The source-and-age words for a figure, in the tooltip's own vocabulary
---- (`BBB:PriceAgeText`), or the merchant's for a vendor price. nil where nothing can
---- be stated.
----
---- `still` (true) is for a surface that paints the words once and never ticks them —
---- the crafting menu's panes: WoW Forever's continuous age then counts minutes ("last
---- scanned 16 m ago"), never a frozen "16 m 0 s". The profession-window overlay ticks
---- its block once a second and passes nothing.
+--- The source-and-age words for a figure (`BBB:PriceAgeText`, or the merchant's), or nil.
+--- `still` is for a surface that never ticks its words: Forever's continuous age then
+--- counts minutes rather than freezing at "16 m 0 s".
 function BBB:CraftFigureText(figure, still)
     if type(figure) ~= "table" then return nil end
     if figure.basis == "vendor" then
@@ -1371,14 +1171,10 @@ local function slotFigure(self, memo, reagent)
     return best, bestId
 end
 
---- One recipe's money, in integer copper, for ONE craft:
----   recipe = { reagents = { { itemId, qty, alternatives?, optional? } },
----              outputItemId?, outputQty? }
---- answers `{ cost, missing, parts, value, valueFigure, outputQty, cut, cutBps,
---- profit, noOutput }`. Any unpriced REQUIRED reagent leaves `cost` nil and names the
---- item in `missing` — never counted as zero. An optional slot is not a cost. A recipe
---- with no product (an enchant) has a cost and no value, and so no profit. The cut
---- rounds down.
+--- One recipe's money in integer copper for one craft: `recipe` = { reagents = { { itemId,
+--- qty, alternatives?, optional? } }, outputItemId?, outputQty? }. An unpriced required
+--- reagent leaves `cost` nil and names it in `missing`, never zero; an enchant has a cost
+--- and no value. The cut rounds down.
 function BBB:CraftRowMath(recipe, memo)
     local out = { parts = {}, cutBps = self:CraftCutBps() }
     if type(recipe) ~= "table" then return out end
@@ -1421,14 +1217,9 @@ function BBB:CraftRowMath(recipe, memo)
     return out
 end
 
---- One recipe RECORD (CraftSchematics.lua's `BBB:CraftReadRecipe`, the Blizzard
---- window overlay's read) as `CraftRowMath`'s input, and its money for ONE craft:
---- answers `math, input`, or nil where the record takes no figure at all — absent,
---- not known to be learnt, or not a craft from a material list (`produces` "none").
---- The math is `CraftRowMath`'s own table plus `produces` and `readable` from the
---- record. Only an "item" record carries its product into the input: an enchant
---- ("target") and a product the client did not name ("unknown") are costed and
---- never valued, so neither can show a profit it does not have.
+--- One recipe record (`BBB:CraftReadRecipe`) as `CraftRowMath` input and its money for one
+--- craft: `math, input`, or nil where the record takes no figure (absent, not learnt, or
+--- `produces` "none"). Only an "item" record is valued; "target" and "unknown" are costed.
 function BBB:CraftMathForRecord(record, memo)
     if type(record) ~= "table" or record.learned ~= true then return nil end
     if record.produces == "none" then return nil end
@@ -1441,10 +1232,8 @@ function BBB:CraftMathForRecord(record, memo)
             reagents[index] = {}
         end
     end
-    -- A list the reader said is NOT whole (a ninth required slot past the reagent
-    -- cap, a slot it could not read) is never a sum, however readable the entries it
-    -- did keep: one empty slot makes `CraftRowMath` leave the cost, and so the
-    -- profit, unset — the rule an unreadable legacy list already falls under.
+    -- A list the reader said is not whole is never a sum: one empty slot leaves the cost,
+    -- and so the profit, unset.
     if record.readable == false then reagents[#reagents + 1] = {} end
     -- A product whose made count the client did not give is costed and never valued:
     -- CraftRowMath would take one, and a multi-output recipe valued as one item shows
@@ -1464,16 +1253,10 @@ end
 
 -- ── The queue's bill of materials ───────────────────────────────────────────
 
---- What the whole queue needs, item by item, against what the player holds:
----   opts = { rows = { { recipe = <as CraftRowMath>, crafts = n } },
----            carried = <BBB:CraftCarried() reading>,
----            stored = { [itemId] = { bank = n, alts = n } },
----            memo = <a CraftQuoteMemo> }
---- answers `{ lines = { { itemId, pricedId, need, bags, bank, alts, short, figure,
---- shortCost } },
---- total, unpriced, short }`. A quality slot's other tiers count toward what the
---- player HAS; the line is named by the slot's own item. `short` is what the player
---- holds nowhere on the account — what a shopping list should buy.
+--- What the whole queue needs, item by item, against what the player holds. `opts`:
+--- rows ({ recipe, crafts }), carried (`BBB:CraftCarried()`), stored ([itemId] = { bank,
+--- alts }), memo. A quality slot's other tiers count as held; `short` is what the account
+--- holds nowhere, what a shopping list should buy.
 function BBB:CraftNeeds(opts)
     opts = type(opts) == "table" and opts or {}
     local memo = type(opts.memo) == "table" and opts.memo or self:CraftQuoteMemo()
@@ -1550,11 +1333,9 @@ function BBB:CraftShopListName()
 end
 
 --- Put what is short on the crafting menu's own shopping list (ShoppingLists.lua),
---- creating it when there is none. `lines` is `{ { itemId, short } }`. Only what the
---- list does not already hold is added, so a second press after nothing was bought
---- adds nothing rather than doubling the list. ALL OR NOTHING, the list API's own
---- rule. Answers the list id and how many items were added (0 when the list already
---- covered it), or `nil, code, sentence`.
+--- creating it when absent. `lines`: `{ { itemId, short } }`. Only what the list does not
+--- already hold is added, all or nothing. Answers the list id and the count added, or
+--- `nil, code, sentence`.
 function BBB:CraftShopShortfall(lines)
     if not callable(self.ShoppingLocalAddItems) then return nil, "no_lists" end
     local name = self:CraftShopListName()

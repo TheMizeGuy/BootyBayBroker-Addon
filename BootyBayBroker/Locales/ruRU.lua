@@ -10,12 +10,8 @@
 -- changing a value here. addon/tests/test_locale_translations.lua holds this file to
 -- that one: every key translated and none added, and per value the same format
 -- sequence, escapes, slash commands, brand names and leading whitespace.
---
--- The five `-- ── overhaul: … ──` markers near the end are the one comment among the
--- values: the in-game overhaul's Wave 1 lanes (2026-09-25) each add their keys inside
--- their own block, the same block the key has in enUS.lua.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 -- BBB.ClientCall answers nil for a GetLocale that is missing, replaced or raising,
 -- and nil is not "ruRU": such a client keeps English rather than raising here.
@@ -445,6 +441,7 @@ L["CMD_OWNED_COUNT_UNREADABLE"] = "Не удалось прочитать, ск�
 L["CMD_NAMES_LOCALE_CAP"] = "Названия предметов уже проиндексированы на %d языках. Больше настольное приложение не читает; названия для %s не записываются."
 L["CMD_AH_MODERN_CUE"] = ". /bbb status покажет, что здесь все еще собирается."
 L["CMD_FAULT_REPORT"] = " — пожалуйста, сообщите об этом на bootybaybroker.com."
+L["CMD_FAULT_UNNAMED"] = "Безымянная ошибка"
 L["CMD_FAULT_APPDATA"] = "Не удалось прочитать AppData %s (сообщается один раз): %s"
 L["CMD_FAULT_OWNER_READ"] = "Не удалось прочитать список ваших лотов (сообщается один раз): %s"
 L["CMD_FAULT_LISTENER"] = "обработчик события %s (%s) дал сбой: %s"
@@ -515,16 +512,9 @@ L["UI_REASON_STEPPER_AT_MIN"] = "Меньше нельзя."
 L["UI_REASON_STEPPER_AT_MAX"] = "Больше нельзя."
 L["UI_SEARCH_PLACEHOLDER"] = "Поиск или Shift+щелчок по ссылке на предмет"
 L["UI_SEARCH_PLACEHOLDER_SHORT"] = "Поиск"
-L["UI_FILTER_ALL"] = "Все"
-L["UI_FILTER_KIND"] = "Тип"
-L["UI_FILTER_WHO"] = "Кто"
-L["UI_FILTER_RANGE_7D"] = "7 дней"
-L["UI_FILTER_RANGE_30D"] = "30 дней"
-L["UI_FILTER_RANGE_ALL"] = "Всё"
 L["UI_STATE_TIMED_OUT"] = "Ответа не было слишком долго, поэтому модификация перестала ждать."
 L["UI_STATE_TIMED_OUT_TITLE"] = "Ответ не пришёл вовремя"
 L["UI_STATE_TIMED_OUT_NEXT"] = "Закройте и откройте снова, чтобы попробовать ещё раз."
-L["UI_CHART_COMPRESSION"] = "%s (точек на пиксель: %d)"
 L["UI_STATUS_READY"] = "Готово"
 L["UI_STATUS_QUEUED"] = "В очереди"
 L["UI_STATUS_WAITING"] = "Ожидание"
@@ -551,7 +541,6 @@ L["UI_CONFIRM_STALE"] = "обновите список и нажмите сно�
 L["UI_CONFIRM_NO_REVALIDATE"] = "у этого действия нет способа перепроверки, поэтому оно недоступно."
 L["UI_CONFIRM_NO_MECHANISM"] = "для этого действия не указано, как его подтверждать, поэтому оно недоступно."
 L["UI_CONFIRM_NO_PERFORM"] = "это действие не указывает, какой вызов выполнить, поэтому оно недоступно."
-L["UI_CONFIRM_NO_SECURE"] = "это действие не указывает защищенную кнопку, которой передать ваше нажатие, поэтому оно недоступно."
 L["UI_CONFIRM_NO_GUIDED"] = "у этого действия нет инструкций для вас, поэтому оно недоступно."
 L["UI_CONFIRM_TRY_BUTTON"] = "Использовать кнопку модификации"
 L["UI_CONFIRM_TRY_ENABLE"] = "Включить «%s»"
@@ -559,8 +548,6 @@ L["UI_CONFIRM_TRY_WARNING"] = "Игра может ответить сообще
 L["UI_CONFIRM_TASK_HELD"] = "в другой копии этого списка эта задача уже подготовлена."
 L["UI_CONFIRM_UNKNOWN_LATCH"] = "Игра так и не сообщила, прошло ли это действие. Проверьте сумки и почту, прежде чем пробовать снова."
 L["UI_CONFIRM_DISARMED"] = "что-то изменилось, поэтому действие сброшено."
-L["UI_CONFIRM_ARM_EXPIRED"] = "это действие ждало слишком долго и было сброшено."
-L["UI_CONFIRM_ARM_COMBAT"] = "игра не дает подготовить это действие в бою."
 L["UI_DIFF_TITLE"] = "Что-то изменилось"
 L["UI_DIFF_REVIEW"] = "Проверить новые цифры"
 L["UI_DIFF_NEXT_LISTING"] = "Показать следующий лот"
@@ -871,7 +858,6 @@ L["AHC_NOT_READY_THROTTLED"] = "аукцион ограничивает запр
 L["AHC_NOT_READY_GENERATION"] = "модификация не может определить тип аукциона в этом клиенте"
 L["AHC_NOT_READY_DISABLED"] = "действия на аукционе отключены"
 L["AHC_NOT_READY_UNSUPPORTED"] = "этот клиент не поддерживает действия на аукционе"
-L["AHC_WAITING_FOREIGN"] = "ожидание: идет поиск (ваш или другой модификации)"
 L["AH_SEARCH_ITEM_INFO_UNAVAILABLE"] = "игра еще не загрузила этот предмет; попробуйте чуть позже"
 L["AH_SEARCH_ITEM_KEY_AMBIGUOUS"] = "поиск не различает варианты этого предмета; воспользуйтесь окном аукциона"
 L["AH_SEARCH_SHAPE_UNVERIFIED"] = "ответ аукциона незнаком этой модификации; воспользуйтесь встроенным поиском аукциона"
@@ -922,7 +908,6 @@ L["AH_POST_OUTCOME_UNKNOWN"] = "выставление не удалось по�
 L["AH_POST_DIFF_SHORTFALL"] = "выставить %d вместо %d"
 L["AH_POST_DIFF_PRICE_MOVED"] = "цена изменилась: %s за шт."
 L["AH_POST_DIFF_CAP_REDUCED"] = "ваш лимит выставления позволяет еще %d"
-L["AH_POST_SEARCHES_LEFT"] = "осталось поисков за посещение: %d"
 L["AH_POST_ROW_WRONG_REALM"] = "это выставление относится к другому игровому миру или фракции"
 L["AH_POST_ROW_SCHEMA_UNSUPPORTED"] = "этот список задач новее модификации; обновите модификацию"
 L["AH_POST_ROW_REVALIDATION_DIFF"] = "что-то изменилось; сверьте разницу перед выставлением"
@@ -936,12 +921,6 @@ L["AHCANCEL_OWNED_UNREADABLE"] = "не удалось прочитать спи�
 L["AHCANCEL_NO_ITEMS"] = "ни одного вашего лота нет в списке предметов этой задачи"
 L["AHCANCEL_BUDGET_SPENT"] = "поиски за это посещение исчерпаны; закройте и снова откройте аукцион, чтобы просканировать остальное"
 L["AHCANCEL_VISIT_QUERY"] = "аукцион еще присылает ваши лоты"
-L["AHCANCEL_VERDICT_PROPOSE"] = "цену перебили"
-L["AHCANCEL_VERDICT_TOP"] = "на первом месте"
-L["AHCANCEL_VERDICT_THRESHOLD"] = "перебили меньше, чем на ваш порог"
-L["AHCANCEL_VERDICT_ABOVE_MIN"] = "не ниже вашей минимальной цены"
-L["AHCANCEL_VERDICT_NOT_EXPIRING"] = "срок еще не истекает"
-L["AHCANCEL_VERDICT_UNAVAILABLE"] = "этот лот не удалось проверить"
 L["AHCANCEL_RESCAN_REQUIRED"] = "после отмены того лота список ваших лотов сдвинулся; просканируйте остальные заново"
 L["AH_CANCEL_BLOCK_ADAPTER_DISABLED"] = "отмена отключена"
 L["AH_CANCEL_BLOCK_ADAPTER_UNSUPPORTED"] = "игра не позволяет модификации отменять лоты; отмените этот лот в окне аукциона"
@@ -1613,7 +1592,7 @@ L["UI_DASH_SYNC_PLAN_PLAIN"] = "Список задач активен"
 L["DESTROY_VALUE_UNKNOWN"] = "неизвестно"
 L["DESTROY_CONFIRM_VALUE"] = "эта стопка стоит %s; ожидаемая выгода — %s"
 L["DESTROY_PROGRESS"] = "уничтожено: %d из %d"
-L["DESTROY_COMBINE_STACKS"] = "объедините стопки: есть %d из %d, нужных для одного раза"
+L["DESTROY_COMBINE_STACKS"] = "в самой большой стопке %d из %d, нужных для одного раза; сначала объедините стопки."
 L["DESTROY_GUIDED_PLAIN"] = "сделайте это сами из сумок; список проверит, что это произошло."
 L["DESTROY_GUIDED_SLOT"] = "примените «%s» сами и выберите сумку %d, ячейку %d; список проверит, что это произошло."
 L["DESTROY_CAST_FIRST"] = "сначала примените «%s»"
@@ -1633,7 +1612,7 @@ L["DESTROY_REFUSAL_NO_PENDING_CAST"] = "сначала примените зак
 L["DESTROY_REFUSAL_SPELL_UNKNOWN"] = "этот персонаж не знает этого заклинания."
 L["DESTROY_REFUSAL_ITEM_ABSENT"] = "этот предмет не там, где его ожидало уничтожение."
 L["DESTROY_REFUSAL_VARIANT_MISMATCH"] = "в этой ячейке больше нет предмета, указанного для уничтожения."
-L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "стопка слишком мала для одного раза; сначала объедините стопки."
+L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "этого предмета недостаточно для одного раза."
 L["DESTROY_REFUSAL_LOCALLY_IGNORED"] = "вы попросили модификацию пропускать этот предмет."
 L["DESTROY_REFUSAL_NEGATIVE_MARGIN"] = "по вашему списку задач это принесет убыток; действие не будет предложено."
 L["DESTROY_REFUSAL_DESTROY_IN_FLIGHT"] = "предыдущее еще не завершилось; дождитесь, пока сумки обновятся."
@@ -1702,9 +1681,6 @@ L["UI_MONEY_INPUT_INVALID"] = "Это поле не может прочитат�
 L["UI_ITEM_DROP_PLACEHOLDER"] = "Shift+щелчок или перетащите сюда предмет"
 L["SV_DROPPED_CACHE"] = "1 кэш меню"
 L["SV_DROPPED_CACHES"] = "кэши меню (%d)"
-
-
--- ── overhaul: shopping ──
 L["SHOP_BUY_LINE_DONE"] = "Всё по этой строке куплено. Увеличьте количество или нажмите «Сбросить купленное»."
 L["SHOP_BUY_LINE_REMOVED"] = "этого предмета больше нет в вашем списке, поэтому ничего не куплено"
 L["SHOP_BUY_LINE_CHANGED"] = "вы изменили эту строку; проверьте новые значения и нажмите ещё раз"
@@ -1775,9 +1751,6 @@ L["SHOP_FUNDS_SHORT_TITLE"] = "Недостаточно золота"
 L["SHOP_CAP_TOTAL_LABEL"] = "Макс. итого"
 L["SHOP_OVER_CEILING"] = "ни один лот не укладывается в %s, заданные на всю покупку"
 L["SHOP_OVER_CEILING_SAMPLE"] = "ни один из проверенных пока лотов не укладывается в %s, заданные на всю покупку"
-
-
--- ── overhaul: auctioning ──
 L["AUC_PANE_POST_BAGS"] = "Выставить из сумок"
 L["AUC_STATE_BAGS_EMPTY"] = "В ваших сумках нечего выставить на аукцион. Возьмите с собой что-нибудь на продажу, и оно появится здесь."
 L["AUC_STATE_CHOOSE"] = "выберите предмет, чтобы оценить и выставить его, или оцените все."
@@ -1852,9 +1825,6 @@ L["AUC_SETTINGS_NOTE"] = "Как выставляются ваши предме�
 L["AUC_SKIP_FIGURES"] = "самый дешевый лот %s · ваша минимальная цена %s"
 L["AUC_SKIP_FIGURES_AGED"] = "самый дешевый лот %s · %s · ваша минимальная цена %s"
 L["AUC_STATE_BELOW_FLOOR"] = "Лоты дешевле вашей минимальной цены. Возьмите ее или введите цену, чтобы выставить все равно."
-
-
--- ── overhaul: crafting ──
 L["CRAFT_TAB_RECIPES"] = "Рецепты"
 L["CRAFT_COL_PROFIT"] = "Прибыль"
 L["CRAFT_COL_COST"] = "Затраты"
@@ -1951,9 +1921,6 @@ L["CRAFT_OVERLAY_NO_PRICES_OFF"] = "Цены отключены в модифи�
 L["CRAFT_OVERLAY_NO_PRICES_NO_POOL"] = "В этом игровом мире нет рыночных цен."
 L["CRAFT_OVERLAY_NO_PRICES_NO_SCAN"] = "Рыночных цен пока нет."
 L["CRAFT_OVERLAY_CHEAPEST_TIER"] = "Стоимость считается по самому дешёвому качеству каждого материала."
-
-
--- ── overhaul: logistics ──
 L["VENDOR_ITEM_FALLBACK"] = "Предмет %d"
 L["VENDOR_WARN_SOLD"] = "Вы продали %s за %s; на аукционе это сейчас стоит %s. Выкупите это на вкладке «Выкуп» у торговца."
 L["VENDOR_WARN_BEFORE"] = "%s: торговец платит %s, аукцион сейчас — %s. Лучше продайте на аукционе."
@@ -2114,9 +2081,6 @@ L["LOGISTICS_WAREHOUSE_READY"] = "Готово перемещений: %d. На�
 L["LOGISTICS_WAREHOUSE_RUNNING"] = "Переместить всё проходит этот список. Стоп завершит его после текущей стопки."
 L["LOGISTICS_NOTE_COVERED_ONE"] = "Перемещений из списка задач, отданных вашему правилу для этого предмета: %d."
 L["LOGISTICS_NOTE_COVERED_MANY"] = "Перемещений из списка задач, отданных вашим правилам для этих предметов: %d."
-
-
--- ── overhaul: dashboard ──
 L["UI_DASH_SCOPE_ALL"] = "Все персонажи"
 L["UI_DASH_GOLD"] = "Золото"
 L["UI_DASH_KPI_CHANGE"] = "Изменение"
@@ -2128,6 +2092,7 @@ L["UI_DASH_KPI_SINCE"] = "%s с %s"
 L["UI_DASH_KPI_SINCE_PLAIN"] = "с %s"
 L["UI_DASH_DECIMAL_MARK"] = ","
 L["UI_DASH_KPI_NO_HISTORY"] = "Истории пока нет"
+L["UI_DASH_KPI_PAST_HORIZON"] = "Баланс старше %d дн."
 L["UI_DASH_KPI_TRADES"] = "продано: %d · куплено: %d"
 L["UI_DASH_KPI_UNPRICED"] = "без цены: %d"
 L["UI_DASH_KPI_MAIL"] = "в т. ч. %s на почте"
@@ -2142,6 +2107,8 @@ L["UI_DASH_PART_BANK"] = "Банк"
 L["UI_DASH_PART_AUCTIONS"] = "Аукцион"
 L["UI_DASH_PART_MAIL"] = "Почтовый ящик"
 L["UI_DASH_GOLD_NONE"] = "История вашего золота начнётся, когда золото изменится в первый раз."
+L["UI_DASH_GOLD_CARRY"] = "График учитывает последний баланс персонажа не дольше %d дн. (перенесено: %d, исключено: %d)."
+L["UI_DASH_GOLD_PAST_HORIZON"] = "График не учитывает балансы старше %d дн."
 L["UI_DASH_FLOW_TITLE"] = "Продажи и покупки"
 L["UI_DASH_FLOW_NONE"] = "За этот период продаж и покупок нет."
 L["UI_DASH_SOLD"] = "Продано"

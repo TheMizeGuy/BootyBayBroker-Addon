@@ -1,73 +1,14 @@
--- CraftAdapter.lua — the craft family's write half, on every flavor.
---
--- ── WHAT THIS FILE IS, AND WHAT IT REFUSES TO BE ────────────────────────────
---
--- `Crafting.lua` reads the plan and renders the queue; this file performs the ONE
--- protected call a player's own click authorises, and nothing else. The division is
--- the same one `Logistics.lua`/`MoveAdapter.lua` already draw, and it is what keeps
--- "which recipe is offered" and "what happens when the button is pressed" two
--- separately reviewable questions.
---
--- ── FOUR PROPERTIES THIS FILE EXISTS TO HOLD ────────────────────────────────
---
--- 1. FOURTEEN STOP CONDITIONS, ALL OF THEM INSIDE THE CLICK. A hardware event does
---    not survive a yield, so no condition may await an event, a `C_Timer` or a
---    `TRADE_SKILL_LIST_UPDATE` round trip. Every one of them is a STOP that shows a
---    difference rather than a substitution: a recipe whose index moved is refused,
---    never re-aimed, because "we crafted the row next to the one you clicked" is the
---    single worst outcome this family has.
---
--- 2. TWO FAMILY VERDICTS, NEVER ONE. The READ verdict is `CraftSchematics.lua`'s
---    (`BBB:CraftReadFamily`, liveness rather than symbol presence); the WRITE verdict
---    is this file's and is decided by CALLABILITY in its own order. The capability
---    matrix records `CraftRecipe` as having moved from `DoTradeSkill` in 7.0.3 while
---    MoP Classic's row badges `DoTradeSkill` with `C_TradeSkillUI` presence UNKNOWN:
---    the plausible 5.x reality is live modern reads with `DoTradeSkill` as the
---    working write, and one verdict would make every MoP craft fail at the call with
---    no fallback.
---
--- 3. ONE CONFIRMATION, ONE BATCH, AND NOTHING CHAINS. `casts` is
---    `math.min(BBB.CRAFT_MAX_CASTS_PER_CONFIRM, remaining)` — `math.min` rather than
---    `min(1, remaining)`, which evaluates to ZERO when nothing remains and no client
---    documents what a zero-cast call means. Condition 14 refuses `remaining < 1`
---    before that can arise. After the batch the NEXT craft needs the next click: no
---    timer, event handler or `OnUpdate` path in this file reaches the call. The
---    button re-enables only over an outcome somebody SAW — each batch keeps what it
---    settled on (`BBB:CraftBatchOutcome`), and the crafting section holds a row whose
---    batch ended `unknown` until the player says they checked.
---
--- 4. AN UNOBSERVED BATCH MINTS NOTHING. `craft_observed` is a COST-BASIS row on the
---    player's own books, so it is emitted once per OBSERVED batch and never for one
---    the client did not report — `action_result_observed{result:'unknown'}` already
---    records that something happened whose outcome we could not read, and a lot
---    minted on an unobserved craft is worse than a missing one. `client_refused` is
---    emitted only where a correlated `ADDON_ACTION_*` fired or the call itself
---    raised: a craft completing at t = 5.2 s is SLOW, not refused.
---
--- ── TAINT DISCIPLINE ────────────────────────────────────────────────────────
---
--- The capability matrix leaves `CraftRecipe`'s protection class open — no `#hwevent`
--- and no `#noscript` tag, only "requires untainted execution conditions" — while
--- recording that addon code starts inherently tainted and that taint survives to the
--- next reload. Calling from an `OnClick` addresses the hardware-event dimension
--- ONLY, so this file also never writes to, insecurely hooks, or reads through
--- Blizzard's `TradeSkillFrame` / `CraftFrame` globals or their secure children, and
--- creates its own frames rather than re-parenting one of theirs. There is no
--- workaround for a refusal and this file says so: a `SecureActionButtonTemplate`
--- attribute cannot express `CraftRecipe(id, casts)`, so a correlated refusal latches
--- the family to `adapter_unsupported` for the session and the surface degrades to
--- display-only until the player clears it with `/bbb craft reset`.
---
--- ── LOAD POSITION ───────────────────────────────────────────────────────────
---
--- Last of the addon's own sources, after `Crafting.lua` (whose confirm pane hosts
--- this file's button) and beside the two sibling adapters. That is OWNERSHIP rather
--- than a load-time dependency: every symbol either file takes from the other is
--- resolved at CALL time, which is also what makes the far side of `Locales\enUS.lua`
--- safe — the argument `Probe.lua`, `Verify.lua`, `Recorder.lua`, `Logistics.lua`,
--- `MoveAdapter.lua` and `MailAdapter.lua` all make.
+-- CraftAdapter.lua — the craft family's write half, on every flavor: the one protected call
+-- a player's own click authorises (Crafting.lua reads the plan and renders the queue).
+-- All fourteen stop conditions run inside the click (a hardware event does not survive a
+-- yield), and each stops and shows the difference, never re-aims: crafting the row next to
+-- the one clicked is the worst outcome. One confirmation performs one batch and nothing
+-- chains: no timer, event or OnUpdate path reaches the call. An unobserved batch mints no
+-- `craft_observed` lot. Taint: it never writes, insecurely hooks or reads through
+-- Blizzard's TradeSkillFrame / CraftFrame; a correlated refusal latches the family for the
+-- session until `/bbb craft reset`.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -76,6 +17,7 @@ local UI = BBB.UI
 -- loads before this file but a label captured at load is nil on a build whose
 -- locale file failed, and the shipped shape is the one every other module uses.
 local label = BBB.LocaleLabel
+local ActionKit = BBB.ActionKit
 
 -- ── The family, and the calls it can make ───────────────────────────────────
 
@@ -91,15 +33,9 @@ local WRITE_CALL = {
 }
 
 -- ── The fourteen stop conditions (spec 05 §9.6 step 3) ──────────────────────
---
--- Published as an ARRAY because the suite WALKS it: "fourteen conditions, one test
--- each" is a claim about a set, and a set nobody can enumerate is a claim nobody can
--- check. Each row carries the wire word its failure emits, and three of them share
--- `revalidation_diff` deliberately — a revision that moved, an unpinned slot the
--- compiler did not know about and a batch size the ceiling will not admit are all
--- "an input this task was built on is not what it was", and minting a private word
--- for each would put three tokens on the wire that no consumer can act on
--- differently.
+-- An array so the suite can walk it. Three conditions share `revalidation_diff` on
+-- purpose: each means "an input this task was built on moved", and no consumer would act
+-- on a private word differently.
 BBB.CRAFT_STOP_CONDITIONS = {
     { n = 1, name = "plan_readable", reason = "plan_stale" },
     { n = 2, name = "revision_matches", reason = "revalidation_diff" },
@@ -118,37 +54,17 @@ BBB.CRAFT_STOP_CONDITIONS = {
 }
 
 -- ── The LOCAL lane, and the one condition that is only its ──────────────────
---
--- Spec 05 §9.3 ships a second way into this file: the crafting menu's plan-free
--- craft lane, where the player picked a row out of the CLIENT's own list and there
--- is no plan, no task, no catalog, no price pool and no consent anywhere behind it.
--- §9.6 step 3 states the difference exactly — "the local lane runs 5-14 and
--- replaces 1-4 with 'the selected row still names this recipe in the client's own
--- list, re-read this frame'".
---
--- The lane's own check is condition 0 (`revalidation_diff`), NOT appended to the
--- fourteen: the shipped set is fourteen, and a lane that runs ten of them plus one
--- of its own must not change what every other reader of `CRAFT_STOP_CONDITIONS` is
--- told. The four it skips are each a question about a PLAN — is it readable, is the
--- revision still the one on screen, is the task this character's, is it this
--- realm's — and a lane with no plan has nothing to ask them of.
+-- The crafting menu's plan-free lane (spec 05 §9.3) runs conditions 5-14 and replaces the
+-- plan's four with condition 0, kept out of `CRAFT_STOP_CONDITIONS`: the selected row
+-- still names this recipe in the client's own list, re-read this frame.
 
 -- What one local request may carry, so a caller cannot smuggle a plan through it.
 local MAX_LOCAL_REAGENTS = 12
 
 -- ── The refusal sentences this family owns ──────────────────────────────────
---
--- CONSUMED FIRST, DECLARED SECOND. The words are the WIRE's and one sentence per
--- word already ships beside the logistics surface, so this table holds only the
--- codes that surface has no sentence for — the three crafting codes spec 05 §5.7
--- adds and the three spec 02 words this family reaches and the logistics lane does
--- not — plus the shared words whose shipped sentence is ANOTHER lane's fact. A
--- second translation of a word set that already ships is exactly what
--- 00-program.md §3.1's vocabulary rule forbids, and a craft press saying "the
--- auction house is busy with another sweep" is what it produces when taken too far:
--- `throttled`, `house_closed`, `client_refused` and `adapter_unsupported` are said
--- here in a crafter's terms, and `unknown_failure` — the settlement's word for a
--- cast the game stopped — has no other sentence at all.
+-- Only the words the shared logistics set has no sentence for, plus the shared words whose
+-- shipped sentence is another lane's fact (`throttled`, `house_closed`, `client_refused`,
+-- `adapter_unsupported`), said here in a crafter's terms.
 local REFUSAL_TEXT = {
     on_cooldown = function()
         return label("CRAFT_BLOCKED_ON_COOLDOWN",
@@ -228,23 +144,10 @@ function BBB:CraftRefusalText(code)
 end
 
 -- ── The stops that have a sentence of their own ─────────────────────────────
---
--- The wire word is what a receipt carries, and three stops share one generic word
--- (`revalidation_diff`, `insufficient_materials`) while naming facts a player acts on
--- differently. So the SENTENCE a stop shows is chosen by the condition that raised
--- it, and the word it records is unchanged:
---
---   0  the client's list no longer names the row: a search or a collapsed category
---      in the game's own window narrows that list, and the generic "something moved"
---      sent the player to re-check numbers that had not moved — a Review press
---      repeated it for ever;
---   7  a recipe cast on a target (an enchant), which no craft call makes: the
---      `adapter_unsupported` word's own sentence is about a version of WoW;
---   8  a recipe with a quality or optional slot: this lane cannot pass a chosen tier
---      to the game's craft call, so every press stops, and the generic sentence said
---      nothing about why or where the craft can be made;
---   9  a material the bags do not hold enough of: the difference strip showed
---      "Quantity 4 -> 1" on a recipe of two materials, without naming which.
+-- The receipt keeps the wire word, but the sentence follows the condition that raised it
+-- where a generic word hides what the player acts on: 0 (a search or collapsed category
+-- narrowed the client's list), 7 (an enchant), 8 (a quality or optional slot this lane
+-- cannot fill) and 9 (names the short material).
 local STOP_TEXT = {
     [0] = function()
         return label("CRAFT_BLOCKED_ROW_NOT_LISTED",
@@ -329,17 +232,9 @@ local function positiveInt(value)
     return n
 end
 
--- Whether attribute configuration and a protected call are legal right now. An
--- ABSENT predicate reads as IN COMBAT, which is the fail-closed half: guessing "out
--- of combat" performs a call the client refuses, in the middle of a fight, with
--- nothing to say so.
-local function inCombat()
-    local f = _G.InCombatLockdown
-    if not callable(f) then return true end
-    local ok, value = pcall(f)
-    if not ok then return true end
-    return value and true or false
-end
+-- A protected call is legal only out of combat, and an unreadable predicate is a
+-- fight: guessing otherwise performs a call the client refuses with nothing to say so.
+local inCombat = ActionKit.inCombat
 
 local function frameClock()
     local ok, value = guarded(_G.GetTime)
@@ -348,11 +243,7 @@ local function frameClock()
 end
 
 -- ── Tunables, read at CALL time ─────────────────────────────────────────────
---
--- Every one of them lives in Constants.lua and is read here rather than latched at
--- load: ES-CRAFT-25 lowers the cast ceiling from a per-flavor table once the owner's
--- in-client checklist answers what a batch actually costs, and a value captured at
--- load would make that a code change in this file.
+-- All in Constants.lua and read per call, so lowering the cast ceiling is a constant change.
 
 local function castCeiling()
     local n = positiveInt(BBB.CRAFT_MAX_CASTS_PER_CONFIRM)
@@ -375,83 +266,36 @@ end
 -- Declared here, defined beside the recipe reads it needs (`castSeconds`).
 local batchAllowance
 
--- ── The container shim (spec 05 §9.4's stated third copy) ───────────────────
---
--- `Bags.lua`'s `Container` table is file-local and its own comment records that
--- `Inventory.lua` already keeps a second copy, so this file cannot reuse either and
--- would otherwise create a third silently. It is stated instead: the third copy is
--- here, both of its branches are pinned by `test_craft_adapter.lua`, and folding the
--- three onto one `BBB` accessor is a separate refactor no wave in this program
--- blocks on. The CARRIED containers it walks are CraftSchematics.lua's
--- `BBB:CraftCarriedBags`, the list Crafting.lua's own walk reads.
+-- ── The carried snapshot ────────────────────────────────────────────────────
+-- Containers.lua's contained read over CraftSchematics.lua's `BBB:CraftCarriedBags`.
 
-local function containerReader()
-    local ns = _G.C_Container
-    if type(ns) == "table" and callable(ns.GetContainerNumSlots)
-        and callable(ns.GetContainerItemInfo) then
-        return {
-            modern = true,
-            slots = function(bag) return clientRead(ns.GetContainerNumSlots, bag) end,
-            info = function(bag, slot)
-                local info = clientRead(ns.GetContainerItemInfo, bag, slot)
-                if type(info) ~= "table" then return nil end
-                return info.itemID, tonumber(info.stackCount) or 0, info.hyperlink
-            end,
-        }
-    end
-    local slotFn, infoFn = _G.GetContainerNumSlots, _G.GetContainerItemInfo
-    if not callable(slotFn) or not callable(infoFn) then return nil end
-    return {
-        modern = false,
-        slots = function(bag) return clientRead(slotFn, bag) end,
-        info = function(bag, slot)
-            local ok, _, count, _, _, _, _, link, _, _, itemID = pcall(infoFn, bag, slot)
-            if not ok then return nil end
-            if itemID == nil and type(link) == "string" then
-                itemID = tonumber(link:match("item:(%d+)"))
-            end
-            if itemID == nil then return nil end
-            return itemID, tonumber(count) or 0, link
-        end,
-    }
-end
-
--- THE ONE SNAPSHOT, memoized on a bag GENERATION token rather than on a timestamp.
--- Conditions 9 and 11 and step 6's diff baseline all read it, and the client is what
--- says it moved: `BAG_UPDATE` / `BAG_UPDATE_DELAYED` bump the token and the next read
--- walks. Sixty sequential clicks therefore cost sixty-one walks and not sixty times
--- five bags — the figure `test_craft_adapter.lua` measures.
+-- The one snapshot, memoized on a bag generation token that BAG_UPDATE /
+-- BAG_UPDATE_DELAYED bump: conditions 9 and 11 and step 6's diff baseline share it, so
+-- sequential clicks cost one walk each.
 local bagGeneration = 0
 local snapshot, snapshotGeneration = nil, -1
 
--- Forward-declared because the memo below is what ARMS it: the invalidation half of
--- the observation frame is `BAG_UPDATE`, and a memo with no listener behind it would
--- answer a click with the bags the player had two minutes ago. Defined beside the
--- rest of the observation window, which is where its events belong.
+-- Forward-declared: the memo below arms it, since a memo with no BAG_UPDATE listener
+-- behind it would answer a click with stale bags.
 local ensureObserver
 
 local function walkContainers()
     local out = { byId = {}, byKey = {}, free = 0, readable = false }
-    local reader = containerReader()
-    if reader == nil then return out end
+    local api = BBB.Containers.readApi()
+    if api == nil then return out end
     out.readable = true
-    out.modern = reader.modern
-    local parser = BBB.Containers and BBB.Containers.ParseItemLink
+    out.modern = api.modern
     local bags = callable(BBB.CraftCarriedBags) and BBB:CraftCarriedBags() or { 0 }
+    local scratch = {}
     for _, bag in ipairs(bags) do
-        local slots = readCount(reader.slots(bag)) or 0
-        for slot = 1, slots do
-            local id, count, link = reader.info(bag, slot)
-            id = tonumber(id)
-            if id and count and count > 0 then
-                out.byId[id] = (out.byId[id] or 0) + count
-                if callable(parser) then
-                    local ok, parsedId, variant = pcall(parser, link)
-                    if ok and parsedId == id and tonumber(variant)
-                        and tonumber(variant) > 0 then
-                        local key = ("i:%d:%d"):format(id, variant)
-                        out.byKey[key] = (out.byKey[key] or 0) + count
-                    end
+        for slot = 1, BBB.Containers.slotCountOf(api, bag) do
+            local held = BBB.Containers.readSlot(api, bag, slot, scratch)
+            -- A slot naming no item counts as free, as an empty one does.
+            local id = held and held.itemId
+            if id and held.count > 0 then
+                out.byId[id] = (out.byId[id] or 0) + held.count
+                if held.variant then
+                    out.byKey[held.key] = (out.byKey[held.key] or 0) + held.count
                 end
             else
                 out.free = out.free + 1
@@ -491,17 +335,10 @@ end
 
 -- ── The WRITE verdict ───────────────────────────────────────────────────────
 
--- Which client call this build can actually make, decided by CALLABILITY in its
--- own order and independently of the READ verdict. The family is `modern`,
--- `legacy` or `craft`, or nil where none answers, and the detail beside it is what
--- the verdict was made of.
---
--- `craft` is the second, separate enchanting API on the oldest clients, and it is
--- CAPTURE-AND-DISPLAY ONLY: an enchant produces no item — the cast applies to a
--- target chosen after it, with a Blizzard confirmation when the target is another
--- player's — so the `craft` action's shape cannot express one and step 6's
--- observation could never fire. It is still answered as the verdict, so `/bbb
--- craft` can name the call this client publishes rather than report none.
+-- Which client call this build can make, decided by callability in its own order and
+-- independently of the READ verdict (`BBB:CraftReadFamily`): MoP Classic may read through
+-- the modern namespace while `DoTradeSkill` is its working write. `craft` (the oldest
+-- clients' enchanting API) is capture-and-display only, named so `/bbb craft` can say so.
 function BBB:CraftWriteFamily()
     local ns = rawget(_G, "C_TradeSkillUI")
     local detail = {
@@ -516,15 +353,9 @@ function BBB:CraftWriteFamily()
 end
 
 -- ── Which profession window is open ─────────────────────────────────────────
---
--- Condition 5's read, and the SAME read the crafting surface names the window with:
--- CraftSchematics.lua's `BBB:CraftOpenLine()`, resolved at call time. It names the
--- window through the documented modern profession info and treats the Classic
--- getters' closed-window sentinel ("UNKNOWN", 0, 0) as no window at all. That is the
--- local lane's only window gate — it has no plan choke in front of it — so a copy of
--- the read here that took any string for an open window let a shut one through.
--- The second answer is the window's expansion CHILD line where Retail names it apart
--- from the window (`BBB:CraftOpenLineNames`): the line a plan's recipe was captured on.
+-- Condition 5's read, the same one the crafting surface names the window with
+-- (`BBB:CraftOpenLine`), and the local lane's only window gate. The second answer is the
+-- Retail expansion child line (`BBB:CraftOpenLineNames`).
 local function openProfession()
     local read = callable(BBB.CraftOpenLineNames) and BBB.CraftOpenLineNames
         or BBB.CraftOpenLine
@@ -537,29 +368,12 @@ end
 
 -- ── The plan side ───────────────────────────────────────────────────────────
 
-local function planState(self)
-    if not callable(self.WorkflowPlanState) then return nil end
-    local ok, state = pcall(self.WorkflowPlanState, self)
-    if not ok or type(state) ~= "table" then return nil end
-    if state.status ~= "active" then return nil end
-    return state
-end
+local planState = ActionKit.planState
 
--- The task RECORD, which is a different read from the action block: conditions 2, 3
--- and 4 are about the row's own identity and the choke's gate 4 has already tested
--- two of them. They are re-asserted here because the CLICK is where a difference has
--- to be shown, and because two alts on one realm sharing a profession pass every
--- other check while the reservation and the deficits belong to the other character.
-local function taskRecord(self, taskUid)
-    if not callable(self.WorkflowTasks) then return nil end
-    local ok, tasks = pcall(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return nil end
-    for index = 1, #tasks do
-        local row = tasks[index]
-        if type(row) == "table" and row.taskUid == taskUid then return row end
-    end
-    return nil
-end
+-- The task record. Conditions 2-4 re-assert the row's identity at the click, where a
+-- difference must be shown: two alts on one realm sharing a profession pass every other
+-- check while the reservation belongs to the other character.
+local taskRecord = ActionKit.taskRecord
 
 -- The validated `action` block, through the ONE choke every family reaches a task
 -- through. A fresh per-call copy: this file holds no route back into the resident
@@ -575,12 +389,9 @@ local function actionFor(self, taskUid)
 end
 
 -- ── The legacy index cache and its BOUNDED re-resolution ────────────────────
---
--- `DoTradeSkill` addresses a LIST INDEX and a modern capture stores `s:<recipeID>`
--- keys with no index, so a legacy write needs an index-bearing walk to have run for
--- this line in this session. The cache is per SESSION and per line name: the client
--- renumbers its own list whenever the player filters or collapses a header, so an
--- index is a reading of one moment rather than a property of a recipe.
+-- `DoTradeSkill` addresses a list index and a modern capture stores none, so a legacy
+-- write needs an index-bearing walk this session. Per session and per line: the client
+-- renumbers its list whenever the player filters or collapses a header.
 local indexCache = {}
 
 local function cacheKey(line, spellId, itemId)
@@ -615,18 +426,9 @@ local function legacyRowMatches(index, spellId, itemId)
 end
 
 -- ── The open list's seat map ────────────────────────────────────────────────
---
--- WHAT A WALK OF THE OPEN LIST SAW, as the two identities a task can name. It is
--- what makes a recipe this session has never resolved addressable AT ALL: the cache
--- above only ever holds seats a resolution already found, so a plan task starts
--- from `nil` and a window around row one can never reach a recipe seated at 41 of a
--- hundred — which is where most of them are on every real profession list.
---
--- Filled from two places and no others: `BBB:CraftRememberIndex`, which the
--- schematic walk hands its own row positions to, and the one cold sweep below.
--- Keyed by the open LINE and the ROW COUNT together, so a list the player filtered
--- is a different list rather than a stale map read as a fresh one, and only ONE
--- list's map is held: the client shows one window at a time.
+-- What a walk of the open list saw, by both identities, so a recipe never resolved this
+-- session is addressable at all. Filled only by `BBB:CraftRememberIndex` and the one cold
+-- sweep below; keyed by line and row count (a filtered list is another list), one held.
 local seats = { line = nil, count = nil, swept = false, bySpell = {}, byItem = {} }
 
 local function resetSeats(line, count)
@@ -642,10 +444,8 @@ local function seatsFor(line, count)
     return seats
 end
 
--- Each identity SEPARATELY, because a task may name only one of them: the cache key
--- above is the pair, so a seat recorded under both halves would be invisible to a
--- task carrying just the spell id. First reading wins — a list holding one recipe
--- twice is the client's own duplicate and the earlier row is the one a player sees.
+-- Each identity separately, since a task may name only one; first reading wins (the
+-- earlier of a client duplicate is the row a player sees).
 local function rememberSeat(held, spellId, itemId, index)
     local spell = positiveInt(spellId)
     local item = positiveInt(itemId)
@@ -661,11 +461,8 @@ local function seatFor(held, spellId, itemId)
     return nil
 end
 
--- A mapped seat is a HYPOTHESIS, never an answer: a filter can move rows without
--- changing how many there are, so the row is re-read before it is handed back.
--- Handing one out unchecked would be the wrong craft rather than a refusal.
--- Answers the seat, and the STALE flag — true where the map named a row this list
--- does not hold.
+-- A mapped seat is a hypothesis: a filter can move rows without changing their count, so
+-- the row is re-read before it is handed back. Answers the seat and a stale flag.
 local function checkedSeat(held, spellId, itemId, count)
     local seat = seatFor(held, spellId, itemId)
     if seat == nil then return nil, false end
@@ -675,11 +472,8 @@ local function checkedSeat(held, spellId, itemId, count)
     return seat, false
 end
 
--- The one end-to-end reading of a list this session takes per list. It is a cost,
--- and it is paid ONCE per (line, row count): a second cold miss against the same
--- list is a recipe that list does not hold, and reading four hundred rows again to
--- say so twice is the stall the rescan window exists to prevent. The ceiling is
--- stated in rows rather than inherited from the window, which means something else.
+-- The one end-to-end reading of a list per (line, row count): a second cold miss on the
+-- same list is a recipe it does not hold. The ceiling is in rows.
 local COLD_SWEEP_MAX_ROWS = 1000
 
 local function sweepSeats(held, count)
@@ -692,17 +486,10 @@ local function sweepSeats(held, count)
     end
 end
 
--- Resolve a legacy list index for the recipe the two identities name.
---
--- BOUNDED BY CONSTRUCTION, in two different ways for two different questions.
--- RE-resolving a seat we already had is the cached index first, then outward across
--- `BBB.CRAFT_INDEX_RESCAN_WINDOW` rows on each side, then REFUSE: a recipe that
--- moved further than that is a list the player has re-filtered, which is a
--- difference to show rather than a row to hunt for. Resolving a recipe with NO seat
--- at all is a different question — there is nothing to have moved — and it is
--- answered from the seat map, filling it with one sweep of the open list if the
--- walk that would have filled it has not run. Answers that index, or nil for
--- either refusal.
+-- Resolve a legacy list index for the recipe the two identities name, bounded: a seat
+-- already held is re-checked, then searched `BBB.CRAFT_INDEX_RESCAN_WINDOW` rows each
+-- side, then refused (a re-filtered list is a difference to show); a recipe with no seat
+-- is answered from the seat map, filled by one sweep if needed. Answers the index or nil.
 local function resolveLegacyIndex(cached, spellId, itemId)
     -- A row with no identity at all cannot be found by any walk, so neither the
     -- window nor the sweep is spent looking for one.
@@ -729,10 +516,8 @@ local function resolveLegacyIndex(cached, spellId, itemId)
     local held = seatsFor(line, count)
     local seat, stale = checkedSeat(held, spellId, itemId, count)
     if stale then
-        -- The map named a row this list does not hold, under a row count that did
-        -- not move: it is a reading of a list the player has since changed. Dropped,
-        -- so the sweep below takes a fresh one rather than a second reader trusting
-        -- the same wrong seat.
+        -- The map named a row this list does not hold under an unchanged row count: the
+        -- player changed the list, so the map is dropped and swept afresh.
         held = resetSeats(line, count)
     end
     -- The sweep is for the COLD case only. A recipe that HAD a seat has already
@@ -745,8 +530,8 @@ local function resolveLegacyIndex(cached, spellId, itemId)
 end
 
 --- Record the index a walk resolved, so the click path starts from a reading rather
---- than from row one. Published because `Crafting.lua`'s own capture is what walks
---- the list; this file never opens, filters or narrows the player's window.
+--- than from row one. Published because CraftQueue.lua's walk is what reads the list;
+--- this file never opens, filters or narrows the player's window.
 function BBB:CraftRememberIndex(spellId, itemId, index)
     local resolved = positiveInt(index)
     if resolved == nil then return false end
@@ -774,14 +559,11 @@ local function modernRecipeInfo(spellId)
     return info
 end
 
--- The recipe's cooldown in seconds, or nil where NO client read answered. Absence is
--- not zero: 0 means "ready now", which is the one answer that would let a queue
--- start a craft the client refuses.
--- Whether the client flags `value` SECRET. Retail 12.x hands tainted code secret
--- values in the spellcast payloads of units other than the player and in cooldown
--- reads under restriction, and a secret raises on comparison and arithmetic. Asked
--- through the client's own predicate, feature-detected; a predicate that raises
--- cannot vouch for the value, so the value is not read either.
+-- The recipe's cooldown in seconds, or nil where no client read answered: absence is not
+-- zero, which would let a queue start a craft the client refuses.
+-- Whether the client flags `value` secret (Retail 12.x hands tainted code secret values in
+-- other units' spellcast payloads and restricted cooldown reads; a secret raises on
+-- comparison). A predicate that raises cannot vouch, so the value is not read.
 local function secret(value)
     local predicate = rawget(_G, "issecretvalue")
     if not callable(predicate) then return false end
@@ -797,11 +579,9 @@ local function readableNumber(value)
     return n
 end
 
--- How long a BATCH's casts past its first may take, in seconds: the recipe's own
--- readable cast time each (the modern `C_Spell.GetSpellInfo` table's `castTime`, or the
--- older positional `GetSpellInfo`'s fourth return, both in milliseconds), else
--- `CRAFT_OBSERVE_PER_CAST`. A one-cast press adds nothing, so every flavor that casts
--- one per press keeps exactly the window it always had.
+-- How long a batch's casts past its first may take, in seconds: each cast's readable cast
+-- time (`C_Spell.GetSpellInfo().castTime` or `GetSpellInfo`'s fourth return, in ms), else
+-- `CRAFT_OBSERVE_PER_CAST`. A one-cast press adds nothing.
 local function castSeconds(spellId)
     if spellId == nil then return nil end
     local ns = rawget(_G, "C_Spell")
@@ -825,12 +605,9 @@ batchAllowance = function(spellId, casts)
     return (n - 1) * (castSeconds(spellId) or perCastSeconds())
 end
 
--- What is LEFT of a spell cooldown the client reported as a start and a total length:
--- `start + duration - GetTime()`, floored at zero. The spell reads answer when a
--- cooldown began and how long it is, unlike the recipe reads, which answer the
--- seconds remaining — so returning `duration` called a transmute twenty hours into
--- its day-long cooldown a whole day away. A client with no frame clock gets the
--- whole length, the cautious reading. nil where either figure is unreadable.
+-- What is left of a spell cooldown reported as start and length: `start + duration -
+-- GetTime()`, floored at zero (the spell reads answer when it began, the recipe reads what
+-- remains). Without a frame clock, the whole length. nil where either is unreadable.
 local function spellRemaining(start, duration)
     start, duration = readableNumber(start), readableNumber(duration)
     if start == nil or duration == nil then return nil end
@@ -846,11 +623,9 @@ end
 local function cooldownSeconds(spellId, index)
     local ns = rawget(_G, "C_TradeSkillUI")
     if type(ns) == "table" and callable(ns.GetRecipeCooldown) and spellId ~= nil then
-        -- The read answers `cooldown, isDayCooldown, charges, maxCharges`, and
-        -- Blizzard's own Professions.IsRecipeOnCooldown calls a recipe with a CHARGE
-        -- left not on cooldown: the first return is then the recharge of the next
-        -- charge, and the recipe crafts now. A client answering fewer values, or a
-        -- charge count it cannot vouch for, is judged on the first return alone.
+        -- Answers `cooldown, isDayCooldown, charges, maxCharges`; like Blizzard's
+        -- Professions.IsRecipeOnCooldown, a recipe with a charge left is not on cooldown.
+        -- A client answering fewer values is judged on the first alone.
         local ok, cooldown, _, charges = pcall(ns.GetRecipeCooldown, spellId)
         local n = ok and readableNumber(cooldown) or nil
         if n ~= nil then
@@ -863,16 +638,10 @@ local function cooldownSeconds(spellId, index)
         local n = readableNumber(clientRead(_G.GetTradeSkillCooldown, index))
         if n ~= nil then return n end
     end
-    -- The NAMESPACED spelling first. Retail moved `GetSpellCooldown` into `C_Spell`
-    -- in 11.0.0 and left the bare global behind as a deprecation shim; a 12.x client
-    -- is expected to have retired the shim, so a reader that knows only the global
-    -- reads nothing there. `C_Spell.GetSpellCooldown(spellIdentifier)` answers a
-    -- SpellCooldownInfo TABLE — `{ startTime, duration, isEnabled, isActive,
-    -- isOnGCD, modRate, ... }` — rather than the global's four positional returns
-    -- (warcraft.wiki.gg/wiki/API_C_Spell.GetSpellCooldown), which is why the two arms
-    -- read their answer differently and why a shared one would be wrong on both.
-    -- `isOnGCD` is the second-and-a-half every cast shares, which is no recipe's
-    -- cooldown; `isActive == false` is a cooldown that is not running.
+    -- The namespaced spelling first: Retail moved `GetSpellCooldown` into `C_Spell`, whose
+    -- answer is a SpellCooldownInfo table rather than four positional returns, so the two
+    -- arms read differently. `isOnGCD` is no recipe's cooldown; `isActive == false` is not
+    -- running.
     local spellNs = rawget(_G, "C_Spell")
     if type(spellNs) == "table" and callable(spellNs.GetSpellCooldown) and spellId ~= nil then
         local ok, info = pcall(spellNs.GetSpellCooldown, spellId)
@@ -893,13 +662,9 @@ local function cooldownSeconds(spellId, index)
     return nil
 end
 
--- Whether this recipe reports a reagent slot the compiler did not know about: a slot
--- whose allowed set is not exactly one item id — a quality tier, an optional or a
--- finishing slot — makes one recipe several distinct costs, and `craftingReagents`
--- is deliberately not passed, which is legal ONLY because this condition refuses
--- every recipe with one. The second return says whether the client answered at all
--- (a schematic with its slot list): nil with `false` is a read that said nothing,
--- which the surfaces' memo below must not keep as "no slot".
+-- Whether this recipe has a slot the compiler did not pin (a quality tier, an optional or
+-- finishing slot): `craftingReagents` is never passed, which is legal only because this
+-- condition refuses every such recipe. The second return says whether the client answered.
 local function unpinnedSlot(spellId)
     local ns = rawget(_G, "C_TradeSkillUI")
     if type(ns) ~= "table" or not callable(ns.GetRecipeSchematic) or spellId == nil then
@@ -918,15 +683,9 @@ local function unpinnedSlot(spellId)
     return nil, true
 end
 
--- The surfaces' reading of condition 8 BEFORE any click: a recipe with a slot the
--- player chooses a quality or an optional material for stops every press at
--- condition 8, so the crafting menu stands its rows down — greyed, out of the ready
--- counts, the bar saying where it can be made — rather than arming a press that can
--- only stop. Memoized per spell for the session, because a recipe's slots are its
--- definition and the menu asks once per queued row per paint; the click's own
--- condition 8 re-reads the client every time. Only a read the client ANSWERED is
--- kept: a schematic it could not give yet is asked for again on the next paint,
--- rather than standing for "no choice" for the rest of the session.
+-- Condition 8 read before any click, so the menu stands such rows down rather than arming
+-- a press that can only stop. Memoized per spell for the session (a recipe's slots are its
+-- definition), only answered reads; the click's own condition 8 re-reads every time.
 local slottedRecipes = {}
 
 --- The first slot of `spellId`'s recipe this lane cannot pin (a quality tier, an
@@ -945,15 +704,9 @@ function BBB:CraftUnpinnedSlot(spellId)
     return held or nil
 end
 
--- The surfaces' reading of condition 7b BEFORE any click: an enchant is cast on gear
--- the player picks after the call, so every press over one stops there, and the menu
--- stands its rows down in advance rather than arming a press that can only refuse.
--- Asked through the WRITE family, as the click asks it. A legacy list is answered by
--- the walk's own reading of the row (CraftQueue.lua's live rows, classified by
--- CraftSchematics.lua's `legacyProduces`, the rule condition 7b re-reads at the
--- resolved index), so a paint makes no client read for it. A modern recipe is asked
--- of the schematic, memoized per spell for the session as the slot read above is: a
--- recipe's type is its definition. Only a read the client ANSWERED is kept.
+-- Condition 7b read before any click, through the write family as the click asks it: a
+-- legacy row by the walk's own reading (`legacyProduces`), a modern recipe from its
+-- schematic, memoized per spell like the slot read above. Only answered reads are kept.
 local targetRecipes = {}
 
 local function liveTargetBound(self, key)
@@ -987,40 +740,13 @@ function BBB:CraftCastsOnTarget(spellId, outputItemId)
 end
 
 -- ── Progress, per task, kept across a reload ────────────────────────────────
---
--- Cumulative OBSERVED crafts, not casts issued: `task_completed` is a claim that the
--- player has what they asked for, and issuing a call is not evidence that a craft
--- happened.
---
--- PERSISTED, and that is the fix for the reload hole. A /reload flushes the
--- receipts, but the plan resident after it is the SAME plan — the helper publishes a
--- new one only after reading that flush, and the game reads it only at the next
--- reload — so progress held in a file-local table died with the reload, condition 14
--- answered "one remains" again and a completed batch minted `task_completed` twice.
--- `AHBuy.lua` closes the same hole the same way (`BBB:AHBuyRemaining`). What remains
--- is `requested - max(the plan's own progress.qty, this record)`: the plan carries
--- what the server has receipts for, and this carries what the plan cannot yet know.
---
--- The PER-CHARACTER file, because a craft is this character's (condition 3) and the
--- account-wide file is already past its constant budget (decision 18). One entry per
--- task, reset by a new revision, and bounded by the resident plan: an entry whose
--- task the plan no longer carries is dropped on the next write.
-local PROGRESS_SV_GLOBAL = "BootyBayBrokerCharDB"
-
+-- Cumulative observed crafts, not casts issued. Persisted, because the plan resident
+-- after a /reload is the same plan and file-local progress let a completed batch mint
+-- `task_completed` twice (AHBuy.lua's `BBB:AHBuyRemaining` closes the same hole). What
+-- remains is `requested - max(plan progress.qty, this record)`. Per character, one entry
+-- per task, reset by a new revision, dropped once the plan no longer carries the task.
 local function progressStore(create)
-    local db = rawget(_G, PROGRESS_SV_GLOBAL)
-    if type(db) ~= "table" then
-        if not create then return nil end
-        db = {}
-        _G[PROGRESS_SV_GLOBAL] = db
-    end
-    local store = db.craftProgress
-    if type(store) ~= "table" then
-        if not create then return nil end
-        store = {}
-        db.craftProgress = store
-    end
-    return store
+    return ActionKit.progressStore("craftProgress", create)
 end
 
 --- How many crafts of `taskUid` this character has booked, as the task's running
@@ -1055,23 +781,18 @@ local function craftsDone(self, taskUid, revision)
     return countedCrafts(self, taskUid, revision, planProgress(self, taskUid))
 end
 
---- How many crafts count against the plan task `task` — exactly what condition 14
---- subtracts from the quantity it asked for, so a surface can tell a task with
---- nothing left from one it can offer a press over without spending a press to find
---- out. `task` is the plan's own task RECORD (`taskUid`, `revision`, and the
---- `progress` the server has receipts for), handed in by a caller already holding it:
---- a queue paint over sixty rows must not walk the plan once per row.
+--- How many crafts count against the plan task `task` (condition 14's subtrahend), so a
+--- surface can tell a finished task without a press. `task` is the plan's own task
+--- record, handed in so a paint over many rows does not walk the plan per row.
 function BBB:CraftTaskProgress(task)
     if type(task) ~= "table" or type(task.taskUid) ~= "string" then return 0 end
     local progress = type(task.progress) == "table" and readCount(task.progress.qty) or nil
     return countedCrafts(self, task.taskUid, tonumber(task.revision), progress or 0)
 end
 
--- Book `crafts` observed crafts and answer the task's new running total. The total
--- grows from condition 14's own count (`craftsDone`) rather than from this record
--- alone: a record dropped while the plan lacked the task, or a realm task an alt
--- already advanced, would restart below what the server holds, and the receipt's
--- `progress.qty` would then report less than the task has.
+-- Book `crafts` observed crafts and answer the task's new running total, grown from
+-- condition 14's own count (`craftsDone`) so a dropped record or an alt's progress never
+-- reports less than the server holds.
 local function recordProgress(self, taskUid, revision, crafts)
     local store = progressStore(true)
     if store == nil then return crafts end
@@ -1096,11 +817,8 @@ local function recordProgress(self, taskUid, revision, crafts)
 end
 
 -- ── The session latch (spec 05 §9.4) ────────────────────────────────────────
---
--- A correlated refusal latches the family for the SESSION, because a session-long
--- taint will refuse the next call too and a lane that re-attempted would spend the
--- player's clicks proving it. A stray uncorrelated refusal — another addon's, or one
--- no live token could claim — never sets it.
+-- A correlated refusal latches the family for the session (the taint refuses the next
+-- call too); a stray uncorrelated refusal never sets it.
 local latched, latchReason = false, nil
 
 --- Whether this client has refused the craft family in this session, and the word it
@@ -1122,18 +840,12 @@ end
 
 local function latch(self, reason)
     latched, latchReason = true, reason
-    if callable(self.DegradeActionMechanism) then
-        pcall(self.DegradeActionMechanism, self, FAMILY, reason)
-    end
+    ActionKit.degrade(self, FAMILY, reason)
 end
 
 -- ── Receipts and the ledger row ─────────────────────────────────────────────
 
-local function receipt(self, event, details)
-    if not callable(self.StoreWorkflowReceipt) then return false end
-    local ok, stored = pcall(self.StoreWorkflowReceipt, self, event, details)
-    return ok and stored == true
-end
+local receipt = ActionKit.receipt
 
 -- A refusal receipt for a task, from whatever the caller happens to be holding. The
 -- plan half is re-read where a caller has only a uid — a refusal that carried no
@@ -1146,9 +858,10 @@ local function blockedReceipt(self, prepared, reason)
     local sequence, deviceRef = prepared.planSequence, prepared.deviceRef
     local revision = prepared.taskRevision
     if sequence == nil then
-        local state = planState(self)
-        if state == nil then return false end
-        sequence, deviceRef = state.planSequence, state.deviceRef
+        if planState(self) == nil then return false end
+        local stamps = self:WorkflowReceiptStamps()
+        if stamps == nil then return false end
+        sequence, deviceRef = stamps.planSequence, stamps.deviceRef
     end
     if revision == nil then
         local record = taskRecord(self, prepared.taskUid)
@@ -1176,16 +889,9 @@ local function ledgerRow(self, details)
 end
 
 -- ── The PLAN lane's four, and what the shared half needs from them ──────────
---
--- Split out of `revalidate` when the local lane landed. The two lanes differ in
--- EXACTLY these four conditions and in nothing below them, so the difference lives
--- in one function each and conditions 5-14 stay ONE body reading one `inputs`
--- table. Two implementations of "the same fourteen checks" is how a confirmed craft
--- comes to have been validated against something the click never re-read.
---
--- @return table|nil inputs what conditions 5-14 read
--- @return string|nil reason the wire word the failure emits
--- @return table|nil diff `{ condition, field, was, now }`
+-- The two lanes differ in exactly these four conditions, so conditions 5-14 stay one body
+-- reading one `inputs` table. Returns `inputs`, or nil with the wire word and a
+-- `{ condition, field, was, now }` diff.
 local function planInputs(self, request)
     if type(request.taskUid) ~= "string" then return nil, "validation_failed" end
     local uid = request.taskUid
@@ -1221,13 +927,9 @@ local function planInputs(self, request)
         end
     end
 
-    -- 4. The task's scope is this client, read by the predicate the choke's own
-    --    gate 4 reads (Bridge's `MatchesWorkflowScope`), so the two cannot disagree
-    --    about a scope: a realm-faction key in its three readings (market key, data
-    --    key, the site's display spelling), a character key, a game version. A
-    --    character scope that names this market and another character is
-    --    `wrong_character`; every other refusal, an unknown scope kind included, is
-    --    `wrong_realm`.
+    -- 4. The task's scope is this client, by the predicate the choke's gate 4 reads
+    --    (`MatchesWorkflowScope`), so the two cannot disagree. Another character on this
+    --    market is `wrong_character`; every other refusal is `wrong_realm`.
     local okScope, inScope, axis = false, nil, nil
     if callable(self.MatchesWorkflowScope) then
         okScope, inScope, axis = pcall(self.MatchesWorkflowScope, self,
@@ -1268,12 +970,13 @@ local function planInputs(self, request)
     end
 
     local recipe = type(action.recipe) == "table" and action.recipe or nil
+    local stamps = self:WorkflowReceiptStamps(uid, live or shown) or {}
     return {
         lane = "plan",
         taskUid = uid,
         taskRevision = live or shown,
-        planSequence = state.planSequence,
-        deviceRef = state.deviceRef,
+        planSequence = stamps.planSequence,
+        deviceRef = stamps.deviceRef,
         wantedProfession = recipe and recipe.profession or nil,
         recipeName = recipe and recipe.name or nil,
         spellId = positiveInt(recipe and recipe.spellId),
@@ -1291,17 +994,9 @@ local function planInputs(self, request)
 end
 
 -- ── The LOCAL lane's inputs ─────────────────────────────────────────────────
---
--- No plan is read here, and that is the point rather than an omission: this lane
--- exists so crafting works with the website unreachable, the helper never
--- installed, no `/reload` since the last sync and every consent lane off.
---
--- The request is the SURFACE's reading of a row the client published, so it is held
--- to a shape rather than trusted: a bounded material list of `i:` keys with
--- positive quantities, an identity that is either a spell id or a result item, and
--- a quantity that is passed through UNCOERCED so condition 14 can still refuse a
--- request for nothing. An unreadable material list is refused outright — a craft
--- whose cost cannot be counted against the bags is one this lane must not offer.
+-- No plan is read: this lane works with no website, helper, sync or consent. The request
+-- is the surface's reading of a client row, held to a shape (bounded `i:` materials, a
+-- spell id or result item, the quantity uncoerced); an unreadable material list is refused.
 local function localInputs(self, request)
     local key = type(request.key) == "string" and request.key or nil
     local spellId = positiveInt(request.spellId)
@@ -1329,17 +1024,12 @@ local function localInputs(self, request)
         reagents[index] = { k = itemKey, q = qty, o = entry.o == true }
     end
 
-    -- NO `taskUid` and NO `planSequence` are set below, and their absence is load
-    -- bearing: every receipt this file writes is guarded on one of the two, so
-    -- "zero task-lane receipts" is a fact about this table's SHAPE rather than a
-    -- branch somebody has to keep remembering to write.
+    -- No `taskUid` and no `planSequence` below: every receipt this file writes is guarded
+    -- on one of them, so the local lane writes no task receipt by this table's shape.
     local profession = request.profession
     return {
         lane = "local",
-        -- The request itself, kept so the CLICK can revalidate the same thing the
-        -- pane resolved. The plan lane re-derives from a task uid; a lane with no
-        -- task has nothing else to name its row by, and a commit that revalidated
-        -- something else is exactly the gap the conditions exist to close.
+        -- The request itself, so the click revalidates the same row the pane resolved.
         request = request,
         wantedProfession = type(profession) == "string" and profession or nil,
         recipeName = type(request.recipeName) == "string" and request.recipeName or nil,
@@ -1357,15 +1047,9 @@ local function localInputs(self, request)
 end
 
 -- ── The conditions, in one function ─────────────────────────────────────────
---
--- Called by `prepare` to build the confirmation and by `commit` to re-derive it
--- INSIDE the click. The lane is decided once, at the top, and everything from
--- condition 5 down runs identically for both.
---
--- @param request table `{ taskUid, taskRevision }` or a local-lane request
--- @return table|nil resolved everything the call needs
--- @return string|nil reason the wire word the failure emits
--- @return table|nil diff `{ condition, field, was, now }`
+-- Run by `prepare` and again by `commit` inside the click; the lane is decided at the top
+-- and condition 5 down is identical. `request` is `{ taskUid, taskRevision }` or a local
+-- request; returns the resolved call, or nil, the wire word and a diff.
 local function revalidate(self, request)
     local function stop(reason, diff)
         return nil, reason, diff
@@ -1379,12 +1063,9 @@ local function revalidate(self, request)
     local inputs, reason, diff = resolve(self, request)
     if inputs == nil then return stop(reason or "validation_failed", diff) end
 
-    -- 5. The correct trade-skill line is open. "No profession window is open" is a
-    --    thing the player fixes in one click, so it is its own word rather than the
-    --    generic refusal.
-    --    A Retail window answers two names, its profession and the expansion child
-    --    line it shows; the task names the line its recipe was captured on, and
-    --    matching either is the right window.
+    -- 5. The correct trade-skill line is open, with its own word ("no profession window"
+    --    is a one-click fix). A Retail window names its profession and its expansion
+    --    child; matching either is the right window.
     local open, openChild = openProfession()
     if open == nil then
         return stop("house_closed", { condition = 5, field = "profession" })
@@ -1407,19 +1088,9 @@ local function revalidate(self, request)
     local spellId = inputs.spellId
     local outputItemId = inputs.outputItemId
 
-    -- 0. THE LOCAL LANE'S OWN CONDITION, and the whole of what replaces the plan's
-    --    four: the row the player selected still names THIS recipe in the client's
-    --    own list, re-read in this frame.
-    --
-    --    It is asked AFTER condition 5 rather than in the plan's four's position,
-    --    and the ordering is forced rather than chosen: reading the client's list
-    --    needs a window open, and "no profession window" already has a word a
-    --    player can act on. Asking first would answer `revalidation_diff` for a
-    --    client whose only problem is a shut window.
-    --
-    --    A row with NO addressable identity is not this condition's refusal — there
-    --    is nothing to re-read — and falls through to condition 7, whose question
-    --    that is.
+    -- 0. The local lane's own condition: the selected row still names this recipe in the
+    --    client's list, re-read this frame. Asked after condition 5, since reading the
+    --    list needs a window open. A row with no addressable identity falls to condition 7.
     if inputs.lane == "local" then
         local named = true
         if writeFamily == "modern" then
@@ -1471,12 +1142,9 @@ local function revalidate(self, request)
         indexCache[key] = index
     end
 
-    -- 7b. The recipe MAKES something. An enchant — MoP Classic lists them in the
-    --     trade-skill window, and a modern schematic types them — is cast on gear the
-    --     player picks after the call, so the call would put it on the cursor rather
-    --     than craft, and step 6's observation could never fire. Spec 05 §9.7: a
-    --     requires-target entry answers `adapter_unsupported`, classified by
-    --     CraftSchematics.lua's own rule so the menu and this click agree.
+    -- 7b. The recipe makes something: an enchant is cast on gear picked after the call,
+    --     so the call would fill the cursor and step 6 never observe. Classified by
+    --     CraftSchematics.lua's rule so the menu and the click agree.
     if callable(self.CraftTargetBound) then
         local ref = writeFamily == "modern" and spellId or index
         local ok, bound = pcall(self.CraftTargetBound, self, writeFamily, ref)
@@ -1493,12 +1161,9 @@ local function revalidate(self, request)
             { condition = 8, field = "slot", now = slot })
     end
 
-    -- 8b. No craft option this lane cannot apply. The call is `CraftRecipe(spellId,
-    --     casts)` or `DoTradeSkill(index, casts)`, and neither takes a concentration
-    --     flag or an item target: a task whose plan priced its craft WITH
-    --     concentration, or against a target rule other than `none`, would be crafted
-    --     as a different craft from the one it priced. It stops before the call, and
-    --     the diff names the option; the game's own window can apply both.
+    -- 8b. No craft option this lane cannot apply: neither craft call takes a
+    --     concentration flag or an item target, so a task priced with either would be a
+    --     different craft.
     if inputs.applyConcentration == true then
         return stop("validation_failed",
             { condition = "8b", field = "applyConcentration", was = true })
@@ -1509,12 +1174,9 @@ local function revalidate(self, request)
             { condition = "8b", field = "itemTargetRule", was = rule })
     end
 
-    -- 14a. The batch size, resolved BEFORE the carried walk because condition 9
-    --      counts `q x casts` and a walk against an unresolved batch would compare
-    --      against the wrong number. A local batch has no cumulative progress to
-    --      subtract: there is no task for a second click to be the rest of. A plan
-    --      task's is the larger of the plan's own count and this character's
-    --      record, which is what survives a reload of the same plan.
+    -- 14a. The batch size, before the carried walk (condition 9 counts `q x casts`). A
+    --      local batch subtracts no progress; a plan task's takes the larger of the plan's
+    --      count and this character's record.
     local requested = inputs.requested
     local done = 0
     if inputs.taskUid ~= nil then
@@ -1526,11 +1188,9 @@ local function revalidate(self, request)
             { condition = 14, field = "remaining", was = requested, now = done })
     end
     local casts = math.min(castCeiling(), remaining)
-    -- 14b. The CALLER's own limit on this batch, applied HERE rather than by a
-    --      caller writing over a prepared row: `commit` re-derives every condition
-    --      inside the click, so a number written onto `prepared.casts` alone is
-    --      recomputed straight back up to the ceiling and the client is asked for a
-    --      batch the player never confirmed. A limit only ever lowers.
+    -- 14b. The caller's own limit on this batch, applied here because `commit` re-derives
+    --      every condition: a limit written onto a prepared row would be recomputed away.
+    --      A limit only lowers.
     local limit = positiveInt(inputs.castLimit)
     if limit ~= nil and limit < casts then casts = limit end
     if casts < 1 then
@@ -1570,7 +1230,7 @@ local function revalidate(self, request)
     end
 
     -- 12. Not in combat. An unreadable predicate reads as in combat.
-    if inCombat() then return stop("in_combat", { condition = 12 }) end
+    if inCombat("closed") then return stop("in_combat", { condition = 12 }) end
 
     -- 13. The session refusal latch is clear.
     if latched then
@@ -1615,18 +1275,9 @@ local function asLocal(request)
 end
 
 -- ── The observation window (spec 05 §9.6 step 6) ────────────────────────────
---
--- PRIMARY are the three spellcast events filtered to unit "player": they are the
--- most broadly available completion signals the client has. Secondary are each
--- generation's own list events. Corroboration is the bag diff, which sizes the lot
--- the batch produced (`observedOutput`) — and it is EVIDENCE rather than authority,
--- so that size is the observed increase floored at 0 and capped at what the casts
--- could yield.
---
--- The diff books no REAGENT list. A `craft_observed` row has no cell for one — the
--- server assembles a crafted lot's cost basis from the reagents the plan named and
--- the ledger rows that bought them, and the helper sends `reagents: None` — so an
--- array built here was handed to the ledger's chokepoint and dropped there.
+-- Primary: the three spellcast events for unit "player"; secondary: each generation's
+-- list events. The bag diff sizes the lot (`observedOutput`) as evidence, floored at 0
+-- and capped at what the casts could yield. It books no reagent list.
 local OBSERVE_EVENTS = {
     "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_FAILED",
     "UPDATE_TRADESKILL_CAST_STOPPED", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_UPDATE",
@@ -1644,17 +1295,9 @@ local observer = nil
 local pending = nil
 
 -- ── Every batch, numbered, and how it ended ─────────────────────────────────
---
--- The press a surface hangs on a batch has to END the way the batch ended, and a
--- settlement reached from a client event hands its answer to nobody: `CraftSettle`
--- runs inside the observation frame's handler. So every window `commit` opens takes
--- the next number, and `CraftSettle` keeps what that window settled on under it. A
--- surface reads the number when its press goes pending and the outcome once the
--- window has closed — the batch ITS click opened, never merely the latest, because
--- one of the game's own windows can hold a press while the other lane's batch runs.
---
--- Bounded, because a press waits on one batch at a time: a handful of numbers is
--- every answer a surface can still be asking for.
+-- `CraftSettle` runs inside the observation frame, so its answer is kept under the number
+-- `commit` gave the window; a surface reads the outcome of the batch its own click opened.
+-- A handful of numbers is every answer a surface can still be asking for.
 local BATCH_OUTCOMES_KEPT = 8
 local batchSerial = 0
 local batchOutcomes = {}
@@ -1673,14 +1316,9 @@ function BBB:CraftBatchOutcome(serial)
     return kept.result, kept.reasonCode, kept.crafts
 end
 
--- The size of the lot this batch produced. The bag diff first, because that is what
--- the client actually did — floored at 0 and capped at what the casts could yield,
--- since a diff is EVIDENCE and not authority. Where the diff says nothing (a client
--- that reported the casts and no bag change, or a craft whose result never lands in
--- a bag) the plan's own declared yield stands in for the casts we DID observe: a lot
--- with no size is a cost basis with nothing to divide by, and zero would be a claim
--- that the craft produced nothing. `crafts` is what the batch settled on: a batch the
--- game stopped part-way declares the yield of the casts it made, never of the batch.
+-- The size of the lot this batch produced: the bag diff, floored at 0 and capped at what
+-- the casts could yield; where the diff says nothing, the plan's declared yield for the
+-- crafts the batch settled on (a lot with no size is a cost basis with nothing to divide).
 local function observedOutput(row, after, crafts)
     local ceiling = row.casts * row.outputQtyPerCraft
     if row.outputItemId ~= nil then
@@ -1737,11 +1375,9 @@ function BBB:CraftSettle()
         batchOutcomes[row.serial - BATCH_OUTCOMES_KEPT] = nil
     end
 
-    -- The batch is booked BEFORE its receipt, because `progress.qty` is the task's
-    -- running total and never this batch's: the server keeps max(stored, reported)
-    -- (spec 02, Wave 3 D16), so a batch count on a one-cast-per-press client reported
-    -- 1, 1, 1 and the site held a three-craft task at one for ever. The total is
-    -- condition 14's own rule (`craftsDone`), held to the receipt's int4 bound.
+    -- Booked before the receipt: `progress.qty` is the task's running total, not this
+    -- batch's, since the server keeps max(stored, reported). Condition 14's `craftsDone`,
+    -- held to the receipt's int4 bound.
     if crafts > 0 and row.taskUid ~= nil then
         recordProgress(self, row.taskUid, row.taskRevision, crafts)
     end
@@ -1788,19 +1424,10 @@ function BBB:CraftSettle()
     return result, crafts
 end
 
--- WHOSE CAST THIS IS. The unit filter alone is not identity: the player casts other
--- spells while a craft is in flight — a bandage, a drink, a buff, a mount — and each
--- one is a `UNIT_SPELLCAST_SUCCEEDED` on unit "player". Counting those advanced
--- `completed` past crafts the client never made, which settles the batch early and
--- mints a `craft_observed` lot the server attaches real reagent purchases to. The
--- payload carries the spell at its THIRD argument (unitTarget, castGUID, spellID),
--- so the recipe's own spell id is what the window matches on.
---
--- NIL-TOLERANT ON BOTH SIDES, deliberately. A row with no spell id (the local lane
--- resolves an item key without one) and a client that reports no spell id have both
--- told us nothing to filter with, and refusing every signal there would turn every
--- craft on such a client into `unknown` — a worse answer than the one this filter
--- exists to prevent. Where both are known the match is exact.
+-- Whose cast this is. The player casts other spells while a craft is in flight, each a
+-- UNIT_SPELLCAST_SUCCEEDED on "player", so the window matches the recipe's spell id (the
+-- payload's third argument). Nil-tolerant on both sides: with no spell id to compare,
+-- every signal counts rather than every craft settling `unknown`.
 local function castIsOurs(unit, spellId)
     -- A unit this client flags as secret cannot be read, so it is not the player's.
     if secret(unit) or unit ~= "player" then return false end
@@ -1810,15 +1437,10 @@ local function castIsOurs(unit, spellId)
     return reported == pending.spellId
 end
 
--- Whether the LAST cast's product has already landed, so the batch may settle on its
--- completion signal. A one-cast batch keeps the rule it always had: any bag change
--- inside the window is that cast's. A BATCH needs more, because the bag change a
--- previous cast caused is still "seen" when the last cast reports — settling on it
--- read the diff one lot short and booked a `craft_observed` row with fewer items than
--- the batch made (every WoW Forever batch press). So a batch settles here only once
--- the client has settled its bags once per cast, or the product it names is already
--- in the bags in full; otherwise it waits for the bag update after the last cast
--- (`onObserveEvent`'s first branch), with the read-time deadline as the backstop.
+-- Whether the last cast's product has landed, so the batch may settle on its completion.
+-- A one-cast batch takes any bag change in the window; a batch waits until the bags settled
+-- once per cast or the named product is there in full (an earlier cast's change would book
+-- the lot one short), else for the bag update after the last cast, the deadline backstop.
 local function lastLotLanded(row)
     if row.casts <= 1 then return row.sawBags == true end
     if (row.bagRounds or 0) >= row.casts then return true end
@@ -1831,11 +1453,8 @@ local function lastLotLanded(row)
     return gained >= row.casts * (row.outputQtyPerCraft or 1)
 end
 
--- A cast the window counted keeps it open for the casts still to come: each one
--- pushes the deadline to a cast's length plus the observation timeout past NOW. The
--- window fixed at the click assumed no time between casts, so a long WoW Forever
--- batch reached it while the client was still casting and settled mid-batch — the
--- press offered again over a craft in flight, and the lot booked short.
+-- Each counted cast pushes the deadline a cast's length plus the observation timeout past
+-- now, so a long batch is not settled while the client is still casting.
 local function extendDeadline(row)
     local now = frameClock()
     if now == nil or row.deadline == nil then return end
@@ -1844,12 +1463,9 @@ local function extendDeadline(row)
     if wanted > row.deadline then row.deadline = wanted end
 end
 
--- The plan lane's casts, remembered for a moment so CraftQueue.lua's cast watch can
--- tell them from the player's own: "one list, two origins, never summed" means a
--- task's craft must not also count down the player's own row for that recipe. The
--- two frames hear one event in whichever order the client delivers it, so this keeps
--- the last few cast GUIDs the plan lane counted (the watch asking AFTER this window
--- counted it) beside the pending lane itself (asked BEFORE).
+-- The plan lane's casts, kept a moment so CraftQueue.lua's cast watch can tell them from
+-- the player's own (one list, two origins, never summed). The two frames hear one event
+-- in either order, so this keeps the last few counted cast GUIDs beside the pending lane.
 local PLAN_CASTS_KEPT = 8
 local planCasts = {}
 
@@ -1866,13 +1482,9 @@ local function onObserveEvent(_, event, a1, a2, a3)
         invalidateSnapshot()
         if pending == nil then return end
         pending.sawBags = true
-        -- THE SETTLE THE COMPLETED BATCH WAS WAITING FOR. `DoTradeSkill` reports the
-        -- cast inside the call on every legacy client and the bags change in a later
-        -- packet, so a batch settled on the completion alone diffed the pre-call
-        -- snapshot against itself and the output fell through to the declared
-        -- ceiling (BBB-430-97). `BAG_UPDATE_DELAYED` rather
-        -- than `BAG_UPDATE` because the client fires one per bag and coalesces at
-        -- the end of the frame — settling on the first would read half a diff.
+        -- The settle the completed batch was waiting for: `DoTradeSkill` reports the cast
+        -- inside the call and the bags change in a later packet. BAG_UPDATE_DELAYED, not
+        -- BAG_UPDATE, which fires per bag before the frame coalesces.
         if event == "BAG_UPDATE_DELAYED" then
             pending.bagRounds = (pending.bagRounds or 0) + 1
             -- A batch the client stopped short of its count (`stopped`, below)
@@ -1916,16 +1528,10 @@ local function onObserveEvent(_, event, a1, a2, a3)
     end
     if event == "UPDATE_TRADESKILL_CAST_STOPPED" then
         pending.sawSignal = true
-        -- THE END OF EVERY MODERN BATCH, not only an interruption: Blizzard's own
-        -- crafting page takes its cast bar down on this event (`Cleanup`, live and
-        -- forever branches), and the client fires it in the frame of the last cast,
-        -- before that cast's product reaches the bags. Settled here, a WoW Forever
-        -- batch diffed the bags one lot short and booked a `craft_observed` row with
-        -- fewer items than it made. So a stop behind a reported cast only marks the
-        -- batch as ending: the bag update after it settles it (`onObserveEvent`'s
-        -- first branch), as does a cast the client reports after the stop, with the
-        -- read-time deadline as the backstop. A stop before any cast is still the
-        -- cancelled batch it always was.
+        -- The end of every modern batch, fired in the last cast's frame before its product
+        -- reaches the bags (Blizzard's crafting page takes its cast bar down here). After a
+        -- reported cast it only marks the batch ending; the next bag update settles it. A
+        -- stop before any cast is a cancelled batch.
         if pending.completed > 0 then
             pending.stopped = true
             return
@@ -1939,13 +1545,9 @@ local function onObserveEvent(_, event, a1, a2, a3)
     pending.sawSignal = true
 end
 
--- The observation frame, built on the FIRST question this family is asked and not
--- at load. A player who never opens the crafting section pays for no frame and no
--- nine registrations — the shape `UI/Widgets.lua` takes for the refusal channel and
--- `mock/tradeskill.lua` takes for its own cast delivery. It is armed from the
--- container snapshot as well as from the commit, because the snapshot's memo is
--- invalidated by this frame's `BAG_UPDATE` half: a memo with no listener behind it
--- would answer a click with the bags the player had two minutes ago.
+-- The observation frame, built on the first question this family is asked, not at load:
+-- a player who never opens the crafting section pays for no frame. The container snapshot
+-- arms it too, since its memo is invalidated by this frame's BAG_UPDATE half.
 ensureObserver = function()
     if observer ~= nil then return true end
     if not callable(_G.CreateFrame) then return false end
@@ -1956,15 +1558,9 @@ ensureObserver = function()
         pcall(frame.SetScript, frame, "OnEvent", onObserveEvent)
     end
     if callable(frame.RegisterEvent) then
-        -- Each registration is its OWN pcall: RegisterEvent RAISES on an event this
-        -- client does not publish, and one absent name must not cost the other
-        -- eight.
-        --
-        -- The three spellcast events are asked for the PLAYER alone where the frame
-        -- can say so: Retail 12.x marks their payloads secret for every other unit,
-        -- and a frame registered for all of them would be handed those payloads to
-        -- compare. `castIsOurs` still filters the unit for a client whose frames
-        -- cannot register per unit.
+        -- Each registration under its own pcall (RegisterEvent raises on an unknown
+        -- event). The spellcast events are registered for the player alone where the
+        -- frame can (Retail 12.x marks other units' payloads secret); `castIsOurs` filters too.
         for index = 1, #OBSERVE_EVENTS do
             local name = OBSERVE_EVENTS[index]
             if PLAYER_UNIT_EVENTS[name] and callable(frame.RegisterUnitEvent) then
@@ -1977,11 +1573,9 @@ ensureObserver = function()
     return true
 end
 
--- The session's shared protection listener, armed immediately before a protected
--- call and not one frame earlier. `Probe.lua`'s listener is file-local and armed
--- from `/bbb probe` alone, so a session where the player never typed it would report
--- a refusal as a timeout with the wrong reason code — but arming at load would put a
--- frame on every client that merely LOADS this file, which is every client.
+-- The session's shared protection listener, armed immediately before a protected call:
+-- Probe.lua's is armed only by `/bbb probe`, and arming at load would put a frame on every
+-- client that loads this file.
 local function armRefusalChannel(self)
     if callable(self.ArmProtectionListener) then
         pcall(self.ArmProtectionListener, self)
@@ -2069,9 +1663,7 @@ function BBB:CraftTaskCanRun(task)
     -- A refusal's diff rides out as a FOURTH return, so the arm can say the stop's own
     -- sentence (`BBB:CraftStopText`) rather than only its wire word's.
     if resolved == nil then return false, reason, nil, diff end
-    -- The resolved batch rides out as a THIRD return rather than as a second call:
-    -- the confirm pane states the batch it will make (ES-CRAFT-25) and this is the
-    -- pass that computed it. Additive, so the two-value callers are unaffected.
+    -- The resolved batch rides out as a third return, so the confirm pane can state it.
     return true, nil, resolved
 end
 
@@ -2084,14 +1676,11 @@ function BBB:CraftPrepare(request)
     return revalidate(self, request)
 end
 
--- ── The local lane's two named entries ──────────────────────────────────────
+-- ── The local lane's named entry ────────────────────────────────────────────
 
--- Whether the row the player selected (a recipe, or a queued row of their own) could
--- be crafted right now, and the wire word for why not. Reads only. The kill switch is asked FIRST
--- and by name, exactly as `CraftTaskCanRun` asks it: one switch takes both lanes
--- down, because a switched-off family must not leave a live commit behind on the
--- one tab that needs no plan to reach it. Answers whether it could, and the wire
--- reason code where it could not.
+-- Whether the selected row could be crafted now, and the wire word for why not. Reads
+-- only. The kill switch is asked first, by name, as `CraftTaskCanRun` does: one switch
+-- takes both lanes down.
 function BBB:CraftLocalCanRun(request)
     if type(request) ~= "table" then return false, "validation_failed" end
     if not callable(self.ActionFamilyEnabled) then return false, "adapter_unsupported" end
@@ -2104,40 +1693,15 @@ function BBB:CraftLocalCanRun(request)
     return true, nil, resolved
 end
 
--- The full live revalidation for a local row, run before the confirmation is
--- offered. The result is the SAME prepared shape the plan lane produces, so
--- `BBB:CraftCommit` is one function for both lanes rather than two. Answers the
--- prepared record, or the refusal word and — where an input moved — the diff.
-function BBB:CraftLocalPrepare(request)
-    local shaped = asLocal(request)
-    if shaped == nil then return nil, "validation_failed" end
-    return revalidate(self, shaped)
-end
-
 -- ── commit: the one place a craft call is reachable ─────────────────────────
 
 local function commitRefusal(self, prepared, reason, diff)
     blockedReceipt(self, prepared, reason)
-    return {
-        ok = false,
-        taskUid = prepared and prepared.taskUid or nil,
-        casts = 0,
-        refusal = { reason = reason, diff = diff },
-        guided = latched or nil,
-    }
+    return ActionKit.commitRefusal(prepared, reason, diff, "casts", latched)
 end
 
--- The verdict the client gave OUR call, and only ours. The refusal events are global
--- and carry the offending addon and function name, so time alone would attribute any
--- other addon's refusal inside the window to this call — and the latch would then
--- make the misattribution durable.
-local function refusalVerdict(self, token)
-    if not callable(self.WorkflowActionRefusal) then return nil end
-    local ok, verdict = pcall(self.WorkflowActionRefusal, self, token)
-    if not ok or type(verdict) ~= "string" then return nil end
-    if verdict == "action_blocked" or verdict == "action_forbidden" then return verdict end
-    return nil
-end
+-- Only OUR call's refusal latches the family (ActionKit.refusalVerdict).
+local refusalVerdict = ActionKit.refusalVerdict
 
 -- THE ONE FUNCTION IN THIS FILE THAT NAMES A CRAFT CALL. Everything above prepares
 -- it and everything below observes it.
@@ -2180,27 +1744,16 @@ local function commit(self, prepared)
         end
     end
 
-    -- A batch already in flight is not a second click's business: one confirmation
-    -- performs one batch, and the next needs the next click.
-    --
-    -- A window whose DEADLINE has passed is closed first, and a click is a read: the
-    -- completed batch now waits for its bag update, so a client that reported the
-    -- cast and never a bag change would otherwise hold the family unarmable until
-    -- something else happened to read the window.
+    -- A batch in flight is not a second click's business. A window past its deadline is
+    -- closed first (a click is a read), or a client that never reports a bag change would
+    -- hold the family unarmable.
     if pending ~= nil then self:CraftObserve() end
     if pending ~= nil then
         return commitRefusal(self, prepared, "throttled")
     end
 
-    -- The SAME thing is revalidated inside the click that was resolved outside it,
-    -- named the way its own lane names a row: the plan lane by task uid, the local
-    -- lane by the player's own request. A commit that re-derived from something
-    -- else would be the gap the conditions exist to close.
-    --
-    -- The cast LIMIT rides across with it. `revalidate` recomputes `casts` from the
-    -- ceiling and what remains, so a limit the arm resolved under has to be part of
-    -- what the click re-derives from or the press makes a bigger batch than the pane
-    -- stated (BBB-430-32).
+    -- The same row is revalidated inside the click that was resolved outside it, and the
+    -- cast limit rides along, since `revalidate` recomputes `casts` from the ceiling.
     local limit = positiveInt(prepared.castLimit)
     local resolved, reason, diff
     if prepared.lane == "local" then
@@ -2314,16 +1867,10 @@ function BBB:CraftCommit(prepared)
     return commit(self, prepared)
 end
 
---- Bind a control's click to this family's commit. The one place a click reaches
---- the craft call: the confirm press below presses a seam bound through here inside
---- the player's own click, because this file owns what a click DOES — the file that
---- makes a protected call is the file that must be reachable from the click that
---- made it. One click still performs one batch: the observation window, not this
---- binding, is what holds the next one.
----
---- `context.prepared` is what the press's revalidation resolved. `context.onResult`,
---- when present, is handed the commit's own answer (a client ignores what an OnClick
---- returns); a raise inside it is contained.
+--- Bind a control's click to this family's commit: the one place a click reaches the
+--- craft call, since the file that makes a protected call must be reachable from the
+--- click. `context.prepared` is what the press resolved; `context.onResult`, when present,
+--- is handed the commit's answer (a raise inside it is contained).
 function BBB:CraftBindCommit(button, context)
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
     if type(context) ~= "table" then return false end
@@ -2366,61 +1913,42 @@ function BBB:CraftCastIsPlanLane(spellId, castGUID)
 end
 
 -- ── The registry entry ──────────────────────────────────────────────────────
---
--- REGISTERED LAZILY, on the first question anybody asks this family.
--- `RegisterActionAdapter` asserts a nil slot and the registry is per-SESSION state,
--- so a family that claimed its slot at load would refuse every later registration
--- for it — including the ones the sibling surfaces' suites make to describe a client
--- this file is not the subject of.
-local registered = false
+-- Registered lazily on the first question: `RegisterActionAdapter` asserts a nil slot in
+-- per-session state, so claiming it at load would refuse every later registration.
+local registered = {}
 
 --- Register the craft family with `Actions.lua` if it is not already there.
 --- Idempotent and never raises.
 function BBB:CraftEnsureAdapter()
-    if not callable(self.RegisterActionAdapter) then return false end
-    if callable(self.ActionAdapter) then
-        local ok, held = guarded(self.ActionAdapter, self, FAMILY)
-        if ok and held ~= nil then
-            registered = true
-            return true
-        end
-    end
-    if registered then return false end
-    registered = true
-    pcall(self.RegisterActionAdapter, self, {
-        family = FAMILY,
-        -- The family's own third vote, under the registry's master and per-family
-        -- switches: the crafting surface's kill switch takes this family down too,
-        -- because a switched-off surface must not leave a live commit behind.
-        enabled = function() return BBB.CRAFTING_ENABLED ~= false end,
-        describe = function() return BBB:CraftDescribe() end,
-        dryRun = function(task) return BBB:CraftDryRun(task) end,
-        prepare = function(request) return BBB:CraftPrepare(request) end,
-        -- Nothing is configured on a secure frame for this family: the craft call is
-        -- an ordinary call from our own OnClick, so the arm is bookkeeping the
-        -- registry owns and this answers that it has nothing of its own to do.
-        arm = function() return true end,
-        commit = function(prepared) return BBB:CraftCommit(prepared) end,
-        observe = function() return BBB:CraftObserve() end,
-    })
-    return self:ActionAdapter(FAMILY) ~= nil
+    return ActionKit.ensureFamily(self, FAMILY, function()
+        return {
+            family = FAMILY,
+            -- The family's own third vote, under the registry's master and per-family
+            -- switches: the crafting surface's kill switch takes this family down too,
+            -- because a switched-off surface must not leave a live commit behind.
+            enabled = function() return BBB.CRAFTING_ENABLED ~= false end,
+            describe = function() return BBB:CraftDescribe() end,
+            dryRun = function(task) return BBB:CraftDryRun(task) end,
+            prepare = function(request) return BBB:CraftPrepare(request) end,
+            -- Nothing is configured on a secure frame for this family: the craft call is
+            -- an ordinary call from our own OnClick, so the arm is bookkeeping the
+            -- registry owns and this answers that it has nothing of its own to do.
+            arm = function() return true end,
+            commit = function(prepared) return BBB:CraftCommit(prepared) end,
+            observe = function() return BBB:CraftObserve() end,
+        }
+    end, registered)
 end
 
 -- ── The confirm affordance on the crafting pane ─────────────────────────────
---
--- The BUTTON is this file's because the file that makes the protected call is the
--- file that must be reachable from the click that made it; the PANE is
--- `Crafting.lua`'s and is handed here rather than reached for. Nothing else about
--- the pane is touched: the four money rows, the reagent lines and the reason line
--- the price fence walks are exactly where that file put them.
+-- The button is this file's (it makes the protected call); the pane is Crafting.lua's,
+-- handed here, and nothing else on it is touched.
 local confirm = { button = nil, reason = nil, batch = nil, panel = nil, prepared = nil,
     spec = nil, seam = nil }
 
--- The LOCAL lane's own affordances: the Recipes tab's (the default, `recipes`) and
--- the queue's local rows' (`queue`). Each its own record rather than a second context
--- on one button, because the panes are on screen at different times over DIFFERENT
--- prepared rows: one record would let a press on one tab commit whatever the other
--- last resolved. The plan lane's `confirm` above is a third.
+-- The local lane's own affordances, the Recipes tab's (`recipes`) and the queue's local
+-- rows' (`queue`), each its own record: one record would let a press on one tab commit
+-- whatever the other last resolved. The plan lane's `confirm` above is a third.
 local DEFAULT_LOCAL_LANE = "recipes"
 local localConfirms = {}
 
@@ -2442,25 +1970,10 @@ local function setReasonText(record, text)
     return ok
 end
 
--- The batch line, and why it is a SEPARATE region from the reason (ES-CRAFT-25).
---
--- `BBB.CRAFT_CASTS_PER_CONFIRM_BY_FLAVOR` may raise this client's ceiling from one
--- to N once the owner's in-client checklist answers what a batch actually costs,
--- and the assisted-execution contract is that the player confirms THIS action: a
--- pane reading "Craft next" over a call that makes five would be a confirmation for
--- something they were never shown. So the pane states the batch it will actually
--- make, and it is the resolved `casts` rather than the ceiling — a task with two
--- left under a ceiling of four makes two.
---
--- Beside the reason rather than inside it because they answer different questions
--- and are true at different times: the reason says why this cannot start, the batch
--- says what starting it does. A row that cannot run states NO batch, which is
--- `Crafting.lua` §9.3's own rule that a non-`ok` revalidation renders no figure.
---
--- Takes the record like `setReasonText` does: the QUEUE's two presses (the plan's and
--- the player's own rows') carry this line; the Recipes tab's local affordance
--- (ES-CRAFT-24) states its batch through that pane's own `casts` cell, so its record
--- simply has no batch region and this answers false there.
+-- The batch line, a region apart from the reason: the player confirms the batch the press
+-- will actually make (the resolved `casts`, not the ceiling), and a row that cannot run
+-- states none. The Recipes tab's record has no batch region (its pane's `casts` cell says
+-- it), so this answers false there.
 local function setBatchText(record, text)
     local region = record.batch
     if region == nil or not callable(region.SetUntrusted) then return false end
@@ -2475,24 +1988,16 @@ local function batchLine(casts)
 end
 
 -- ── The difference a stop draws ─────────────────────────────────────────────
---
--- The fields of this family's own diff (`{ condition, field, was, now }`) that the
--- bar's diff panel can name: UI/Widgets.lua's ten field keys are a closed set, and a
--- field the panel cannot label is not drawn. A revision is the plan's age, as
--- Shopping draws it; a reagent line (`i:<id>`) is the count the batch needs against
--- the count the bags hold. The profession, the recipe, the cooldown and a free bag
--- slot have no key, and their stop is the craft's own sentence alone.
+-- The diff fields the bar's diff panel can label (UI/Confirm.lua's closed set): a
+-- revision as the plan's age, a reagent line as needed against held. Others stop on the
+-- sentence alone.
 local DIFF_FIELD_FOR = {
     revision = { key = "planFreshness", kind = "count" },
 }
 local REAGENT_FIELD = { key = "qty", kind = "count" }
 
--- What a stop hands the confirm widget: the craft's OWN word as the reason, and the
--- field its diff moved where the panel can draw one. The word stays this family's
--- rather than a catalog near-miss because the bar states a craft stop in the
--- adapter's sentence (the reason line beside the press, written just before this
--- answer), and a stop that said `revalidation_raised` claimed an error the addon
--- never hit — with no field, it drew an empty strip.
+-- What a stop hands the confirm widget: the craft's own word as the reason (the bar says
+-- it in the adapter's sentence), and the moved field where the panel can draw one.
 local function stopDiff(word, diff)
     local fields = {}
     if type(diff) == "table" then
@@ -2509,15 +2014,9 @@ local function stopDiff(word, diff)
 end
 
 -- ── The commit seam ─────────────────────────────────────────────────────────
---
--- The confirm press's OnClick is the widget's own — the freshness belt, the unknown
--- latch, the revalidation, the pending window — so the craft call cannot be bound
--- onto the press itself. It is bound through `BBB:CraftBindCommit` onto a SEAM, a
--- button that is never shown and takes no mouse, and the press's `perform` runs the
--- seam's click inside the player's own: the commit happens under that hardware event,
--- through the one binder this file publishes, and nowhere else. `Logistics.lua`'s
--- presses reach their adapters the same way. Answers the commit's own table, or nil
--- where no seam could be built or bound.
+-- The confirm press's OnClick is the widget's own, so the craft call is bound through
+-- `BBB:CraftBindCommit` onto a hidden, mouse-less seam button whose click the press's
+-- `perform` runs inside the player's own. Answers the commit's table, or nil.
 local function pressSeam(record)
     local seam = record.seam
     if seam == nil then
@@ -2561,14 +2060,9 @@ local function performFor(record)
     return false, word or "client_error"
 end
 
--- How the press ENDED, heard by the file that owns it. The reason line is what the
--- bar voices on a stop and what its context note reads, so every ending keeps it in
--- step with the press: a failure the craft has a sentence for is said in those words
--- whichever path settled it — this press's perform, the widget's refusal probe, or
--- the crafting section following what `CraftObserve` saw — a failure it has none for
--- leaves the line as the click wrote it, and a finished, cancelled or unknown batch
--- clears a sentence an earlier click left. `attempted` and `blocked` belong to the
--- click itself, whose perform and revalidation have already written their line.
+-- How the press ended, heard by the file that owns it: a failure the craft has a sentence
+-- for is said on the reason line whichever path settled it; a finished, cancelled or
+-- unknown batch clears an earlier sentence. `attempted` and `blocked` are the click's own.
 local function outcomeFor(record)
     return function(_ctx, result, code)
         if result == "attempted" or result == "blocked" then return end
@@ -2583,12 +2077,8 @@ end
 
 local remountConfirm
 
--- ONE builder for both affordances. The lane difference is the request the button
--- carries and the handles the pane hangs it off; everything else — the mechanism
--- read, the cache-only revalidation, the perform that routes through the seam, the
--- reason line beside it — is identical, and a second copy is how two buttons on one
--- family come to disagree about what a refusal renders. Answers the press, or nil
--- where the widget refused to build one.
+-- One builder for both affordances; the lanes differ only in the request and the pane's
+-- handles. Answers the press, or nil where the widget refused to build one.
 local function buildPress(record, panel, spec)
     local mechanism = "insecure-call"
     if callable(UI.ConfirmMechanism) then
@@ -2599,21 +2089,14 @@ local function buildPress(record, panel, spec)
         family = FAMILY,
         mechanism = mechanism,
         -- The queue's presses craft its NEXT row; the Recipes tab's crafts the recipe
-        -- on screen and says so in its own word (`BBB:CraftPressCaption`).
+        -- on screen and says so in its own word (`BBB:CraftMountLocalConfirm`).
         caption = spec.captionKey == nil and "CRAFT_NEXT" or nil,
         key = spec.captionKey, fallback = spec.captionFallback,
         width = spec.width or 150,
         point = spec.point,
-        -- THE GUIDED FALLBACK, DECLARED AT BUILD, because the mechanism is a
-        -- RUNTIME answer per (family, flavor, generation) and this family takes
-        -- player-executes on the modern generation. A confirmation built without
-        -- it refuses to build there at all, and `mountConfirm` then clears
-        -- `record.panel` — leaving the queue with NO affordance and no sentence,
-        -- instead of the display-only + guided-manual arm this lane degrades to.
-        -- The sentence is the catalog's generic one: `UI.GuidedText` owns the
-        -- instructions the widget layer ships, and a key spelled here would be
-        -- invisible to the locale scanner (a key handed to a widget through an
-        -- opts field is not a resolver call).
+        -- The guided fallback, declared at build: this family is player-executes on the
+        -- modern generation, and a confirmation without it refuses to build there, leaving
+        -- the queue with no affordance. The generic instruction is `UI.GuidedText`'s.
         guided = { instructionId = "GENERIC" },
         -- Cache-only by contract: every read below is one the client already holds,
         -- and the asynchronous half — opening a profession window, walking a list —
@@ -2626,11 +2109,8 @@ local function buildPress(record, panel, spec)
                 return true
             end
             setReasonText(record, BBB:CraftStopText(reason, diff))
-            -- A refusal AT THE CLICK is a receipt (spec 05 §5.7: a precondition
-            -- fails => `task_blocked`), where the same refusal at an arm or a paint
-            -- is the surface asking a question and mints nothing. The local lane's
-            -- request carries no task, so it has no `task_blocked` to mint and this
-            -- answers false there.
+            -- A refusal at the click is a `task_blocked` receipt (spec 05 §5.7); at an arm
+            -- or paint it mints nothing. A local request has no task to block.
             blockedReceipt(BBB, request, reason)
             return false, stopDiff(reason, diff)
         end,
@@ -2662,10 +2142,8 @@ local function mountConfirm(record, panel, spec)
         record.reason = region
         panel[spec.reasonKey] = region
     end
-    -- The batch line, above the button rather than beside it: it describes what the
-    -- press does, so it reads before the press rather than after the caption. Only
-    -- the lane whose spec names a key for it gets one (the queue's); the local lane's
-    -- pane already says what one press makes in its own `casts` cell.
+    -- The batch line, above the button: it describes what the press does. Only the
+    -- queue's lane has a key for it.
     if spec.batchKey ~= nil then
         local okBatch, batch = pcall(UI.Label, panel, {
             font = "small", color = "text.mid",
@@ -2690,15 +2168,10 @@ local function reanchor(region, point, press, relative, x, y)
     pcall(region.SetPoint, region, point, press, relative, x, y)
 end
 
--- THE LADDER REACHES THE PRESS. The widget reads its mechanism once, when the press
--- is built, so a family the client refused (the widget's degrade, after the adapter
--- latched) kept a pressable button that dead-ended in the registry's arm gate, and a
--- guided row whose try press the player used kept standing until a reload. The press
--- is rebuilt for the mechanism the family answers NOW, takes the old one's place —
--- in the bar's primary slot where it stood in one — and the crafting section is asked
--- to paint, which is what arms the new press over the row the player selected. The
--- old press lets its task go and comes down: WoW frames are never destroyed, and this
--- runs at most once per move of the family's record.
+-- The ladder reaches the press: the widget reads its mechanism once at build, so the press
+-- is rebuilt for the mechanism the family answers now, takes the old one's slot, and the
+-- crafting section is asked to paint; the old press lets its task go. At most once per
+-- move of the family's record.
 remountConfirm = function(record)
     local old, panel, spec = record.button, record.panel, record.spec
     if old == nil or type(panel) ~= "table" or type(spec) ~= "table" then return false end
@@ -2743,26 +2216,17 @@ function BBB:CraftMountLocalConfirm(panel, point, lane)
     if type(panel) ~= "table" then return false end
     -- The queue's local press states its batch on a line of its own, as the plan
     -- lane's does: the queue has no stepper line to say it for it.
+    local recipes = lane ~= "queue"
     return mountConfirm(localRecord(lane), panel, {
         width = 120,
         point = point or { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", -8, 8 },
         buttonKey = "craftLocal", reasonKey = "craftLocalReason",
         batchKey = lane == "queue" and "craftBatch" or nil,
-        captionKey = lane ~= "queue" and "CRAFT_PRESS_CRAFT" or nil,
-        captionFallback = lane ~= "queue" and "Craft" or nil,
+        -- The Recipes press says "Craft", the queue's the family's "Craft next". The
+        -- fallback goes through a resolver call: the locale scanner reads no opts field.
+        captionKey = recipes and "CRAFT_PRESS_CRAFT" or nil,
+        captionFallback = recipes and label("CRAFT_PRESS_CRAFT", "Craft") or nil,
     })
-end
-
---- The caption a lane's press carries at rest: "Craft next" over the queue (the
---- plan's lane and the player's own rows), "Craft" on the Recipes tab, whose press
---- crafts the recipe on screen rather than the next of anything. Spelled at a resolver
---- so the locale scanner reads the key beside its fallback; the press is handed the
---- same pair through its opts.
-function BBB:CraftPressCaption(lane)
-    if lane == "queue" and type(UI.ConfirmCaption) == "function" then
-        return UI.ConfirmCaption("CRAFT_NEXT")
-    end
-    return label("CRAFT_PRESS_CRAFT", "Craft")
 end
 
 --- Arm the affordance for the row the pane is painting. Never triggers a click.
@@ -2772,12 +2236,9 @@ function BBB:CraftArmConfirm(row)
         return self:CraftDisarmConfirm()
     end
     confirm.prepared = nil
-    -- The resolved batch comes out of the SAME revalidation the arm already runs:
-    -- a second pass would double the click-path cost the suite measures, and two
-    -- passes could disagree about the row the player is looking at.
-    -- The row's own cast limit, threaded through BOTH the verdict that writes the
-    -- batch line and the request the button carries, so the number the pane states
-    -- and the number the click asks the client for are ONE number.
+    -- The batch comes from the same revalidation the arm runs, and the row's cast limit is
+    -- threaded through both the batch line and the button's request, so the pane and the
+    -- click state one number.
     local limit = positiveInt(row.casts)
     local ok, reason, resolved, diff = self:CraftTaskCanRun({ taskUid = row.taskUid,
         taskRevision = row.revision, castLimit = limit })
@@ -2793,12 +2254,9 @@ function BBB:CraftArmConfirm(row)
     return armed and true or false
 end
 
---- Arm the LOCAL affordance for the Materials row the pane is painting, and render
---- the refusal's own SENTENCE where it cannot run. A control that greys without
---- saying why is the silence this addon's fail-visible rule forbids.
----
---- The context carries NO `taskUid`, which is what keeps the widget catalog's
---- one-armed-button-per-task register out of a lane that has no tasks at all.
+--- Arm the local affordance for the Materials row the pane paints, and render the
+--- refusal's sentence where it cannot run. The context carries no `taskUid`, keeping the
+--- catalog's one-armed-button-per-task register out of a lane with no tasks.
 function BBB:CraftArmLocalConfirm(request, lane)
     local record = localRecord(lane)
     if record.button == nil then return false end
@@ -2851,23 +2309,9 @@ function BBB:CraftConfirmButton() return confirm.button end
 
 -- ── The slash readout (`/bbb craft`, `/bbb craft reset`) ────────────────────
 
--- THE CLOSED WORD SET THE `/bbb craft…` ARM ACCEPTS, published from here because
--- this file is the one that ACTS on the words. `Core.lua`'s arm reads this table at
--- call time and enters on a member and on nothing else, so the vocabulary is stated
--- ONCE: a word added here is accepted by the ladder with no edit to the handler, and
--- a word dropped here reaches the command list like every other unusable subcommand.
---
--- BBB-430-124 is what the single spelling is for. The arm's capture takes any
--- trailing letters, so `/bbb craftx` and `/bbb crafting` used to enter it and be
--- answered "crafting is not available on this client." — a claim about the CLIENT'S
--- CAPABILITY, on a client where `/bbb craft reset` works. R2-UI-G closed the arm to
--- the two words but had to spell them in `Core.lua`, leaving one vocabulary in two
--- files: the shape that produces exactly that class of defect the next time a word
--- moves. This is the same set, in the file that owns it.
---
--- The EMPTY STRING is a member, and deliberately: `/bbb craft` is the read-only form
--- and `CraftSlashCommand` acts on it exactly as it acts on `reset`. Anything else
--- the ladder answers false for, which is the property the suite asserts both ways.
+-- The closed word set the `/bbb craft…` arm accepts, read by Core.lua's arm at call time,
+-- so the vocabulary is stated once and `/bbb craftx` never enters the arm. The empty
+-- string is the read-only `/bbb craft`.
 BBB.CRAFT_SLASH_WORDS = {
     [""] = true,
     reset = true,
@@ -2878,10 +2322,8 @@ BBB.CRAFT_SLASH_WORDS = {
 function BBB:CraftSlashCommand(arg)
     if not callable(self.Print) then return false end
     if arg == "reset" then
-        -- The reason the latch held is the choke's refusal word (`action_blocked` or
-        -- `action_forbidden`, refusalVerdict's only two), and it was printed as that
-        -- token. Both mean one thing to a player — the game refused a craft call —
-        -- so the sentence says that and carries no token.
+        -- The latch's word (`action_blocked` or `action_forbidden`) means one thing to a
+        -- player, so the sentence says the game refused a craft call and shows no token.
         local standing = self:CraftClearLatch()
         if standing then
             self:Print(label("CRAFT_LATCH_CLEARED",
@@ -2895,11 +2337,8 @@ function BBB:CraftSlashCommand(arg)
     end
     if arg ~= "" then return false end
 
-    -- The shell first, where it opens: the ladder is what a player gets when the
-    -- window is unavailable, not a second surface competing with it. Gated on the
-    -- OUTCOME rather than on the method, which is the `/bbb` arm's own rule — the
-    -- shell publishes its opener on every load and answers false under its kill
-    -- switch, so asking whether the method exists would say nothing.
+    -- The shell first, where it opens; gated on the outcome, since the opener exists on
+    -- every load and answers false under its kill switch.
     if callable(self.ShowUIWindow) and callable(UI.WindowFrame) then
         local ok, shown = pcall(self.ShowUIWindow, self)
         if ok and shown then

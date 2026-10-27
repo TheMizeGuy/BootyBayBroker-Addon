@@ -1,88 +1,11 @@
--- ScreenExport.lua — lane D of the live lanes: the scan export, drawn as a strip of
--- coloured cells the desktop app reads off the game window (owner 2026-10-14,
--- docs/superpowers/specs/2026-10-14-live-lanes.md § 5).
---
--- ── Why ─────────────────────────────────────────────────────────────────────
---
--- SavedVariables flush only on /reload, logout or quit, so a sweep banked at the
--- auctioneer reaches the helper's file reader only after one of them. This is the one
--- reload-free way OUT: the SAME envelope the helper's SavedVariables reader would see,
--- written as a Lua literal and painted onto the screen, frame by frame, for the helper
--- to capture. The ingest wire is unchanged: the helper hands what it decodes to the
--- ingestion the file reader feeds, with that path's dedupe, tamper rules and consent.
---
--- ── What is sent, and when ──────────────────────────────────────────────────
---
--- It listens on Scanner.lua's export-stored seam (`BBB:RegisterExportStoredListener`),
--- which hands `(key, envelope)` each time StoreExport writes a sweep into the upload
--- store and `(nil)` on a withdrawal. A transmission is queued only when ALL of these hold:
---   * the kill switch `BBB.SCREEN_EXPORT_ENABLED` (Constants.lua) is on;
---   * the player toggle `db.global.screenExportEnabled` is not false (`/bbb screen`);
---   * the install is NOT standalone (`BBB:IsStandalone`): a standalone install keeps
---     its sweeps in a store the helper never reads, so it never draws a strip;
---   * the desktop app says it reads the strip (`BBB:HelperScreenCapture`, its own kill
---     switch, a build that can capture and the player's Settings switch), so nothing
---     is drawn where nothing reads;
---   * the envelope IS the table the UPLOAD store (`db.global.exports[key]`) holds —
---     never the standalone store's summary;
---   * its `scannedAt` is not one an earlier session finished drawing
---     (`db.global.screenSent[key]`; that session's SavedVariables flush carried it);
---   * the client can state its physical size (`GetPhysicalScreenSize`), without which
---     no cell can be placed on a pixel the helper will find.
--- A withdrawal, `/bbb screen off`, or any gate closing between frames stops the strip
--- at once. A newer sweep of the market in flight replaces that transmission.
---
--- ── Passes and the acknowledgement ──────────────────────────────────────────
---
--- A PASS shows the frame sequence CYCLES_PER_PASS times under one message id, so a frame
--- the helper missed (a poll gap, an alt-tab) is caught on the next showing; the helper
--- ignores a part it already holds. The helper acknowledges what it read in
--- `APP_INFO.screenReceivedThrough` (`BBB:HelperScreenReceivedThrough`), which reaches the
--- game at the next live slot or /reload. A stamp is confirmed only once that says at
--- least its `scannedAt`; until then it is drawn once more at each AUCTION_HOUSE_SHOW, at
--- most MAX_PASSES passes a session, and then left for the SavedVariables flush. The pass
--- count lives in memory: after a /reload the flush has already carried the export.
---
--- ── Holds ───────────────────────────────────────────────────────────────────
---
--- While the player is in combat (PLAYER_REGEN_DISABLED until PLAYER_REGEN_ENABLED) or a
--- loading screen is up (LOADING_SCREEN_ENABLED until LOADING_SCREEN_DISABLED) the strip
--- is hidden and the current frame held; while the interface is hidden (Alt+Z) the frame
--- is held where it stands, since nobody could capture it. A hold longer than
--- HOLD_RESTART_SECONDS starts the transmission over from frame 0 under a new message id.
---
--- ── The payload ─────────────────────────────────────────────────────────────
---
---   BootyBayBrokerScreenExport = {["character"]="<Name>-<Realm>",["envelope"]={...},
---       ["gameVersion"]="<slug>",["key"]="<key>",["schema"]=1}
---
--- written by `ScreenExport.serialize`, a Lua-literal writer inside the grammar the
--- helper's no-VM parser (luaval.rs) reads: strings double-quoted with `\n`, `\"`, `\\`
--- and every other control byte as a three-digit `\ddd`; integers in plain decimal
--- (`%.0f`, never `%d`, whose C long is 32 bits on Windows); booleans; nested tables
--- with the array part positional and every other key bracketed, in sorted order so the
--- same table always writes the same bytes. Anything else (a function, NaN, a cycle) is
--- refused rather than approximated.
---
--- ── The strip ───────────────────────────────────────────────────────────────
---
--- One frame of textures at the TOP-LEFT of UIParent, strata TOOLTIP, level 1000, mouse
--- disabled, scaled so one UI unit is one physical pixel:
--- `SetScale(768 / (physicalHeight * UIParent:GetEffectiveScale()))`, re-applied every
--- frame so a UI-scale change mid-transmission cannot move a cell. A grid of
--- `floor(physicalWidth / CELL_PX)` x STRIP_ROWS cells of CELL_PX pixels, row-major. A
--- cell is one of eight pure colours and carries three bits, most significant first:
--- value = R*4 + G*2 + B, each channel 0 or 1. A frame's byte stream is
---
---   "BBS1" | version 1 | cellPx | messageId u32 | frameIndex u16 | frameCount u16 |
---   payloadLength u16 | payload | Fletcher-16 (s2, s1; sums modulo 255) over all of it
---
--- big-endian, then black cells to the end of the grid. Each frame holds for
--- FRAME_HOLD_SECONDS; after the pass's last showing the strip hides and the stamp is
--- recorded as sent.
--- The textures are a POOL built once at a geometry and repainted in place (a cell is
--- touched only when its colour changes), so a transmission allocates nothing per frame.
--- A one-line caption under the strip says SCREEN_SENDING, naming no recipient.
+-- ScreenExport.lua — lane D of the live lanes: after StoreExport writes a sweep into the
+-- upload store, draw that envelope as a strip of coloured cells the desktop app reads off
+-- the game window, the one reload-free way out (docs/addon-design.md decision 25).
+-- Invariants: only what the upload store holds is sent, never a standalone install's
+-- store; nothing is drawn unless the kill switch, the player's /bbb screen toggle and the
+-- helper's APP_INFO.screenCapture all allow it; ScreenExport.serialize's Lua-literal
+-- grammar and the frame bytes ("BBS1" ... Fletcher-16) are the contract screen_link.rs
+-- decodes. Combat and loading screens hide the strip and hold its frame.
 local _, BBB = ...
 
 local ScreenExport = {}
@@ -377,10 +300,7 @@ end
 
 local function holding()
     if pauses.combat or pauses.loading then return true end
-    local lockdown = rawget(_G, "InCombatLockdown")
-    if type(lockdown) ~= "function" then return false end
-    local ok, locked = pcall(lockdown)
-    return ok and locked == true
+    return BBB.ActionKit.inCombat("open")
 end
 
 local function newMessageId()
@@ -770,10 +690,9 @@ function BBB:SetScreenExportEnabled(on)
         pending = {}
         stop()
     elseif okWas and not was then
-        -- Codex review of #552: a sweep that finished while the switch was off is still
-        -- in the upload store, and the auction-house watcher only exists once the strip
-        -- does, so turning the lane on offers what the store holds now, through the same
-        -- gate a fresh store takes (sent stamps and closed lanes still refuse).
+        -- A sweep stored while the lane was off is still in the upload store, and the
+        -- watcher exists only with the strip: offer what the store holds now, through the
+        -- same gate a fresh store takes.
         ensureStrip()
         local okExports, exports = pcall(function() return self.db.global.exports end)
         if okExports and type(exports) == "table" then

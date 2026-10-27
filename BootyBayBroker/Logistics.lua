@@ -1,109 +1,14 @@
--- Logistics.lua — the plan-side core of the four logistics families, the four
--- window sections they render into, and the local tick store.
---
--- WHAT THIS FILE IS. Spec 07 section 9.1 gives it three jobs and no fourth: it
--- reads the `move`, `mail`, `vendor` and `destroy` task kinds THROUGH the plan
--- choke point, it owns the four sections of the shell (the layouts of the
--- 2026-09-22 overhaul spec, sections 3.7–3.10, and the nine states), and it owns the
--- local tick store. It performs NO client action itself: `MoveAdapter.lua`,
--- `MailAdapter.lua`, `VendorAdapter.lua` and `DestroyAdapter.lua` each register their
--- own `BBB.ACTION_ADAPTERS` entry, and every press a section offers is bound through
--- that adapter's own click binder, so the file that acts is the file reachable from
--- the click that acted. A section whose adapter is absent renders its tasks, names
--- why they cannot start, and offers no press — invariant 9's fail-visible rule.
---
--- ── THE FOUR PROPERTIES THIS FILE EXISTS TO HOLD ────────────────────────────
---
---   1. NO PRICE, ANYWHERE. `Bridge.currentBucket`, `Scanner.openScanPrices`,
---      `HasPrices`, `GetMinBuyout` and `GetMarketValue` appear nowhere in this
---      file and no call here can reach one. The ONLY numbers a logistics surface
---      renders are the CURRENT plan task's own attributed leaves and the
---      player's own money — docs/workflow-plans-design.md section 4.2, spec 07
---      section 4 row 4's three tiers:
---        (i)   no task selected  ⇒ status, counts and item identity. NO money
---              region exists in the tree at all.
---        (ii)  a task selected   ⇒ that task's own `action` money leaves, each
---              beside the `srcs[]` legend entry its `source` index resolves to.
---        (iii) NO list-wide money aggregate, ever. The count line counts ROWS.
---      That is why the money cells live on ONE detail panel rather than in the
---      list's columns: a per-row money column over a sorted, searchable list is
---      an item-addressable price view whatever each cell's attribution says, and
---      it is the shape 4.2 forbids. `test_logistics.lua`'s attribution walk is
---      the enforcing artifact, and it walks MoneyFrame-shaped regions rather
---      than a hand-named list, because on Classic a money figure is a coin
---      texture escape and not a plain sentence.
---
---   2. ONE READ-TIME EXPIRY CHOKE. `planSnapshot` is the single function in this
---      file that asks the bridge for plan state, and every reader goes through
---      it. A plan whose window closed while the window was open answers `no-plan`
---      on the next paint, on every section at once, because there is exactly one
---      place that can decide it. `test_logistics.lua` greps this file for a
---      second `WorkflowPlanState` call site.
---
---   3. AN UNREADABLE ROW COSTS ITS OWN ROW. A task whose kind this build does not
---      route, whose `action` block the choke refuses, or whose logistics entry
---      fails per-entry validation is skipped or blocked BY ITSELF: the rows
---      around it still render. A plan is up to 200 tasks written by a server this
---      client cannot audit, and a walk that aborted on the first surprise would
---      turn one bad row into an empty section.
---
---   4. EVERY CLIENT AND SIBLING CALL IS FEATURE-DETECTED AND CONTAINED. This
---      file loads on every flavor, ahead of four adapters that may not be in
---      this build at all and beside a shell that may be a build older than the
---      seam. Every call out is `type(f) == "function"` then `pcall`.
---
--- ── WHY THE TICK STORE IS SESSION-LOCAL ─────────────────────────────────────
---
--- Spec 07 section 3 row 139 says the tick store is "swept by `moveUid` on plan
--- replacement", and section 9.1 calls it LOCAL. It is deliberately NOT in
--- SavedVariables: a tick is a statement about the plan on screen, a plan is
--- replaced on every sync, and 200 uids per plan against the account file's
--- constant-table budget (00-program.md section 2.7 — the honest subtotal is
--- already over the PUC 5.1 ceiling) would buy nothing a player would notice
--- surviving a reload. The store is keyed by the plan's own sequence, so a
--- replaced plan sweeps it by construction rather than by a sweep somebody has to
--- remember to run. The PERSISTENT half of the same idea — section 5.5's
--- "skip always" list — is `db.profile.logistics.ignored`, market-scoped and
--- bounded, and it lives in this file beside the ticks: all four families' adapters
--- read it through a feature-detected `BBB:LogisticsIgnored`, so landing it changed
--- no line in them. Mail honours it too and is its strictest reader, because a mail
--- is an irreversible transfer to another character: a mail carrying any skipped
--- item is refused whole. The "Skip this item always" press on each section's action
--- bar is its writer, and a skipped row says so in its own state cell; `/bbb
--- logistics ignored` is its read-out.
---
--- ── THE `logistics` BLOCK ───────────────────────────────────────────────────
---
--- Plan schema 3 carries a `logistics` block (Wave 3 section 7.1) beside the
--- tasks: per-location `coverage[]`, the solver's `moves[]` and the ruled
--- `blocked[]`. `Bridge.lua` admits that block ENVELOPE-ONLY at accept — dense
--- arrays of tables inside their own ceilings — and the 2026-09-05 16:25 ruling
--- assigns PER-ENTRY field validation to this file, at reach time, on the
--- move-sized budget. `admitCoverage`/`admitMove`/`admitBlocked` below are that
--- validation, and `BBB:LogisticsPlanSections()` is its one reader.
---
--- It reaches the block through `BBB:WorkflowLogistics`, which `Bridge.lua`
--- publishes (ES-WIRE-33). The call stays feature-detected, so a build whose
--- manifest ever dropped the accessor answers nil rather than guessing, and the
--- Warehouse section's note line renders the coverage the block reports for the
--- selected move's two ends.
---
--- ── LOAD ORDER ──────────────────────────────────────────────────────────────
---
--- AFTER the shell, the registries and the plan choke, and AHEAD of the five
--- adapters that register into them — `Logistics → Crafting → MoveAdapter →
--- MailAdapter → VendorAdapter → CraftAdapter → DestroyAdapter`, with the desktop's
--- `AppData.lua` last in every TOC. This file was the last of the addon's own
--- sources when it landed and is not any more; the position that matters is the one
--- stated next, and it is a statement of OWNERSHIP rather than a load-time
--- dependency: this file reads the shell's section registry
--- (`UI/Window.lua`), the adapter registry and the evidence table (`Actions.lua`)
--- and the plan choke (`Bridge.lua`), and sitting behind all three keeps one
--- obvious reading of who owns each. Being on the far side of `Locales\enUS.lua` is
--- safe for the reason `Probe.lua`, `Verify.lua` and `Recorder.lua` are: every
--- label here resolves at CALL time, never at module load.
+-- Logistics.lua — the plan-side core of the four logistics families (move, mail, vendor,
+-- destroy), the four window sections they render into, and the local tick store. It
+-- performs no client action: every press binds through its adapter's own click binder, so
+-- the file that acts is the one reachable from the click; a section whose adapter is
+-- absent lists its tasks, says why, and offers no press.
+-- Invariants: no price read anywhere (only the selected task's own attributed money
+-- leaves and the player's own money; never a list-wide aggregate or a money column);
+-- `planSnapshot` is the one `WorkflowPlanState` call site; an unreadable row costs only its
+-- own row; every client and sibling call is feature-detected and contained.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -113,26 +18,17 @@ local UI = BBB.UI
 local label = BBB.LocaleLabel
 
 -- ── The kill switch ─────────────────────────────────────────────────────────
---
--- Spec 07 section 9.8: this file's own master, under spec 08's
--- `BBB.ACTION_ADAPTERS_ENABLED`. Default ON and FAIL-VISIBLE — a switched-off
--- surface still lists its tasks and says why nothing can start, because hiding
--- the task is the silence invariant 9 forbids. Declared with the stored-number
--- idiom so `AppData.lua` — which the desktop writes and which loads last — can
--- turn it off without this file being edited.
+-- Spec 07 §9.8: this file's master under `BBB.ACTION_ADAPTERS_ENABLED`, fail-visible (a
+-- switched-off surface still lists its tasks and says why), and in the stored idiom so
+-- AppData.lua, which loads last, can turn it off.
 if BBB.LOGISTICS_ENABLED == nil then BBB.LOGISTICS_ENABLED = true end
 
 -- ── The four sections ───────────────────────────────────────────────────────
---
--- Section ids are the SHELL's (UI/Window.lua's nav rows), never new ones: the
--- window's registry refuses an id outside its own twelve, and "warehouse" is
--- what the sidebar calls the moves surface.
+-- The shell's section ids (UI/Window.lua's nav rows); its registry refuses any other.
 local SECTIONS = { "warehouse", "mail", "vendor", "destroy" }
 
--- One task kind per section, and the two vendor FAMILIES behind one of them.
--- `vendor` routes to `vendor_sell` or `vendor_buy` by the block's own
--- `direction` (C-11), which is a per-ROW answer — so a section names its kind
--- and each row names its family.
+-- One task kind per section; `vendor` routes per row to `vendor_sell` or `vendor_buy` by
+-- the block's own `direction`.
 local SECTION_OF_KIND = {
     move = "warehouse", mail = "mail", vendor = "vendor", destroy = "destroy",
 }
@@ -147,27 +43,19 @@ local SECTION_FAMILIES = {
 }
 
 BBB.LOGISTICS_SECTIONS = SECTIONS
-BBB.LOGISTICS_SECTION_OF_KIND = SECTION_OF_KIND
 
 -- ── The nine states (spec 07 section 9.10) ──────────────────────────────────
---
--- Every section renders the same nine, each with its own copy, and none of them
--- is a blank well — the shipped tab's failure and the owner's standing rejection.
--- The ninth carries `tasks[].progress`: an in-flight row renders how far it got,
--- and an INTERRUPTED one renders the same figures with the sentence that says the
--- work stopped part-done. They are one state because they are one row condition
--- with two readings, which is how section 9.10 groups them.
+-- Every section renders the same nine, none a blank well. The ninth carries
+-- `tasks[].progress`: an in-flight row and an interrupted one are one row condition read
+-- two ways.
 local STATES = {
     "loading", "empty", "no-plan", "no-sync-lane", "adapter-off",
     "not-verified", "frame-not-open", "blocked", "in-flight",
 }
 BBB.LOGISTICS_STATES = STATES
 
--- Which of the shell's five state variants each of the nine pins the section to,
--- for the four that replace the list with a state view. The other five leave the
--- list on screen and speak through the section's own banner — a switched-off
--- family still lists its tasks (section 9.8), and a blocked row is a row, not an
--- empty section.
+-- The shell state variant for the four states that replace the list. The other five keep
+-- the list and speak through the banner: a switched-off family still lists its tasks.
 local STATE_VARIANT = {
     loading = "loading",
     empty = "empty",
@@ -176,30 +64,10 @@ local STATE_VARIANT = {
 }
 
 -- ── The refusal vocabulary ──────────────────────────────────────────────────
---
--- Every word this surface can render, derived at CALL time from the two shipped
--- tables rather than transcribed: `BBB.WORKFLOW_ACTION_BLOCK_REASONS` (the
--- choke's own eleven) and `BBB.WORKFLOW_RULE_BLOCK_REASONS` (the cross-cutting
--- rules'). Transcribing them would let a word land in Bridge.lua with no sentence
--- here and no test able to see it; `test_locales_logistics.lua` asserts set
--- equality in BOTH directions against this function's answer.
-function BBB:LogisticsBlockedReasons()
-    local out, seen = {}, {}
-    local function take(list)
-        if type(list) ~= "table" then return end
-        for _, code in ipairs(list) do
-            if type(code) == "string" and not seen[code] then
-                seen[code] = true
-                out[#out + 1] = code
-            end
-        end
-    end
-    take(BBB.WORKFLOW_ACTION_BLOCK_REASONS)
-    take(BBB.WORKFLOW_RULE_BLOCK_REASONS)
-    table.sort(out)
-    return out
-end
-
+-- Every word this surface can render is a word of `BBB.WORKFLOW_ACTION_BLOCK_REASONS` or
+-- `BBB.WORKFLOW_RULE_BLOCK_REASONS`; test_locales_logistics holds the two tables and this
+-- one to each other in both directions, so a word added in Bridge.lua cannot land
+-- without a sentence here.
 -- One sentence per code, each a one-line function so the literal key sits beside
 -- its literal fallback at a resolver call — the only shape test_locales' scanner
 -- reads, and the reason the widget catalog's vocabularies are written this way.
@@ -271,39 +139,10 @@ function BBB:LogisticsBlockedText(code)
     return entry()
 end
 
--- THE ONE MAPPING TABLE between the two refusal vocabularies (spec 07 section
--- 9.2's closing sentence). `task_blocked.reason` is what a RECEIPT carries;
--- `diff.reason` is spec 01's closed set, which is what the diff panel renders.
--- Two consumers, two vocabularies, one table — and the codes with no diff
--- meaning map to nothing rather than to a near-miss, because a diff panel that
--- said "the price changed" about a combat lockdown is worse than one that says
--- only what the row's own sentence already said.
-local DIFF_OF_BLOCK = {
-    plan_stale = "plan_stale",
-    validation_failed = "revalidation_raised",
-    wrong_realm = "realm_changed",
-    wrong_character = "realm_changed",
-    -- `house_closed` maps to nothing: a shut bank, mailbox or merchant is a window
-    -- to open, and "that listing is no longer there" names an auction nobody had.
-    client_refused = "revalidation_raised",
-    action_forbidden = "revalidation_raised",
-    action_blocked = "revalidation_raised",
-}
-
---- The spec-01 diff reason a `task_blocked` code maps to, or nil where the code
---- names a fact the diff vocabulary has no word for.
-function BBB:LogisticsDiffReason(code)
-    return type(code) == "string" and DIFF_OF_BLOCK[code] or nil
-end
-
 -- ── The tick store ──────────────────────────────────────────────────────────
---
--- Session-local, keyed by the plan sequence it was made against, so a plan
--- replacement sweeps it BY CONSTRUCTION: the next read sees a different sequence
--- and starts empty. `moveUid` is the identity spec 07 D1 pins for a `move` task
--- and its `logistics.moves[]` twin, and a move row therefore ticks under its
--- moveUid where it has one and under its taskUid otherwise — one row, one tick,
--- however the two arrays are joined later.
+-- Session-local, not SavedVariables (a tick is about the plan on screen, replaced every
+-- sync), and keyed by the plan sequence, so a replaced plan sweeps it by construction. A
+-- move row ticks under its `moveUid` where it has one, else its taskUid.
 local ticks = { sequence = nil, rows = {}, selected = {} }
 
 local function tickRows(sequence)
@@ -330,13 +169,6 @@ function BBB:SetLogisticsTick(key, on, sequence)
     return rows[key] == true
 end
 
---- How many keys are ticked under the resident plan.
-function BBB:LogisticsTickCount(sequence)
-    local count = 0
-    for _ in pairs(tickRows(sequence)) do count = count + 1 end
-    return count
-end
-
 --- The row a section has selected, or nil. Selection lives beside the ticks and
 --- is swept with them, for the same reason: a uid selected under an older plan
 --- names a row that is no longer on screen.
@@ -345,56 +177,13 @@ function BBB:LogisticsSelected(sectionId, sequence)
     return ticks.selected[sectionId]
 end
 
-function BBB:SetLogisticsSelected(sectionId, key, sequence)
-    tickRows(sequence)
-    ticks.selected[sectionId] = type(key) == "string" and key or nil
-    return ticks.selected[sectionId]
-end
-
 -- ── The persistent half: the player's own "skip always" list ────────────────
---
--- Spec 07 section 5.5. The tick store above says "not this session"; this says "not
--- ever, until I say otherwise", and the two are deliberately different stores. A
--- server-side protection is a COMPILE-TIME exclusion carried as the task's absence
--- (section 5.4), so the only in-game lever a player has over a row the site keeps
--- sending is this one — and before it existed the lever was a website edit, a
--- compile and a `/reload`, which is the honest gap section 3 records.
---
--- IT IS A PREFERENCE, NEVER AN ENTITLEMENT — the same class as `/bbb tooltip` and
--- `/bbb bags`. It grants nothing, unlocks nothing, and refusing a row is the only
--- thing it can do.
---
--- SCOPED BY MARKET, not by realm. A task's `scope` is `realm_faction` and
--- `BBB:GetMarketKey()` is `<Realm>-<Faction>` on every flavor, so a skip recorded
--- here refuses exactly the rows this client will be handed on this market. The data
--- key (`GetRealmKey`) drops the faction on a modern client, which would let one
--- side's skip silence the other's row.
---
--- IN `db.profile` rather than `db.global`, because it is the player's stored choice
--- and profiles are what a player switches between; and OUTSIDE `DB_DEFAULTS` on the
--- `db.profile.ui` precedent, because AceDB's logout sweep strips a field equal to
--- the running build's default and a default-seeded empty table would be deleted and
--- read back as "never chosen". Created on the FIRST PLAYER WRITE, never before: an
--- empty saved table spends the account file's constant-table budget on a setting
--- that does not exist.
---
--- BOUNDED TWICE, and a full list REFUSES with a sentence rather than evicting. The
--- store is saved data the account file carries for as long as the install lives, so
--- it has a cap per market and a cap in markets:
---   * `LOGISTICS_MAX_IGNORED` skips per market — the plan's own action-task ceiling
---     (`maxActionTasks`), so a full market already covers every row one plan could
---     send it;
---   * `LOGISTICS_MAX_IGNORED_MARKETS` markets. Sixteen at 200 is 3,200 keys, inside
---     the 5,000-slot literal bound the program's SavedVariables acceptance sets for
---     one table.
--- Every skip is one the player pressed, and what the player wrote is never evicted
--- (owner 2026-09-25, the local-first overhaul's "Still binding" rule): a press past
--- either cap is refused and the press says so (`BBB:LogisticsIgnoredRefusalText`).
--- This store used to let a full market's oldest skip go, and a new market take the
--- slot of the one written longest ago, and nothing announced it: an item the player
--- had skipped simply started rendering again. Each row stores the SEQUENCE it was
--- written at (`ignoredSeq` is the counter, beside the store), which orders nothing
--- now but marks a row as a skip.
+-- Spec 07 §5.5: "not ever, until I say otherwise", a preference that grants nothing.
+-- Scoped by market key (`<Realm>-<Faction>` on every flavor; the data key drops the
+-- faction on a modern client). In `db.profile`, outside the AceDB defaults (the logout
+-- sweep strips a default-equal field) and created on the first write. Player-authored, so
+-- a press past `LOGISTICS_MAX_IGNORED` per market or `LOGISTICS_MAX_IGNORED_MARKETS`
+-- markets is refused with a sentence, never evicted. Rows store the `ignoredSeq` written at.
 BBB.LOGISTICS_MAX_IGNORED = BBB.LOGISTICS_MAX_IGNORED or 200
 BBB.LOGISTICS_MAX_IGNORED_MARKETS = BBB.LOGISTICS_MAX_IGNORED_MARKETS or 16
 
@@ -419,10 +208,9 @@ local function ignoredSection(self)
     return section
 end
 
--- Create-on-first-write, in ONE place and inside its own pcall: `db.profile` can
--- RAISE while it is being evaluated (Bridge.lua's `ProfileTable` argues why), and
--- this is reached from a click handler and from the slash ladder, neither of which
--- the client wraps. Answers the section and its store, or nil.
+-- Create on the first write, in one place, under pcall: `db.profile` can raise
+-- (Bridge.lua's `ProfileTable`), and the callers are a click handler and the slash ladder.
+-- Answers the section and its store, or nil.
 local function ignoredSectionForWrite(self)
     local section = ignoredSection(self)
     if section == nil then
@@ -490,9 +278,8 @@ local function entryCount(map)
     return count
 end
 
---- Whether the player asked this addon to skip `itemKey` on this market. The
---- accessor the four families read through a feature detect, so landing this store
---- changed no line in any of them.
+--- Whether the player asked this addon to skip `itemKey` on this market; the four
+--- families read it through a feature detect.
 function BBB:LogisticsIgnored(itemKey)
     local key = ignoredKey(itemKey)
     if key == nil then return false end
@@ -513,12 +300,9 @@ function BBB:LogisticsIgnoredList()
     return out
 end
 
---- Skip `itemKey` always, or stop skipping it. Returns true, or false plus a closed
---- word (`invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`, `full`,
---- `markets_full`) — the shape `BBB:AllowMailRecipient` answers in, because the two
---- are the same kind of local list and a surface reading both should not need two
---- vocabularies. A full market, and a new market past the store's bound, are refused
---- and nothing already skipped is dropped (the block comment above says why).
+--- Skip `itemKey` always, or stop skipping it. Returns true, or false plus a closed word
+--- (`invalid_key`, `no_scope`, `store_unreadable`, `not_ignored`, `full`, `markets_full`),
+--- the shape `BBB:AllowMailRecipient` answers in. A full store refuses; nothing is dropped.
 function BBB:SetLogisticsIgnored(itemKey, on)
     local key = ignoredKey(itemKey)
     if key == nil then return false, "invalid_key" end
@@ -565,14 +349,10 @@ function BBB:SetLogisticsIgnored(itemKey, on)
     return true
 end
 
---- Stop skipping what `/bbb logistics unskip` names, on this market: an item key as
---- the skip list prints it (`i:2589`, `i:2589:12` for a suffix variant), the same
---- without its `i:`, a shift-clicked item link (its base item), or `all` for the whole
---- list. The skip row's own undo reaches only an item the resident plan still sends,
---- so a skip for one no later plan carries could never be removed that way, and a
---- full list refused every new skip for good. Answers how many skips went (or false
---- and `SetLogisticsIgnored`'s closed word), then the key it read, so a sentence
---- names the item as the list prints it rather than as it was typed.
+--- Stop skipping what `/bbb logistics unskip` names on this market: an item key as the
+--- list prints it (with or without `i:`), an item link (its base item), or `all`. The row's
+--- own undo reaches only items the plan still sends, so this is the way to make room.
+--- Answers how many skips went (or false and the closed word), then the key it read.
 function BBB:UnskipLogistics(word)
     if type(word) ~= "string" then return false, "invalid_key" end
     if word == "all" then
@@ -617,16 +397,9 @@ function BBB:LogisticsIgnoredRefusalText(word)
 end
 
 -- ── The plan choke (property 2) ─────────────────────────────────────────────
---
--- THE ONLY `WorkflowPlanState` CALL SITE IN THIS FILE. Expiry is decided at READ
--- time and in one place, so four sections and every accessor below inherit one
--- answer. Returns the snapshot for an active plan, or nil plus the status word
--- for every other state — `none`, `expired` and `clockless` are three different
--- facts and each gets its own sentence.
--- The accessor is READ ONCE into a local and then guarded, rather than named twice
--- as `type(self.X)` and `pcall(self.X, self)`: one occurrence of the symbol in the
--- whole file is a property `test_logistics.lua` can assert exactly, and two is a
--- count a reader has to reason about.
+-- The only `WorkflowPlanState` call site in this file, so every section and accessor
+-- inherits one read-time expiry answer: the snapshot, or nil and `none`, `expired` or
+-- `clockless`. The accessor is read once into a local so the symbol occurs exactly once.
 local function planSnapshot(self)
     local reader = self.WorkflowPlanState
     if type(reader) ~= "function" then return nil, "none" end
@@ -644,42 +417,21 @@ function BBB:LogisticsPlanSequence()
 end
 
 -- ── Per-entry validation of the `logistics` block ───────────────────────────
---
--- `Bridge.lua` admits the block ENVELOPE-ONLY at accept: dense arrays of tables
--- inside their own ceilings, nothing about the fields. That is deliberate — the
--- login path must not walk 2,000 moves — and it leaves the field checks to the
--- reader, which is here. Each validator is total: a bad entry is DROPPED and the
--- walk continues, because the alternative turns one malformed move into an empty
--- warehouse section.
+-- Bridge.lua admits the block envelope-only (the login path must not walk 2,000 moves),
+-- so field checks happen here at reach time. Each validator is total: a bad entry is
+-- dropped and counted, and the walk continues.
 
--- The wire's closed location vocabulary, spelled as the helper spells it
--- (`WORKFLOW_PLAN_LOCATION_KINDS` in `protocol.rs` and `packages/protocol`).
---
--- ONE table for every location-typed field, because the wire has one: a move's
--- `from` and `to`, a refusal's `to`, a coverage entry's `location` and every
--- member of a `missing[]` list are all `z.enum(WORKFLOW_PLAN_LOCATION_KINDS)`.
--- This reader carried a narrower five-member endpoint table once and refused
--- four kinds the wire types — a retrieval `from="mail"`, a refusal about
--- `auctions`, `equipped`, `unknown` — into the drop counter, with no other
--- signal. The SOLVER is narrower than the wire on purpose (the 2026-09-05
--- ES-LOG-05 ruling: `SOLVER_MOVE_ENDPOINTS` is the wire tuple minus
--- `guild_bank`), but that is a property of the server, re-derivable only there:
--- a reader that re-asserts it turns a contract the helper widens into a silent
--- drop here, which is the failure this vocabulary exists to prevent.
+-- The wire's closed location vocabulary (`WORKFLOW_PLAN_LOCATION_KINDS` in protocol.rs
+-- and packages/protocol), one table for every location-typed field. The solver's narrower
+-- endpoint set is the server's property; re-asserting it here would silently drop entries.
 local LOCATION_KINDS = {
     bags = true, equipped = true, bank = true, reagent_bank = true,
     warband_bank = true, mail = true, auctions = true, guild_bank = true,
     unknown = true,
 }
 
--- The five coverage verdicts, and the reason the vocabulary is closed: a surface
--- that rendered an unknown verdict would be claiming something about the
--- player's bank that the server did not say.
---
--- Spelled as the WIRE spells them (`WORKFLOW_PLAN_COVERAGE_VERDICTS`). The addon
--- carried `stale`/`not_collected` here once — names no renderer can produce —
--- and `not_observed` and `disabled`, the two this whole channel exists to carry,
--- were the ones it refused.
+-- The five coverage verdicts, spelled as the wire does (`WORKFLOW_PLAN_COVERAGE_VERDICTS`):
+-- an unknown verdict would claim something about the bank the server did not say.
 local COVERAGE_VERDICTS = {
     observed = true, partial = true, not_observed = true, unsupported = true,
     disabled = true,
@@ -699,10 +451,8 @@ local function countOk(value)
         and value <= 2147483647
 end
 
--- A `missing[]` list: location names, `{}` where the solver named none. The
--- renderer writes it on every refusal and on every blocked move, always as a
--- LIST — never as the count this reader demanded once, which refused every
--- refusal a real plan carried. nil for a shape no renderer can write.
+-- A `missing[]` list: location names, `{}` where the solver named none, always a list.
+-- nil for a shape no renderer can write.
 local function admitLocationList(raw)
     if type(raw) ~= "table" then return nil end
     local out = {}
@@ -713,10 +463,8 @@ local function admitLocationList(raw)
     return out
 end
 
--- Field names are the RENDERER's, not the addon's: `savedvars.rs`'s
--- `render_workflow_logistics` writes `{coverage=…,location=…,observedAt=…}` and
--- no `character` key at all (the section's character lives in `scope`). Keying
--- on `verdict`/`at` dropped every coverage entry of every delivered plan.
+-- Field names are the renderer's (savedvars.rs `render_workflow_logistics`:
+-- `{coverage=…,location=…,observedAt=…}`); the section's character lives in `scope`.
 local function admitCoverage(raw)
     if type(raw) ~= "table" then return nil end
     if not LOCATION_KINDS[raw.location] then return nil end
@@ -737,10 +485,8 @@ local function admitMove(raw)
     -- A move from a place to itself is not a move, and the solver never emits
     -- one; a plan that carries one is a plan whose solver disagreed with itself.
     if raw.from == raw.to then return nil end
-    -- OPTIONAL, because the wire's is (`planText(64).nullable()`) and the
-    -- renderer OMITS it for a shared endpoint — every character in the scope
-    -- reaches a warband or guild bank, so one account-level move is written
-    -- rather than the same move per alt. Requiring it dropped those.
+    -- Optional, as on the wire: the renderer omits it for a shared endpoint (a warband or
+    -- guild bank), written once per account rather than per alt.
     if raw.character ~= nil
         and not textOk(raw.character, MAX_CHARACTER_TEXT_BYTES) then return nil end
     if raw.moveUid ~= nil and not textOk(raw.moveUid, 26) then return nil end
@@ -750,10 +496,8 @@ local function admitMove(raw)
     }
 end
 
--- The ruled `blocked[]` shape (2026-09-05 16:25: itemKey / character / to /
--- reason / missing / because, and NO `ruleId` — the site names the rule from its
--- own `refusals[]`, and the in-game entry names item, character, destination and
--- reason).
+-- The ruled `blocked[]` shape: itemKey, character, to, reason, missing, because, and no
+-- `ruleId` (the site names the rule from its own `refusals[]`).
 local function admitBlocked(raw)
     if type(raw) ~= "table" then return nil end
     if not textOk(raw.itemKey, 32) then return nil end
@@ -786,10 +530,8 @@ local function admitBlocked(raw)
     }
 end
 
--- The move-sized budget the ruling names: the whole reach-time walk is bounded by
--- the same ceiling the accept-time envelope check used, so a reader cannot be made
--- to walk more entries than the plan was allowed to carry however the arrays are
--- nested.
+-- The reach-time walk is bounded by the accept-time envelope ceiling, however the arrays
+-- are nested.
 local LOGISTICS_ENTRY_BUDGET = 2000
 
 local function admitArray(raw, admit, budget, out, dropped)
@@ -807,11 +549,8 @@ local function admitArray(raw, admit, budget, out, dropped)
     return dropped
 end
 
---- Validate a raw `logistics` block into fresh, per-entry-checked sections.
---- Exposed as a method so `test_logistics.lua` can drive the validators directly;
---- `LogisticsPlanSections` below hands it the block `Bridge.lua` accepted. Returns
---- the sections plus how many entries were dropped — the count is what tells a
---- reader a block was partly unreadable rather than empty.
+--- Validate a raw `logistics` block into fresh, per-entry-checked sections. Returns the
+--- sections and how many entries were dropped (partly unreadable is not empty).
 function BBB:LogisticsAdmitSections(raw)
     if type(raw) ~= "table" then return nil, 0 end
     local sections = raw.sections
@@ -822,19 +561,14 @@ function BBB:LogisticsAdmitSections(raw)
         local section = sections[index]
         if type(section) == "table" then
             local record = { coverage = {}, moves = {}, blocked = {} }
-            -- The section's character lives in `scope`, where the renderer puts
-            -- it (`scope={character=…,gameVersion=…,resolvedFrom=…}`); the
-            -- section itself carries no `character` key, so reading one named
-            -- a field no delivered plan has.
+            -- The section's character lives in `scope`, where the renderer puts it.
             local scope = section.scope
             if type(scope) == "table" and scope.character ~= nil
                 and textOk(scope.character, MAX_CHARACTER_TEXT_BYTES) then
                 record.character = scope.character
             end
-            -- The rest of the scope, for a reader that has to know whose section this
-            -- is: the site solves each governed scope on its own and promises loop
-            -- freedom only inside one, so MoveAdapter.lua's loop check reads the
-            -- sections that take in THIS character and no other realm's or alt's.
+            -- The rest of the scope: the site promises loop freedom only inside one scope,
+            -- so MoveAdapter.lua's loop check reads only sections taking in this character.
             if type(scope) == "table" then
                 record.scope = {
                     gameVersion = textOk(scope.gameVersion, 32) and scope.gameVersion or nil,
@@ -858,12 +592,8 @@ function BBB:LogisticsAdmitSections(raw)
     return out, dropped
 end
 
---- The resident plan's validated logistics sections, or nil.
----
---- Read through `BBB:WorkflowLogistics`, which `Bridge.lua` publishes over the
---- accepted block. The call is feature-detected all the same: a build without the
---- accessor answers nil here, so nothing renders a coverage verdict it was never
---- handed.
+--- The resident plan's validated logistics sections (through `BBB:WorkflowLogistics`,
+--- feature-detected), or nil.
 function BBB:LogisticsPlanSections()
     if planSnapshot(self) == nil then return nil end
     if type(self.WorkflowLogistics) ~= "function" then return nil end
@@ -874,13 +604,9 @@ end
 
 -- ── Reading the plan's rows ─────────────────────────────────────────────────
 
---- Whether this client has a character sync lane at all. Plain Era and Hardcore
---- have no character ingest endpoint, so no server-solved plan can be compiled FOR
---- them (spec 07 section 9.1, L3) — the adapters still load and still work, and the
---- section says so in one honest sentence rather than rendering an empty list.
----
---- Asked through the shipped predicate rather than through a flavor table, which
---- is section 9.9's rule: no file in this domain carries a flavor branch.
+--- Whether this client has a character sync lane at all: plain Era and Hardcore have none,
+--- so no plan can be compiled for them and the section says so. Asked through the shipped
+--- predicate, never a flavor table.
 local function syncLaneAvailable(self)
     if type(self.IsCharacterUploadSupported) ~= "function" then return true end
     local ok, supported = pcall(self.IsCharacterUploadSupported, self)
@@ -888,10 +614,9 @@ local function syncLaneAvailable(self)
     return supported and true or false
 end
 
---- Whether every switch above `family` is on: spec 08's master, this file's own,
---- and the family's own registry vote. This file's switch is off only when it is
---- exactly `false`, which is the rule all four adapters read it by: a second
---- truthiness rule would paint "switched off" over families that still perform.
+--- Whether every switch above `family` is on: spec 08's master, this file's own, and the
+--- family's registry vote. This file's is off only when exactly `false`, the rule all four
+--- adapters read it by.
 local function familyEnabled(self, family)
     if BBB.LOGISTICS_ENABLED == false then return false end
     if type(self.ActionFamilyEnabled) ~= "function" then return false end
@@ -929,11 +654,9 @@ local function rowRecord(self, task)
         progress = task.progress,
         blocked = action == nil,
     }
-    -- A row the choke refused is still a task about an item, a quantity and a
-    -- recipient: with the mailbox or the merchant shut it read "Qty -" and an empty
-    -- For cell. Its identity half comes from the plan's own validated block
-    -- (`WorkflowTaskIdentity`), which carries no money and arms nothing — the row
-    -- stays blocked, and the press stays the choke's to allow.
+    -- A row the choke refused still names an item, a quantity and a recipient: its
+    -- identity comes from the plan's validated block (`WorkflowTaskIdentity`), which
+    -- carries no money and arms nothing.
     if action == nil and type(self.WorkflowTaskIdentity) == "function" then
         local ok, identity = pcall(self.WorkflowTaskIdentity, self, task.taskUid)
         if ok and type(identity) == "table" then action = identity end
@@ -973,24 +696,11 @@ local function rowRecord(self, task)
     return row
 end
 
---- The section's rows, in display order, plus the count this build could not read.
----
---- UNKNOWN KINDS ARE SKIPPED PER ROW: a task whose kind routes to another section
---- (or to no section at all) is passed over and the walk continues. A task whose
---- `action` the choke refuses still becomes a row — carrying its refusal word —
---- because section 9.8's failure surface says a refusal never hides the task.
 -- ── The warehouse's own source: the player's rules (Warehouse.lua) ──────────
---
--- Since the owner's local-first decision (2026-09-25) the Warehouse section lists
--- the moves the player's OWN rules want — "keep 20 in bags, rest to bank" — as well
--- as the plan's, and works with no plan at all. The rows come from
--- `BBB:WarehouseLocalMoves()`, feature-detected like every sibling call here, and
--- carry `origin = "local"` and a `localKey` in place of a task uid. They are NOT
--- tasks: no receipt is written about them and the tick store never holds them (a
--- finished rule's move simply drops out of the next reading). An in-game rule BEATS
--- the plan for its item: the plan's rows for an item a rule governs are dropped, and
--- counted so the note line can say so.
--- One feature-detected, contained call into Warehouse.lua (property 4).
+-- The Warehouse section also lists the moves the player's own rules want
+-- (`BBB:WarehouseLocalMoves()`, `origin = "local"`, a `localKey` for a uid). They are not
+-- tasks: no receipt, no tick. A rule beats the plan for its item; dropped plan rows are
+-- counted for the note line.
 local function warehouseAsk(self, name, ...)
     local fn = self[name]
     if type(fn) ~= "function" then return nil end
@@ -1009,10 +719,8 @@ local function hasLocalRules(self)
     return warehouseAsk(self, "WarehouseHasRules") == true
 end
 
--- The items a rule governs, read ONCE per merge: every plan row is then a set lookup
--- (`WarehouseGoverns` with the set), not a fresh read of every rule — at the bank this
--- merge repaints on each BAG_UPDATE_DELAYED, and 200 plan rows against 100 rules was
--- 20,000 rule reads a paint.
+-- The items a rule governs, read once per merge so every plan row is a set lookup (the
+-- merge repaints on each BAG_UPDATE_DELAYED at the bank).
 local function governedItems(self)
     local set = warehouseAsk(self, "WarehouseGovernedItems")
     return type(set) == "table" and set or nil
@@ -1026,15 +734,10 @@ end
 -- note line; one number, rewritten on every read.
 local coveredPlanMoves = 0
 
--- A plan move whose bank leg cannot be read waits on the bank, exactly as a rule's
--- move does (`WarehouseLocalMoves`). The choke names no window for a move — a bank
--- leg is the move adapter's to state — so the leg is read the way the adapter reads
--- it at prepare and inside the click (`BBB:MoveEndpoint`): shut only on its own
--- `house_closed`, never on a frame a bag addon may hide. Without it a plan move read
--- "ready" away from the bank and the Move all click stopped on "that listing is no
--- longer there" (round-1 hunt LOGI-02). The row keeps everything the choke handed
--- it, so its key — the moveUid its tick is stored under — does not change with the
--- bank. `shut` memoizes one answer per endpoint for the read.
+-- A plan move whose bank leg cannot be read waits on the bank, as a rule's move does. The
+-- leg is read as the adapter reads it (`BBB:MoveEndpoint`): shut only on its own
+-- `house_closed`, never on a frame a bag addon may hide. The row's key stays its moveUid.
+-- `shut` memoizes one answer per endpoint for the read.
 local function bankLegShut(self, row, shut)
     for _, place in ipairs({ row.from, row.to }) do
         if type(place) == "string" and place ~= "bags" then
@@ -1048,6 +751,9 @@ local function bankLegShut(self, row, shut)
     return false
 end
 
+--- The section's rows, in display order, plus the count this build could not read. A
+--- task routed to another section is skipped per row; one the choke refuses is still a
+--- row, carrying its refusal word.
 function BBB:LogisticsRows(sectionId)
     local wanted = KIND_OF_SECTION[sectionId]
     if wanted == nil then return nil, 0 end
@@ -1065,9 +771,8 @@ function BBB:LogisticsRows(sectionId)
         for _, row in ipairs(local_) do merged[#merged + 1] = row end
         local governed = #planRows > 0 and governedItems(self) or nil
         for _, row in ipairs(planRows) do
-            -- A move refused for another market or character is that one's task:
-            -- this character's rule does nothing for it, so it is never "left to your
-            -- own rule". It stays, blocked, saying whose it is (RV-LOGI-02).
+            -- A move refused for another market or character is that one's task; it stays
+            -- blocked, saying whose it is, never "left to your own rule".
             local elsewhere = row.blocked
                 and (row.reason == "wrong_realm" or row.reason == "wrong_character")
             if row.itemKey ~= nil and governed ~= nil and not elsewhere
@@ -1121,17 +826,9 @@ function BBB:LogisticsPlanRows(sectionId)
     return rows, skipped
 end
 
---- The section's state, from the nine, plus the detail the sentence needs.
----
---- ORDER IS THE CONTRACT. A client with no sync lane is answered before a plan is
---- looked for, because "no plan could be compiled for this client" and "no plan
---- has arrived" are different sentences and only one of them is true on plain Era. A
---- switched-off family is answered before the rows are read, because a player who
---- switched it off is owed that sentence rather than a list they cannot act on.
----
---- `rows` is optional and exists so ONE paint costs ONE walk: reading a row calls
---- the plan choke, which is the expensive half, and a refresh that asked for the
---- state and then for the rows would run 200 of those twice on the login paint.
+--- The section's state, from the nine, plus the detail the sentence needs. Order is the
+--- contract: no sync lane before "no plan" (only one is true on plain Era), a switched-off
+--- family before the rows. `rows` is optional, so one paint costs one walk of the choke.
 function BBB:LogisticsState(sectionId, rows)
     if KIND_OF_SECTION[sectionId] == nil then return nil end
     -- The player's own warehouse rules need no plan and no sync lane: while any rule
@@ -1159,12 +856,8 @@ function BBB:LogisticsState(sectionId, rows)
     if rows == nil then rows = self:LogisticsRows(sectionId) end
     if rows == nil or #rows == 0 then return "empty" end
 
-    -- In flight beats blocked: a row the player has already started is the one
-    -- thing on screen they most need reported, and its progress is the v3 field
-    -- the wire delivers for exactly this. INTERRUPTED counts even at zero done:
-    -- a task the client stopped part-way through is interrupted whether or not it
-    -- had banked a unit first, and W3 §6.4 delivers the flag precisely so a
-    -- surface does not have to infer it from the quantities.
+    -- In flight beats blocked: a row the player started is what they most need reported.
+    -- Interrupted counts even at zero done; the wire's flag says so, not the quantities.
     local blocked, closed = 0, 0
     for i = 1, #rows do
         local row = rows[i]
@@ -1193,15 +886,20 @@ end
 
 -- ── The rendered copy for each state ────────────────────────────────────────
 
--- The view's own helpers and word tables, held in ONE file-level table: the main
--- chunk sits near Lua 5.1's 200-local ceiling, and each of these as a local of its
--- own would cross it.
+-- The view's helpers and word tables, held in one file-level table: the main chunk is
+-- near Lua 5.1's 200-local ceiling.
 local S = {}
 
--- ONE WORDING PER SHUT WINDOW: "Open <the window> to …", a whole sentence with its
--- capital, in the banner and the state view alike. The bar names the same window in
--- its title (`S.closedTitle`), and a row waiting on it reads "Waiting" with the window
--- as its reason (`S.waitReason`): three places, one fact, never a fault.
+-- Set (or clear, with nil) the row a section has selected, swept with the ticks.
+function S.setSelected(sectionId, key, sequence)
+    tickRows(sequence)
+    ticks.selected[sectionId] = type(key) == "string" and key or nil
+    return ticks.selected[sectionId]
+end
+
+-- One wording per shut window, "Open <the window> to …", in the banner and the state view;
+-- the bar's title (`S.closedTitle`) and a waiting row's reason (`S.waitReason`) name the
+-- same window, never as a fault.
 local FRAME_TEXT = {
     warehouse = function()
         return label("LOGISTICS_FRAME_CLOSED_BANK",
@@ -1229,10 +927,8 @@ S.closedTitle = {
     vendor = function() return label("LOGISTICS_TITLE_MERCHANT_CLOSED", "Merchant closed") end,
 }
 
--- Whether the client can say this install has never been written by the desktop app
--- (Bridge.lua `BBB:IsStandalone`): such an install waits on no delivery, so nothing
--- here asks it to sync an app it does not have. Feature-detected and contained, as
--- UI/ViewTasks.lua reads it.
+-- Whether this install was never written by the desktop app (`BBB:IsStandalone`): it
+-- waits on no delivery, so nothing here asks it to sync. Feature-detected and contained.
 function S.standalone(self)
     local fn = self.IsStandalone
     if type(fn) ~= "function" then return false end
@@ -1267,11 +963,9 @@ local STATE_TEXT = {
     ["adapter-off"] = function()
         return label("LOGISTICS_ADAPTER_DISABLED", "This action is switched off in the addon.")
     end,
-    -- A diagnostic, not a lock: on the shipped default the bar offers the guided row,
-    -- and nothing is attempted until the player takes the try press themselves. It is
-    -- said on the bar's own hover (`S.notVerifiedHover`), never as the section's
-    -- headline: the shipped default is this state on every flavor, so a banner said it
-    -- to every player over every list.
+    -- A diagnostic, not a lock: the guided row attempts nothing until the player takes the
+    -- try press. Said on the bar's hover (`S.notVerifiedHover`), never as the headline,
+    -- since it is the shipped default everywhere.
     ["not-verified"] = function()
         return label("LOGISTICS_NOT_VERIFIED_ON_THIS_CLIENT",
             "Nobody has confirmed this action on this version of WoW yet.")
@@ -1308,37 +1002,22 @@ function BBB:LogisticsStateText(sectionId, state, detail, total)
     return entry and entry(self) or nil
 end
 
--- The Mail section's banner over its four replacing states. The section's working
--- half is the inbox pane under it, which needs no task list (A6-1), so the line it
--- leads with says what is missing (sends from a task list) and points at what works,
--- rather than heading a working mailbox with a task-list diagnostic.
+-- The Mail section's banner over its four replacing states: the inbox pane below works
+-- with no task list, so the line says what is missing and points at what works.
 function S.mailPlanNone()
     return label("LOGISTICS_MAIL_PLAN_NONE",
         "Nothing to send from a task list. Your mailbox below works on its own.")
 end
 
--- The Destroy section's own title over a replacing state: what the section is for,
--- on every flavor ("Nothing here yet" on most and the section's name on Era said
--- neither).
+-- The Destroy section's own title over a replacing state: what the section is for.
 function S.destroyNone()
     return label("LOGISTICS_DESTROY_NONE_TITLE", "Nothing to destroy")
 end
 
 -- ── The count line: counts, never copper (tier (iii)) ───────────────────────
---
--- Four counts, each with its singular and its plural, because "1 mail" and
--- "12 mails" are two strings and a translator needs both. They were footers once;
--- they now stand in each section's title row beside its name (the accessor keeps
--- its name, and the keys theirs). The `totalCopper` argument the first pass gave the
--- vendor count is DELETED: a list-wide money aggregate is the shape section 4.2
--- forbids however each cell is attributed.
---
--- Each arm is written out as its own `BBB.FormatLabel` call rather than looked up
--- from a table of key strings, and that is the locale guard's SHAPE rather than a
--- style preference: `test_locales.lua`'s scanner reads a literal key immediately
--- followed by its literal fallback at a resolver call, so a key parked in a table
--- field would ship orphaned with its fallback never checked against the value the
--- player actually sees.
+-- Four counts, each with singular and plural, in each section's title row. Each arm is its
+-- own `BBB.FormatLabel` call with literal key and fallback, the shape the locale scanner
+-- reads; a key parked in a table field would ship unchecked.
 local FOOTER = {
     warehouse = function(count)
         if count == 1 then
@@ -1384,77 +1063,19 @@ local TAB_TEXT = {
 -- ════════════════════════════════════════════════════════════════════════════
 -- THE VIEW HALF — the four sections, their action bars, and the Mail inbox pane
 -- ════════════════════════════════════════════════════════════════════════════
---
--- Everything above reads the plan; everything below draws it and hands the player
--- the one press each row needs. The layout is spec 2026-09-22 section 3.7–3.10, on
--- `UI.Stack`: a title row, a one-line banner, the list (the ONE fill child), the
--- selected row's detail, and the action bar at the foot — the Mail section adds its
--- inbox pane between the detail and the bar, and that pane NEVER hides (A6-1).
---
--- ── EVERY PRESS IS THE ADAPTER'S, AND EVERY PRESS IS THE PLAYER'S ───────────
---
--- The four commit families, the sell checklist and the inbox collection reach the
--- client ONLY through the adapters' own click binders (`MoveBindCommit`,
--- `MailSendBindCommit`, `VendorBuyBindCommit`, `DestroyBindCommit`,
--- `VendorSellBindMark`, `MailCollectBindCommit`): the file that makes a call is the
--- file reachable from the click that made it, and this file never names a commit of
--- its own. The sell row's press is the plain mark the adapter binds (it records the
--- player's own sale and performs nothing), the inbox pane's confirm is the button the
--- adapter binds directly, and the primary press of every other bar is a
--- `UI.ConfirmButton` over that binder:
---
---   * the paint runs the family's PREPARE (reads only) and arms the button with the
---     record the player is looking at — or greys it with the adapter's own sentence;
---   * the click re-runs the prepare INSIDE the click, compares it with what was on
---     screen, and STOPS with the difference drawn in the bar's diff panel when
---     anything the player read has moved;
---   * only then does it bind the freshly revalidated record through the adapter's
---     binder — onto a hidden COMMIT SEAM, a button that is never shown and takes no
---     mouse — and `perform` presses that seam in the same click frame, so the
---     adapter's own commit runs under the player's hardware event and re-checks
---     everything once more;
---   * the outcome arrives by OBSERVATION: the bag diff, the merchant, the mail
---     events — read one frame after the client reports, settled once, and never
---     turned into a next action. No timer, event or OnUpdate reaches a commit.
---
--- On the shipped default every family is guided manual (`UI.ConfirmMechanism`): the
--- bar holds the guided row with its try-the-button press, the state line carries the
--- family's own instruction, and the move and destroy lists still check the bags and
--- move on when the player does the work by hand. A row finished this session is not
--- offered again: the plan counts it until the next sync, and a press over it would
--- repeat the work.
---
--- MONEY STAYS WITH THE SELECTED ROW. The detail pane carries that row's own
--- attributed leaves; the context line carries the item, the count and a words-only
--- note — except a destroy of the raised confirm class, whose note names the stack's
--- value and expected gain BEFORE the click, from the same row's leaves; the diff
--- panel carries the two sides of a stopped action's own numbers; the inbox pane
--- carries only the charge on the mail the player is about to confirm. The attribution
--- walk in `test_logistics.lua` is what holds that.
+-- Each section is a `UI.Stack`: title row, banner, the list (the one fill child), the
+-- selected row's detail and the action bar; Mail adds its inbox pane, which never hides.
+-- Every press reaches the client only through an adapter's own binder (`MoveBindCommit`,
+-- `MailSendBindCommit`, `VendorBuyBindCommit`, `DestroyBindCommit`, `VendorSellBindMark`,
+-- `MailCollectBindCommit`): a `UI.ConfirmButton` whose click re-runs the prepare, stops on
+-- a difference, then presses a hidden commit seam in the same click. Outcomes arrive by
+-- observation and never become a next action. Money stays with the selected row.
 
--- ── The Mail section's inbox collection lane (ES-LOG-20's rider) ────────────
---
--- `MailAdapter.lua` shipped the whole collection lane — enumerate, arm, prepare,
--- commit, the COD gate, the invoice ordering, the capture suppression — and this is
--- its surface half. It is here rather than in the adapter because the file that
--- empties a mailbox must be reachable from the press that emptied it and from
--- nowhere else: the confirm control is bound through `BBB:MailCollectBindCommit`,
--- which is the adapter setting its OWN OnClick on a button this file merely owns the
--- look of.
---
--- WHAT THIS PANE MAY RENDER. A mail's own carried copper is the PLAYER's money, not
--- market data — but a per-row money column over a sorted, searchable list is an
--- item-addressable money view whatever each cell is, which is the shape
--- docs/workflow-plans-design.md section 4.2 forbids. So the list carries NO money at
--- all, and the one figure this lane can put on screen is the charge on the mail the
--- player is about to confirm, beside the confirmation itself. `MailCollectCostText()`'s
--- sentence sits at the top of the pane, because the escalation that settled "one
--- press, one mail" asked for the cost of the granularity to be visible rather than
--- discovered on the fiftieth press.
---
--- NO TIMER ADVANCES ANYTHING. The pane repaints with its section, one frame after the
--- client's own mail events and only while it is on screen (A6-17), and on a player
--- action; every press performs exactly one thing.
+-- ── The Mail section's inbox collection lane ────────────────────────────────
+-- The surface half of MailAdapter.lua's collection lane; the confirm control is bound
+-- through `BBB:MailCollectBindCommit`. The list carries no money (a money column over a
+-- sortable list is the shape §4.2 forbids); the one figure is the charge on the mail about
+-- to be confirmed. No timer advances anything: one press, one mail.
 
 local COLLECT_COLUMNS = {
     -- `WHAT` carries the subject: the shared catalog has no SUBJECT id and minting
@@ -1483,43 +1104,6 @@ S.COLLECT_DOCK_COLUMNS = {
     { key = "state", titleId = "STATE", width = 96, cell = "badge", maxWidth = 200,
         sample = COLLECT_COLUMNS[3].sample },
 }
-
--- The captions this pane's controls carry, published through `UI.LogisticsCaption`
--- AND passed to each button as a (key, fallback) pair at build. Both spellings are
--- needed and neither is redundant: the widget's own `Refresh` resolves the pair at
--- call time, and the resolver here is the shape `test_locales.lua`'s scanner reads —
--- a pair handed to a setter as arguments is not a resolver call, so a key with only
--- that spelling would ship as an orphan nothing is proved to read.
-local COLLECT_CAPTION = {
-    COLLECT_ALL = function()
-        return label("LOGISTICS_COLLECT_ALL", "Queue all")
-    end,
-    COLLECT_THIS = function()
-        return label("LOGISTICS_COLLECT_THIS", "Queue this one")
-    end,
-    COLLECT_STOP = function() return label("LOGISTICS_COLLECT_STOP", "Clear queue") end,
-    COLLECT_NEXT = function()
-        return label("LOGISTICS_COLLECT_NEXT", "Collect next")
-    end,
-    COLLECT_PICK_ROW = function()
-        return label("LOGISTICS_COLLECT_PICK_ROW", "Pick a mail in the list first.")
-    end,
-    SKIP_ALWAYS = function()
-        return label("LOGISTICS_SKIP_ALWAYS", "Skip this item always")
-    end,
-    SKIP_UNDO = function()
-        return label("LOGISTICS_SKIP_UNDO", "Stop skipping this item")
-    end,
-}
-
---- The caption a control on a logistics surface carries, or nil for an id this
---- build does not ship. nil rather than the id, for the reason `UI.ColumnLabel`
---- gives: a caption reading "Collct next" is a typo shipped to a player.
-function UI.LogisticsCaption(id)
-    local entry = type(id) == "string" and COLLECT_CAPTION[id] or nil
-    if not entry then return nil end
-    return entry()
-end
 
 local COLLECT_TEXT = {
     heading = function() return label("LOGISTICS_COLLECT_HEADING", "Your mailbox") end,
@@ -1568,20 +1152,9 @@ local COLLECT_TEXT = {
     end,
 }
 
--- An inbox row's state, as a glyph and one word (rule L2: the word is neutral in a
--- row, the glyph carries the hue). The badge takes a (key, fallback) pair; the
--- resolvers above are the scanner's spelling of the same five keys.
---
--- THE INBOX'S OWN WORDS, NOT THE SHARED STATUS VOCABULARY'S (final review design-2).
--- The kit gives each of its status words (UI.STATUS_IDS) one tone on every list, and
--- this list drew two of them in another: "Waiting" under the muted '-' where the kit's
--- waiting is the info 'i', and "Queued" under the ok '+' where the kit's queued is the
--- muted '-'. Neither meant what the kit's word means — a mail no press will take waits
--- on nothing, and the mail the next Collect press takes is not in line behind anything
--- — so the rows say what they mean in words of their own: a mail stays "In mailbox"
--- (muted) until the player queues it "To collect" (ok), and a cash-on-delivery mail
--- says so in warn either way. test_ui_list's vocabulary walk holds every section to the
--- kit's tones.
+-- An inbox row's state as a glyph and one word, in the inbox's own words rather than the
+-- shared status vocabulary's (whose tones mean something else): "In mailbox" (muted)
+-- until queued "To collect" (ok); a cash-on-delivery mail says so in warn either way.
 local COLLECT_ROW_STATE = {
     toCollect = { tone = "ok", key = "LOGISTICS_COLLECT_ROW_TO_COLLECT",
         fallback = "To collect", word = COLLECT_TEXT.toCollectRow },
@@ -1597,18 +1170,10 @@ local COLLECT_ROW_STATE = {
 
 -- ── The words a section's rows and bar render ───────────────────────────────
 
--- A plan row's own state in the list. Precedence is the order a player needs it:
--- a row they asked to skip, one they finished this session, the stack a run is
--- moving now, one that cannot start, one waiting on a shut window, one that stopped
--- part-done, one under way, and a ready one.
---
--- THE SHARED STATUS VOCABULARY (UI.STATUS_IDS): ready, waiting, blocked, done and
--- skipped read the same tone and word here as on every other list, through
--- `Badge:SetStatus`. A row that only waits for a shut bank, mailbox or merchant is
--- WAITING (info), never the amber "blocked" a fault wears, and both carry their reason
--- after the word ("Waiting · bank closed", "Blocked · another character"), so a
--- blocked row says why without being selected. The two states the vocabulary has no
--- word for keep the free form, capitalised like the vocabulary's own words.
+-- A plan row's own state, in the precedence a player needs: skipped, finished, moving
+-- now, cannot start, waiting on a shut window, stopped part-done, under way, ready. Shared
+-- status words (UI.STATUS_IDS) through `Badge:SetStatus`, each with its reason after the
+-- word ("Waiting · bank closed"); a shut window is waiting, never blocked.
 local ROW_WORD = {
     working = function() return label("LOGISTICS_ROW_WORKING", "In progress") end,
     stopped = function() return label("LOGISTICS_ROW_STOPPED", "Stopped") end,
@@ -1626,11 +1191,8 @@ local ROW_STATE = {
         word = ROW_WORD.stopped },
 }
 
--- The reason a waiting or blocked row carries after its word: a fragment after
--- " · ", so lower case. One resolver per reason, held here, so a row rebound to the
--- same reason hands the badge the same function and its latch holds (no allocation
--- on a scroll). A refusal with no short word here shows the word alone; the bar says
--- the whole sentence for the selected row.
+-- The reason after a waiting or blocked row's word (a lower-case fragment). One resolver
+-- per reason, so a rebound row hands the badge the same function and its latch holds.
 S.rowReason = {
     bank = function() return label("LOGISTICS_REASON_BANK_CLOSED", "bank closed") end,
     mailbox = function() return label("LOGISTICS_REASON_MAILBOX_CLOSED", "mailbox closed") end,
@@ -1711,8 +1273,7 @@ local BAR_TEXT = {
     pickRow = function()
         return label("LOGISTICS_PICK_A_ROW", "pick a row in the list to work it.")
     end,
-    -- The Mail bar sits under the inbox pane, so its line names the list it is about
-    -- (logistics-2): "the list" there read as the mailbox beside it.
+    -- The Mail bar sits under the inbox pane, so its line names the list it is about.
     pickMailRow = function()
         return label("LOGISTICS_PICK_A_MAIL_ROW",
             "pick a row in the task list above to send it.")
@@ -1750,10 +1311,8 @@ local BAR_TEXT = {
     end,
 }
 
--- The adapter's own session latch, lifted when the player takes the try press: the
--- affordance each adapter publishes for exactly that ("the try-again affordance, and
--- nothing else"). A try press that restored the mechanism over a latched family would
--- put a button on the bar whose every click the adapter refuses unattempted.
+-- Each adapter's session-latch lift, taken when the player takes the try press: restoring
+-- the mechanism over a latched family would arm a button the adapter always refuses.
 local LATCH_CLEAR = {
     move = "MoveClearLatch", vendor_buy = "VendorClearLatch", destroy = "DestroyClearLatch",
 }
@@ -1779,11 +1338,8 @@ local CONFIRM_CAPTION = {
 local REFUSAL_KIND = {
     house_closed = "guided", mailbox_closed = "guided", no_pending_cast = "guided",
     recipient_unverified = "guided",
-    -- NOT mechanic_unavailable: "the game offers no way to do that from a button" is
-    -- refused at the prepare, so no hand-off is armed and nothing would see a destroy
-    -- the player made by hand. Titled "Your move", it promised a list that follows;
-    -- it stands down as a blocked row until the destroy adapter can observe one.
-    -- A fight is its own state: every press greys, and the line says when it returns.
+    -- Not mechanic_unavailable: that is refused at the prepare, so nothing is armed and it
+    -- stands down as a blocked row. A fight is its own state.
     in_combat = "combat",
     slot_locked = "pending", destroy_in_flight = "pending", send_in_flight = "pending",
     throttled = "pending", take_in_flight = "pending",
@@ -1816,11 +1372,8 @@ local DIFF_FIELD_KEY = {
 local DIFF_FIELD_KIND = { qty = "count", item = "text", money = "money", text = "text" }
 
 -- ── The detail panel's own labels ───────────────────────────────────────────
---
--- The four money fields this surface can render, one per family, plus the legend
--- line every one of them carries. A money leaf with no resolvable legend entry
--- renders NOTHING and blocks its task (spec 02 section 5.4's binding rule), which
--- is why `moneyLine` returns nil rather than a bare figure when the lookup fails.
+-- The money fields this surface can render and the legend line each carries. A leaf with
+-- no resolvable legend entry renders nothing and blocks its task (spec 02 §5.4).
 local FIELD_TEXT = {
     cod = function() return label("LOGISTICS_FIELD_COD", "Cash on delivery") end,
     attached = function() return label("LOGISTICS_FIELD_ATTACHED_MONEY", "Attached money") end,
@@ -1849,17 +1402,7 @@ local MONEY_FIELDS = {
     move = {},
 }
 
---- The legend entry a money leaf's `source` index resolves to, or nil.
-local function legendEntry(action, leaf)
-    if type(leaf) ~= "table" or type(leaf.source) ~= "number" then return nil end
-    local srcs = type(action) == "table" and action.srcs or nil
-    if type(srcs) ~= "table" then return nil end
-    local entry = srcs[leaf.source + 1]
-    if type(entry) ~= "table" then return nil end
-    if type(entry.name) ~= "string" or entry.name == "" then return nil end
-    if type(entry.asOf) ~= "number" then return nil end
-    return entry
-end
+local legendEntry = BBB.ActionKit.legendEntry
 
 --- One money row for the detail panel: the copper figure and the sentence naming
 --- where it came from and how old that is. nil where the leaf carries an absence
@@ -1872,17 +1415,9 @@ function BBB:LogisticsMoneyLine(action, key)
     if type(leaf.copper) ~= "number" then return nil end
     local entry = legendEntry(action, leaf)
     if entry == nil then return nil end
-    -- THE SHARED SOURCE MAP AND AGE FORMATTER (Constants.lua): a built-in source in the
-    -- player's words ("market value", never the token "dbmarket") and its age in the
-    -- one form every surface prints ("15 m ago"). A custom source is the player's own
-    -- name and passes through, drawn sanitized by the region (`SetUntrusted`). The
-    -- third answer says which, for a caller that draws it another way.
-    --
-    -- THE ONLY WAY A SOURCE IS PRINTED: this used to fall back to the legend's raw
-    -- name beside an age of its own ("dbmarket · 15 m ago") where the shared map did
-    -- not answer. A figure whose source cannot be named in the player's words is a
-    -- figure with nothing behind it, so it renders nothing, as an unresolved legend
-    -- entry does.
+    -- Through the shared source map and age formatter (`SourceAttributionText`): a built-in
+    -- source in the player's words, a custom one drawn sanitized. A source that cannot be
+    -- named renders nothing, as an unresolved legend entry does.
     if type(self.SourceAttributionText) ~= "function" then return nil end
     local ok, text, builtIn = pcall(self.SourceAttributionText, self, entry.name, entry.asOf)
     if not ok or type(text) ~= "string" or text == "" then return nil end
@@ -1890,12 +1425,8 @@ function BBB:LogisticsMoneyLine(action, key)
 end
 
 -- ── The sections' frames ────────────────────────────────────────────────────
---
--- One entry per section, each holding the frames it built and the bar's own state.
--- Handles are kept on the CONTAINER (non-underscore keys), which is what makes the
--- section tree visible to the derived frame walk every price fence in this program
--- runs — a section that kept its regions only in a closure would be invisible to the
--- fence that is meant to read it.
+-- One entry per section; handles live on the container (non-underscore keys) so the price
+-- fences' frame walk can see the section tree.
 local views = {}
 
 local function widgetsReady()
@@ -1920,13 +1451,9 @@ local function showIfSaid(block)
     call(block, (type(text) == "string" and text ~= "") and "Show" or "Hide")
 end
 
--- Write a sentence into a text block (sanitized, since several carry off-disk words),
--- or clear it, and show it only while it says something.
---
--- CLEARED THROUGH THE SAME SETTER, never through `Clear()`: the block's label latches
--- on the last value its setter was handed, and `Clear()` empties the text without
--- moving that latch — so the same sentence handed back after a clear was skipped and
--- the block stayed blank. A nil through the setter moves the latch with the text.
+-- Write a sentence into a text block (sanitized), or clear it, showing it only while it
+-- says something. Cleared through the same setter, never `Clear()`, which leaves the
+-- label's latch on the old value so the same sentence handed back is skipped.
 local function say(block, text)
     if block == nil then return end
     if type(text) == "string" and text ~= "" then
@@ -1982,21 +1509,11 @@ local DETAIL_VALUE_WIDTH = 120
 local DETAIL_SOURCE_WIDTH = 150
 local PRESS_WIDTH = { skip = 164, undo = 172, armAll = 96, armOne = 124, stop = 60 }
 
--- ── The two sections with a tab of their own (owner 2026-09-25) ─────────────
---
--- The Warehouse and Vendor sections work with no plan at all: the warehouse from
--- the player's own rules, the vendor from the history of what this character sold.
--- Each carries a TAB BAR under its title row: the plan's list — the Warehouse's
--- Moves tab, which merges the rules' moves in, and the Vendor's Task list tab, shown
--- only while a plan carries vendor tasks — and a local tab another file builds:
--- `Warehouse.lua`'s Rules tab and `VendorHistory.lua`'s History tab. Those two files
--- own the local tabs because they show prices and this file shows none (property 1):
--- it hosts their frames and never reads what they draw.
---
--- A tabbed section never pins the shell's state view over itself, for the reason the
--- Mail section never does: the state view would hide the tab bar, and the local tab
--- is exactly where a player with no plan has work to do. A replacing state is said
--- in the banner, and only the plan's list and bar step aside.
+-- ── The two sections with a tab of their own ────────────────────────────────
+-- Warehouse and Vendor work with no plan: each has a tab bar with the plan's list (the
+-- Moves tab; the Task list tab while a plan carries vendor tasks) and a local tab that
+-- Warehouse.lua / VendorHistory.lua build, since those show prices and this file shows
+-- none. A tabbed section never pins the state view, which would hide the tab bar.
 local TAB_ROW_HEIGHT = 22
 local TABBED_TAB_WIDTH = 96
 local TABBED = {
@@ -2038,10 +1555,8 @@ local function resolveTab(self, view, rows)
         end
     end
     if view.tab == tabbed.plan and not offered then view.tab = tabbed.localTab end
-    -- A LONE TAB IS NO TAB BAR (kit-4): the Vendor with no task list offered only its
-    -- History tab, and a strip holding one tab read as a broken control. The bar steps
-    -- aside, the row stays for the search box, and the local pane is told so it can
-    -- put its own controls at the row's left (VendorHistory.lua's range chips).
+    -- A lone tab is no tab bar: the bar steps aside, the row stays for the search box,
+    -- and the local pane is told so it can use the row's left (VendorHistory.lua's chips).
     if view.tabs ~= nil then
         if type(view.tabs.SetTabShown) == "function" then
             pcall(view.tabs.SetTabShown, view.tabs, tabbed.plan, offered)
@@ -2056,10 +1571,8 @@ local function resolveTab(self, view, rows)
     return view.tab
 end
 
--- Show the panes (and the search box) of the tab on screen, and mirror it onto the
--- bar without re-entering the selection handler. The plan's box only while its list
--- is on screen to filter (the final review's production-2): over the plan pane's
--- own state view it was a dead control.
+-- Show the panes (and the search box) of the tab on screen, and mirror it onto the bar
+-- without re-entering the selection handler. The plan's box shows only while its list does.
 local function applyTab(view)
     local tabbed = TABBED[view.sectionId]
     if tabbed == nil then return end
@@ -2095,32 +1608,22 @@ end
 -- Whether the client says a fight is on: feature-detected, and no fight where it
 -- cannot answer (the press itself greys on its own combat reading).
 function S.inCombat()
-    local lockdown = _G.InCombatLockdown
-    if type(lockdown) ~= "function" then return false end
-    local ok, fighting = pcall(lockdown)
-    return ok and fighting and true or false
+    return BBB.ActionKit.inCombat("open")
 end
 
--- THE FIGHT'S OWN EDGE, for the Reload press a section's state view offers.
--- PLAYER_REGEN_DISABLED fires BEFORE InCombatLockdown answers true, so a press greyed
--- on the lockdown alone stayed live through the edge, and a press in the fight only
--- printed RequestSync's refusal to chat (the final review's safety-2). The observe
--- listener sets this on the event and clears it on PLAYER_REGEN_ENABLED, as the
--- shell's own edge does for its Reload (UI/Window.lua `combat.fighting`).
+-- The fight's own edge, for the Reload press a state view offers: PLAYER_REGEN_DISABLED
+-- fires before InCombatLockdown answers true. Set on that event and cleared on
+-- PLAYER_REGEN_ENABLED, as UI/Window.lua's `combat.fighting` does.
 S.fighting = false
 
 function S.fightingNow()
     return S.fighting or S.inCombat()
 end
 
--- The Warehouse banner, where the rules say more than the plan's state can. A player
--- with rules is told what to do with THEIR list — how many moves are ready and the
--- press that makes them, or the window they wait on — rather than the plan era's
--- diagnostics: whether anybody has confirmed the move on this version of WoW is on
--- the Move all press's own hover. Nil leaves the state's own sentence; false says
--- nothing at all (a run is working, and the bar reports it). A state that replaces
--- the list (no rule yet, or nothing to move) is the plan pane's own state view's to
--- say (`S.planStateModel`), never this line's.
+-- The Warehouse banner, where the rules say more than the plan's state: how many moves
+-- are ready and the press that makes them, or the window they wait on. Nil leaves the
+-- state's own sentence; false says nothing (a run is working). A replacing state is the
+-- plan pane's own state view's to say.
 local function warehouseBanner(self, state, rows, runSteps)
     -- A shut bank is said one way whether the moves are the rules' or the task
     -- list's: how many wait on it.
@@ -2134,18 +1637,14 @@ local function warehouseBanner(self, state, rows, runSteps)
     end
     if hasLocalRules(self) then
         if (state == "ready" or state == "not-verified") and runMode() then
-            -- While a run works, the bar says how far it has got. The banner keeps its
-            -- line rather than fold away under the press (the list jumped 16 units at
-            -- the click, logistics-9), and says what Stop does instead of offering the
-            -- press the run is already answering.
+            -- While a run works the bar says how far it got; the banner keeps its line (so
+            -- the list does not jump) and says what Stop does.
             local run = ask(self, "MoveRunState")
             if type(run) == "table" and (run.status == "running" or run.status == "stopping") then
                 return label("LOGISTICS_WAREHOUSE_RUNNING",
                     "Move all is working through this list. Stop ends it after the stack in flight.")
             end
-            -- A fight greys Move all, and the bar says "In combat" and when it comes
-            -- back: "Press Move all" over the greyed press was an offer nothing could
-            -- take. Quiet, as under a run, so the bar's line is the one statement.
+            -- A fight greys Move all and the bar says when it returns; quiet here.
             if S.inCombat() then return false end
             local steps = runSteps and runSteps() or ask(self, "WarehouseRunSteps")
             local count = type(steps) == "table" and #steps or 0
@@ -2160,13 +1659,9 @@ local function warehouseBanner(self, state, rows, runSteps)
     return nil
 end
 
--- THE PLAN PANE'S OWN STATE (the final review's production-2). A tabbed section's
--- plan tab hid its list and bar under a state that replaces them, and said the state
--- in one banner line over an empty well: the Warehouse's Moves tab, which opens for
--- every player with rules, was a blank tab whenever the rules were met. The state
--- now stands where the list stood, as the bank dock designs the same fact: what this
--- is, why, and on the Warehouse the press that goes to the rules. The banner says
--- nothing then, so the fact is said once.
+-- The plan pane's own state, standing where the list stood when a state replaces it (so a
+-- met rule set is not a blank tab): what this is, why, and on the Warehouse the press to
+-- the rules. The banner then says nothing.
 S.PLAN_STATE_TITLE = {
     loading = function() return label("UI_STATE_LOADING_TITLE", "Reading") end,
     empty = function() return label("UI_TASKS_TITLE_EMPTY", "Your task list is empty") end,
@@ -2206,9 +1701,7 @@ function S.planStateModel(self, sectionId, state, detail, total)
                 action = editRules,
             }
         end
-        -- The bank dock's own sentence for the same fact, under the section's own
-        -- title for it: "Nothing to move: your bags…" under "Nothing to move" said it
-        -- twice.
+        -- The bank dock's sentence for the same fact, under the section's own title.
         return "empty", {
             titleResolver = function()
                 return label("UI_SECTION_EMPTY_TITLE_WAREHOUSE", "Nothing to move")
@@ -2241,16 +1734,12 @@ function S.paintPlanState(self, view, state, detail, total)
     if pane:Set(variant, model) then call(pane, "Show") end
 end
 
--- The columns each section's list carries. Header ids come from the widget
--- catalog's shared vocabulary (`UI.ColumnLabel`), never from keys minted here: one
--- Qty column reads "Qty" in every section, in every language. NO money column
--- appears in any of the four. The title column flexes; the others keep their widths
--- and drop by priority when the window narrows (priority 3 first).
+-- The columns each section's list carries, headed from `UI.ColumnLabel`'s shared
+-- vocabulary. No money column in any of the four. The title column flexes; the others
+-- drop by priority as the window narrows.
 local COLUMNS = {
-    -- The warehouse's words first and its count last, so no left-aligned word sits
-    -- against a right-aligned amount ("20 bags" read as a count of bags, "20 + ready"
-    -- as one cell), and its rows carry the item's icon and hover as the Rules tab
-    -- beside them does.
+    -- Words first and the count last, so no left-aligned word sits against a
+    -- right-aligned amount; rows carry the item's icon and hover.
     warehouse = {
         { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 140,
             sortable = true },
@@ -2262,15 +1751,9 @@ local COLUMNS = {
         { key = "qty", titleId = "QTY", width = 50, cell = "num", justify = "RIGHT",
             priority = 2 },
     },
-    -- The other three the same way (round-1 hunt LOGI-13): a right-aligned count
-    -- before a left-aligned word read "20 Bankalt-Atiesh" and "5 mill", and the
-    -- headers "QtyFor" and "QtyKind".
-    -- Every section's rows carry the item the task is about, with its icon and hover,
-    -- as the Warehouse's do (logistics-10): the task list's own sentence ("Mail 20 Linen
-    -- Cloth to Bankalt") said the verb and the count the columns beside it say again.
-    -- The sentence stays the row's hover, the detail pane's heading and a search
-    -- term; a row whose item the client cannot name (a mail of several items) shows
-    -- the sentence instead.
+    -- The other three the same way, each row carrying the task's item with icon and
+    -- hover; a row whose item the client cannot name (a multi-item mail) shows the task
+    -- sentence.
     mail = {
         { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 140,
             sortable = true },
@@ -2302,15 +1785,9 @@ local COLUMNS = {
     },
 }
 
--- The State column is as wide as its longest word and reason in the language on
--- screen, within a ceiling, rather than a typed 104 that cut every reason: the item
--- column, whose icon and hover name it, gives up the room. Measured again on a scale
--- change (UI/List.lua `column.sample`).
---
--- EVERY PAIR A ROW CAN SHOW, not one guessed to be the longest: "Blocked · another
--- character" was the sample, and German's "Wartet · Briefkasten geschlossen" (and
--- French's and Portuguese's longer still) was cut under it. A waiting row names the
--- shut window, a blocked one its refusal (`rowStateOf`).
+-- The State column is as wide as its longest word and reason in the language on screen,
+-- within a ceiling, measured over every pair a row can show (`rowStateOf`) and again on a
+-- scale change (UI/List.lua `column.sample`).
 S.stateReasons = {
     waiting = { "bank", "mailbox", "merchant" },
     blocked = { "wrong_realm", "wrong_character", "plan_stale", "adapter_disabled",
@@ -2398,9 +1875,7 @@ function S.itemNameOf(id)
     return nil
 end
 
--- One memoized cell. Hoisted to file scope rather than written as a closure
--- inside the refill loop: a closure per row per refill is 200 allocations on the
--- one path this file re-runs whenever a plan lands.
+-- One memoized cell, at file scope rather than a closure per row per refill.
 local function memo(cache, index, key, value)
     if value == nil then return false end
     return cache:Set(index, key,
@@ -2427,17 +1902,10 @@ local function bindBadge(cell, entry, reason)
     cell:SetState(entry.tone, entry.key, entry.fallback)
 end
 
---- The provider a section's list is driven by. It OWNS the rows, memoizes every
---- display string into the row cache when the rows change, and its `bind` only
---- reads and writes — never formats, concatenates or constructs. That is what
---- makes a scroll tick cost nothing, which is the property `test_ui_perf.lua`
---- measures and the reason a 200-row plan scrolls the way TSM's lists do not.
----
---- ROWS ARE ADDRESSED BY ORDINAL, not by uid, and that is the row cache's own
---- contract rather than a preference: `UI.RowCache:Set` takes `tonumber(index)`,
---- so a 26-character ULID would memoize nothing and every cell would bind nil.
---- The ordinal is the row's position in the UNSORTED, UNFILTERED set, so it is
---- stable across both — which is what makes selection survive a sort.
+--- The provider a section's list is driven by: it owns the rows and memoizes every
+--- display string when they change, so `bind` only reads and writes and a scroll tick
+--- costs nothing. Rows are addressed by ordinal in the unsorted, unfiltered set
+--- (`UI.RowCache:Set` takes `tonumber(index)`), which keeps selection across a sort.
 local function makeProvider(sectionId)
     local columns = COLUMNS[sectionId]
     local provider = {
@@ -2485,38 +1953,14 @@ local function makeProvider(sectionId)
     end
 
     function provider:sort(key, dir)
-        local ascending = dir ~= "desc"
-        local cache = self.cache
-        table.sort(self.index, function(a, b)
-            local av, bv = cache:Get(a, key), cache:Get(b, key)
-            if av == bv then return a < b end
-            if av == nil then return false end
-            if bv == nil then return true end
-            if ascending then return av < bv end
-            return av > bv
-        end)
-        return true
+        return self.cache:SortIndex(self.index, key, dir ~= "desc")
     end
 
+    -- The task list's words AND the item's name (`find`): the row shows the item, and
+    -- its sentence is still a search.
     function provider:setFilter(text)
-        local wanted = (type(text) == "string" and text ~= "") and text:lower() or nil
-        self.filter = wanted
-        local write = 0
-        for i = 1, #self.rows do
-            local keep = wanted == nil
-            if not keep then
-                -- The task list's words AND the item's name, lower-cased once in
-                -- `Fill`: the row shows the item, and its sentence is still a search.
-                local hay = self.cache:Get(i, "find")
-                keep = type(hay) == "string" and hay:find(wanted, 1, true) ~= nil
-            end
-            if keep then
-                write = write + 1
-                self.index[write] = i
-            end
-        end
-        for i = write + 1, #self.index do self.index[i] = nil end
-        return true
+        self.filter = text
+        return self.cache:FilterIndex(self.index, #self.rows, "find", text)
     end
 
     --- Refill from a fresh row set. EVERY string a bind will read is built here,
@@ -2543,7 +1987,7 @@ local function makeProvider(sectionId)
             memo(cache, i, "title", row.title)
             local find = type(row.title) == "string" and row.title or ""
             if name ~= nil then find = find .. "\n" .. name end
-            memo(cache, i, "find", find:lower())
+            memo(cache, i, "find", find)
             memo(cache, i, "qty", row.qty)
             if sectionId == "warehouse" then
                 memo(cache, i, "from", wordFor(PLACE_TEXT, row.from))
@@ -2613,17 +2057,7 @@ local function makeCollectProvider(columns)
     end
 
     function provider:sort(key, dir)
-        local ascending = dir ~= "desc"
-        local cache = self.cache
-        table.sort(self.index, function(a, b)
-            local av, bv = cache:Get(a, key), cache:Get(b, key)
-            if av == bv then return a < b end
-            if av == nil then return false end
-            if bv == nil then return true end
-            if ascending then return av < bv end
-            return av > bv
-        end)
-        return true
+        return self.cache:SortIndex(self.index, key, dir ~= "desc")
     end
 
     function provider:Fill(rows)
@@ -2634,11 +2068,8 @@ local function makeCollectProvider(columns)
             local row = self.rows[i]
             memo(cache, i, "from", row.sender)
             memo(cache, i, "what", row.subject)
-            -- The STATE cell is a word, never a figure: `on delivery` is what a COD
-            -- row says about itself, and the copper it will cost is beside the
-            -- confirmation rather than in a column.
-            -- A COD mail queued for collection keeps saying it costs gold (round-1
-            -- hunt LOGI-08): queued, it read exactly like the free mails around it.
+            -- The state cell is a word, never a figure: a COD row says `on delivery`, and
+            -- its charge sits beside the confirmation; queued, it still says so.
             local state = "inMailbox"
             if row.taking then
                 state = "taking"
@@ -2672,9 +2103,8 @@ end
 
 -- ── The detail pane ─────────────────────────────────────────────────────────
 
--- The figure column: the measured worst case the table form holds
--- (UI.MoneyColumnWidth, spec 2026-09-22 section 2.3), never under the 120 it always
--- had. Read where it is used, because the legibility floor can raise the number face.
+-- The figure column: the measured worst case (UI.MoneyColumnWidth), never under 120.
+-- Read where used, since the legibility floor can raise the number face.
 function S.detailValueWidth()
     local width = DETAIL_VALUE_WIDTH
     if type(UI.MoneyColumnWidth) == "function" then
@@ -2684,16 +2114,14 @@ function S.detailValueWidth()
     return width
 end
 
--- The ONE place in this file that builds a money region for a plan row, and the
--- only place tier (ii) permits one. Every row it holds is cleared on deselection
--- rather than left standing, because a stale figure under a new selection is a lie
--- the player cannot see. Measured: its height is the title plus the rows it shows,
--- so the list above takes whatever it leaves.
+-- The one place this file builds a money region for a plan row (tier (ii)). Every row is
+-- cleared on deselection, since a stale figure under a new selection is a lie; its height
+-- is the title plus the rows shown.
 local function buildDetail(parent)
     local panel = UI.Panel(parent, {})
     if panel == nil then return nil end
     -- The website's own title, single-line and truncated with its whole self in a
-    -- tooltip (A8-16): a 480-byte title cannot run past the pane.
+    -- tooltip, so a 480-byte title cannot run past the pane.
     panel.title = UI.TextBlock(panel, {
         maxLines = 1, font = "head", color = "text.hi",
         point = { { "TOPLEFT", panel, "TOPLEFT", 8, -DETAIL_PAD },
@@ -2710,10 +2138,7 @@ local function buildDetail(parent)
             width = DETAIL_SOURCE_WIDTH,
             point = { "TOPRIGHT", panel, "TOPRIGHT", -8, top - 2 },
         })
-        -- TABLE money (the final review's production-5): the figures stack in a
-        -- column, so they are spelled as a column spells them ("1g 00s 01c", never
-        -- "1g 0s 1c") and their coins line up, as Crafting's pane beside this one
-        -- does (spec 2026-09-22 section 9: a figure in a column takes the padded form).
+        -- Table money: the padded column form ("1g 00s 01c") so the coins line up.
         row.value = UI.MoneyText(panel, {
             mode = "table", width = valueWidth, justify = "RIGHT",
             point = { "TOPRIGHT", panel, "TOPRIGHT",
@@ -2753,11 +2178,8 @@ local function clearDetail(view)
     if panel.title then panel.title:SetUntrusted(nil) end
     for i = 1, #panel.rows do
         local row = panel.rows[i]
-        -- CLEARED, not merely hidden. The frame walk every price fence runs reads
-        -- a region's text whether it is shown or not, and a hidden region still
-        -- holding a figure is a figure this surface is still rendering. Hidden as
-        -- well: a row this paint does not fill sits below the panel's measured
-        -- height, and a shown region there would stand outside it.
+        -- Cleared, not merely hidden: the price fences' frame walk reads hidden regions'
+        -- text too. Hidden as well, since an unfilled row sits outside the measured panel.
         for _, key in ipairs(DETAIL_PARTS) do
             local part = row[key]
             if part ~= nil then
@@ -2795,10 +2217,8 @@ local function paintDetail(self, view, row)
             for _, key in ipairs(DETAIL_PARTS) do call(target[key], "Show") end
         end
     end
-    -- The source column as wide as its widest attribution in the language and text
-    -- size on screen (never under its built width): "market value · 15 m ago" ran past
-    -- 150 units at 1.4x text. The figures and the labels move left with it, so the
-    -- three stay one grid.
+    -- The source column as wide as its widest attribution in the language and text size
+    -- on screen (never under its built width); figures and labels move with it.
     local sourceWidth = DETAIL_SOURCE_WIDTH
     for i = 1, slot do
         local region = panel.rows[i].source
@@ -2812,15 +2232,15 @@ local function paintDetail(self, view, row)
     if panel._sourceWidth ~= sourceWidth or panel._valueWidth ~= valueWidth then
         panel._sourceWidth, panel._valueWidth = sourceWidth, valueWidth
         for i = 1, #panel.rows do
-            local row = panel.rows[i]
+            local line = panel.rows[i]
             local top = -(DETAIL_PAD + DETAIL_TITLE + (i - 1) * DETAIL_ROW)
-            call(row.source, "SetWidth", sourceWidth)
-            call(row.value, "SetWidth", valueWidth)
-            call(row.value, "ClearAllPoints")
-            call(row.value, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -(8 + sourceWidth + 8), top)
-            call(row.name, "ClearAllPoints")
-            call(row.name, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 8, top)
-            call(row.name, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT",
+            call(line.source, "SetWidth", sourceWidth)
+            call(line.value, "SetWidth", valueWidth)
+            call(line.value, "ClearAllPoints")
+            call(line.value, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -(8 + sourceWidth + 8), top)
+            call(line.name, "ClearAllPoints")
+            call(line.name, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 8, top)
+            call(line.name, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT",
                 -(8 + sourceWidth + 8 + valueWidth + 8), top)
         end
     end
@@ -2830,34 +2250,24 @@ local function paintDetail(self, view, row)
 end
 
 -- ── The inbox pane: building it, and repainting it ──────────────────────────
---
--- Built for the MAIL section only, because it is the only one with an inbox. Every
--- call out of it is feature-detected and contained: `MailAdapter.lua` may not be in
--- this build at all, and a pane that raised on its absence would take the whole Mail
--- section with it.
+-- Mail section only. Every call out is feature-detected and contained: MailAdapter.lua
+-- may be absent, and a raise would take the whole Mail section with it.
 
--- The measured money width (UI.MoneyColumnWidth), read where it is used: it moves
--- when the legibility floor raises the number face a step.
+-- The measured money width (UI.MoneyColumnWidth), read where it is used.
 local function chargeWidth()
     return UI.MoneyColumnWidth and UI.MoneyColumnWidth() or 116
 end
 
--- The pane's charge row: "You will pay", the figure (table money: the same
--- denominations in the width a table column has), and the sentence saying this
--- press IS the payment. Shown only while the mail the confirmation is about carries
--- a charge; while hidden it takes no room. The figure takes the measured width again
--- each time it paints a charge, and the sentence starts from the figure's own right
--- edge, so the two move together.
+-- The pane's charge row: "You will pay", the figure in table money, and the sentence
+-- saying this press is the payment; shown only while the mail being confirmed carries a
+-- charge. The sentence starts at the figure's right edge, so the two move together.
 local function buildChargeRow(pane, parent)
     local row = UI.Frame(parent, { height = 18 })
     if row == nil then return nil end
     if pane.docked then
-        -- THE DOCK'S CHARGE LINE reads as the last line of a receipt: who is paid on
-        -- the left, the figure at the right edge, over the press that pays it. The
-        -- dock's list has no room for the From column, so the payee is named here
-        -- (`S.chargeWords`): a charge with no name beside it is how a scam mail gets
-        -- paid. The sentence saying this press IS the payment takes two whole lines of
-        -- its own under the figure, where one line beside it cut it.
+        -- The dock's charge line reads as a receipt's last line: the payee named on the
+        -- left (`S.chargeWords`; an unnamed charge is how a scam mail gets paid), the
+        -- figure at the right, and the payment sentence on two lines under it.
         pane.charge = UI.MoneyText(row, {
             mode = "table", width = chargeWidth(),
             point = { "RIGHT", row, "RIGHT", 0, 0 },
@@ -2890,10 +2300,8 @@ local function buildChargeRow(pane, parent)
     return row
 end
 
--- Clear every region the pane can leave a value in. CLEARED, not hidden: the frame
--- walk every price fence in this program runs reads a region's text whether it is
--- shown or not, so a hidden region still holding a figure is a figure this surface
--- is still rendering.
+-- Clear every region the pane can leave a value in: cleared, not hidden, since the price
+-- fences' frame walk reads hidden regions too.
 local function clearCollectCharge(pane)
     if pane.chargeLabel then pane.chargeLabel:SetUntrusted(nil) end
     if pane.charge then pane.charge:SetUntrusted(nil) end
@@ -2905,10 +2313,8 @@ local function clearCollectCharge(pane)
     if pane.chargeRow then call(pane.chargeRow, "Hide") end
 end
 
--- The pane's result line: a state glyph and the sentence the last press earned
--- (A6-4). Its own line rather than the banner's, because the banner is repainted
--- from the lane's state on every inbox update and a refusal written there would be
--- gone before the player read it.
+-- The pane's result line: a state glyph and the sentence the last press earned, on its
+-- own line because the banner is repainted on every inbox update.
 local function setCollectResult(pane, tone, sentence)
     local line = pane.result
     if line == nil then return end
@@ -2940,13 +2346,9 @@ local function renderCollectResult(self, pane, answer)
     return true
 end
 
--- The dock pane's collect foot, in the dock's 356 units, where the window's one row
--- needs about 430 at the default text size: the three queue presses flow left to
--- right in the order a player uses them, and Collect next stands at the right of the
--- line under them. MEASURED, in the language and text size on screen: a queue press
--- its line cannot hold starts the next line, and Collect next shares the last line
--- with what flowed onto it where the two fit, else takes a line of its own. Answers
--- whether the foot's height moved, for the pane's stack.
+-- The dock pane's collect foot in the dock's 356 units: the three queue presses flow left
+-- to right, measured in the language and text size on screen, and Collect next stands
+-- right of the last line or takes its own. Answers whether the foot's height moved.
 S.COLLECT_FOOT_GAP = 4
 function S.layoutCollectFoot(pane)
     local row = pane.row
@@ -2976,11 +2378,9 @@ function S.layoutCollectFoot(pane)
     return true
 end
 
--- `opts.dock`: the pane as the mailbox's own companion dock hosts it: no card and no
--- heading of its own (the dock's tab names it), the list in the dock's width, the
--- charge as a line of its own with its sentence under it, and the collect foot flowed
--- onto lines (`S.layoutCollectFoot`). The lane, the words and every press are the
--- window pane's own.
+-- `opts.dock`: the pane as the mailbox's companion dock hosts it (no card or heading, the
+-- dock's width, the charge on its own line, the foot flowed by `S.layoutCollectFoot`).
+-- The lane, the words and every press are the window pane's own.
 local function buildCollect(self, parent, opts)
     local docked = type(opts) == "table" and opts.dock == true
     local pane
@@ -3013,10 +2413,8 @@ local function buildCollect(self, parent, opts)
         if pane.heading then pane.heading:SetResolver(COLLECT_TEXT.heading) end
     end
 
-    -- THE COST SENTENCE, always in the tree and never conditional: the granularity
-    -- this lane ships (one press, one whole mail) is the fact a player has to know
-    -- BEFORE the first press, not after the fiftieth. It is the adapter's own
-    -- sentence, resolved at call time like every other label here.
+    -- The cost sentence, always in the tree: one press takes one whole mail, which a
+    -- player must know before the first press. The adapter's own sentence.
     pane.cost = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
     if pane.cost then
         pane.cost:SetResolver(function() return ask(self, "MailCollectCostText") end)
@@ -3041,10 +2439,8 @@ local function buildCollect(self, parent, opts)
     -- The pane's stack fills with this list and hands it its size.
     pane.list = UI.List(host, {
         height = INBOX_LIST_MIN,
-        -- A mailbox with nothing to list says why INSIDE the list, as a designed
-        -- state centred in its body (logistics-2): shut, empty, still being read, or
-        -- out of the addon's reach. The words follow the lane's state, read at paint time
-        -- (`pane.inboxState`, set by `RefreshMailCollect`).
+        -- An empty mailbox says why inside the list's body (shut, empty, still being
+        -- read, out of reach), from `pane.inboxState` set by `RefreshMailCollect`.
         emptyState = {
             titleResolver = function()
                 local word = pane.inboxState
@@ -3082,20 +2478,15 @@ local function buildCollect(self, parent, opts)
 
     pane.chargeRow = buildChargeRow(pane, host)
 
-    -- The collect row: the three arming presses on the left and the confirm at the
-    -- right, one row in the action bar's own register; two lines or more in the dock,
-    -- which is too narrow for one (`S.layoutCollectFoot` places them and states the
-    -- height).
+    -- The collect row: the three arming presses left, the confirm right; two or more
+    -- lines in the dock (`S.layoutCollectFoot`).
     local footHeight = docked and (2 * COLLECT_ROW + S.COLLECT_FOOT_GAP) or COLLECT_ROW
     local row = UI.Frame(host, { height = footHeight })
     pane.row = row
 
-    -- The three arming controls, each with its own OnClick and each performing
-    -- exactly one bounded thing. None of them takes a mail: arming is bookkeeping,
-    -- and the only control that empties anything is the confirm below. Their words say
-    -- so (logistics-6): "Queue all" and "Clear queue", never "Collect all" over a press
-    -- that collected nothing, each press as wide as its own caption in the language on
-    -- screen.
+    -- The three arming controls each perform one bounded bookkeeping step and take no
+    -- mail; only the confirm empties anything, so the words are "Queue all" and "Clear
+    -- queue".
     pane.armAll = UI.Button(row or pane, {
         kind = "secondary", width = PRESS_WIDTH.armAll, height = COLLECT_ROW - 2,
         fit = true, minWidth = PRESS_WIDTH.stop,
@@ -3131,11 +2522,9 @@ local function buildCollect(self, parent, opts)
         end,
     })
 
-    -- THE CONFIRM. Built with NO OnClick of its own: `BBB:MailCollectBindCommit`
-    -- sets the script, which is the adapter owning what the press DOES while this
-    -- file owns only the button's look and when it is armed. Re-bound on every
-    -- repaint against the record `MailCollectPrepare` froze, so a press can only
-    -- ever act on the facts the player is looking at.
+    -- The confirm, with no OnClick of its own: `BBB:MailCollectBindCommit` sets it,
+    -- re-bound on every repaint against the record `MailCollectPrepare` froze, so a press
+    -- acts only on the facts on screen.
     pane.confirm = UI.Button(row or pane, {
         kind = "primary", width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
         height = COLLECT_ROW - 2,
@@ -3160,24 +2549,24 @@ local function buildCollect(self, parent, opts)
     if docked then
         S.layoutCollectFoot(pane)
         -- The presses are as wide as their words, so a new text size moves them.
-        function pane:OnThemeChanged(kind)
+        function pane.OnThemeChanged(frame, kind)
             if kind ~= nil and kind ~= "scale" then return end
-            if S.layoutCollectFoot(self) and self.stack then self.stack:Reflow() end
+            if S.layoutCollectFoot(frame) and frame.stack then frame.stack:Reflow() end
         end
         if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(pane) end
     end
 
     -- What the pane needs besides its list, for the section's split.
-    function pane:FixedHeight()
+    function pane.FixedHeight(frame)
         local h, parts = 2 * COLLECT_PAD, 0
-        for _, part in ipairs({ self.heading, self.cost, self.banner, self.result,
-            self.chargeRow, self.row }) do
+        for _, part in ipairs({ frame.heading, frame.cost, frame.banner, frame.result,
+            frame.chargeRow, frame.row }) do
             if part ~= nil and call(part, "IsShown") ~= false then
                 local height = 0
-                if part == self.heading then height = 18
-                elseif part == self.result then height = 16
-                elseif part == self.chargeRow then height = 18
-                elseif part == self.row then height = COLLECT_ROW
+                if part == frame.heading then height = 18
+                elseif part == frame.result then height = 16
+                elseif part == frame.chargeRow then height = 18
+                elseif part == frame.row then height = COLLECT_ROW
                 elseif type(part.ContentHeight) == "function" then height = part:ContentHeight()
                 end
                 if height > 0 then
@@ -3192,29 +2581,11 @@ local function buildCollect(self, parent, opts)
 end
 
 -- ── The SEND lane's try-again press ─────────────────────────────────────────
---
--- The other half of the mail ladder, and without it that ladder only went down.
--- `MailAdapter.lua` persists `guided_manual` the first time a client refuses its
--- `SendMail` — per flavor, across every later reload — and nothing shipped could
--- undo it, so one refusal (another addon's taint can cause one, and a client patch
--- can fix one) took the addon's send away for good.
---
--- WHY NOT `UI.TryMechanismRow`. That row is the same affordance one level up, and
--- it reads `UI.MechanismCandidate(family)` — the REGISTRY's mechanism, which for
--- mail stays `insecure-call` through this degrade on purpose: attaching is a
--- different protection class from sending, so the family keeps arming and the
--- ladder step lives inside the adapter instead. The registry row therefore has
--- nothing to offer here, and the press belongs in the section that works mail — as
--- the send bar's SECONDARY press.
---
--- IT IS NOT A CONFIRMATION, and deliberately not a `UI.ConfirmButton`: nothing
--- economic happens when it is pressed. It records which call the NEXT send is
--- allowed to make, and that send is still its own player press after its own live
--- revalidation. No event and no timer reaches it.
---
--- OFF THE BAR rather than reasoned when there is nothing to retry, which is
--- `UI.TryMechanismRow`'s own rule for its own press: a control that stayed on
--- screen after the mode was restored would be a press that does nothing.
+-- MailAdapter.lua persists `guided_manual` per flavor after a client refuses `SendMail`;
+-- this is the only way back up. Not `UI.TryMechanismRow`, whose registry mechanism stays
+-- `insecure-call` for mail (attaching and sending are different protection classes), and
+-- not a confirmation: it records which call the next send may make, and that send is its
+-- own confirmed press. Off the bar when there is nothing to retry.
 local function paintSendRetry(self)
     local view = views.mail
     local press = view and view.sendRetry or nil
@@ -3293,11 +2664,9 @@ function S.paintCollect(self, pane, reading)
         if row.armed then armed = armed + 1 end
     end
 
-    -- What the inbox list says when it lists nothing (its empty state, drawn in its
-    -- own body): shut, empty, or out of the addon's reach. `idle` with no rows is the
-    -- lane's own word for both "the mailbox is shut" and "it is open and empty", and
-    -- the two read differently to a player; the client's own frame tells them apart.
-    -- Set BEFORE the list is handed its rows, since that hand-over paints its state.
+    -- What the inbox list says when it lists nothing: the lane's `idle` covers both "shut"
+    -- and "open and empty", which the client's own frame tells apart. Set before the list
+    -- is handed its rows, since that paints its state.
     local inboxState = nil
     if not capable then
         inboxState = "unsupported"
@@ -3310,12 +2679,8 @@ function S.paintCollect(self, pane, reading)
         end
         local idle = type(state) ~= "table" or state.state == "idle"
         if open and S.mailVisit == false then
-            -- THE MAILBOX HAS NOT ANSWERED YET. A read between MAIL_SHOW and the first
-            -- MAIL_INBOX_UPDATE reports no mail whether the mailbox is empty or only
-            -- unanswered (the capability matrix's vouching signal), and the dock opens
-            -- on exactly that edge: it said "Mailbox empty" over a full mailbox for the
-            -- moment before the list arrived, on every visit. The list says it is
-            -- reading instead: one line in its own body, as it says shut or empty.
+            -- The mailbox has not answered yet: between MAIL_SHOW and the first
+            -- MAIL_INBOX_UPDATE a full mailbox reads empty, so the list says it is reading.
             inboxState = "reading"
         else
             inboxState = (idle and not open) and "shut" or "empty"
@@ -3326,14 +2691,8 @@ function S.paintCollect(self, pane, reading)
     if pane.provider and pane.list then
         pane.provider:Fill(rows)
         pane.list:SetProvider(pane.provider)
-        -- A mailbox listing nothing is a designed state, not a table: no From / What /
-        -- State heads over an empty body, and the state centred in the card rather
-        -- than in its top corner (the review of logistics-2). UI.List does both for
-        -- every list now (its state view is centred, and it hides the heads while
-        -- the view stands), so the pane asks nothing of its own; the heads come back
-        -- with the first mail, and the pane itself stays (A6-1).
-        -- The highlight follows the focus: a focus that went with its row takes the
-        -- highlight with it rather than leaving it on whatever took that slot.
+        -- An empty mailbox is a designed state (UI.List centres it and hides the heads);
+        -- the pane itself stays. The highlight follows the focus.
         local _, ordinal = pane.provider:RowFor(pane.focus)
         local current = type(pane.list.Selection) == "function" and pane.list:Selection() or {}
         if current[1] ~= ordinal then
@@ -3387,9 +2746,8 @@ function S.paintCollect(self, pane, reading)
         end
         say(pane.banner, text)
     end
-    -- The collect row stands only over mail it can act on: away from the mailbox (or
-    -- at an empty one) its four presses could only ever be grey, and they read as a
-    -- broken tool (logistics-2). The pane itself never hides (A6-1).
+    -- The collect row stands only over mail it can act on; away from the mailbox its
+    -- presses would only be grey. The pane itself never hides.
     if pane.row ~= nil then call(pane.row, (capable and #rows > 0) and "Show" or "Hide") end
     -- The cost sentence is the adapter's, re-resolved on every paint; it is only ever
     -- missing where the lane itself is.
@@ -3424,11 +2782,8 @@ function S.paintCollect(self, pane, reading)
         end
     end
 
-    -- The confirmation, and the one figure this lane renders. `MailCollectPrepare`
-    -- froze the facts the press is about, above; `MailCollectBindCommit` is what
-    -- makes the press reach the adapter, and this file never sets that script
-    -- itself. The charge is CLEARED first, so a figure from the previous prepared
-    -- mail can never stand under a new one.
+    -- The confirmation and the one figure this lane renders. The charge is cleared first,
+    -- so a previous mail's figure never stands under a new one.
     clearCollectCharge(pane)
     if pane.confirm then
         if type(prepared) == "table"
@@ -3511,8 +2866,7 @@ function BBB:RefreshMailCollect()
         if view.meta ~= nil then
             local meta = view.metaBase
             if capable and #rows > 0 then
-                -- The character's own count where the client holds fewer than it has
-                -- (round-1 hunt LOGI-09): the rest arrive as mails are collected.
+                -- The character's own count where the client holds fewer than it has.
                 local total = ask(self, "MailInboxTotal")
                 local inbox
                 if type(total) == "number" and total > #rows then
@@ -3539,17 +2893,11 @@ function BBB:RefreshMailCollect()
 end
 
 -- ── The mailbox's companion dock ────────────────────────────────────────────
---
--- UI/AHDock.lua mounts this beside the mailbox (`UI.MailDock`, on MAIL_SHOW): the
--- inbox pane itself, so the player collects where the mail is without opening the
--- BootyBayBroker window. It is the window pane's own build and its own paint over the
--- same lane: every press is the same adapter binding, one press takes one whole mail,
--- and the one figure it can show is the charge on the mail the press is about. It
--- reads no price and names no task list.
+-- UI/AHDock.lua mounts the inbox pane beside the mailbox (`UI.MailDock`, on MAIL_SHOW):
+-- the window pane's own build and paint over the same lane. It reads no price.
 
--- Repaint after a press in the dock, or a mailbox event while it shows: the dock's
--- pane, and the window's with it only while a player can see that one too (off
--- screen it is marked, and repaints with its section when it shows).
+-- Repaint after a press in the dock, or a mailbox event while it shows: the dock's pane,
+-- and the window's only while it is visible (off screen it is marked dirty).
 function S.refreshMailDock(self)
     local dock = S.mailDock
     if dock == nil then return false end
@@ -3594,12 +2942,9 @@ function S.buildMailDock(self, container)
     return true
 end
 
--- THE VISIT'S VOUCH: whether the mailbox has answered since it opened. nil where no
--- visit has been seen (and wherever this watch could not be armed), false between
--- MAIL_SHOW and the first MAIL_INBOX_UPDATE, true after it. Three events on a frame
--- of its own, armed when the dock surface is published, which is before the dock
--- wires its own MAIL_SHOW: the dock's first paint on a visit already reads `false`.
--- It sets one flag and paints nothing; the repaint is the observer's (`observeFn`).
+-- The visit's vouch: nil where no visit was seen, false between MAIL_SHOW and the first
+-- MAIL_INBOX_UPDATE, true after. Armed when the dock surface is published, before the
+-- dock wires its own MAIL_SHOW; it sets one flag and paints nothing.
 function S.watchMailVisit()
     if S.mailVisitFrame ~= nil or type(_G.CreateFrame) ~= "function" then return end
     local ok, frame = pcall(_G.CreateFrame, "Frame")
@@ -3624,10 +2969,8 @@ function S.watchMailVisit()
     S.mailVisitFrame = frame
 end
 
---- The mailbox dock's surface entry (UI/AHDock.lua's `Dock:AddSurface` contract), in
---- the shape `BBB:VendorDockSurface` and `BBB:WarehouseDockSurface` answer. nil under
---- this file's own kill switch, where the lane arms nothing and a dock of presses
---- that all refuse would be a broken tool beside the mailbox.
+--- The mailbox dock's surface entry (UI/AHDock.lua's `Dock:AddSurface` contract), shaped
+--- as `BBB:VendorDockSurface` answers. nil under this file's kill switch.
 function BBB:MailDockSurface()
     if BBB.LOGISTICS_ENABLED == false then return nil end
     S.watchMailVisit()
@@ -3639,22 +2982,10 @@ function BBB:MailDockSurface()
     }
 end
 
---- The inbox pane's frames, for a sibling surface and for the frame walk.
-function BBB:MailCollectPaneFrame()
-    local view = views.mail
-    return view and view.collect or nil
-end
-
 -- ── Receipts ────────────────────────────────────────────────────────────────
---
--- `task_shown` is this surface's own obligation (00-program.md section 2.2: the
--- event is emitted by "each surface story"), deduped per plan so a re-paint of a
--- section the player is scrolling does not mint a receipt per frame.
---
--- The FAMILY-WIDE facts — `adapter_disabled` and `adapter_unsupported` — carry
--- `family` so the receipts collector's own dedupe folds them to one row per
--- generation (ES-WIRE-23 D-2). A per-TASK refusal deliberately omits it, because
--- the site keeps the task.
+-- `task_shown` is this surface's obligation, deduped per plan. The family-wide facts
+-- (`adapter_disabled`, `adapter_unsupported`) carry `family` so the collector folds them
+-- to one row per generation; a per-task refusal omits it.
 local shownReceipts = { sequence = nil, seen = {} }
 
 local function emitReceipt(self, event, details)
@@ -3746,12 +3077,9 @@ local function rowIdent(row)
     return row.taskUid or row.key
 end
 
--- The row's state word for the list's state column, and the reason it carries (a
--- `S.rowReason` id, or nil). `view` is optional: where given, the stack a Move all run
--- is moving now reads "In progress" (`view.runKey`), and a selected row whose prepare
--- refused it with a word no press clears reads "Blocked" (`view.refused`), the
--- refusal the bar under it is saying. Only the one prepare the bar already ran is
--- read: no row is prepared for its badge (spec section 7).
+-- The row's state word and reason (an `S.rowReason` id, or nil). With `view`, the stack a
+-- Move all run is moving reads "In progress" and a selected row the bar's prepare refused
+-- reads "Blocked"; no row is prepared for its badge.
 local function rowStateOf(self, row, sequence, view)
     local item = soleItem(row)
     local skipped = false
@@ -3795,21 +3123,10 @@ function S.refusedRows(rows)
     return refused
 end
 
--- What a section's nav badge counts, from ONE walk of its rows: the state, how many
--- rows the list reads Blocked, how many a press can work now (ready, part-done or
--- stopped part-way: the rows `nextRow` moves on to), and how many there are. The
--- state is nil outside the four that leave a workable list on screen, where the
--- section's own banner or state view already says why there is nothing to count.
--- "not-verified" is one of the four: it is the shipped default on every flavor (no
--- evidence cell ships true), a diagnostic on the try press's hover and never a lock,
--- and a badge that skipped it was a badge no player's client ever drew.
---
--- EACH ROW AS THE LIST READS IT (`rowStateOf` with the section's own view): the task
--- list and the host windows, which need no frame and answer for a section never
--- opened, and the one refusal the bar read for the selected row (`view.refused`), so
--- "+ 1" never stands in the sidebar beside a list whose one row reads Blocked. That
--- refusal goes with the selection, and the badge is re-read when it does
--- (`S.noteRefusal`, and the section's own leaving edge).
+-- What a section's nav badge counts, from one walk of its rows: the state, how many read
+-- Blocked, how many a press can work now, and the total. nil state outside the four that
+-- leave a workable list ("not-verified", the shipped default, is one). Each row is read
+-- as the list reads it, the bar's refusal for the selected row included.
 function S.badgeReading(self, sectionId)
     local rows = self:LogisticsRows(sectionId)
     local state = self:LogisticsState(sectionId, rows)
@@ -3831,16 +3148,17 @@ function S.badgeReading(self, sectionId)
     return state, blocked, ready, #rows
 end
 
--- The adapter's own sentence for its own refusal word, never the word itself.
+-- The adapter's own sentence for its own refusal word, never the word itself. The
+-- refusal's diff goes with the word: a destroy's `min_stack_short` names its combine.
 local REFUSAL_TEXT_METHOD = {
     move = "MoveRefusalText", mail = "MailSendRefusalText",
     vendor_buy = "VendorRefusalText", vendor_sell = "VendorRefusalText",
     destroy = "DestroyRefusalText",
 }
 
-local function refusalSentence(self, family, word)
+local function refusalSentence(self, family, word, diff)
     if type(word) ~= "string" then return nil end
-    local text = ask(self, REFUSAL_TEXT_METHOD[family] or "", word)
+    local text = ask(self, REFUSAL_TEXT_METHOD[family] or "", word, diff)
     if type(text) == "string" and text ~= "" then return text end
     -- The registry's closed arm-refusal words (the mail arm answers in them).
     text = ask(self, "ActionArmRefusalText", word)
@@ -3874,20 +3192,10 @@ local function safe(value, bytes)
     return nil
 end
 
--- The bar's context line for a row: its item, its count and a words-only note. The
--- selected row's figures are the detail pane's, and the line carries none of them —
--- save the one the destroy family owes before the click: a raised confirm class
--- names the stack's value and expected gain, from that same row's own leaves.
---
--- A vendor PURCHASE counts the lot its press buys, which a merchant's per-purchase
--- ceiling can make smaller than the task, and its note says how many the task still
--- wants: a bar that kept the task's own quantity after the first lot read as if
--- nothing had been bought. It is also the one row that names money on the line: the
--- merchant's own live price for one and for the lot, read by the prepare this paint
--- armed the press with — the current response for the in-flight action (section
--- 4.2). A buy task need not carry an expected price, and with only the plan's cap on
--- screen the press paid a figure nobody was shown; the click revalidates against
--- exactly these two (`factsDiff`), and a refused row shows neither.
+-- The bar's context line for a row: item, count and a words-only note. Two exceptions name
+-- money from the row's own facts: a raised-confirm destroy names the stack's value and
+-- expected gain, and a vendor purchase names the merchant's live price for one and the lot
+-- (read by this paint's prepare, which the click revalidates against in `factsDiff`).
 local function contextFor(self, view, row, prepared, family)
     local qty = tonumber(row.qty)
     local unit, total = nil, nil
@@ -3967,13 +3275,9 @@ end
 
 -- ── The primary press: mounting it, arming it, and what its click does ──────
 
--- The mechanism this surface builds for a family: the shell's own answer, as it
--- stands. This surface builds NO secure forward (`test_source_guards_logistics` bars
--- one from a logistics file, and no adapter publishes the attributes one would need),
--- and the shell never hands it one: no family the registry declares names a forward
--- as its rung, and both the registry and the shell read a stored forward as no record
--- at all. So the answer is the adapter's own click or guided manual, and a refusal
--- degrades the click back to guided manual through the ladder every family uses.
+-- The mechanism this surface builds for a family: the adapter's own click or guided
+-- manual. No secure forward is ever built (the logistics source guards bar one, and no
+-- family names one as its rung); a refusal degrades to guided manual.
 local function effectiveMechanism(family)
     local mechanism = "player-executes"
     if type(UI.ConfirmMechanism) == "function" then
@@ -3983,18 +3287,10 @@ local function effectiveMechanism(family)
     return mechanism
 end
 
--- The guided families whose finish this surface OBSERVES: the player acts in the
--- game's own window, and the family's bag-diff reader against a baseline taken while
--- the row was selected says when it happened, with the settle that records it.
---
--- `arm` is the family's own guided hand-off (the vendor purchase's and the destroy's),
--- which decides what the player's action for THIS task could have caused: a purchase
--- counts only at a merchant offering the item with no other item source open, a
--- destroy only after the player's own cast of its spell. The surface arms it when it
--- hands the row over, renews it on every paint, drops a reading the adapter marks
--- `discard`, and observes nothing off screen. Before it, one reading per selected
--- row stood forever and every section read it on every event: Linen taken out of the
--- bank completed a purchase, and herbs moved to the bank completed a mill.
+-- The guided families whose finish this surface observes by bag diff against a baseline
+-- taken while the row was selected. `arm` is the family's guided hand-off, deciding what
+-- the player's action for this task could have caused (a purchase at a merchant offering
+-- the item, a destroy after the player's own cast); renewed every paint, never off screen.
 local GUIDED_OBSERVE = {
     move = { observe = "MoveObserve", settle = "MoveSettleOutcome" },
     destroy = { observe = "DestroyObserve", settle = "DestroySettleOutcome",
@@ -4140,10 +3436,8 @@ local function standDown(view, primary, kind, sentenceFn, titleFn)
     if primary ~= nil then
         call(primary, "Disarm")
         call(primary, "SetUIEnabled", false)
-        -- A guided row's "let the addon try the button" goes with it: beside a row
-        -- that cannot be worked at all ("this version never sends gold", "the game
-        -- offers no way to do that from a button") it offered a fix no button makes
-        -- (round-1 hunt LOGI-15). The next row the press arms shows it again.
+        -- A guided row's "let the addon try the button" goes with it: no button fixes a
+        -- row that cannot be worked at all. The next row the press arms shows it again.
         call(primary.tryMechanism, "Hide")
     end
     if view.bar ~= nil then
@@ -4162,12 +3456,9 @@ function S.stoppedTitle(sectionId, word)
     return nil
 end
 
--- The kind a stand-down for `word` takes on the bar. A plain stand-down over a row
--- the list reads as blocked is the bar's own "blocked" kind: the row badge's amber
--- "!" and its word "Blocked", so the row and the bar under it say one state in one
--- glyph and one hue. Borrowing only the word over `disarmed`'s muted "-" put the
--- one state in two (the final review's production-3; the review of logistics-3 had
--- "! Blocked" over "Not done"). A window to open keeps its own kind.
+-- The kind a stand-down for `word` takes on the bar: a plain stand-down over a row the
+-- list reads as blocked takes the bar's "blocked" kind, so row and bar share one glyph and
+-- hue. A window to open keeps its own kind.
 function S.stoppedKind(word, kind)
     if kind == "disarmed" and type(word) == "string" and not S.waiting[word] then
         return "blocked"
@@ -4186,7 +3477,7 @@ local function revalidateFor(self, view, family, ctx)
     if family == "mail" then ask(self, "DescribeAction", "mail") end
     local fresh, word, diff = prepareFor(self, family, uid, localKey)
     if fresh == nil then
-        view.stop = { family = family, word = word }
+        view.stop = { family = family, word = word, diff = diff }
         local fields = uiFields(diff)
         local reason = DIFF_WORDS[word]
         if (reason == nil or reason == "revalidation_raised") and fields[1] ~= nil then
@@ -4293,13 +3584,20 @@ local function onOutcome(self, view, family, ctx, result, code)
     if result == "blocked" then
         local stop = view.stop
         view.stop = nil
+        view.combineStop = nil
         if stop == nil or stop.word == nil then return end
         local word = stop.word
-        local sentence = refusalSentence(self, stop.family, word)
+        local sentence = refusalSentence(self, stop.family, word, stop.diff)
         if DIFF_WORDS[word] ~= nil then
             -- A difference: the review stands, under the adapter's own sentence.
             if view.bar ~= nil and sentence ~= nil then
                 view.bar:SetState("review", { becauseResolver = function() return sentence end })
+            end
+            -- The combine step is taken in the bags, so the bag update that follows
+            -- clears this review (`S.clearCombineStop`) rather than a press.
+            if stop.family == "destroy" and type(stop.diff) == "table"
+                and type(stop.diff.combine) == "table" then
+                view.combineStop = stop
             end
             return
         end
@@ -4332,13 +3630,9 @@ local function onOutcome(self, view, family, ctx, result, code)
     end
 end
 
--- WHERE "NOBODY HAS CONFIRMED THIS YET" IS SAID. The shipped default is the
--- not-verified state on every flavor and family, and the banner said it over every
--- list as the section's headline. It belongs with the press it is about: the guided
--- row's try press ("Enable Send next"), whose hover already says what a refusing game
--- answers. This hook runs after the row's own (the bar attaches that one when the
--- press is mounted) and draws the same caption and warning with the fact as its
--- reason line, only while the family's evidence is not in. Once per press.
+-- Where "nobody has confirmed this yet" is said: on the guided row's try press hover, with
+-- the fact as its reason line, only while the family's evidence is not in. Runs after the
+-- row's own hover hook; once per press.
 function S.notVerifiedHover(self, primary, family)
     local try = type(primary) == "table" and primary.tryMechanism or nil
     local press = type(try) == "table" and try.press or nil
@@ -4449,17 +3743,9 @@ local function skipPresses(self, view, row)
     return { fitPress(view.skip) }
 end
 
--- What the bar's one prepare said about the selected row, kept for its badge
--- (logistics-3): a refusal no press clears ("this version never sends gold") reads
--- "Blocked" on the row the bar is saying it under, where the list's own reading still
--- said "Ready". `word` nil clears it (the row prepared cleanly). The row's cell
--- follows at once, through one cache write and a rebind of what is on screen: no
--- refill, and no prepare for any row the player did not select.
---
--- ONLY THE SELECTED ROW'S (the review of logistics-3): the badge shows the one
--- prepare the bar is showing. A refusal kept on a row the player moved off outlived
--- what caused it (bag space, funds, a stack moved) until that row was selected again,
--- so every other row's goes, and `row` nil (nothing selected) drops them all.
+-- What the bar's one prepare said about the selected row, kept for its badge, so a refusal
+-- no press clears reads "Blocked" there. Only the selected row's: every other row's goes,
+-- and `row` nil drops them all. The cell follows through one cache write and a rebind.
 function S.noteRefusal(self, view, row, word, sequence)
     local map = view.refused
     local key = type(row) == "table" and row.key or nil
@@ -4613,12 +3899,12 @@ local function paintBar(self, view, row, sequence)
     -- The sell checklist's record is taken ONCE per selected row and held: it is the
     -- reading from BEFORE the sale, and a repaint after the player sold would read
     -- the bags the sale already emptied.
-    local prepared, word
+    local prepared, word, diff
     if family == "vendor_sell" then
         local held = view.sellHeld
         if held == nil or held.taskUid ~= row.taskUid or held.recorded then
             view.sellHeld = nil
-            prepared, word = prepareFor(self, family, row.taskUid)
+            prepared, word, diff = prepareFor(self, family, row.taskUid)
             if prepared ~= nil then view.sellHeld = prepared end
         else
             prepared = held
@@ -4629,20 +3915,21 @@ local function paintBar(self, view, row, sequence)
         local cached = view.destroyPrep
         if cached == nil or cached.taskUid ~= row.taskUid or view.destroyStale then
             if rowChanged then ask(self, "DestroySelectTask", row.taskUid) end
-            prepared, word = prepareFor(self, family, row.taskUid)
-            view.destroyPrep = { taskUid = row.taskUid, prepared = prepared, word = word }
+            prepared, word, diff = prepareFor(self, family, row.taskUid)
+            view.destroyPrep = { taskUid = row.taskUid, prepared = prepared, word = word,
+                diff = diff }
             view.destroyStale = nil
         else
-            prepared, word = cached.prepared, cached.word
+            prepared, word, diff = cached.prepared, cached.word, cached.diff
         end
     else
-        prepared, word = prepareFor(self, family, row.taskUid, row.localKey)
+        prepared, word, diff = prepareFor(self, family, row.taskUid, row.localKey)
     end
     bar:SetContext(contextFor(self, view, row, prepared, family))
 
     if prepared == nil then
         dropHandoff()
-        local sentence = refusalSentence(self, family, word)
+        local sentence = refusalSentence(self, family, word, diff)
         local kind = S.stoppedKind(word, REFUSAL_KIND[word] or "disarmed")
         S.noteRefusal(self, view, row, S.faults[kind] and word or nil, sequence)
         standDown(view, primary, kind, function()
@@ -4702,13 +3989,9 @@ local function paintBar(self, view, row, sequence)
         bar:SetState("guided", { becauseResolver = function()
             return guidedSentence(self, family, prepared)
         end })
-        -- The reading the player's own drag, cast or purchase is measured against,
-        -- taken while the row is selected and held until the bags say it happened:
-        -- a repaint after the player acted would read the bags they already moved.
-        -- A family with a hand-off of its own arms it here, and every paint after
-        -- renews it through the adapter, which carries the standing reading onto this
-        -- paint's record, keeps one whose bags moved for the observation, and arms
-        -- nothing out of its context.
+        -- The reading the player's own drag, cast or purchase is measured against, taken
+        -- while the row is selected and held until the bags say it happened. A family
+        -- with its own hand-off arms it here and renews it through the adapter every paint.
         if calls ~= nil then
             local held = view.baseline
             local standing = (held ~= nil and held.ident == rowIdent(row))
@@ -4775,11 +4058,8 @@ end
 local function coverageNote(self, row)
     local sections = self:LogisticsPlanSections()
     if type(sections) ~= "table" then return nil end
-    -- Only the sections whose scope takes THIS character in. One device's plan
-    -- carries a section for every realm, alt and game version the account plays, and
-    -- an alt's refusals or bank coverage on another realm are not this character's.
-    -- The predicate is the loop check's (MoveAdapter.lua's `MoveSectionTakesUs`); a
-    -- section it cannot place is kept, as the loop check keeps one.
+    -- Only the sections whose scope takes this character in, by the loop check's
+    -- predicate (`MoveSectionTakesUs`); a section it cannot place is kept, as there.
     local own = {}
     for _, section in ipairs(sections) do
         if ask(self, "MoveSectionTakesUs", section.scope) ~= false then
@@ -4811,10 +4091,8 @@ local function coverageNote(self, row)
         part(row.from, from), part(row.to, to))
 end
 
--- The note under the Warehouse list: the coverage the plan reports, and — whether or
--- not a plan carries a coverage block — the plan moves left to the player's own rules.
--- The covered count used to be said only where the plan carried no block, so a plan
--- with one never said which of its moves the rules had taken over.
+-- The note under the Warehouse list: the coverage the plan reports, and the plan moves
+-- left to the player's own rules.
 local function noteFor(self, row)
     local own, covered = coverageNote(self, row), coveredNote()
     if own ~= nil and covered ~= nil then
@@ -4824,12 +4102,9 @@ local function noteFor(self, row)
 end
 
 -- ── The Warehouse's one press ───────────────────────────────────────────────
---
--- While the move family is on its own click, the Warehouse bar's primary is the
--- press that works through the WHOLE list (Warehouse.lua's `WarehouseRunPress`, over
--- MoveAdapter.lua's run): one press, each next stack on the last one's settle, and a
--- stop on any change. The selected row keeps its skip press. The per-row press this
--- replaced is what a family the client refused falls back to, as guided rows.
+-- While the move family is on its own click, the Warehouse bar's primary is
+-- `WarehouseRunPress` over the whole list; the selected row keeps its skip press. A
+-- family the client refused falls back to guided rows.
 local function paintRun(self, view, row, runSteps)
     local bar = view.bar
     if bar == nil then return end
@@ -4878,11 +4153,9 @@ end
 
 -- ── Painting a section ──────────────────────────────────────────────────────
 
--- The Mail section's split: the plan rows take what they need of what the title,
--- the banner, the send detail and the bar leave (logistics-2: one row in a
--- 45%-tall table was a well of nothing), never under two rows and never past 45%
--- while the inbox lists mail; the inbox pane takes the rest, its list never under
--- one row (three while it shows its own empty state), its own lines always whole.
+-- The Mail section's split: the plan rows take what they need (never under two rows,
+-- never past 45% while the inbox lists mail); the inbox pane takes the rest, its list
+-- never under one row (three while it shows its empty state).
 S.INBOX_STATE_MIN = 22 + 3 * 20
 -- The inset a list keeps around its state view (UI/List.lua `placeStateView`).
 S.STATE_PAD = 8
@@ -4957,12 +4230,9 @@ local function nextRow(self, view, fromKey, sequence)
     return nil
 end
 
--- THE MAIL SECTION'S SEARCH BOX GOES WITH ITS TASK LIST (the final review's
--- production-1). The box hangs off the title row, not off the list, so a state that
--- hid the plan half left it standing: "Search, or shift-click an item link" beside
--- "100 in your mailbox", over an inbox it never filters (the inbox list has no
--- search). Shown only while the task list is on screen and filterable; the count
--- line runs to the box while it stands and to the row's own end while it does not.
+-- The Mail section's search box goes with its task list: shown only while that list is on
+-- screen and filterable (the inbox list has no search); the count line runs to the box
+-- while it stands and to the row's end otherwise.
 function S.placeMailSearch(view, shown)
     local list = view.list
     local search = list and list.search or nil
@@ -4983,6 +4253,12 @@ function S.placeMailSearch(view, shown)
     end
 end
 
+-- The state a section's last paint drew, or nil where it has never been opened.
+BBB._seams.LogisticsRenderedState = function(sectionId)
+    local view = views[sectionId]
+    return view and view.state or nil
+end
+
 --- Repaint one section from the plan as it reads RIGHT NOW. Safe to call on any
 --- build: a section the player has never opened has no view and answers false.
 function BBB:RefreshLogisticsSection(sectionId)
@@ -4990,8 +4266,8 @@ function BBB:RefreshLogisticsSection(sectionId)
     if view == nil or view.container == nil then return false end
     view.dirty = false
 
-    -- The lazy families knock on their registry doors first, so a fresh session's
-    -- rows read the adapters that ship rather than `adapter_unsupported` (A6-14).
+    -- The lazy families knock on their registry doors first, so a fresh session's rows
+    -- read the adapters that ship rather than `adapter_unsupported`.
     ask(self, "EnsureActionAdapters")
 
     -- ONE walk per paint: the rows are read once and handed to the state, to the
@@ -5008,11 +4284,8 @@ function BBB:RefreshLogisticsSection(sectionId)
         applyTab(view)
     end
 
-    -- A ready section says nothing, and its banner takes no room — except the
-    -- Warehouse's own banner, which tells a player with rules what their list wants.
-    -- The Warehouse's run steps, built from THIS paint's rows at most once and
-    -- shared by the banner's count and the press: the same list both say, and one
-    -- walk rather than two fresh reads of the whole merge.
+    -- A ready section says nothing, except the Warehouse's banner for a player with rules.
+    -- The run steps are built once from this paint's rows and shared by banner and press.
     local runSteps = nil
     if sectionId == "warehouse" then
         local built = nil
@@ -5038,11 +4311,8 @@ function BBB:RefreshLogisticsSection(sectionId)
     -- confirmed this yet", which is the bar's hover (`S.notVerifiedHover`) rather than
     -- a line over every list on every flavor.
     local quiet = state == "ready" or state == "not-verified"
-    -- THE SHIPPED DEFAULT STILL HEADLINES ITS BLOCKED ROWS. Every evidence cell ships
-    -- false, so a real client's section reads "not-verified" ahead of "blocked", and
-    -- the count of rows that cannot start ("1 of 3 rows ...") was said only where a
-    -- family was verified, which is the harness's pictures and no player's client. A
-    -- view-only reading: the state, and the receipts it writes, stay as they are.
+    -- The shipped default (not-verified) still headlines its blocked rows: every evidence
+    -- cell ships false. View-only; the state and its receipts stay as they are.
     if state == "not-verified" then
         local refused = S.refusedRows(rows)
         if refused > 0 then
@@ -5061,8 +4331,8 @@ function BBB:RefreshLogisticsSection(sectionId)
     if view.refusedSequence ~= sequence then
         view.refused, view.refusedSequence = nil, sequence
     end
-    -- The stack a Move all run is moving now, marked on its row (logistics-9): read
-    -- off the run's own snapshot, display only; each stack's settle repaints this.
+    -- The stack a Move all run is moving now, marked on its row: read off the run's own
+    -- snapshot, display only; each stack's settle repaints this.
     view.runKey = nil
     if sectionId == "warehouse" then
         local run = ask(self, "MoveRunState")
@@ -5126,12 +4396,9 @@ function BBB:RefreshLogisticsSection(sectionId)
             if sectionId == "destroy" and state ~= "loading" then
                 model.titleResolver = S.destroyNone
             end
-            -- A list that has expired comes back with the desktop app's next sync and a
-            -- reload, and the reload is a press here (the player's own click calls it),
-            -- never a slash command to type. A standalone install has nothing to reload
-            -- for, so it is offered none. In a fight the press is offered GREYED with the
-            -- shared reason, and comes back when the fight ends (`S.syncReloadPins`):
-            -- RequestSync refuses a reload in combat, into a chat line behind this window.
+            -- An expired list returns with the app's next sync and a reload, offered as a
+            -- press (none on a standalone install). In a fight it is greyed with the shared
+            -- reason and returns afterwards (`S.syncReloadPins`).
             if state == "no-plan" and not S.standalone(self) then
                 model.action = {
                     captionResolver = function() return label("LOGISTICS_RELOAD", "Reload") end,
@@ -5155,14 +4422,14 @@ function BBB:RefreshLogisticsSection(sectionId)
     local row, ordinal = nil, nil
     if selected ~= nil and view.provider then row, ordinal = view.provider:RowFor(selected) end
     if selected ~= nil and row == nil then
-        self:SetLogisticsSelected(sectionId, nil, sequence)
+        S.setSelected(sectionId, nil, sequence)
     end
     if view.advanceFrom ~= nil then
         local from = view.advanceFrom
         view.advanceFrom = nil
         local nextOne = nextRow(self, view, from, sequence)
         if nextOne ~= nil then
-            self:SetLogisticsSelected(sectionId, nextOne.key, sequence)
+            S.setSelected(sectionId, nextOne.key, sequence)
             row, ordinal = view.provider:RowFor(nextOne.key)
             view.carrySaid = true
         end
@@ -5186,9 +4453,8 @@ function BBB:RefreshLogisticsSection(sectionId)
     if view.note ~= nil then
         local note = nil
         if not replaced then
-            -- Under Move all the bar speaks for the whole list, so a selected row the
-            -- list cannot move says why here, under the list (logistics-4): its badge
-            -- names the reason, this line the whole sentence.
+            -- Under Move all the bar speaks for the whole list, so a selected row the list
+            -- cannot move says why here: its badge names the reason, this line the sentence.
             if row ~= nil and row.blocked and not S.waiting[row.reason] and runMode() then
                 local why = self:LogisticsBlockedText(row.reason)
                 note = why and BBB.FormatLabel("LOGISTICS_NOTE_BLOCKED",
@@ -5230,34 +4496,14 @@ end
 
 refreshSection = function(self, sectionId) return self:RefreshLogisticsSection(sectionId) end
 
---- Select (or deselect, with nil) a row in a section, and repaint. THIS is the
---- only path that puts a money region on screen, which is what makes tier (ii) a
---- property of the code's shape rather than of a reviewer's attention.
+--- Select (or deselect, with nil) a row in a section, and repaint: the only path that
+--- puts a money region on screen.
 function BBB:SelectLogisticsRow(sectionId, key)
     if KIND_OF_SECTION[sectionId] == nil then return false end
     local sequence = self:LogisticsPlanSequence()
-    self:SetLogisticsSelected(sectionId, key, sequence)
+    S.setSelected(sectionId, key, sequence)
     self:RefreshLogisticsSection(sectionId)
     return true
-end
-
---- The section's own frames, for a sibling surface and for the frame walk.
-function BBB:LogisticsSectionFrame(sectionId)
-    local view = views[sectionId]
-    return view and view.container or nil
-end
-
---- The state a section last painted, or nil where it has never been opened.
-function BBB:LogisticsRenderedState(sectionId)
-    local view = views[sectionId]
-    return view and view.state or nil
-end
-
---- The tab a tabbed section (Warehouse, Vendor) shows, or nil for any other section
---- or one never opened.
-function BBB:LogisticsSectionTab(sectionId)
-    local view = views[sectionId]
-    return view and TABBED[sectionId] and view.tab or nil
 end
 
 --- Turn a tabbed section to one of its tabs ("moves"/"rules" on the Warehouse,
@@ -5284,23 +4530,10 @@ function BBB:SelectWarehouseTab(tab)
 end
 
 -- ── Observation: what the client did, one frame after it said so ────────────
---
--- The adapters' own listeners set their flags on the client's events; this reads
--- the outcome ONE FRAME LATER, when those flags are set, settles the confirm press
--- from it exactly once, and repaints. It performs nothing: every settle below is a
--- READ plus the adapter's own bookkeeping, and nothing here arms, presses or
--- queues.
---
--- ONE LOOK PER FRAME, AND ONLY AT WHAT IS ON SCREEN (A6-17, D11). A burst of client
--- events — Blizzard's Open All fires one inbox update per take — coalesces into one
--- deferred look, and a section off screen is marked dirty and repaints when it shows
--- rather than reading the mailbox for a pane nobody can see. The Mail section's inbox
--- pane repaints with its section: it never hides while the section shows (A6-1), so
--- "the section is on screen" and "the pane is on screen" are one question.
---
--- THERE IS NO PATH FROM AN EVENT TO A COMMIT. A repaint reads the client and writes
--- frames; the only calls that act are on the controls' own scripts, which the
--- adapters set and which only a player's click reaches.
+-- The adapters' listeners set flags on the client's events; this reads the outcome one
+-- frame later, settles the confirm press once, and repaints. One look per frame and only
+-- at what is on screen (an off-screen section is marked dirty). No path leads from an
+-- event to a commit: only a player's click reaches the controls' scripts.
 
 local OBSERVED_EVENTS = {
     "BAG_UPDATE_DELAYED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "MERCHANT_UPDATE",
@@ -5383,11 +4616,9 @@ local function settleFlight(self, view)
         local state = ask(self, "MailSendState")
         if type(state) ~= "table" then return false end
         if state.inFlight then
-            -- The press's own part ends at the hand-off: the attachments are staged
-            -- and waiting on Blizzard's Send, or the game is asking the player to
-            -- confirm a transfer. The widget's fixed wait would read either as
-            -- "never answered", so the press settles here and the send's own outcome
-            -- is drawn when the adapter's window closes.
+            -- The press's part ends at the hand-off (staged on Blizzard's Send, or a
+            -- transfer confirmation), so it settles here; the send's outcome is drawn when
+            -- the adapter's window closes.
             if not flight.handed and (flight.handoff or state.secureConfirm) then
                 flight.handed = true
                 call(primary, "Settle", "confirmed")
@@ -5464,10 +4695,8 @@ local function settleFlight(self, view)
     return true
 end
 
--- The guided rows the player works by hand: the move's, the destroy's and the vendor
--- purchase's own bag diff says when the stack landed, went or arrived, and the list
--- moves on. Only a CONFIRMED observation is recorded — a player who has not acted yet
--- is not a failure.
+-- The guided rows the player works by hand: the family's bag diff says when the stack
+-- landed, went or arrived, and the list moves on. Only a confirmed observation records.
 local function observeGuided(self, view)
     local baseline = view.baseline
     if baseline == nil then return false end
@@ -5523,10 +4752,8 @@ local function observeGuided(self, view)
     return true
 end
 
--- The section's nav badge, re-read while the window is on screen. The badge reads the
--- plan and the host windows rather than this section's frames, so it moves while the
--- player looks at another section — and a section never opened has no repaint to carry
--- it. The shell re-reads every badge as the window opens.
+-- The section's nav badge, re-read while the window is on screen: it reads the plan and
+-- the host windows, so it moves while the player looks at another section.
 local function announceBadge(sectionId)
     if type(UI.RefreshSectionBadge) ~= "function" or type(UI.WindowFrame) ~= "function" then
         return
@@ -5600,11 +4827,20 @@ end
 
 local observeListener = nil
 
--- Every section whose pinned state offers the Reload press, re-pinned with the press
--- greyed for the fight or handed back after it. ON THE EDGE ITSELF, not on the
--- observe pass a frame later: a section showing a state view has its own container
--- hidden, so the observe pass would only mark it dirty and the press would stay live
--- for the whole fight.
+-- A destroy press stopped in review under the combine step: the player's bag update
+-- clears that review, so the next paint re-reads the stacks instead of holding a
+-- sentence the combine made false. No client call; the next press is the player's.
+function S.clearCombineStop(view)
+    if view == nil or view.combineStop == nil then return false end
+    view.combineStop = nil
+    view.destroyStale = true
+    if primaryPhase(view.primary) == "review" then call(view.primary, "Disarm") end
+    return true
+end
+
+-- Every section whose pinned state offers the Reload press, re-pinned greyed for the
+-- fight or handed back after it, on the edge itself: a hidden section's observe pass
+-- would only mark it dirty.
 function S.syncReloadPins()
     local reason = S.fightingNow() and "IN_COMBAT" or nil
     for _, sectionId in ipairs(SECTIONS) do
@@ -5634,6 +4870,7 @@ local function ensureObserveListener()
             or event == "PLAYER_REGEN_DISABLED" then
             local destroy = views.destroy
             if destroy ~= nil then destroy.destroyStale = true end
+            if event == "BAG_UPDATE_DELAYED" then S.clearCombineStop(destroy) end
         end
         -- The fight's own edge, ahead of the lockdown (`S.fighting`).
         if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
@@ -5681,11 +4918,8 @@ local function buildSection(self, sectionId, container, win)
         if view.dirty then BBB:RefreshLogisticsSection(sectionId) end
     end)
 
-    -- The title row: the section's name, its counts, and the list's search box. The
-    -- name in the title face UI.SectionHeader draws every other section's in (the
-    -- final review's design-1): in the heading face it stood at the size of the panel
-    -- headings under it ("Mail" over "Your mailbox"), so the page had two first
-    -- lines and no name, and the window two header patterns.
+    -- The title row: the section's name (in the title face UI.SectionHeader uses), its
+    -- counts, and the list's search box.
     local titleRow = UI.Frame(stack, { height = TITLE_HEIGHT })
     container.titleRow = titleRow
     container.heading = UI.Label(titleRow, {
@@ -5764,11 +4998,8 @@ local function buildSection(self, sectionId, container, win)
         color = "text.mid" })
     view.banner = container.banner
 
-    -- WHO SIZES THE LIST. In every section but Mail it is the stack's FILL child, and
-    -- the fill slot hands it its size through UI.List's SetListSize seam, which
-    -- supersedes a follow the list armed on an older size. Mail's plan list is a
-    -- fixed-height child the stack sizes with SetHeight alone, and hears that size by
-    -- following its frame.
+    -- Who sizes the list: in every section but Mail it is the stack's fill child, sized
+    -- via UI.List's SetListSize seam; Mail's is a fixed-height child that follows its frame.
     container.list = UI.List(planParent, {
         height = 160, sectionId = sectionId,
         -- A tabbed section's box is the width its local tab's is (Warehouse.lua's
@@ -5797,21 +5028,15 @@ local function buildSection(self, sectionId, container, win)
         end,
     })
     view.list = container.list
-    -- The search box's hint is the kit's (UI.SearchBox): the shared sentence where the
-    -- box has room for it, one capitalised word with the sentence on its hover where
-    -- it has not, measured again when the box or the text size changes.
-    --
-    -- THE MAIL SECTION'S SPLIT FOLLOWS A SEARCH. Its task-list rows share the height
-    -- with the inbox pane by how many rows they are (`mailSplit`), so a search that
-    -- narrows them, or matches nothing and shows the list's own state with its Clear
-    -- search press, is a new split: the list is painted now rather than on its next
-    -- frame, and the section re-flowed over what it shows.
+    -- The search hint is the kit's (UI.SearchBox). A search changes the Mail section's
+    -- split (`mailSplit` follows the row count), so the list paints now and the section
+    -- re-flows over what it shows.
     local planList = container.list
     if sectionId == "mail" and planList ~= nil and type(planList.SetFilter) == "function" then
         local setFilter = planList.SetFilter
-        function planList:SetFilter(...)
-            local a, b = setFilter(self, ...)
-            call(self, "Refresh")
+        function planList.SetFilter(list, ...)
+            local a, b = setFilter(list, ...)
+            call(list, "Refresh")
             reflow(view)
             return a, b
         end
@@ -5891,10 +5116,6 @@ local function buildSection(self, sectionId, container, win)
         if sectionId == "mail" then
             container.sendRetry = UI.Button(slots.secondary, {
                 kind = "secondary", width = 160, fit = true, minWidth = 120,
-                -- `MailAdapter.lua`'s OWN key, read a second time rather than
-                -- re-minted: the lane hands a sentence to a caller and a button takes
-                -- a (key, fallback) pair, and a second key for one press is a second
-                -- string a translator has to keep in step with the first.
                 key = "MAIL_SEND_TRY_AGAIN",
                 fallback = "Try sending again",
                 onClick = function()
@@ -5979,7 +5200,7 @@ for i = 1, #SECTIONS do
         -- Selection is dropped on the way out, so a section reopened later cannot
         -- come back with a money panel standing over a plan that has since been
         -- replaced.
-        BBB:SetLogisticsSelected(sectionId, nil, BBB:LogisticsPlanSequence())
+        S.setSelected(sectionId, nil, BBB:LogisticsPlanSequence())
         local view = views[sectionId]
         if view ~= nil then
             clearDetail(view)
@@ -6009,11 +5230,8 @@ for i = 1, #SECTIONS do
         -- One walk here too, for the reason the refresh states: the badge is
         -- recomputed on every section selection and on every state pin.
         local state, blocked, ready = S.badgeReading(BBB, sectionId)
-        -- THE SHELL'S CONTRACT (UI/Window.lua, as UI/ViewTasks.lua answers it): warn
-        -- with the number of blocked rows while any row is blocked, else ok with the
-        -- number of rows a press can work, else nothing. It answered ok with every row
-        -- on the list, so "+ 3" stood beside a list of one ready row, one finished and
-        -- one waiting on the bank.
+        -- The shell's contract (UI/Window.lua): warn with the blocked count while any row
+        -- is blocked, else ok with the count a press can work, else nothing.
         if state == nil then return nil end
         if blocked > 0 then return "warn", blocked end
         if ready > 0 then return "ok", ready end
@@ -6027,11 +5245,9 @@ for i = 1, #SECTIONS do
         if state == nil or blocked == 0 then return nil end
         return BBB:LogisticsStateText(sectionId, "blocked", blocked, total)
     end
-    -- File scope, the way UI/ViewDashboard.lua registers: the seam is
-    -- order-tolerant in both directions, so a registration made before the player
-    -- ever opens the window is held and applied on the selection that builds the
-    -- host. It answers nil under the shell's kill switch and false on an entry it
-    -- cannot use; neither raises and neither is worth a chat line.
+    -- File scope, as UI/ViewDashboard.lua registers: the seam holds a registration made
+    -- before the window opens. Nil under the shell's kill switch, false on an unusable
+    -- entry; neither raises.
     if type(UI.RegisterSection) == "function" then
         pcall(UI.RegisterSection, sectionId, entry)
     end

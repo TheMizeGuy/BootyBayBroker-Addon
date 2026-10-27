@@ -1,92 +1,17 @@
--- MailAdapter.lua — the mail family's SEND lane: the recipient rule, the COD
--- clear, the attachment staging protocol, the one `SendMail` attempt, and the
--- observation window that decides what actually happened.
+-- MailAdapter.lua — the mail family (spec 07 §9.3-9.4): the SEND lane (the recipient
+-- rule, the COD clear, the attachment staging, the one `SendMail` attempt and its
+-- observation window) and, below its own banner, the inbox COLLECTION lane.
 --
--- WHAT THIS FILE IS. Everything between "the player clicked Send" and the one
--- protected call that posts a mail, plus the guided-manual arm the client is
--- expected to force. The inbox COLLECTION lane is the other half of this file (from
--- its own banner below); the invoice reader is `Mail.lua`'s and is not here at all.
---
--- ── FOUR PROPERTIES THIS FILE EXISTS FOR ───────────────────────────────────
---
---   1. THE RECIPIENT IS NEVER COMPOSED, COMPLETED OR CORRECTED. The plan's
---      `recipient` is authoritative and no autocomplete, fuzzy match or last-used
---      memory touches it. `registryVerified` is RE-DERIVED here against
---      `db.global.characters` and never trusted from the chunk: the chunk lives in
---      a file a local process can rewrite (workflow-plans-design section 3.2), and
---      a boolean in a rewritable file is not evidence about who the player is. An
---      unverified recipient — and `recipientAssumed` is treated as unverified,
---      because for an assumed recipient the compiled realm/faction/version triple
---      is the SENDING character's own and the comparison compares a value against
---      a copy of itself — refuses to stage until the player types the name into
---      this addon's own allowlist. A permanent transfer of up to twelve stacks to
---      an arbitrary named character is the largest irreversible action in the
---      domain, and it is gated the same way a container move is.
---
---   2. ONE CONFIRMATION, AT MOST ONE `SendMail` ATTEMPT — and the guided-manual
---      send is the EXPECTED outcome, not the fallback. The capability matrix makes
---      `SendMail` `#noscript` and `#protected` since 9.1.5 with its hardware-event
---      status unstated, and taint persists for the session, so a call from our own
---      OnClick is refused on the clients that enforce it. A refusal therefore
---      leaves the attachments staged and verified, tells the player to click
---      Blizzard's own Send, and keeps the observation and the receipts UNCHANGED.
---      The family is NOT marked unsupported for that: `unsupported` is reserved
---      for a client whose STAGING cannot be verified, which is the only state in
---      which this adapter cannot say what the player is about to send.
---
---   3. THE WHOLE STAGED SET IS RE-READ BEFORE THE SEND. A per-slot check can
---      silently unstage attachment k while verifying k+1, and the player would
---      confirm a mail whose contents nothing ever inspected as a set. So every
---      slot `1..cap` is re-read and compared against the task's `items[]` as a
---      whole — by item, by VARIANT (each slot's own `GetSendMailItemLink`, a slot
---      whose link cannot be read matching nothing) and by count, on the path that
---      staged the set and on the one where the player already had — and the
---      recipient, the COD and the attached money are re-read from the resident
---      plan immediately before the call (spec section 9.3 gate 7).
---
---   4. COD IS CLEARED, PROVEN, AND NEVER SET. `SetSendMailCOD(0)` and
---      `SetSendMailMoney(0)` are pcall'd before staging and re-asserted
---      immediately before the send; either being absent or refused refuses the
---      whole send, because this adapter never sends into a frame whose money state
---      it could not establish. The wire pins both money fields to zero in v1, so a
---      block carrying a non-zero one is refused rather than sent with the figure
---      dropped.
---
--- THE CONFIRMATION EVENT HAS TWO CANDIDATE NAMES and the capability matrix does
--- not agree with itself about which: its mail-take section lists `MAIL_SUCCESS`
--- and its send section `MAIL_SEND_SUCCESS`. `RegisterEvent` RAISES on an event the
--- client does not publish, so both are registered SEPARATELY and pcall'd, and on
--- the ADAPTER-DRIVEN send — our own `SendMail` call, the one mail command in flight
--- — either one confirms, so a client publishing only one still emits this domain's
--- ledger evidence. Picking one name would have cost every send its confirmation on
--- the other client — every send timing out at `unknown`, and `mail_sent_observed`
--- never emitted at all.
---
--- A GUIDED hand-off is held to more, because it waits on the player: whatever mail
--- command they make at the box meanwhile reaches the same listener, and the matrix
--- records `MAIL_SUCCESS` and `MAIL_FAILED` as what a TAKE reports (section 6.3, from
--- API_TakeInboxItem) and `MAIL_SEND_SUCCESS` and `MAIL_FAILED` as a SEND's (section
--- 6.5, from API_SendMail). So a hand-off settles `confirmed` only on
--- `MAIL_SEND_SUCCESS`, after the player's own press of Blizzard's Send was seen with
--- the task's recipient in it, the verified set in the frame (read at the press, or
--- from the hand-off's last reading where the frame is already empty) and no charge
--- or gold on the mail, and with the staged set gone from the frame; it settles
--- `failed` only on a send that press put in flight; and it has a deadline that
--- closes it at `unknown`, never at a claim (`guidedAnswer`, below).
---
--- LISTENERS LIVE ON A PRIVATE UNNAMED FRAME, never on the shared fan-out: AceEvent
--- binds ONE callback per (addon, event) and `Mail.lua` already owns the inbox
--- events, so a bare registration here would silently replace the shipped mail-gold
--- capture. `AHBuy.lua` sets the same precedent for the same reason.
---
--- NOTHING HERE ACTS ON ITS OWN. `commit` is reachable from a real `OnClick` and
--- from nowhere else, it issues no search of any kind (this lane spends none of the
--- cross-cutting targeted-search budget), and the only timer it arms decides what to
--- RECORD when the observation window closes — never what to do next.
+-- The plan's recipient is never composed or corrected, and `registryVerified` is
+-- re-derived here (the chunk lives in a file a local process can rewrite). The whole
+-- staged set is re-read, by item, variant and count, immediately before the send; COD and
+-- money are cleared to zero and never set. A refused `SendMail` leaves the set staged for
+-- the player's own Send: guided manual is the expected outcome, not a failure.
 
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
+local ActionKit = BBB.ActionKit
 
 -- Forward declaration, because every public entry point below calls it and the
 -- registration itself has to sit under the functions it registers. Declared LOCAL
@@ -112,13 +37,10 @@ local commandPending
 local frameClock
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
---
--- Each is `X or default` so a test can pin it and a build that loads this file
--- twice keeps the first value (Constants.lua's stored-number rule).
+-- Each is `X or default`, so a test can pin it and a second load keeps the first value.
 
--- How long the outcome window stays open after the send. The same 10 s every other
--- action lane uses: shorter reads a slow server as silence, longer attributes the
--- player's NEXT mail to this one.
+-- How long the outcome window stays open after the send: shorter reads a slow server as
+-- silence, longer attributes the player's next mail to this one.
 BBB.MAIL_SEND_OBSERVE_SECONDS = BBB.MAIL_SEND_OBSERVE_SECONDS or 10
 
 -- How long a GUIDED hand-off waits for the player to press Blizzard's own Send. Far
@@ -138,15 +60,9 @@ BBB.MAIL_ATTACHMENTS_MAX = BBB.MAIL_ATTACHMENTS_MAX or 12
 -- because an allowlist nobody can read is not a safety mechanism.
 BBB.MAIL_ALLOWED_RECIPIENTS_MAX = BBB.MAIL_ALLOWED_RECIPIENTS_MAX or 24
 
--- How many MARKETS the allowlist holds. The bound above is per market, and nothing
--- bounded the markets: every realm-faction a player ever typed a name on kept its
--- table. A market enters only when the player, standing in it, types a name, so the
--- real count is the handful of realm-factions an account mails guild alts from, and
--- twenty is well past that while holding the store to 20 x 24 names. Past it a name
--- on a NEW market is refused with a sentence, and nothing is dropped: every name on
--- the list is one the player typed, and what the player wrote is never evicted
--- (owner 2026-09-25, the local-first overhaul's "Still binding" rule). Emptying a
--- market's names frees its slot.
+-- How many markets the allowlist holds. Past it a name on a new market is refused with
+-- a sentence and nothing is dropped: every name is one the player typed, and what the
+-- player wrote is never evicted. Emptying a market's names frees its slot.
 BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX = BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX or 20
 
 -- The two bounds on the whole-stack combination search (`exactStacks` below). The
@@ -157,19 +73,11 @@ BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX = BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX 
 BBB.MAIL_STACK_SEARCH_STACKS = BBB.MAIL_STACK_SEARCH_STACKS or 24
 BBB.MAIL_STACK_SEARCH_SUMS = BBB.MAIL_STACK_SEARCH_SUMS or 512
 
--- The longest recipient the wire can carry. `mail.recipient` is SafeText <= 128
--- UTF-16 UNITS, and this is that ceiling in the only currency a Lua 5.1 client can
--- count without an encoder: 128 x 4 = 512 BYTES. Four per unit is the repo's
--- standing conversion (Professions.lua's MAX_CHARACTER_BYTES is 64 units x 4, the
--- plan choke's `title` is 120 x 4) and it is deliberately loose in one direction
--- only — no UTF-16 unit costs more than three UTF-8 bytes, so every in-contract
--- spelling is admitted, while a narrow one can run past the unit count before the
--- byte count refuses it. The wire never carries such a value; the bound is the
--- backstop, not the contract.
---
--- MOVES WITH Bridge.lua's `mail.recipient` plan-field bound, which states the same
--- 512 and the same derivation: a field the plan choke admits and the adapter then
--- refuses on length is a task that arms and cannot be addressed.
+-- The longest recipient the wire can carry: `mail.recipient` is <= 128 UTF-16 units,
+-- counted here as 128 x 4 = 512 bytes, loose in one direction only so every in-contract
+-- spelling is admitted. Moves with WorkflowPlan.lua's `mail.recipient` plan-field bound: a
+-- field the choke admits and the adapter refuses on length is a task that cannot be
+-- addressed.
 local MAX_RECIPIENT_BYTES = 512
 
 -- The call name the pending-action token carries, so an `ADDON_ACTION_*` refusal
@@ -177,18 +85,16 @@ local MAX_RECIPIENT_BYTES = 512
 local SEND_CALL = "SendMail"
 local PICKUP_CALL = "PickupContainerItem"
 
--- Both spellings of the confirmation, registered separately and pcall'd. Order is
--- the send section's first, so a client publishing both is listened to on the name
--- its own documentation gives the send.
+-- Both spellings of the confirmation, registered separately and pcall'd (`RegisterEvent`
+-- raises on an unpublished event): the capability matrix lists `MAIL_SUCCESS` for a take
+-- and `MAIL_SEND_SUCCESS` for a send (listed first); on our own send either one
+-- confirms. A guided hand-off settles only on `MAIL_SEND_SUCCESS` (`guidedAnswer`).
 local SEND_SUCCESS_EVENTS = { "MAIL_SEND_SUCCESS", "MAIL_SUCCESS" }
 local SEND_FAILED_EVENT = "MAIL_FAILED"
 
--- The client's "the outgoing mail changed" (matrix section 6.5 lists it beside the
--- send's two results, unverified [H]): Blizzard's own send frame redraws its
--- attachment slots on it. A guided hand-off reads the frame again on each one until
--- the player presses Send, so what left can be judged even where the frame is
--- already empty at the press. Registered pcall'd like the rest; a client that does
--- not publish it leaves the hand-off with the reading the press itself can take.
+-- The client's "the outgoing mail changed", on which Blizzard's send frame redraws its
+-- slots: a guided hand-off re-reads the frame on each one until the press, so what left
+-- can be judged even where the frame is empty at the press. Optional, and pcall'd.
 local SEND_INFO_EVENT = "MAIL_SEND_INFO_UPDATE"
 
 -- The two edges that END an observation window without answering it. They matter
@@ -197,47 +103,16 @@ local SEND_INFO_EVENT = "MAIL_SEND_INFO_UPDATE"
 -- sooner, and the window closes at `unknown` rather than at a claim.
 local SEND_ABORT_EVENTS = { "MAIL_CLOSED", "PLAYER_ENTERING_WORLD" }
 
--- THE SECURE TRANSFER STEP (Blizzard_SecureTransferUI, and the SecureTransfer
--- documentation on every branch). A mail carrying items or money to a "stranger"
--- does not leave on SendMail: the client fires the CONFIRM event, Blizzard's own
--- dialog asks the player — its Accept disabled for three seconds — and only that
--- Accept sends the mail; a decline fires the CANCEL event. So the confirm event
--- PAUSES the deadline (a slow accept is not silence) and the cancel event settles
--- the window at `cancelled`, the player's own answer. Nothing here answers that
--- dialog; the player does.
+-- The secure transfer step: a mail carrying items or money to a "stranger" leaves only on
+-- the Accept of Blizzard's own dialog. Its confirm event pauses the deadline and its
+-- cancel event settles the window at `cancelled`; nothing here answers the dialog.
 local SECURE_CONFIRM_EVENT = "SECURE_TRANSFER_CONFIRM_SEND_MAIL"
 local SECURE_CANCEL_EVENT = "SECURE_TRANSFER_CANCEL"
 
--- The bags a mail stages out of. The bank is not one of them: a mailbox reaches the
--- carried bags and nothing else. Derived from `Containers.lua`'s own bounds, the way
--- the sibling adapters derive theirs, rather than a fixed 0 to 5: container 5 is the
--- reagent bag where a client has one (Retail, Forever) and the FIRST BANK BAG on the
--- legacy layout (Vanilla, TBC, Mists), so a fixed walk staged a mail out of a bank
--- bag whenever the bank stood open beside the mailbox, and the pickup was refused.
-local function carriedBags()
-    local containers = BBB.Containers
-    local bags = { 0 }
-    local count = containers.bagSlotCount(_G.NUM_BAG_SLOTS) or 4
-    for i = 1, count do bags[#bags + 1] = i end
-    if containers.hasReagentBag() then
-        -- THE TYPE at both depths: `Enum` is an ordinary global any addon can assign
-        -- (Containers.lua's bankWalk states the rule); an absent one takes the slot
-        -- after the last bag, as VendorAdapter.lua's walk does.
-        local enum = _G.Enum
-        local bagIndex = type(enum) == "table" and enum.BagIndex or nil
-        local published = type(bagIndex) == "table"
-            and containers.containerIndex(bagIndex.ReagentBag)
-        bags[#bags + 1] = published or (count + 1)
-    end
-    return bags
-end
-
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 --
--- Published as ARRAYS because the surfaces iterate them (the rule every other
--- vocabulary in this program follows). A word outside this set is a sentence no
--- surface has, and one that reached the wire without a mapping below is a refusal
--- the site would store as nothing at all.
+-- A word outside this set is a sentence no surface has, and one that reached the wire
+-- without a mapping below is a refusal the site would store as nothing.
 
 BBB.MAIL_SEND_REFUSALS = {
     -- The three switches and the client's own shape.
@@ -245,9 +120,9 @@ BBB.MAIL_SEND_REFUSALS = {
     -- The task, as this build reads it, and the player's own skip list.
     "validation_failed", "plan_stale", "wrong_character", "money_unsupported",
     "attachments_over_cap", "item_ignored",
-    -- The recipient rule (item 1 above).
+    -- The recipient rule.
     "recipient_incompatible", "recipient_unverified",
-    -- The frame's money state (item 4 above).
+    -- The frame's money state.
     "cod_not_clearable",
     -- The bags, and the staging protocol.
     "item_absent", "qty_short", "stack_unsplit", "variant_mismatch",
@@ -260,27 +135,12 @@ BBB.MAIL_SEND_REFUSALS = {
 local REFUSAL_SET = {}
 for _, reason in ipairs(BBB.MAIL_SEND_REFUSALS) do REFUSAL_SET[reason] = true end
 
--- The wire word each refusal is REPORTED as, on the `tasks` lane's closed
--- `task_blocked` vocabulary. Declared as data rather than resolved at each emission
--- site because the vocabulary is closed and this addon does not own it: a token the
--- receipt lane cannot store is a refusal the site never sees, and the suite holds
--- every value here to membership in `BBB.WORKFLOW_RECEIPT_REASON_CODES.task_blocked`
--- in both directions.
---
--- FOUR ROWS ARE NOT THE IDENTITY MAP, and each is a deliberate reading of a word
--- the shipped vocabulary does not carry:
---   * `item_ignored` -> `locally_ignored`. The player put an item this mail carries
---     on their own "skip always" list, which is the word's exact meaning; the
---     sibling families refuse the same fact under the wire word itself.
---   * `recipient_incompatible` -> `plan_inconsistent`. The plan asked this
---     character to mail a realm, faction or game version it cannot reach, which is
---     a compiled plan that does not fit the client it arrived on.
---   * `recipient_unverified` -> `locally_ignored`. The refusal is a PLAYER-owned
---     local suppression the player lifts by typing the name in, exactly the
---     distinction that word was minted for; it is not a server protection and not a
---     plan defect.
---   * `send_in_flight` -> `throttled`. One mail is in flight at a time, and the
---     second click is refused locally rather than lost inside the client.
+-- The wire word each refusal is reported as, in the `tasks` lane's closed `task_blocked`
+-- vocabulary (held to `BBB.WORKFLOW_RECEIPT_REASON_CODES.task_blocked` in both
+-- directions). Four rows are not the identity: `item_ignored` and `recipient_unverified`
+-- are `locally_ignored` (player-owned suppressions the player lifts),
+-- `recipient_incompatible` is `plan_inconsistent` (a plan that does not fit this
+-- client), and `send_in_flight` is `throttled`.
 BBB.MAIL_SEND_WIRE_REASONS = {
     adapter_disabled = "adapter_disabled",
     adapter_unsupported = "adapter_unsupported",
@@ -472,11 +332,6 @@ function BBB:MailSendSecureConfirmText()
         "the game is asking you to confirm this mail; answer its own dialog")
 end
 
---- The "try the button again" affordance's own sentence.
-function BBB:MailSendTryAgainText()
-    return label("MAIL_SEND_TRY_AGAIN", "Try sending again")
-end
-
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
 local function callable(value)
@@ -513,17 +368,11 @@ local function refuse(reason, extra)
     return nil, record
 end
 
--- An ABSENT or raising predicate reads as IN COMBAT, the fail-closed half the
--- registry and every sibling adapter take: guessing "out of combat" would stage a
--- player's stacks, or empty a mail, on a client that may be mid-fight with nothing
--- to say the call was refused.
-local function combatLocked()
-    local fn = _G.InCombatLockdown
-    if not callable(fn) then return true end
-    local ok, value = pcall(fn)
-    if not ok then return true end
-    return value and true or false
-end
+-- Read "closed": an ABSENT or raising predicate is IN COMBAT, the half the registry and
+-- every sibling adapter take: guessing "out of combat" would stage a player's stacks, or
+-- empty a mail, on a client that may be mid-fight with nothing to say the call was
+-- refused.
+local inCombat = ActionKit.inCombat
 
 -- Is a mailbox answering right now? Feature-detected BY SHAPE at call time and
 -- never asserted: a build that cannot see the frame is one whose send it must not
@@ -537,33 +386,14 @@ end
 
 -- ── The session latch and the persisted send mode ───────────────────────────
 --
--- TWO DIFFERENT FACTS, kept apart because collapsing them costs the lane its
--- fallback:
---
---   * `latched` means STAGING CANNOT BE VERIFIED on this client — no readable
---     `GetSendMailItem`. That is the one state in which this adapter cannot say
---     what the player is about to send, so the family switches itself off for the
---     session (spec section 9.4 item 4's honest boundary).
---   * `guided` means the client refused OUR `SendMail`, so the player clicks
---     Blizzard's own Send while this file stages, verifies, observes and records
---     exactly as before. It is persisted per flavor, with a "try again" affordance,
---     and it is NOT the registry's `player-executes` mechanism.
---
--- WHY NOT `DegradeActionMechanism`. The registry's `player-executes` means the
--- addon performs NO call for the family, and `ArmAction` refuses to arm one. For
--- mail that is false: the addon still ATTACHES the items, which is a different
--- protection class from the send and is frequently allowed where the send is not —
--- so marking the family `player-executes` would refuse the very click that stages
--- and observes, and the lane would lose its staging as well as its send. The
--- degradation therefore lives one level down, in this file, with the same shape the
--- ruling asks for: first refusal, persisted per client, one affordance to retry.
+-- Two facts, kept apart. `latched` means staging cannot be verified (no readable
+-- `GetSendMailItem`), the one state that switches the family off for the session.
+-- `guided` means the client refused our `SendMail`, so the player presses Blizzard's Send
+-- while this file stages, verifies and observes; it is persisted per flavor and is not
+-- the registry's `player-executes`, which would refuse the click that stages (attaching
+-- is often allowed where the send is not).
 
 local latched = false
-
---- Whether staging verification is impossible on this client this session.
-function BBB:MailSendLatched()
-    return latched
-end
 
 -- Keyed by flavor rather than by (flavor, generation): the auction-house generation
 -- says nothing about a mailbox, and a key carrying it would record two answers to
@@ -614,35 +444,17 @@ function BBB:MailSendClearGuided()
     return true
 end
 
---- Whether the try-again press has anything to offer right now. ONE HOME for the
---- rule rather than a condition each surface spells for itself: two surfaces
---- spelling it twice is how they come to disagree about when the press is there.
----
---- It is false on a LATCHED client, and that is the substantive half. Latched means
---- this lane cannot read what it would be sending at all, so the family is off
---- there — and a press whose whole subject is which call performs the SEND cannot
---- answer a client that will not show the addon the attachments. The persisted
---- guided mode is the one state a retry can move, so it is the one state that
---- offers one.
+--- Whether the try-again press has anything to offer: false on a latched client (the
+--- lane cannot read what it would send), true in the persisted guided mode, the one
+--- state a retry can move. One home for the rule, so surfaces cannot disagree.
 function BBB:MailSendTryAgainOffered()
     if latched then return false end
     return self:MailSendMode() == "guided_manual"
 end
 
--- `Name-Realm` or a bare `Name`. Split on the FIRST hyphen: a realm name can carry
--- one ("Bloodsail-Buccaneers", "Azjol-Nerub") and a character name cannot.
---
--- The pattern this replaced said exactly that and did the opposite: its lazy first
--- capture plus a hyphen-free second one anchored the split to the LAST hyphen, so
--- "Averys-Bloodsail-Buccaneers" resolved to the name "Averys-Bloodsail" on the
--- realm "Buccaneers". Every comparison downstream then failed on a name no capture
--- ever wrote and a realm no client ever spelled: `registryVerified` missed the
--- account's own alt, the realm half matched neither spelling of the sender's
--- realm, and the verdict degraded to `incompatible` or `unverified` on every
--- hyphenated realm.
---
--- Both captures are `+` rather than `-`, so a leading or trailing hyphen still
--- falls through to the bare-name reading exactly as it did before.
+-- `Name-Realm` or a bare `Name`, split on the FIRST hyphen: a realm name can carry one
+-- ("Azjol-Nerub") and a character name cannot. A leading or trailing hyphen falls
+-- through to the bare-name reading.
 local function splitRecipient(recipient)
     if type(recipient) ~= "string" or recipient == "" then return nil end
     if #recipient > MAX_RECIPIENT_BYTES then return nil end
@@ -653,33 +465,14 @@ end
 
 -- ── The local recipient allowlist ───────────────────────────────────────────
 --
--- The guild-alt case: a character that never ran this addon is a legitimate target,
--- and the only honest way to reach it is an explicit local opt-in the PLAYER types,
--- rather than a flag on a file a local process can rewrite.
---
--- Stored in `db.global` rather than in the profile because it is an account-wide
--- safety record and because a corrupt section heals to EMPTY there — which for an
--- allowlist is the fail-closed direction: the send refuses and the player re-adds
--- the name, instead of an unreadable byte being read as permission.
+-- The guild-alt case: a character that never ran this addon is reached only through an
+-- opt-in the player types, never a flag in a rewritable file. Kept in `db.global`, where
+-- a corrupt section heals to empty, the fail-closed direction for an allowlist.
 
--- Which market the allowlist entry belongs to. A name allowed on one realm says
--- nothing about the same name on another, and mail does not cross realms.
---
--- THE MARKET KEY, NEVER THE DATA KEY. `BBB:GetMarketKey()` is `<Realm>-<Faction>`
--- on EVERY flavor; `GetRealmKey()` drops the faction suffix on a non-Classic client
--- because Retail's auction house is faction-blind and one price pool serves both
--- sides. MAIL IS NOT FACTION-BLIND: a Retail bucket keyed by realm alone let an
--- Alliance character's explicit opt-in whitelist that name for the Horde character
--- next door — the one thing this store exists to prevent, since an unrecoverable
--- delivery to a stranger is its whole failure mode. On the five Classic flavors the
--- two accessors answer the same string, so admitting the market key widens nothing
--- there and no stored bucket moves (the lane's first release is 0.27.0, so there is
--- no `<Realm>`-only bucket in the wild to migrate). It is also the same scope
--- `Logistics.lua`'s `ignoredScope` takes, for the same reason.
---
--- Answering nil where the key is unreadable is the FAIL-CLOSED direction for an
--- allowlist: `AllowMailRecipient` refuses with `no_scope` and the send refuses an
--- unregistered recipient, rather than an unscoped row being read as permission.
+-- Which market an allowlist entry belongs to: the MARKET key (`<Realm>-<Faction>` on
+-- every flavor), never the data key, which drops the faction on Retail; mail is not
+-- faction-blind. Nil where unreadable, which refuses (`no_scope`) rather than reading an
+-- unscoped row as permission.
 local function allowScope(self)
     if not callable(self.GetMarketKey) then return nil end
     local ok, key = pcall(self.GetMarketKey, self)
@@ -694,16 +487,9 @@ local function allowStore(self)
     return store
 end
 
--- AN EARLIER BUILD'S STAMP. Earlier builds kept each market's last-write time
--- beside its names, under the INTEGER key 0, to evict the market written least
--- recently once the store held MAIL_ALLOWED_RECIPIENT_MARKETS_MAX of them. Nothing
--- evicts now (the bound below `AllowMailRecipient` refuses instead), so nothing
--- writes the stamp, but a market saved by one of those builds still carries it and
--- every reader of a market's table steps over it: the rendered list takes string
--- values only, the name check reads string keys only (`allowKey`), and the name count
--- and the "no names left" test skip the key. It was never read as permission, and
--- the desktop's parser (luaval.rs) admits the integer key, so a file carrying it
--- still reads whole.
+-- An earlier build's per-market write stamp, under the integer key 0. Nothing writes it
+-- now, but a saved market may still carry it, so every reader steps over it (string keys
+-- and values only); it is never read as permission.
 local ALLOW_STAMP_KEY = 0
 
 -- How many names a market holds: every key but an earlier build's stamp.
@@ -790,10 +576,8 @@ function BBB:AllowMailRecipient(name)
     if not store then return false, "store_unreadable" end
     local rows = store[scope]
     if type(rows) ~= "table" then
-        -- A market the store does not hold yet takes one of its market slots, and
-        -- past the bound the write is REFUSED, as a full market's is: every name on
-        -- the list is one the player typed, and a list they wrote is never emptied
-        -- to make room for another (the local-first rule, owner 2026-09-25).
+        -- A market the store does not hold yet takes a market slot, and past the bound
+        -- the write is refused: a list the player wrote is never emptied to make room.
         local markets = math.max(1,
             math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENT_MARKETS_MAX) or 20))
         if marketCount(store) >= markets then return false, "markets_full" end
@@ -926,16 +710,10 @@ function BBB:MailRecipientVerdict(action)
     detail.senderRealm = sender.realm
     detail.senderFaction = sender.faction
 
-    -- A RESOLVED recipient is compared against this character's own realm, faction
-    -- and game version, and v1 permits a same-realm-faction transfer only: connected
-    -- realms and cross-faction mailability are unverified in the capability matrix,
-    -- and the failure mode of getting it wrong is an unrecoverable delivery to a
-    -- stranger.
-    --
-    -- An ASSUMED recipient skips the comparison entirely, and that is the point of
-    -- item 1: the server could not resolve the name, so the compiled triple is the
-    -- SENDING character's own and the comparison would compare a value against a
-    -- copy of itself — passing for precisely the stranger the rule protects against.
+    -- A resolved recipient must share this character's realm, faction and game version
+    -- (v1 permits same-realm-faction transfers only; the failure is an unrecoverable
+    -- delivery to a stranger). An assumed recipient skips the comparison: its compiled
+    -- triple is the sender's own, so it would pass for exactly that stranger.
     if not detail.assumed then
         if realm ~= nil and sender.realm ~= nil and sender.displayRealm ~= nil
             and realm ~= sender.realm and realm ~= sender.displayRealm then
@@ -965,12 +743,9 @@ function BBB:MailSendCapability()
     if latched then
         return { available = false, reason = "unverified_client", generation = "n/a" }
     end
-    -- Staging VERIFICATION is the capability floor, not the send: a client with no
-    -- readable attachment slots cannot say what the player is about to send, and
-    -- that is the one state this lane refuses outright. The slot's LINK is half of
-    -- that read: `GetSendMailItem` names an id and a count and no suffix, so without
-    -- `GetSendMailItemLink` a staged random-suffix green of the wrong version reads
-    -- exactly as the right one.
+    -- Staging verification is the capability floor, not the send: without readable slots
+    -- and their links (`GetSendMailItem` names no suffix) this lane cannot say what the
+    -- player is about to send.
     if not callable(_G.GetSendMailItem) or not callable(_G.GetSendMailItemLink) then
         return { available = false, reason = "api_absent", generation = "n/a" }
     end
@@ -981,38 +756,6 @@ function BBB:MailSendCapability()
         return { available = false, reason = "frame_closed", generation = "n/a" }
     end
     return { available = true, reason = "ok", generation = "n/a" }
-end
-
--- The container reads, in BOTH of the client's forms. The namespaced call and the
--- pre-10.0 global are two symbols, and a lane that mixed them would read one client
--- and refuse the other. Resolved at CALL time, because a client (and a test) can
--- move the namespace underneath us.
-local function containerReader()
-    local ns = _G.C_Container
-    if type(ns) == "table" and callable(ns.GetContainerNumSlots)
-        and callable(ns.GetContainerItemInfo) then
-        return {
-            slots = function(bag) return tonumber(ns.GetContainerNumSlots(bag)) or 0 end,
-            info = function(bag, slot)
-                local ok, info = guarded(ns.GetContainerItemInfo, bag, slot)
-                if not ok or type(info) ~= "table" then return nil end
-                return info.itemID, tonumber(info.stackCount) or 0, info.hyperlink
-            end,
-        }
-    end
-    local slotFn, infoFn = _G.GetContainerNumSlots, _G.GetContainerItemInfo
-    if not callable(slotFn) or not callable(infoFn) then return nil end
-    return {
-        slots = function(bag) return tonumber(slotFn(bag)) or 0 end,
-        info = function(bag, slot)
-            local ok, _, count, _, _, _, _, link, _, _, itemID = pcall(infoFn, bag, slot)
-            if not ok then return nil end
-            if itemID == nil and type(link) == "string" then
-                itemID = tonumber(link:match("item:(%d+)"))
-            end
-            return itemID, tonumber(count) or 0, link
-        end,
-    }
 end
 
 -- The variant the link names, or nil plus `false` when the client's own link cannot
@@ -1059,13 +802,9 @@ local function stagedVariant(link, itemId)
     return variant, representable and true or false
 end
 
--- Every slot the outgoing mail is holding, read as a SET rather than a slot at a
--- time, each with the VARIANT its own link names. `GetSendMailItem` answers an id
--- and a count and no suffix, so a set read through it alone matches a random-suffix
--- green of the wrong version exactly as well as the right one — and on the
--- already-staged path, where the player loaded the frame, no pickup of ours ever
--- read a link at all. Nil where the client publishes no readable slot or no slot
--- link, which is the one state this lane cannot work in.
+-- Every slot the outgoing mail holds, read as a set, each with the variant its own link
+-- names (`GetSendMailItem` names no suffix). Nil where the client publishes no readable
+-- slot or slot link, the one state this lane cannot work in.
 local function stagedSlots(cap)
     local get, linkOf = _G.GetSendMailItem, _G.GetSendMailItemLink
     if not callable(get) or not callable(linkOf) then return nil end
@@ -1161,22 +900,10 @@ local function bySlot(a, b)
     return a.slot < b.slot
 end
 
--- An exact whole-stack combination for `want`, or nil.
---
--- WHY A SEARCH AND NOT A WALK. A first-fit walk takes the largest stack that still
--- fits and then has no room for the ones that actually add up: 7 + 5 + 5 for a task
--- wanting 10 takes the 7, rejects both 5s and reports "split a stack", while 5 + 5
--- was sitting in the same bag. The refusal costs no mail, but it is a wrong
--- sentence, and the rule this lane ships is whole stacks only — not first stacks
--- only.
---
--- BOUNDED IN BOTH DIRECTIONS, because this runs inside a repaint: at most
--- `MAIL_STACK_SEARCH_STACKS` stacks are considered (the largest first, so the
--- combinations that use the fewest attachment slots are found first — and a
--- combination needing more slots than the mailbox has is refused downstream anyway)
--- and at most `MAIL_STACK_SEARCH_SUMS` partial totals are held. Running out of
--- either abandons the search, which lands on the same refusal a first-fit miss
--- always did: fail-closed, one drag from the player fixes it.
+-- An exact whole-stack combination for `want`, or nil. A search, not a first-fit walk
+-- (7 + 5 + 5 for 10 must find 5 + 5). Bounded both ways because it runs inside a
+-- repaint: at most `MAIL_STACK_SEARCH_STACKS` stacks, largest first, and
+-- `MAIL_STACK_SEARCH_SUMS` partial totals; running out refuses, fail-closed.
 local function exactStacks(candidates, want)
     local order = {}
     for index, pick in ipairs(candidates) do order[index] = pick end
@@ -1226,14 +953,18 @@ end
 -- send lane is a container write this domain's source guard reserves, and a split
 -- that stranded a portion in a mail frame is worse than a refusal one drag fixes.
 local function stacksFor(itemId, variant, want)
-    local reader = containerReader()
-    if not reader then return nil, "item_absent" end
+    local api = BBB.Containers.readApi()
+    if not api then return nil, "item_absent" end
     local candidates, picks, taken, total = {}, {}, 0, 0
     local unreadable, wrongVariant = false, false
-    for _, bag in ipairs(carriedBags()) do
-        local slots = reader.slots(bag)
+    local scratch = {}
+    for _, bag in ipairs(BBB.Containers.carriedBags()) do
+        -- The count is read raw: a raise reaches the caller's containment rather than
+        -- reading as an empty bag ("not in your bags" would be a wrong sentence).
+        local slots = tonumber(api.slots(bag)) or 0
         for slot = 1, slots do
-            local id, count, link = reader.info(bag, slot)
+            local held = BBB.Containers.readSlot(api, bag, slot, scratch)
+            local id, count, link = held and held.itemId, held and held.count, held and held.link
             if id == itemId then
                 local slotVariant, representable = variantOf(link)
                 if not representable then
@@ -1272,32 +1003,11 @@ end
 
 -- ── The plan side ───────────────────────────────────────────────────────────
 
-local function planState(self)
-    if not callable(self.WorkflowPlanState) then return nil end
-    local ok, state = pcall(self.WorkflowPlanState, self)
-    if not ok or type(state) ~= "table" then return nil end
-    return state
-end
+local taskRecord = ActionKit.taskRecord
 
-local function taskRecord(self, uid)
-    if not callable(self.WorkflowTasks) then return nil end
-    local ok, tasks = guarded(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return nil end
-    for _, task in ipairs(tasks) do
-        if task.taskUid == uid then return task end
-    end
-    return nil
-end
-
--- The validated `action` block for a uid, through the ONE reachable route. Answers
--- the block plus the choke's own refusal word, which is already a member of the
--- wire's `task_blocked` vocabulary.
---
--- AN ABSENT ACCESSOR IS `adapter_unsupported`, not `plan_stale`. A shell without the
--- plan choke cannot be re-read at all, so there is no reading of the plan to be
--- stale about and no sync that would fix it — the honest sentence is "this client
--- cannot send mail through this addon". Every sibling adapter answers the same word
--- for the same shape (`MoveAdapter`, `DestroyAdapter`, `VendorAdapter`).
+-- The validated `action` block for a uid, through the one reachable route, plus the
+-- choke's own refusal word. An absent accessor is `adapter_unsupported`, not
+-- `plan_stale`: no sync would fix it.
 local function freshAction(self, uid)
     if not callable(self.WorkflowActionTask) then return nil, "adapter_unsupported" end
     local ok, action, reason = pcall(self.WorkflowActionTask, self, uid)
@@ -1366,13 +1076,8 @@ local function confirmFacts(action, items)
     -- with the figure silently dropped: the confirmation would then name money the
     -- send was never going to carry.
     if cod > 0 or money > 0 then return nil, "money_unsupported" end
-    -- The wire bounds the subject at 64 and the body at 200 UTF-16 UNITS, and these
-    -- are the plan choke's own byte bounds for them: the widest spelling of those
-    -- counts, four bytes a unit, which is the recipient's rule too. A bound of 64 and
-    -- 200 BYTES refused every in-contract subject in Cyrillic past 32 letters, and any
-    -- with an en dash near the limit. The looser bound admits a narrower string past
-    -- the unit count that no server sends, and is the deliberate cost of not teaching
-    -- this client a UTF-16 encoder.
+    -- The wire bounds the subject at 64 and the body at 200 UTF-16 units; these are the
+    -- plan choke's byte bounds for them, four bytes a unit, as for the recipient.
     local subject = action.subject
     if type(subject) ~= "string" or subject == "" or #subject > 256 then
         return nil, "validation_failed"
@@ -1413,16 +1118,10 @@ end
 
 -- ── prepare: the adapter's own live revalidation ────────────────────────────
 
--- Everything the send needs, revalidated against the client as it is NOW, or nil
--- plus the refusal the row renders.
---
--- The `action` block is read through `BBB:WorkflowActionTask`, the SOLE reachable
--- route to one, and a caller hands in nothing but a uid. A block supplied by the
--- caller is not read: it never passed the plan choke, so accepting one would open a
--- second route to an `action` beside the one the Bridge hotspot rule reserves — and
--- the recipient, the subject and the items list a mail is composed from would then
--- be whatever the caller said rather than what the plan compiled. The `request` is
--- therefore `{ taskUid }` and nothing more.
+-- Everything the send needs, revalidated against the client now, or nil plus the refusal
+-- the row renders. The `action` block is read through `BBB:WorkflowActionTask` only:
+-- `request` is `{ taskUid }`, and a caller-supplied block, which never passed the plan
+-- choke, is never read.
 function BBB:MailSendPrepare(request)
     ensureRegistered(self)
     if type(request) ~= "table" then return refuse("validation_failed") end
@@ -1440,7 +1139,7 @@ function BBB:MailSendPrepare(request)
         if capability.reason == "frame_closed" then return refuse("mailbox_closed") end
         return refuse("adapter_unsupported")
     end
-    if combatLocked() then return refuse("in_combat") end
+    if inCombat("closed") then return refuse("in_combat") end
 
     local action, chokeReason = freshAction(self, uid)
     if not action then return refuse(chokeReason or "plan_stale") end
@@ -1465,14 +1164,9 @@ function BBB:MailSendPrepare(request)
         return refuse("recipient_unverified", { recipient = detail })
     end
 
-    -- The bags, per ITEM AND VARIANT, in the deterministic order the staging chain
-    -- will use. The site writes one item several times over — a quantity past one
-    -- entry's ceiling is several entries of the same key, and two intents for one
-    -- item are two more — and each entry planned against the same bags picked the
-    -- same stacks: the click attached them once, found the slot empty for the next
-    -- entry and stranded the first in the frame. So the entries of one key are
-    -- summed and planned ONCE, which picks different stacks and refuses a total the
-    -- bags do not hold. The whole-set check after staging already compares totals.
+    -- The bags, per item and variant, in the order the staging chain uses. The entries
+    -- of one key are summed and planned once, so two entries for one item pick different
+    -- stacks and a total the bags do not hold is refused.
     local groups, order = {}, {}
     for _, item in ipairs(items) do
         local key = item.itemId .. "|" .. tostring(item.variant)
@@ -1500,13 +1194,13 @@ function BBB:MailSendPrepare(request)
     end
 
     local record = taskRecord(self, uid)
-    local state = planState(self)
+    local stamps = ActionKit.planState(self, true) and self:WorkflowReceiptStamps(uid) or {}
     return {
         family = "mail",
         taskUid = uid,
         taskRevision = record and record.revision or nil,
-        planSequence = state and state.planSequence or nil,
-        deviceRef = state and state.deviceRef or nil,
+        planSequence = stamps.planSequence,
+        deviceRef = stamps.deviceRef,
         recipient = confirm.recipient,
         recipientVerdict = verdict,
         recipientDetail = detail,
@@ -1534,11 +1228,7 @@ local machineState = "idle"
 
 local settleAttempt
 
-local function receipt(self, event, details)
-    if not callable(self.StoreWorkflowReceipt) then return false end
-    local ok, stored = pcall(self.StoreWorkflowReceipt, self, event, details)
-    return ok and stored == true
-end
+local receipt = ActionKit.receipt
 
 -- The ledger row for a confirmed send. A money fact that is both a receipt and
 -- ledger evidence is recorded on BOTH lanes independently, and neither is gated on
@@ -1596,11 +1286,8 @@ local function armDeadline(row, seconds)
     pcall(timer.After, seconds, function()
         if attempt ~= row or row.done or row.deadline ~= armedAs then return end
         -- Blizzard's secure-transfer dialog is the player's to answer, so the window
-        -- waits on it — once, for as long as a hand-off waits on a press. It must
-        -- still end: a mail accepted there that the server then refuses leaves no
-        -- answer this lane may read (a failure while the dialog stood is a take's),
-        -- and holding the one in-flight slot until the mailbox closes would refuse
-        -- every send after it.
+        -- waits on it once, as long as a hand-off waits on a press, but still ends:
+        -- holding the in-flight slot until the mailbox closes would refuse every send.
         if row.secureConfirm and not row.dialogGrace then
             row.dialogGrace = true
             armDeadline(row, guidedSeconds())
@@ -1653,14 +1340,11 @@ local function frameVerdict(row)
     return stagedVerdict(held, row.items)
 end
 
--- The hand-off's own reading of the frame, taken on each MAIL_SEND_INFO_UPDATE until
--- the press: whether the player has changed what the hand-off verified. A frame
--- emptying while a mail command is with the server is the send taking it, not the
--- player, so it says nothing. Each reading keeps the frame clock it was taken at,
--- with the last one from an EARLIER frame beside it: a client that empties the
--- frame as the mail leaves and says so inside Blizzard's own Send handler reports
--- it in the press's own frame, and that reading is the send's, which `notePress`
--- sets aside.
+-- The hand-off's own reading of the frame on each MAIL_SEND_INFO_UPDATE until the press:
+-- whether the player changed what it verified. A frame emptying while a mail command is
+-- with the server is the send taking it. Each reading keeps its frame clock beside the
+-- last one from an earlier frame, since a reading in the press's own frame is the send's,
+-- which `notePress` sets aside.
 local function noteFrameChange(row)
     if row.mode ~= "guided_manual" or row.sendSeen then return end
     local verdict = frameVerdict(row)
@@ -1709,16 +1393,11 @@ local function sendMoneyField(fn)
     return tonumber(value)
 end
 
--- THE PLAYER'S PRESS OF BLIZZARD'S SEND. The mail frame's own Send button
--- (`SendMailMailButton`, whose click runs MailFrame.lua's `SendMailFrame_SendMail`)
--- calls `SendMail` with the text of its To: field (`SendMailNameEditBox`), and the
--- frame resets that field only when MAIL_SEND_SUCCESS arrives. So a script POST-hook
--- on the button's click reads the recipient field at the moment of the press. It
--- runs after Blizzard's own handler, reads, and writes nothing: never a secure
--- forward, a click or a `hooksecurefunc` on a protected call (the logistics source
--- guard's GREP 3). Installed at the hand-off, once per button; only a guided
--- hand-off listens, to the first press after it opened, and that press is the send
--- its window then follows.
+-- The player's press of Blizzard's Send (`SendMailMailButton`, whose click runs
+-- MailFrame.lua's `SendMailFrame_SendMail`; the To: field resets only on
+-- MAIL_SEND_SUCCESS): a script post-hook on that click reads the recipient at the press
+-- and writes nothing, never a secure forward or a `hooksecurefunc` on a protected call.
+-- Installed once per button; a guided hand-off listens to the first press after it.
 local pressHookedOn = nil
 
 -- The To: field's text, or nil where this client does not show it to us.
@@ -1742,12 +1421,9 @@ local function notePress()
     if typed ~= nil then
         row.sendForeign = not sameRecipient(BBB, typed, row.recipient)
     end
-    -- And where the frame still answers at the press, anything but the verified set
-    -- in it — another set, a version its link will not name — is not this task's
-    -- mail either, whoever it went to: the player can unstage ours and attach
-    -- something else before pressing. A frame already empty at the press, or one
-    -- that will not read, is judged by the hand-off's last reading of it from before
-    -- the press's own frame.
+    -- Where the frame still answers at the press, anything but the verified set in it is
+    -- not this task's mail; an empty or unreadable frame is judged by the hand-off's last
+    -- reading from before the press's own frame.
     local verdict = frameVerdict(row)
     if verdict == "empty" or verdict == false then
         local changed = row.frameChanged
@@ -1858,12 +1534,9 @@ local function armObserver(self)
             pcall(function()
                 local row = attempt
                 if not row or row.done then return end
-                -- MAIL_SUCCESS and MAIL_FAILED are the client's GENERIC mail-command
-                -- results (both carry an attachment's item id; Blizzard's Open All
-                -- reads MAIL_FAILED's to skip an attachment it could not take). With
-                -- this file's own collection take in flight, a generic result is that
-                -- take's, never evidence about the send; MAIL_SEND_SUCCESS is the
-                -- send's own and is never ambiguous.
+                -- MAIL_SUCCESS and MAIL_FAILED are generic mail-command results; with
+                -- this file's own collection take in flight they are that take's.
+                -- MAIL_SEND_SUCCESS is the send's own and never ambiguous.
                 if (event == SEND_FAILED_EVENT or event == "MAIL_SUCCESS")
                     and collectTakeInFlight ~= nil and collectTakeInFlight() then
                     return
@@ -1932,13 +1605,8 @@ local function armObserver(self)
 end
 
 -- Close the outstanding send's window and record what happened. Called by the
--- window's own deadline and by the confirmation events, and published so a surface
--- (and a test) can settle without waiting. Idempotent. Answers the outcome word
--- it recorded, or nil where there was no outstanding send to close.
-function BBB:MailSendSettle()
-    return settleAttempt(self)
-end
-
+-- window's own deadline and by the confirmation events. Idempotent. Answers the
+-- outcome word it recorded, or nil where there was no outstanding send to close.
 settleAttempt = function(self)
     local row = attempt
     if not row or row.done then
@@ -2034,26 +1702,12 @@ end
 
 -- ── commit: the staging protocol and the one protected call ─────────────────
 --
--- Reachable from a real OnClick and from nowhere else. Every container call in this
--- file lives inside this function, which is the narrowed movement guard's own rule.
+-- Reachable from a real OnClick only; every container call in this file lives inside this
+-- function (the movement guard's rule).
 
--- The verdict the client gave OUR call, mapped to the wire's words. Reached only
--- through the pending-action token, so a bystander addon refused inside our window
--- cannot be read as our refusal.
-local function refusalVerdict(token)
-    if not callable(BBB.WorkflowActionRefusal) then return nil end
-    local ok, verdict = pcall(BBB.WorkflowActionRefusal, BBB, token)
-    if not ok or type(verdict) ~= "string" then return nil end
-    if verdict == "action_blocked" or verdict == "action_forbidden" then return verdict end
-    return nil
-end
-
-local function armCall(taskUid, call)
-    if not callable(BBB.ArmWorkflowAction) then return nil end
-    local ok, token = pcall(BBB.ArmWorkflowAction, BBB, taskUid, call)
-    if not ok then return nil end
-    return token
-end
+-- The verdict the client gave our call is read through the pending-action token
+-- (ActionKit.refusalVerdict, under ActionKit.armCall), so a bystander addon refused
+-- inside our window is never read as our refusal.
 
 local function result(prepared, refusalRecord, extra)
     local row = {
@@ -2109,7 +1763,7 @@ local function commit(prepared)
             return done(commitRefusal(prepared, "revalidation_diff", { field = "generation" }))
         end
     end
-    if combatLocked() then return done(commitRefusal(prepared, "in_combat")) end
+    if inCombat("closed") then return done(commitRefusal(prepared, "in_combat")) end
     if not mailFrameOpen() then return done(commitRefusal(prepared, "mailbox_closed")) end
 
     -- THE CAPABILITY FLOOR, ahead of every other question: staging that cannot be
@@ -2124,14 +1778,10 @@ local function commit(prepared)
 
     machineState = "staging"
 
-    -- Gate 7, first half: the block is re-read from the resident plan and the three
-    -- facts the confirmation showed VERBATIM are compared against it. Anything that
-    -- moved stops here with the field named, and nothing is attached.
-    --
-    -- UNCONDITIONAL. A re-read that only ran where the accessor happened to exist is
-    -- not a gate: on a shell without the plan choke it would fall through to the
-    -- frozen confirmation and send with nothing re-read at all. `freshAction`
-    -- answers `adapter_unsupported` for that shape and the send stops there.
+    -- Gate 7, first half: the block is re-read from the resident plan and the three facts
+    -- the confirmation showed verbatim are compared against it; anything that moved stops
+    -- here. Unconditional: `freshAction` answers `adapter_unsupported` on a shell without
+    -- the plan choke.
     local action, reason = freshAction(BBB, prepared.taskUid)
     if not action then
         return done(commitRefusal(prepared, reason or "adapter_unsupported"))
@@ -2157,20 +1807,15 @@ local function commit(prepared)
     end
     local fresh = confirm
 
-    -- THE RECIPIENT VERDICT IS RE-DERIVED, not carried. `confirmDiff` above compares
-    -- the recipient STRING, which is the name the player read — it says nothing
-    -- about whether that name is still allowed. The allowlist is the last gate in
-    -- front of a permanent transfer to a named character, and the player can revoke
-    -- a name (or move the allowlist's market scope by switching profile) while the
-    -- confirmation stands. So the verdict is computed again here, against the block
-    -- just re-read, and a name that no longer answers `own_character` or
-    -- `allowlisted` stops the send with the same word `prepare` would have used.
-    local verdict, verdictDetail = BBB:MailRecipientVerdict(action)
-    if verdict == "incompatible" then
+    -- The recipient verdict is re-derived, not carried: the player can revoke a name or
+    -- switch the allowlist's market while the confirmation stands, and `confirmDiff`
+    -- compares only the string.
+    local recipientVerdict, verdictDetail = BBB:MailRecipientVerdict(action)
+    if recipientVerdict == "incompatible" then
         return done(commitRefusal(prepared, "recipient_incompatible",
             { recipient = verdictDetail }))
     end
-    if verdict ~= "own_character" and verdict ~= "allowlisted" then
+    if recipientVerdict ~= "own_character" and recipientVerdict ~= "allowlisted" then
         return done(commitRefusal(prepared, "recipient_unverified",
             { recipient = verdictDetail }))
     end
@@ -2196,22 +1841,19 @@ local function commit(prepared)
         return done(commitRefusal(prepared, "adapter_unsupported"))
     end
 
-    local staged = false
+    -- Held slots whose own links all name the task's variant are already staged: the
+    -- player dragged the items in themselves, or a refused send left them there — the
+    -- one check no pickup of ours made on this path. Re-staging would put their stacks
+    -- back on the cursor for no reason.
     local heldVerdict = #held > 0 and stagedVerdict(held, prepared.items) or nil
-    if #held > 0 and heldVerdict == nil then
-        -- Already staged: the player dragged the items in themselves, or a refused
-        -- send left them there, and every slot's own link names the task's variant
-        -- — the one check no pickup of ours made on this path. Re-staging would put
-        -- their stacks back on the cursor for no reason.
-        staged = true
-    elseif #held > 0 then
+    if heldVerdict ~= nil then
         -- Somebody else's item is in the frame — or the task's, in a version the
         -- slot's link does not name or that the client will not say. Ours never goes
         -- in on top of it, nothing is sent on a guess, and nothing is unstaged on the
         -- player's behalf.
         return done(commitRefusal(prepared, heldVerdict,
             { staged = #held, want = prepared.confirm.itemCount }))
-    else
+    elseif #held == 0 then
         if callable(BBB.SetLocationCaptureBatch) then
             batchRaised = pcall(BBB.SetLocationCaptureBatch, BBB, true) and true or false
         end
@@ -2231,11 +1873,13 @@ local function commit(prepared)
                 -- Re-read the slot: between prepare and confirm a bag can be
                 -- reshuffled, and attaching by remembered coordinates alone is how
                 -- the wrong stack reaches a stranger's mailbox.
-                local reader = containerReader()
-                if not reader then
+                local api = BBB.Containers.readApi()
+                if not api then
                     return done(commitRefusal(prepared, "item_absent"))
                 end
-                local slotItem, slotCount, slotLink = reader.info(pick.bag, pick.slot)
+                local live = BBB.Containers.readSlot(api, pick.bag, pick.slot)
+                local slotItem = live and live.itemId
+                local slotCount, slotLink = live and live.count, live and live.link
                 local slotVariant, representable = variantOf(slotLink)
                 if slotItem ~= pick.itemId then
                     return done(commitRefusal(prepared, "item_absent"))
@@ -2262,17 +1906,15 @@ local function commit(prepared)
                     return done(commitRefusal(prepared, "staging_refused"))
                 end
 
-                local token = armCall(prepared.taskUid, PICKUP_CALL)
+                local token = ActionKit.armCall(BBB, prepared.taskUid, PICKUP_CALL)
                 guarded(pickupCall, pick.bag, pick.slot)
-                local verdict = refusalVerdict(token)
+                local verdict = ActionKit.refusalVerdict(BBB, token)
                 local carried = select(2, guarded(_G.GetCursorInfo))
                 if carried == nil then
-                    -- The pickup did nothing. A refusal we could ATTRIBUTE is the
-                    -- documented "AllowedWhenUntainted" case and drops this lane
-                    -- into guided-manual staging — the slot is named, the player
-                    -- drags it in, and the same whole-set verification gates the
-                    -- next click. It is NOT a latch: staging by hand is still
-                    -- verifiable, which is the boundary the latch is drawn at.
+                    -- The pickup did nothing. An attributed refusal drops this lane into
+                    -- guided-manual staging (the player drags the slot in and the same
+                    -- whole-set check gates the next click); it is not a latch, since
+                    -- staging by hand is still verifiable.
                     return done(commitRefusal(prepared,
                         verdict and "staging_refused" or "client_refused",
                         { call = PICKUP_CALL, bag = pick.bag, slot = pick.slot,
@@ -2288,13 +1930,10 @@ local function commit(prepared)
             end
         end
         endBatch()
-        staged = true
     end
 
-    -- ITEM 3: THE WHOLE STAGED SET, re-read and compared as a set — by item, by
-    -- variant and by count. A per-slot check can silently unstage attachment k while
-    -- verifying k+1, and the player would confirm a mail whose contents nothing ever
-    -- inspected together.
+    -- The whole staged set, re-read and compared as a set (by item, variant and count): a
+    -- per-slot check can silently unstage one attachment while verifying the next.
     local verify = stagedSlots(cap)
     if verify == nil then
         latched = true
@@ -2371,20 +2010,17 @@ local function commit(prepared)
         }))
     end
 
-    row.token = armCall(prepared.taskUid, SEND_CALL)
+    row.token = ActionKit.armCall(BBB, prepared.taskUid, SEND_CALL)
     sendCalls = sendCalls + 1
     -- ONE CALL. Not a loop, not a retry, not a queue drain: whatever the client
     -- answers, this click is spent.
     local called, answered = pcall(send, fresh.recipient, fresh.subject, fresh.bodyText)
 
-    local verdict = refusalVerdict(row.token)
+    local verdict = ActionKit.refusalVerdict(BBB, row.token)
     if verdict then
-        -- The client refused OUR call. The mail is still staged and still verified,
-        -- so the lane degrades to guided manual — persisted, with a try-again
-        -- affordance — and keeps this attempt's window open, now as a hand-off:
-        -- nothing is in flight until the player presses Send. The family is NOT
-        -- marked unsupported: it can still stage, verify, observe and record, which
-        -- is the whole of what the fallback needs.
+        -- The client refused our call: the mail stays staged and verified, the lane
+        -- degrades to guided manual (persisted, with a try-again press), and the window
+        -- stays open as a hand-off. The family is not marked unsupported.
         rememberGuided(BBB)
         row.mode = "guided_manual"
         row.token = nil
@@ -2416,27 +2052,13 @@ local function commit(prepared)
     }))
 end
 
---- Perform the send. Published for the surface, and reached from a real click.
-function BBB:MailSendCommit(prepared)
-    ensureRegistered(self)
-    return commit(prepared)
-end
-
 -- ── The click that reaches it ───────────────────────────────────────────────
 
---- Bind a confirm control to this family's commit. The surface owns the button's
---- look and its arming; this file owns what its click DOES, because the file that
---- attaches a player's stacks is the file that must be reachable from the click
---- that attached them.
----
---- `context.token` is the arm the registry issued: the commit consumes it, so one
---- confirmation performs one send however many the task asked for.
----
---- `context.onResult`, when present, is handed the click's answer: the send lane's
---- own result table when the registry ran the commit, or nil and the registry's
---- closed arm-refusal word (`BBB:ActionArmRefusalText` renders it) when the registry
---- refused the click. A client ignores what an OnClick returns, so without it a
---- refused click is silent. A raise inside it is contained.
+--- Bind a confirm control to this family's commit: the surface owns the button's look and
+--- arming, this file what its click does. `context.token` is the registry's arm, consumed
+--- by the commit, so one confirmation performs one send. `context.onResult`, when
+--- present, is handed the send lane's result, or nil and the registry's arm-refusal word
+--- (`BBB:ActionArmRefusalText`).
 function BBB:MailSendBindCommit(button, context)
     ensureRegistered(self)
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
@@ -2457,8 +2079,8 @@ end
 
 -- ── The read-only view ──────────────────────────────────────────────────────
 
---- A read-only view of the send lane, for `/bbb verify`, the surface and the
---- harness. Fresh tables only: a caller holds a snapshot, never the lane.
+--- A read-only view of the send lane, for the surface and the harness. Fresh tables
+--- only: a caller holds a snapshot, never the lane.
 function BBB:MailSendState()
     ensureRegistered(self)
     local outstanding = nil
@@ -2498,11 +2120,8 @@ end
 
 -- ── The adapter ─────────────────────────────────────────────────────────────
 --
--- REGISTERED LAZILY, at first use, rather than at file load. Both shapes are
--- sanctioned and `test_action_adapter_contract.lua` derives the shipped set from
--- the registry either way; this family takes the lazy one because its capability
--- answer depends on whether a mailbox is open, which is not a fact that exists at
--- load.
+-- Registered lazily, at first use: the capability answer depends on whether a mailbox is
+-- open, which is not a fact at load.
 
 local registered = false
 
@@ -2516,12 +2135,9 @@ ensureRegistered = function(self)
     end
     pcall(self.RegisterActionAdapter, self, {
         family = "mail",
-        -- The family's own vote, narrower than the two switches above it: a client
-        -- whose attachment slots this lane cannot read stays off until the player
-        -- asks again through the try-again affordance. The logistics domain's own
-        -- master is voted here too, on the rule move, vendor and destroy state: a
-        -- switched-off surface must not leave a live commit behind. `~= false` is
-        -- the one truthiness rule all four families read it with.
+        -- The family's own vote: a client whose attachment slots cannot be read stays
+        -- off until the player asks again, and the logistics master switch takes it
+        -- down too (`~= false`, the rule all four families read it with).
         enabled = function() return not latched and BBB.LOGISTICS_ENABLED ~= false end,
         describe = function()
             local capability = BBB:MailSendCapability()
@@ -2539,7 +2155,7 @@ ensureRegistered = function(self)
             if not mailFrameOpen() then return "panel_not_opened" end
             local capability = BBB:MailSendCapability()
             if not capability.available then return "blocked_protection" end
-            if combatLocked() then return "blocked_protection" end
+            if inCombat("closed") then return "blocked_protection" end
             return "ready"
         end,
         prepare = function(request) return BBB:MailSendPrepare(request) end,
@@ -2548,7 +2164,7 @@ ensureRegistered = function(self)
         -- the commit re-checks and nothing more.
         arm = function(prepared)
             if type(prepared) ~= "table" then return false end
-            prepared.armToken = armCall(prepared.taskUid, nil)
+            prepared.armToken = ActionKit.armCall(BBB, prepared.taskUid, nil)
             return true
         end,
         commit = function(prepared) return commit(prepared) end,
@@ -2558,21 +2174,10 @@ ensureRegistered = function(self)
     })
 end
 
--- Register the mail family with `Actions.lua` if it is not already there.
--- Idempotent and never raises. Published so `/bbb verify` and the surface can ask
--- for the family's row without sending anything.
---
--- WHY A FAMILY THAT REGISTERS LAZILY STILL NEEDS A DOOR. Lazy is the right shape
--- here — the capability answer depends on whether a mailbox is open, which is not a
--- fact that exists at load — but every other entry point into this file PERFORMS
--- something, so a readout that only wanted to DESCRIBE the family had no way in.
--- `Actions.lua` reads "is this family's file in the build" from the published
--- `*EnsureAdapter` alone, so mail answered `not_loaded` on all six flavors that
--- ship it: the one reason reserved for a build that does not carry the file.
---
--- The registry read is guarded as well as the registration, so the "never raises"
--- half of the contract holds on a build whose `Actions.lua` is absent too — the
--- state a caller most needs a false from rather than a stack trace.
+-- Register the mail family with `Actions.lua` if it is not already there. Idempotent and
+-- never raises. The door a describing readout needs: Actions.lua reads "this family's
+-- file is in the build" from the published `*EnsureAdapter` alone, and every other entry
+-- point here performs something.
 function BBB:MailEnsureAdapter()
     ensureRegistered(self)
     if not callable(self.ActionAdapter) then return false end
@@ -2580,101 +2185,25 @@ function BBB:MailEnsureAdapter()
     return ok and entry ~= nil
 end
 
--- ════ THE INBOX COLLECTION LANE (ES-LOG-17) ═════════════════════════════════
+-- ════ THE INBOX COLLECTION LANE ════════════════════════════════════════════
 --
--- WHAT THIS HALF IS. Everything between "the player armed a mail" and the protected
--- call that empties it. The send half above puts a mail INTO the world; this one
--- takes mails out of the inbox, and the two share a file because they share a
--- family, a registration, an arming token and a refusal channel — not because they
--- share a mechanism.
---
--- ── SIX PROPERTIES THIS HALF EXISTS FOR ────────────────────────────────────
---
---   1. ONE PRESS IS ONE TAKE CALL, AND WITH THE WHOLE-MAIL CALL ONE WHOLE MAIL.
---      `AutoLootMailItem(index)` takes a whole mail — its money, every attachment and
---      any payment on delivery — and every live branch publishes it, so one press
---      collects one whole mail there. `TakeInboxItem(messageIndex, attachIndex)` and
---      `TakeInboxMoney(index)` stand in where it is absent, and then one press takes
---      one attachment, or the money, and the mail stays armed for the next press.
---
---   2. A TAKE IS FIRE-AND-OBSERVE. Blizzard's own callers on all six branches
---      (MailFrame.lua's InboxFrame_OnModifiedClick and OpenAllMailMixin, the COD
---      dialogs in GameDialogDefs.lua) read NO return value from these calls: the
---      server applies the take a round trip later, and the client reports it with
---      MAIL_INBOX_UPDATE — or MAIL_FAILED — while `C_Mail.IsCommandPending()` is
---      true in between. So the press ISSUES the call and answers `requested`; the
---      outcome (`taken`, `partial`, `failed`, `unknown`) is SETTLED from the inbox
---      the client publishes next, by counting whether the mail's own family and
---      identity class shrank. The next press is gated on the command having cleared
---      — ours, and the client's own predicate — never on anything in this frame.
---
---   3. THE TARGET IS RE-DERIVED BY IDENTITY, NEVER CARRIED AS AN INDEX. A take is a
---      server round trip and the client renumbers behind it, so a `messageIndex`
---      held across one addresses a different mail. Every read ASSIGNS the armed
---      entries to live rows one to one: first by the entry's seat in its family
---      (sender + subject) where nothing has entered or left that family since it was
---      last observed and the row there could have BECOME the armed mail — which is
---      what lets a mail whose own cells changed be seen as changed rather than
---      handed to an identical twin — and then by the whole observable tuple, in the
---      order both were counted. A seat another mail took in the same update (it
---      gained money, an attachment or a charge, which no mail does) is re-validated
---      in full and STOPS with the difference named rather than lending it the arm.
---      Every inbox update REBASES the entries onto what the client now shows. An
---      unarmed mail is simply SKIPPED: it is not an error and produces no receipt.
---
---   4. THE INVOICE PASS RUNS BEFORE THE TAKE, AND IT IS NOT THIS FILE'S. The mail
---      invoice reader answers only for an UNREAD mail, and taking the last
---      attachment removes the mail — so a pass that ran afterwards has lost that
---      sale's evidence permanently, on the lane the owner goal names. `Mail.lua` is
---      the SOLE observer (program C-04) and this file names its reader nowhere at
---      all; the contribution here is the ORDERING. `BBB:CaptureMailGold()` — that
---      file's own public, unthrottled sweep — is run over the armed row immediately
---      before the take, inside the same evaluation, and the ledger row it wrote
---      outlives the mail because the store is on disk and the mail is not.
---
---   5. COD IS A PURCHASE AND IS NEVER SWEPT UP. A payment on delivery is
---      economically consequential in a way a collection is not, so it is excluded
---      from "collect all" and armed only by name — never by a free mail's arm whose
---      seat it took (property 3) — and it carries its copper in the confirmation the
---      press is checked against. THE TAKE CALL IS WHAT PAYS: the
---      client's COD dialogs are its own mail frame's UI in front of these very calls
---      (their OnAccept IS the call), so nothing of the client's stands between this
---      press and the charge — the press, with the charge on it, is the one purchase
---      confirmation (`MailCollectPaysText`). It is also the one money row in this
---      lane, so it is the one that reads `BBB:WorkflowReceiptCapacity()`: a purchase
---      whose evidence cannot be recorded does not arm. An ordinary collection is
---      NOT a money row and is never gated on that queue (ADR 0022 D5).
---
---   6. CAPTURE IS SUPPRESSED FOR THE WALK, ONCE. Twelve takes would otherwise
---      publish twelve location blocks, each describing an inbox mid-collection. The
---      ESC-08 seam `BBB:SetLocationCaptureBatch` is raised when the walk arms and
---      lowered when it ends, and the lowering is what re-runs the capture. The send
---      half brackets its STAGING walk the same way; this is the INBOX bracket and
---      the two never overlap, because a mail cannot be staged and collected at once.
---
--- ONE CONFIRMATION PER MAIL IS THE SHIPPED GRANULARITY, and its cost is stated
--- rather than hidden: clearing an inbox is one press per mail. Whether a client
--- would accept a walk that advanced itself is a live-evidence question about the
--- take calls' hardware-event status, not a design one; until the owner's in-client
--- checklist converts it, an inbox update SETTLES the last take and RE-DERIVES the
--- armed rows, and the player's own press is what takes the next one. No timer and
--- no event advances anything.
---
--- LISTENERS LIVE ON A SECOND PRIVATE UNNAMED FRAME. The send half's frame is armed
--- only while an attempt is outstanding and unregisters its whole set when the window
--- closes, so hanging the walk's registrations on it would drop them at the first
--- settle. Two frames, two lifetimes, one rule: never the shared fan-out, because
--- AceEvent binds ONE callback per (addon, event) and `Mail.lua` already owns the
--- inbox events.
+-- Everything between "the player armed a mail" and the protected call that empties it.
+-- One press is one take call (`AutoLootMailItem`, a whole mail; else one
+-- `TakeInboxItem` or `TakeInboxMoney`), fire-and-observe: the press answers `requested`
+-- and the outcome is settled from the next inbox the client publishes. The target is
+-- re-derived by identity on every read, never carried as an index. Mail.lua's
+-- `BBB:CaptureMailGold` runs over the armed row just before the take, because the invoice
+-- reader answers only for an unread mail. A COD is a purchase: never swept up by
+-- "collect all", armed only by name, gated on the receipt queue. Location capture is
+-- suppressed once for the walk (`SetLocationCaptureBatch`). No timer or event advances
+-- the walk, and its listeners live on a second private frame (the send half's
+-- unregisters when its window closes).
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 
--- How many mails the walk will enumerate: the most a client holds, so this is that
--- ceiling rather than a policy. The legacy mail frame holds fifty of a character's
--- mails and the modern engine's (Retail, WoW Forever) a hundred — `MAX_INBOX_SIZE` in
--- Blizzard's MailFrame.lua on the live and forever branches — and `Mail.lua`'s
--- `MAIL_MAX_MAILS` is the same number for the same reason. At fifty, the second half
--- of a modern mailbox had no row to arm and no press to take it.
+-- How many mails the walk will enumerate: the most a client holds (Blizzard's
+-- `MAX_INBOX_SIZE`: fifty on the legacy frame, a hundred on the modern engine), the same
+-- number as Mail.lua's `MAIL_MAX_MAILS`.
 BBB.MAIL_COLLECT_MAX_ROWS = BBB.MAIL_COLLECT_MAX_ROWS or 100
 
 -- The attachment index range the per-attachment call accepts, and therefore the
@@ -2701,12 +2230,8 @@ local ID_SEPARATOR = "\30"
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 --
--- Published as ARRAYS, like the send half's, because the surfaces iterate them.
---
--- THERE IS NO WIRE MAP BESIDE THIS ONE, and that is a decision rather than an
--- omission: a collection is not a plan task, so there is no `taskUid`, no
--- `planSequence` and no receipt for these words to travel on. They are rendered to
--- the player and read by the harness, and nothing else consumes them.
+-- No wire map beside this one: a collection is not a plan task, so these words travel on
+-- no receipt; they are rendered, and read by the harness.
 BBB.MAIL_COLLECT_REFUSALS = {
     -- The switches and the client's own shape.
     "adapter_disabled", "adapter_unsupported", "mailbox_closed", "in_combat",
@@ -2819,12 +2344,9 @@ function BBB:MailCollectOutcomeText(outcome)
     return nil
 end
 
---- What one confirmation costs, stated on the surface rather than hidden. The
---- escalation that settled this granularity asked for the cost to be visible, and
---- the honest form of that is a sentence the player reads before the fiftieth press.
---- It states the cost PER MAIL and names no mailbox size: a full inbox is fifty mails
---- on the legacy clients and a hundred on the modern engine (MAIL_COLLECT_MAX_ROWS),
---- so a sentence carrying either number was wrong on the other.
+--- What one confirmation costs, stated per mail before the player's fiftieth press. It
+--- names no mailbox size: a full inbox is fifty mails on the legacy clients and a
+--- hundred on the modern engine.
 function BBB:MailCollectCostText()
     return label("MAIL_COLLECT_COST",
         "One press collects one whole mail.")
@@ -2901,11 +2423,9 @@ local function inboxHeld()
     return math.floor(number)
 end
 
---- How many mails the character HAS, the client's second answer, or nil where it will
---- not say. Read for what a surface says, never for what a walk addresses: the client
---- holds at most its own inbox size (50, or 100 on the modern engine) and hands the
---- rest over as mails are taken, so a player told "100 in your mailbox" with 160
---- waiting was told the wrong thing (round-1 hunt LOGI-09).
+--- How many mails the character has, the client's second answer, or nil. For what a
+--- surface says, never what a walk addresses: the client holds at most its own inbox
+--- size and hands the rest over as mails are taken.
 function BBB:MailInboxTotal()
     local fn = _G.GetInboxNumItems
     if not callable(fn) then return nil end
@@ -2922,8 +2442,7 @@ end
 local function headerAt(index)
     local fn = _G.GetInboxHeaderInfo
     if not callable(fn) then return nil end
-    local ok, _icon, _stationery, sender, subject, money, cod, _days, items =
-        pcall(fn, index)
+    local ok, _, _, sender, subject, money, cod, _, items = pcall(fn, index)
     if ok ~= true then return nil end
     if type(sender) ~= "string" and type(subject) ~= "string" then return nil end
     return {
@@ -3015,34 +2534,16 @@ local function seatDiff(entry, row)
     return nil
 end
 
--- WHICH LIVE ROW EACH ARMED ENTRY IS, one row to one entry at most. Three passes:
---
---   1. THE SEAT. Where the entry's family holds as many mails as it did when the
---      entry was last observed, the mail at the entry's position is the armed mail
---      — PROVIDED it could have become that mail (`seatDiff`): the family keeping
---      its size also covers one mail leaving and another arriving in the same
---      update, and position alone would hand the arm to the newcomer, a charge
---      included. This is the pass that stops a confirmation being handed to an
---      identical twin: two byte-identical mails share one tuple, so unpacking one by
---      hand drops it out of that tuple and leaves the other matching it.
---   2. THE WHOLE TUPLE. Every entry the seat did not place takes a still-unclaimed
---      row carrying exactly its tuple, entries and rows each in the order they were
---      counted. This is what carries a walk across a take: a mail that left shrinks
---      its family, the seat stands down, and the survivors are found by what they
---      are rather than by where they were — so a mail that has gone matches nothing
---      and is never resolved to the neighbour that moved into its place.
---   3. THE CHANGED SEAT. An entry neither pass placed, whose seat holds a row nobody
---      else claimed, stays on that row MARKED in the second answer: its mail is
---      nowhere in the list as armed and the mail in its place is not one it could
---      have become. The pane and the press stop there with the difference named
---      (`revalidation_diff`) instead of the arm riding onto the newcomer or
---      vanishing without a word, and nothing about the newcomer becomes the arm's
---      until the player arms that row itself.
---
--- An entry no pass places is a mail that is no longer in the inbox in any form this
--- lane may act on. A mail that changed AND lost a family member at the same time
--- lands there too: it is dropped from the walk rather than guessed at, and it is
--- back in the list, unarmed, for the player to arm again.
+-- Which live row each armed entry is, one to one, in three passes:
+--   1. The seat: where the entry's family (sender + subject) holds as many mails as when
+--      it was last observed, the mail at its position, provided it could have become
+--      that mail (`seatDiff`). This keeps a confirmation off an identical twin.
+--   2. The whole tuple: unplaced entries take an unclaimed row carrying exactly their
+--      tuple, in counted order, which carries a walk across a take.
+--   3. The changed seat: an entry whose seat holds an unclaimed row it could not have
+--      become stays on that row, marked, so the press stops with the difference named.
+-- An entry no pass places is no longer in the inbox in a form this lane may act on: it is
+-- dropped from the walk and listed unarmed for the player to arm again.
 local function assign(entries, rows)
     local families, classes = {}, {}
     for _, row in ipairs(rows) do
@@ -3136,11 +2637,8 @@ end
 
 -- ── The switches, the capability and the frame ──────────────────────────────
 
--- The switches over the collection lane: the registry's master, the family's own,
--- and the logistics domain's master (spec 07 section 9.8), which the section
--- already honours when it paints `adapter-off` — so with it off nothing here may
--- arm, prepare or take. `== false` is the same rule as the family vote's
--- `~= false`: only an explicit false switches it off.
+-- The switches over the collection lane: the registry's master, the family's own and the
+-- logistics domain's master (spec 07 §9.8). Only an explicit false switches one off.
 local function collectDisabled()
     if BBB.ACTION_ADAPTERS_ENABLED == false then return true end
     local families = BBB.ACTION_FAMILY_ENABLED
@@ -3243,7 +2741,7 @@ end
 -- The verdict the client gave OUR take, as one of this lane's words. `nil` means it
 -- said nothing we may attribute to ourselves.
 local function takeVerdict(token)
-    local verdict = refusalVerdict(token)
+    local verdict = ActionKit.refusalVerdict(BBB, token)
     if verdict == "action_blocked" or verdict == "action_forbidden" then return verdict end
     return nil
 end
@@ -3576,24 +3074,6 @@ function BBB:MailCollectArm(id)
     return true, nil
 end
 
---- Take one mail back out of the walk. The last one leaving ends the walk, which is
---- what lowers the suppression and re-runs the capture.
-function BBB:MailCollectDisarm(id)
-    ensureRegistered(self)
-    if type(id) ~= "string" then return false end
-    local _, held = rowById(id)
-    local target = held
-    if target == nil then
-        for _, entry in ipairs(collectArmed) do
-            if entry.id == id then target = entry break end
-        end
-    end
-    if target == nil then return false end
-    retireEntry(target)
-    if #collectArmed == 0 and collectPending == nil then endWalk() end
-    return true
-end
-
 -- Arm every ordinary mail in one player action. A payment on delivery is NEVER
 -- swept up by it: a bulk collection must not be able to carry a charge along with
 -- the free mail around it, so those rows stay for their own confirmation — and that
@@ -3756,7 +3236,7 @@ local function collectCommit(self, prepared)
     if collectPending ~= nil or commandPending() == true then
         return collectResult(entry, collectRefuse("take_in_flight"))
     end
-    if combatLocked() then
+    if inCombat("closed") then
         return collectResult(entry, collectRefuse("in_combat"))
     end
     if not mailFrameOpen() then
@@ -3805,9 +3285,8 @@ local function collectCommit(self, prepared)
         return collectResult(entry, collectRefuse("inventory_full"))
     end
 
-    -- ITEM 4: THE INVOICE PASS RUNS FIRST, over the armed row, inside this same
-    -- evaluation. `Mail.lua` owns the reader and the emission; this is the ORDERING,
-    -- and it is the whole reason the collect design landed after that observer.
+    -- The invoice pass runs first, over the armed row, inside this same evaluation:
+    -- Mail.lua owns the reader and the emission, this the ordering.
     local sweptBefore = 0
     if callable(self.MailInvoiceState) then
         local ok, before = pcall(self.MailInvoiceState, self)
@@ -3846,7 +3325,7 @@ local function collectCommit(self, prepared)
     -- THE CALL. Fire and observe: no answer is read from it, because the client
     -- gives none — only a raise (the call did not run) or a refusal attributed to
     -- our own token (the client would not let us) is an answer at the call site.
-    local token = armCall(nil, call)
+    local token = ActionKit.armCall(BBB, nil, call)
     collectCalls = collectCalls + 1
     local called
     if attach ~= nil then
@@ -3894,14 +3373,9 @@ function BBB:MailCollectCommit(prepared)
     return collectCommit(self, prepared)
 end
 
---- Bind a confirm control to this lane's commit. The surface owns the button's look
---- and its arming; this file owns what its press DOES, because the file that empties
---- a mailbox is the file that must be reachable from the press that emptied it.
----
---- `context.prepared` is what `MailCollectPrepare` answered. `context.onResult`, when
---- present, is handed the press's answer (the commit's own table, refusal and all),
---- so a surface can render a refusal's sentence instead of a press that silently did
---- nothing; a raise inside it is contained.
+--- Bind a confirm control to this lane's commit: the surface owns the button's look and
+--- arming, this file what its press does. `context.onResult`, when present, is handed
+--- the press's answer, refusal and all.
 function BBB:MailCollectBindCommit(button, context)
     ensureRegistered(self)
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
@@ -3914,8 +3388,8 @@ function BBB:MailCollectBindCommit(button, context)
     return true
 end
 
---- A read-only view of the collection lane, for `/bbb verify`, the surface and the
---- harness. Fresh tables only.
+--- A read-only view of the collection lane, for the surface and the harness. Fresh
+--- tables only.
 function BBB:MailCollectState()
     ensureRegistered(self)
     local listeners = {}

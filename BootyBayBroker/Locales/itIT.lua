@@ -10,12 +10,8 @@
 -- changing a value here. addon/tests/test_locale_translations.lua holds this file to
 -- that one: every key translated and none added, and per value the same format
 -- sequence, escapes, slash commands, brand names and leading whitespace.
---
--- The five `-- ── overhaul: … ──` markers near the end are the one comment among the
--- values: the in-game overhaul's Wave 1 lanes (2026-09-25) each add their keys inside
--- their own block, the same block the key has in enUS.lua.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 -- BBB.ClientCall answers nil for a GetLocale that is missing, replaced or raising,
 -- and nil is not "itIT": such a client keeps English rather than raising here.
@@ -445,6 +441,7 @@ L["CMD_OWNED_COUNT_UNREADABLE"] = "Impossibile leggere il conteggio dell'elenco 
 L["CMD_NAMES_LOCALE_CAP"] = "I nomi degli oggetti sono già indicizzati per %d lingue, il massimo che l'app desktop legge. I nomi in %s non vengono registrati."
 L["CMD_AH_MODERN_CUE"] = ". /bbb status mostra cosa viene ancora raccolto qui."
 L["CMD_FAULT_REPORT"] = " — segnalalo su bootybaybroker.com."
+L["CMD_FAULT_UNNAMED"] = "Un errore senza nome"
 L["CMD_FAULT_APPDATA"] = "Impossibile leggere AppData %s (segnalato una sola volta): %s"
 L["CMD_FAULT_OWNER_READ"] = "Lettura dell'elenco delle tue aste non riuscita (segnalato una sola volta): %s"
 L["CMD_FAULT_LISTENER"] = "gestore dell'evento %s (%s) non riuscito: %s"
@@ -515,16 +512,9 @@ L["UI_REASON_STEPPER_AT_MIN"] = "Non si può scendere oltre."
 L["UI_REASON_STEPPER_AT_MAX"] = "Non si può salire oltre."
 L["UI_SEARCH_PLACEHOLDER"] = "Cerca o fai Maiusc-clic sul link di un oggetto"
 L["UI_SEARCH_PLACEHOLDER_SHORT"] = "Cerca"
-L["UI_FILTER_ALL"] = "Tutti"
-L["UI_FILTER_KIND"] = "Tipo"
-L["UI_FILTER_WHO"] = "Chi"
-L["UI_FILTER_RANGE_7D"] = "7 giorni"
-L["UI_FILTER_RANGE_30D"] = "30 giorni"
-L["UI_FILTER_RANGE_ALL"] = "Tutto"
 L["UI_STATE_TIMED_OUT"] = "Ha impiegato troppo a rispondere, quindi l'add-on ha smesso di attendere."
 L["UI_STATE_TIMED_OUT_TITLE"] = "Nessuna risposta in tempo"
 L["UI_STATE_TIMED_OUT_NEXT"] = "Chiudilo e riaprilo per riprovare."
-L["UI_CHART_COMPRESSION"] = "%s (%d punti per pixel)"
 L["UI_STATUS_READY"] = "Pronto"
 L["UI_STATUS_QUEUED"] = "In coda"
 L["UI_STATUS_WAITING"] = "In attesa"
@@ -551,7 +541,6 @@ L["UI_CONFIRM_STALE"] = "aggiorna l'elenco, poi premi di nuovo."
 L["UI_CONFIRM_NO_REVALIDATE"] = "questa azione non ha modo di ricontrollarsi, quindi non viene proposta."
 L["UI_CONFIRM_NO_MECHANISM"] = "questa azione non indica come verrebbe confermata, quindi non viene proposta."
 L["UI_CONFIRM_NO_PERFORM"] = "questa azione non indica quale chiamata eseguire, quindi non viene proposta."
-L["UI_CONFIRM_NO_SECURE"] = "questa azione non indica un pulsante sicuro a cui passare il tuo clic, quindi non viene proposta."
 L["UI_CONFIRM_NO_GUIDED"] = "questa azione non ha istruzioni da darti, quindi non viene proposta."
 L["UI_CONFIRM_TRY_BUTTON"] = "Usa il pulsante dell'add-on"
 L["UI_CONFIRM_TRY_ENABLE"] = "Attiva %s"
@@ -559,8 +548,6 @@ L["UI_CONFIRM_TRY_WARNING"] = "Il gioco potrebbe rispondere con un messaggio di 
 L["UI_CONFIRM_TASK_HELD"] = "un'altra copia di questo elenco ha già preparato quell'attività."
 L["UI_CONFIRM_UNKNOWN_LATCH"] = "Il gioco non ha mai detto se l'operazione è andata a buon fine. Controlla borse e posta prima di riprovare."
 L["UI_CONFIRM_DISARMED"] = "qualcosa è cambiato, quindi questa azione si è fermata."
-L["UI_CONFIRM_ARM_EXPIRED"] = "questa azione ha atteso troppo e si è fermata."
-L["UI_CONFIRM_ARM_COMBAT"] = "il gioco non permette di preparare questa azione mentre sei in combattimento."
 L["UI_DIFF_TITLE"] = "Qualcosa è cambiato"
 L["UI_DIFF_REVIEW"] = "Controlla i nuovi valori"
 L["UI_DIFF_NEXT_LISTING"] = "Mostra l'asta successiva"
@@ -871,7 +858,6 @@ L["AHC_NOT_READY_THROTTLED"] = "la casa d'aste sta limitando le richieste; in at
 L["AHC_NOT_READY_GENERATION"] = "questo add-on non riesce a identificare la casa d'aste di questo client"
 L["AHC_NOT_READY_DISABLED"] = "le azioni della casa d'aste sono disattivate"
 L["AHC_NOT_READY_UNSUPPORTED"] = "questo client non supporta le azioni della casa d'aste"
-L["AHC_WAITING_FOREIGN"] = "in attesa: è in corso una ricerca tua o di un altro add-on"
 L["AH_SEARCH_ITEM_INFO_UNAVAILABLE"] = "il gioco non ha ancora caricato questo oggetto; riprova tra un momento"
 L["AH_SEARCH_ITEM_KEY_AMBIGUOUS"] = "la ricerca non distingue le varianti di questo oggetto; usa la finestra della casa d'aste"
 L["AH_SEARCH_SHAPE_UNVERIFIED"] = "la casa d'aste ha risposto in un modo mai visto da questo add-on; usa la ricerca della casa d'aste"
@@ -922,7 +908,6 @@ L["AH_POST_OUTCOME_UNKNOWN"] = "non è stato possibile confermare l'asta; contro
 L["AH_POST_DIFF_SHORTFALL"] = "metti all'asta %d invece di %d"
 L["AH_POST_DIFF_PRICE_MOVED"] = "il prezzo è passato a %s per unità"
 L["AH_POST_DIFF_CAP_REDUCED"] = "il tuo limite ne consente altri %d"
-L["AH_POST_SEARCHES_LEFT"] = "ricerche rimaste in questa visita: %d"
 L["AH_POST_ROW_WRONG_REALM"] = "quest'asta appartiene a un altro reame e a un'altra fazione"
 L["AH_POST_ROW_SCHEMA_UNSUPPORTED"] = "questo elenco attività è più recente di questo add-on; aggiornalo"
 L["AH_POST_ROW_REVALIDATION_DIFF"] = "qualcosa è cambiato; controlla la differenza prima di mettere all'asta"
@@ -936,12 +921,6 @@ L["AHCANCEL_OWNED_UNREADABLE"] = "impossibile leggere l'elenco delle tue aste; n
 L["AHCANCEL_NO_ITEMS"] = "nessuna delle tue aste è nell'elenco oggetti di questa attività"
 L["AHCANCEL_BUDGET_SPENT"] = "le ricerche di questa visita sono esaurite; chiudi e riapri la casa d'aste per scansionare il resto"
 L["AHCANCEL_VISIT_QUERY"] = "in attesa che la casa d'aste invii le tue aste"
-L["AHCANCEL_VERDICT_PROPOSE"] = "sottoquotata"
-L["AHCANCEL_VERDICT_TOP"] = "prima in lista"
-L["AHCANCEL_VERDICT_THRESHOLD"] = "sottoquotata meno della tua soglia"
-L["AHCANCEL_VERDICT_ABOVE_MIN"] = "pari o sopra il tuo prezzo minimo"
-L["AHCANCEL_VERDICT_NOT_EXPIRING"] = "non ancora in scadenza"
-L["AHCANCEL_VERDICT_UNAVAILABLE"] = "impossibile controllare quest'asta"
 L["AHCANCEL_RESCAN_REQUIRED"] = "le tue aste si sono spostate quando quell'asta è stata annullata; scansiona di nuovo per il resto"
 L["AH_CANCEL_BLOCK_ADAPTER_DISABLED"] = "l'annullamento è disattivato"
 L["AH_CANCEL_BLOCK_ADAPTER_UNSUPPORTED"] = "il gioco non permette a un add-on di annullare aste; annullala direttamente nella finestra della casa d'aste"
@@ -1613,7 +1592,7 @@ L["UI_DASH_SYNC_PLAN_PLAIN"] = "Elenco attività attivo"
 L["DESTROY_VALUE_UNKNOWN"] = "sconosciuto"
 L["DESTROY_CONFIRM_VALUE"] = "questa pila vale %s; il guadagno previsto è %s"
 L["DESTROY_PROGRESS"] = "distrutti %d su %d"
-L["DESTROY_COMBINE_STACKS"] = "unisci le tue pile: %d su %d necessari per un'operazione"
+L["DESTROY_COMBINE_STACKS"] = "la tua pila più grande ne ha %d sui %d necessari per un'operazione; prima unisci le tue pile."
 L["DESTROY_GUIDED_PLAIN"] = "fallo tu dalle borse; questo elenco controlla che sia avvenuto."
 L["DESTROY_GUIDED_SLOT"] = "lancia tu %s e scegli la borsa %d, spazio %d; questo elenco controlla che sia avvenuto."
 L["DESTROY_CAST_FIRST"] = "lancia prima %s"
@@ -1633,7 +1612,7 @@ L["DESTROY_REFUSAL_NO_PENDING_CAST"] = "lancia prima l'incantesimo; non è stato
 L["DESTROY_REFUSAL_SPELL_UNKNOWN"] = "questo personaggio non ha imparato quell'incantesimo."
 L["DESTROY_REFUSAL_ITEM_ABSENT"] = "quell'oggetto non è dove questa distruzione se lo aspettava."
 L["DESTROY_REFUSAL_VARIANT_MISMATCH"] = "quello spazio non contiene più l'oggetto indicato da questa distruzione."
-L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "quella pila è troppo piccola per un'operazione; prima uniscila ad altre."
+L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "quantità insufficiente di questo oggetto per un'operazione."
 L["DESTROY_REFUSAL_LOCALLY_IGNORED"] = "hai chiesto a questo add-on di saltare questo oggetto."
 L["DESTROY_REFUSAL_NEGATIVE_MARGIN"] = "secondo il tuo elenco attività ci perderesti; questa distruzione non verrà proposta."
 L["DESTROY_REFUSAL_DESTROY_IN_FLIGHT"] = "l'ultima distruzione non è ancora finita; attendi che le borse si assestino."
@@ -1702,9 +1681,6 @@ L["UI_MONEY_INPUT_INVALID"] = "Questa casella non riesce a leggere l'importo. Sc
 L["UI_ITEM_DROP_PLACEHOLDER"] = "Maiusc-clic o trascina qui un oggetto"
 L["SV_DROPPED_CACHE"] = "1 cache dei menu"
 L["SV_DROPPED_CACHES"] = "%d cache dei menu"
-
-
--- ── overhaul: shopping ──
 L["SHOP_BUY_LINE_DONE"] = "Tutto ciò che c'è in questa riga è acquistato. Aumenta la quantità o premi Azzera acquisti."
 L["SHOP_BUY_LINE_REMOVED"] = "quell'oggetto non è più nella tua lista, quindi non è stato comprato nulla"
 L["SHOP_BUY_LINE_CHANGED"] = "hai modificato questa riga; controlla i nuovi valori, poi premi di nuovo"
@@ -1775,9 +1751,6 @@ L["SHOP_FUNDS_SHORT_TITLE"] = "Oro insufficiente"
 L["SHOP_CAP_TOTAL_LABEL"] = "Totale max."
 L["SHOP_OVER_CEILING"] = "nessuna inserzione rientra nei %s che hai fissato per l'intero acquisto"
 L["SHOP_OVER_CEILING_SAMPLE"] = "nessuna inserzione controllata finora rientra nei %s che hai fissato per l'intero acquisto"
-
-
--- ── overhaul: auctioning ──
 L["AUC_PANE_POST_BAGS"] = "Metti all'asta dalle borse"
 L["AUC_STATE_BAGS_EMPTY"] = "Nulla nelle tue borse può essere messo all'asta. Porta con te qualcosa da vendere e comparirà qui."
 L["AUC_STATE_CHOOSE"] = "scegli un oggetto per valutarlo e metterlo all'asta, o valutali tutti."
@@ -1852,9 +1825,6 @@ L["AUC_SETTINGS_NOTE"] = "Come vengono messi all'asta i tuoi oggetti: il ribasso
 L["AUC_SKIP_FIGURES"] = "offerta più bassa %s · il tuo prezzo minimo %s"
 L["AUC_SKIP_FIGURES_AGED"] = "offerta più bassa %s · %s · il tuo prezzo minimo %s"
 L["AUC_STATE_BELOW_FLOOR"] = "Le offerte sono sotto il tuo prezzo minimo. Usalo o scrivi un prezzo per metterlo all'asta comunque."
-
-
--- ── overhaul: crafting ──
 L["CRAFT_TAB_RECIPES"] = "Ricette"
 L["CRAFT_COL_PROFIT"] = "Profitto"
 L["CRAFT_COL_COST"] = "Costo"
@@ -1951,9 +1921,6 @@ L["CRAFT_OVERLAY_NO_PRICES_OFF"] = "I prezzi sono disattivati nell'add-on."
 L["CRAFT_OVERLAY_NO_PRICES_NO_POOL"] = "Questo reame non ha prezzi di mercato."
 L["CRAFT_OVERLAY_NO_PRICES_NO_SCAN"] = "Ancora nessun prezzo di mercato."
 L["CRAFT_OVERLAY_CHEAPEST_TIER"] = "Il costo usa la qualità più economica di ogni materiale."
-
-
--- ── overhaul: logistics ──
 L["VENDOR_ITEM_FALLBACK"] = "Oggetto %d"
 L["VENDOR_WARN_SOLD"] = "Hai venduto %s per %s; alla casa d'aste ora vale %s. Riacquistalo nella scheda Riacquista del mercante."
 L["VENDOR_WARN_BEFORE"] = "%s: un mercante paga %s, la casa d'aste %s ora. Vendilo lì, piuttosto."
@@ -2114,9 +2081,6 @@ L["LOGISTICS_WAREHOUSE_READY"] = "%d spostamenti pronti. Premi Sposta tutto."
 L["LOGISTICS_WAREHOUSE_RUNNING"] = "Sposta tutto sta procedendo con questo elenco. Ferma lo conclude dopo la pila in corso."
 L["LOGISTICS_NOTE_COVERED_ONE"] = "%d spostamento dell'elenco attività è lasciato alla tua regola per quell'oggetto."
 L["LOGISTICS_NOTE_COVERED_MANY"] = "%d spostamenti dell'elenco attività sono lasciati alle tue regole per quegli oggetti."
-
-
--- ── overhaul: dashboard ──
 L["UI_DASH_SCOPE_ALL"] = "Tutti i personaggi"
 L["UI_DASH_GOLD"] = "Oro"
 L["UI_DASH_KPI_CHANGE"] = "Variazione"
@@ -2128,6 +2092,7 @@ L["UI_DASH_KPI_SINCE"] = "%s dal %s"
 L["UI_DASH_KPI_SINCE_PLAIN"] = "dal %s"
 L["UI_DASH_DECIMAL_MARK"] = ","
 L["UI_DASH_KPI_NO_HISTORY"] = "Ancora nessuno storico"
+L["UI_DASH_KPI_PAST_HORIZON"] = "Saldo di oltre %d giorni fa"
 L["UI_DASH_KPI_TRADES"] = "%d venduti · %d comprati"
 L["UI_DASH_KPI_UNPRICED"] = "%d senza prezzo"
 L["UI_DASH_KPI_MAIL"] = "di cui %s nella posta"
@@ -2142,6 +2107,8 @@ L["UI_DASH_PART_BANK"] = "Banca"
 L["UI_DASH_PART_AUCTIONS"] = "Aste"
 L["UI_DASH_PART_MAIL"] = "Cassetta postale"
 L["UI_DASH_GOLD_NONE"] = "Lo storico del tuo oro inizia la prima volta che il tuo oro cambia."
+L["UI_DASH_GOLD_CARRY"] = "Il grafico riporta l'ultimo saldo di un personaggio per un massimo di %d giorni: %d riportati, %d esclusi."
+L["UI_DASH_GOLD_PAST_HORIZON"] = "Il grafico esclude i saldi più vecchi di %d giorni."
 L["UI_DASH_FLOW_TITLE"] = "Vendite e acquisti"
 L["UI_DASH_FLOW_NONE"] = "Nessuna vendita o acquisto in questo periodo."
 L["UI_DASH_SOLD"] = "Venduto"

@@ -1,59 +1,13 @@
--- UI/ViewTasks.lua — the Tasks section: the plan's own task list in the window, every
--- family in one table, with a press that opens the section that works each task and an
--- Acknowledge press for the note kinds (spec 2026-09-22 section 3.2, decision D1,
--- finding A8-11). Before this file the sidebar's second row opened on "not available"
--- on every flavor, though the task list is the product's centre and `/bbb tasks`
--- already proved the data was there.
---
--- SIX RULES DECIDE EVERY SHAPE BELOW.
---
--- 1. A WORKFLOW SURFACE, NOT A PRICE SURFACE (docs/workflow-plans-design.md 4.2). The
---    section renders no money and calls no price accessor: a task's own figures stay
---    in the section that works it, beside the live listing that backs them. What a
---    row carries is the task's identity — its number, its title, its kind, whom it is
---    for — and the eligibility choke's verdict on it, with where it runs or why it
---    cannot.
---
--- 2. IT PERFORMS NOTHING. "Go to" is navigation and "Acknowledge" records a receipt
---    through the very function `/bbb tasks ack <n>` calls. Neither is an economic
---    action, so neither is a UI.ConfirmButton, and no press here reaches an adapter.
---    The one other press, "Reload now" on a list the desktop app delivers at the next
---    reload, is `BBB:RequestSync` from the player's own click.
---
--- 3. THE NUMBERS AND THE HIDDEN ROWS ARE THE SLASH ARM'S. A row's number is the
---    number `/bbb tasks` prints, and the rows it could not show are counted by
---    `BBB:WorkflowUndisplayableText` — so `blockedTasks` means here what it means
---    there, the action blocks refused when the plan was ACCEPTED. The four list
---    states are written for a window (UI_TASKS_*: sentence case, a press where the
---    chat line names a command), not read from the chat line's CMD_TASKS_* words.
---
--- 4. WEBSITE TEXT IS UNTRUSTED. A task's title and its assigned character arrive off
---    disk, so they reach the screen through the catalog's untrusted setter, bounded by
---    the admission bounds the bridge enforced. The character is rendered as the wire
---    carries it: this file does not parse the character grammar, and a WoW Forever
---    name keeps its space.
---
--- 5. A ROW'S STATE IS THE CHOKE'S VERDICT, READ WHEN IT IS PAINTED. `ready` is a task
---    the choke would arm here and now; `queued` one whose window is shut (it reads
---    "Waiting" in the shared status vocabulary, and its Details cell names the
---    window); `blocked` any other refusal, in the choke's own sentence; `waiting` a
---    note the player has not acknowledged, and `done` one they have. It is re-read
---    when the section opens and when a window the verdicts read opens or closes —
---    never on a timer. ONE ROW READS PAST THE CHOKE, for display only: a move the
---    choke arms while its bank leg is shut reads `queued` on the bank, the way the
---    Warehouse section it opens lists it (`moveWaitsOnBank`).
---
--- 6. NEVER A DEAD PAGE (owner 2026-09-25: the in-game menus work on their own). With
---    no task list on this computer, an expired one, or an empty one, the section keeps
---    its heading and draws its state in the list's own place, with the presses that
---    open the player's own lists. A sentence that waits on a delivery is said only
---    where a desktop app writes this install and the client has a lane for it.
---
--- LOAD POSITION. Inside the UI block, after UI\ViewLedger.lua and before
--- Locales\enUS.lua in every TOC: it registers into the shell's section seam, which
--- loads before it, and every string below resolves at CALL time.
+-- UI/ViewTasks.lua — the Tasks section: the plan's own task list, every family in one
+-- table, with a press that opens the section working each task and an Acknowledge press
+-- for the note kinds (spec 2026-09-22 section 3.2). A workflow surface, not a price
+-- surface: no money and no price accessor. It performs nothing ("Go to" navigates,
+-- "Acknowledge" calls what `/bbb tasks ack <n>` calls). Row numbers and hidden rows are
+-- the slash arm's; website text goes through the untrusted setter; a row's state is the
+-- eligibility choke's verdict, re-read on opening and on window edges, never a timer; with
+-- no list the section is never a dead page.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -87,10 +41,9 @@ local function themeSpace(token, fallback)
     return fallback
 end
 
--- The admission bounds the bridge enforced (Bridge.lua's MAX_WORKFLOW_TITLE_BYTES, and
--- MAX_WORKFLOW_CHARACTER_UNITS' 64 UTF-16 units at their worst-case three UTF-8 bytes
--- each). Rendering at the admission bound shows every accepted string whole; a smaller
--- display cap would cut valid multibyte titles the plan validator already let through.
+-- The admission bounds the plan ingest enforced (WorkflowPlan.lua's
+-- MAX_WORKFLOW_TITLE_BYTES, and MAX_WORKFLOW_CHARACTER_UNITS' 64 UTF-16 units at three
+-- UTF-8 bytes each), so every accepted string renders whole.
 local TITLE_BYTES = 480
 local CHARACTER_BYTES = 192
 
@@ -204,11 +157,10 @@ end
 
 -- ── Where a task runs ───────────────────────────────────────────────────────
 --
--- The window a family's call needs open (Bridge.lua's WORKFLOW_ACTION_FRAMES), named
--- twice: as a noun for a row that can run there now ("Auction house"), and as what to
--- do for a row waiting on it ("Open the auction house"). Whole phrases rather than a
--- noun spliced into a frame, because a translation's article and case follow the verb.
--- A kind with no window runs anywhere.
+-- The window a family's call needs open (WorkflowPlan.lua's WORKFLOW_ACTION_FRAMES),
+-- named as a noun for a row that can run there now and as an instruction for a row
+-- waiting on it: whole phrases, since a translation's article and case follow the verb. A
+-- kind with no window runs anywhere.
 local PLACE_TEXT = {
     auction = function() return label("UI_TASKS_PLACE_AH", "Auction house") end,
     mailbox = function() return label("UI_TASKS_PLACE_MAILBOX", "Mailbox") end,
@@ -401,19 +353,11 @@ local function acknowledged(task)
     return true, delivered == true
 end
 
--- A MOVE'S BANK LEG, FOR THE ROW'S WORDS ONLY. The choke names no window for a move
--- (its frame table has no entry for the family: which containers a move needs is the
--- move adapter's to state), so it arms a "Bank 20 Linen Cloth" wherever the player
--- stands, and the row read "Ready" while the Warehouse section it opens listed the
--- same move as waiting on the bank. The leg is read the way that section and the
--- adapter's own final check read it — `BBB:MoveEndpoint`, shut only on the endpoint's
--- own `house_closed`, never on a frame a bag addon may hide. `shut` keeps one answer
--- per endpoint for the read, so a list of moves costs one container walk each way.
---
--- DISPLAY ONLY. This decides the row's state word and its Details cell. It arms
--- nothing, refuses nothing and is asked by no adapter: the press that makes the move
--- is the Warehouse section's, behind the adapter's own re-check. A client that
--- publishes no such reader keeps the choke's answer.
+-- A MOVE'S BANK LEG, FOR THE ROW'S WORDS ONLY: the choke names no window for a move, so a
+-- bank move would read "Ready" anywhere while the Warehouse section lists it as waiting.
+-- The leg is read as that section and the adapter read it (`BBB:MoveEndpoint`, shut only
+-- on its own `house_closed`), one answer per endpoint per read. DISPLAY ONLY: it arms and
+-- refuses nothing; a client without the reader keeps the choke's answer.
 local function legShut(place, shut)
     if type(place) ~= "string" or place == "bags" then return false end
     local known = shut[place]
@@ -455,16 +399,13 @@ end
 
 local view = {
     container = nil, window = nil, list = nil, provider = nil, bar = nil,
-    rows = {}, painting = false, dirty = true, listening = false, emptyShown = false,
+    rows = {}, painting = false, dirty = true, listening = false,
     fighting = false,
 }
 
--- THE COLUMNS, in two sets. The For column names the character a task is assigned
--- to, and a list where no task names one would spend 90 units on a column of dashes,
--- so the provider hands the list the set without it (UI.List rebuilds its heads when
--- the set changes) and the column comes back the moment one row names a character.
--- The Details column says where a task runs or why it cannot: the state word alone
--- left a player to select a row to learn that "blocked" meant "another character's".
+-- THE COLUMNS, in two sets: the For column only while some row names a character (UI.List
+-- rebuilds its heads when the set changes). The Details column says where a task runs or
+-- why it cannot.
 local function statusSample()
     local widest, wide = "", 0
     for _, id in ipairs({ "ready", "waiting", "blocked", "done" }) do
@@ -474,12 +415,10 @@ local function statusSample()
     return widest
 end
 
--- The Details column is measured from the longest string the list's rows carry, so
--- it is never cut: where the well cannot give it that much it gives way (dropOrder)
--- and the selected row's state line says the same thing whole. The title column's
--- floor is the list's longest title, up to a typical title's length, so a narrow well
--- or a large text scale drops Details before it cuts ordinary titles; a title longer
--- than that is cut at its column with the whole string on the row's hover.
+-- The Details column is measured from the longest string the rows carry and gives way
+-- (dropOrder) rather than cut (the selected row's state line says it whole). The title's
+-- floor is the longest title up to a typical length, so a narrow well drops Details
+-- before it cuts ordinary titles; a longer title is cut with its whole string on hover.
 local TITLE_SAMPLE_BYTES = 34
 
 local function detailsSample()
@@ -553,12 +492,9 @@ local function makeProvider()
     function provider:idFor(i) return self.index[i] end
     function provider:idIsStable() return true end
 
-    -- Every cell is written, a dropped column's too: UI.List takes a dropped
-    -- column's cell back off the screen after the bind (the untrusted setter shows
-    -- what it writes), so a column the width brings back shows its own row's words.
-    -- The row's hover carries the whole string of every cell the client cut short —
-    -- a website-authored title, a first-and-last Forever name, a long reason — which
-    -- is the list's own hover for a row with no item to show.
+    -- Every cell is written, a dropped column's too (UI.List hides it again after the
+    -- bind), so a returning column shows its own row's words. The row's hover carries the
+    -- whole of every cell the client cut short.
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
@@ -592,30 +528,17 @@ local function makeProvider()
     -- Sorting: the number and the task both sort by DISPLAY ORDER (section 3.2), the
     -- plan's own sequence; the kind, the character, the state and the details by what
     -- they read.
+    local function displayOrder(i) return i end
+
     function provider:sort(key, dir)
-        local ascending = dir ~= "desc"
-        local cache = self.cache
         local byOrder = key == "num" or key == "task"
-        table.sort(self.index, function(a, b)
-            if not byOrder then
-                local av, bv = cache:Get(a, key), cache:Get(b, key)
-                if av ~= bv then
-                    if av == nil then return false end
-                    if bv == nil then return true end
-                    if ascending then return av < bv end
-                    return av > bv
-                end
-            end
-            if ascending or not byOrder then return a < b end
-            return a > b
-        end)
-        return true
+        return self.cache:SortIndex(self.index, key, dir ~= "desc",
+            byOrder and displayOrder or nil)
     end
 
     function provider:setFilter()
         -- The whole list, always: a plan is bounded and this section has no search.
-        for i = 1, #self.rows do self.index[i] = i end
-        for i = #self.rows + 1, #self.index do self.index[i] = nil end
+        self.cache:FilterIndex(self.index, #self.rows)
         return false
     end
 
@@ -661,15 +584,10 @@ local function makeProvider()
     return provider
 end
 
--- The plan as this section's rows: one per displayable task, in display order, each
--- carrying the choke's verdict.
---
--- EVERY LAZY ADAPTER IS KNOCKED ON FIRST. Most families register their adapter the
--- first time their own window opens, and the choke asked before that answers
--- `adapter_unsupported` — a fact about this login, not about the task, which would
--- read as "blocked" on every row of a fresh session. `BBB:EnsureActionAdapters` is
--- each adapter's own idempotent door (the step `/bbb verify` takes); it performs
--- nothing and raises nothing.
+-- The plan as this section's rows, one per displayable task in display order, each with
+-- the choke's verdict. EVERY LAZY ADAPTER IS KNOCKED ON FIRST (`BBB:EnsureActionAdapters`,
+-- each adapter's idempotent door): a family not yet registered this login would read
+-- `adapter_unsupported`, "blocked" on every row of a fresh session.
 local function readRows()
     ask("EnsureActionAdapters")
     local tasks = ask("WorkflowTasks")
@@ -693,13 +611,12 @@ end
 
 -- ── Go to ───────────────────────────────────────────────────────────────────
 --
--- The owning section first — `Select` builds it and activates it — then that
--- section's own selection, through the entry point each surface publishes. Each
--- surface mirrors its selection into its own list (spec section 2.2), so the
--- highlight follows the jump there rather than being reached into from here.
+-- The owning section first (`Select` builds and activates it), then its own selection
+-- through the entry point each surface publishes; each surface mirrors the selection into
+-- its own list.
 
--- A logistics row is keyed by its moveUid where it has one (spec 07 D1), so the key
--- is read off the section's own rows rather than assumed to be the task's uid.
+-- A logistics row is keyed by its moveUid where it has one (spec 07 D1), read off the
+-- section's own rows.
 local function logisticsKey(sectionId, taskUid)
     local rows = ask("LogisticsRows", sectionId)
     if type(rows) == "table" then
@@ -845,10 +762,9 @@ end
 
 -- ── The header's overview ───────────────────────────────────────────────────
 --
--- The list's state split, on the header's second row: one shared status badge per
--- state the list holds, each with its count ("+ Ready 4", "! Blocked 2"), so the
--- split is read before a row is. The same glyph and colour as the rows' own badges,
--- and the word beside each mark (decision 4: never hue alone).
+-- The list's state split on the header's second row: one status badge per state held,
+-- with its count ("+ Ready 4"), the same glyph and colour as the rows' badges and the
+-- word beside each mark.
 local OVERVIEW = { "ready", "blocked", "waiting", "done" }
 
 local function overviewCounts(rows)
@@ -939,17 +855,12 @@ local function stampText(at)
     return nil
 end
 
--- WHETHER A FIGHT IS ON, for the Reload press. PLAYER_REGEN_DISABLED fires BEFORE
--- InCombatLockdown answers true, and this section repaints inside that event, so the
--- event itself is read as the fight's start (`view.fighting`, set and cleared by
--- BBB:OnTasksViewHostChanged), with the lockdown as the answer for a fight that began
--- before the section was listening.
+-- Whether a fight is on, for the Reload press: PLAYER_REGEN_DISABLED fires BEFORE
+-- InCombatLockdown answers true, so the event is the fight's start (`view.fighting`, set
+-- and cleared by BBB:OnTasksViewHostChanged), with the lockdown for an earlier fight.
 local function fighting()
     if view.fighting then return true end
-    local api = _G.InCombatLockdown
-    if type(api) ~= "function" then return false end
-    local ok, inCombat = pcall(api)
-    return ok and inCombat == true
+    return BBB.ActionKit.inCombat("open")
 end
 
 -- The model each plan state draws, built at call time. The Reload press is offered
@@ -1040,7 +951,7 @@ local function layoutEmpty()
             local need = (#row > 0) and (rowW + sm + w) or w
             if #row > 0 and need > room then
                 rows[#rows + 1] = { presses = row, width = rowW }
-                row, rowW = {}, 0
+                row = {}
                 need = w
             end
             row[#row + 1] = { press = press, width = w }
@@ -1088,7 +999,6 @@ end
 -- Show the list, or the state in its place.
 local function showEmpty(model)
     local panel = view.empty
-    view.emptyShown = model ~= nil
     if view.list then call(view.list, model and "Hide" or "Show") end
     if view.bar then call(view.bar, model and "Hide" or "Show") end
     if panel == nil then return false end
@@ -1166,11 +1076,9 @@ end
 
 -- ── The verdicts the nav badge reads ────────────────────────────────────────
 --
--- The badge is read on EVERY section change, whether or not the player has opened
--- this section, and each verdict is a pass through the eligibility choke. So the
--- rows are kept between reads and re-read only when something they depend on moved:
--- the plan (its status, sequence and expiry), or a window or a fight the choke asks
--- about (the host events below bump `invalidations`).
+-- The badge is read on EVERY section change, and each verdict is a pass through the
+-- choke, so the rows are kept and re-read only when something they depend on moved (the
+-- plan's status, sequence and expiry, or a window or fight: `invalidations`).
 local invalidations = 0
 local cached = { key = nil, rows = nil }
 
@@ -1182,12 +1090,9 @@ end
 
 -- ── The plan's own deadline ─────────────────────────────────────────────────
 --
--- A task list expires at its `expiresAt` whether or not anything else moves, and a
--- list left saying "ready" past it sends the player to tasks the choke now refuses
--- (the badge with it). So ONE timer is armed at the resident plan's expiry, never a
--- poll: it repaints a section on screen, marks a hidden one dirty for its next
--- showing, and refreshes the nav badge either way. Armed wherever the rows are read
--- (a paint, or the badge's own read), once per plan.
+-- ONE timer at the resident plan's `expiresAt`, never a poll: it repaints a section on
+-- screen, marks a hidden one dirty, and refreshes the nav badge. Armed wherever the rows
+-- are read, once per plan.
 local expiry = { armedFor = nil }
 
 local function armExpiry()
@@ -1234,13 +1139,9 @@ end
 
 -- ── The windows and the fight the verdicts read ─────────────────────────────
 --
--- A row's state reads windows the player opens elsewhere — the auction house, the
--- mailbox, the bank, a merchant, a profession — and combat. A list left saying
--- "Waiting" after the mailbox opened would send the player somewhere they already
--- are, so each of these edges re-reads the verdicts: at once while the section is on
--- screen, on its next showing otherwise. Through Collectors' fan-out, each in its
--- own pcall, never a bare RegisterEvent (the shell's rule 5), and wired on first
--- use rather than at load: a player who never opens the window pays for none.
+-- Each window edge (auction house, mailbox, bank, merchant, profession) and combat
+-- re-reads the verdicts, at once while on screen, else on the next showing. Through
+-- Collectors' fan-out, each pcall'd, never a bare RegisterEvent, and wired on first use.
 local HOST_EVENTS = {
     "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "MAIL_SHOW", "MAIL_CLOSED",
     "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "MERCHANT_SHOW", "MERCHANT_CLOSED",
@@ -1299,23 +1200,12 @@ function BBB:OnTasksViewHostChanged(event)
     end
 end
 
---- The section's own container, for the frame walks and the harness.
-function BBB:TasksViewFrame() return view.container end
-
---- Which of its own states the section shows: "empty" while a plan state stands in the
---- list's place, nil while the list does. For the suite and the harness.
-function BBB:TasksViewState()
-    if view.container == nil then return nil end
-    return view.emptyShown and "empty" or nil
-end
-
 -- ── The build ───────────────────────────────────────────────────────────────
 --
--- One UI.Stack (spec section 3.2): the section header (UI.SectionHeader: the nav word,
--- the task count, and the state split on its second row), the hidden-row banner (only
--- while there is something to say), the list or the section's own state taking the
--- rest, and the action bar (48) at the foot. Built once, on the section's first
--- selection.
+-- One UI.Stack (spec section 3.2): the section header (nav word, task count, the state
+-- split on its second row), the hidden-row banner while it has something to say, the list
+-- or the section's own state taking the rest, and the action bar at the foot. Built once,
+-- on first selection.
 
 local function buildEmpty(parent)
     local panel = UI.Panel(parent, {

@@ -1,38 +1,11 @@
--- LiveSlots.lua — the desktop app's newest data in game without a /reload (lane A of
--- docs/superpowers/specs/2026-10-14-live-lanes.md, § 2).
---
--- THE TRANSPORT. WoW sources AppData.lua at addon load and at no other moment, but it
--- reads a LoadOnDemand addon's Lua from disk at the moment `C_AddOns.LoadAddOn` asks
--- for it. So the desktop app keeps `BBB.LIVE_SLOT_COUNT` (24) LoadOnDemand addons
--- beside this one, `BootyBayBroker_Live01` .. `_Live24`, each a copy of AppData.lua
--- whose prologue finds this addon through AceAddon instead of `...`, and on every write
--- it refreshes the slot for the current `BBB.LIVE_SLOT_WINDOW_SECONDS` (600) window and
--- the next one. The slot for an instant is `floor(now / window) mod count + 1`, so the
--- addon loads the slot of the window it is in and reads bytes at most one window old.
---
--- TWO CLIENT FACTS SHAPE EVERYTHING BELOW. A slot loads ONCE per session (a second
--- LoadAddOn of a loaded addon runs nothing), so a session can take at most 24, and
--- every attempt is spent whatever it answers; /reload resets them. And the addon list
--- is fixed at client launch, so a slot the client does not know means the desktop app
--- created the slots after the game started: said once (`LIVE_RESTART_NEEDED`), and no
--- slot is tried again this session.
---
--- THE GATES, all of them, every time (`ConsumeLiveSlot`): the in-game price kill switch
--- is on, the install is not standalone (Bridge.lua `IsStandalone`), APP_INFO advertises
--- the slots and their window (`HelperLiveSlots`, `HelperLiveSlotWindowSeconds`: a
--- desktop app that predates the lane writes neither, and then no slot is ever touched),
--- the player is not in combat (the attempt waits for PLAYER_REGEN_ENABLED), a whole
--- window has passed since the last consumption (the login counts as one: the login file
--- is the freshest copy there is), and the current window's slot has not been tried.
---
--- THE RECEIVE is Bridge.lua's (`BeginLiveReceive` .. `EndLiveReceive`, then
--- `LiveResettle`): the slot's policy meets the same sequence floor the login file met,
--- so a slot older than that file or a placeholder lands nothing, quietly.
---
--- THE TRIGGERS: an auction house opening, a BBB window opening, the auction tab's and
--- the dock's sync press, `/bbb sync`, and a timer at the next due instant while an
--- auction house or a BBB window stays open. Nothing here prints but the two once-per-
--- session reports; `/bbb status` shows the slot line (`LiveStatusText`).
+-- LiveSlots.lua — lane A of the live lanes: the desktop app's newest AppData.lua in game
+-- without a /reload (docs/addon-design.md decision 22). The helper keeps
+-- BBB.LIVE_SLOT_COUNT LoadOnDemand copies (`BootyBayBroker_Live01`..) and refreshes the
+-- slots of the previous, current and next window on every pass; this file loads the
+-- current window's slot (`floor(now / window) mod count + 1`) through C_AddOns.LoadAddOn.
+-- Invariants: a slot loads at most once a session and at most one a window (/reload
+-- resets them); never in combat, never standalone, never unless APP_INFO advertises the
+-- slots; Bridge's sequence floors refuse an older or placeholder slot.
 local _, BBB = ...
 
 -- Session state, ONE table. `attempted[index]` is a slot this session has spent;
@@ -60,16 +33,6 @@ end
 
 local function slotName(index)
     return ("BootyBayBroker_Live%02d"):format(index)
-end
-BBB.LiveSlotName = slotName
-
--- In a fight? A client that cannot answer has not said so, which is the reading
--- Core.lua's RequestSync takes for the same probe.
-local function inCombat()
-    local api = rawget(_G, "InCombatLockdown")
-    if type(api) ~= "function" then return false end
-    local ok, fighting = pcall(api)
-    return ok and fighting == true
 end
 
 local function serverNow(self)
@@ -162,7 +125,9 @@ function BBB:ConsumeLiveSlot(reason)
     local count, window, why = offered(self)
     if not count then return false, why end
     if state.restartNeeded then return false, "restart_needed" end
-    if inCombat() then
+    -- A client that cannot say it is in a fight has not said so ("open"), the reading
+    -- Core.lua's RequestSync takes for the same probe.
+    if BBB.ActionKit.inCombat("open") then
         state.pending = reason or "combat"
         return false, "combat"
     end
@@ -266,11 +231,9 @@ function BBB:OnLiveSlotCombatEnded()
     self:ConsumeLiveSlot(reason)
 end
 
--- Called once from Core:OnEnable. The listeners join the fan-out only where the slots
--- are offered, so an install whose desktop app predates the lane gains nothing on its
--- auction-house visits; priority 38 runs the load before the dock paints at 40. The
--- login counts as the first consumption, and what the login file landed is not a live
--- arrival.
+-- Called once from Core:OnEnable. The listeners join the fan-out only where slots are
+-- offered; priority 38 loads before the dock paints at 40. The login counts as the first
+-- consumption.
 function BBB:InitLiveSlots()
     if type(self.TakeLiveArrivals) == "function" then pcall(self.TakeLiveArrivals, self) end
     if state.lastAt == nil then state.lastAt = serverNow(self) end

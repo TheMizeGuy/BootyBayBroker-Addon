@@ -1,46 +1,12 @@
--- Pack.lua — the one byte codec the live lanes share (pack v1).
---
--- Three lanes move price data without a /reload and without the website
--- (docs/superpowers/specs/2026-10-14-live-lanes.md): the string the desktop app
--- hands the player to paste in game, the scan snapshot one player offers a
--- guildmate over addon messages, and whatever a later lane needs to carry between
--- two BBB codebases. They all spell their payload through THIS file, so the Rust
--- encoder in the helper and the Lua decoder here are held to one byte-level
--- contract, pinned by the hex vectors in addon/tests/test_pack.lua.
---
--- THE SHAPE. A pack is `"BBP1"`, one kind byte, the kind's fields, and a
--- Fletcher-32 trailer over everything before it. Integers are unsigned LEB128
--- varints (7 bits a byte, low group first, continuation bit set on every byte but
--- the last) and are refused above 2^53 - 1, the largest integer a Lua number holds
--- exactly. A string is a varint length then its bytes. Rows are itemId-ascending
--- and the itemId is delta-coded, so a sorted market compresses to a byte or two a
--- row; a zero in any other column means "absent", which is what every price surface
--- already reads a zero as.
---
---   kind 1, a PRICES chunk (what the desktop renders into AppData.lua):
---     key, gameVersion, deliveryMode ("" or "continuous"), downloadTime,
---     expiresAt (0 = absent), observedAt (0 = absent), token ("" = absent),
---     fieldCount, fields (the first is "itemId"), count,
---     count × [ itemIdDelta, (fieldCount - 1) raw columns, observedAgo ]
---     where observedAgo is downloadTime - itemObservedAt + 1, so 1 is an item
---     observed at the download instant and 0 means no stamp at all. observedAt is
---     the chunk's own stamp, the one the file line carries beside downloadTime; token
---     is the desktop app install's paste token (APP_INFO.pasteToken).
---   kind 2, a SCAN snapshot (the scan-fresh source, itemId -> unit buyout):
---     key, gameVersion, scannedAt, count, count × [ itemIdDelta, unitBuyout ]
---
--- TWO TEXT FORMS, because the two transports forbid different bytes. The paste
--- string is `BBB1!` then standard base64 (RFC 4648 alphabet, no padding) of one or
--- more packs back to back; ASCII whitespace (space, tab, LF, VT, FF, CR) anywhere is
--- ignored, so a wrapped paste still decodes. The addon-message form keeps every byte
--- but NUL, which the client refuses: 0x01 becomes 0x01 0x01 and 0x00 becomes 0x01 0x02.
---
--- EVERYTHING FAILS CLOSED. A bad magic, an unknown kind, a varint past the bound, a
--- string past its cap, a row count past the cap, a non-ascending itemId, a short
--- buffer or a trailer mismatch answers nil and a reason; nothing partial is
--- returned. No `bit` library and no multiplication past 2^53: the checksum is
--- Fletcher-32, which is sums only, so it runs identically under LuaJIT, PUC 5.1 and
--- the client.
+-- Pack.lua — pack v1, the one byte codec the live lanes share (docs/addon-design.md
+-- decision 24): "BBP1", a kind byte, the kind's fields and a Fletcher-32 trailer;
+-- unsigned LEB128 varints refused above 2^53 - 1; itemId-ascending, delta-coded rows.
+-- Kind 1 is a PRICES chunk, kind 2 a scan snapshot. Two text forms: the `BBB1!` base64
+-- paste string, and the addon-message escape of 0x00 and 0x01.
+-- Invariants: the helper's encoder (pack.rs) and this decoder are one byte contract,
+-- pinned by the hex vectors in test_pack.lua; every failure answers nil and a reason and
+-- returns nothing partial; the checksum is sums only, identical under LuaJIT, PUC 5.1
+-- and the client.
 local _, BBB = ...
 
 local Pack = {}
@@ -414,9 +380,8 @@ local function base64Decode(s)
     local out, acc, bits = {}, 0, 0
     for i = 1, #s do
         local b = byte(s, i)
-        if b == 61 then
-            -- '=' padding: tolerated at the end, never carrying data.
-        else
+        -- '=' padding is skipped: tolerated at the end, never carrying data.
+        if b ~= 61 then
             local v = B64_VALUE[b]
             if v == nil then return nil end
             acc = acc * 64 + v

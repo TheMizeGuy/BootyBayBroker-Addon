@@ -1,84 +1,13 @@
--- Warehouse.lua — the warehouse menu's own half: the player's rules about what lives
--- in the bags and what lives in the bank, the moves those rules want right now, the
--- Rules tab that edits them, and the one press that works through a move list.
--- MoveAdapter.lua performs each move; Logistics.lua hosts the section and its Moves
--- tab. Owner, 2026-09-25: "warehouse also doesnt do shit" — before this file a move
--- existed only if the website's plan sent one, and with task sync off nothing ever
--- did.
---
--- ── THE RULES ───────────────────────────────────────────────────────────────
---
--- A rule is the player's sentence about one item — "keep 20 in bags, rest to bank" —
--- in five shapes (TSM's warehousing, which is what players who ask for this know):
---
---   keep_bags N    anything in the bags above N goes to the bank
---   stock_bags N   the bags are filled up to N from the bank
---   exact_bags N   both: N in the bags, whichever way that takes
---   all_bank       everything in the bags goes to the bank
---   all_bags       everything in the bank comes to the bags
---
--- `stock_bags`, `exact_bags` and `all_bags` leave at least `bankKeep` in the bank.
--- Rules are ACCOUNT-WIDE by default (the shared profile) and may be limited to "this
--- character only"; for one item a rule for this character beats an account-wide one,
--- so an alt can keep a different number than its main. An item is governed by ONE
--- rule, so it moves ONE way per reading: a rule set cannot move an item into the bank
--- and back out of it, which is why the plan's loop check has nothing to say about a
--- local move.
---
--- AN IN-GAME RULE BEATS THE PLAN for the same item (the accepted default): while task
--- sync is on, Logistics.lua drops the website's move rows for any item a rule here
--- governs (`BBB:WarehouseGoverns`) and says how many it covered.
---
--- ── THE MOVES ───────────────────────────────────────────────────────────────
---
--- `BBB:WarehouseLocalMoves()` reads the live bags and, while it is open, the live bank
--- (MoveAdapter.lua's `MoveEndpointStock`, the same slot reads a move is checked
--- against) and answers one row per item and route: what the rule wants moved, all
--- stacks together. Nothing about inventory is saved: the list is recomputed on every
--- paint, so a move that landed simply drops out of it. With the bank shut the bags'
--- side is still worked out — "these go to the bank" — and every such row waits on the
--- bank; what the bank would send back cannot be known until it opens.
---
--- `BBB:WarehouseLocalAction(key)` re-derives ONE row from the live containers: the
--- rule's live `want` and the next stack's size. MoveAdapter.lua calls it at prepare
--- and again inside the click, so "the rule still wants this" is part of the final
--- check every move passes.
---
--- ── ONE PRESS, THE WHOLE LIST ───────────────────────────────────────────────
---
--- The owner's rule (2026-09-25): at the bank ONE press runs the whole list, each
--- stack only after the previous one settled, never on a timer, stopping on any
--- change. `BBB:WarehouseRunPress` is that press, for the window's Moves tab and for
--- the bank's companion dock alike: a `UI.ConfirmButton` whose click re-reads the list,
--- stops and shows the difference if it moved, and otherwise hands the reviewed list
--- to `BBB:MoveRunBindCommit`, which commits the first stack inside the click and each
--- next one on the last one's settle. A client that refuses the call degrades the
--- family to guided manual (ADDON_ACTION_BLOCKED -> latch -> guided), and the Moves
--- tab then offers the per-row drag it always did.
---
--- ── THE STORE ───────────────────────────────────────────────────────────────
---
---   db.profile.warehouse = { v = 1, seq = <n>, rules = { { id, on, k = "i", item,
---       pol, n, bankKeep?, char? }, ... } }
---
--- Account-wide in the shared profile, billed in Collectors.lua's LOCAL-FIRST block
--- and never read by the helper. PLAYER-AUTHORED: created on the first write (never
--- through AceDB defaults, which the logout sweep strips), at most
--- `BBB.WAREHOUSE_MAX_RULES` rules, a write past that REFUSED with a sentence, and never
--- evicted by anything. `char` is the character key a rule was limited to. `k` is the
--- selector kind; this build writes and matches item rules only, and a rule of a kind
--- it does not know is kept, listed as unreadable, and never matched.
---
--- ── PRICES ──────────────────────────────────────────────────────────────────
---
--- tests/support/price_fence.lua allows THIS file to read prices at the QUOTE tier:
--- the Rules tab values what each rule governs through `BBB:ItemUnitValue` and names
--- the figure's source and age with `BBB:PriceAgeText`, and every figure is gone when
--- the price window closes (`UI.ArmPriceRetraction`) or the kill switch is off.
--- Prices never feed the solver: a window lapsing changes what a row is worth, never
--- what moves. Logistics.lua and the four adapters stay off the list.
+-- Warehouse.lua — the warehouse menu's own half: the player's rules about what lives in
+-- the bags and what in the bank, the moves those rules want now, the Rules tab that edits
+-- them, and the one press that works through a move list. MoveAdapter.lua performs each
+-- move; Logistics.lua hosts the section and its Moves tab.
+-- One governing rule per item (a character's own before an account-wide one), so a move
+-- list is one-way; an in-game rule beats the plan's move for the same item. Rules live in
+-- `db.profile.warehouse`, player-authored: a write past `BBB.WAREHOUSE_MAX_RULES` is
+-- refused, never evicted. Prices (quote tier only, Rules tab) never feed the solver.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -86,7 +15,9 @@ local UI = BBB.UI
 -- Captured as a FUNCTION: this file loads before the locale table exists, so every
 -- sentence below resolves at CALL time.
 local label = BBB.LocaleLabel
-
+-- ── The vocabulary ──────────────────────────────────────────────────────────
+-- keep_bags N: bags above N go to the bank; stock_bags N: bags filled to N from the bank;
+-- exact_bags N: both; all_bank / all_bags: everything one way. Pulls leave `bankKeep`.
 -- ── The vocabulary ──────────────────────────────────────────────────────────
 
 local POLICIES = { "keep_bags", "stock_bags", "exact_bags", "all_bank", "all_bags" }
@@ -98,7 +29,6 @@ for _, policy in ipairs(POLICIES) do POLICY_SET[policy] = true end
 -- Which policies read a count, and which leave a floor in the bank.
 local POLICY_COUNTED = { keep_bags = true, stock_bags = true, exact_bags = true }
 local POLICY_PULLS = { stock_bags = true, exact_bags = true, all_bags = true }
-local POLICY_PUSHES = { keep_bags = true, exact_bags = true, all_bank = true }
 
 -- The largest count a rule may name. Well above any stack a player carries, and a
 -- bound the store's budget measurement already allows for (six digits).
@@ -131,10 +61,9 @@ local function wholeNumber(value, low, high)
     return n
 end
 
--- This character's key for a "this character only" rule. Collectors.lua's own key
--- where the client can say where it is uploading from, and otherwise the realm and
--- name the client reports: a rule is a LOCAL preference and has to work on a client
--- with no upload lane at all (plain Classic Era, Hardcore, China).
+-- This character's key for a "this character only" rule: Collectors.lua's key where the
+-- client names its upload region, else realm and name, since a rule is a local preference
+-- that must work with no upload lane at all.
 local function characterKey(self)
     local key = ask(self, "GetCharacterKey")
     if type(key) == "string" and key ~= "" and #key <= MAX_CHAR_BYTES then return key end
@@ -172,10 +101,8 @@ local function storeRead(self)
     return section
 end
 
--- Create on the FIRST write, in one place and inside its own pcall: `db.profile` can
--- raise while it is being evaluated (Bridge.lua's `ProfileTable` says why). A section
--- that exists but is not readable is REFUSED rather than replaced: it is the player's
--- own writing, and replacing it would lose every rule in it.
+-- Create on the first write, in one place, under pcall (`db.profile` can raise; Bridge.lua's
+-- `ProfileTable`). An unreadable section is refused, never replaced: it is the player's.
 local function storeWrite(self)
     local section = storeRead(self)
     if section ~= nil then return section end
@@ -249,12 +176,6 @@ local function refuse(code, extra)
     return nil, code, text and text() or nil, extra
 end
 
---- The sentence for a refusal code this file answers, or nil.
-function BBB:WarehouseRefusalText(code)
-    local text = type(code) == "string" and REFUSAL_TEXT[code] or nil
-    return text and text() or nil
-end
-
 -- Whether a rule is one this character follows.
 local function appliesHere(rule, mine)
     return rule.char == nil or (mine ~= nil and rule.char == mine)
@@ -316,10 +237,8 @@ function BBB:WarehouseHasRules()
     return next(governing(self)) ~= nil
 end
 
---- The item ids a rule governs on this character, as a fresh set (`[itemId] = true`).
---- Read ONCE by a caller that asks about many items: Logistics.lua's merge asks it per
---- paint and hands it back to `WarehouseGoverns` for every plan row, rather than every
---- row re-reading every rule.
+--- The item ids a rule governs on this character, as a fresh set. A caller asking about
+--- many items reads it once and hands it to `WarehouseGoverns`.
 function BBB:WarehouseGovernedItems()
     local set = {}
     for id in pairs(governing(self)) do set[id] = true end
@@ -378,11 +297,9 @@ local function sameScope(section, item, char, except)
     return nil
 end
 
---- Add a rule. `fields`: `item` (an item id), `pol` (one of `BBB.WAREHOUSE_POLICIES`),
---- `n` (the count the policy reads), `bankKeep` (optional floor left in the bank) and
---- `thisCharacter` (limit it to this character). Answers the new rule's id, or nil,
---- the refusal code, the sentence to show and — for `duplicate` — the id of the rule
---- already standing. A full store REFUSES; nothing is ever evicted to make room.
+--- Add a rule. `fields`: `item`, `pol` (one of `BBB.WAREHOUSE_POLICIES`), `n`, optional
+--- `bankKeep` and `thisCharacter`. Answers the new id, or nil, the refusal code, its
+--- sentence and, for `duplicate`, the standing rule's id. A full store refuses.
 function BBB:WarehouseAddRule(fields)
     local clean, code = checkFields(fields)
     if clean == nil then return refuse(code) end
@@ -580,13 +497,11 @@ local function routesFor(rule, bags, bank)
     return routes, bagsTotal, bankTotal
 end
 
---- The moves the rules want right now, one row per item and route, recomputed from
---- the live containers on every call. Each row: `key` (also its `localKey`),
---- `origin = "local"`, `ruleId`, `itemKey`, `itemId`, `qty` (all stacks together),
---- `stacks` (how many moves that is, near enough to say), `from`, `to`, `title`, and
---- `blocked`/`reason = "house_closed"` while the bank is shut. The second answer:
---- `{ bankOpen, rules, pullsWaiting }` — `pullsWaiting` counts the rules that may want
---- something back from a bank nobody can read yet.
+--- The moves the rules want now, one row per item and route, recomputed from the live
+--- containers on every call (nothing about inventory is saved). Rows carry `key`, `ruleId`,
+--- `itemId`, `qty` (all stacks), `stacks`, `from`, `to`, `title`, and `blocked` /
+--- `reason = "house_closed"` while the bank is shut. Second answer: `{ bankOpen, rules,
+--- pullsWaiting }`.
 function BBB:WarehouseLocalMoves()
     local rows = {}
     local rules = governing(self)
@@ -627,11 +542,10 @@ function BBB:WarehouseLocalMoves()
     return rows, info
 end
 
---- Re-derive ONE move from the live containers: MoveAdapter.lua's prepare and its
---- click both ask this, so "the rule still wants this move" is part of the final
---- check. Answers `{ itemKey, from, to, qty, want, reservedQty = 0, localKey }` —
---- `want` is what the rule wants moved along this route now, `qty` the next stack's
---- share of it — or nil and `rule_gone`, `rule_satisfied` or `house_closed`.
+--- Re-derive one move from the live containers (MoveAdapter.lua's prepare and click both
+--- ask, so "the rule still wants this" is part of the final check): `{ itemKey, from, to,
+--- qty, want, reservedQty = 0, localKey }`, or nil and `rule_gone`, `rule_satisfied` or
+--- `house_closed`.
 function BBB:WarehouseLocalAction(key)
     if type(key) ~= "string" then return nil, "rule_gone" end
     local ruleId, itemKey, from, to = key:match("^W:(%d+):(i:[%d:]+):(%a+):(%a+)$")
@@ -687,11 +601,9 @@ local function figureAge(self, quote, basis)
     return nil
 end
 
---- What one of `itemId` is worth, through the owner's value rule
---- (`BBB:ItemUnitValue`: the cheapest current min buyout, else the market value).
---- Answers copper, the figure's basis and its quote; nil copper where no price source
---- is open, nothing prices the item, or the figure's source and age cannot be stated.
-function BBB:WarehouseUnitValue(itemId)
+-- What one of `itemId` is worth through `BBB:ItemUnitValue`: copper, its basis and its
+-- quote; nil copper where nothing prices it or its source and age cannot be stated.
+local function unitValue(self, itemId)
     if not callable(self.ItemUnitValue) then return nil end
     local copper, basis, quote = self:ItemUnitValue(itemId)
     if copper == nil or figureAge(self, quote, basis) == nil then return nil, nil, quote end
@@ -701,11 +613,8 @@ end
 -- ════════════════════════════════════════════════════════════════════════════
 -- THE VIEW HALF — the Rules tab, the one press, and the bank's companion dock
 -- ════════════════════════════════════════════════════════════════════════════
---
--- Logistics.lua hosts the Warehouse section and its Moves tab; the Rules tab is built
--- here because it is where the values are, and this is the file the price fence lets
--- read them. Every string resolves at call time, every client call is feature-
--- detected, and every figure on screen goes when the price window closes.
+-- The Rules tab is built here because the values are, and this is the file the price
+-- fence lets read them; every figure goes when the price window closes.
 
 local function call(object, method, ...)
     if type(object) ~= "table" or not callable(object[method]) then return nil end
@@ -838,17 +747,11 @@ end
 
 -- ── The value line: one reading, or each source's oldest ────────────────────
 
--- The source-and-age words for the figures on screen (`figures` holds each one's
--- `{ quote, basis }`): `text, ticking, single`. VendorHistory.lua's rule, kept here
--- rather than borrowed so this tab never shows a value without it:
---
--- `single` is true where every figure came from ONE reading — the same source and the
--- same stamp — and `text` is that reading's sentence. Otherwise `text` names, for each
--- kind of source on screen, the age of its OLDEST figure, so every value shown is at
--- most that old and from a source the words name. Readings are told apart by their
--- stamps, never by comparing rendered words: a WoW Forever age counts seconds and
--- every item carries its own. `ticking` is true where any of the words counts.
-local function ageSummary(self, figures)
+--- The source-and-age words for the figures on screen (`figures`: `{ quote, basis }`):
+--- `text, ticking, single`. One reading (same source and stamp) gives its sentence;
+--- otherwise each source on screen names its oldest figure's age. Readings are told
+--- apart by stamp, never by rendered words. Shared with VendorHistory.lua.
+function BBB:FigureAgeSummary(figures)
     local groups, order = {}, {}
     local firstStamp, single = nil, true
     for _, figure in ipairs(figures or {}) do
@@ -890,11 +793,11 @@ local function ageSummary(self, figures)
     return table.concat(parts, "; "), ticking, single
 end
 
--- A counting age is said again once a second while the tab is on screen — the
--- tooltip's own updater. ONE chain per frame, latched by a generation: a repaint starts
--- a new chain, a hidden frame's chain ends, and the OnShow repaint starts the next.
--- `paint` re-says words from the figures already read; it never acts.
-local function tickAges(frame, paint)
+--- Re-say a counting age once a second while `frame` shows: one chain per frame, latched
+--- by a generation; a hidden frame's chain ends and its OnShow repaint starts the next.
+--- `paint` re-says words from figures already read and never re-reads a price. Shared
+--- with VendorHistory.lua.
+function BBB.TickFigureAges(frame, paint)
     frame._ageGeneration = (frame._ageGeneration or 0) + 1
     local generation = frame._ageGeneration
     local after = BBB.ClientAfter
@@ -926,15 +829,10 @@ local EDITOR_STEPPER_WIDTH, EDITOR_LABEL_GAP, EDITOR_PRESS_PAD = 104, 8, 12
 -- The editor's panel: its padding, and its heading's line.
 local EDITOR_PAD, EDITOR_HEAD = 6, 20
 
--- The columns. Heads the shared catalog does not carry are declared twice, as the
--- ledger's are (UI/ViewLedger.lua says why): the (key, fallback) pair here for the
--- list, and the resolver in TEXT above for the locale scanner.
--- The words first and the figures last, so a left-aligned phrase never sits against
--- a right-aligned amount. Rule and For are as wide as the longest of their words the
--- shipped languages print for a plain rule (the French "fill bags to 40 from bank",
--- the Portuguese "every character"), so a rule's "(off)" is not the part cut; the
--- item, whose icon and hover name it, gives up the width (round-1 hunt LOGI-04 and
--- LOCALE-15).
+-- The columns. Heads the shared catalog lacks are declared twice, as the ledger's are
+-- (the (key, fallback) pair for the list, the TEXT resolver for the locale scanner).
+-- Words first, figures last; Rule and For fit their longest shipped translation, so the
+-- item column gives up width.
 local RULE_COLUMNS = {
     { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 100, sortable = true },
     { key = "rule", titleKey = "WAREHOUSE_COL_RULE", titleFallback = "Rule", width = 236,
@@ -975,43 +873,21 @@ local function makeRulesProvider()
         if cells.value then cells.value:SetCopper(record.value) end
         if cells.scope then cells.scope:SetUntrusted(cache:Get(id, "scope")) end
     end
+    -- The item column is the rule's item name and the figures are the row's numbers:
+    -- none of them is a cached string.
+    local function rowValue(i, key)
+        local row = provider.rows[i]
+        if key == "item" then return row.name end
+        return row[key]
+    end
     function provider:sort(key, dir)
-        local ascending = dir ~= "desc"
-        local rows, cache = self.rows, self.cache
-        table.sort(self.index, function(a, b)
-            local av, bv
-            if key == "value" or key == "bags" or key == "bank" then
-                av, bv = rows[a][key], rows[b][key]
-            elseif key == "item" then
-                av, bv = rows[a].name, rows[b].name
-            else
-                av, bv = cache:Get(a, key), cache:Get(b, key)
-            end
-            if av == bv then return a < b end
-            if av == nil then return false end
-            if bv == nil then return true end
-            if ascending then return av < bv end
-            return av > bv
-        end)
-        return true
+        local fromRow = key == "item" or key == "value" or key == "bags" or key == "bank"
+        return self.cache:SortIndex(self.index, key, dir ~= "desc",
+            fromRow and rowValue or nil)
     end
     function provider:setFilter(text)
-        local wanted = (type(text) == "string" and text ~= "") and text:lower() or nil
-        self.filter = wanted
-        local write = 0
-        for i = 1, #self.rows do
-            local keep = wanted == nil
-            if not keep then
-                local hay = self.rows[i].name
-                keep = type(hay) == "string" and hay:lower():find(wanted, 1, true) ~= nil
-            end
-            if keep then
-                write = write + 1
-                self.index[write] = i
-            end
-        end
-        for i = write + 1, #self.index do self.index[i] = nil end
-        return true
+        self.filter = text
+        return self.cache:FilterIndex(self.index, #self.rows, "item", text, rowValue)
     end
     function provider:Fill(rows)
         self.rows = rows or {}
@@ -1061,7 +937,7 @@ local function ruleRows(self)
             row.bank = bank and (bank.byId[rule.item] and bank.byId[rule.item].total or 0) or nil
             local held = (row.bags or 0) + (row.bank or 0)
             if held > 0 then
-                local unit, basis, quote = self:WarehouseUnitValue(rule.item)
+                local unit, basis, quote = unitValue(self, rule.item)
                 if unit ~= nil then
                     row.value = unit * held
                     quotes[#quotes + 1] = { itemId = rule.item, quote = quote, basis = basis }
@@ -1077,7 +953,7 @@ end
 --- pane: a UI.Stack anchored across `parent` whose `Refresh()` repaints it from the
 --- store and the live containers. `opts.tabRow` is where its search box sits, and
 --- `opts.onChange()` hears a rule change, so the Moves tab can follow it.
-function BBB:WarehouseBuildRulesPane(parent, opts)
+function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     opts = type(opts) == "table" and opts or {}
     if type(parent) ~= "table" or not widgetsReady() then return nil end
     local pane = UI.Stack(parent, {
@@ -1090,18 +966,13 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
     local rowHeight = themeRow("header", 22)
     local state = { item = nil, editing = nil, refusal = nil }
     pane.state = state
-    local owner = self
 
     local function changed()
         if callable(opts.onChange) then pcall(opts.onChange) end
     end
 
     -- ── The editor: an item, what to do with it, a count, and whose rule it is ──
-    --
-    -- ONE GROUP UNDER ITS OWN HEADING (logistics-8): the drop box, the steppers and the
-    -- presses stood loose over the list with nothing saying they were one form. The
-    -- panel's heading says what the form does now: "New rule", or "Edit rule: <item>"
-    -- while a rule is loaded.
+    -- One group under its own heading: "New rule", or "Edit rule: <item>" while loaded.
     local editorPanel = callable(UI.Panel) and UI.Panel(host, {}) or UI.Frame(host, {})
     pane.editorPanel = editorPanel
     editorPanel.heading = UI.Label(editorPanel, {
@@ -1141,17 +1012,15 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
         point = { "TOPLEFT", editor, "TOPLEFT", 46, second },
         onChange = function() if pane.PaintEditor then pane:PaintEditor() end end,
     }) or nil
-    -- The box and its words as ONE press (the kit's check row, kit-10): a click on the
-    -- words ticks the box, which a label of the editor's own beside a bare box did not.
+    -- The box and its words as one press (the kit's check row), so a click on the words
+    -- ticks the box.
     editor.mine = callable(UI.CheckBox) and UI.CheckBox(editor, {
         row = true, text = TEXT.thisCharacter, height = 20, fit = true,
         point = { "TOPLEFT", editor, "TOPLEFT", 160, second - 1 },
     }) or nil
     -- The row's words, by the name the editor's measurements read them under.
     editor.mineLabel = editor.mine and editor.mine.text or nil
-    -- Clears the editor for a new rule. Offered only while the editor holds something
-    -- to clear: "Add rule" beside "New rule" was two creation verbs, and the second
-    -- one only emptied the form (logistics-8).
+    -- Clears the editor for a new rule; offered only while the editor holds something.
     editor.new = UI.Button(editor, {
         kind = "ghost", width = EDITOR_NEW_WIDTH, height = rowHeight,
         key = "WAREHOUSE_CLEAR_EDITOR", fallback = TEXT.clearEditor(),
@@ -1191,12 +1060,9 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
         UI.ChainFocus({ editor.count and editor.count.box, editor.bankKeep and editor.bankKeep.box })
     end
 
-    -- The editor measured in the language it speaks (round-1 hunt LOGI-04): the two
-    -- steppers line up one gap past the WIDER of their two labels, so a long "Count"
-    -- never runs under the minus press; the box follows the count; and the dropdown
-    -- and the two presses are as wide as their widest caption, never under the
-    -- widths they were built with. Re-run on every paint, since the save press's
-    -- caption changes between Add rule and Save rule.
+    -- The editor measured in the language it speaks: the steppers line up past the wider
+    -- of their two labels, and the dropdown and presses fit their widest caption. Re-run
+    -- on every paint, since the save caption flips between Add rule and Save rule.
     local function need(region, floor)
         local w = math.ceil(UI.TextWidth(region, 0))
         if w <= 0 then return floor end
@@ -1207,12 +1073,8 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
         call(frame, "ClearAllPoints")
         call(frame, "SetPoint", "TOPLEFT", editor, "TOPLEFT", x, y)
     end
-    -- Answers whether the box took the row below the count's (RV-LOGI-01): at the
-    -- window's 720-unit floor the presses grown to their captions leave the count's
-    -- row too little room for the box's words in most languages, and "another
-    -- character" — the one word that explains the lock — ran under the save press.
-    -- Below, the box follows the bank floor's stepper where that row shows, and
-    -- starts the row where it does not.
+    -- Answers whether the box took the row below the count's: at the window's 720-unit
+    -- floor the grown presses leave the count's row too little room for the box's words.
     local function layoutEditor(pulls)
         local labels = math.max(UI.TextWidth(editor.countLabel, 0),
             UI.TextWidth(editor.bankKeepLabel, 0))
@@ -1223,9 +1085,7 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
         local policy = editor.policy
         if policy ~= nil then
             local width = EDITOR_POLICY_WIDTH
-            -- The field's word shares it with the disclosure mark (the kit's chevron),
-            -- so the widest choice is measured with that mark's room beside it: the
-            -- German "In Taschen behalten, Rest zur Bank" was cut by 4 units.
+            -- The widest choice is measured with the chevron's room beside it.
             local mark = policy.chevron and math.ceil(tonumber(call(policy.chevron, "GetWidth")) or 0)
                 or 0
             for _, row in ipairs(policy.popup and policy.popup.rows or {}) do
@@ -1312,13 +1172,8 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
     })
     pane.provider = makeRulesProvider()
 
-    -- The value line: the source and age the figures share, and the bank's state.
-    -- ABOVE the list, beside the figures it qualifies (logistics-8): under a list that
-    -- fills the tab it stood hundreds of units below the last value, where the History
-    -- tab says the same kind of line over its table. Three lines: one fact per line, and
-    -- the first ("several readings (oldest: …)") folds to two in a translation or at a
-    -- larger text size, which cut the bank's sentence, the one that explains the dashes
-    -- in the Bank column (the final review's production-9).
+    -- The value line above the list, beside the figures it qualifies: three lines, since
+    -- the first folds to two in a translation and must not cut the bank's sentence.
     pane.values = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.low" })
     pane:Add(pane.values, { measure = true })
     if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
@@ -1577,7 +1432,7 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
             if #quotes == 0 then
                 if pane.closed then lines[#lines + 1] = TEXT.valuesClosed() end
             else
-                local text, tick, single = ageSummary(owner, quotes)
+                local text, tick, single = owner:FigureAgeSummary(quotes)
                 ticking = tick
                 if text ~= nil and single then
                     lines[#lines + 1] = BBB.FormatLabel("WAREHOUSE_VALUES_SOURCE",
@@ -1630,7 +1485,7 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
         end
         local ticking = paintValues()
         -- Remove, Move up, Move down and Turn off act on a rule: with none they stand
-        -- aside rather than wait greyed under "No rules yet" (logistics-8).
+        -- aside rather than wait greyed under "No rules yet".
         call(pane.buttons, #rows > 0 and "Show" or "Hide")
         if #quotes > 0 and callable(UI.ArmPriceRetraction) then
             UI.ArmPriceRetraction(pane, function() pane:Refresh() end)
@@ -1638,7 +1493,7 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
             UI.StandDownPriceRetraction(pane)
         end
         if ticking then
-            tickAges(pane, function() return pane:PaintAges() end)
+            BBB.TickFigureAges(pane, function() return pane:PaintAges() end)
         else
             pane._ageGeneration = (pane._ageGeneration or 0) + 1
         end
@@ -1657,11 +1512,8 @@ function BBB:WarehouseBuildRulesPane(parent, opts)
     --- The pane's own search box, which the host shows only while this tab is up.
     function pane:SearchBox() return pane.list and pane.list.search or nil end
 
-    -- EVERY SHOW RE-READS. The price window's retraction stands down while the tab is
-    -- hidden (UI.ArmPriceRetraction), so a window that ended while the addon window
-    -- was shut — or the kill switch thrown meanwhile — would otherwise bring the last
-    -- values back with an age that stopped counting. The bags and the bank may have
-    -- moved meanwhile too.
+    -- Every show re-reads: the retraction stands down while the tab is hidden, so a window
+    -- that ended (or a kill switch thrown) meanwhile would otherwise show stale values.
     hook(pane, "OnShow", function()
         if pane.built then pane:Refresh() end
     end)
@@ -1684,10 +1536,8 @@ local function stepSignature(steps)
     return table.concat(parts, ";")
 end
 
--- The identity a step's own row is known by to the confirm kit: the task list's uid,
--- or a rule's move key. It is what the section's per-row press arms that row under
--- (Logistics.lua's row context), so a refusal recorded under it is said over that
--- row and no other.
+-- The identity a step's row is known by to the confirm kit (the task uid, or a rule's
+-- move key), so a refusal recorded under it is said over that row and no other.
 local function stepIdent(step)
     if type(step) ~= "table" then return nil end
     return step.taskUid or step.localKey
@@ -1702,12 +1552,9 @@ local function stepTotals(steps)
     return qty, stacks
 end
 
--- What a plan row still wants moved and about how many stacks that is. The site sends
--- a plan task as ONE route over as many stacks as it takes, so its step is what the
--- task still wants (`BBB:MoveProgress`: its quantity less what has landed, a /reload
--- included) rather than its whole quantity, and its stack count is read off the
--- source's largest stack where the source is open. `largest` caches that read per
--- place for one build.
+-- What a plan row still wants moved (`BBB:MoveProgress`: its quantity less what landed)
+-- and about how many stacks, read off the source's largest stack where it is open.
+-- `largest` caches that read per place for one build.
 local function planStepQty(self, row, largest)
     local qty = math.floor(tonumber(row.qty))
     local progress = ask(self, "MoveProgress", row.taskUid)
@@ -1724,11 +1571,9 @@ local function planStepQty(self, row, largest)
     return qty, math.max(1, math.ceil(qty / size))
 end
 
--- The steps a press can work out of `rows`, in their own order. A row waiting on the
--- bank, one the player skips, and a plan row finished (ticked this session, or moved
--- in full) are left out. A step carries what a list shows of it (`title`, `itemId`,
--- `ruleId`) beside what the run needs, so a surface can list exactly the steps its
--- press runs.
+-- The steps a press can work out of `rows`, in order, leaving out rows waiting on the
+-- bank, skipped, or finished. Each carries `title`, `itemId` and `ruleId` beside what the
+-- run needs, so a surface lists exactly the steps its press runs.
 local function stepsFrom(self, rows)
     local sequence = ask(self, "LogisticsPlanSequence")
     local steps, largest = {}, {}
@@ -1759,15 +1604,10 @@ local function stepsFrom(self, rows)
     return steps
 end
 
---- The steps ONE press runs, from one of three sources:
----   * nil — the Warehouse section's whole move list, a rule's rows and the plan's
----     (`LogisticsRows("warehouse")`), which is what the window's Moves tab lists;
----   * "local" — the rules' own moves alone (`WarehouseLocalMoves`), which is what the
----     bank dock lists; the second and third answers are that read's `info` and rows;
----   * a row list — the rows a paint already read, so one paint builds its steps once.
---- A surface lists and runs ONE of these, and its press revalidates against the same
---- one: a list and a press on different sources would have the player confirm moves
---- that differ from the ones the press makes.
+--- The steps one press runs, from nil (the section's whole list, as the Moves tab lists
+--- it), "local" (the rules' moves alone, as the bank dock lists; the second and third
+--- answers are that read's `info` and rows) or a row list a paint already read. A surface
+--- lists and runs the same source, so the player confirms exactly the moves made.
 function BBB:WarehouseRunSteps(source)
     if source == "local" then
         local rows, info = self:WarehouseLocalMoves()
@@ -1797,9 +1637,7 @@ local function runEndSentence(self, state)
     end
     if reason == "revalidation_diff" and type(state.diff) == "table" then
         local field = type(state.diff.fields) == "table" and state.diff.fields[1] or nil
-        -- The step the run stopped on names the item that moved, where the client
-        -- has its name: a list of several items otherwise leaves the player to guess
-        -- which one to look at (round-1 hunt LOGI-12).
+        -- The step the run stopped on names the item that moved, where the client has it.
         local step = type(state.steps) == "table" and state.steps[state.index] or nil
         local id = type(step) == "table" and type(step.itemKey) == "string"
             and tonumber(step.itemKey:match("^i:(%d+)")) or nil
@@ -1855,22 +1693,15 @@ end
 
 local RUN_REFUSED = { action_forbidden = true, action_blocked = true }
 
---- The press that runs the whole move list, mounted on `bar` (a UI.ActionBar): a
---- `UI.ConfirmButton` whose click re-reads the list and stops on a difference, then
---- hands the reviewed list to `BBB:MoveRunBindCommit`. Shared by the window's Moves
---- tab and the bank's dock. `opts.onRefresh()` is told when the run moved on or ended.
---- `opts.steps()` answers the list the host SHOWS, re-read at the click — the whole
---- section's by default (`WarehouseRunSteps()`), the rules' alone for the dock — and
---- the host paints the press with that same list, so what the player reviewed is what
---- the click compares against and runs. `opts.note(resolver)`, where given, is where the
---- summary of that list is said instead of the bar's context note (nil clears it).
---- Answers the press: `button`, `stop`, and `Paint(steps)` for each repaint.
-function BBB:WarehouseRunPress(bar, opts)
+--- The press that runs the whole move list, mounted on `bar`: a `UI.ConfirmButton` whose
+--- click re-reads the list (`opts.steps()`, the list the host shows), stops on a
+--- difference, then hands it to `BBB:MoveRunBindCommit`. `opts.onRefresh()` hears the run
+--- move or end; `opts.note(resolver)` takes the summary. Answers `button`, `stop`, `Paint`.
+function BBB.WarehouseRunPress(owner, bar, opts)
     opts = type(opts) == "table" and opts or {}
     if type(bar) ~= "table" or type(bar.slots) ~= "table" or not callable(UI.ConfirmButton) then
         return nil
     end
-    local owner = self
     local press = { bar = bar }
     local function currentSteps()
         if callable(opts.steps) then
@@ -1902,13 +1733,9 @@ function BBB:WarehouseRunPress(bar, opts)
         end
     end
 
-    -- THE LIST'S CONTEXT NAMES ONE MOVE. The confirm kit records a refusal under the
-    -- identity its press was armed with and titles "The game refused that" only over
-    -- that identity; a context of `{ steps, asOf }` alone named none, so one refused
-    -- Move all put that title over every row of the list the section then worked by
-    -- hand, until a move was confirmed. `localKey`, never `taskUid`: the kit reads a
-    -- task uid as a claim on that task (its single-flight arm and its unknown latch),
-    -- and this press claims no one task. It starts as the move the run begins with.
+    -- The list's context names one move: the confirm kit titles a refusal only over the
+    -- identity its press was armed with. `localKey`, never `taskUid`, which the kit reads
+    -- as a claim on that task; this press claims none.
     local function runContext(steps)
         return { steps = steps, asOf = frameNow(), localKey = stepIdent(steps and steps[1]) }
     end
@@ -1933,9 +1760,8 @@ function BBB:WarehouseRunPress(bar, opts)
         tickPlanSteps(state)
         if RUN_REFUSED[state.reason] then nameRefusedStep(state) end
         local sentence = function() return runEndSentence(owner, state) end
-        -- The register each ending speaks in (logistics-3): a run the bags changed
-        -- under is a difference to read ("Something changed", warn), a fight is the
-        -- fight's own state, and only the rest stand down as "Not done".
+        -- The register each ending speaks in: a run the bags changed under is a difference
+        -- to read (warn), a fight is the fight's state, the rest stand down "Not done".
         local kind, title = "disarmed", nil
         if state.status == "done" then
             kind = "done"
@@ -1978,13 +1804,11 @@ function BBB:WarehouseRunPress(bar, opts)
         return false
     end
 
-    -- A shut bank met at the click is a STATE to wait out, not a difference: the
-    -- press stands down under the bank's own sentence (the outcome below) instead of
-    -- a review of "that listing is no longer there", which is the auction house's
-    -- word and names nothing a move had (round-1 hunt LOGI-02).
+    -- A shut bank met at the click is a state to wait out, not a difference: the press
+    -- stands down under the bank's own sentence.
     local function bankShutAtClick(ctx)
-        -- Titled for the window, in the player's-move register the section's rows use
-        -- for the same fact (journey-5), never "Not done".
+        -- Titled for the window, in the player's-move register the section's rows use for
+        -- the same fact, never "Not done".
         press.said = { kind = "guided", reason = "house_closed", because = function()
             return ask(owner, "MoveRefusalText", "house_closed") or TEXT.nothingToMove()
         end, title = function() return label("LOGISTICS_TITLE_BANK_CLOSED", "Bank closed") end }
@@ -2105,10 +1929,8 @@ function BBB:WarehouseRunPress(bar, opts)
     })
     call(press.stop, "Hide")
 
-    -- What the press will move, said where the host wants it: the bar's one-line
-    -- context note by default, or — for a host whose bar leaves that note too little
-    -- room (the bank dock, round-1 hunt LOGI-11) — the host's own block, handed the
-    -- resolver, or nil to clear it.
+    -- What the press will move, said where the host wants it: the bar's context note, or
+    -- the host's own block (the bank dock) handed the resolver, or nil to clear it.
     local function sayNote(resolver)
         if callable(opts.note) then
             pcall(opts.note, resolver)
@@ -2119,20 +1941,15 @@ function BBB:WarehouseRunPress(bar, opts)
         end
     end
 
-    -- A run that stood down on a STATE says so only while that state holds: a bank
-    -- open again, or combat over, is a list to press again, and its sentence would
-    -- otherwise stand under an armed press until the next run (round-1 hunt LOGI-05).
-    -- Every other ending keeps its sentence until the next run says another.
+    -- A run that stood down on a state (bank shut, combat) says so only while that state
+    -- holds; every other ending keeps its sentence until the next run.
     local function saidStillHolds(said, steps)
         if said == nil then return false end
         if said.reason == "house_closed" then
             return bankLegShut(#steps > 0 and steps or { { from = BAGS, to = BANK } })
         end
         if said.reason == "in_combat" then
-            local fn = _G.InCombatLockdown
-            if not callable(fn) then return true end
-            local ok, fighting = pcall(fn)
-            return not ok or fighting and true or false
+            return BBB.ActionKit.inCombat("closed")
         end
         return true
     end
@@ -2152,15 +1969,11 @@ function BBB:WarehouseRunPress(bar, opts)
         return false
     end
 
-    --- Paint the press for the list as it reads now: a run still working keeps its
-    --- press pending and offers Stop; an empty list offers nothing and says so; any
-    --- other list is armed with exactly the steps the player is looking at.
-    --- `paintOpts.bannerSaysBank`: the host's banner already tells the player to open
-    --- the bank, so a list waiting on it leaves the bar without a second sentence.
-    --- `paintOpts.listSaysEmpty`: the host's empty list says why nothing is listed, so
-    --- an empty list leaves the bar idle (a run's own ending still speaks).
+    --- Paint the press for the list as it reads now: a working run keeps it pending with
+    --- Stop; an empty list offers nothing; any other is armed with exactly the steps shown.
+    --- `paintOpts.bannerSaysBank` / `listSaysEmpty`: the host already says it, so the bar
+    --- stays quiet.
     function press:Paint(steps, paintOpts)
-        local bar = self.bar
         local button = self.button
         local state = owner:MoveRunState()
         local working = type(state) == "table"
@@ -2192,9 +2005,7 @@ function BBB:WarehouseRunPress(bar, opts)
             local said = self.said
             local because = said and said.because or nil
             if because == nil and type(paintOpts) == "table" and paintOpts.listSaysEmpty then
-                -- The host's empty list already says why there is nothing to press (the
-                -- bank dock's): the bar stays quiet rather than say it a second time
-                -- (round-1 hunt LOGI-17).
+                -- The host's empty list already says why; the bar stays quiet.
                 bar:SetState("idle")
                 return
             end
@@ -2216,9 +2027,8 @@ function BBB:WarehouseRunPress(bar, opts)
             return
         end
         self.reviewed = stepSignature(steps)
-        -- The arm itself gives the press back (its SetReason(nil)); a press it refused
-        -- (another surface holds the task) or a fight keeps greyed under its own
-        -- reason, which a SetUIEnabled(true) here used to overrule.
+        -- The arm gives the press back (its SetReason(nil)); a refused arm or a fight
+        -- keeps it greyed under its own reason.
         call(button, "SetContext", runContext(steps))
         sayNote(function() return runSummary(steps) end)
         local said = self.said
@@ -2233,16 +2043,11 @@ function BBB:WarehouseRunPress(bar, opts)
 end
 
 -- ── The bank's companion dock ───────────────────────────────────────────────
---
--- UI/AHDock.lua mounts this beside the bank window: the move list the rules want
--- right now, the one press that works through it, and the way to the Rules tab. It
--- shows no price: the values live on the Rules tab, where they can say their source.
+-- UI/AHDock.lua mounts this beside the bank window: the rules' move list, its one press
+-- and the way to the Rules tab. No price: the values live on the Rules tab.
 
--- Where the stack goes beside its name, and the count last, so a left-aligned word
+-- Item (icon and hover), both ends of the route, then the count, so a left-aligned word
 -- never sits against a right-aligned number.
--- The item with its icon and hover, and both ends of the route, as the window's Moves
--- tab lists them (logistics-12): a dock that said only where a stack went left the
--- player to work out where it came from.
 local DOCK_COLUMNS = {
     { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 100 },
     { key = "from", titleId = "FROM", width = 48, sample = function()
@@ -2308,9 +2113,8 @@ local function openRulesTab()
     end
 end
 
-local function buildDock(self, container)
+local function buildDock(owner, container)
     if not widgetsReady() or not callable(UI.ActionBar) then return false end
-    local owner = self
     local stack = UI.Stack(container, {
         gap = "sm",
         point = { { "TOPLEFT", container, "TOPLEFT", 0, 0 },
@@ -2321,9 +2125,8 @@ local function buildDock(self, container)
     local host = stack:Host()
     container.head = UI.TextBlock(host, { maxLines = 2, font = "body", color = "text.mid" })
     stack:Add(container.head, { measure = true })
-    -- The empty list says what the last paint found: moves waiting on a bank this
-    -- client cannot read yet, or bags and bank that already match the rules. No
-    -- title: the dock's own tab already says Warehouse (round-1 hunt LOGI-17).
+    -- The empty list says what the last paint found: moves waiting on an unreadable bank,
+    -- or bags and bank that already match. No title: the dock's tab says Warehouse.
     container.list = UI.List(host, {
         emptyState = { becauseResolver = function()
             if container.waitsOnBank then
@@ -2334,18 +2137,14 @@ local function buildDock(self, container)
     })
     container.provider = makeDockProvider()
     if container.list then stack:Add(container.list, { fill = true, min = 22 + 2 * 20 }) end
-    -- What Move all will move, on two lines of its own: the bar's context note is one
-    -- line beside a 150-unit press, which the German, Spanish, Portuguese and Russian
-    -- summaries run past (round-1 hunt LOGI-11).
+    -- What Move all will move, on two lines of its own: the bar's one-line note beside a
+    -- 150-unit press is too narrow for several translations.
     container.summary = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
     stack:Add(container.summary, { measure = true })
     container.bar = UI.ActionBar(host, { family = "move" })
     if container.bar then stack:Add(container.bar, { measure = true }) end
-    -- Edit rules beside Move all, on the bar's own row (logistics-12): on a foot row of
-    -- its own under the bar the dock's two presses read as two separate controls. It is
-    -- the bar's secondary, which sits against the primary on row 1 in the dock's 356
-    -- units (a quiet press there gives way to a context line this dock never shows, and
-    -- dropped to row 2). While a run works, its Stop takes the slot.
+    -- Edit rules sits in the bar's secondary slot beside Move all, so the two presses read
+    -- as one control row; a run's Stop takes the slot while it works.
     local editParent = container.bar and container.bar.slots and container.bar.slots.secondary
         or host
     container.edit = UI.Button(editParent, {
@@ -2360,11 +2159,8 @@ local function buildDock(self, container)
         end
     end
 
-    -- THE DOCK LISTS EXACTLY WHAT ITS PRESS RUNS: the rules' own moves, as run steps
-    -- (`WarehouseRunSteps("local")`), which the list shows, the press is painted with
-    -- and the click revalidates against. The window's Moves tab is where the plan's
-    -- moves are listed and run beside the rules'; a dock that showed the rules' list
-    -- while its press ran the merged one had the player confirm moves it never showed.
+    -- The dock lists exactly what its press runs (`WarehouseRunSteps("local")`); the
+    -- plan's moves are listed and run on the window's Moves tab.
     local function dockSteps()
         return (owner:WarehouseRunSteps("local"))
     end
@@ -2431,9 +2227,8 @@ local function buildDock(self, container)
                     container.bar:SetPrimary(container.press.button)
                 end
                 container.press:Paint(steps, { listSaysEmpty = true })
-                -- Nothing to move is no press to offer: a greyed gold Move all beside
-                -- "your bags and bank already match" read as a control that broke. The
-                -- press comes back with the first move to make.
+                -- Nothing to move offers no press (a greyed Move all beside "already
+                -- match" read as broken); it comes back with the first move.
                 if #steps == 0 and not (type(owner:MoveRunState()) == "table"
                     and owner:MoveRunState().status == "running") then
                     container.bar:SetPrimary(nil)

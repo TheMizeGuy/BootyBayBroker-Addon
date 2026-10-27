@@ -1,61 +1,21 @@
--- AHBuy.lua — the guided-buying core: the final live revalidation, the legacy
--- `PlaceAuctionBid` commit, and the observation window that decides what actually
--- happened.
+-- AHBuy.lua — the guided-buying core (spec 04 §9.4-9.8): the final live revalidation,
+-- the commit on each generation (legacy `PlaceAuctionBid`, the modern item and commodity
+-- lanes), the observation window that decides what happened, and the deferred
+-- confirmation from buyer invoices.
 --
--- ONE CLICK, ONE PURCHASE, AND THE TEN CHECKS BETWEEN THEM. Everything this file
--- does happens inside the OnClick handler of a button the PLAYER pressed: the
--- revalidation, the protected call, and the arming of the window that observes it.
--- No timer invokes a purchase, nothing is queued behind a confirmation, and a
--- refusal at any check STOPS — it never falls through to the next listing, never
--- substitutes a neighbouring row, and never retries.
---
--- ── WHY THE CHECKS ARE IN THIS ORDER AND WHY THEY STOP ──────────────────────
---
--- Spec 04 section 9.6's table is the contract, and its order is a claim about what
--- a player is told when several things are wrong at once: the CHEAPEST and most
--- specific fact first, so "your task list expired" beats "that listing moved"
--- beats "you cannot afford it". Every check answers a closed word from
--- `BBB.AH_BUY_REFUSALS`, and the first failure returns — which is what makes
--- "each check fails in isolation and stops" a property a test can measure by
--- counting the client reads that did NOT happen.
---
--- ── THE TWO HAZARDS THIS FILE EXISTS FOR ────────────────────────────────────
---
---   1. A LEGACY INDEX ADDRESSES A PAGE, NOT A MARKET. The client's browse frame
---      holds ONE page (matrix section 1.1; `Scanner.lua`'s `responsePending` records
---      that during
---      an outstanding query the frame still holds the PREVIOUS page). A four-page
---      walk leaves the frame on page 3, so buying a page-0 winner by its
---      page-relative index buys whatever page 3 happens to hold at that index —
---      and for identical stacks from one seller, common on Classic, the identity
---      tuple even MATCHES. So every row carries `{page, indexOnPage}`, this file
---      tracks which page the client was last asked for, and a winner on another
---      page is refused with an explicit "load page N" press rather than bought.
---      That is TSM's published failure mode, reproduced by our own paging, and it
---      is refused here rather than fallen back on.
---   2. THE LEGACY LANE PUBLISHES NO SUCCESS EVENT. Section 9.5's table has exactly
---      one in-window positive signal: a `PLAYER_MONEY` DECREASE equal to the
---      total, with no other money event inside the window. Anything else —
---      silence, a different delta, a second money event, somebody else's
---      `ADDON_ACTION_BLOCKED` — is `unknown`, which is the honest value for "the
---      client stopped knowing". `unknown` is not zero and it is not failure: it
---      leaves the attempt outstanding, the surface says "check your bags and
---      mail", and ES-SHOP-18's buyer-invoice matcher retires it later.
---
--- EVERY CLIENT CALL IS FEATURE-DETECTED AND CONTAINED. This file runs from a click
--- handler the client does not wrap, so an unprotected raise here reaches Blizzard's
--- own frame dispatch. Reads go through `pcall`; an absent API is an answer.
-local ADDON_NAME, BBB = ...
+-- One click, one purchase: everything happens inside the OnClick of a button the player
+-- pressed, and a refusal at any check stops (no fall-through to another listing, no
+-- substitution, no retry). A legacy index addresses a page, not a market, so a winner on
+-- another page is refused with a "load page N" press; the legacy lane has no success
+-- event, so its silence is `unknown`, never failure.
+local _, BBB = ...
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
---
--- Every one is `X or default` so a test can pin it and so a build that loads this
--- file twice keeps the first value (Constants.lua's stored-number rule).
+-- Each is `X or default`, so a test can pin it and a second load keeps the first value.
 
--- How long the outcome window stays open after the protected call (section 9.5's
--- table: 10 s on every lane). A window that closed sooner would read a slow
--- server as silence; one that stayed open longer would attribute the player's
--- NEXT purchase to this one.
+-- How long the outcome window stays open after the protected call (§9.5: 10 s on every
+-- lane): shorter reads a slow server as silence, longer attributes the next purchase to
+-- this one.
 BBB.AH_BUY_OBSERVE_SECONDS = BBB.AH_BUY_OBSERVE_SECONDS or 10
 
 -- How many unconfirmed attempts the store carries (section 9.8's `pending`, 200).
@@ -63,28 +23,16 @@ BBB.AH_BUY_OBSERVE_SECONDS = BBB.AH_BUY_OBSERVE_SECONDS or 10
 -- growing the saved file without limit.
 BBB.AH_BUY_PENDING_MAX = BBB.AH_BUY_PENDING_MAX or 200
 
--- How many task rows the session accumulator `progress` keeps (section 9.8's 500).
--- Every task revision the player ever bought against leaves one row and nothing else
--- removes it, so without this bound the saved file grows with every shopping day.
---
--- The oldest row goes first, but never a row the RESIDENT plan still carries:
--- dropping that one re-opens a completed task (`pruneProgress` says why). That rule
--- is what keeps the bound safe, and this number is what keeps the rule from holding
--- the store over it. A plan admits at most 200 action tasks (Bridge.lua's
--- MAX_WORKFLOW_ACTION_TASKS), and only a task with an admitted action block can be
--- bought, so the rows one plan's own purchases write always fit under 500 with room
--- left for the rows of the plans before it.
+-- How many task rows the session accumulator `progress` keeps (§9.8). The oldest goes
+-- first, never a row the resident plan still carries (`pruneProgress`); a plan admits at
+-- most 200 action tasks (WorkflowPlan.lua's MAX_WORKFLOW_ACTION_TASKS), so one plan's
+-- rows always fit under this bound.
 BBB.AH_BUY_PROGRESS_MAX = BBB.AH_BUY_PROGRESS_MAX or 500
 
--- How long an outstanding attempt stays matchable against a buyer invoice
--- (section 9.5a's `AHC_INVOICE_MATCH_WINDOW`, spelled in this file's own
--- namespace because `AHC_*` belongs to the coordinator).
---
--- FORTY-EIGHT HOURS, not the six v2 proposed. Blizzard delays auction proceeds by
--- AT LEAST an hour and a mail sits for thirty days (`Mail.lua`'s header), so a six-hour
--- window expires exactly the attempts a player who logs off after shopping would
--- have confirmed on their next session — and an expired attempt is a purchase the
--- ledger never books on the one generation that has no other evidence.
+-- How long an outstanding attempt stays matchable against a buyer invoice (§9.5a's
+-- `AHC_INVOICE_MATCH_WINDOW`, spelled in this file's namespace): 48 hours, because
+-- proceeds are delayed at least an hour and a player who logs off after shopping
+-- confirms on the next session.
 BBB.AH_BUY_INVOICE_MATCH_WINDOW = BBB.AH_BUY_INVOICE_MATCH_WINDOW or 48 * 60 * 60
 
 -- How long the lane remembers a buyer invoice it owns (`db.global.shopping.claims`):
@@ -196,15 +144,11 @@ local REFUSALS = {
     -- A number this file may not compute exactly, a request with no row, or a
     -- block whose cap this build cannot read.
     "client_error",
-    -- The LOCAL lane's own two (a line on the player's own shopping list, owner
-    -- 2026-09-25): the player edited or removed the line under the armed press, and a
-    -- line with no max price on it — nothing arms until they set one.
+    -- The local lane's own two (a line on the player's own shopping list): the line
+    -- edited or removed under the armed press, and a line with no max price on it.
     "list_changed", "cap_missing",
 }
 BBB.AH_BUY_REFUSALS = REFUSALS
-
-local REFUSAL_SET = {}
-for _, reason in ipairs(REFUSALS) do REFUSAL_SET[reason] = true end
 
 -- What the observation window can conclude. `unknown` is FIRST-CLASS, not a
 -- failure: on the legacy lane it is the EXPECTED outcome, which is why section
@@ -232,6 +176,8 @@ local IDENTITY_FIELDS = {
 BBB.AH_BUY_IDENTITY_FIELDS = IDENTITY_FIELDS
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
+
+local ActionKit = BBB.ActionKit
 
 local function callable(value)
     return type(value) == "function"
@@ -267,25 +213,12 @@ end
 
 -- ── Which page is in the client's list frame ────────────────────────────────
 --
--- TRACKED, because the client publishes no way to ASK. `GetNumAuctionItems`
--- answers a batch and a total and says nothing about which page produced them, so
--- the only honest source is the page our own side last requested — and a
--- post-hook on `QueryAuctionItems` sees every one of them, ours and the crawl's
--- and any other addon's alike (`BBB:InitScanner` installs the same hook for the
--- same reason).
---
--- CONSERVATIVE BY CONSTRUCTION. The hook fires when the query is ISSUED, and the
--- live client leaves the previous page in the frame until the server answers — so
--- between the two this file believes the frame holds the NEW page while it still
--- holds the old one. That direction refuses a buy that would have been fine; the
--- other direction buys a row that is not there any more, which is the whole
--- hazard.
---
--- Installed at FILE LOAD under `type(_G.QueryAuctionItems) == "function"` inside a
--- `pcall`: hooking an absent global RAISES, and Retail is exactly that client
--- (`QueryAuctionItems` gone since 8.3.0, matrix section 1.3). No hook means no
--- legacy lane at all, and `pageTracked` says so rather than the check quietly
--- passing.
+-- Tracked, because the client publishes no way to ask: a post-hook on
+-- `QueryAuctionItems` sees every page request (ours, the crawl's, other addons'), as
+-- `BBB:InitScanner`'s does. Conservative: the hook fires when a query is issued while the
+-- frame keeps the previous page until the server answers, which refuses a buy rather than
+-- buying a row that is gone. Installed at file load only where the global exists (hooking
+-- an absent one raises; Retail has none), and `pageTracked` says whether it is.
 local loadedPage = nil
 local pageTracked = false
 
@@ -305,21 +238,11 @@ do
     end
 end
 
--- Which page the client's browse frame is holding, or nil where this build
--- cannot know. Published for the surface's "load page N" affordance and for
--- `/bbb verify`. Answers that page, and the TRACKED flag — whether a hook is
--- watching at all, which is what tells an absent page from an unwatched one.
-function BBB:AHBuyLoadedPage()
-    return loadedPage, pageTracked
-end
-
 -- ── The account's own listings (check 6b) ───────────────────────────────────
 --
--- READ LOCALLY AND NEVER GATED ON THE CHARACTERS LANE'S CONSENT: this is a
--- decision about a row already on the player's screen, not a capture. The client
--- refuses a bid on your own auction with no documented success or failure event,
--- so an own row that reached the buy path would close its window at `unknown` — a
--- money-adjacent record for an action that never started.
+-- Read locally and never gated on the characters lane's consent: a decision about a row
+-- on the player's screen, not a capture. The client refuses a bid on your own auction
+-- with no event, so an own row would close its window at `unknown`.
 local function ownNames(self)
     local names = {}
     local player = BBB:GetPlayerName()
@@ -355,11 +278,8 @@ end
 
 -- ── The addressed re-read (check 5), per generation ─────────────────────────
 --
--- ONE READ, ONE INDEX, AND THE COUNT IS PUBLISHED. "No neighbouring index is
--- read after a mismatch" is a property of this function plus the caller's
--- stop-on-first-failure discipline, and the counter is what makes it measurable
--- rather than a sentence: a substitution path would have to read index i+1, and
--- the count would say so.
+-- One read, one index, and the count is published: a substitution path would read index
+-- i+1, and the count would say so.
 local rowReads = 0
 
 -- GetAuctionItemInfo's 18 returns, by position. Transcribed once here because the
@@ -398,11 +318,9 @@ end
 
 -- ── The modern re-read, and the two lanes behind it ─────────────────────────
 --
--- ONE PORT, TWO LANES. The modern house sells stackable goods through a
--- commodity fill and everything else as an addressed auction, and the client
--- decides which. The re-read is per lane because the client's own result getters
--- are, and everything ABOVE it — the ten checks, the diff, the receipts — stays
--- one ladder.
+-- The modern house sells stackable goods through a commodity fill and everything else as
+-- an addressed auction, and the client decides which. The re-read is per lane; every
+-- check above it is one ladder.
 
 local function modernNamespace()
     local ns = _G.C_AuctionHouse
@@ -425,14 +343,9 @@ local function modernItemKey(itemId)
     return { itemID = id }
 end
 
--- Whether the client itself says this item is a commodity, or nil where it has no
--- answer. Read off `GetItemKeyInfo`'s own `isCommodity` (non-nilable in the
--- generated documentation on every modern branch), because the other reader,
--- `GetItemCommodityStatus`, takes an `ItemLocation` — a bag slot the player holds —
--- and an item on a shopping list is by construction one they do not: handed a key
--- it raises. A struct the client has not resolved yet (nil), or one that does not
--- state the field, is nil here, not "item" — a guess in either direction picks a
--- client call.
+-- Whether the client says this item is a commodity (`GetItemKeyInfo`'s `isCommodity`),
+-- or nil where it has no answer. `GetItemCommodityStatus` takes a bag slot and raises on
+-- a key; an unresolved struct is nil, not "item", since a guess picks a client call.
 local function clientCommodityVerdict(itemId)
     local ns = modernNamespace()
     if not ns or not callable(ns.GetItemKeyInfo) then return nil end
@@ -533,34 +446,18 @@ end
 BBB.AH_BUY_READERS = BBB.AH_BUY_READERS
     or { legacy = readLegacyAddressedRow, modern = readModernAddressedRow }
 
---- How many addressed row reads this session has performed. Published so "no
---- neighbouring index is read" is a number rather than a promise.
-function BBB:AHBuyRowReads()
-    return rowReads
-end
-
 -- ── The commodity quantity solve (section 9.4a) ─────────────────────────────
 --
--- WHERE THE PER-UNIT CAP ACTUALLY BINDS. `StartCommoditiesPurchase(itemID, N)`
--- buys the server's cheapest N units swept across listings at a blended total, so
--- comparing only `total <= cap * N` passes whenever cheap units drag the mean
--- under the cap — 150 units at 0.5g plus 50 at 5g against a 2g cap is a quarter
--- of the order bought at 2.5x the number the player configured. So N is solved
--- from the units that are INDIVIDUALLY at or under the cap, and the marginal unit
--- price is carried out for the confirm-time check.
---
--- OWNER UNITS ARE EXCLUDED from `eligible`, because the server will not sell the
--- player their own stock: counting them solves N over quantity that cannot fill,
--- and the fill then comes from rows above the cap or falls short.
+-- `StartCommoditiesPurchase(itemID, N)` buys the server's cheapest N units at a blended
+-- total, so `total <= cap * N` passes whenever cheap units drag the mean under the cap.
+-- N is solved from the units individually at or under the cap, with the marginal unit
+-- price carried out for the confirm-time check. The player's own units are excluded
+-- from `eligible`: the server will not sell them.
+-- How many commodity result rows the quantity solve has read this session
+-- (`AHBuyState().eligibleReads`). Counted apart from the addressed re-reads: a fill is
+-- arithmetic over the whole response, and folding it into `rowReads` would make "exactly
+-- one index was read" unmeasurable on the lane that still owes it.
 local eligibleReads = 0
-
---- How many commodity result rows the quantity solve has read this session.
---- Counted apart from the addressed re-reads: a fill is arithmetic over the whole
---- response, and folding it into `AHBuyRowReads` would make "exactly one index was
---- read" unmeasurable on the lane that still owes it.
-function BBB:AHBuyEligibleReads()
-    return eligibleReads
-end
 
 local function solveCommodityFill(self, itemId, capCopper, remaining, frozen)
     local ns = modernNamespace()
@@ -708,18 +605,10 @@ local function progressStamp(row)
     return at
 end
 
--- ONE TASK, ONE RUNNING TOTAL, WHICHEVER REVISION BOOKED IT. The site mints a buy
--- task per list line and item (`generated_key`), so a task uid never names another
--- item, and it keeps the task's progress across a revision bump. This store is keyed
--- by revision all the same, so a bump before the /reload that uploads a purchase's
--- receipt (which the site then files as superseded) left the new revision's row empty
--- and the plan at the site's 0: read at the new revision alone, the units this client
--- had already bought were offered, and bought, again. So a task's session progress is
--- the highest total any of its rows holds.
---
--- Read on every list refill for every task, so the walk is made once per change of
--- the store rather than per question: `bookProgress` is the only writer and counts
--- each write in `writes`, and a store replaced outright is a different table.
+-- One task, one running total, whichever revision booked it: the site mints a buy task
+-- per list line and item and keeps its progress across a revision bump, so a task's
+-- session progress is the highest total any of its rows holds. Walked once per change of
+-- the store: `bookProgress` is the only writer and counts each write in `writes`.
 local progressTotals = { rows = nil, writes = 0, seen = -1, byUid = nil }
 
 -- `{ [taskUid] = { qty, key } }`: each task's highest row and the key it sits under,
@@ -763,21 +652,11 @@ local function residentProgressKeys(self, rows)
     return keys
 end
 
--- Hold `progress` to AH_BUY_PROGRESS_MAX rows, oldest `at` first (an undatable row
--- before every dated one, a tie broken by key so one store always loses the same
--- rows), and never:
---   * `keep`, the row the caller just wrote;
---   * a row a task the resident plan still carries reads: its own revision's, and
---     the one holding its highest total. `AHBuyRemaining` reads the larger of the
---     plan's progress and that total, and the plan's figure is constant for the
---     session — so dropping that row would let a completed task be bought again,
---     the reload hole this store exists to close. A lower row of the same task, at
---     any revision, says nothing the kept one does not. The resident rows can hold
---     the store over a bound set below their count; the plan's own task ceilings
---     (Bridge.lua) bound that overrun, and the shipped bound sits above the one
---     that counts (see AH_BUY_PROGRESS_MAX).
--- A caller that cannot read the plan drops nothing: it cannot tell which rows are
--- safe to drop, and the next write that can read one trims the store back.
+-- Hold `progress` to AH_BUY_PROGRESS_MAX rows, oldest `at` first (an undated row before
+-- every dated one, ties by key), never dropping `keep` or a row a resident task reads (its
+-- own revision's, and the one holding its highest total): dropping that would let a
+-- completed task be bought again. The plan's own task ceilings bound the overrun that
+-- resident rows can cause. A caller that cannot read the plan drops nothing.
 local function pruneProgress(self, rows, keep)
     -- Through StoredBound, the form every ceiling in this addon takes: `tonumber(x)
     -- or 500` hands a NaN or an infinity back, and against either the walk below
@@ -823,28 +702,12 @@ function BBB:AHBuySessionProgress(taskUid, revision)
     return qty
 end
 
--- The quantity still wanted: `requestedQty − max(plan progress, session
--- progress)`.
---
--- THE `max` IS THE FIX FOR THE RELOAD HOLE. The plan chunk reaches the game only
--- after a `/reload`, so `plan.progress.qty` is a CONSTANT for the whole session:
--- reading it alone would let a player complete a 200-unit task and complete it
--- again, repeatedly, passing all ten checks each time.
---
--- `local.stockOffset` is NOT part of this, in these words, because the press
--- that writes it ("reduce remaining to N") is a DISPLAY affordance: folding it in
--- would let a player with the items already banked emit a completion for a task
--- on which no purchase occurred, and the server reads a completion with no
--- preceding result event as exact delivery.
---
--- `task` is a record from `BBB:WorkflowTasks()`; the answer is the remaining
--- quantity, and nil where the task declares none.
---
--- `action`, where the caller holds the task's validated block, is the FAIL-CLOSED
--- half: a task that declares no quantity is bounded by the block's own `qty` rather
--- than by nothing. Unbounded, the commodity solve took every eligible unit on the
--- house as the quantity to buy, and the addressed lanes bought stack after stack
--- with no remainder ever reaching zero.
+-- The quantity still wanted: `requestedQty − max(plan progress, session progress)`. The
+-- `max` closes the reload hole: the plan chunk is constant for the session, so reading it
+-- alone would let a completed task be bought again. `local.stockOffset` is not part of
+-- it: it is a display affordance, and folding it in would let a player emit a completion
+-- for a task on which no purchase occurred. `action`, where held, is the fail-closed bound
+-- for a task that declares no quantity. Nil where the task declares none.
 function BBB:AHBuyRemaining(task, action)
     if type(task) ~= "table" then return nil end
     local requested = tonumber(task.requestedQty)
@@ -867,18 +730,10 @@ end
 
 -- ── Sentences ───────────────────────────────────────────────────────────────
 --
--- Resolved at CALL time, one home each: `Locales\enUS.lua` loads after this file,
--- so a label captured at module load is nil for the whole session.
+-- Resolved at call time, one home each: `Locales\enUS.lua` loads after this file.
 
--- The player-facing sentence for a refusal, or nil for a token outside the set.
--- Nil rather than the token: a surface that rendered `cap_exceeded` is a surface
--- nobody proof-read, and one that renders nothing is a test failure.
---
--- `reason` is a member of `BBB.AH_BUY_REFUSALS` and `detail` the third answer of
--- `BBB:AHBuyRevalidate`.
---
--- A copper figure as the coin text every money surface shows, or nil for a value
--- the shared formatter refuses (so the sentence without numbers is used instead).
+-- A copper figure as the coin text every money surface shows, or nil for a value the
+-- shared formatter refuses (the sentence without numbers is used instead).
 local function moneyText(self, copper)
     if callable(self.FormatMoneyIcons) then
         local ok, text = pcall(self.FormatMoneyIcons, self, copper)
@@ -891,6 +746,9 @@ local function moneyText(self, copper)
     return nil
 end
 
+-- The player-facing sentence for a refusal (a `BBB.AH_BUY_REFUSALS` member, with
+-- `detail` the third answer of `BBB:AHBuyRevalidate`), or nil for a token outside the
+-- set: a rendered token is a typo, and nothing rendered fails a test.
 function BBB:AHBuyRefusalText(reason, detail)
     if reason == "plan_stale" then
         return BBB.LocaleLabel("AH_BUY_PLAN_STALE",
@@ -1100,14 +958,6 @@ function BBB:AHBuyFailureText(failure)
     return nil
 end
 
---- The caption of render state (d)'s one affordance. It is deliberately NOT a
---- Buy button: re-arming normally lets the player buy again something they may
---- already have bought, and disarming permanently strands a genuinely failed one.
-function BBB:AHBuyTryAgainText()
-    return BBB.LocaleLabel("AH_BUY_TRY_AGAIN",
-        "I checked my bags and mail — try again")
-end
-
 -- How many bytes of a stored character name the sentence below renders. Room for a
 -- WoW Forever name, which is a first and a last name; anything longer came from a
 -- hand-edited saved file.
@@ -1133,18 +983,10 @@ end
 
 -- ── The registry entry ──────────────────────────────────────────────────────
 --
--- REGISTERED LAZILY, on the first question anybody asks this lane, and that is a
--- deliberate reading of `Actions.lua`'s own contract rather than a convenience.
--- The registry is per-session state: `test_action_adapter_contract.lua` pins that
--- NOTHING is registered at file load, because a registry that was a shipped
--- constant would answer `available` for an adapter whose file this client no
--- longer loads. So the lane registers itself the first time it is asked anything,
--- which is also the first moment its answer could matter.
---
--- The eight fields are the registry's contract. `prepare`, `arm`, `commit` and
--- `observe` are thin: this file's own entry points carry the ten checks and the
--- window, and the registry's job is that gate 3 of the plan choke can see a
--- family that exists here.
+-- Registered lazily, on the first question asked of this lane: the registry is
+-- per-session state, and an entry registered at load would answer `available` for an
+-- adapter whose file this client no longer loads. The entry is thin: this file's own
+-- entry points carry the ten checks and the window.
 local registered = false
 
 local function describeBuy()
@@ -1236,15 +1078,7 @@ local READY_REFUSALS = {
     unsupported_client = "unsupported_client",
 }
 
-local function taskRecord(self, uid)
-    if not callable(self.WorkflowTasks) then return nil end
-    local ok, tasks = guarded(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return nil end
-    for _, task in ipairs(tasks) do
-        if task.taskUid == uid then return task end
-    end
-    return nil
-end
+local taskRecord = ActionKit.taskRecord
 
 -- The legend entry a money leaf's `source` names. The legend is 0-based on the
 -- wire and 1-based in the table, exactly as `Bridge.lua`'s own validator reads it,
@@ -1284,18 +1118,11 @@ end
 -- The two lanes' own checks and the shared half, defined below the entry point.
 local planInputs, localInputs, sharedChecks
 
--- The final live revalidation: section 9.6's ten checks, in its order, first
--- failure wins and STOPS.
---
--- Reads only. Nothing here writes to the store, emits a receipt or touches a
--- protected call, so a surface may run it to decide whether to arm a button and
--- `BBB:AHBuyConfirm` runs it AGAIN inside the click handler — which is the whole
--- point of a *final* revalidation.
---
--- The `request` is `{ taskUid, row, taskRevision?, overDeliveryAck?, capStaleAck?,
--- armGeneration? }`. The answer is the prepared record — everything the commit
--- needs and nothing it does not — or the refusal, a member of
--- `BBB.AH_BUY_REFUSALS`, with the diff or the affordance's own numbers beside it.
+-- The final live revalidation: §9.6's ten checks in its order (the cheapest and most
+-- specific fact first), first failure wins and stops. Reads only; `BBB:AHBuyConfirm`
+-- runs it again inside the click. `request` is `{ taskUid, row, taskRevision?,
+-- overDeliveryAck?, capStaleAck?, armGeneration? }`; answers the prepared record, or a
+-- `BBB.AH_BUY_REFUSALS` member with the diff or the affordance's own numbers.
 function BBB:AHBuyRevalidate(request)
     ensureRegistered(self)
     if type(request) ~= "table" then return nil, "client_error" end
@@ -1315,16 +1142,11 @@ end
 
 -- ── The PLAN lane's checks 1-4 ──────────────────────────────────────────────
 --
--- Split out of `AHBuyRevalidate` when the local lane landed. Unchanged in order and
--- in words: the plan is readable, the row was not recompiled, the scope and the
--- assigned character are this client's, and the plan choke hands out the block.
+-- The plan is readable, the row was not recompiled, the scope and the assigned character
+-- are this client's, and the plan choke hands out the block.
 planInputs = function(self, request, uid)
     -- Check 1. The plan is readable, unexpired and clocked.
-    if not callable(self.WorkflowPlanState) then return nil, "plan_stale" end
-    local okState, state = guarded(self.WorkflowPlanState, self)
-    if not okState or type(state) ~= "table" or state.status ~= "active" then
-        return nil, "plan_stale"
-    end
+    if ActionKit.planState(self) == nil then return nil, "plan_stale" end
     local task = taskRecord(self, uid)
     if not task then return nil, "plan_stale" end
 
@@ -1335,7 +1157,7 @@ planInputs = function(self, request, uid)
             { field = "revision", was = request.taskRevision, now = task.revision }
     end
 
-    -- Check 3. The task's scope against this client, through Bridge's
+    -- Check 3. The task's scope against this client, through WorkflowPlan.lua's
     -- `MatchesWorkflowScope`: the predicate the choke's gate 4 asks, so the two
     -- gates read every scope kind the same way — a realm-faction key in its three
     -- readings (market key, data key, the site's display spelling), a character key
@@ -1424,41 +1246,28 @@ planInputs = function(self, request, uid)
         return nil, "nothing_remaining", { remaining = 0 }
     end
 
+    local stamps = self:WorkflowReceiptStamps(uid, task.revision) or {}
     return {
         lane = "plan",
         task = task,
         action = action,
         family = family,
         taskRevision = task.revision,
-        planSequence = state.planSequence,
-        deviceRef = state.deviceRef,
+        planSequence = stamps.planSequence,
+        deviceRef = stamps.deviceRef,
         remaining = remaining,
     }
 end
 
 -- ── The LOCAL lane's checks L1-L3 ───────────────────────────────────────────
 --
--- A line on the player's OWN shopping list (ShoppingLists.lua; owner 2026-09-25,
--- "shopping lists should also be buildable in game"). No plan is read here, and that
--- is the point rather than an omission: this lane buys with the website unreachable,
--- the helper never installed, task sync off and no `/reload` since the last sync.
---
--- WHAT REPLACES CHECKS 1-4, one for one, and nothing is dropped that is not about a
--- plan:
---   L1  the line still exists and is the revision the player was shown (the plan's
---       checks 1-2: a line edited or removed under an armed press STOPS and shows
---       which field moved, `list_changed`);
---   L3  the line carries the player's own max price (a local line with none arms
---       nothing: `cap_missing`), and something is still wanted on it;
---   L2  every gate of the plan choke that is not ABOUT the plan, through
---       `BBB:LocalActionTask` — combat, the settled house generation, the family's
---       kill switch, the capability probe, the house open, the block's own shape
---       under the money ceiling. Checks 3 and 3b have no counterpart: the line was
---       built on this account and is bought on the character at the house.
---
--- The cap it hands on is the FIXED copper figure the player saved on the line. Never
--- a market read: the purchase gate is always the number the player set and saw,
--- and this file reads no price at all (tests/support/price_fence.lua).
+-- A line on the player's own shopping list (ShoppingLists.lua). No plan is read: this
+-- lane buys with the website unreachable and task sync off. Checks 1-4 become:
+--   L1  the line still exists at the revision shown (else `list_changed`, naming the field);
+--   L3  it carries the player's own max price (else `cap_missing`) and still wants some;
+--   L2  every plan-choke gate not about the plan, through `BBB:LocalActionTask`.
+-- The cap handed on is the fixed copper figure the player saved on the line, never a
+-- market read: this file reads no price (tests/support/price_fence.lua).
 local function localBuyBlock(self, line, listName)
     local stamp = tonumber(line.capSetAt)
     if not stamp or stamp <= 0 then
@@ -1547,15 +1356,11 @@ sharedChecks = function(self, request, uid, row, inputs)
         return nil, "adapter_unsupported", { field = "mode", was = action.mode }
     end
 
-    -- Check 4a. The item the TASK names, read off its own key rather than trusted to
-    -- the search that ranked the row. A random-suffix key names ONE variant, and no
-    -- read this lane makes can tell the variants of an id apart (the legacy row read
-    -- has no suffix return; an id-only modern key addresses them all), so that task
-    -- is refused here whatever row it is handed, in the search's own word — and so
-    -- is an id the search refuses as a variant container, a caged pet, and a block
-    -- whose own `variant` names one beside an unsuffixed key. The row must also be
-    -- the task's own item: a row ranked for another task re-reads as itself and
-    -- matches its own identity tuple, which check 6 cannot see past.
+    -- Check 4a. The item the task names, read off its own key rather than trusted to the
+    -- search. No read this lane makes tells the variants of an id apart, so a suffixed
+    -- key, a variant-container id, a caged pet, or a block naming a variant beside an
+    -- unsuffixed key is refused here in the search's own word. The row must also be the
+    -- task's own item, which check 6's tuple cannot see past.
     local taskItemId, taskSuffix = parseItemKey(action.itemKey)
     if taskItemId == nil then
         return nil, "client_error", { field = "itemKey", now = action.itemKey }
@@ -1591,20 +1396,10 @@ sharedChecks = function(self, request, uid, row, inputs)
         return nil, "wrong_generation"
     end
 
-    -- Check 4c. The evidence queue can still take this purchase's rows. Section
-    -- 9.7's all-protected case: at the declared cap with nothing droppable left,
-    -- the next money row would be refused, and a purchase whose result cannot be
-    -- recorded is one the site will never learn about. Refusing to ARM is the only
-    -- branch that neither drops money evidence nor grows the file without bound,
-    -- and it is a pre-attempt stop, so it writes nothing itself.
-    --
-    -- Only for a lane that may write to the queue: with the tasks grant revoked no
-    -- receipt is written at all, and a queue an earlier session left full is
-    -- nothing to refuse a purchase for. Asked here as well as inside the capacity
-    -- predicate, so neither reading alone decides it.
-    --
-    -- PLAN ONLY: a line on the player's own list writes no task-lane receipt at all
-    -- (there is no task), so a full queue is nothing to refuse it for.
+    -- Check 4c. The evidence queue can still take this purchase's rows (§9.7's
+    -- all-protected case): refusing to arm neither drops money evidence nor grows the
+    -- file, and writes nothing. Only for a lane that writes receipts: a plan row with
+    -- the tasks grant held (a revoked grant writes none, and a local line has no task).
     local okSync, syncAllowed = guarded(self.TaskSyncAllowed, self)
     local writesReceipts = isPlan and not (okSync and syncAllowed == false)
     if writesReceipts and callable(self.WorkflowReceiptCapacity) then
@@ -1644,26 +1439,16 @@ sharedChecks = function(self, request, uid, row, inputs)
         if rowPage == nil then
             return nil, "wrong_page", { page = 0, loaded = loadedPage }
         end
-        -- NO TRACKER, NO LEGACY LANE. `loadedPage` moves only through the post-hook
-        -- above, so on a build where the install did not take it stays nil for the
-        -- session and the comparison below would pass every row on every page. This
-        -- refusal is what makes the tracker's own header true ("No hook means no
-        -- legacy lane at all, and `pageTracked` says so rather than the check
-        -- quietly passing"): hazard 1 is that identical stacks from one seller
-        -- match the identity tuple field for field, so check 6 does not catch an
-        -- index that addressed the wrong page.
+        -- No tracker, no legacy lane: `loadedPage` moves only through the post-hook, so
+        -- without it every row would pass the page check, and identical stacks match
+        -- the identity tuple field for field.
         if not pageTracked then
             return nil, "wrong_page", { page = rowPage, loaded = nil, tracked = false }
         end
-        -- INSTALLED AND NEVER FIRED, which is the same fail-open one state later:
-        -- the hook moves `loadedPage` when a query is ISSUED, so until the first
-        -- one it is nil while the frame may hold any page at all — a `/reload` in
-        -- front of an open auction house leaves the client showing what it was
-        -- showing and this file's tracker starting again from nothing. Whether the
-        -- client keeps that list across the reload does not have to be settled to
-        -- decide this: the only safe answer to "which page is loaded" is the one
-        -- the hook saw, and it has seen none. Refusing here costs a search the
-        -- player was about to run anyway, and the search is what fires the hook.
+        -- Installed and never fired is the same state: until the first query the frame
+        -- may hold any page (a /reload at an open house), and the only safe answer is
+        -- the one the hook saw. The refusal costs a search the player was about to run,
+        -- and that search fires the hook.
         if loadedPage == nil then
             return nil, "wrong_page", { page = rowPage, loaded = nil, tracked = true }
         end
@@ -1739,12 +1524,9 @@ sharedChecks = function(self, request, uid, row, inputs)
         total = solved.totalCopper
     end
 
-    -- Check 7. Quantity against the REMAINDER, and it is a confirmation rather
-    -- than a refusal (committed rule D24: over-delivery is recorded, never refused
-    -- and never clamped). A legacy stack is indivisible, so refusing here would
-    -- leave a task for 10 units facing only 20-stacks permanently unfulfillable
-    -- with no failure state at all. A commodity fill is divisible, so its N never
-    -- exceeds the remainder and this never fires on that lane.
+    -- Check 7. Quantity against the remainder, as a confirmation rather than a refusal:
+    -- over-delivery is recorded, never refused or clamped, since a legacy stack is
+    -- indivisible. A commodity fill's N never exceeds the remainder.
     local overDelivery = false
     if remaining ~= nil and count > remaining then
         overDelivery = true
@@ -1814,16 +1596,10 @@ sharedChecks = function(self, request, uid, row, inputs)
             { field = "money", was = total, now = okMoney and money or nil }
     end
 
-    -- Check 10. Copper-precision legality on the addressed modern lane, where the
-    -- addon passes the amount. A commodity total is the SERVER's own figure and no
-    -- price crosses the call at all, so the documented silent rounding cannot
-    -- reach it.
-    --
-    -- The grain on a client without copper values is the SILVER, not the gold:
-    -- Blizzard's own money input hides only the copper field there, its price
-    -- sanitiser rounds to `COPPER_PER_SILVER`, and the silent failure is a non-zero
-    -- copper digit. `BBB.COPPER_PER_SILVER` is the post lane's grain too (declared in
-    -- AHPost.lua), read at call time so one value decides both.
+    -- Check 10. Copper-precision legality on the addressed modern lane, where the addon
+    -- passes the amount (a commodity total is the server's own). Without copper values
+    -- the grain is the silver: Blizzard's price sanitiser rounds to `COPPER_PER_SILVER`,
+    -- the post lane's grain, read at call time.
     local grain = math.max(1, math.floor(tonumber(BBB.COPPER_PER_SILVER) or 100))
     if generation == "modern" and not commodity and not supportsCopperValues()
         and (total % grain) ~= 0 then
@@ -1889,7 +1665,9 @@ local attempt = nil          -- the outstanding attempt, or nil
 local lastOutcome = nil      -- what the last closed window concluded
 local observeFrame = nil
 local observeArmed = nil     -- the events this frame currently holds, or nil
-local buyCalls = 0
+local buyCalls = 0           -- money calls issued, across all three lanes
+-- Commodity purchases OPENED (stage one), counted apart from the money calls: the two
+-- stages are two clicks, and a commodity run adds one to each.
 local startCalls = 0
 -- A per-session ordinal in every attempt key: the server clock is floored to the
 -- second, and two attempts on one task inside one second would otherwise share the
@@ -1953,16 +1731,10 @@ local function disarmObserver()
     observeArmed = nil
 end
 
--- ARMED ONLY WHILE AN ATTEMPT IS OUTSTANDING, on a PRIVATE UNNAMED frame.
--- `Gold.lua` already consumes `PLAYER_MONEY` through the shared fan-out, and
--- AceEvent binds ONE callback per (addon, event) — so a fan-out registration here
--- would silently replace whichever module registered first, and the failure would
--- be the gold lane going quiet rather than anything visible on this one.
---
--- The lanes differ ONLY in which events they listen to. A client that publishes an
--- explicit success or failure has told us what happened, so that attempt settles
--- on the event rather than at the deadline; the legacy lane has no such event and
--- its window runs to the end.
+-- Armed only while an attempt is outstanding, on a private unnamed frame: AceEvent binds
+-- one callback per (addon, event), so a fan-out registration would replace Gold.lua's
+-- `PLAYER_MONEY`. A lane with an explicit success or failure event settles on it; the
+-- legacy lane has none and runs to the deadline.
 local function armObserver(self, events)
     if not observeFrame then
         if not callable(_G.CreateFrame) then return end
@@ -2034,15 +1806,10 @@ local function observationPlan(prepared)
     return watch, confirm, fail
 end
 
-local function receipt(self, event, details)
-    if not callable(self.StoreWorkflowReceipt) then return false end
-    local ok, stored = pcall(self.StoreWorkflowReceipt, self, event, details)
-    return ok and stored == true
-end
+local receipt = ActionKit.receipt
 
--- Record an attempt whose window closed at `unknown`, so section 9.6's render
--- state (d) has the attempt's own facts to show and ES-SHOP-18's invoice matcher
--- has something to match against. Bounded, oldest first.
+-- Record an attempt whose window closed at `unknown`, for §9.6 state (d) and the
+-- invoice matcher. Bounded, oldest first.
 local function rememberPending(self, row)
     local rows = pendingTable(self)
     if not rows then return end
@@ -2053,24 +1820,11 @@ local function rememberPending(self, row)
     rows[#rows + 1] = row
 end
 
--- Book `count` more units against a PLAN task and answer its new running total, and
--- the total it stood at before them.
---
--- THE TOTAL STARTS FROM WHAT ALREADY COUNTS: the larger of the resident plan's own
--- figure for the task and this store's, the same maximum `BBB:AHBuyRemaining` reads
--- — so a purchase on top of units the plan already says were bought (another
--- device's, or this one's before a reload) adds to them rather than restarting from
--- this session's zero. Both are the TASK's, whatever revision the purchase names:
--- the site keeps a task's progress across a revision bump and this store answers
--- with the task's highest row, so an invoice that confirms an attempt made at an
--- older revision adds to the units bought since as well.
---
--- AND THE TOTAL IS WHAT A RECEIPT REPORTS. The server keeps the HIGHEST progress it
--- is told (spec 02, Wave 3 D16; the backend's `ADVANCE_TASK_PROGRESS_SQL` is
--- `GREATEST(stored, reported)`), so a task bought as two stacks of twenty that
--- reported 20 and 20 stayed at 20 of 40 on the site, in every later plan's progress,
--- and in the remainder any device without this row then offered again. AHPost.lua
--- and VendorAdapter.lua report their running totals for the same reason.
+-- Book `count` more units against a plan task and answer its new running total and the
+-- total before. The total starts from the larger of the plan's figure and this store's
+-- (`BBB:AHBuyRemaining`'s maximum), at the task's highest row whatever revision the
+-- purchase names. It is what a receipt reports: the server keeps the highest progress it
+-- is told (`GREATEST(stored, reported)`), so a per-purchase count would understate it.
 local function bookProgress(self, taskUid, revision, count)
     local key = progressKey(taskUid, revision)
     local rows = progressTable(self)
@@ -2106,15 +1860,10 @@ local function completeIfReached(self, row, requested, total, before)
     })
 end
 
--- Close the outstanding attempt's window and record what happened.
---
--- Called by the window's own deadline, and published so a surface (and a test)
--- can settle without waiting. Idempotent: a settled attempt settles once. Answers
--- the outcome word it recorded, or nil where there was nothing outstanding.
-function BBB:AHBuySettle()
-    return settleAttempt(self)
-end
-
+-- Close the outstanding attempt's window and record what happened: on the window's own
+-- deadline, the client's success or failure event, or a refusal at the call site.
+-- Idempotent: a settled attempt settles once. Answers the outcome word it recorded, or
+-- nil where there was nothing outstanding.
 settleAttempt = function(self)
     local row = attempt
     if not row or row.done then return lastOutcome and lastOutcome.outcome or nil end
@@ -2179,11 +1928,9 @@ settleAttempt = function(self)
             receipt(self, "action_result_observed", details)
             completeIfReached(self, row, row.requestedQty, total, before)
         end
-        -- The ledger evidence, on the `ledger` lane and through its own admission
-        -- gate, independently of the receipt above (ruling D-B.2). The client
-        -- confirmed this purchase in its window, so this is where it is booked: a
-        -- confirmed purchase used to reach the ledger only through its buyer
-        -- invoice, which arrives hours later and is read only at a mailbox.
+        -- The ledger evidence, on the `ledger` lane through its own admission gate,
+        -- independently of the receipt above: the client confirmed this purchase in its
+        -- window, so it is booked here rather than hours later from its invoice.
         local total, count = tonumber(row.totalCopper), tonumber(row.count)
         if callable(self.RecordLedgerObservation) and total and count then
             pcall(self.RecordLedgerObservation, self, "purchase_observed", {
@@ -2196,16 +1943,9 @@ settleAttempt = function(self)
                 unitCopper = (count > 0 and total % count == 0) and (total / count) or nil,
             })
         end
-        -- Every lane sends a buyer invoice afterwards, and that invoice is this
-        -- purchase — already booked. Remembered, so neither this lane's sweep nor the
-        -- mail lane books it a second time. The commodity lane INCLUDED: it used to be
-        -- skipped on the belief that a commodity purchase mails no invoice, but the
-        -- owner's WoW Forever mailbox (2026-09-25) holds "Auction won" invoices for
-        -- stackable purchases (two Light Leather, three Coarse Thread), and
-        -- Blizzard's live and forever MailFrame.lua both render a buyer invoice for a
-        -- commodity purchase (`commerceAuction`, and "multiple sellers" where the
-        -- fill swept several). Skipped, the mail lane booked every such invoice beside
-        -- this row.
+        -- Every lane sends a buyer invoice afterwards (the commodity lane included, on WoW
+        -- Forever), and that invoice is this purchase, already booked: remembered so
+        -- neither this lane's sweep nor the mail lane books it a second time.
         if total and count then
             local okRealm, realmKey = guarded(self.GetRealmKey, self)
             local who = BBB:GetPlayerName()
@@ -2221,17 +1961,11 @@ settleAttempt = function(self)
             }, (okNow and type(now) == "number") and math.floor(now) or nil)
         end
     elseif outcome == "failed" then
-        -- TWO FAILURES, TWO SHAPES ON THE WIRE. A refused CALL is `client_error` in
-        -- the `action_result_observed` vocabulary, and the SPECIFIC fact
-        -- (`action_blocked` versus `action_forbidden`) travels on the `task_blocked`
-        -- row beside it, which is the vocabulary that carries both. A purchase the
-        -- client ACCEPTED and then reported failed (the commodity lane's own event)
-        -- is not a refusal: it settles `failed` / `unknown_failure` on the result row
-        -- alone (spec 02, as the craft lane settles a cast the client fails), because
-        -- `unknown_failure` is no `task_blocked` word and the receipt store refused
-        -- that row, so the site heard only a mislabelled refusal. Neither row names a
-        -- family: this is a fact about ONE attempt, not about the whole lane, so the
-        -- family-wide dedupe must not fold it.
+        -- Two failures, two shapes on the wire. A refused call is `client_error` on the
+        -- result row, with `action_blocked` or `action_forbidden` on the `task_blocked`
+        -- row beside it; a purchase the client accepted and then reported failed settles
+        -- `failed` / `unknown_failure` on the result row alone (no `task_blocked` word
+        -- exists for it). Neither names a family: this is one attempt's fact.
         if not isLocal then
             local refused = failure == "protection_refused"
             details.payload = { result = "failed" }
@@ -2317,24 +2051,9 @@ end
 
 -- ── The commit (section 10.2) ───────────────────────────────────────────────
 
--- Buy the revalidated listing. **Call this from inside the OnClick handler of a
--- button the player pressed, and from nowhere else**: `PlaceAuctionBid` is
--- `#hwevent` since 2.0, so a call from a timer or a callback is refused by the
--- client and the hardware event is spent on nothing.
---
--- ONE CLICK PERFORMS ONE PURCHASE. The revalidation runs again here, immediately
--- before the protected call, because a *final* revalidation that ran at render
--- time is not final — and a mismatch STOPS rather than buying the row that moved.
---
--- `request` is the same shape `BBB:AHBuyRevalidate` takes, or a prepared record it
--- already returned. The answer is whether the call was issued, the prepared record
--- on success or the refusal word instead of it, and the diff behind a refusal.
---
--- ONE MONEY CALL, THREE LANES. The attempt record, the attempt receipt, the arm
--- token, the observation window and its deadline are IDENTICAL whichever call is
--- about to be made — which is the whole reason the modern lanes are arms of this
--- file rather than a second one. `invoke` is the only thing that differs, and it
--- is called exactly once.
+-- One money call, three lanes: the attempt record, the attempt receipt, the arm token,
+-- the observation window and its deadline are identical whichever call is about to be
+-- made. `invoke` is the only thing that differs, and it is called exactly once.
 local function issueMoneyCall(self, prepared, callName, fn, ...)
     local args = { ... }
     local argc = select("#", ...)
@@ -2442,39 +2161,14 @@ end
 
 -- ── The commodity two-stage (section 9.4 steps 1-9) ─────────────────────────
 --
--- TWO CLICKS, ONE PURCHASE, AND A SERVER ROUND TRIP BETWEEN THEM. Stage one asks
--- the server to quote a particular `(itemID, N)` pair; the quote comes back on a
--- later frame; stage two pays it. Everything hard about this lane lives in the gap:
---
---   * THE PRICE CAN MOVE. A second `COMMODITY_PRICE_UPDATED` between the stages is
---     the server re-quoting, and confirming at a figure the player never saw is
---     exactly what "stop and show the diff" exists to prevent. So the confirm
---     compares the figure the CALLER states against the standing quote and refuses
---     when they differ, rather than paying whatever is current.
---   * N IS FROZEN AT CLICK 1. The quote is a property of the pair that was passed,
---     so a lowered N between the stages would confirm a quantity the server never
---     quoted. Any change cancels the purchase and needs a fresh click 1, and the
---     confirm call is only ever handed the quantity `Start` was handed.
---   * READINESS SITS BETWEEN THE STAGES. `ConfirmCommoditiesPurchase` is
---     `#hwevent`, so a click spent while the throttled-message system is shut is a
---     LOST hardware event and a no-op the observation window would then have to
---     record as `unknown` on a purchase that never started. The affordance arms
---     only when a live total exists and the system says it is ready, and it
---     re-arms on the client's own ready event.
---   * THE SERVER'S TOTAL IS THE QUOTE. `COMMODITY_PRICE_UPDATED(updatedUnitPrice,
---     updatedTotalPrice)` is documented on every modern branch, and a purchase
---     sweeps the cheapest N across price tiers, so the total is a blended sum N
---     need not divide and the unit beside it is only an integer average. The
---     total is believed whatever the unit says; an event without one quotes
---     NOTHING, and no estimate over the cached search ever stands in for it —
---     `ConfirmCommoditiesPurchase` takes no price and charges the server's figure,
---     so a number of ours on the confirm is a number nobody will be charged.
---   * A RISE STOPS ONCE AND SHOWS BOTH FIGURES. The player agreed at click 1 to
---     the total the button showed then. A server total above it refuses
---     `quote_changed` naming both, the purchase stands, and only the NEXT press at
---     the new figure pays it; a total above the cap for N, or above the plan's own
---     ceiling on the whole purchase (`maxTotalCopper`), refuses `cap_exceeded` and
---     hands the purchase back, because no acknowledgement makes either payable.
+-- Two clicks, one purchase, and a server round trip between them: stage one asks the
+-- server to quote `(itemID, N)`, stage two pays it. N is frozen at click 1 (any change
+-- needs a fresh click 1); the confirm arms only on a live quote with the
+-- throttled-message system ready (`ConfirmCommoditiesPurchase` is `#hwevent`). The
+-- server's `COMMODITY_PRICE_UPDATED` total is the quote, believed whatever its averaged
+-- unit says; an event without one quotes nothing. A rise stops once, showing both
+-- figures, and only the next press at the new figure pays it; a total above the cap for
+-- N, or the plan's `maxTotalCopper`, hands the purchase back.
 
 local purchase = nil            -- the standing two-stage purchase, or nil
 local lastPurchaseEnd = nil     -- why the last one ended, for the surface
@@ -2624,30 +2318,13 @@ local function capBreach(standing)
     return nil
 end
 
--- Check 8b's PER-UNIT half, which no figure the server sends can prove: the
--- `{ field, was, now }` of a quote above what N costs over the units the client's
--- search rows show at or under the cap, and the refusal word — or nil where the rows
--- explain the quote.
---
--- THE BLENDED TOTAL IS NOT THE CAP. `total <= cap x N` passes whenever cheap units
--- drag the mean under the cap, and the quote's unit is only that mean, so a fill
--- that took units the rows no longer show at or under the cap read as an ordinary
--- rise (section 9.4a's own worked example: 150 at 50 and 50 at 500 is 32,500, under
--- 200 x 200), and the press after the stop paid it. The solve over the rows is the
--- only per-unit evidence there is, so a quote above it is handed back for a fresh
--- search rather than shown as a rise: the listings behind it moved, and nothing
--- says to what.
---
--- `proven` is the confirm's own solve (its revalidation, N frozen). The read-time
--- arm passes none, and solves the rows again only for a quote above the click-1
--- estimate, which is that same solve over the same rows until they refresh.
---
--- BOTH ARMS HOLD THE QUOTE TO THE LARGER OF THE TWO: the click-1 estimate, which is
--- what the rows proved at the press the player agreed to, and the fresh solve. A
--- quote at or under the estimate is a figure the player already said yes to, so a
--- row refresh that came in CHEAPER (the market moved in their favour) is not a
--- listing that moved; the confirm used to hold that quote to the cheaper solve alone,
--- and handed back a purchase the pane had just shown armed.
+-- Check 8b's per-unit half, which no figure the server sends can prove: the `{ field,
+-- was, now }` of a quote above what N costs over the units the search rows show at or
+-- under the cap, and the refusal word, or nil where the rows explain the quote (a blended
+-- total under `cap x N` can still include units above the cap). `proven` is the confirm's
+-- own solve; the read-time arm re-solves only for a quote above the click-1 estimate.
+-- Both hold the quote to the larger of the click-1 estimate (what the player agreed to)
+-- and the fresh solve, so a cheaper row refresh is not a moved listing.
 local function unprovenFill(self, standing, proven)
     local quote = standing and standing.quote
     if not quote then return nil end
@@ -2670,26 +2347,17 @@ end
 
 -- ── The recheck: read the rows again before handing a rise back ─────────────
 --
--- `unprovenFill` can only prove a rise over the rows the client HOLDS, and nothing
--- says the client re-reads them between `Start` and `Confirm`. A server total above
--- them is either a fill the rows would show above the cap, or rows that are simply
--- older than the quote, and handing every such rise back as `listing_moved` made a
--- one-copper re-quote on a liquid market a manual search, a click and a cancel, over
--- and over. So before a rise is handed back the lane asks the client to read that
--- item's rows again (`RefreshCommoditySearchResults`, feature-detected, one throttled
--- message charged to the coordinator's budget like any other), once per quoted figure,
--- and holds the purchase meanwhile under `listing_rechecking`. When the rows answer,
--- the NEXT press is judged against them: a rise they explain keeps its own rule (stop
--- once, then the press at the shown figure pays it), and one they still cannot explain
--- is handed back. Nothing here presses anything — the request is a read, sent from the
--- client's own events, and every purchase is still the player's press after the full
--- revalidation. A client with no refresh, a spent budget, a call that raised, or rows
--- that do not answer inside the quote wait fall back to what there was before: the
--- rise is handed back as `listing_moved`.
+-- `unprovenFill` proves a rise only over the rows the client holds, which may simply be
+-- older than the quote. So before a rise is handed back the lane asks the client to
+-- re-read that item's rows (`RefreshCommoditySearchResults`, one throttled message on the
+-- coordinator's budget), once per quoted figure, holding the purchase under
+-- `listing_rechecking`; the next press is judged against the answer. A read, never a
+-- press. With no refresh, a spent budget or no answer, the rise is handed back as
+-- `listing_moved`.
 
 -- The surfaces that paint a standing purchase, told that its state moved on an event
--- they do not hear. Asked by their published refresh method, never assumed — the
--- coordinator's `READINESS_SURFACES` precedent.
+-- they do not hear, through their published refresh method (the coordinator's
+-- `READINESS_SURFACES` precedent).
 local function announcePurchase(self)
     local fn = self.ShoppingRefresh
     if callable(fn) then pcall(fn, self) end
@@ -2918,23 +2586,13 @@ local function startCommodityPurchase(self, prepared)
     return true, prepared
 end
 
--- The standing commodity purchase as the surface renders it, or nil plus the
--- record of how the last one ended.
---
--- The arm is evaluated HERE, at read time, so an expired quote and a client that
--- has not caught up are both answered by the question rather than by a timer that
--- fired at some other moment.
---
--- A standing purchase answers `armed` and, where it is not, the `reason` word (a
--- member of `BBB.AH_BUY_REFUSALS`) with its `reasonDetail` — `{ was, now }` for a
--- rise the confirm has not yet shown, the cap figures for a breach. `requote` is
--- the standing `{ was, now }` between the figure the player agreed to and the
--- server's, and `agreedCopper` the agreed figure itself.
---
--- The record of how the last one ended is `{ reason, taskUid, itemId, quantity }`,
--- where `reason` is a member of `BBB.AH_BUY_REFUSALS` (so the surface has a
--- sentence for it), `submitted` where the confirm call went out, or nil where the
--- player cancelled it themselves.
+-- The standing commodity purchase as the surface renders it, or nil plus the record of
+-- how the last one ended. The arm is evaluated here, at read time, never by a timer. A
+-- standing purchase answers `armed` and, where not, the `reason` (a
+-- `BBB.AH_BUY_REFUSALS` member) with its `reasonDetail`; `requote` is the standing
+-- `{ was, now }` between the agreed figure and the server's, and `agreedCopper` the agreed
+-- figure. The last end is `{ reason, taskUid, itemId, quantity }`: `reason` a refusal
+-- word, `submitted` where the confirm call went out, or nil where the player cancelled.
 function BBB:AHBuyQuote()
     if not purchase then
         if lastPurchaseEnd == nil then return nil, nil end
@@ -3003,17 +2661,12 @@ function BBB:AHBuyCancelPurchase(reason)
     return cancelPurchase(self, type(reason) == "string" and reason or nil)
 end
 
--- Click 2: pay the quote the player is looking at.
---
--- **Call this from inside the OnClick handler of a button the player pressed.**
--- `ConfirmCommoditiesPurchase` is `#hwevent`, and every refusal below happens
--- BEFORE the call so a spent click always either buys or explains itself.
---
--- The `request` is `{ taskUid?, taskRevision?, quantity?, totalCopper?, row? }`,
--- where `quantity` and `totalCopper` are what the SURFACE showed and a mismatch
--- with what the client is holding stops the purchase. The answer is whether the
--- confirm call was issued, the prepared record on success or the refusal word
--- instead of it, and the detail behind a refusal.
+-- Click 2: pay the quote the player is looking at. **Call this from inside the OnClick
+-- handler of a button the player pressed** (`ConfirmCommoditiesPurchase` is `#hwevent`);
+-- every refusal happens before the call. `request` is `{ taskUid?, taskRevision?,
+-- quantity?, totalCopper?, row? }`, where `quantity` and `totalCopper` are what the
+-- surface showed, and a mismatch stops. Answers whether the call was issued, the
+-- prepared record or the refusal word, and the detail.
 function BBB:AHBuyConfirm(request)
     ensureRegistered(self)
     if type(request) ~= "table" then return false, "client_error" end
@@ -3174,6 +2827,11 @@ function BBB:AHBuyConfirm(request)
         ns.ConfirmCommoditiesPurchase, itemId, quantity)
 end
 
+-- Buy the revalidated listing. **Call this from inside the OnClick handler of a button
+-- the player pressed, and from nowhere else**: `PlaceAuctionBid` is `#hwevent`. The
+-- revalidation runs again here, immediately before the call, and a mismatch stops.
+-- `request` is `BBB:AHBuyRevalidate`'s shape or a record it returned; answers whether
+-- the call was issued, the prepared record or the refusal word, and the diff.
 function BBB:AHBuyCommit(request)
     ensureRegistered(self)
     -- ONE ATTEMPT AT A TIME, checked before anything moves — a refused press must
@@ -3227,22 +2885,30 @@ function BBB:AHBuyCommit(request)
         _G.PlaceAuctionBid, "list", prepared.indexOnPage, prepared.totalCopper)
 end
 
---- How many MONEY calls this session has issued, across all three lanes.
---- Published so "one click, one buy" is a number a test reads rather than a
---- sentence — and so "two clicks, one commodity purchase" is one too: a commodity
---- run adds exactly one here and one to `BBB:AHBuyStartCount`.
-function BBB:AHBuyCallCount()
-    return buyCalls
-end
-
---- How many commodity purchases this session has OPENED (stage one). Counted
---- apart from the money calls because the two stages are two clicks and the
---- difference between them is the whole point of this lane.
-function BBB:AHBuyStartCount()
-    return startCalls
-end
-
 -- ── "Load page N" (section 9.2I item 3) ─────────────────────────────────────
+
+-- Read one loaded legacy page for `itemId`, in the row shape the ranker takes.
+-- Bounded to the page in the frame: it reads the client's own batch and nothing
+-- past it.
+local function readLoadedPage(itemId, page)
+    local wanted = tonumber(itemId)
+    local rows = {}
+    if not wanted then return rows end
+    local okCount, batch = pcall(_G.GetNumAuctionItems, "list")
+    if not okCount then return rows end
+    local numBatch = tonumber(batch) or 0
+    local names = ownNames(BBB)
+    for index = 1, numBatch do
+        local entry = readLegacyAddressedRow(BBB, index)
+        if entry and entry.itemId == wanted then
+            entry.page = tonumber(page) or loadedPage or 0
+            entry.bidOnly = entry.buyoutCopper <= 0
+            entry.own = isOwnSeller(names, entry.seller)
+            rows[#rows + 1] = entry
+        end
+    end
+    return rows
+end
 
 -- Load the page a winner actually sits on, as a P0 coordinator query, and hand
 -- back its rows so the surface can re-rank and re-arm.
@@ -3285,7 +2951,7 @@ function BBB:AHBuyLoadPage(request)
                 req.exactMatch, nil)
         end,
         read = function()
-            return BBB:AHBuyReadPage(itemId, page)
+            return readLoadedPage(itemId, page)
         end,
         onDone = function(ok, rows, why)
             if callable(request.onDone) then
@@ -3295,29 +2961,6 @@ function BBB:AHBuyLoadPage(request)
     })
     if id then return true, nil end
     return false, reason or "throttled"
-end
-
---- Read one loaded legacy page for `itemId`, in the row shape the ranker takes.
---- Bounded to the page in the frame: it reads the client's own batch and nothing
---- past it.
-function BBB:AHBuyReadPage(itemId, page)
-    local wanted = tonumber(itemId)
-    local rows = {}
-    if not wanted then return rows end
-    local okCount, batch = pcall(_G.GetNumAuctionItems, "list")
-    if not okCount then return rows end
-    local numBatch = tonumber(batch) or 0
-    local names = ownNames(BBB)
-    for index = 1, numBatch do
-        local entry = readLegacyAddressedRow(BBB, index)
-        if entry and entry.itemId == wanted then
-            entry.page = tonumber(page) or loadedPage or 0
-            entry.bidOnly = entry.buyoutCopper <= 0
-            entry.own = isOwnSeller(names, entry.seller)
-            rows[#rows + 1] = entry
-        end
-    end
-    return rows
 end
 
 -- ── Render state (section 9.6's four states) ────────────────────────────────
@@ -3368,27 +3011,13 @@ function BBB:AHBuyPending(opts)
     return out
 end
 
--- Which of section 9.6's four states a task is in.
---
--- `unconfirmed` OUTRANKS `active`, which is the whole point of state (d): a task
--- with an outstanding attempt must not offer a directly-armed Buy, because
--- re-arming normally lets the player pay twice for something they may already
--- have bought.
---
--- HELD BY THE MARKET, RETIRED BY THE CHARACTER. An attempt an alt made at this
--- market holds the task here too: nothing is booked for it until its buyer invoice
--- is read in that alt's mailbox, so the remainder still counts its units, and the
--- ten checks never read this table — this state is the only thing between the
--- player and paying for them twice. But state (d)'s one press retires the attempt,
--- and only the character that made it can check its bags and mail: an alt's press
--- used to delete another character's row, whose buyer invoice then matched
--- nothing and whose purchase was never credited. So the press reads this
--- character's attempts alone (`AHBuyPending({ here = true })`), and a surface
--- shows another character's hold with no press at all. An attempt at another
--- market holds nothing here: it bought on another auction house.
---
--- Asked of `taskUid`, with `opts` carrying `{ searched = boolean }` where the
--- caller knows whether a search has run.
+-- Which of §9.6's four states a task is in. `unconfirmed` outranks `active`: a task with
+-- an outstanding attempt must not offer a directly armed Buy. Held by the market,
+-- retired by the character: an alt's attempt at this market holds the task here too
+-- (nothing is booked until its invoice is read in that alt's mailbox), but state (d)'s
+-- press reads this character's attempts alone (`AHBuyPending({ here = true })`), since
+-- only the character that made one can check its bags and mail. `opts` carries
+-- `{ searched = boolean }`.
 function BBB:AHBuyRenderState(taskUid, opts)
     if type(taskUid) ~= "string" or taskUid == "" then return "idle" end
     for _, held in ipairs(self:AHBuyPending({ market = true })) do
@@ -3398,17 +3027,9 @@ function BBB:AHBuyRenderState(taskUid, opts)
     return "selected"
 end
 
---- Whether a directly-armed Buy affordance is legal for this task right now.
---- False in state (d) by construction.
-function BBB:AHBuyArmable(taskUid, opts)
-    return self:AHBuyRenderState(taskUid, opts) ~= "unconfirmed"
-end
-
--- The player's "I checked my bags and mail — try again" press: retires one
--- outstanding attempt and returns the task to state (c). The ONLY way out of
--- state (d) from the surface — the other way is ES-SHOP-18's invoice match,
--- which retires it without the player having to say anything. Takes the attempt's
--- own key and answers whether one was retired.
+-- The player's "I checked my bags and mail — try again" press: retires one outstanding
+-- attempt and returns the task to state (c), the only way out of state (d) besides the
+-- invoice match. Takes the attempt's key; answers whether one was retired.
 function BBB:AHBuyAcknowledgeUnconfirmed(attemptKey)
     if type(attemptKey) ~= "string" then return false end
     local rows = pendingTable(self)
@@ -3425,63 +3046,15 @@ end
 
 -- ── The deferred confirmation (section 9.5a) ────────────────────────────────
 --
--- THE LEGACY LANE'S ONLY REAL EVIDENCE. Section 9.5's table gives the legacy
--- generation one in-window positive signal and it is usually absent, so nearly
--- every guided purchase on TBC/MoP/Era closes at `unknown` — and the ledger
--- (an owner-goal item) would inherit systematic holes on three of the four live
--- flavors. The client's own answer is `GetInboxInvoiceInfo`, which matrix section
--- 6.2 rates the sturdiest operation in the whole matrix: present on every flavor
--- with an ancient, stable signature. It returns NO item id, so the match is
--- `(itemName, count, bid, invoiceType == "buyer")`, name to name, with the name
--- resolved at attempt time where it is warm by construction.
---
--- THE MONEY IS `bid`, THE AMOUNT PAID, NEVER `buyout`. Blizzard's own MailFrame.lua
--- shows `bid` under "Amount paid" on a buyer invoice on every branch (live, forever
--- and all three classic ones) and never shows `buyout` there. On the legacy house a
--- guided purchase buys at buyout, so the two cells agree and either would do; on WoW
--- Forever's modern house they do not: the owner's own invoices (2026-09-25) carry
--- `bid` 198 and `buyout` 2 for two Light Leather, `bid` 90 and `buyout` 3 for three
--- Coarse Thread — the `buyout` cell of a stackable's invoice is its COUNT — and only
--- the non-stackable Compact Shotgun had the two equal. Compared against `buyout`,
--- no guided purchase of a stackable ever matched its invoice, and the mail lane then
--- booked that invoice beside the purchase this lane had already booked: one
--- purchase, two rows.
---
--- WHY THIS FILE READS THE INBOX AND `Mail.lua` IS UNTOUCHED. `Mail.lua` stays the
--- sole producer of `sale_invoice_observed` (program C-04) and its issue #173 scope
--- refusal stays intact; nothing here writes a row of that kind. But `Core.lua`
--- wires `InitMail` only inside `CharacterCollectionAllowed()` /
--- `LocalGoldCaptureAllowed()`, so a player who granted `tasks` + `ledger` and
--- declined `characters` has no mail sweep running at all — and hanging the
--- confirmation off it would gate one consent lane on another's grant, which
--- invariant 7 (ADR 0022 D5) forbids outright. So the reader is here, on this
--- file's own event frame, and the two lanes it feeds are gated independently:
--- `action_result_observed` on `tasks`, `purchase_observed` on `ledger`.
---
--- A PRIVATE FRAME, NEVER AceEvent. AceEvent binds ONE callback per (addon, event),
--- so a registration through it — or through Collectors' `AddEventListener` fan-out
--- on its way past — would displace whatever other handler this addon holds for
--- `MAIL_INBOX_UPDATE` (the mail lane's capture). A private frame costs nobody else
--- theirs; `AHCancel.lua` builds its own for the same reason.
---
--- ONE OWNER PER BUYER INVOICE. The mail lane (`Mail.lua`) observes the same buyer
--- invoice and would book it as a buyer `sale_invoice_observed` beside this lane's
--- `purchase_observed`: two purchase rows for one auction. So it asks
--- `BBB:AHBuyClaimsInvoice` first, and exactly `true` means this lane has booked, or
--- now books, that invoice. What this lane owns is persisted (`claims`), because the
--- invoice sits in the mailbox until the player takes it and the question is asked
--- again on every inbox read — across a `/reload` too.
---
--- AND IT COSTS AN ORDINARY MAILBOX VISIT NOTHING. The walk runs only while
--- `db.global.shopping.pending` is non-empty — no outstanding attempt, no inbox
--- read — and stops the moment the last attempt is retired.
-
--- The tail a readable invoice answers with. Twelve, and a client answering
--- anything else has drifted: a drifted tuple reads SHIFTED money into a money row,
--- so it is refused rather than guessed at. `Probe.lua`'s `PROBES` row for it pins the
--- same number
--- against the same API.
-local INVOICE_ARITY = 12
+-- The legacy lane's only real evidence: its in-window signal is usually absent, so most
+-- guided purchases close at `unknown` until the buyer invoice (`GetInboxInvoiceInfo`, no
+-- item id) is matched on `(itemName, count, bid, invoiceType == "buyer")`. The money is
+-- `bid`, the amount paid, never `buyout` (a stackable's `buyout` cell is its count on the
+-- modern house). The reader lives here, on this file's own private frame, because
+-- `InitMail` runs only under the characters grant and gating on it would cross-gate
+-- consent lanes. One owner per buyer invoice: Mail.lua asks `BBB:AHBuyClaimsInvoice`
+-- first, and what this lane owns is persisted (`claims`). The walk runs only while
+-- `db.global.shopping.pending` is non-empty.
 
 -- The separator the consumed mark joins its components with: ASCII RECORD
 -- SEPARATOR, which no client string carries, so two different mails cannot join to
@@ -3569,26 +3142,12 @@ local function invoiceExpiry(now, daysLeft)
     return now + math.floor(days * 86400)
 end
 
--- Could a mail expiring at `expiry` have been sent by `at`: the invoice of a purchase
--- booked at `at`, or the mail a mark with no expiry of its own was written at `at` for?
---
--- A BUYER INVOICE IS SENT WHEN THE PURCHASE IS MADE, so its expiry less the mail's
--- lifetime says when it was bought, however late it is read. A booked row is kept
--- for the whole retention, because its invoice may sit unread that long; matched on
--- its four cells alone it then took ANY later invoice with the same cells. That
--- happens whenever the mark answers for the row's own invoice instead of the row:
--- two identical purchases a minute apart are one mark (`isConsumed`), so the second
--- row is never taken, and it waited to claim the next identical purchase — one the
--- player made by hand days later, which then neither lane booked. A mark is dated
--- the same way: it was written when its mail was READ, so that mail was sent before.
---
--- AN UPPER BOUND ONLY, and a wide one: sent no later than the invoice match window
--- after `at`, plus the mark's tolerance. The window stands in for the delivery delay
--- and for a `daysLeft` whose resolution no client documents (spec 06, O5); a mail
--- that lives less than thirty days only reads as sent EARLIER, which the bound lets
--- through. What it refuses is a mail sent days after `at`. A missing reading on
--- either side does not tell the two apart, so it matches: the direction that books
--- a purchase once rather than twice.
+-- Could a mail expiring at `expiry` have been sent by `at` (a booked purchase's time, or
+-- when a mark with no expiry was written)? A buyer invoice is sent when the purchase is
+-- made, so its expiry less the mail's lifetime dates it however late it is read; without
+-- this a booked row would claim any later invoice with the same cells. An upper bound
+-- only, and a wide one (the match window plus the mark's tolerance); a missing reading
+-- matches, the direction that books a purchase once rather than twice.
 local function sentForBooking(at, expiry)
     at = tonumber(at)
     if at == nil or expiry == nil then return true end
@@ -3600,14 +3159,9 @@ local function sentForBooking(at, expiry)
 end
 
 -- Was a mail expiring at `expiry` sent no earlier than a purchase booked at `at` could
--- have sent it? The booked row's side of the question only: a mark is written when its
--- mail is READ, so its mail may have been sent any time before, but a booked
--- purchase's invoice is sent when the purchase is made. Without this bound an older
--- identical invoice still in the mailbox (a hand purchase of the same stack, days
--- earlier) took the new purchase's booking, and the new purchase's own invoice then
--- matched nothing and was booked a second time by the mail lane. The same window
--- and tolerance as the upper bound, so a lifetime a little under thirty days still
--- matches the purchase's own mail.
+-- have sent it? A booked purchase's invoice is sent when the purchase is made, so an
+-- older identical invoice still in the mailbox is not this booking's. Same window and
+-- tolerance as the upper bound.
 local function sentAfterBooking(at, expiry)
     at = tonumber(at)
     if at == nil or expiry == nil then return true end
@@ -3618,28 +3172,12 @@ local function sentAfterBooking(at, expiry)
     return expiry - lifetime >= at - window - tolerance
 end
 
--- Was a mail expiring at `expiry` sent no earlier than an OUTSTANDING attempt made at
--- `at`, give or take the mark's tolerance? The attempt's side of the question, and a
--- tighter one than a booked row's (`sentAfterBooking`), because the two err in
--- opposite directions:
---
---   * a booked purchase is already on the ledger, so refusing its own invoice lets
---     the mail lane book it a second time — that bound keeps the whole window of
---     slack for a `daysLeft` whose resolution no client documents (spec 06, O5);
---   * an attempt is a purchase nobody has booked, so taking the wrong invoice books
---     units nobody bought against the task and gives that mail's own purchase a
---     second ledger row, while refusing the right one leaves the attempt in section
---     9.6's state (d) for the player to acknowledge, and the mail lane books the
---     invoice once. An unconfirmed attempt costs a press; a double credit costs a
---     wrong ledger.
---
--- An attempt's invoice is sent when the attempt is made: `at` is the instant just
--- before its money call, so its own mail reads as sent at or after it, within the
--- same tolerance a re-read of one mail's expiry drifts by. A mail that reads as sent
--- earlier than that is another purchase — the hand purchase of the same stack a day
--- before, still unread in the mailbox. A mail that lives less than thirty days, or a
--- `daysLeft` coarser than the tolerance, reads as sent earlier and is refused: the
--- direction above that costs a press. A missing reading matches, as everywhere here.
+-- Was a mail expiring at `expiry` sent no earlier than an outstanding attempt made at
+-- `at`, within the mark's tolerance? Tighter than `sentAfterBooking`, because the two err
+-- in opposite directions: refusing a booked purchase's own invoice lets the mail lane
+-- book it twice, while taking the wrong invoice for an unbooked attempt credits units
+-- nobody bought. An unconfirmed attempt costs a press; a double credit costs a wrong
+-- ledger. A missing reading matches.
 local function sentSinceAttempt(at, expiry)
     at = tonumber(at)
     if at == nil or expiry == nil then return true end
@@ -3648,38 +3186,13 @@ local function sentSinceAttempt(at, expiry)
     return expiry - lifetime >= at - tolerance
 end
 
--- Is this mail one this lane already turned into a booking?
---
--- THE SAME MAIL, NOT THE SAME FIVE CELLS. The question is asked again on every inbox
--- read while the invoice sits unread, which is all the mark is for. Keyed on the five
--- cells alone it answered "ours" for 31 days to every later invoice that shared them
--- — a second stack of the same item bought by hand at the same price, on this
--- character or any alt — and that purchase was booked by neither lane. So a mark
--- matches a mail only when:
---   * the digest of the five cells agrees;
---   * the expiry agrees within `AH_BUY_INVOICE_EXPIRY_TOLERANCE`, which is how a
---     separate purchase differs (its mail was sent at another time), while a re-read
---     of the same mail drifts by no more than the coarse `daysLeft` allows — Mail.lua
---     adopts one 300-second bucket either side for the same drift;
---   * it was read in this character's mailbox, at this market.
--- A field either side cannot state (a caller that read no expiry, a realm key the
--- client would not give) does not tell the two apart, so it matches: what every mark
--- meant before, and the direction that books a purchase once rather than twice.
---
--- A MARK THAT STATES NO EXPIRY IS DATED BY WHEN IT WAS WRITTEN. Every mark 0.35.1
--- wrote is `{ digest, at }` alone, so matched as a wildcard it went on swallowing a
--- later hand purchase with the same five cells, on any character, for the whole
--- retention after the upgrade. Its mail was already in the mailbox at `at`, so a mail
--- sent more than the invoice match window after that (`sentForBooking`) is another
--- purchase — every one made two days after the upgrade at the latest. Dated rather
--- than dropped early: its own mail may still sit unread, and a mark forgotten while
--- it does is a purchase the mail lane books a second time.
---
--- THE TRADE THAT REMAINS: two identical purchases whose invoices expire within the
--- tolerance of each other are one mark, so the second stays with whoever holds its
--- attempt (state (d) for a guided one) rather than being credited twice. Where both
--- were booked in their own windows, the second booked row outlives its invoice, and
--- `sentForBooking` keeps it from claiming a purchase made days later.
+-- Is this mail one this lane already turned into a booking? The same mail, not the same
+-- five cells: a mark matches only when the digest of the five cells agrees, the expiry
+-- agrees within `AH_BUY_INVOICE_EXPIRY_TOLERANCE` (a separate purchase was sent at
+-- another time), and it was read in this character's mailbox at this market. A field
+-- either side cannot state matches. A mark with no expiry is dated by when it was
+-- written (`sentForBooking`). Two identical purchases whose invoices expire within the
+-- tolerance of each other remain one mark, and the second stays with its attempt.
 local function isConsumed(self, mail)
     local consumed = claimTables(self)
     if not consumed then return false end
@@ -3757,27 +3270,12 @@ local function takeBooked(self, itemName, count, paid, now, realmKey, character,
     return true
 end
 
--- One mail's identity, or nil where a component is missing. A key that dropped a
--- component would collide with every other mail missing the same one.
---
--- THE CONSERVATIVE END OF ONE TRADE, stated because the cost is real. Two mails
--- identical in all five components — two stacks of the same item won at the same
--- price from the same seller, whose subjects the client composes identically —
--- share one key, and the mark (`isConsumed`) tells them apart only by their expiry.
--- Two sent within its tolerance of each other are one mark, so the second confirms
--- nothing and its attempt rests in section 9.6's state (d) until the player presses
--- "I checked". Distinguishing them would need an occurrence ordinal within the walk
--- (which is what `Mail.lua`'s own observation key carries), and an ordinal shifts
--- the moment the first of the pair is collected — which is the direction that
--- credits a purchase TWICE. An unconfirmed attempt costs a press; a double credit
--- costs a wrong ledger.
---
--- THE MONEY COMPONENT IS `bid`, the cell the match compares. On the legacy house a
--- claimed invoice's `bid` equals its `buyout` (guided buying buys at buyout), so every
--- mark a previous version saved there digests to the same key it did. On the modern
--- house a stackable's `buyout` cell is its COUNT, so a key built on it made every
--- purchase of the same stack size the same mail, and one claimed purchase answered
--- "ours" for each later one of that size for the whole retention window.
+-- One mail's identity, or nil where a component is missing (a key that dropped one would
+-- collide with every mail missing it). Two mails identical in all five components share
+-- one key and are told apart only by expiry (`isConsumed`): an occurrence ordinal would
+-- shift as the first is collected, the direction that credits a purchase twice. The money
+-- component is `bid`, the cell the match compares; on the legacy house a claimed
+-- invoice's `bid` equals its `buyout`, so marks saved earlier digest the same.
 local function invoiceKey(sender, subject, itemName, count, paid)
     if type(sender) ~= "string" or sender == "" then return nil end
     if type(subject) ~= "string" or subject == "" then return nil end
@@ -3787,34 +3285,20 @@ local function invoiceKey(sender, subject, itemName, count, paid)
         .. tostring(count) .. S .. tostring(paid)
 end
 
--- pcall's results WITH the arity. `select("#", ...)` is the only way to tell a
--- twelve-return client from an eleven-return one whose twelfth cell is nil, and it
--- has to be taken AT the call — a table built from the results has already lost it.
-local function countedCall(...)
-    return select("#", ...), ...
-end
-
--- Read one inbox slot's invoice, arity-gated.
---
--- The five client shapes are kept apart because they are five different facts: an
--- absent global, a non-callable one, a raising one, a tail that is not twelve, and
--- a mail carrying no invoice at all — which is the ordinary state of most of a
--- mailbox and is DATA, never a fault. Only `itemName`, `count`, `bid` (the amount
--- paid; the section header says why never `buyout`) and `invoiceType` are
--- destructured; `playerName` is the counterparty and this lane neither stores nor
--- hashes it, and the money-delay cells say nothing a match uses.
+-- Read one inbox slot's invoice through Mail.lua's arity-gated reader. A client fault
+-- (absent, not callable, raising) is what `invoiceApi` reports; a mail with no invoice
+-- or a drifted tail is DATA, never a fault. Only `invoiceType`, `itemName`, `count` and
+-- `bid` (the amount paid; the section header says why never `buyout`) are used:
+-- `playerName` is the counterparty and this lane neither stores nor hashes it.
 local function readInvoice(index)
-    local getter = _G.GetInboxInvoiceInfo
-    if getter == nil then invoiceApi = "absent" return nil end
-    if type(getter) ~= "function" then invoiceApi = "not_callable" return nil end
-    local n, ok, invoiceType, itemName, _, bid, _, _, _, _, _, _, count =
-        countedCall(BBB.ClientCallAll(getter, index))
-    if not ok then invoiceApi = "raised" return nil end
+    local invoice, fault = BBB.ReadInboxInvoice(index)
+    if fault == "absent" or fault == "not_callable" or fault == "raised" then
+        invoiceApi = fault
+        return nil
+    end
     invoiceApi = "present"
-    local arity = n - 1
-    if arity < 1 or invoiceType == nil then return nil end
-    if arity ~= INVOICE_ARITY then return nil end
-    return invoiceType, itemName, count, bid
+    if not invoice then return nil end
+    return invoice.invoiceType, invoice.itemName, invoice.count, invoice.bid
 end
 
 -- Does the ledger already hold this mail as a purchase — the mail lane's buyer
@@ -3836,23 +3320,12 @@ local function ledgerHoldsMail(self, itemName, count, paid, expiry)
     return ok and held == true
 end
 
--- The outstanding attempt this invoice belongs to, or nil.
---
--- Of the attempts this mail could be the invoice of, the one made nearest to when
--- the mail was sent, the oldest on a tie: the first attempt a player made is the
--- first invoice the auction house sends. DATED BY THE ATTEMPT, because an attempt's
--- invoice is sent when the attempt was made: an older identical invoice still in the
--- mailbox (a hand purchase of the same stack the day before) is not this attempt's,
--- and taking it booked units nobody bought against the task and gave that hand
--- purchase a second ledger row beside the mail lane's. Sent no later than the window
--- after the attempt (`sentForBooking`) and no earlier than the attempt itself, less
--- the mark's tolerance (`sentSinceAttempt` says why that side is tighter than a
--- booked row's). Inside that tolerance the send time cannot tell two mails apart, so
--- THE LEDGER DOES: a mail it already holds as a purchase is refused whatever its date
--- (`ledgerHoldsMail`). Rows past the window are dropped on the way past — section
--- 9.8's "swept by age" — and a row with no `itemName` never matches at all: where
--- the name was unavailable at attempt time the honest outcome is an unmatched
--- attempt (section 9.6 state (d)), never a credit taken on a weaker key.
+-- The outstanding attempt this invoice belongs to, or nil: of the attempts it could be
+-- the invoice of, the one made nearest to when the mail was sent, the oldest on a tie.
+-- Sent no later than the window after the attempt (`sentForBooking`) and no earlier
+-- than the attempt less the mark's tolerance (`sentSinceAttempt`); inside that tolerance
+-- the ledger decides (`ledgerHoldsMail`). Rows past the window are dropped on the way
+-- (§9.8), and a row with no `itemName` never matches.
 local function matchPending(self, itemName, count, paid, now, realmKey, character, expiry)
     local rows = pendingTable(self)
     if type(rows) ~= "table" then return nil, nil end
@@ -3896,14 +3369,10 @@ local function matchPending(self, itemName, count, paid, now, realmKey, characte
     return rows[best], best
 end
 
--- Tell both lanes, then retire the attempt.
---
--- The two emissions are INDEPENDENT (ruling D-B.2): a player who granted one and
--- declined the other gets exactly the one they granted, and neither refusal
--- silences the other. `basis` is `client_event` because an invoice is the client
--- stating that this purchase happened — not the unverified confirm-time claim the
--- other admissible basis is for. The row carries the ATTEMPT's item id, since the
--- invoice returns none.
+-- Tell both lanes, then retire the attempt. The two emissions are independent: a player
+-- who granted one lane and declined the other gets exactly the one granted. `basis` is
+-- `client_event` (the invoice is the client stating the purchase happened), and the row
+-- carries the attempt's item id, since the invoice returns none.
 local function confirmFromInvoice(self, held, index, count, paid)
     local rows = pendingTable(self)
     if type(rows) == "table" and rows[index] == held then table.remove(rows, index) end
@@ -3915,15 +3384,9 @@ local function confirmFromInvoice(self, held, index, count, paid)
             pcall(self.ShoppingLocalRecordBought, self, held.taskUid, count)
         end
     else
-        -- BOOKED AGAINST THE TASK, exactly as an in-window confirmation is. The
-        -- invoice is this purchase's only confirmation on the legacy house, and one
-        -- that reached the receipt and the ledger but not the task's own count left
-        -- the remainder where it was: after the next /reload (which clears the
-        -- surface's unknown latch) the same units were offered, and bought, again.
-        -- The count is the quantity the INVOICE states, which is the only quantity
-        -- anything outside this addon has confirmed. Never a bag delta: mail
-        -- delivery, stack merging and concurrent loot all move bags, and the spec
-        -- prohibits inferring a quantity from them in those words.
+        -- Booked against the task, exactly as an in-window confirmation is, so the next
+        -- /reload does not re-offer the units. The count is the invoice's, the only
+        -- quantity anything outside this addon confirmed; never a bag delta.
         local total, before = bookProgress(self, held.taskUid, held.taskRevision, count)
         receipt(self, "action_result_observed", {
             planSequence = held.planSequence,
@@ -4056,7 +3519,7 @@ end
 ---
 --- FEATURE-DETECTED AND CONTAINED end to end: a build with no `CreateFrame`, no
 --- `RegisterEvent` or no mail events wires nothing and says so through
---- `BBB:AHBuyInvoiceState`, rather than raising inside `Core.lua`'s ladder.
+--- `BBB._introspect.AHBuyInvoiceState`, rather than raising inside `Core.lua`'s ladder.
 function BBB:InitAHBuyInvoices()
     if invoiceFrame == nil then
         if not callable(_G.CreateFrame) then return end
@@ -4080,11 +3543,15 @@ function BBB:InitAHBuyInvoices()
     pcall(frame.RegisterEvent, frame, "MAIL_INBOX_UPDATE")
 end
 
---- What the deferred confirmation has done this session, for `/bbb verify`, the
---- surface and the harness. Counts and one word about the reader — no money
---- figure, and nothing that could identify a counterparty.
-function BBB:AHBuyInvoiceState()
-    local consumed, booked = claimTables(self)
+-- What the deferred confirmation has done this session, as counts and one word about
+-- the reader: no money figure, nothing that identifies a counterparty.
+BBB._seams.AHBuyInvoiceState = function()
+    -- Read in place, never through claimTables, which creates what it does not find.
+    local ok, store = pcall(function() return BBB.db.global.shopping end)
+    local claims = ok and type(store) == "table" and type(store.claims) == "table"
+        and store.claims or {}
+    local consumed = type(claims.consumed) == "table" and claims.consumed or nil
+    local booked = type(claims.booked) == "table" and claims.booked or nil
     return {
         armed = invoiceFrame ~= nil,
         api = invoiceApi,
@@ -4099,7 +3566,7 @@ function BBB:AHBuyInvoiceState()
     }
 end
 
---- A read-only view of the lane, for `/bbb verify`, the surface and the harness.
+--- A read-only view of the lane, for the surface and the harness.
 function BBB:AHBuyState()
     local outstanding = nil
     if attempt and not attempt.done then

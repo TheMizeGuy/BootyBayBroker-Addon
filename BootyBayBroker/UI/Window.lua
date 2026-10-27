@@ -1,65 +1,13 @@
--- UI/Window.lua — the shell: ONE window, its chrome, its sidebar nav, its geometry,
--- the four ways a player opens it, and the twelve section shells the rest of the
--- suite mounts into. Nothing here renders a market number; the number inventory it
--- does render is a row count, a nav badge count and the player's own settings.
---
--- SIX RULES DECIDE EVERY SHAPE BELOW.
---
--- 1. ONE NEW GLOBAL EACH SIDE OF THE FENCE. `CreateFrame` publishes a NAMED frame
---    as a `_G` key, so exactly one frame here is named — BootyBayBrokerWindow, and
---    it is named because `UISpecialFrames` is a list of NAMES and Escape can close
---    nothing it cannot name. The website popup (UI.ShowWebsiteAddress) is named for
---    the same reason, and only once a player opens it. Every child is created with
---    `nil`. The one deliberate function global is `BBB_ToggleWindow`, published at
---    FILE SCOPE on every load (see its block at the foot of this file), following the
---    shipped `BBB_OnAddonCompartmentClick` precedent in Constants.lua.
---
--- 2. `db.profile.ui` IS OUTSIDE `DB_DEFAULTS`, AND EVERY FIELD IS BOUNDED ON READ.
---    Core.lua:241-245 records the reason in the codebase's own words — AceDB
---    deletes a stored scalar EQUAL to its default at logout, and `removeDefaults`
---    walks the DEFAULTS' own keys — so a `ui` table declared as a default would
---    have every field the running build agrees with stripped on the way out. The
---    table is therefore filled FIELD-WISE on read, created lazily on the first
---    write, and a corrupt cell costs that field alone.
---
--- 3. EVERY CLIENT CALL IS FEATURE-DETECTED AND pcall'd, AND EVERY DEGRADATION IS
---    LOCAL. No `UISpecialFrames` costs the Escape key, not the window; no
---    `SetResizeBounds` and no `SetMinResize` costs the resize grip, not the frame;
---    an unreadable `UIParent` costs the screen clamp, not the geometry. Each one is
---    stated on the Settings section rather than left as a silent difference.
---
--- 4. THE SHELL ARMS NO TIMER AND INSTALLS NO OnUpdate. A window is a thing the
---    player looks at, not a thing that polls: geometry is written on the drag's
---    END, on the resize's end, on a scale change and on a section change, never per
---    frame. The moving itself is `StartMoving`, which is the CLIENT following the
---    cursor — the addon installs no follow-the-mouse loop of its own here.
---
--- 5. COMBAT DISARMS THE COMMITS AND LEAVES THE WINDOW ALONE. The chrome creates no
---    secure frame and sets no secure attribute, so it is not in lockdown and stays
---    open, readable and scrollable in a fight — deliberately, because a window that
---    vanishes when a mob pulls is worse than one that cannot act. What changes is
---    that every UI.ConfirmButton under it is disarmed on PLAYER_REGEN_DISABLED and
---    re-armed with its own context on PLAYER_REGEN_ENABLED. Both events ride
---    Collectors' AddEventListener fan-out, never a bare RegisterEvent: AceEvent
---    binds ONE callback per (addon, event) and a bare registration silently
---    replaces another module's.
---
--- 6. A SECTION IS A REGISTRATION, NOT A BRANCH. The twelve sections' CONTENT is
---    written by seven other files that load after this one, so this file publishes
---    a seam (BBB.UI.RegisterSection / RegisterDockSurface) rather than twelve
---    hard-coded builders. The seam is order-tolerant in both directions and
---    last-wins on a repeat, because load order is the TOC's business and a
---    first-wins registry would make behaviour depend on it. A section's frames are
---    built on its FIRST selection and kept for the session — WoW frames cannot be
---    destroyed — and a section nobody has registered is not an error: its host
---    renders `unsupported`, muted, and badges nothing.
---
--- LOAD POSITION. After UI\List.lua and BEFORE Locales\enUS.lua in every TOC,
--- which is the block every UI file shares: a label captured at module load here
--- would be nil for the whole session and fail a test, rather than freezing English
--- silently on every translated client. Every string below resolves at CALL time.
+-- UI/Window.lua — the shell: one window, its chrome, sidebar nav and geometry, the ways
+-- a player opens it, and the section registry the other UI files mount into. It renders
+-- no market number. Rules: one named frame (BootyBayBrokerWindow, for UISpecialFrames)
+-- plus the file-scope `BBB_ToggleWindow` global; `db.profile.ui` lives OUTSIDE
+-- DB_DEFAULTS, bounded on read and created on the first player write; every client call
+-- feature-detected and pcall'd; no timer and no idle OnUpdate; combat disarms the confirm
+-- buttons and leaves the window open; a section is a registration (order-tolerant,
+-- last-wins), built on first selection and kept.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -70,30 +18,19 @@ local label = BBB.LocaleLabel
 
 -- ── Constants ───────────────────────────────────────────────────────────────
 --
--- The one NAMED frame. A constant rather than a literal at three call sites,
--- because the name is also the key `UISpecialFrames` matches on and the key
--- run.lua's `^BootyBayBroker` leak pattern reports: three spellings would be three
--- chances for the Escape registration to name a frame that does not exist.
+-- The one NAMED frame, the key UISpecialFrames matches and run.lua's `^BootyBayBroker`
+-- leak pattern reports: one spelling.
 UI.WINDOW_FRAME_NAME = "BootyBayBrokerWindow"
 
--- `db.profile.ui`'s own schema version. A stored `v` HIGHER than this means the
--- table was written by a newer build, so this build reads shipped defaults and
--- writes nothing back until the player changes something (rule 2, and the reason
--- the table is outside DB_DEFAULTS is what makes that promise observable).
+-- `db.profile.ui`'s own schema version. A stored `v` HIGHER than this was written by a
+-- newer build: this build reads shipped defaults and writes nothing back until the player
+-- changes something.
 UI.UI_STATE_VERSION = 1
 
--- 880 x 720 against the smallest supported client: at 1024 x 768 with UI scale 1.0
--- UIParent is 1024 x 768 UI units, so the window occupies 86% x 94% and the screen
--- clamp (UI.WINDOW_SCREEN_MARGIN, 40) still never fires on a default install.
---
--- THE HEIGHT IS A CONTENT BUDGET, NOT A TASTE. 560 left the content host 486 units
--- (560 - 28 title - 22 status - 2 x 12 padding), and the Dashboard's status column
--- alone measures ~560 units empty and ~810 full: at the shipped default the section
--- painted its lower half straight onto the game world, because the window clips
--- nothing. The owner's WoW Forever screenshot shows the bottom two panels below the
--- frame's own edge (2026-09-18). 720 carries the empty case and the ordinary one on
--- a 768-unit UIParent; a FULL Dashboard on a small client still exceeds it, which is
--- a section-scrolling decision this file does not take on its own.
+-- 880 x 720 against the smallest supported client (a 1024 x 768 UIParent at scale 1:
+-- 86% x 94%), so the screen clamp never fires on a default install. The height is a
+-- CONTENT budget: the window clips nothing, and the Dashboard's status column needs ~560
+-- units empty. A full Dashboard on a small client still exceeds it (the section scrolls).
 UI.WINDOW_DEFAULT_WIDTH = 880
 UI.WINDOW_DEFAULT_HEIGHT = 720
 UI.WINDOW_MIN_WIDTH = 720
@@ -149,14 +86,9 @@ local DOCK_MOUNTS = { auto = true, companion = true }
 
 -- ── The sidebar nav ─────────────────────────────────────────────────────────
 --
--- Twelve sections in five groups; group headers are not selectable. The ORDER is
--- the contract — a player learns where a section is by where it sits — so it lives
--- in one array read by the builder, the walker and the tests alike.
---
--- Every label is a RESOLVER FUNCTION holding its literal key and its literal
--- fallback, which is the only shape test_locales' scanner can read: a key handed
--- through a table field would leave the key orphaned and the fallback unchecked
--- against the shipped enUS value.
+-- Twelve sections in five groups (headers not selectable). The ORDER is the contract, in
+-- one array the builder, the walker and the tests read. Every label is a resolver holding
+-- its literal key and fallback (the shape test_locales reads).
 local NAV = {
     { id = "dashboard", icon = "dashboard",
       text = function() return label("UI_NAV_DASHBOARD", "Dashboard") end },
@@ -194,11 +126,8 @@ local NAV = {
 
 -- ── The chrome's own strings ────────────────────────────────────────────────
 --
--- One resolver per string, each holding its LITERAL key and its LITERAL fallback,
--- for the reason the nav labels above take the same shape: a key handed to a widget
--- through a table field is invisible to test_locales' scanner, which would leave the
--- key orphaned and its fallback unchecked against the shipped enUS value. Every
--- widget below is therefore fed a RESOLVER, never a (key, fallback) pair.
+-- One resolver per string, holding its literal key and fallback (the shape test_locales
+-- reads); every widget below is fed a RESOLVER, never a (key, fallback) pair.
 local TEXT = {
     title = function() return label("UI_WINDOW_TITLE", "BootyBayBroker") end,
     -- The footer's right-hand fact: the build a player names when they report a
@@ -406,35 +335,12 @@ local function boolField(raw, shipped)
     return shipped
 end
 
--- The shipped default for `dockOpen`, and the ONE field in this table whose default
--- is not the same on every client (decision D43).
---
--- On WoW Forever the auction-house dock is the only in-window scan surface there is:
--- `AuctionTab.lua` hooks the LEGACY auction house and does not ship on that flavor, so
--- the dock's scan section is the whole of what a Forever player can press at an
--- auctioneer. A dock that starts closed hides it behind a ghost toggle under the
--- auction house window's bottom-left corner, which is exactly where the owner could
--- not find it. So a Forever install with NO STORED PREFERENCE opens.
---
--- ABSENT IS NOT FALSE, and `boolField` above already draws that line: a stored `false`
--- is returned as `false`. So this changes the default and nothing else — a player who
--- closes the dock stays closed, and one who opens it stays open, on Forever exactly as
--- everywhere else.
---
--- MOP CLASSIC ON ITS MODERN HOUSE OPENS TOO, for the same reason. 5.5.4 runs the
--- modern auction house, its scan is the replicate lane, and Blizzard's legacy
--- AuctionFrame — which AuctionTab.lua attaches to — is never created there, so the
--- dock carries that client's only scan surface as well. Asked through the lane's own
--- predicate (`BBB:ReplicateLaneSupported`, the one place the lane decides which
--- clients it runs on) rather than through a second flavor test here.
---
--- EVERY OTHER CLIENT KEEPS `false`. There the dock is a SECOND surface beside the
--- shipped panel, and opening it unasked would put a 380 px frame beside a window the
--- player came to use for something else.
---
--- Asked at CALL time, never latched: `Constants.lua` re-reads the interface number
--- until the client answers one, so a flavor read while this file loads is the wrong
--- answer for the first seconds of a session.
+-- The shipped default for `dockOpen`, the one field whose default differs by client: OPEN
+-- where the dock carries the client's only scan surface (WoW Forever, and a MoP realm on
+-- the modern house, asked through `BBB:ReplicateLaneSupported`), `false` everywhere else
+-- (there it is a second surface beside the legacy panel). Only the default moves: a stored
+-- `false` stays false (`boolField`). Asked at CALL time, never latched (the interface
+-- number may not be answered while this file loads).
 local function dockOpenDefault()
     if type(BBB.GetGameVersion) == "function" then
         local ok, version = pcall(BBB.GetGameVersion, BBB)
@@ -523,17 +429,11 @@ local function clampOffset(raw)
     return value
 end
 
--- WHERE THE PLAYER DROPPED THE AUCTION-HOUSE DOCK, as the offset of its top-left
--- corner from the house's top-right one (UI/AHDock.lua `ensurePanel` measures it that
--- way), or nil, nil for a dock nobody moved. The dock decides when a place is worth
--- storing and writes both cells through UI.SaveWindowState; this file bounds what is
--- read back, and clears it (UI.ResetDockPosition).
---
--- ABSENT IS NOT ZERO. (0, 0) is a place — the dock flush against the house's corner —
--- while "nothing stored" means the dock's own placement ladder decides, so the pair
--- has no shipped default to fall back to. Both cells readable or neither is used: one
--- half of a place is not a place, and an x with a guessed y would put the dock where
--- nobody dropped it.
+-- Where the player dropped the auction-house dock, as the offset of its top-left from the
+-- house's top-right (UI/AHDock.lua `ensurePanel` measures it so), or nil, nil for a dock
+-- nobody moved. The dock stores both cells through UI.SaveWindowState; this file bounds
+-- the read and clears it (UI.ResetDockPosition). (0, 0) is a place, so absent is not zero,
+-- and both cells or neither are used.
 local function storedDockOffset()
     local x = BBB.StoredBound(storedField("dockX"), nil)
     local y = BBB.StoredBound(storedField("dockY"), nil)
@@ -581,12 +481,8 @@ function UI.WindowState()
             or enumField(storedField("colorblind"), COLOR_VISION, "off"),
         dockMount = future and "auto"
             or enumField(storedField("dockMount"), DOCK_MOUNTS, "auto"),
-        -- NO `future and ... or ...` prefix, unlike its neighbours, and the omission
-        -- changes nothing at run time: that idiom is INERT for a `false` default —
-        -- `future and false` is false, so the `or` arm runs and the stored field is
-        -- read anyway — which is what this line already did. It would be actively
-        -- wrong for a default of `true`, so the field is written plainly instead.
-        -- Only the shipped default has moved (see `dockOpenDefault`).
+        -- No `future and ... or ...` prefix: inert for a `false` default and wrong for a
+        -- `true` one, so the field is read plainly (see `dockOpenDefault`).
         dockOpen = boolField(storedField("dockOpen"), dockOpenDefault()),
         dockX = dockX,
         dockY = dockY,
@@ -600,14 +496,9 @@ function UI.WindowState()
     }
 end
 
--- The lazy creation rule, in one place. `db.profile.ui` is created on the FIRST
--- WRITE and never seeded from DB_DEFAULTS (rule 2), so this is the only function in
--- the file that may put a table there — and it refuses while the stored table was
--- written by a newer build, because that is what "byte-unchanged" means.
---
--- `player` is the whole of that gate: restoring the section a previous session
--- stored is not a change the player made, and a shell that wrote on open would have
--- rewritten a newer build's table before the player touched anything.
+-- The lazy creation rule: the only function that may put a table at `db.profile.ui`,
+-- refusing while the stored table came from a newer build. `player` is the whole gate:
+-- restoring a stored section on open is not a change the player made.
 function UI.SaveWindowState(fields, player)
     if type(fields) ~= "table" then return false end
     if fromFutureBuild() and player ~= true then return false end
@@ -633,21 +524,12 @@ function UI.SaveWindowState(fields, player)
     return true
 end
 
--- PUT THE AUCTION-HOUSE DOCK BACK WHERE ITS LADDER PLACES IT. Two halves, and either
--- can be the whole of it: the stored pair is removed (a pair is cleared by deleting
--- it, which `UI.SaveWindowState` cannot say, since a nil in its field table is no
--- field at all), and a dock on screen lets go of the place it was dragged to and is
--- placed again now, rather than at the next auctioneer.
---
--- Always the player's own press (the Settings row is the one caller), so the write is
--- stamped the way every player write is. Nothing is created to clear a pair that was
--- never stored: the table is touched only when it held one.
---
--- The dock's half goes through `Dock:ResetPosition` where the dock publishes one.
--- Where it does not, the place a drag left is the dock's `moved` field (UI/AHDock.lua:
--- `ensurePanel`'s OnDragStop writes it, `anchorCompanion` reads it), so that is what
--- is let go, and `Dock:Refit` places the frame again. Answers whether anything was
--- put back.
+-- PUT THE AUCTION-HOUSE DOCK BACK WHERE ITS LADDER PLACES IT: delete the stored pair (a
+-- nil in UI.SaveWindowState's field table is no field at all), and a dock on screen lets
+-- go of its dragged place and is placed again now. Always the player's press; nothing is
+-- created to clear a pair never stored. The dock's half goes through
+-- `Dock:ResetPosition`, else its `moved` field is let go and `Dock:Refit` places it.
+-- Answers whether anything was put back.
 function UI.ResetDockPosition()
     local changed = false
     local section = uiTable()
@@ -723,18 +605,10 @@ local function call(object, method, ...)
     return value
 end
 
--- A flat colour cue drawn as a TEXTURE ON the frame, never as a child frame.
---
--- A child frame's regions draw ABOVE every region of its parent whatever draw layer
--- they carry — frame level beats draw layer across frames — so a "fill" built as a
--- child `UI.Frame` paints out the icon and the label of the very row it is meant to
--- highlight. That is what the owner's WoW Forever screenshot caught in the nav: the
--- selected row is a solid block of bg.active with nothing in it, while every
--- unselected row (whose fill is hidden) renders its icon and its word. On
--- BACKGROUND, under the row's own regions, the cue shows and the label survives.
---
--- Hidden on creation, exactly as the frames it replaces were: a cue is a SELECTION
--- state and `paintNav` is the one thing that may show it.
+-- A flat colour cue drawn as a TEXTURE ON the frame, never a child frame: a child frame's
+-- regions draw above every region of its parent (frame level beats draw layer), so a
+-- child "fill" paints out the row's own icon and label. On BACKGROUND the label survives.
+-- Hidden on creation: `paintNav` is the one thing that shows it.
 local function cueTexture(frame, token, points)
     if type(frame) ~= "table" or type(frame.CreateTexture) ~= "function" then
         return nil
@@ -817,18 +691,12 @@ local function registerEscape()
     return escapeState
 end
 
-function UI.EscapeRegistration() return escapeState end
 function UI.EscapeUnavailable() return diagnosticsNoEscape end
 
--- Every UI.ConfirmButton under a frame, found by the SHAPE the confirmation
--- contract publishes rather than by a registry somebody has to remember to write
--- to — a registry is a list a section can forget to join, and a button that
--- forgot is a button that stays armed in a fight.
---
--- The walk follows the handles the addon itself kept, exactly as the harness's own
--- text walk does, so it cannot climb out into Blizzard's frames; underscore keys
--- are bookkeeping and are skipped, and PLAIN tables are descended into because a
--- section legitimately holds its rows in one.
+-- Every UI.ConfirmButton under a frame, found by the SHAPE the confirmation contract
+-- publishes, never a registry a section could forget to join (and stay armed in a fight).
+-- The walk follows the addon's own handles (never into Blizzard's frames), skips
+-- underscore keys and descends plain tables.
 local function collectConfirmButtons(frame, out, seen)
     if type(frame) ~= "table" or seen[frame] then return out end
     seen[frame] = true
@@ -846,12 +714,9 @@ end
 
 -- ── Section selection ───────────────────────────────────────────────────────
 
--- One row's paint. THE SELECTED ROW CARRIES FOUR CUES and an idle row none: the
--- accent bar and the bg.active fill (two, never colour alone), plus its word and its
--- icon at full strength. Every other row draws its word and its icon in text.mid, so
--- the eye finds the open section first instead of reading twelve rows at one
--- brightness. Under the pointer an idle row lifts its word to text.hi over the hover
--- ground, as a tab does.
+-- One row's paint. The selected row carries four cues (the accent bar, the bg.active fill,
+-- its word and icon at full strength); idle rows draw word and icon in text.mid; under the
+-- pointer an idle row's word lifts to text.hi over the hover ground.
 local function paintNavRow(row, active)
     if row.accent then call(row.accent, active and "Show" or "Hide") end
     if row.fill then call(row.fill, active and "Show" or "Hide") end
@@ -871,20 +736,10 @@ end
 
 -- ── The state vocabulary the twelve sections share ──────────────────────────
 --
--- FIVE VARIANTS, ONE COMPONENT. UI.StateView (UI/Widgets.lua) owns the rendering
--- and the variant NAMES; this file owns the sentences a section shows in each one.
--- The names are consumed rather than re-declared, because two vocabularies for one
--- component is how a section comes to ask for a variant the widget has never heard
--- of and gets a silent no-op.
---
--- `unsupported` has no `next` and never will: the row is muted because the client
--- cannot do the thing at all, and a next step there would be offering the player
--- something to do about a call their client does not publish. `refused` says the
--- confirmation half's own title and next step rather than minting a parallel pair —
--- a refusal reads the same whether it happened inside a section or under a button —
--- but as SENTENCES. The action bar splices its fragments after a title and a colon
--- ("The game refused that: the game blocked the addon's Buy next press."), so they
--- open in lower case; a section's state draws each on a row of its own.
+-- UI.StateView (UI/Widgets.lua) owns the rendering and the variant names; this file owns
+-- the sentences. `unsupported` has no next step (the client cannot do it at all).
+-- `refused` uses the confirmation half's own title and next step, as SENTENCES (the
+-- action bar splices fragments after a title; a section's state draws each on its row).
 UI.SECTION_STATE_VARIANTS = { "empty", "loading", "error", "unsupported", "refused" }
 
 local function refusedTitle()
@@ -896,10 +751,8 @@ local function refusedTitle()
     return label("UI_STATE_ERROR_TITLE", "That could not be read")
 end
 
--- WHY, when the section that pinned the state names no reason of its own: the game
--- blocked the press. A section that knows which press, or a different reason, passes
--- its own `becauseResolver` and it wins (see `showState`). Without this row the view
--- was a title over a next step, with no reason between them.
+-- WHY, when the section that pinned the state names no reason: the game blocked the
+-- press. A section's own `becauseResolver` wins (`showState`).
 local function refusedBecause()
     return label("UI_STATE_REFUSED_BECAUSE", "The game blocked the addon's press.")
 end
@@ -915,30 +768,20 @@ local function refusedNext()
     return nil
 end
 
--- Whether the client is in a fight right now, read the way Core.lua's RequestSync
--- reads it: by TYPE and pcall'd, and a client that cannot answer has not said "in
--- combat".
---
--- `combat.fighting` is the shell's own edge, set by BBB:OnUIWindowCombatStart and
--- cleared by its End: PLAYER_REGEN_DISABLED fires BEFORE InCombatLockdown answers
--- true, so a press greyed on that edge cannot wait for the lockdown to say so.
+-- Whether the client is in a fight, read as Core.lua's RequestSync reads it (by type,
+-- pcall'd; no answer is not "in combat"). `combat.fighting` is the shell's own edge (set by
+-- BBB:OnUIWindowCombatStart, cleared by its End): PLAYER_REGEN_DISABLED fires BEFORE
+-- InCombatLockdown answers true.
 local combat = { fighting = false }
 
 local function inCombat()
     if combat.fighting then return true end
-    local api = _G.InCombatLockdown
-    if type(api) ~= "function" then return false end
-    local ok, fighting = pcall(api)
-    return ok and fighting == true
+    return BBB.ActionKit.inCombat("open")
 end
 
--- THE RELOAD PRESS, the one in-game step that reads everything again. C_UI.Reload
--- and ReloadUI are restricted to a hardware event, so this runs synchronously from
--- the player's own click and nowhere else: no timer, no deferral, no confirmation
--- dialog in between (Core.lua's RequestSync states the same rule). A reload in a
--- fight is refused, as /bbb sync refuses it: the press is greyed with its reason for
--- the fight (BBB:OnUIWindowCombatStart), and the click re-checks in case it came
--- first.
+-- THE RELOAD PRESS: C_UI.Reload and ReloadUI are restricted to a hardware event, so this
+-- runs synchronously from the player's own click (as Core.lua's RequestSync does). In a
+-- fight it is refused: greyed with its reason, and the click re-checks.
 local function reloadFromClick()
     if inCombat() then return false end
     local c = _G.C_UI
@@ -949,9 +792,8 @@ end
 
 local RELOAD_ACTION = { captionResolver = TEXT.reload, onClick = reloadFromClick }
 
--- `empty` HAS NO SHARED NEXT STEP. The only step every section could share was "lists
--- are built on the site", and no menu sends the player to the site to build something
--- (owner 2026-09-25): a section with an in-game next step passes its own.
+-- `empty` HAS NO SHARED NEXT STEP: no menu sends the player to the site to build
+-- something; a section with an in-game next step passes its own.
 local STATE_TEXT = {
     empty = {
         title = function() return label("UI_STATE_EMPTY_TITLE", "Nothing here yet") end,
@@ -998,13 +840,9 @@ local STATE_TEXT = {
     refused = { title = refusedTitle, because = refusedBecause, next = refusedNext },
 }
 
--- WHERE THE SECTION'S CONTENT WENT, said in the section's own words. One sentence
--- per section rather than one generic "nothing here": a player looking at an empty
--- Cancel scan and an empty Crafting queue is looking at two different facts about
--- their own account, and a shared sentence would describe neither.
---
--- Each is a resolver holding its literal key and its literal fallback, the only
--- shape test_locales' scanner can read.
+-- WHERE THE SECTION'S CONTENT WENT, in each section's own words (an empty Cancel scan and
+-- an empty Crafting queue are two different facts). Resolvers, the shape test_locales
+-- reads.
 local SECTION_EMPTY = {
     dashboard = function()
         return label("UI_SECTION_EMPTY_DASHBOARD",
@@ -1104,12 +942,9 @@ local function heldTabCaption(sectionId)
     return UI.SectionLabel(sectionId)
 end
 
--- The hand-off sentence, and it is this file's rather than the dock's: the dock
--- names its own tab, this names the hole the tab left behind in the window. It says
--- WHERE the list is, in the words on the thing the player clicks to reach it — our
--- tab's caption on the legacy house, the list's own tab in the dock on the modern
--- one — because a player looking at Blizzard's Browse tab is not looking at the
--- list, and "open in the auction house" alone named no place they could find it.
+-- The hand-off sentence: says WHERE the list is, in the words on the thing the player
+-- clicks to reach it (our tab's caption on the legacy house, the list's own dock tab on
+-- the modern one).
 local function heldByDockText(sectionId)
     local mount = heldMount()
     if mount == "embedded" then
@@ -1213,26 +1048,12 @@ end
 
 -- ── The registration seam ───────────────────────────────────────────────────
 --
--- The published API four sibling specs mount into. It is deliberately a REGISTRY
--- rather than a set of twelve hard-coded section builders: `UI/Shopping.lua`,
--- `UI/Auctioning.lua`, `UI/CancelScan.lua`, `Crafting.lua`, `Logistics.lua` and the
--- two ledger views are written by other stories, load AFTER this file, and must be
--- able to arrive in any order at all.
---
--- FOUR CLAUSES, and each of them is a failure somebody would otherwise hit in game:
---
---   * ORDER-TOLERANT IN BOTH DIRECTIONS. A registration before the host builds is
---     held and applied when the section is first opened; one after it builds is
---     applied at once. Load order is the TOC's business, not a section author's.
---   * IDEMPOTENT, LAST-WINS. A repeat for the same id REPLACES the entry, for the
---     reason Collectors.lua:592-601 gives about AceEvent dedupe: a silent first-wins
---     makes behaviour depend on which file the client happened to load first.
---   * `nil` UNDER THE KILL SWITCH, so a consumer can degrade rather than raise —
---     and `nil` rather than `false`, because "the shell is severed" and "you handed
---     me something I cannot use" are different facts with different fixes.
---   * AN UNREGISTERED SECTION IS NOT AN ERROR. Its row renders `unsupported`,
---     muted, naming the feature and the build. A gap in a build is not a fault in
---     a client.
+-- A REGISTRY, because the sections are written by files that load AFTER this one:
+--   * order-tolerant both ways: a registration before the host builds is held and applied
+--     on first open; one after is applied at once;
+--   * idempotent, LAST-WINS on a repeat (first-wins would depend on load order);
+--   * `nil` under the kill switch (not `false`, a different fact);
+--   * an unregistered section is not an error: its row renders `unsupported`, muted.
 local sectionEntries = {}
 local dockEntries = {}
 local dockHeld = {}
@@ -1277,24 +1098,14 @@ end
 
 function UI.Section(id) return sectionEntries[id] end
 function UI.DockSurface(id) return dockEntries[id] end
-function UI.SectionHeldByDock(id) return dockHeld[id] == true end
 
 -- ── Section records ─────────────────────────────────────────────────────────
 --
--- One record per section the player has actually opened. `host` is the section's
--- own frame inside the content well; `container` is the frame the registered entry
--- was handed and owns. They are two frames rather than one because a REPLACED
--- registration cannot be given the frames its predecessor already filled — WoW
--- frames cannot be destroyed, so the predecessor's container is stood down and the
--- successor gets its own.
---
--- THE HANDLE IS KEPT ON THE CONTENT WELL, not only in `_sectionRecords`. Every
--- price fence in this program is a DERIVED frame walk (support/ui.lua's walkText,
--- and test_auction_tab.lua's own comment about why a hand-named region list cannot
--- notice the NEXT region), and that walk follows non-underscore handles: a section
--- tree reachable only through `_sectionRecords` would be invisible to every fence
--- the sibling specs run over this window. The `section:` prefix cannot collide with
--- a frame method, which a bare id one day might.
+-- One record per section opened. `host` is the section's frame in the content well,
+-- `container` the frame the registered entry owns: two, because a REPLACED registration
+-- cannot inherit frames its predecessor filled (frames cannot be destroyed). THE HANDLE IS
+-- KEPT ON THE CONTENT WELL under `section:<id>` too: every price fence is a frame walk over
+-- non-underscore handles, and the prefix cannot collide with a frame method.
 local SECTION_HANDLE_PREFIX = "section:"
 
 local function sectionRecord(win, id, create)
@@ -1319,11 +1130,9 @@ end
 local function stateView(record)
     if record.view ~= nil then return record.view end
     if type(UI.StateView) ~= "function" then return nil end
-    -- THE SECTION KEEPS ITS NAME OVER ITS STATE (final review design-10): the state
-    -- hides the section's own content, header and all, so an error or a wait stood
-    -- untitled in the well with the sidebar's highlight its only cue. The kit's section
-    -- band names it in the title font at the well's top, where every section's own
-    -- header stands, whenever the state's title is not already that name.
+    -- The section keeps its name over its state: the state hides the section's own
+    -- header, so the kit's section band names it at the well's top whenever the state's
+    -- title is not already that name.
     local nav = NAV_BY_ID[record.id]
     if type(UI.SectionHeader) == "function" and nav ~= nil then
         record.stateHeader = UI.SectionHeader(record.host, {
@@ -1487,13 +1296,9 @@ local function buildSection(win, record)
     if entry == nil then return false end
     if record.built == entry then return true end
     if record.container then call(record.container, "Hide") end
-    -- PINNED ONCE THE BUILD IS DONE, the order UI.List keeps for its own frame: a
-    -- size script the section installs while it builds is in place before the
-    -- container has a size, so the first layout reaches it. Pinned first, the
-    -- container had its size before anything could hear it, and a section that lays
-    -- itself out from its container's script kept an unmeasured canvas until the
-    -- window moved. Nothing is lost by the wait: a frame sized by anchors has no size
-    -- to read until that first layout, whenever the anchors land.
+    -- PINNED ONCE THE BUILD IS DONE, as UI.List orders its own frame: a size script the
+    -- section installs while it builds is in place before the container has a size, so the
+    -- first layout reaches it.
     local container = UI.Frame(record.host, {})
     if container == nil then return false end
     -- Marked built BEFORE the call, so a consumer that raises is not rebuilt on
@@ -1536,31 +1341,18 @@ end
 
 -- ── Nav badges ──────────────────────────────────────────────────────────────
 --
--- Built on the first answer and not before: a badge frame on all twelve rows for
--- the whole time no section has anything to say is twelve frames and a row of
--- dashes, both of them noise. An `unsupported` section badges NOTHING — the muted
--- register is a statement that the client cannot do the thing, and a badge is a
--- call for attention the player could not act on.
+-- Built on the first answer, not before (twelve dashes would be noise). An `unsupported`
+-- section badges NOTHING: a call for attention the player could not act on.
 
--- Whether the sidebar is showing its labels. Read off the window rather than off
--- the stored table: the two agree once the window is built, and the window is what
--- is on screen.
+-- Whether the sidebar is showing its labels, read off the window (what is on screen).
 local function sidebarExpanded(win)
     return type(win) ~= "table" or win._sidebarExpanded ~= false
 end
 
--- Where a row's badge sits in the sidebar's current state (spec 2026-09-22 section
--- 2.7): at the row's right edge beside the label, or — with the label gone and the
--- row 36 units wide — on the icon's top-right corner as a dot, still inside its own
--- row. The count needs the room the label had, so it shows only while the sidebar is
--- expanded.
---
--- THE MARK FIRST, THEN THE COUNT, in one badge ("! 2"): the count used to sit in a
--- field of its own LEFT of the mark, so the row read "2 !", the number first and on
--- its own. The badge's own count (UI.Badge:SetCount) follows the mark, and every
--- row's mark starts at one x, NAV_BADGE_SLOT in from the row's right edge less its
--- inset, so the marks read as one column whatever count follows them (three digits
--- still end inside the row).
+-- Where a row's badge sits (spec 2026-09-22 section 2.7): at the row's right edge beside
+-- the label, or, collapsed, on the icon's top-right corner as a dot inside its row; the
+-- count shows only while expanded. One badge, the mark first then the count ("! 2"), every
+-- mark NAV_BADGE_SLOT in from the row's right edge so the marks form one column.
 local NAV_BADGE_SLOT = 32
 
 local function placeBadge(row)
@@ -1730,13 +1522,10 @@ function UI.SetSectionHeldByDock(id, held)
     return flag
 end
 
--- What a section's nav badge says, READ-ONLY: `state, count` exactly as the sidebar
--- would draw them, or nil for a section with nothing to say (or none registered).
--- The Dashboard's to-do card reads every section through here, so it says what the
--- badges beside the section names say (the overhaul spec's dashboard map), and
--- refreshBadge tells the open card whenever a row's badge moves, so it follows them.
--- It builds no badge, touches no row and needs no open window; a section the shell
--- pins `unsupported` answers nothing, the rule refreshBadge keeps.
+-- What a section's nav badge says, READ-ONLY: `state, count` as the sidebar draws them, or
+-- nil. The Dashboard's to-do card reads every section here, and refreshBadge tells the
+-- open card when a badge moves. It builds no badge and needs no open window; a section the
+-- shell pins `unsupported` answers nothing.
 function UI.SectionBadgeState(id)
     if type(id) ~= "string" or not SECTION_SET[id] then return nil end
     local entry = sectionEntries[id]
@@ -1768,11 +1557,8 @@ local function buildTitleBar(win)
         },
     })
     if not win.titleBar then return end
-    -- THE SIDEBAR'S OWN TOGGLE, where it costs the sidebar no height (shell-5). The
-    -- collapsed sidebar is what makes the 720-unit minimum usable, and the only way
-    -- to collapse it was a box in Settings. A flat press at the hit-target floor with
-    -- a mark drawn from the palette (three bars, no font glyph), its hover naming what
-    -- a press does now.
+    -- The sidebar's own toggle in the title bar (no sidebar height): a flat press at the
+    -- hit-target floor with a palette-drawn mark, its hover naming what a press does now.
     win.sidebarToggle = UI.Button(win.titleBar, {
         kind = "flat", border = false,
         width = UI.WINDOW_HIT_TARGET, height = UI.WINDOW_HIT_TARGET,
@@ -1808,11 +1594,8 @@ local function buildTitleBar(win)
             or { "LEFT", win.titleBar, "LEFT", pad, 0 },
     })
     if win.title then win.title:SetResolver(TEXT.title) end
-    -- AT THE HIT-TARGET FLOOR, not at the compact row: at 16 units the one press that
-    -- always closes the window was a strip a player misses, and the 28-unit bar has
-    -- the room for 20.
-    -- Sized to its word (never under 60): a fixed 60 held "Close" and cut a longer
-    -- translation ("Schließen") to the press's edges.
+    -- At the hit-target floor, and sized to its word (never under 60), so a translated
+    -- "Close" is not cut.
     win.close = UI.Button(win.titleBar, {
         kind = "ghost", caption = "CLOSE", fit = true, minWidth = 60,
         height = UI.WINDOW_HIT_TARGET,
@@ -1824,14 +1607,10 @@ local function buildTitleBar(win)
                   { "BOTTOMRIGHT", win.titleBar, "BOTTOMRIGHT", 0, 0 } } })
 end
 
--- The character the window reads, "Name · Realm", off the client: a Forever name is
--- kept whole (BBB:GetPlayerName joins a first and last name), and the realm is the
--- one the player sees. nil when the client will not say who is playing.
---
--- The realm comes ONLY from BBB:GetDisplayRealmName, which answers nil when the
--- client cannot say: GetRealmDisplayName falls back to the normalized spelling
--- ("TwistingNether") and GetRealmName to the "UnknownRealm" placeholder, and neither
--- is a realm the player knows. With no realm the name stands alone.
+-- The character the window reads, "Name · Realm": a Forever name kept whole
+-- (BBB:GetPlayerName), the realm only from BBB:GetDisplayRealmName (nil rather than a
+-- normalized spelling or "UnknownRealm"); with no realm the name stands alone. nil when the
+-- client will not say who is playing.
 local function characterLine()
     local nameFn = BBB.GetPlayerName
     if type(nameFn) ~= "function" then return nil end
@@ -1847,11 +1626,8 @@ local function characterLine()
     return BBB.FormatLabel("UI_WINDOW_CHARACTER", "%s · %s", name, realm)
 end
 
--- THE FOOTER CARRIES WHAT NOTHING ELSE IN THE WINDOW SAYS: whose data this is on the
--- left, the build on the right. It used to repeat the open section's name, the word
--- the highlighted nav row and the section's own heading already showed, so the bar
--- was three copies of one fact. Never a price or an item value: this file is off the
--- price fence's allowlist.
+-- The footer: whose data this is on the left, the build on the right. Never a price or an
+-- item value (this file is off the price fence's allowlist).
 local function paintStatusBar(win)
     if win.status then
         local line = characterLine()
@@ -1907,11 +1683,9 @@ end
 
 -- ── The website's address (the footer's link and `/bbb website`) ───────────
 --
--- An addon cannot open a browser, so the link opens the address in an edit box with
--- all of it selected, for the player to copy. Parented to UIParent rather than to the
--- window, because `/bbb website` opens it with the window closed; built on the first
--- open and kept. Its state is ONE table: the main chunk is near Lua 5.1's limit of
--- 200 locals.
+-- An addon cannot open a browser, so the address opens selected in an edit box to copy.
+-- Parented to UIParent (`/bbb website` works with the window closed), built on first open
+-- and kept, its state in ONE table (the chunk is near Lua 5.1's 200-local limit).
 UI.WEBSITE_FRAME_NAME = "BootyBayBrokerWebsite"
 
 local website = { frame = nil, escape = nil }
@@ -2025,18 +1799,11 @@ function UI.ShowWebsiteAddress()
     return true
 end
 
-function UI.WebsiteAddressFrame() return website.frame end
-function UI.WebsiteEscapeRegistration() return website.escape end
-
--- ── The sidebar's two widths (spec 2026-09-22 section 2.7, A8-8) ────────────
+-- ── The sidebar's two widths (spec 2026-09-22 section 2.7) ──────────────────
 --
--- ONE FUNCTION PLACES BOTH STATES, and the build calls it too. The collapse used to
--- move the sidebar's width and nothing else: every nav row stayed 160 units wide, the
--- group headers and the badge counts stayed up, and all of it drew over the content
--- well the collapse had just widened — a click there could switch section. And the
--- build never read the stored state, so a /reload brought the labels back while
--- Settings still said collapsed. The rows, the headers and the badges now move with
--- the width, from the same call, in both directions.
+-- ONE FUNCTION PLACES BOTH STATES, the build included: the rows, the group headers and
+-- the badges move with the width in both directions, so nothing of the sidebar draws over
+-- a widened content well, and a /reload restores the stored state.
 
 -- A tooltip register's colour, from the theme's own tooltip tokens.
 local function tipColor(token, r, g, b)
@@ -2048,14 +1815,9 @@ local function tipColor(token, r, g, b)
     return r, g, b
 end
 
--- The row's hover. Collapsed, it names the section, since the label that carried
--- the word is hidden; under a badge, in either state, it says what the badge means
--- ("Blocked: 2"). An expanded row with no badge shows nothing — its label is on
--- screen, and a tooltip would only repeat it. Drawn and dismissed OURS-ONLY, as every
--- hover in the toolkit is: the shared GameTooltip may be carrying another addon's
--- content when the pointer leaves.
---
--- An idle row's word also lifts to text.hi under the pointer (paintNavRow).
+-- The row's hover: collapsed, it names the section; under a badge, in either state, it says
+-- what the badge means ("Blocked: 2"); an expanded row with no badge shows nothing. Drawn
+-- and dismissed OURS-ONLY.
 local function navHoverEnter(row)
     row._navHovered = true
     local win = row._window
@@ -2144,16 +1906,10 @@ local function applySidebar(win, expanded)
     return win._sidebarExpanded
 end
 
--- THE SIDEBAR'S FOOT. Settings is not a record, and filed as the last row under
--- "Records" it read as one; it sits at the sidebar's foot instead, where a settings
--- row conventionally lives. Its place in NAV — and so UI.WINDOW_SECTIONS, which the
--- Tasks list's labels and every test walk read in order — does not move.
---
--- AT THE FOOT WHERE THERE IS ROOM, IN THE FLOW WHERE THERE IS NOT. At the minimum
--- window (440 tall) the sidebar is 390 units and the rows above take 364 of them, so a
--- foot anchored to the bottom would land on the Ledger row; there the row follows the
--- flow instead, exactly where it sat before. Decided from the sidebar's own height
--- whenever it changes, latched so an unchanged answer re-anchors nothing.
+-- THE SIDEBAR'S FOOT: Settings sits at the sidebar's foot (its place in NAV, and so
+-- UI.WINDOW_SECTIONS, does not move) where there is room, and in the flow where there is
+-- not (at the minimum height a bottom anchor would land on the Ledger row). Decided from
+-- the sidebar's height when it changes, latched.
 local NAV_FOOT = { settings = true }
 
 local function placeNavFoot(win, sidebarHeight)
@@ -2288,23 +2044,14 @@ local function buildSidebar(win)
     UI.Divider(win.sidebar, { orientation = "V", color = "line.hard",
         point = { { "TOPRIGHT", win.sidebar, "TOPRIGHT", 0, 0 },
                   { "BOTTOMRIGHT", win.sidebar, "BOTTOMRIGHT", 0, 0 } } })
-    -- The stored state, applied at build: the half of A8-8 a /reload exposed.
+    -- The stored state, applied at build, so a /reload restores it.
     applySidebar(win, UI.WindowState().sidebar)
 end
 
--- The content well: beside the sidebar where there is one, and against the window's
--- own left edge where the sidebar refused to build — anchoring to the sidebar's
--- right edge in that case would have nothing to anchor to, which is a worse answer
--- than a nav-less window.
---
--- BOTH ANCHORS NAME THE WINDOW, with the sidebar's current width in the left offset,
--- rather than one naming the sidebar and one the window. The rectangle is the same
--- either way, and the collapse re-anchors it (the well widens by exactly what the
--- sidebar gave up). What changes is that the well's size is decided by ONE frame's
--- edges, so it is a size every section below it can be told: a UI.Stack or a list
--- that follows its frame hears it through OnSizeChanged from the first layout,
--- where a well pinned between two different frames left every section in it
--- unmeasured until something else moved.
+-- The content well, beside the sidebar where there is one, else against the window's left
+-- edge. BOTH ANCHORS NAME THE WINDOW (the sidebar's width in the left offset), so the
+-- well's size is one frame's edges and every section in it hears it through OnSizeChanged
+-- from the first layout.
 anchorContent = function(win)
     local content = win.content
     if content == nil then return end
@@ -2350,10 +2097,8 @@ local function gripTexture(grip, layer, path)
     return texture
 end
 
--- The resize grip, and the one client divergence this file cannot hide.
--- SetMinResize was RETIRED when SetResizeBounds arrived, so BOTH are real client
--- shapes and a client with neither is a real third: there the window ships fixed
--- size with the grip hidden rather than offering a handle that raises.
+-- The resize grip: SetResizeBounds, else the retired SetMinResize, else neither, where the
+-- window ships fixed size with the grip hidden.
 local function buildGrip(win)
     local bounds = false
     if type(win.SetResizeBounds) == "function" then
@@ -2397,40 +2142,19 @@ local function buildGrip(win)
     end)
 end
 
--- ── The Settings section (spec 2026-09-22 section 3.12, A8-7) ───────────────
+-- ── The Settings section (spec 2026-09-22 section 3.12) ─────────────────────
 --
--- Built LAZILY, on the first selection, for the reason every section is: WoW frames
--- cannot be destroyed, so twelve trees created up front is twelve trees a player
--- who only ever opens the Dashboard pays for.
---
--- NO PRICE CONTROL EVER APPEARS HERE, and that is a product boundary rather than an
--- omission. In-game price display is an ENTITLEMENT, and the two player-facing
--- display toggles over it are `/bbb tooltip` and `/bbb bags`; a third switch on this
--- surface would turn a gate into a preference.
---
--- ONE FORM, GROUPED. The section opens on the shared section header (the title every
--- section carries), then four measured panels in a scrolling UI.Stack: Window (the
--- scale, the size reset, the sidebar, the minimap button and the auction house row:
--- the dock's mount on the legacy house, and the press that puts its separate window
--- back), Display (row height and colour vision), Auctioning (the door to the posting
--- rules) and Help. Every labelled row in the first two puts its label in one column
--- and its control at one x, the longest label's end plus a gutter, so the controls
--- line up down the page. A one-of choice is the kit's segmented UI.ChipGroup and a
--- switch is the kit's check row (UI.CheckBox{ row = true }): the choices used to be
--- rows of independent check boxes, which invited ticking two.
---
--- EVERY POSITION IS MEASURED. The section used to be typed: a Window panel nine rows
--- tall with its rows running to eleven, so the dock choice and the Reset press drew
--- across the diagnostics panel's heading. Each panel is now as tall as the rows it
--- lays out, and a choice group that does not fit beside its label takes its own line
--- under it.
+-- Built lazily on first selection. NO PRICE CONTROL EVER APPEARS HERE: in-game price
+-- display is an ENTITLEMENT, and its two player-facing toggles are `/bbb tooltip` and
+-- `/bbb bags`. The section header, then four measured panels in a scrolling UI.Stack:
+-- Window (scale, size reset, sidebar, minimap button, the auction-house row), Display (row
+-- height, colour vision), Auctioning (the door to the posting rules) and Help. Labelled
+-- rows share one label column so the controls line up; a one-of choice is a UI.ChipGroup,
+-- a switch a check row. Every position is MEASURED.
 
--- A titled panel: UI.Panel's own title takes a (key, fallback) pair, which is
--- invisible to the locale scanner, so the heading is a Label of ours fed a resolver.
--- Unanchored: the section's stack places the panel and the panel's layout places the
--- heading. text.hi, the register of every other panel heading in the window: in
--- text.mid it sat at the brightness of the row labels under it ("Scale", "Row
--- height") and read as one of them.
+-- A titled panel: UI.Panel's own title takes a (key, fallback) pair the locale scanner
+-- cannot read, so the heading is a Label of ours fed a resolver, in text.hi like every
+-- panel heading. Unanchored: the stack and the panel's layout place it.
 local function titledPanel(parent, resolver)
     local panel = UI.Panel(parent, {})
     if not panel then return nil end
@@ -2456,15 +2180,9 @@ local function checkRow(parent, resolver, checked, onToggle)
     })
 end
 
--- ONE CHOICE OUT OF A CLOSED SET, as the kit's segmented group: the members side by
--- side in one outline, the chosen one on the bg.active ground with its word in
--- text.hi and the gold underline (two cues, never hue alone). A press on the chosen
--- member does nothing; a press on another chooses it and reports it once.
---
--- Every member is also kept as a HANDLE on the panel, under a key no frame method can
--- collide with: the derived frame walk every fence runs follows handles, and a member
--- reachable only through this plain table would be invisible to it. Each answers
--- GetChecked, the question a reader of the old check presses asked.
+-- ONE CHOICE OUT OF A CLOSED SET, as the kit's segmented group (the chosen member on
+-- bg.active, text.hi and the gold underline). Every member is also a HANDLE on the panel
+-- under a non-method key, so frame walks reach it; each answers GetChecked.
 local function choiceRow(panel, name, labelResolver, options, current, onChoose)
     local row = { boxes = {} }
     row.label = rowLabel(panel, labelResolver)
@@ -2504,12 +2222,10 @@ local function choiceRow(panel, name, labelResolver, options, current, onChoose)
     return row
 end
 
--- WHETHER THE AUCTION-HOUSE CHOICE MEANS ANYTHING HERE. The dock embeds only into
--- our tab of the LEGACY AuctionFrame (AuctionTab.lua's reserved region), so where that
--- tab does not ship (Retail, WoW Forever) or the realm runs the modern house (MoP
--- Classic 5.5.4, where Blizzard never creates the legacy frame), both answers give the
--- same separate window and the row would be a switch wired to nothing. Asked at build
--- time through the one generation discriminator every UI consumer inherits.
+-- Whether the auction-house mount choice means anything here: the dock embeds only into
+-- our tab of the LEGACY AuctionFrame, so where that tab does not ship (Retail, WoW
+-- Forever) or the realm runs the modern house both answers give the same window. Asked at
+-- build through the one generation discriminator.
 local function dockChoiceOffered()
     if type(BBB.AuctionPanelDock) ~= "function" then return false end
     if type(BBB.AuctionGeneration) ~= "function" then return false end
@@ -2545,7 +2261,7 @@ local function dockIsWindow()
 end
 
 -- A sentence in a panel: a bounded, wrapping block (UI.TextBlock) whose width is the
--- panel's, so it folds inside the panel rather than running past it (A8-16).
+-- panel's, so it folds inside the panel rather than running past it.
 local function sentence(panel, resolver, color, font)
     local block = UI.TextBlock(panel, { maxLines = 2, font = font or "small", color = color })
     if block and resolver then block:SetResolver(resolver) end
@@ -2655,12 +2371,9 @@ local function layoutCheck(panel, labelRegion, press, column, right, y)
     return layoutRow(panel, labelRegion, press, column, y)
 end
 
--- THE AUCTION HOUSE ROW: the mount choice where this client offers one, then the
--- press that puts the separate window back. The press follows the choice on its line
--- or, where the line cannot hold both, takes a line of its own under it, starting
--- where the choice starts; with no choice to follow (the modern house) it is the
--- row's control. A press that does not apply, because the lists are docked into the
--- house, is hidden and still anchored, so nothing in the panel is without a place.
+-- THE AUCTION HOUSE ROW: the mount choice where offered, then the press that puts the
+-- separate window back, on its line or a line of its own under it; with no choice it is
+-- the row's control. A press that does not apply (docked) is hidden and still anchored.
 local function layoutDockRow(section, column, right, y)
     local panel = section.window
     local press = section.dockReset
@@ -2768,19 +2481,16 @@ local function layoutAuctioningPanel(section, width)
     return y + pad
 end
 
--- THE HELP LIST, in the order it reads: the command (or the binding's own label) in
--- text.hi on the left, what it does in text.mid in a column after the longest. It
--- was four sentences at one weight with the commands buried mid-line. Each entry is
--- [key region, meaning block], under `help.<name>Key` and `help.<name>`.
+-- THE HELP LIST: the command (or the binding's label) in text.hi, what it does in text.mid
+-- in a column after the longest. Each entry is [key region, meaning block], under
+-- `help.<name>Key` and `help.<name>`.
 local HELP_ROWS = { "slash", "slashHelp", "probe", "binding" }
 -- Statements about THIS client, each shown only while true, under their own
 -- "does without" heading that shows only while one of them does.
 local WITHOUT_LINES = { "noEscape", "noMinimap", "themeNotes" }
 
--- The theme notes a player can actually see. The border note is not one: where the
--- client moved the frame backdrop onto BackdropTemplate the theme draws the same
--- one-pixel edge as four strips, identical on screen (UI/Theme.lua's `Theme.border`),
--- so reporting it told every modern client it was missing something it was not.
+-- Theme notes a player can actually see: the border note is not one (BackdropTemplate's
+-- strips draw the same edge, UI/Theme.lua `Theme.border`).
 local UNSEEN_THEME_NOTES = { UI_THEME_FALLBACK_BORDER = true }
 
 local function layoutHelpPanel(section, width)
@@ -2906,9 +2616,7 @@ end
 local function buildSettings(win, host)
     local state = UI.WindowState()
     local md = themeSpace("md", 8)
-    -- THE SECTION'S TITLE, the shared header every section opens on: Settings had none,
-    -- so the footer was the only place it was named. Outside the scroll frame, so it
-    -- stays put while the panels scroll under it.
+    -- The section's title, outside the scroll frame so it stays put.
     local header = nil
     if type(UI.SectionHeader) == "function" then
         header = UI.SectionHeader(host, {
@@ -2917,8 +2625,7 @@ local function buildSettings(win, host)
                       { "TOPRIGHT", host, "TOPRIGHT", 0, 0 } },
         })
     end
-    -- The scrollbar's band only while the page scrolls (shell-12): a page that fits
-    -- ends at the well's edge rather than 12 units short of it.
+    -- The scrollbar's band only while the page scrolls.
     local section = UI.Stack(host, {
         scroll = true, gap = "md", scrollBand = "auto",
         point = { { "TOPLEFT", header or host, header and "BOTTOMLEFT" or "TOPLEFT", 0,
@@ -2927,11 +2634,8 @@ local function buildSettings(win, host)
     })
     if not section then return nil end
     section.header = header
-    -- THE GUTTER BESIDE THE BAR (final review window-9): the panels ran their edge into
-    -- the bar's rule. The stack sizes its canvas through SizeCanvas, less the band in
-    -- hand; while that band is taken the canvas gives up the md gutter too, so every
-    -- panel, anchored across the canvas, ends a gutter short of the bar
-    -- (settingsBand). A page that fits takes neither.
+    -- The gutter beside the bar: while the band is taken, the canvas also gives up the md
+    -- gutter (SizeCanvas, settingsBand), so the panels end a gutter short of the bar.
     local sizeCanvas = section.SizeCanvas
     if type(sizeCanvas) == "function" then
         function section:SizeCanvas(width)
@@ -2953,10 +2657,8 @@ local function buildSettings(win, host)
     if not panel then return nil end
     section.window = panel
 
-    -- THE SCALE, as the kit's stepper with a read-out: a percentage of the shipped
-    -- size with its unit ("100%"), each end greyed with its reason at the limit. A
-    -- press that moved nothing at 70 or 140 used to give no sign. Each press stays
-    -- under the pointer that pressed it (win:NudgeScale), so the stepper is told
+    -- THE SCALE: the kit's stepper with a read-out ("100%"), each end greyed with its
+    -- reason; each press stays under the pointer (win:NudgeScale), so the stepper is told
     -- which one asked.
     section.scaleLabel = rowLabel(panel, TEXT.scale)
     local lowest = math.floor(UI.WINDOW_MIN_SCALE * 100 + 0.5)
@@ -3002,11 +2704,9 @@ local function buildSettings(win, host)
             { id = "companion", text = TEXT.dockCompanion },
         }, state.dockMount, function(id) win:SetDockMount(id) end)
     end
-    -- THE WAY BACK FOR A DRAGGED DOCK. The separate window beside the auction house
-    -- moves under the player's own drag and keeps the place it was dropped, so the
-    -- row carries the press that lets go of that place. Built wherever a dock ships,
-    -- under the row's own label where this client offers no mount choice to label it;
-    -- shown only while the lists have a window to move (RefreshSettings).
+    -- The way back for a dragged dock: the press that lets go of its dropped place, built
+    -- wherever a dock ships and shown only while the lists have a window to move
+    -- (RefreshSettings).
     if type(UI.DockById) == "function" then
         section.dockReset = UI.Button(panel, {
             kind = "secondary", fit = true, height = UI.WINDOW_HIT_TARGET,
@@ -3113,15 +2813,9 @@ local function buildSettings(win, host)
     return section
 end
 
--- THE SHELL'S OWN SECTION, REGISTERED THROUGH THE SHELL'S OWN SEAM. It is not
--- privileged and it is not special-cased in Select: one registry, one code path,
--- and the seam is exercised by the shipped build on every client rather than only
--- by whichever sibling spec lands first. A consumer that registers "settings" wins,
--- because last-wins is last-wins.
---
--- Registered at FILE SCOPE, through the internal door rather than the public one:
--- the public door answers nil under the kill switch, and a shell severed at load
--- and re-armed by a test would otherwise be left with no Settings section at all.
+-- THE SHELL'S OWN SECTION, REGISTERED THROUGH THE SHELL'S OWN SEAM (one registry, one
+-- path; a consumer registering "settings" wins). At FILE SCOPE through the internal door:
+-- the public one answers nil under the kill switch.
 holdSection("settings", {
     build = function(container, win)
         win = win or window
@@ -3199,10 +2893,8 @@ local function buildWindow()
     call(win, "EnableMouse", true)
     call(win, "SetMovable", true)
     call(win, "SetClampedToScreen", true)
-    -- TOPLEVEL (spec 2026-09-22 section 2.8): a click anywhere on the window brings it
-    -- above the other frames of its strata, so a window opened beside the auction
-    -- house or the dock does not stay drawn under the frame the player last touched.
-    -- Every show also raises it (BBB:ShowUIWindow).
+    -- TOPLEVEL: a click brings the window above its strata's other frames; every show
+    -- raises it too (BBB:ShowUIWindow).
     call(win, "SetToplevel", true)
     call(win, "RegisterForDrag", "LeftButton")
     call(win, "SetScript", "OnDragStart", function(self)
@@ -3222,10 +2914,8 @@ local function buildWindow()
 
     -- ── The published surface ───────────────────────────────────────────
     --
-    -- Every method takes `player` where a write can follow, and that argument is
-    -- the whole of rule 2's "until the player changes something": restoring a
-    -- stored section on open is not a change, and a shell that wrote on open would
-    -- rewrite a newer build's table before the player touched anything.
+    -- Every method takes `player` where a write can follow: restoring a stored section on
+    -- open is not a change, so it writes nothing.
 
     function win:Section() return self._section end
     function win:NavRow(id) return self.navRows and self.navRows[id] or nil end
@@ -3365,15 +3055,11 @@ local function buildWindow()
         return true
     end
 
-    -- ── The settings, each persisted and then BROADCAST (A8-17) ───────────
+    -- ── The settings, each persisted and then BROADCAST ───────────────────
     --
-    -- A setting that only persisted reached the frames built AFTER it: a list built
-    -- before a density change kept the old row height until /reload while a section
-    -- opened later used the new one, and a colour-vision change repainted the nav
-    -- and nothing else. Each setter now tells every mounted widget through the
-    -- theme's one broadcast (UI.BroadcastThemeChange), which re-dresses fonts on a
-    -- scale change, re-pools lists on a density change and repaints badges, state
-    -- views and action bars on a colour change.
+    -- Each setter tells every mounted widget through UI.BroadcastThemeChange (fonts
+    -- re-dressed on scale, lists re-pooled on density, badges, state views and bars
+    -- repainted on colour), so frames built before the change follow it.
     local function broadcast(kind)
         local fn = UI.BroadcastThemeChange
         if type(fn) ~= "function" then return 0 end
@@ -3515,24 +3201,12 @@ local function buildWindow()
         return out
     end
 
-    -- THE WINDOW'S OWN SHOW AND HIDE ARE SECTION EDGES TOO. Escape, the Close press,
-    -- `/bbb` and the launcher close and reopen the window without a section change, so
-    -- a section that refreshes in its `activate` (the Dashboard's figures, the Ledger's
-    -- rows) reopened on the numbers of its last selection until the player clicked a
-    -- nav row. Closing stands the open section down; reopening activates it again and
-    -- re-reads every badge, because a count moves while nobody is looking. The
-    -- `activated` latch makes both idempotent: the build's own selection is followed
-    -- by a show that finds the section already active, and a redundant show fires
-    -- nothing. Hooked where the client can hook, so no script of the frame's own is
-    -- replaced.
-    --
-    -- ONLY THE WINDOW'S OWN HIDE IS A CLOSE. The client fires OnHide on every shown
-    -- descendant of a frame that hides, so Alt+Z, a cinematic and the barber shop
-    -- (UIParent hiding) reach this hook with the window still open — its own shown
-    -- flag still set — and standing the section down there cost Crafting its
-    -- selected task and armed queue, Logistics its row, the Ledger its drill-down.
-    -- The window comes back on UIParent's show exactly as it was, and the OnShow
-    -- below is already a no-op for a section that was never stood down.
+    -- THE WINDOW'S OWN SHOW AND HIDE ARE SECTION EDGES TOO: closing stands the open
+    -- section down, reopening activates it again and re-reads every badge; the
+    -- `activated` latch makes both idempotent. Hooked where the client can hook. ONLY THE
+    -- WINDOW'S OWN HIDE IS A CLOSE: OnHide reaches every shown descendant when UIParent
+    -- hides (Alt+Z, a cinematic), with the window's own flag still set, and standing the
+    -- section down there would cost it its selection.
     local hook = type(win.HookScript) == "function" and "HookScript" or "SetScript"
     call(win, hook, "OnHide", function(self)
         if self:IsShown() then return end
@@ -3565,29 +3239,13 @@ end
 
 -- ── Combat ──────────────────────────────────────────────────────────────────
 --
--- WHAT WE DISARMED, and what it was showing. A button that held a context is re-armed
--- by RE-RUNNING its SetContext (never by guessing). One that held none leaves the
--- fight as it entered it:
---
---   * Its bar said something of the surface's own ("Not done: open the auction house
---     first", a stand-down, an outcome): the bar is LEFT ALONE through the fight,
---     because the press offers nothing and the bar already says why, and the words
---     are the surface's, which this file cannot paint back. The press is greyed for
---     the fight and given back the reason it carried.
---   * Its bar was idle, or it has none: the bar says "In combat" for the fight, then
---     goes back to idle, and the press is greyed again under its own reason (Shopping
---     greys an idle Buy next that way, with no task picked) or handed back.
---
--- Clearing the reason alone handed a press back enabled while its bar still said "In
--- combat"; standing a greyed press down again put "Not done" over a press nobody had
--- used; and an idle bar put back over a surface's own words lost them until the
--- surface happened to repaint.
---
--- Keyed by the button rather than re-walked on the way out, because the set that
--- leaves combat must be the set that entered it: a button BUILT during the fight
--- disarms itself (UI.ConfirmButton asks InCombatLockdown in its own SetContext), and
--- a button greyed for some other reason before the fight must not be handed back
--- enabled by us.
+-- WHAT WE DISARMED, and what it was showing. A button that held a context is re-armed by
+-- RE-RUNNING its SetContext. One that held none leaves as it entered: a bar saying the
+-- surface's own words is left alone through the fight (the press greyed, its reason given
+-- back); an idle bar says "In combat" and then goes idle, the press greyed again under its
+-- own reason or handed back. Keyed by the button: the set leaving combat must be the set
+-- that entered (a button built mid-fight disarms itself; one greyed before must not be
+-- handed back enabled).
 local combatHeld = nil
 
 -- The reason a press carried before the fight, off the button's own fields (UI.Button
@@ -3683,11 +3341,8 @@ function BBB:OnUIWindowCombatEnd()
     return true
 end
 
--- The client changed the size of the world the window is anchored in. Geometry is
--- re-read rather than left where it was: the stored size and offsets are bounded
--- against UIParent on READ (see the clamps above), so a player who drops from a
--- 2560-wide display to a 1024-wide one finds the window on screen instead of off
--- the right-hand edge with its drag handle out of reach.
+-- The client changed the size of the world the window is anchored in: geometry is re-read
+-- (bounded against UIParent on READ), so the window and its drag handle stay on screen.
 function BBB:OnUIWindowDisplayChanged()
     if not window then return false end
     window:ApplyGeometry()
@@ -3728,11 +3383,10 @@ end
 
 function UI.WindowFrame() return window end
 
--- The open section's refresh edge, run for a change of data no section heard: prices
--- or a task list a live slot or a paste landed (Bridge.lua `LiveResettle`). A refresh
--- in place (refreshSection), not the leave-and-arrive of the window's hide and show:
--- the player did not leave, so the section keeps its selection and scroll. Truthy only
--- when a shown window had an active section to repaint.
+-- The open section's refresh edge, for a change of data no section heard (prices or a task
+-- list a live slot or paste landed: Bridge.lua `LiveResettle`): a refresh in place
+-- (refreshSection), keeping selection and scroll. Truthy only when a shown window had an
+-- active section to repaint.
 function UI.RepaintOpenSection()
     local win = window
     if win == nil or call(win, "IsShown") ~= true then return false end
@@ -3749,8 +3403,7 @@ function BBB:ShowUIWindow()
     if window == nil then return false end
     window:ApplyGeometry()
     local shown = (call(window, "Show")) and true or false
-    -- Above whatever the player was last using in the window's strata: opening it is
-    -- asking to see it (spec 2026-09-22 section 2.8).
+    -- Above whatever the player last used in the window's strata.
     if shown then call(window, "Raise") end
     return shown
 end
@@ -3775,49 +3428,21 @@ end
 
 -- ── The minimap launcher ────────────────────────────────────────────────────
 --
--- A NATIVE BUTTON RATHER THAN LibDBIcon-1.0. That library has no canonical
--- immutable GitHub source — only unofficial mirrors — and `addon/.pkgmeta` states
--- the rule in the file's own words: an external listed there is fetched into a
--- shipped addon and EXECUTED by WoW, so every one is pinned to an immutable commit.
--- A launcher is a circle, an angle and a drag; it does not justify an unpinnable
--- dependency. Nothing below adds a `.pkgmeta` external, a `REQUIRED_LIBS` row, a
--- `Libs\` TOC line, or a library double in the harness.
---
--- FIVE RULES DECIDE THE SHAPE, and each is pinned by a case in
--- addon/tests/test_ui_launcher.lua that goes red when it is broken.
---
--- 1. THE BUTTON IS UNNAMED. `CreateFrame` publishes a NAMED frame as a `_G` key,
---    and rule 1 at the head of this file is the strongest claim it makes. Passing
---    `nil` is what keeps "exactly one `^BootyBayBroker` global" true with the
---    launcher built, which is a state T-W1 never reaches on its own.
---
--- 2. NO `Minimap`, NO BUTTON — AND NO RAISE. `Minimap` is a FrameXML global every
---    shipping client has carried since 1.0, but "has always been there" is not a
---    feature detection: it is probed by name AND by the frame methods this block
---    reads through it. Absent, and nothing is built, nothing raises, and the
---    Settings section names the difference — `/bbb`, the key binding and (on
---    Retail) the addon compartment are still three other ways in.
---
--- 3. THE RING CENTRE IS DERIVED, NEVER ASKED FOR. The obvious implementation reads
---    `Minimap:GetCenter()`; this one does not. Spec 01 section 10 carries
---    `Minimap:GetWidth/GetHeight` off that frame and nothing else, and a drag begins
---    with the cursor ON the button, whose offset from the ring centre this file has
---    just computed itself — so `centre = cursor - offset` is exact, costs no extra
---    client method, and preserves the grab point rather than snapping the button
---    under the cursor on the first tick.
---
--- 4. ONE OnUpdate, ARMED BY A DRAG AND STOOD DOWN BY ITS END. It is the only
---    OnUpdate in the shell — rule 4 at the head of this file bans idle polling — it
---    is installed in `OnDragStart` and cleared in `OnDragStop`, and a client that
---    will not answer `GetCursorPosition` never arms it at all, because a drag that
---    cannot read the cursor is a drag that cannot move anything.
---
--- 5. THE ANGLE IS THE ONLY PERSISTED CELL, and it is written on the drag's END.
---    `db.profile.ui.minimapAngle` is bounded on read like every other field
---    (`UI.WindowState`), so a hand-edited or corrupt value costs the angle alone.
+-- A NATIVE BUTTON, not LibDBIcon-1.0: that library has no immutable canonical source, and
+-- every `.pkgmeta` external is shipped and executed, so pinned to an immutable commit.
+--   1. UNNAMED (`nil`), so the window stays the one `^BootyBayBroker` global.
+--   2. No `Minimap` (probed by name and the methods read through it): nothing is built and
+--      Settings names the difference; `/bbb`, the binding and the compartment remain.
+--   3. The ring centre is DERIVED (`cursor - offset`, the grab point kept), never read
+--      off `Minimap:GetCenter()`.
+--   4. ONE OnUpdate, installed in OnDragStart and cleared in OnDragStop, never armed where
+--      GetCursorPosition cannot answer.
+--   5. The angle is the only persisted cell (`db.profile.ui.minimapAngle`, bounded on
+--      read), written on the drag's END.
+-- Each is pinned by a case in test_ui_launcher.lua.
 
--- 31 x 31 is the footprint the client's own minimap buttons occupy, so ours does
--- not read as a foreign object on the ring.
+-- 31 x 31 is the footprint the client's own minimap buttons occupy, so ours does not read
+-- as a foreign object on the ring.
 UI.LAUNCHER_SIZE = 31
 
 -- The ring: the minimap's own half-width plus a small margin puts the button just
@@ -3831,11 +3456,8 @@ UI.LAUNCHER_FALLBACK_RADIUS = 80
 local LAUNCHER_BORDER = "Interface\\Minimap\\MiniMap-TrackingBorder"
 local LAUNCHER_ICON = "Interface\\AddOns\\BootyBayBroker\\Media\\MinimapIcon.tga"
 
--- The three hover hints, one per gesture and each in the same shape, "Gesture: what
--- it does". They were two sentences, the second carrying both the right click and
--- the drag, and the first said "open" for a click that also closes. Resolvers holding
--- their literal keys and their literal fallbacks, for the reason the TEXT table above
--- takes the same shape.
+-- The three hover hints, one per gesture, "Gesture: what it does"; resolvers holding their
+-- literal keys and fallbacks.
 local LAUNCHER_TEXT = {
     open = function()
         return label("UI_LAUNCHER_HINT_OPEN", "Left-click: open or close the window")
@@ -3851,12 +3473,8 @@ local LAUNCHER_TEXT = {
 local launcher = nil
 local launcherUnavailable = false
 
--- EVERY HINT IN ONE REGION, joined by newlines that a FontString renders as line
--- breaks, through `UI.AttachTooltip`'s BODY resolver: what a click does is the body,
--- drawn white, never the reason slot, whose orange says why a control is greyed. A
--- resolver rather than the (key, fallback) pair, which is the shape the TEXT table's
--- note above explains the locale scanner cannot read: a key handed through that pair
--- would ship orphaned with its fallback unchecked against the shipped value.
+-- Every hint in one region, newline-joined, through UI.AttachTooltip's BODY resolver (what
+-- a click does is body, never the reason slot).
 local function launcherHints()
     return LAUNCHER_TEXT.open() .. "\n" .. LAUNCHER_TEXT.more() .. "\n" .. LAUNCHER_TEXT.drag()
 end
@@ -3938,11 +3556,8 @@ local function effectiveScale(parent)
     return value
 end
 
--- The cursor in UI UNITS. `GetCursorPosition` answers screen PIXELS and the ring
--- offset it is measured against is in UI units, so an undivided reading would
--- subtract one coordinate system from another: at any scale but 1.0 the derived
--- centre lands somewhere the minimap is not, and the angle is wrong by more the
--- further the minimap sits from the screen's origin.
+-- The cursor in UI UNITS: GetCursorPosition answers screen PIXELS, so it is divided by the
+-- effective scale before it meets the ring offset.
 local function cursorPoint(map)
     local fn = _G.GetCursorPosition
     if type(fn) ~= "function" then return nil end
@@ -4035,11 +3650,9 @@ local function buildLauncherButton(map)
     call(button, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
     call(button, "RegisterForDrag", "LeftButton")
 
-    -- The icon first, the ring over it. 17 x 17 centred in a 31 x 31 button leaves
-    -- the border art its room; the border is drawn at 53 x 53 offset (11, -12),
-    -- which is where the circle inside that 64 x 64 texture lands when its own
-    -- top-left sits on the button's. Pixels are the one thing no Lua harness can
-    -- check, so checklist step U4-8 is what confirms them in a client.
+    -- The icon first, the ring over it: 17 x 17 centred in the 31 x 31 button, the border
+    -- art at 53 x 53 offset (11, -12), where its 64 x 64 texture's circle lands. Pixels are
+    -- the owner's in-client check.
     button.icon = launcherTexture(button, "ARTWORK")
     if button.icon then
         call(button.icon, "SetSize", 17, 17)
@@ -4107,20 +3720,11 @@ function UI.LauncherUnavailable() return launcherUnavailable end
 
 -- ── The one function global ─────────────────────────────────────────────────
 --
--- PUBLISHED AT FILE SCOPE ON EVERY LOAD, unconditionally — including under the kill
--- switch, where it answers false. Two things rest on that:
---
---   * Bindings.xml is loaded by the CLIENT from the addon's folder root whether or
---     not this file reached its own publication, and its body is guarded on this
---     name;
---   * run.lua's leak net matches `^BBB_` and exempts this name beside
---     COMPARTMENT_GLOBAL. That exemption is sound ONLY because the global is
---     republished by every load, which is the same condition the compartment
---     global's own comment states.
---
--- Named `BBB_ToggleWindow` rather than under the addon's `BootyBayBroker` prefix
--- for the same reason BBB_OnAddonCompartmentClick is: it is an entry point the
--- CLIENT calls, and it is short enough for a player to read in a macro.
+-- PUBLISHED AT FILE SCOPE ON EVERY LOAD, the kill switch included (where it answers
+-- false): Bindings.xml is loaded by the client whether or not this file reached here and is
+-- guarded on this name, and run.lua's leak net exempts it beside COMPARTMENT_GLOBAL only
+-- because every load republishes it. `BBB_` like BBB_OnAddonCompartmentClick: an entry
+-- point the client calls, short enough for a macro.
 function _G.BBB_ToggleWindow()
     if type(BBB.ToggleUIWindow) ~= "function" then return false end
     local ok, shown = pcall(BBB.ToggleUIWindow, BBB)

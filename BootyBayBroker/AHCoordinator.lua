@@ -1,94 +1,38 @@
--- AHCoordinator.lua — the single arbitration layer over the client's ONE auction
--- query slot, for everything that is not the scanner's crawl.
---
--- WHAT THE CLIENT ACTUALLY GIVES US. On the legacy auction house there is one
--- query slot and one listing frame, shared by every consumer in the session
--- (the rule `Scanner.lua` states above `SCAN_MAX_YIELD_DEFERRAL`). On the modern
--- one the requests are serialised by the
--- throttled-message system instead, and the documented ceiling is a rate rather
--- than a slot. Those are two different scarce resources, so this file arbitrates
--- them differently and says so at every branch: a single model that pretended
--- they were the same either parks guided buying for thirty seconds at a time on
--- Retail (there is no shared slot to contend for) or lets a shopping run
--- overwrite the page a Classic player is reading.
---
--- WHAT IT IS NOT. It never reads a row, never builds a query, never renders. The
--- adapters (`AHSearch.lua`, `AHBuy.lua`) own the client calls and the row shapes;
--- the surfaces own the pixels. What lives here is the part that has to be decided
--- ONCE for every lane — whose turn the slot is, which response belongs to which
--- request, when a snapshot stops being trustworthy, and how much of the visit's
--- search budget is left — because a second copy of any of those is a second
--- answer, and the two would disagree on the client rather than in a test.
---
--- ── THE FOUR PROPERTIES THIS FILE EXISTS FOR ────────────────────────────────
---
--- 1. INTEGRITY IS ORIGIN-INDEPENDENT; PACING IS NOT. `Scanner.lua` states, above
---    `SCAN_ADDON_YIELD`, the rule for the crawl — "what does NOT change with origin is the frame
---    invalidation … Only the pacing is origin-dependent; the integrity rule is
---    not" — and this file applies it symmetrically for the first time. Any
---    `QueryAuctionItems` fire whose parameter fingerprint is not the active
---    request's invalidates our snapshot REGARDLESS of who issued it, the crawl's
---    own page included. A crawl page is not our request; our page is not the
---    crawl's. Neither module keeps rows captured across the other's query.
---
--- 2. A COORDINATOR SEARCH IS NOT A PLAYER SEARCH. `BBB.AH_SELF_QUERY_DEPTH`
---    (declared here, raised by every BBB-issued query, read by Scanner's
---    `OnForeignAuctionQuery`) suppresses exactly the yield apparatus: the
---    `SCAN_USER_YIELD` charge, the unit of `SCAN_MAX_USER_YIELDS`, the episode
---    anchor, and this file's own mirror-image `AHC_USER_YIELD` window. Nothing
---    else. Without it a few shopping searches would use up `SCAN_MAX_USER_YIELDS`
---    and end the contribution sweep for the visit, and the sweep is what earns the
---    Classic three-hour price window.
---
--- 3. A RESPONSE IS CLAIMED, NEVER ASSUMED. `AUCTION_ITEM_LIST_UPDATE` carries no
---    correlation token and the client re-fires it uncorrelated
---    (`Scanner.lua`'s note above `getAllFrameChecks`), and on the modern lane `ITEM_SEARCH_RESULTS_UPDATED`
---    fires for whoever asked last — a co-installed auction addon, or the player
---    typing in Blizzard's own search box. An uncorrelated claim reads somebody
---    else's empty result set and reports SOLD OUT on a money surface. So both
---    lanes carry preconditions, and a zero-row completion that arrives right
---    behind a non-matching event refuses with `search_shape_unverified` rather
---    than answering the question.
---
--- 4. NEVER A SCAN. Results reached through this file are never banked in the scan
---    store, never exported, never uploaded and never a collector refresh signal.
---    A targeted per-item search bounded to one task's item is not a scan
---    (SHARED CONTEXT invariant 6), which is the whole reason this file loads on
---    all five clients while `Scanner.lua` loads on four.
---
--- EVERY FLAVOR. Plans and their action tasks deliver on every flavor
--- (docs/workflow-plans-design.md §5) and Retail needs this file for the modern
--- lane. It is not a collector — no upload, no consent lane, no server request.
---
--- EVERY CLIENT CALL IS FEATURE-DETECTED AND pcall'd. `hooksecurefunc` RAISES when
--- its target is absent, and on Retail `hooksecurefunc` is present while
--- `QueryAuctionItems` is not — so the install is type-guarded on the TARGET, and
--- "no legacy hook installed" means "the legacy lane is unavailable here", never a
--- load-time error.
+-- AHCoordinator.lua — the single arbitration layer over the client's one auction query
+-- slot, for everything but the scanner's crawl: whose turn it is, which response belongs
+-- to which request, when a snapshot stops being trustworthy, and the visit's search
+-- budget. The legacy house has one shared query slot and listing frame; the modern house
+-- serialises requests through the throttled-message system under a rate, so the two are
+-- arbitrated differently. It never reads a row or builds a query (AHSearch.lua, AHBuy.lua).
+-- Invariants:
+-- 1. Integrity is origin-independent, pacing is not: any QueryAuctionItems whose
+--    fingerprint is not the active request's invalidates our snapshot, the crawl's own
+--    page included.
+-- 2. BBB.AH_SELF_QUERY_DEPTH (declared here, read by Scanner's OnForeignAuctionQuery)
+--    suppresses only the yield apparatus, so our searches never spend the crawl's
+--    step-aside budget.
+-- 3. A response is claimed, never assumed: list-update events are uncorrelated, so both
+--    lanes carry preconditions, and a zero-row answer behind a stranger's event refuses
+--    `search_shape_unverified` rather than reporting sold out.
+-- 4. Never a scan: results are never banked, exported, uploaded or a refresh signal.
+-- Loads on every flavor; every client call is feature-detected and pcall'd.
 local _, BBB = ...
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 --
--- Every one is `X or default` so a test can pin it and so a build that loads this
--- file twice keeps the first value. The legacy figures are FLOORS, never bounds:
--- the client's own `CanSendAuctionQuery()` is the real gate and reports contention
--- rather than a countdown (`Scanner.lua`'s note above its `ahOpen` state), so we
--- ask sooner and are
--- refused rather than being admitted at our own cadence.
+-- Each `X or default`. The legacy figures are floors, never bounds: the client's
+-- CanSendAuctionQuery() is the real gate.
 
 -- The kill switch (D-H). Default ON, read at CALL time, and it grants nothing:
 -- with it off every request refuses `adapter_disabled` and the surfaces say so.
 BBB.AH_COORDINATOR_ENABLED = BBB.AH_COORDINATOR_ENABLED ~= false
 
--- How long (seconds) this file's own requests step aside after a genuinely foreign
--- legacy query. Deliberately half the scanner's `SCAN_USER_YIELD`: a targeted
--- search is one page with a player waiting on a button, not a sweep.
+-- How long (seconds) our requests step aside after a genuinely foreign legacy query: half
+-- the scanner's SCAN_USER_YIELD, since a targeted search is one page with a player waiting.
 BBB.AHC_USER_YIELD = BBB.AHC_USER_YIELD or 5
 
--- The ceiling on ONE yield episode, however many foreign queries refresh it. Not
--- optional: it is the exact fix for the 2026-08-07 starvation the scanner already
--- carries (`SCAN_MAX_YIELD_DEFERRAL`), where every refresh re-parked the consumer
--- before it could ever have a turn.
+-- The ceiling on one yield episode, however many foreign queries refresh it, or a stream
+-- of refreshes starves the consumer (as SCAN_MAX_YIELD_DEFERRAL bounds the crawl).
 BBB.AHC_MAX_YIELD = BBB.AHC_MAX_YIELD or 30
 
 -- Our own floor between two legacy coordinator queries, under the client's gate.
@@ -101,38 +45,18 @@ BBB.AHC_RESPONSE_TIMEOUT = BBB.AHC_RESPONSE_TIMEOUT or 8
 -- The minimum interval between two P1 (surface refresh) requests.
 BBB.AHC_REFRESH_MIN = BBB.AHC_REFRESH_MIN or 3
 
--- The modern rolling window: at most `CALLS` throttled-message calls in any
--- trailing `WINDOW` seconds, counting `SendSearchQuery` AND the two `RequestMore*`
--- calls. A trailing-window counter admits what it says it admits; a token bucket
--- of capacity 60 refilling at 1/s admits 120 in the first minute, which is above
--- the documented "restricted to 100 calls per minute" before the unmeasured
--- owned-auction neighbour and before `RequestMore*` is counted at all.
---
--- 60 is a self-imposed floor on OUR search traffic with a known unmeasured
--- neighbour (`OwnedAuctions.lua` issues `C_AuctionHouse.QueryOwnedAuctions`
--- outside any coordinator, and Blizzard's own AH UI spends the same server
--- budget), not a headroom guarantee under a cap whose scope is unknown.
+-- The modern rolling window: at most CALLS throttled-message calls in any trailing WINDOW
+-- seconds, RequestMore* included (a refilling token bucket would admit 120 in the first
+-- minute, over the documented 100). 60 leaves room for unmetered neighbours.
 BBB.AHC_MODERN_WINDOW = BBB.AHC_MODERN_WINDOW or 60
 BBB.AHC_MODERN_WINDOW_CALLS = BBB.AHC_MODERN_WINDOW_CALLS or 60
 
--- The modern client's own gate, `C_AuctionHouse.IsThrottledMessageSystemReady()`, is
--- shut for the round trip of EVERY throttled message anybody sends: the owned-auction
--- read the dock asks for on show, Blizzard's own browse, the whole-market replicate.
--- It reopens by itself and names no countdown, so a refusal on it hands back this
--- figure as its retry — the earliest moment worth asking again, not a promise — and
--- the coordinator re-reads the gate on the same interval while a refusal it handed out
--- is still waiting, beside the client's own `AUCTION_HOUSE_THROTTLED_SYSTEM_READY`.
---
--- The re-read is not decoration: the Forever beta has already produced a server that
--- fired none of the throttled-message events a lane was waiting on (ReplicateScan.lua's
--- answer deadline exists for it), and the legacy house's own gate,
--- `CanSendAuctionQuery()`, publishes no reopen event at all. It is ONE chain at a
--- time and it ends only when the gate reopens or the visit does. A gate still shut
--- after `AHC_THROTTLE_RECHECK_MAX` re-reads (two minutes, an order of magnitude past
--- any round trip) is re-read every `AHC_THROTTLE_RECHECK_SLOW` seconds from then on
--- rather than abandoned: a chain that gave up would leave the refusal it was armed
--- for painted until some unrelated event repainted it, which is the latch this
--- exists to end.
+-- The modern gate (IsThrottledMessageSystemReady) is shut for the round trip of every
+-- throttled message anybody sends and names no countdown, so a refusal on it hands back
+-- AHC_THROTTLE_RECHECK as its retry and the coordinator re-reads the gate on that interval
+-- (a server may never fire the ready event, and the legacy gate has none). One chain at a
+-- time; past AHC_THROTTLE_RECHECK_MAX reads it slows to AHC_THROTTLE_RECHECK_SLOW rather
+-- than stopping, so a painted refusal is always ended.
 BBB.AHC_THROTTLE_RECHECK = BBB.AHC_THROTTLE_RECHECK or 1
 BBB.AHC_THROTTLE_RECHECK_MAX = BBB.AHC_THROTTLE_RECHECK_MAX or 120
 BBB.AHC_THROTTLE_RECHECK_SLOW = BBB.AHC_THROTTLE_RECHECK_SLOW or 10
@@ -142,45 +66,25 @@ BBB.AHC_THROTTLE_RECHECK_SLOW = BBB.AHC_THROTTLE_RECHECK_SLOW or 10
 -- elsewhere: this file owns the counter, not the sentence.
 BBB.AHC_VISIT_SEARCH_BUDGET = BBB.AHC_VISIT_SEARCH_BUDGET or 60
 
--- How long a P0 asks the crawl to stand aside for. Bounded, and clamped again at
--- the call site against `SCAN_MAX_YIELD_DEFERRAL` — an unbounded pause is a way
--- to park the contribution sweep for a whole visit.
+-- How long a P0 asks the crawl to stand aside, clamped again by SCAN_MAX_YIELD_DEFERRAL:
+-- an unbounded pause would park the contribution sweep.
 BBB.AHC_PAUSE_SCAN_SECONDS = BBB.AHC_PAUSE_SCAN_SECONDS or 8
 
--- Row extraction reuses the scanner's measured norms (`SCAN_ROWS_PER_TICK`,
--- `SCAN_WORK_BUDGET_MS`), and the two halves are enforced in DIFFERENT places, which
--- is worth saying rather than implying:
---
---   `AHC_ROWS_PER_TURN` is enforced HERE, at delivery — a caller never receives more
---   rows than one turn's worth, whatever an adapter hands over.
---
---   `AHC_WORK_BUDGET_MS` cannot be: the read belongs to the adapter (`AHSearch.lua`),
---   and only the code walking the rows can stop between two of them. So this file
---   PUBLISHES the number the adapters chunk against and MEASURES what the read
---   actually cost, in `AHCoordinatorState().readSeconds` — one clock, read by the
---   surfaces and by the harness, rather than each adapter timing itself and
---   disagreeing. A budget nothing measures is a comment; this one is a number.
+-- Row extraction norms: AHC_ROWS_PER_TURN is enforced here, at delivery;
+-- AHC_WORK_BUDGET_MS is published for the adapters, which own the read, and the read's
+-- real cost is measured in AHCoordinatorState().readSeconds.
 BBB.AHC_ROWS_PER_TURN = BBB.AHC_ROWS_PER_TURN or 500
 BBB.AHC_WORK_BUDGET_MS = BBB.AHC_WORK_BUDGET_MS or 2
 
--- ── The self-query marker (D-F.2) ───────────────────────────────────────────
+-- ── The self-query marker ───────────────────────────────────────────────────
 --
--- An integer on BBB, incremented around any BBB-issued `QueryAuctionItems` and
--- decremented in the same protected span. Declared HERE, in the file that loads on
--- all five clients, because `Scanner.lua` — which reads it — loads on four; a
--- declaration that lived in the reader would be absent on Retail, which raises
--- it. Read at call time everywhere, so load order between the two files is not a
--- correctness property.
---
--- WHAT IT GATES, exhaustively: the pacing and the classification. It never gates
--- frame integrity, in either file. `Scanner.lua`'s own header states the rule this
--- narrowing preserves, and widening it would let a targeted filtered page reach
--- the sweep's export lane.
+-- Incremented around any BBB-issued QueryAuctionItems and decremented in the same
+-- protected span. Declared here because this file loads on every client and Scanner.lua
+-- does not. It gates pacing and classification only, never frame integrity.
 BBB.AH_SELF_QUERY_DEPTH = BBB.AH_SELF_QUERY_DEPTH or 0
 
--- The four priority bands (§9.2D). Lower runs first. P2 is the scanner's crawl,
--- which this file never issues and cannot queue — it is listed so the ordering is
--- readable as the four-band scheme it is rather than as three bands and a gap.
+-- The four priority bands, lower first. P2 is the crawl, never queued here, listed so
+-- the scheme reads whole.
 local BANDS = { P0 = 0, P0b = 1, P1 = 2, P2 = 3 }
 BBB.AHC_BANDS = BANDS
 
@@ -209,9 +113,8 @@ local function callable(value)
     return type(value) == "function"
 end
 
--- A protected read of a published accessor. Returns ok plus the value, never a
--- raise: every path below is reached either from a click handler the client does
--- not wrap or from inside another addon's `QueryAuctionItems` call frame.
+-- A protected read of a published accessor: ok plus the value, never a raise (click
+-- handlers and another addon's QueryAuctionItems frame reach here).
 local function guarded(fn, ...)
     if not callable(fn) then return false, nil end
     local ok, value = pcall(fn, ...)
@@ -219,10 +122,8 @@ local function guarded(fn, ...)
     return true, value
 end
 
--- The frame clock, feature-detected in the order Scanner.lua uses it. A client
--- with neither answers 0, which makes every interval zero — fail-OPEN on pacing
--- and fail-CLOSED on nothing, because a clock we cannot read must not be able to
--- hold a player's Buy-next button shut forever.
+-- The frame clock; a client with neither answers 0, which opens every interval: an
+-- unreadable clock must not hold a player's button shut.
 local function nowSeconds()
     if callable(_G.GetTimePreciseSec) then
         local ok, value = pcall(_G.GetTimePreciseSec)
@@ -235,23 +136,9 @@ local function nowSeconds()
     return 0
 end
 
--- Whether a protected write would be refused right now. An ABSENT predicate reads
--- as IN COMBAT, the same fail-closed direction `Actions.lua` takes: guessing "out
--- of combat" arms a button the client will refuse, in the middle of a fight, with
--- nothing on screen to say why.
-local function inCombat()
-    local fn = _G.InCombatLockdown
-    if not callable(fn) then return true end
-    local ok, value = pcall(fn)
-    if not ok then return true end
-    return value and true or false
-end
-
 -- ── Session state ───────────────────────────────────────────────────────────
 --
--- Per session, never saved. A saved epoch would let yesterday's response be
--- claimed by today's request, and a saved visit counter would carry one visit's
--- spend into the next.
+-- Per session, never saved: a saved epoch would let yesterday's response be claimed today.
 local requestSeq = 0
 local epoch = 0
 local active = nil            -- the one in-flight request, or nil
@@ -274,26 +161,19 @@ local generationView = nil    -- re-read on every AUCTION_HOUSE_SHOW, never cach
 local visitOpen = nil         -- our own three-state view of the visit
 local legacyHookInstalled = false
 local eventFrame = nil
-local rowPool = nil           -- the per-request scratch pool (§9.2I)
-local rowPoolUsed = 0
 local foreignResultsFor = nil      -- the request a NON-matching modern event landed in
 local readSeconds = 0              -- what the last adapter read cost, measured
 local rowsTruncated = false        -- whether AHC_ROWS_PER_TURN bound that read
 local wired = false
 
--- Forward declarations for the two halves of the response-event arming, which are
--- defined beside the frame they act on (§ Wiring) and called from the request
--- lifecycle above it.
+-- Forward declarations: the response-event arming is defined beside its frame.
 local armResponseEvents, disarmResponseEvents
 
--- ── Generation (§9.2B, ruling B.11) ─────────────────────────────────────────
+-- ── Generation ──────────────────────────────────────────────────────────────
 --
--- `BBB:AuctionGeneration()` in Constants.lua is the SOLE discriminator and is
--- consumed here, never re-derived: a third ladder is a third answer. What this
--- file adds is the SESSION LATCH — the client telling us the legacy auction script
--- is deprecated on this realm is final over every rung — and the re-read cadence:
--- on every `AUCTION_HOUSE_SHOW`, never cached for the session, because a
--- progression realm can roll over between two visits.
+-- BBB:AuctionGeneration() (Constants.lua) is the sole discriminator, consumed here. This
+-- file adds the session latch (a script-deprecated answer is final) and re-reads on every
+-- AUCTION_HOUSE_SHOW, since a realm can roll over between visits.
 local function readGeneration(self)
     if generationLatch then return generationLatch end
     local ok, value = guarded(self.AuctionGeneration, self)
@@ -301,8 +181,7 @@ local function readGeneration(self)
     return value
 end
 
--- The auction-house generation this file is currently arbitrating for: `legacy`,
--- `modern` or `unknown`.
+-- The generation being arbitrated for: `legacy`, `modern` or `unknown`.
 function BBB:AHGeneration()
     if generationView == nil then generationView = readGeneration(self) end
     return generationView
@@ -322,26 +201,17 @@ end
 
 -- ── Readiness (§9.2A2) ──────────────────────────────────────────────────────
 
--- Whether an auction house is open in front of the player. The scanner's published
--- three-state read wins where that file ships AND was wired, because it owns
--- `AUCTION_HOUSE_CLOSED` on those flavors and is therefore the copy that has
--- actually seen the close; our own view answers everywhere else — Retail, the one
--- client that loads no scanner, and a crawl flavor whose scanner was
--- never wired (no market consent, or a realm with no upload lane), where the
--- private close listener keeps it honest. `nil` from the scanner means "we have not
--- seen an auction house yet", which is not the same claim as "you are not at one" —
--- so it falls through rather than being read as false.
+-- Whether an auction house is open: the scanner's three-state read where it ships and was
+-- wired (it owns AUCTION_HOUSE_CLOSED there), else our own view. The scanner's nil ("not
+-- yet seen") falls through rather than reading as closed.
 local function auctionHouseOpen(self)
     local ok, state = guarded(self.IsAuctionHouseOpen, self)
     if ok and state ~= nil then return state and true or false end
     return visitOpen == true
 end
 
--- Does this client publish the call the current generation's search lane makes?
--- Asked of the CLIENT, never of the flavor: the legacy globals stay exported on a
--- client running the modern house, which is why presence answers "does this build
--- export it" and generation answers "is that system live here" — and both have to
--- agree before anything is issued.
+-- Does this client publish the call the current generation's search lane makes? Presence
+-- and generation must agree: the legacy globals stay exported on a modern-house client.
 local function generationUsable(generation)
     if generation == "legacy" then
         return callable(_G.QueryAuctionItems)
@@ -353,23 +223,11 @@ local function generationUsable(generation)
     return false
 end
 
--- Whether a coordinator request may be issued right now, and why not.
---
--- The order of the checks is deliberate and is the cheapest-first order
--- `Actions.lua:ActionFamilyEnabled` already uses: our own switches cost no client
--- read at all, so a switched-off build never touches the client; the generation
--- and the API presence answer for the whole visit; and only then are the two
--- volatile facts (the visit, the fight) and the pacing gate consulted.
---
--- `family` is an action family whose own kill switch also has to be on, or nil.
--- The answer is whether a request may go out, the refusal — one of
--- `BBB.AHC_READY_REASONS` — where it may not, and the seconds to wait where that
--- refusal is one that expires.
---
--- `unpaced` true answers every refusal but the pacing gate's, for a section with
--- nothing it could search: such a section must neither report the pacer nor arm a
--- wait on the client's gate that nobody is refused on — a wait whose re-read timers
--- would then run beside the crawl's own start retry for as long as the gate is shut.
+-- Whether a coordinator request may go out now, and why not: the reason (one of
+-- BBB.AHC_READY_REASONS) and, for one that expires, the seconds to wait. Cheapest checks
+-- first: our own switches, then generation and API, then the visit, combat and pacing.
+-- `family`, when given, also needs its own kill switch on. `unpaced` skips the pacing
+-- gate, for a section with nothing to search (it must not arm a wait on the client gate).
 function BBB:AHReady(family, unpaced)
     if BBB.AH_COORDINATOR_ENABLED ~= true then return false, "adapter_disabled" end
     if family ~= nil then
@@ -382,17 +240,16 @@ function BBB:AHReady(family, unpaced)
     end
     if not generationUsable(generation) then return false, "unsupported_client" end
     if not auctionHouseOpen(self) then return false, "ah_closed" end
-    if inCombat() then return false, "combat" end
+    -- "closed": a guessed "out of combat" arms a button the client refuses.
+    if BBB.ActionKit.inCombat("closed") then return false, "combat" end
     if unpaced == true then return true, nil, nil end
     local paced, reason, retryAfter = self:AHPacingReady(generation)
     if not paced then return false, reason, retryAfter end
     return true, nil, nil
 end
 
--- The player-facing sentence for a readiness reason, resolved at CALL time.
--- One home for six sentences, so the shopping, auctioning and cancel surfaces
--- cannot come to explain the same refusal three ways. `reason` is a member of
--- `BBB.AHC_READY_REASONS`.
+-- The player-facing sentence for a readiness reason, resolved at call time: one home, so
+-- every surface explains a refusal alike.
 function BBB:AHReadyText(reason)
     if reason == "ah_closed" then
         return BBB.LocaleLabel("AHC_NOT_READY_AH_CLOSED",
@@ -416,19 +273,10 @@ function BBB:AHReadyText(reason)
     return nil
 end
 
---- The sentence a surface shows while a foreign search holds the slot.
---- Deliberately anonymous: `hooksecurefunc` carries no caller identity, so
---- "another search is running" is the strongest claim this addon may make.
-function BBB:AHYieldText()
-    return BBB.LocaleLabel("AHC_WAITING_FOREIGN",
-        "waiting: you or another addon is searching")
-end
-
 -- ── Pacing (§9.2E) ──────────────────────────────────────────────────────────
 
--- How many calls the trailing window still admits. A DROPPED throttled message
--- halves the allowance for the next minute, which is the client telling us our own
--- estimate of the ceiling was wrong.
+-- How many calls the trailing window still admits; a dropped throttled message halves it
+-- for the next minute.
 local function modernAllowance(at)
     local calls = math.max(1, math.floor(tonumber(BBB.AHC_MODERN_WINDOW_CALLS) or 60))
     if modernAllowanceUntil and at < modernAllowanceUntil then
@@ -446,24 +294,11 @@ end
 
 -- ── The client gate's way back open ─────────────────────────────────────────
 --
--- A refusal on the client's own query gate used to be the one refusal with no exit
--- at all: `throttled` with no countdown, which is also the exact shape of a visit
--- whose search budget is spent, and nothing in this file listening for the gate
--- reopening. So the consumers read a round trip as a closed visit — the one-shot
--- deferral and the search adapter's retry both arm only on a countdown, and the
--- shopping run stopped on "this visit's searches are spent" — and a surface that
--- painted the refusal kept it until some unrelated event repainted it. On WoW Forever
--- that was the whole visit (owner report, 2026-09-25).
---
--- Both generations' gates are waited on here, because both latch a painted surface
--- the same way: the modern `IsThrottledMessageSystemReady()` (shut for the round trip
--- of every throttled message anybody sends) and the legacy `CanSendAuctionQuery()`
--- (shut behind every query, the crawl's pages and Blizzard's browse included). Only
--- the MODERN refusal carries a countdown and can park a search: the legacy one still
--- answers none, because its consumers read a first `false` as an answer rather than
--- a delay, and that contract is theirs. (The cancel sweep's first search blocks its
--- row on it; between two of its own searches the sweep waits the gate out itself,
--- `AHCancel.lua`'s `awaitGate`.)
+-- A refusal on the client's own gate is waited on, so a surface that painted it repaints
+-- when the gate reopens instead of reading a round trip as a spent visit. Both gates: the
+-- modern IsThrottledMessageSystemReady() and the legacy CanSendAuctionQuery(). Only the
+-- modern refusal carries a countdown and can park a search; a legacy `false` is an answer
+-- to its consumers, not a delay.
 
 local function recheckSeconds()
     local seconds = tonumber(BBB.AHC_THROTTLE_RECHECK) or 1
@@ -478,9 +313,7 @@ local function slowRecheckSeconds()
     return math.max(seconds, recheckSeconds())
 end
 
--- The gate as the client reads it right now, for `generation`. Absent, or raising,
--- reads OPEN — the same direction the pacing read takes: a client with no readiness
--- predicate has no readiness state to wait for.
+-- The gate as the client reads it now, for `generation`; absent or raising reads open.
 local function clientGateOpen(generation)
     if generation == "legacy" then
         local ok, canSend = guarded(_G.CanSendAuctionQuery)
@@ -500,13 +333,11 @@ local function currentGateOpen(self)
     return clientGateOpen(ok and generation or nil)
 end
 
--- The surfaces whose section state reads `BBB:AHReady`, by their published refresh
--- method. Asked, never assumed: each ships in its own file, and a client or a build
--- without one of them is a client with one fewer surface to tell.
+-- The surfaces that read BBB:AHReady, by their refresh method; each is asked for, since
+-- each ships in its own file.
 local READINESS_SURFACES = { "AuctioningRefresh", "CancelScanRefresh", "ShoppingRefresh" }
 
--- Tell every surface that painted the refusal to paint again. Each in its own pcall:
--- a surface that raises must not keep the next one on its stale sentence.
+-- Tell every surface that painted the refusal to repaint, each in its own pcall.
 local function announceReadiness(self)
     for _, method in ipairs(READINESS_SURFACES) do
         local fn = self[method]
@@ -514,21 +345,17 @@ local function announceReadiness(self)
     end
 end
 
--- Hand the parked search its answer and forget it: `true` when the gate reopened,
--- or false plus the reason the wait ended without it. Taken off the slot BEFORE the
--- call, because the continuation may park a fresh wait of its own.
+-- Hand the parked search its answer (true, or false plus the reason) and forget it; taken
+-- off the slot first, because the continuation may park again.
 local function releaseWaiter(reopened, reason)
     local waiter = gateWaiter
     gateWaiter = nil
     if callable(waiter) then pcall(waiter, reopened, reason) end
 end
 
--- The wait is over: forget it and say so. Only a refusal somebody was actually handed
--- is worth a repaint — Blizzard's own auction house answers throttled messages all
--- visit long, and every one of those answers is a ready edge. The surfaces repaint
--- FIRST, over a gate that reads open, and the parked search goes out after them: its
--- own query shuts the gate again, and a surface repainted behind it would read that
--- shut gate and paint the very refusal this is ending.
+-- The wait is over. Only a refusal somebody was handed is worth a repaint. The surfaces
+-- repaint first, over an open gate, and the parked search goes out after them (its own
+-- query shuts the gate again).
 local function reopenGate(self)
     if not gateWaiting then return false end
     gateWaiting = false
@@ -538,16 +365,14 @@ local function reopenGate(self)
     return true
 end
 
--- The wait ends WITHOUT the gate reopening: the visit ended, or the player cancelled
--- the parked search. The re-read chain goes with it.
+-- The wait ends without the gate reopening (the visit ended, or the player cancelled).
 local function abandonGateWait(reason)
     gateWaiting = false
     gateWatch = nil
     releaseWaiter(false, reason)
 end
 
--- Arm the ONE re-read chain, if none is armed. Every tick re-checks its own token, so
--- a chain the end of the visit (or a reopen) dropped does nothing when it fires.
+-- Arm the one re-read chain, if none is armed; each tick checks its own token.
 local function armGateWatch(self)
     if gateWatch ~= nil then return false end
     local timer = _G.C_Timer
@@ -558,8 +383,7 @@ local function armGateWatch(self)
         if gateWatch ~= token then return end
         gateWatch = nil
         if not gateWaiting then return end
-        -- The end of a visit ends the wait: the surfaces repaint on the close, and a
-        -- gate read behind a closed house describes nothing anybody can press.
+        -- The end of a visit ends the wait.
         if not auctionHouseOpen(self) then
             abandonGateWait("ah_closed")
             return
@@ -568,8 +392,7 @@ local function armGateWatch(self)
             reopenGate(self)
             return
         end
-        -- Past the fast reads the chain slows down rather than stopping: it is only
-        -- armed while a refusal is outstanding, and the end of the visit ends it.
+        -- Past the fast reads the chain slows rather than stopping.
         token.reads = token.reads + 1
         local ceiling = math.max(1, math.floor(tonumber(BBB.AHC_THROTTLE_RECHECK_MAX) or 120))
         local interval = recheckSeconds()
@@ -585,17 +408,14 @@ local function armGateWatch(self)
     return true
 end
 
--- A refusal on the client's own gate: remember it, and make sure something re-reads
--- the gate until it reopens.
+-- A refusal on the client's own gate: remember it, and keep re-reading until it reopens.
 local function refuseOnGate(self)
     gateWaiting = true
     armGateWatch(self)
 end
 
---- Whether a `throttled` answer right now is a wait on the client's own gate — one
---- this file re-reads and announces the end of — rather than a spent visit. False
---- once the visit's budget is spent (only reopening the house frees that), and false
---- over a gate that already reads open again.
+--- Whether a `throttled` answer now is a wait on the client's own gate rather than a
+--- spent visit: false once the budget is spent, and false over a gate already open.
 function BBB:AHGateWaiting()
     if not gateWaiting then return false end
     if visitSearches >= math.max(0, tonumber(BBB.AHC_VISIT_SEARCH_BUDGET) or 60) then
@@ -604,12 +424,9 @@ function BBB:AHGateWaiting()
     return not currentGateOpen(self)
 end
 
---- Park ONE continuation on the client's gate: `fn(true)` once it reopens, or
---- `fn(false, reason)` when the visit ends or the player cancels first. Answers
---- whether it was parked — only while a gate refusal is outstanding. One slot,
---- because the search adapter holds one search at a time: a newer park replaces the
---- older, whose own search the adapter has already finished. The adapter parks only
---- on the modern gate, the one refusal that hands it a countdown.
+--- Park one continuation on the client's gate: `fn(true)` once it reopens, `fn(false,
+--- reason)` if the visit ends or the player cancels first. Answers whether it parked
+--- (only while a gate refusal is outstanding). One slot; only modern refusals park.
 function BBB:AHAwaitGate(fn)
     if not callable(fn) or not self:AHGateWaiting() then return false end
     gateWaiter = fn
@@ -617,31 +434,22 @@ function BBB:AHAwaitGate(fn)
     return true
 end
 
--- Whether the pacing gate for `generation` is open, without spending anything.
--- Answers that, the reason word `throttled` where it is not, and — for every wait
--- that frees itself — the seconds after which asking again is worthwhile: the exact
--- countdown for our own floor and window, the re-read interval for the modern
--- client's gate. A spent visit budget answers NO figure, because only reopening the
--- auction house frees it, and the consumers read the missing figure as exactly that.
--- The legacy `CanSendAuctionQuery()` refusal still answers none, as it always has.
+-- Whether the pacing gate for `generation` is open, without spending. Answers that, the
+-- word `throttled`, and for a wait that frees itself the seconds worth waiting. A spent
+-- visit budget answers no figure (only reopening the house frees it), nor does a legacy
+-- gate refusal.
 function BBB:AHPacingReady(generation)
     if visitSearches >= math.max(0, tonumber(BBB.AHC_VISIT_SEARCH_BUDGET) or 60) then
         return false, "throttled", nil
     end
     local at = nowSeconds()
     if generation == "legacy" then
-        -- The foreign-query yield, and it is a PACING fact rather than a readiness
-        -- one: somebody outside this addon holds the shared slot, and the six-reason
-        -- vocabulary spells that `throttled`. Legacy only — see openYieldWindow.
+        -- The foreign-query yield, a pacing fact (legacy only; see openYieldWindow).
         if yieldUntil and at < yieldUntil then
             return false, "throttled", yieldUntil - at
         end
-        -- The client's own gate is obeyed UNCONDITIONALLY where it exists: it
-        -- reports contention rather than a countdown, so a first return of false is
-        -- an answer and not a delay we may shorten. The answer still carries no
-        -- figure, but it is WAITED ON: the gate publishes no reopen event, and a
-        -- surface that painted this refusal is repainted once it reopens (see "The
-        -- client gate's way back open").
+        -- The client's own gate is obeyed unconditionally (it reports contention, not a
+        -- countdown), and waited on for its reopen.
         local ok, canSend = guarded(_G.CanSendAuctionQuery)
         if ok and canSend == false then
             refuseOnGate(self)
@@ -654,12 +462,8 @@ function BBB:AHPacingReady(generation)
         return true, nil, nil
     end
     if generation == "modern" then
-        -- Absent means we cannot tell, and a client that publishes no readiness
-        -- predicate still answers searches — so the window below is the only gate
-        -- there. Present and false is the client refusing, which is final FOR NOW:
-        -- the gate reopens by itself, so the refusal carries the re-read interval as
-        -- its countdown and the coordinator waits for the reopen on the caller's
-        -- behalf (see "The client gate's way back open").
+        -- Absent: cannot tell, and the window is the only gate. False: the client refuses
+        -- for now, so the refusal carries the re-read interval and the reopen is waited on.
         local ns = _G.C_AuctionHouse
         if type(ns) == "table" and callable(ns.IsThrottledMessageSystemReady) then
             local ok, ready = pcall(ns.IsThrottledMessageSystemReady)
@@ -679,16 +483,10 @@ function BBB:AHPacingReady(generation)
     return false, "throttled", nil
 end
 
--- Charge one throttled-message call against the modern window, or one legacy
--- query against the coordinator floor. EVERY server request an adapter makes goes
--- through here, `RequestMoreItemSearchResults` and
--- `RequestMoreCommoditySearchResults` included — the modern search step permits
--- two of those per search, so a two-hundred-task run is up to six hundred
--- throttled-message calls, not two hundred, and a counter that metered only the
--- searches would report a third of the traffic it was bounding.
---
--- `generation` defaults to the current one. The answer is whether a token was
--- spent, the refusal word where none was, and the seconds until the gate reopens.
+-- Charge one throttled-message call against the modern window, or one legacy query
+-- against the floor. Every server request goes through here, RequestMore* included (up to
+-- three calls per modern search). Answers whether a token was spent, else the refusal
+-- and the seconds until the gate reopens.
 function BBB:AHTakeToken(generation)
     generation = generation or self:AHGeneration()
     local open, reason, retryAfter = self:AHPacingReady(generation)
@@ -703,8 +501,7 @@ function BBB:AHTakeToken(generation)
     return true, nil, nil
 end
 
---- How much of this visit's targeted-search budget is spent, and what the ceiling
---- is. Published here; the sentence that reports it belongs to another story.
+--- How much of this visit's targeted-search budget is spent, and the ceiling.
 function BBB:AHVisitSearchBudget()
     return visitSearches, math.max(0, tonumber(BBB.AHC_VISIT_SEARCH_BUDGET) or 60)
 end
@@ -715,26 +512,13 @@ function BBB:AHModernWindowSpend()
     return #modernSpend
 end
 
--- ── The foreign-query yield, legacy only (§9.2F) ─────────────────────────────
+-- ── The foreign-query yield, legacy only ────────────────────────────────────
 --
--- TWO DIFFERENT TESTS FOR TWO DIFFERENT QUESTIONS, and conflating them is the P0
--- this design exists to avoid:
---
---   invalidation asks "is this hook fire the request I currently own?" — a
---   parameter fingerprint comparison, INDEPENDENT of AH_SELF_QUERY_DEPTH, so the
---   scanner's own crawl page (which raises the depth) invalidates us too.
---
---   yielding asks "was this somebody outside this addon?" — `depth == 0`. Only a
---   genuinely foreign query opens a window. A crawl page invalidates but does not
---   park us, and our search does not park the crawl either, which is the whole
---   point of the seam.
---
--- ON THE MODERN GENERATION THERE IS NO YIELD AT ALL. Modern requests are
--- serialised by the throttled-message system rather than by a shared slot, and the
--- player's ordinary interaction with Blizzard's auction house publishes
--- `ITEM_SEARCH_RESULTS_UPDATED` / `AUCTION_HOUSE_BROWSE_RESULTS_UPDATED`
--- continuously — so treating those as contention would park guided buying to the
--- ceiling repeatedly for no reason at all.
+-- Invalidation asks "is this hook fire the request I own?" (a fingerprint compare,
+-- independent of AH_SELF_QUERY_DEPTH, so the crawl's page invalidates us too). Yielding
+-- asks "was this somebody outside this addon?" (depth 0); only then does a window open.
+-- The modern generation has no yield: its requests are serialised, and Blizzard's UI
+-- publishes result events continuously.
 local function openYieldWindow(at)
     local window = math.max(0, tonumber(BBB.AHC_USER_YIELD) or 5)
     local ceiling = math.max(0, tonumber(BBB.AHC_MAX_YIELD) or 30)
@@ -756,9 +540,8 @@ function BBB:AHYieldState()
     return true, yieldUntil - at
 end
 
--- The parameter fingerprint of one legacy query. Name, exact-match flag and page,
--- which is exactly what §9.2C names — the three that tell OUR request apart from
--- any other consumer's on the one shared slot.
+-- The fingerprint of one legacy query (name, exact match, page): what tells our request
+-- apart from any other consumer's on the shared slot.
 local function fingerprint(name, exactMatch, page)
     return ("%s|%s|%s"):format(
         tostring(name or ""), exactMatch and "1" or "0", tostring(tonumber(page) or 0))
@@ -766,41 +549,10 @@ end
 
 -- ── Requests (§9.2C, §9.2G) ─────────────────────────────────────────────────
 
-local function releaseRows()
-    -- The pool is RETAINED and the used count reset: the immutability the caller
-    -- sees is the handoff contract (the caller never writes a row), not a fresh
-    -- allocation per row. A two-hundred-task run at up to two hundred rows a search
-    -- is otherwise up to forty thousand row tables.
-    rowPoolUsed = 0
-end
-
---- A row table from the per-request scratch pool. Wiped before it is handed out,
---- so a recycled row can never carry a field from the search before it.
-function BBB:AHAcquireRow()
-    rowPool = rowPool or {}
-    rowPoolUsed = rowPoolUsed + 1
-    local row = rowPool[rowPoolUsed]
-    if row == nil then
-        row = {}
-        rowPool[rowPoolUsed] = row
-    else
-        for key in pairs(row) do row[key] = nil end
-    end
-    return row
-end
-
---- How many row tables the pool holds, and how many of them this search used.
-function BBB:AHRowPoolState()
-    return (rowPool and #rowPool or 0), rowPoolUsed
-end
-
 local function finish(self, request, ok, result, reason)
     if active == request then
         active = nil
-        -- The completion events go with the request they belonged to (§9.2G): a
-        -- handler that outlives its request is the thing this file's whole
-        -- correlation apparatus exists to make harmless, and the cheapest way to
-        -- keep that promise is to have no handler registered at all in between.
+        -- The completion events go with their request: none is registered in between.
         if disarmResponseEvents then disarmResponseEvents() end
     end
     request.done = true
@@ -814,9 +566,8 @@ local function finish(self, request, ok, result, reason)
     end
 end
 
--- The response deadline. Armed through `C_Timer.After` and re-checked against the
--- id/epoch pair when it fires, so a request that completed in the meantime costs
--- one table read rather than a spurious cancel.
+-- The response deadline, re-checked against the request when it fires, so a request that
+-- completed costs one read rather than a spurious cancel.
 local function armDeadline(self, request)
     local timer = _G.C_Timer
     if type(timer) ~= "table" or not callable(timer.After) then return end
@@ -828,9 +579,8 @@ local function armDeadline(self, request)
     end)
 end
 
--- Submit one request. The coordinator decides whether it may go out, marks the
--- self-query depth around the adapter's own client call, and owns the response
--- from there.
+-- Submit one request: the coordinator decides whether it may go out, raises the
+-- self-query depth around the adapter's client call, and owns the response.
 --
 -- `spec` carries:
 --   band        "P0" | "P0b" | "P1" (P2 is the crawl and is never queued here)
@@ -849,8 +599,7 @@ end
 --               already holds, so the append event (`*_SEARCH_RESULTS_ADDED`) is
 --               what answers it
 --
--- Answers the request's id, or — where nothing was submitted — a readiness or
--- band refusal instead of it.
+-- Answers the request's id, or a readiness or band refusal where nothing was submitted.
 function BBB:AHRequest(spec)
     if type(spec) ~= "table" then return nil, "adapter_disabled" end
     local band = spec.band or "P0"
@@ -859,13 +608,9 @@ function BBB:AHRequest(spec)
 
     local ready, reason, retryAfter = self:AHReady(spec.family)
     if not ready then
-        -- A P0 arriving inside a yield window is QUEUED, not dropped: the player
-        -- pressed a button, and the surface says "waiting" (BBB:AHYieldText) rather
-        -- than reporting a failure. Exactly ONE re-attempt is armed, at the moment
-        -- the window is due to close; a second refusal is handed back and not
-        -- re-armed, because a self-re-arming retry against a window another addon
-        -- keeps refreshing is the starvation this file's own ceiling exists to
-        -- bound, wearing a different hat.
+        -- A P0 inside a yield window is queued, not dropped: exactly one re-attempt is
+        -- armed for when the window closes, and a second refusal is returned, since a
+        -- self-re-arming retry against a refreshing window would starve.
         if band == "P0" and reason == "throttled" and retryAfter and retryAfter > 0
             and not spec.__deferredOnce
         then
@@ -886,10 +631,8 @@ function BBB:AHRequest(spec)
     local at = nowSeconds()
     local generation = self:AHGeneration()
 
-    -- P1 is the only band with a minimum interval: it is a refresh nobody pressed,
-    -- so it may not spend the slot at the rate a player's own click does. P0b is
-    -- exempt by construction (§9.2D) — the player started the run, and a three
-    -- second floor would make a two-hundred-task run take ten minutes.
+    -- P1 alone has a minimum interval (a refresh nobody pressed); P0b is exempt, or a long
+    -- run would crawl.
     if band == "P1" then
         local floor = math.max(0, tonumber(BBB.AHC_REFRESH_MIN) or 3)
         if lastRefreshAt and (at - lastRefreshAt) < floor then
@@ -897,8 +640,7 @@ function BBB:AHRequest(spec)
         end
     end
 
-    -- A P0 preempts. Anything already in flight loses the slot rather than the
-    -- player's click waiting behind a refresh nobody asked for.
+    -- A P0 preempts whatever is in flight.
     if active then
         if BANDS[band] < BANDS[active.band] then
             self:AHCancel(active.id, "task_changed")
@@ -931,17 +673,12 @@ function BBB:AHRequest(spec)
     request.fingerprint = fingerprint(request.name, request.exactMatch, request.page)
     active = request
     snapshot = nil
-    -- A stranger's results event is doubted for the request it interrupted and for no
-    -- other: this one is about to ask the auction house itself.
+    -- A stranger's results event is doubted only for the request it interrupted.
     foreignResultsFor = nil
-    releaseRows()
     if band == "P1" then lastRefreshAt = at end
 
-    -- A player-pressed request asks the crawl to stand aside, ONCE. On the P0b band
-    -- the "once" is per RUN rather than per step: two hundred steps meant two
-    -- hundred pause calls, which parks the contribution sweep for the whole run —
-    -- and the sweep is what earns the Classic three-hour price window, with a
-    -- truncated one able to fall under `SCAN_PARTIAL_GRANT_MIN_ROWS`.
+    -- A player-pressed request asks the crawl to stand aside once; on P0b once per run,
+    -- since a pause per step would park the contribution sweep for the whole run.
     if band == "P0" then
         self:AHPauseCrawl()
     elseif band == "P0b" then
@@ -952,16 +689,12 @@ function BBB:AHRequest(spec)
         end
     end
 
-    -- The completion events, armed BEFORE the client call and not one line later: a
-    -- client that answers inside `SendSearchQuery` (the modern lane does, whenever
-    -- the results are already cached) would otherwise fire into a frame listening
-    -- for nothing and the request would sit until its deadline.
+    -- The completion events are armed before the client call: the modern client can
+    -- answer inside SendSearchQuery.
     if armResponseEvents then armResponseEvents() end
 
-    -- The adapter's own client call, with the self-query depth raised around it and
-    -- lowered in the SAME protected span. An unprotected raise here would latch the
-    -- depth for the rest of the session and every later query of ours would be
-    -- classified as foreign by our own hook.
+    -- The self-query depth rises and falls in one protected span, or a raise would latch
+    -- it and our own hook would class every later query of ours as foreign.
     BBB.AH_SELF_QUERY_DEPTH = (tonumber(BBB.AH_SELF_QUERY_DEPTH) or 0) + 1
     local issued = pcall(spec.issue, request)
     BBB.AH_SELF_QUERY_DEPTH = math.max(0, (tonumber(BBB.AH_SELF_QUERY_DEPTH) or 1) - 1)
@@ -974,18 +707,13 @@ function BBB:AHRequest(spec)
     return request.id, nil
 end
 
--- Cancel the in-flight request. Clears the slot, stops the response timer by
--- marking the request done, and DROPS THE SNAPSHOT with it: a player who searches
--- an item and then closes the auction house must not be left with live unit
--- prices, totals and sellers rendered against no in-flight action.
---
--- `id` is the request to cancel, or nil for whatever is active; `reason` is a
--- member of `BBB.AHC_CANCEL_REASONS`.
+-- Cancel the in-flight request: clear the slot, mark it done (stopping its timer) and
+-- drop the snapshot, so no live prices render against no action. `id` nil cancels
+-- whatever is active; `reason` is one of BBB.AHC_CANCEL_REASONS.
 function BBB:AHCancel(id, reason)
     if not CANCEL_REASON_SET[reason] then reason = "cancelled" end
-    -- A search parked on the client's gate is in flight from its caller's side even
-    -- though no request is, so "cancel whatever is active" cancels it too: a stop
-    -- press must not be followed by a query the moment the gate reopens.
+    -- A search parked on the gate counts as active: a stop press must not be followed by
+    -- a query when the gate reopens.
     if id == nil then releaseWaiter(false, reason) end
     local request = active
     if request == nil then
@@ -997,18 +725,9 @@ function BBB:AHCancel(id, reason)
     return true
 end
 
--- THE END OF A VISIT, READ RATHER THAN HEARD. On the clients that load
--- `Scanner.lua` this file gets no `AUCTION_HOUSE_CLOSED` edge at all: that file
--- registers the event with a bare `RegisterEvent` and its own header states the
--- consequence — a surface taking it for itself silently REPLACES the crawl
--- teardown — so §9.2A2 has us read end-of-visit through its published
--- `BBB:IsAuctionHouseOpen()` instead. A published predicate is a POLL, so the
--- teardown has to happen where the value is consumed, which is exactly the shape
--- `Bridge.currentBucket` already uses for an expiring price bucket: a rule enforced
--- at READ time cannot be outlived by an edge that never fires. Without it a player
--- searches an item, walks away from the auctioneer, and the surface keeps rendering
--- live unit prices, totals and sellers against no in-flight action — which
--- workflow-plans-design §4.2 forbids.
+-- The end of a visit, read rather than heard: where Scanner.lua owns
+-- AUCTION_HOUSE_CLOSED this file reads BBB:IsAuctionHouseOpen(), so the teardown happens
+-- where the snapshot is consumed (as Bridge.currentBucket expires at read time).
 local function settleVisit(self)
     if snapshot == nil and active == nil then return end
     if auctionHouseOpen(self) then return end
@@ -1034,9 +753,8 @@ function BBB:AHActiveRequest()
     }
 end
 
---- A diagnostic snapshot of the whole arbitration state. Read-only by
---- construction — every value is a copy — so a surface cannot steer the
---- coordinator by writing to what it reads.
+--- A diagnostic snapshot of the arbitration state; every value is a copy, so a surface
+--- cannot steer the coordinator through it.
 function BBB:AHCoordinatorState()
     local spent, budget = self:AHVisitSearchBudget()
     local yielding, remaining = self:AHYieldState()
@@ -1050,13 +768,11 @@ function BBB:AHCoordinatorState()
         modernWindow = self:AHModernWindowSpend(),
         yielding = yielding,
         yieldRemaining = remaining,
-        -- A refusal on the client's own gate that has not seen it reopen, and
-        -- whether a search is parked on it.
+        -- A gate refusal not yet seen to reopen, and whether a search is parked on it.
         gateWaiting = gateWaiting,
         gateParked = gateWaiter ~= nil,
         pauseCalls = pauseCalls,
-        -- The measured half of §9.2J's budget, beside the ceiling the adapters chunk
-        -- against, and whether the row cap actually bound the last read.
+        -- The measured read cost, the adapters' budget, and whether the row cap bound.
         readSeconds = readSeconds,
         workBudgetMs = math.max(0, tonumber(BBB.AHC_WORK_BUDGET_MS) or 2),
         rowsTruncated = rowsTruncated,
@@ -1066,14 +782,11 @@ function BBB:AHCoordinatorState()
     }
 end
 
--- ── The crawl hand-off (D-F.2's second entry point) ─────────────────────────
+-- ── The crawl hand-off ──────────────────────────────────────────────────────
 
--- Ask the scanner's crawl to stand aside for a player action. Feature-detected:
--- `Scanner.lua` loads on four clients, so on the fifth (Retail) this
--- is a read of a nil field and nothing else. Bounded at the call site as well as inside the
--- scanner, because an unbounded pause is a way to park the contribution sweep for
--- a whole visit — which is the thing the seam exists to avoid, not to enable.
--- Answers whether a pause was actually requested.
+-- Ask the scanner's crawl to stand aside for a player action (feature-detected: no
+-- scanner on Retail), bounded here as well as inside the scanner. Answers whether a
+-- pause was requested.
 function BBB:AHPauseCrawl()
     if not callable(self.PauseScanForPlayerAction) then return false end
     local seconds = math.max(0, tonumber(BBB.AHC_PAUSE_SCAN_SECONDS) or 8)
@@ -1082,25 +795,16 @@ function BBB:AHPauseCrawl()
     return ok
 end
 
---- How many pause requests this session has issued. Published so the "at most one
---- per list run" property is a number a test reads rather than a sentence.
-function BBB:AHPauseCallCount()
-    return pauseCalls
-end
-
---- Start a new P0b list run: the next P0b step spends this run's ONE pause call
---- and every step after it spends none. A run that never calls this still pauses
---- exactly once, because the token defaults; what this gives a caller is the right
---- to start a SECOND run in the same visit and have it pause once too.
+--- Start a new P0b list run: its next P0b step spends the run's one pause call. A run
+--- that never calls this still pauses once; this lets a second run in a visit pause too.
 function BBB:AHBeginListRun()
     runToken = nil
 end
 
 -- ── Correlation and delivery ────────────────────────────────────────────────
 
--- Hand the reader's rows to the caller, in bounded turns inside a pcall. The
--- containment is not decorative: an unprotected raise inside an event handler
--- propagates into the client's own frame dispatch.
+-- Hand the reader's rows to the caller, in bounded turns inside a pcall: a raise in an
+-- event handler would reach the client's frame dispatch.
 local function deliver(self, request)
     if request.done or active ~= request then return end
     if request.epoch ~= epoch then
@@ -1111,8 +815,7 @@ local function deliver(self, request)
     if callable(request.read) then
         local startedAt = nowSeconds()
         local ok, value = pcall(request.read, request)
-        -- What the read actually cost, whether or not it succeeded: a read that
-        -- raised after two hundred rows is exactly the one worth having a number for.
+        -- What the read cost, whether or not it succeeded.
         readSeconds = math.max(0, nowSeconds() - startedAt)
         if not ok then
             finish(self, request, false, nil, "cancelled")
@@ -1120,9 +823,8 @@ local function deliver(self, request)
         end
         rows = value
     end
-    -- The row budget, enforced here rather than trusted to the adapter, and the
-    -- truncation is RECORDED: a caller handed 500 of 900 rows and told nothing would
-    -- render "checked 500 listings" as though that were the market.
+    -- The row budget, enforced here, and the truncation recorded, so a caller handed part
+    -- of a result does not present it as the market.
     rowsTruncated = false
     if type(rows) == "table" then
         local cap = math.max(1, math.floor(tonumber(BBB.AHC_ROWS_PER_TURN) or 500))
@@ -1151,16 +853,9 @@ local function claimLegacy(self)
     deliver(self, request)
 end
 
--- The modern lane's claim (§9.2C). v2 had none at all, so ANY
--- `ITEM_SEARCH_RESULTS_UPDATED` satisfied it — and the reader then re-read against
--- somebody else's result set, got zero rows, and the surface said SOLD OUT.
---
---   1. payload first: the event's own itemKey must equal the request's.
---   2. identity as the fallback, where the event carries no usable key.
---   3. a non-matching event is IGNORED — it neither delivers nor restarts the
---      timeout.
---   4. a zero-row completion arriving within one frame of a non-matching event
---      refuses `search_shape_unverified` rather than answering "sold out".
+-- The modern lane's claim: (1) the event's itemKey must equal the request's; (2) with no
+-- usable key, the read is the identity check; (3) a non-matching event is ignored; (4) a
+-- zero-row completion behind a non-matching event refuses `search_shape_unverified`.
 local function keyMatches(request, payload)
     if payload == nil then return nil end          -- no usable key: fall back
     local wanted = request.itemKey
@@ -1183,8 +878,7 @@ local APPEND_EVENTS = {
 local function claimModern(self, payload, event)
     local request = active
     if not request or request.done then
-        -- A results event with no in-flight request opens NO yield window: on the
-        -- modern generation there is no shared slot to contend for.
+        -- No in-flight request: the modern generation has no shared slot, so no window.
         return
     end
     if request.generation ~= "modern" then return end
@@ -1192,49 +886,27 @@ local function claimModern(self, payload, event)
         finish(self, request, false, nil, "invalidated_generation")
         return
     end
-    -- An append answers the request that asked for more and nothing else: a fresh
-    -- query's answer is the reset, and an append landing in front of it is the
-    -- tail of somebody else's paging over a set this query is about to replace.
+    -- An append answers only the request that asked for more; before a fresh query's
+    -- answer it is the tail of somebody else's paging.
     if APPEND_EVENTS[event] and not request.resume then return end
     local matched = keyMatches(request, payload)
     if matched == false then
-        -- Ignored, and REMEMBERED AGAINST THIS REQUEST: the zero-row completion that
-        -- follows it is the false-sold-out case, and the only way to tell it apart
-        -- from a genuine empty market is that something else answered just before.
-        --
-        -- The mark is the REQUEST's identity and not a timestamp, because the clock
-        -- this file reads is not the frame clock: `nowSeconds()` prefers
-        -- `GetTimePreciseSec`, which is not cached per frame and advances between two
-        -- calls inside one (`GetTime` is the constant-per-frame one). A doubt written
-        -- as "the clock at the event" was therefore already in the past by the time
-        -- the reader asked, on exactly the generation whose clients publish that
-        -- clock, and the surface said SOLD OUT off somebody else's empty result set.
+        -- Ignored, and remembered against this request: the zero-row completion after it
+        -- is the false-sold-out case. By request identity, not a timestamp:
+        -- GetTimePreciseSec advances within a frame.
         foreignResultsFor = request.id
         return
     end
-    -- `matched == nil` is step 2: the event carried no usable key, so the READ is the
-    -- identity check — `GetCommoditySearchResultInfo(itemId, 1)` addresses the id
-    -- directly, and the item lane's reader is handed our own `itemKey`, so a row that
-    -- comes back at all came back for the item we asked about.
-    --
-    -- WHICH event answered travels to the reader: the client routes a search to the
-    -- result lane its own item data names, so the event is the client's word for the
-    -- lane where nothing could ask it first.
+    -- No usable key: the read is the identity check (it addresses our own item). Which
+    -- event answered travels to the reader: the client routes a search to the lane its
+    -- item data names.
     request.answeredBy = event
     deliver(self, request)
 end
 
--- Whether a zero-row completion may be reported as "sold out", or has to refuse
--- with `search_shape_unverified`. The adapters ask this; the coordinator answers
--- it, because only the coordinator saw the non-matching event.
---
--- ONE-SHOT, and scoped to the request the event landed in: the doubt belongs to the
--- one read that follows the stranger's answer. Installing a request clears it (that
--- request asked the auction house again, so its own empty answer is its own), and
--- asking spends it — a doubt that outlived its own read would refuse the NEXT
--- genuinely empty market too, for as long as nobody issued a fresh request.
---
--- Answers true when zero rows is a trustworthy answer.
+-- Whether a zero-row completion may be reported as sold out. One-shot and scoped to the
+-- request a stranger's event landed in: a new request clears it, and asking spends it.
+-- Answers true when zero rows is trustworthy.
 function BBB:AHZeroRowsTrustworthy()
     local doubted = foreignResultsFor
     foreignResultsFor = nil
@@ -1243,10 +915,8 @@ end
 
 -- ── Event edges ─────────────────────────────────────────────────────────────
 
---- The legacy post-hook. Called for EVERY `QueryAuctionItems`, ours included.
----
---- The order below is the whole D-F.2 narrowing in one function: integrity first
---- and unconditionally, pacing second and only for a genuinely foreign call.
+--- The legacy post-hook, called for every QueryAuctionItems, ours included: integrity
+--- first and unconditionally, pacing second and only for a genuinely foreign call.
 function BBB:OnAHCoordinatorQuery(name, _minLevel, _maxLevel, page, _usable, _rarity,
         getAll, exactMatch)
     local at = nowSeconds()
@@ -1255,14 +925,11 @@ function BBB:OnAHCoordinatorQuery(name, _minLevel, _maxLevel, page, _usable, _ra
 
     if request and not request.done and request.generation == "legacy" then
         if seen == request.fingerprint and not request.observedFingerprint then
-            -- Ours, and the first fire that matches it. From here the next
-            -- `AUCTION_ITEM_LIST_UPDATE` is claimable.
+            -- Ours, first match: the next AUCTION_ITEM_LIST_UPDATE is claimable.
             request.observedFingerprint = true
         elseif seen ~= request.fingerprint then
-            -- INTEGRITY, and it does not consult the depth: this query fills the
-            -- same listing frame ours would have, so nothing captured across it is
-            -- ours to keep no matter who asked. The crawl's own page raises the
-            -- depth and lands here exactly like a stranger's browse.
+            -- Integrity, without consulting the depth: this query fills the frame ours
+            -- would have, whoever asked.
             finish(self, request, false, nil, "invalidated_foreign")
         end
     end
@@ -1270,9 +937,7 @@ function BBB:OnAHCoordinatorQuery(name, _minLevel, _maxLevel, page, _usable, _ra
     -- PACING, and only now. A query some BBB module issued is not the player
     -- claiming the slot, so it opens no window and refreshes none.
     if (tonumber(BBB.AH_SELF_QUERY_DEPTH) or 0) > 0 then return end
-    -- Belt and braces: a legacy query on a realm this file has resolved to modern
-    -- is a shape nobody has seen, and opening a thirty-second ceiling for it would
-    -- park guided buying on the flavor that has no shared slot to contend for.
+    -- A legacy query on a realm resolved to modern opens no window.
     if self:AHGeneration() ~= "legacy" then return end
     openYieldWindow(at)
 end
@@ -1299,9 +964,8 @@ function BBB:OnAHCoordinatorThrottleDropped()
     modernAllowanceUntil = nowSeconds() + window
 end
 
---- The client's throttled-message gate reopened (`AUCTION_HOUSE_THROTTLED_SYSTEM_READY`,
---- the resume signal spec 01 names for the modern lane). Believed only where the
---- client's own predicate agrees; otherwise the wait and its re-read chain stand.
+--- The modern gate reopened (AUCTION_HOUSE_THROTTLED_SYSTEM_READY), believed only where
+--- the client's own predicate agrees.
 function BBB:OnAHCoordinatorThrottleReady()
     if not gateWaiting then return end
     if not currentGateOpen(self) then return end
@@ -1315,8 +979,8 @@ function BBB:OnAHCoordinatorScriptDeprecated()
     refreshGeneration(self)
 end
 
---- A new auction-house visit. The generation is re-read (never cached for the
---- session), the visit budget is fresh, and no yield episode is inherited.
+--- A new auction-house visit: the generation is re-read, the budget is fresh, and no
+--- yield episode is inherited.
 function BBB:OnAHCoordinatorShow()
     visitOpen = true
     visitSearches = 0
@@ -1332,33 +996,20 @@ function BBB:OnAHCoordinatorShow()
     refreshGeneration(self)
 end
 
---- The visit ended. Registered through the fan-out ONLY where nothing else owns
---- the event: `Scanner.lua` takes `AUCTION_HOUSE_CLOSED` with a bare
---- `RegisterEvent` wherever it is wired and its own header states the
---- consequence — a surface registering it for itself silently REPLACES the crawl
---- teardown. On those flavors it arrives on this file's private frame instead,
---- which is a different listener and replaces nothing.
+--- The visit ended. Through the fan-out only where nothing else owns the event (Scanner.lua
+--- takes it elsewhere); there it arrives on this file's private frame instead.
 function BBB:OnAHCoordinatorClosed()
     visitOpen = false
     epoch = epoch + 1
     deferred = nil
-    -- A wait on the client's gate belongs to the visit it was refused in, and so
-    -- does a search parked on it, which is told the visit ended. Not reset on the
-    -- SHOW edge: a surface can paint before this file hears the show, and a reset
-    -- there would forget the very refusal the next ready edge has to answer.
+    -- A gate wait belongs to the visit it was refused in (not reset on SHOW: a surface
+    -- can paint before this file hears the show).
     abandonGateWait("ah_closed")
     if active then self:AHCancel(active.id, "ah_closed") end
     snapshot = nil
 end
 
---- The one P0 waiting behind an open yield window, or nil. Published so the
---- surface can say "waiting" against a fact rather than against a guess.
-function BBB:AHDeferredRequest()
-    return deferred ~= nil
-end
-
---- Combat started: a protected write is refused in lockdown, so anything in flight
---- for a button that is about to disarm is cancelled rather than left to land.
+--- Combat started: anything in flight for a button about to disarm is cancelled.
 function BBB:OnAHCoordinatorCombat()
     releaseWaiter(false, "combat")
     if active then self:AHCancel(active.id, "combat") end
@@ -1366,40 +1017,20 @@ end
 
 -- ── Wiring ──────────────────────────────────────────────────────────────────
 
--- Every event this file needs beyond the two fan-out ones rides its OWN unnamed
--- frame, which is `BBB:InitScanner`'s private list-update frame pattern and for its reason: AceEvent
--- binds one callback per (addon, event), so a bare registration here would
--- silently replace whichever module registered first, and the failure would be
--- another lane going quiet rather than anything visible on this one.
--- The three events this file keeps registered for the whole session, because each
--- states a fact about the CLIENT rather than about a request: the realm telling us
--- its legacy auction script is deprecated latches the generation, a dropped
--- throttled message re-estimates the window's allowance, and the throttled-message
--- gate reopening ends a wait a surface was refused on. None has a request to belong
--- to — the gate is shut by Blizzard's own traffic between our searches too — and all
--- three matter between searches.
+-- Every event beyond the two fan-out ones rides this file's own unnamed frame, since
+-- AceEvent binds one callback per event. The standing events state facts about the client
+-- rather than a request: the script deprecation latch, a dropped throttled message, and
+-- the gate reopening.
 local STANDING_EVENTS = {
     { event = "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", method = "OnAHCoordinatorThrottleDropped" },
     { event = "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", method = "OnAHCoordinatorThrottleReady" },
     { event = "AUCTION_HOUSE_SCRIPT_DEPRECATED", method = "OnAHCoordinatorScriptDeprecated" },
 }
 
--- The three completion events, REGISTERED ONLY WHILE A REQUEST IS IN FLIGHT.
---
--- Not an optimisation. §9.2G's rule is that no callback outlives its request, and
--- the cheapest way to keep a rule is to leave nothing for it to govern: between
--- searches there is no handler to reason about at all. It also keeps this file out
--- of the one measurement a second standing registration would change.
--- `AUCTION_ITEM_LIST_UPDATE` is the event `BBB:InitScanner` moved onto a
--- private frame precisely so that another addon taking it is DETECTABLE — the crawl
--- ends "listing-contended" rather than blaming the server — and a coordinator idling
--- on it would sit inside that measurement for the whole session rather than for the
--- length of one targeted search.
---
--- The two `*_ADDED` events answer a RESUME request only: after
--- `RequestMore*SearchResults` the client appends the next page and announces it on
--- the ADDED twin (Blizzard's own lists reset on UPDATED and only dirty their scroll
--- frame on ADDED), so a resumed read that waited for UPDATED waited for its deadline.
+-- The completion events, registered only while a request is in flight: no callback
+-- outlives its request, and an idle listener would sit inside the crawl's
+-- "listing-contended" measurement. The *_ADDED events answer a resume only (the client
+-- announces an appended page there).
 local RESPONSE_EVENTS = {
     { event = "AUCTION_ITEM_LIST_UPDATE", method = "OnAHCoordinatorListUpdate" },
     { event = "ITEM_SEARCH_RESULTS_UPDATED", method = "OnAHCoordinatorItemResults" },
@@ -1408,14 +1039,9 @@ local RESPONSE_EVENTS = {
     { event = "COMMODITY_SEARCH_RESULTS_ADDED", method = "OnAHCoordinatorCommodityResults" },
 }
 
--- The end of a visit, ON THIS FILE'S OWN FRAME, and only where the fan-out cannot
--- carry it. Where `Scanner.lua` loads, its bare AceEvent registration owns the
--- event and a fan-out registration would replace the crawl teardown — but the
--- scanner is WIRED only under market consent on an uploadable realm, so on Classic
--- Era, on Hardcore and for any player who declined market consent its published
--- read answers nil for the whole session. A private frame is a different listener
--- from AceEvent's, so taking the event here replaces nothing, and it is what keeps
--- this file's own view of the visit from latching open at the first one.
+-- The end of a visit on this file's own frame, only where the fan-out cannot carry it:
+-- the scanner is wired only under market consent, so elsewhere its read answers nil all
+-- session. A private frame replaces no AceEvent binding.
 local CLOSE_EVENT = "AUCTION_HOUSE_CLOSED"
 
 local FRAME_EVENTS = {}
@@ -1426,9 +1052,7 @@ local privateCloseListener = false
 
 local responseEventsArmed = false
 
--- Arm and disarm are idempotent and feature-detected: a client that publishes two of
--- the three response events raises on the third, and one pcall PER registration is
--- what keeps the other two.
+-- Arm and disarm are idempotent; one pcall per registration keeps the rest when one raises.
 armResponseEvents = function()
     if responseEventsArmed or not eventFrame then return end
     if not callable(eventFrame.RegisterEvent) then return end
@@ -1461,36 +1085,25 @@ local function buildEventFrame(self)
         pcall(handler, self, event, ...)
     end)
     for _, row in ipairs(STANDING_EVENTS) do
-        -- One pcall PER registration: a client that publishes some of these raises
-        -- on the others, and a single protected block around the loop would lose
-        -- every registration after the raise.
+        -- One pcall per registration, or one unknown event loses the rest.
         pcall(frame.RegisterEvent, frame, row.event)
     end
     eventFrame = frame
     return frame
 end
 
---- Wire the coordinator. Idempotent: an AceAddon disable/enable cycle re-asserts
---- the fan-out registrations (which is what `AddEventListener` is for) and reuses
---- the frame and the hook rather than opening a second of either.
+--- Wire the coordinator. Idempotent: a disable/enable cycle re-asserts the fan-out
+--- registrations and reuses the frame and the hook.
 function BBB:InitAHCoordinator()
-    -- FIRST, ahead of every registration, and the flag latches only once the hook
-    -- is actually installed — `BBB:InitScanner`'s ordering argument applies
-    -- unchanged: this whole function runs inside Core's `step()` pcall, so a raise
-    -- anywhere in it is swallowed, and being event-wired with the invalidation hook
-    -- missing is the one state worth making unreachable.
-    --
-    -- TYPE-GUARDED ON THE TARGET. `hooksecurefunc` ASSERTS its target is a
-    -- function, and on Retail `hooksecurefunc` exists while `QueryAuctionItems`
-    -- does not — so checking for the hooking facility alone would raise on the one
-    -- flavor the modern lane is for.
+    -- The hook first, its flag latched only once installed (InitScanner's ordering): this
+    -- runs in Core's step() pcall. Type-guarded on the target: Retail has hooksecurefunc
+    -- but no QueryAuctionItems.
     if not legacyHookInstalled and callable(_G.hooksecurefunc)
         and type(_G.QueryAuctionItems) == "function"
     then
         local ok = pcall(_G.hooksecurefunc, "QueryAuctionItems", function(
                 name, minLevel, maxLevel, page, usable, rarity, getAll, exactMatch)
-            -- pcall'd: this runs inside the CALLER's `QueryAuctionItems` frame, so
-            -- a raise here propagates into Blizzard's own code or another addon's.
+            -- pcall'd: this runs inside the caller's QueryAuctionItems frame.
             pcall(BBB.OnAHCoordinatorQuery, BBB,
                 name, minLevel, maxLevel, page, usable, rarity, getAll, exactMatch)
         end)
@@ -1499,19 +1112,13 @@ function BBB:InitAHCoordinator()
 
     buildEventFrame(self)
 
-    -- Priority 25 (§9.2A2). Not 20: `AuctionTab.lua` already holds that slot and
-    -- `Collectors.lua` seeds the modern cue at 30 behind it, so 20 would tie this
-    -- file with the panel it feeds in an order set by Core's wiring. The full
-    -- ordering is 0 scanner · 10 owned auctions · 20 AuctionTab · 25 coordinator ·
-    -- 30 modern cue.
+    -- Priority 25: 0 scanner, 10 owned auctions, 20 AuctionTab, 25 coordinator, 30 modern
+    -- cue.
     pcall(self.AddEventListener, self, "AUCTION_HOUSE_SHOW", "OnAHCoordinatorShow", 25)
 
-    -- The shipped safe-precedent guard (`OwnedAuctions.lua`'s own close
-    -- registration): take the close event through the fan-out only where nothing
-    -- else owns it, i.e. on Retail, where no `Scanner.lua` loads.
-    -- Where the scanner IS loaded its published `BBB:IsAuctionHouseOpen()` answers
-    -- first, and this file's private frame hears the close for the sessions in which
-    -- the scanner was never wired (see CLOSE_EVENT).
+    -- The close through the fan-out only where nothing else owns it (Retail); elsewhere
+    -- the scanner's read answers first, and this file's frame hears the close when the
+    -- scanner was never wired.
     if not self.OnAuctionHouseClosed then
         pcall(self.AddEventListener, self, CLOSE_EVENT, "OnAHCoordinatorClosed")
     elseif not privateCloseListener and eventFrame and callable(eventFrame.RegisterEvent) then
@@ -1519,26 +1126,9 @@ function BBB:InitAHCoordinator()
             and true or false
     end
 
-    -- Entering combat disarms every confirmation, so anything in flight for one is
-    -- cancelled. Through the fan-out like the shell's own combat edges.
+    -- Entering combat disarms every confirmation, so in-flight requests are cancelled.
     pcall(self.AddEventListener, self, "PLAYER_REGEN_DISABLED", "OnAHCoordinatorCombat")
 
     wired = true
     return wired
-end
-
---- Whether `InitAHCoordinator` has run, and what it managed to wire. Published for
---- the tests that assert the Retail install raises nothing.
-function BBB:AHCoordinatorWiring()
-    return {
-        wired = wired,
-        legacyHook = legacyHookInstalled,
-        eventFrame = eventFrame ~= nil,
-        ownsCloseEvent = callable(BBB.OnAHCoordinatorClosed)
-            and BBB.OnAuctionHouseClosed == nil,
-        -- The private-frame close listener on a flavor whose scanner owns the
-        -- fan-out registration. Not ownership: AceEvent's binding stays the
-        -- scanner's, which is the property `ownsCloseEvent` reports.
-        privateCloseListener = privateCloseListener,
-    }
 end

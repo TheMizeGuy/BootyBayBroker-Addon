@@ -10,12 +10,8 @@
 -- changing a value here. addon/tests/test_locale_translations.lua holds this file to
 -- that one: every key translated and none added, and per value the same format
 -- sequence, escapes, slash commands, brand names and leading whitespace.
---
--- The five `-- ── overhaul: … ──` markers near the end are the one comment among the
--- values: the in-game overhaul's Wave 1 lanes (2026-09-25) each add their keys inside
--- their own block, the same block the key has in enUS.lua.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 -- BBB.ClientCall answers nil for a GetLocale that is missing, replaced or raising,
 -- and nil is not "frFR": such a client keeps English rather than raising here.
@@ -445,6 +441,7 @@ L["CMD_OWNED_COUNT_UNREADABLE"] = "Le nombre d'enchères de votre liste n'a pas 
 L["CMD_NAMES_LOCALE_CAP"] = "Les noms d'objets sont déjà indexés pour %d langues, le maximum lu par l'application de bureau. Les noms pour %s ne sont pas enregistrés."
 L["CMD_AH_MODERN_CUE"] = ". /bbb status indique ce qui est encore collecté ici."
 L["CMD_FAULT_REPORT"] = " — merci de le signaler sur bootybaybroker.com."
+L["CMD_FAULT_UNNAMED"] = "Une erreur sans nom"
 L["CMD_FAULT_APPDATA"] = "AppData %s n'a pas pu être lu (signalé une seule fois) : %s"
 L["CMD_FAULT_OWNER_READ"] = "Échec de lecture de vos enchères (signalé une seule fois) : %s"
 L["CMD_FAULT_LISTENER"] = "l'écouteur %s %s a échoué : %s"
@@ -515,16 +512,9 @@ L["UI_REASON_STEPPER_AT_MIN"] = "Impossible de descendre plus bas."
 L["UI_REASON_STEPPER_AT_MAX"] = "Impossible de monter plus haut."
 L["UI_SEARCH_PLACEHOLDER"] = "Rechercher, ou Maj+clic sur un lien d'objet"
 L["UI_SEARCH_PLACEHOLDER_SHORT"] = "Rechercher"
-L["UI_FILTER_ALL"] = "Tous"
-L["UI_FILTER_KIND"] = "Type"
-L["UI_FILTER_WHO"] = "Qui"
-L["UI_FILTER_RANGE_7D"] = "7 jours"
-L["UI_FILTER_RANGE_30D"] = "30 jours"
-L["UI_FILTER_RANGE_ALL"] = "Tout"
 L["UI_STATE_TIMED_OUT"] = "Cela a mis trop de temps à répondre, l'add-on a donc cessé d'attendre."
 L["UI_STATE_TIMED_OUT_TITLE"] = "Pas de réponse à temps"
 L["UI_STATE_TIMED_OUT_NEXT"] = "Fermez-le puis rouvrez-le pour réessayer."
-L["UI_CHART_COMPRESSION"] = "%s (%d points par pixel)"
 L["UI_STATUS_READY"] = "Prêt"
 L["UI_STATUS_QUEUED"] = "En file"
 L["UI_STATUS_WAITING"] = "En attente"
@@ -551,7 +541,6 @@ L["UI_CONFIRM_STALE"] = "actualisez la liste, puis appuyez de nouveau."
 L["UI_CONFIRM_NO_REVALIDATE"] = "cette action n'a aucun moyen de se revérifier, elle n'est donc pas proposée."
 L["UI_CONFIRM_NO_MECHANISM"] = "cette action n'indique pas comment elle serait confirmée, elle n'est donc pas proposée."
 L["UI_CONFIRM_NO_PERFORM"] = "cette action n'indique aucun appel à effectuer, elle n'est donc pas proposée."
-L["UI_CONFIRM_NO_SECURE"] = "cette action n'indique aucun bouton sécurisé auquel transmettre votre clic, elle n'est donc pas proposée."
 L["UI_CONFIRM_NO_GUIDED"] = "cette action n'a aucune instruction à vous donner, elle n'est donc pas proposée."
 L["UI_CONFIRM_TRY_BUTTON"] = "Utiliser le bouton de l'add-on"
 L["UI_CONFIRM_TRY_ENABLE"] = "Activer %s"
@@ -559,8 +548,6 @@ L["UI_CONFIRM_TRY_WARNING"] = "Le jeu peut répondre par un message d'action blo
 L["UI_CONFIRM_TASK_HELD"] = "une autre copie de cette liste a déjà préparé cette tâche."
 L["UI_CONFIRM_UNKNOWN_LATCH"] = "Le jeu n'a jamais indiqué si cela avait abouti. Vérifiez vos sacs et votre courrier avant de réessayer."
 L["UI_CONFIRM_DISARMED"] = "quelque chose a bougé, l'action a donc été désamorcée."
-L["UI_CONFIRM_ARM_EXPIRED"] = "cette action a attendu trop longtemps et a été désamorcée."
-L["UI_CONFIRM_ARM_COMBAT"] = "le jeu ne permet pas de préparer ceci en combat."
 L["UI_DIFF_TITLE"] = "Quelque chose a changé"
 L["UI_DIFF_REVIEW"] = "Vérifier les nouveaux chiffres"
 L["UI_DIFF_NEXT_LISTING"] = "Afficher l'enchère suivante"
@@ -871,7 +858,6 @@ L["AHC_NOT_READY_THROTTLED"] = "l'hôtel des ventes limite les requêtes ; en a
 L["AHC_NOT_READY_GENERATION"] = "cet add-on ne sait pas identifier l'hôtel des ventes de ce client"
 L["AHC_NOT_READY_DISABLED"] = "les actions d'hôtel des ventes sont désactivées"
 L["AHC_NOT_READY_UNSUPPORTED"] = "ce client ne prend pas en charge les actions d'hôtel des ventes"
-L["AHC_WAITING_FOREIGN"] = "en attente : recherche en cours (vous ou un autre add-on)"
 L["AH_SEARCH_ITEM_INFO_UNAVAILABLE"] = "le jeu n'a pas encore chargé cet objet ; réessayez dans un instant"
 L["AH_SEARCH_ITEM_KEY_AMBIGUOUS"] = "la recherche ne distingue pas les variantes de cet objet ; utilisez la fenêtre de l'hôtel des ventes"
 L["AH_SEARCH_SHAPE_UNVERIFIED"] = "l'hôtel des ventes a répondu d'une façon inconnue de cet add-on ; utilisez la recherche de l'hôtel des ventes"
@@ -922,7 +908,6 @@ L["AH_POST_OUTCOME_UNKNOWN"] = "la mise en vente n'a pas pu être confirmée ; 
 L["AH_POST_DIFF_SHORTFALL"] = "mettre %d en vente au lieu de %d"
 L["AH_POST_DIFF_PRICE_MOVED"] = "le prix est passé à %s l'unité"
 L["AH_POST_DIFF_CAP_REDUCED"] = "votre plafond de mise en vente en permet encore %d"
-L["AH_POST_SEARCHES_LEFT"] = "%d recherches restantes pour cette visite"
 L["AH_POST_ROW_WRONG_REALM"] = "cette mise en vente appartient à un autre royaume ou à une autre faction"
 L["AH_POST_ROW_SCHEMA_UNSUPPORTED"] = "cette liste de tâches est plus récente que cet add-on ; mettez-le à jour"
 L["AH_POST_ROW_REVALIDATION_DIFF"] = "quelque chose a changé ; vérifiez la différence avant de mettre en vente"
@@ -936,12 +921,6 @@ L["AHCANCEL_OWNED_UNREADABLE"] = "impossible de lire la liste de vos enchères 
 L["AHCANCEL_NO_ITEMS"] = "aucune de vos enchères ne figure dans la liste d'objets de cette tâche"
 L["AHCANCEL_BUDGET_SPENT"] = "les recherches de cette visite sont épuisées ; fermez puis rouvrez l'hôtel des ventes pour scanner le reste"
 L["AHCANCEL_VISIT_QUERY"] = "en attente de l'envoi de vos enchères par l'hôtel des ventes"
-L["AHCANCEL_VERDICT_PROPOSE"] = "prix cassé"
-L["AHCANCEL_VERDICT_TOP"] = "en tête"
-L["AHCANCEL_VERDICT_THRESHOLD"] = "prix cassé de moins que votre seuil"
-L["AHCANCEL_VERDICT_ABOVE_MIN"] = "à votre prix minimum ou au-dessus"
-L["AHCANCEL_VERDICT_NOT_EXPIRING"] = "n'expire pas encore"
-L["AHCANCEL_VERDICT_UNAVAILABLE"] = "impossible de vérifier cette enchère"
 L["AHCANCEL_RESCAN_REQUIRED"] = "vos enchères se sont décalées quand cette enchère a été annulée ; relancez un scan pour le reste"
 L["AH_CANCEL_BLOCK_ADAPTER_DISABLED"] = "l'annulation est désactivée"
 L["AH_CANCEL_BLOCK_ADAPTER_UNSUPPORTED"] = "le jeu ne permet pas à un add-on d'annuler des enchères ; annulez-la dans la fenêtre de l'hôtel des ventes"
@@ -1613,7 +1592,7 @@ L["UI_DASH_SYNC_PLAN_PLAIN"] = "Liste de tâches active"
 L["DESTROY_VALUE_UNKNOWN"] = "inconnue"
 L["DESTROY_CONFIRM_VALUE"] = "valeur de cette pile : %s ; marge attendue : %s"
 L["DESTROY_PROGRESS"] = "%d sur %d détruits"
-L["DESTROY_COMBINE_STACKS"] = "regroupez vos piles : %d sur les %d requis pour une opération"
+L["DESTROY_COMBINE_STACKS"] = "votre plus grande pile en contient %d sur les %d requis pour une opération ; regroupez d'abord vos piles."
 L["DESTROY_GUIDED_PLAIN"] = "faites-le vous-même depuis vos sacs ; cette liste vérifie que c'est fait."
 L["DESTROY_GUIDED_SLOT"] = "lancez %s vous-même et choisissez le sac %d, emplacement %d ; cette liste vérifie que c'est fait."
 L["DESTROY_CAST_FIRST"] = "lancez d'abord %s"
@@ -1633,7 +1612,7 @@ L["DESTROY_REFUSAL_NO_PENDING_CAST"] = "lancez d'abord le sort ; rien n'a été
 L["DESTROY_REFUSAL_SPELL_UNKNOWN"] = "ce personnage n'a pas appris ce sort."
 L["DESTROY_REFUSAL_ITEM_ABSENT"] = "cet objet n'est pas là où cette destruction l'attendait."
 L["DESTROY_REFUSAL_VARIANT_MISMATCH"] = "cet emplacement ne contient plus l'objet indiqué par cette destruction."
-L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "cette pile est trop petite pour une opération ; regroupez-la d'abord."
+L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "quantité insuffisante de cet objet pour une opération."
 L["DESTROY_REFUSAL_LOCALLY_IGNORED"] = "vous avez demandé à cet add-on d'ignorer cet objet."
 L["DESTROY_REFUSAL_NEGATIVE_MARGIN"] = "votre liste de tâches prévoit une perte d'argent ; cela ne sera pas proposé."
 L["DESTROY_REFUSAL_DESTROY_IN_FLIGHT"] = "la précédente n'est pas terminée ; attendez que vos sacs se stabilisent."
@@ -1702,9 +1681,6 @@ L["UI_MONEY_INPUT_INVALID"] = "Ce champ ne sait pas lire ce montant. Saisissez-l
 L["UI_ITEM_DROP_PLACEHOLDER"] = "Maj+clic ou glissez un objet ici"
 L["SV_DROPPED_CACHE"] = "1 cache de menu"
 L["SV_DROPPED_CACHES"] = "%d caches de menu"
-
-
--- ── overhaul: shopping ──
 L["SHOP_BUY_LINE_DONE"] = "Tout ce qui figure sur cette ligne est acheté. Augmentez la quantité ou appuyez sur Remettre à zéro."
 L["SHOP_BUY_LINE_REMOVED"] = "cet objet n'est plus sur votre liste, rien n'a donc été acheté"
 L["SHOP_BUY_LINE_CHANGED"] = "vous avez modifié cette ligne ; vérifiez les nouvelles valeurs, puis appuyez à nouveau"
@@ -1775,9 +1751,6 @@ L["SHOP_FUNDS_SHORT_TITLE"] = "Pas assez d'or"
 L["SHOP_CAP_TOTAL_LABEL"] = "Total max."
 L["SHOP_OVER_CEILING"] = "aucune offre ne tient dans les %s fixés pour tout l'achat"
 L["SHOP_OVER_CEILING_SAMPLE"] = "aucune offre vérifiée jusqu'ici ne tient dans les %s fixés pour tout l'achat"
-
-
--- ── overhaul: auctioning ──
 L["AUC_PANE_POST_BAGS"] = "Mettre en vente depuis vos sacs"
 L["AUC_STATE_BAGS_EMPTY"] = "Rien dans vos sacs ne peut être mis aux enchères. Gardez sur vous quelque chose à vendre et il apparaîtra ici."
 L["AUC_STATE_CHOOSE"] = "choisissez un objet pour l'évaluer et le mettre en vente, ou évaluez-les tous."
@@ -1852,9 +1825,6 @@ L["AUC_SETTINGS_NOTE"] = "Comment vos objets sont mis en vente : la sous-enchèr
 L["AUC_SKIP_FIGURES"] = "offre la plus basse %s · votre prix minimum %s"
 L["AUC_SKIP_FIGURES_AGED"] = "offre la plus basse %s · %s · votre prix minimum %s"
 L["AUC_STATE_BELOW_FLOOR"] = "Les offres sont sous votre prix minimum. Utilisez-le ou saisissez un prix pour le vendre quand même."
-
-
--- ── overhaul: crafting ──
 L["CRAFT_TAB_RECIPES"] = "Recettes"
 L["CRAFT_COL_PROFIT"] = "Bénéfice"
 L["CRAFT_COL_COST"] = "Coût"
@@ -1951,9 +1921,6 @@ L["CRAFT_OVERLAY_NO_PRICES_OFF"] = "Les prix sont désactivés dans l'add-on."
 L["CRAFT_OVERLAY_NO_PRICES_NO_POOL"] = "Ce royaume n'a pas de prix du marché."
 L["CRAFT_OVERLAY_NO_PRICES_NO_SCAN"] = "Pas encore de prix du marché."
 L["CRAFT_OVERLAY_CHEAPEST_TIER"] = "Le coût retient la qualité la moins chère de chaque composant."
-
-
--- ── overhaul: logistics ──
 L["VENDOR_ITEM_FALLBACK"] = "Objet %d"
 L["VENDOR_WARN_SOLD"] = "Vous avez vendu %s pour %s ; à l'hôtel des ventes, cela vaut %s maintenant. Rachetez-le dans l'onglet Rachat du marchand."
 L["VENDOR_WARN_BEFORE"] = "%s : un marchand paie %s, l'hôtel des ventes %s maintenant. Vendez-le plutôt là-bas."
@@ -2114,9 +2081,6 @@ L["LOGISTICS_WAREHOUSE_READY"] = "%d transferts prêts. Appuyez sur Tout déplac
 L["LOGISTICS_WAREHOUSE_RUNNING"] = "Tout déplacer traite cette liste. Arrêter y met fin après la pile en cours."
 L["LOGISTICS_NOTE_COVERED_ONE"] = "%d transfert de la liste de tâches est laissé à votre propre règle pour cet objet."
 L["LOGISTICS_NOTE_COVERED_MANY"] = "%d transferts de la liste de tâches sont laissés à vos propres règles pour ces objets."
-
-
--- ── overhaul: dashboard ──
 L["UI_DASH_SCOPE_ALL"] = "Tous les personnages"
 L["UI_DASH_GOLD"] = "Or"
 L["UI_DASH_KPI_CHANGE"] = "Variation"
@@ -2128,6 +2092,7 @@ L["UI_DASH_KPI_SINCE"] = "%s depuis %s"
 L["UI_DASH_KPI_SINCE_PLAIN"] = "depuis %s"
 L["UI_DASH_DECIMAL_MARK"] = ","
 L["UI_DASH_KPI_NO_HISTORY"] = "Pas encore d'historique"
+L["UI_DASH_KPI_PAST_HORIZON"] = "Solde de plus de %d jours"
 L["UI_DASH_KPI_TRADES"] = "%d vendu(s) · %d acheté(s)"
 L["UI_DASH_KPI_UNPRICED"] = "%d sans prix"
 L["UI_DASH_KPI_MAIL"] = "dont %s au courrier"
@@ -2142,6 +2107,8 @@ L["UI_DASH_PART_BANK"] = "Banque"
 L["UI_DASH_PART_AUCTIONS"] = "Enchères"
 L["UI_DASH_PART_MAIL"] = "Boîte aux lettres"
 L["UI_DASH_GOLD_NONE"] = "Votre historique d'or commence dès que votre or change pour la première fois."
+L["UI_DASH_GOLD_CARRY"] = "Le graphique reporte le dernier solde d'un personnage pendant %d jours au plus : %d reportés, %d exclus."
+L["UI_DASH_GOLD_PAST_HORIZON"] = "Le graphique exclut les soldes de plus de %d jours."
 L["UI_DASH_FLOW_TITLE"] = "Ventes et achats"
 L["UI_DASH_FLOW_NONE"] = "Aucune vente ni aucun achat sur cette période."
 L["UI_DASH_SOLD"] = "Vendu"

@@ -1,52 +1,15 @@
--- CraftOverlayClassic.lua — cost, sell value and profit inside the LEGACY profession
--- windows: the TradeSkillFrame of Classic Era, TBC and MoP Classic (each its own
--- variant of Blizzard_TradeSkillUI) and the separate CraftFrame (Blizzard_CraftUI)
--- the oldest clients open for Enchanting.
---
--- The window adapter half of the Blizzard profession-window overlay (owner
--- 2026-09-26). Everything it shares with the modern adapter — the recipe reads, the
--- money, the words, the widgets, the keepers and the load watcher — is
--- CraftOverlay.lua's, and this file registers with it through
--- `BBB:CraftOverlayRegister`. On every manifest and unannotated: it hooks a window
--- only where the client loaded one, so on a client without these windows it does
--- nothing at all.
---
--- WHAT IT DRAWS, AND WHERE (Gethe/wow-ui-source: Blizzard_TradeSkillUI on the
--- classic_era, classic_anniversary and classic branches, Blizzard_CraftUI's Vanilla
--- and TBC variants):
---
---   * a ROW CELL on each visible recipe row (TradeSkillSkill1..TRADE_SKILLS_DISPLAYED,
---     Craft1..CRAFTS_DISPLAYED): the profit, the loss, or an enchant's cost, right-
---     aligned at the row's right edge — left of MoP's skill-up counter where it
---     shows. A row whose own words leave less room than the figure needs shows no
---     figure: Blizzard's text is never covered.
---   * a DETAIL BLOCK in the detail pane's scroll child, under the reagent buttons:
---     profit or loss first (the pane is 176 tall, so the verdict has to sit above the
---     fold), then cost, sells for and the auction-house cut, each with its source and
---     age, or the one sentence saying why there are none. The pane's scroll range is
---     recomputed after it (`UpdateScrollChildRect`) whenever the block's height or
---     place changed, so the player scrolls to it the way they scroll to a long
---     reagent list — and only then, since every call runs Blizzard's scroll-range
---     handler over its scroll bar.
---
--- Both are painted from ONE paint (`BBB:CraftOverlayPaint`) whenever Blizzard repaints
--- the window — its list update and its selection — so the rows and the block always
--- stand or fall together, and again by the shared keepers when a price window ends.
--- A header or MoP subheader row, a linked or guild view, Beast Training (the craft
--- window when `CraftIsEnchanting` does not say yes) and a realm with no price pool
--- show nothing; plain Classic Era's block is the one "no market prices" line.
---
--- READ-ONLY TOWARD BLIZZARD: the game's Create button must run DoTradeSkill / DoCraft
--- from untainted code. This file attaches with `hooksecurefunc` only, assigns no
--- global, writes no field onto a Blizzard frame, moves no Blizzard region and calls no
--- Blizzard mutator; the one call it makes on a Blizzard frame beyond reading it is the
--- detail scroll frame's own `UpdateScrollChildRect`, the layout recompute Blizzard's
--- selection code makes itself — made only when the block's own layout changed, never
--- on a repaint that moved nothing (a scroll tick, a TRADE_SKILL_UPDATE). Every hook
--- runs under pcall, so a fault here can never stop the Blizzard function that called
--- it from finishing its caller's work.
+-- CraftOverlayClassic.lua — cost, sell value and profit inside the legacy profession
+-- windows: TradeSkillFrame (Classic Era, TBC, MoP Classic) and the Enchanting CraftFrame.
+-- The window adapter half of the overlay; the reads, money, words and widgets are
+-- CraftOverlay.lua's, reached through `BBB:CraftOverlayRegister`. One paint
+-- (`BBB:CraftOverlayPaint`) draws a cell per visible recipe row and a detail block
+-- under the reagents, so the two stand or fall together.
+-- Read-only toward Blizzard: the Create button must run DoTradeSkill / DoCraft from
+-- untainted code, so this file only post-hooks (`hooksecurefunc`, under pcall), writes no
+-- global or Blizzard frame field, and calls only the detail scroll frame's own
+-- `UpdateScrollChildRect`, and only when the block's layout changed.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 local function callable(value) return type(value) == "function" end
 
@@ -89,13 +52,8 @@ local function ask(name, ...)
 end
 
 -- ── The two windows ─────────────────────────────────────────────────────────
---
--- Everything that differs between the trade-skill window and the craft window is a
--- NAME: the frame, its rows and their count, the detail pane's regions, the selection
--- read, and the reagent buttons' inset from the "Reagents:" label (TradeSkillReagent1
--- sits 5 left of it, CraftReagent1 flush). The three trade-skill variants share every
--- name; MoP's extra row regions ($parentCount, $parentNumSkillUps) are read where they
--- exist, which is only on MoP.
+-- The trade-skill and craft windows differ only in names; MoP's extra row regions
+-- ($parentCount, $parentNumSkillUps) are read only where they exist.
 
 local WINDOWS = {
     tradeskill = {
@@ -137,20 +95,9 @@ local WINDOWS = {
 local WINDOW_OF_ADDON = { Blizzard_TradeSkillUI = "tradeskill", Blizzard_CraftUI = "craft" }
 
 -- ── Room on a row ───────────────────────────────────────────────────────────
---
--- A legacy row is a 293-wide button (323 on Vanilla and TBC while the list's scroll bar
--- is hidden) whose text starts 21 in, right of the +/- art (41 on a MoP row under a
--- subheader; 3 on a craft list with no categories). What
--- the row already shows, left to right: its text — the name, with " [n]" on Vanilla
--- and TBC — then MoP's separate "[n]" count 2 after it and the craft window's
--- "(Rank n)" 10 after it; on the right, MoP's skill-up counter (26 wide, 2 in) and
--- the craft window's training-point column (15 in). The figure goes at the right edge,
--- left of whatever is there, and shows only where the gap between the two holds it.
---
--- Where the client can place both regions (GetLeft answers a number) the text's real
--- left edge is read; where it cannot, the widest left edge the variant can draw is
--- assumed, so an unmeasurable row errs toward showing no figure, never toward one
--- over Blizzard's words.
+-- The figure sits at the row's right edge, left of MoP's skill-up counter or the craft
+-- window's training-point column, and shows only where the gap after the row's text
+-- holds it. An unmeasurable row assumes the widest text edge, so it errs toward no figure.
 
 local ROW = {
     WIDTH = 293, TEXT_LEFT = 21, MISTS_INDENT = 20, CELL_INSET = 4, GAP = 8,
@@ -249,12 +196,9 @@ local function paintRow(entry, model)
 end
 
 -- ── The detail block ────────────────────────────────────────────────────────
---
--- Under the reagent buttons, aligned with the "Reagents:" label. The buttons stack two
--- to a row below reagent 1 (41 tall, 2 apart; Blizzard's XML hangs reagent 7 under
--- reagent 6, so 7 and 8 still make a fourth row), so the block hangs from reagent 1 by
--- as many rows as are shown. With no reagent shown it hangs from the label, the
--- description or the icon, whichever the pane shows.
+-- Hangs under the shown reagent buttons, two to a row (Blizzard's XML hangs reagent 7
+-- under reagent 6, so 7 and 8 make a fourth row); with none, under the label, the
+-- description or the icon.
 
 local BLOCK_WIDTH = 280
 local BLOCK_GAP = 8
@@ -358,12 +302,8 @@ for key in pairs(WINDOWS) do
 end
 
 -- ── Installing ──────────────────────────────────────────────────────────────
---
--- Each window function is post-hooked ONCE for the session, whatever order the
--- Blizzard addon and this one loaded in, however often the core offers the addon.
--- The list update is the one every Blizzard path ends on (open, click, scroll, a
--- TRADE_SKILL_UPDATE / CRAFT_UPDATE), so the window counts as hooked once it is; the
--- selection hook paints the detail pane the moment the player picks a recipe.
+-- Each window function is post-hooked once per session. The list update is the one every
+-- Blizzard path ends on, so the window counts as hooked once that hook is in.
 
 local hooked = {}
 

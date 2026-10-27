@@ -1,66 +1,20 @@
--- AHCancel.lua — the cancel-scan lane's READ half: the player's own live listings,
--- the lane's own owned query, its three-state visit predicate, and the four rule
--- arms that turn a listing plus a market into a verdict.
+-- AHCancel.lua — the cancel-scan lane (spec 03): the READ half (the player's own live
+-- listings through the lane's own owned query, its three-state visit predicate, and the
+-- rule arms that turn a listing plus a market into a verdict) and, under its own banner,
+-- the WRITE half (the `cancel` family's revalidation, one protected call and its
+-- observation window). The halves share this file because they share the owned read.
 --
--- WHY THIS LANE OWNS ITS OWN OWNED READ (AUC-D2). `OwnedAuctions.lua` is the
--- collector, and it queries in exactly ONE place (`BBB:OnOwnedAuctionsShow`), once
--- per visit at AUCTION_HOUSE_SHOW, and its only re-query path is file-local,
--- publishes no entry point and is modern-only by construction. A cancel needs a live
--- owned re-read no older than `AH_OWNED_REVALIDATE_MAX_AGE`, and on a legacy realm
--- the freshest data before a first cancel would otherwise be from the start of the
--- visit — so the 2 s guard could never pass and the whole revalidation would be
--- theatre. This file therefore calls the generation's own query itself,
--- feature-detected and pcall'd, and EDITS THAT COLLECTOR NOT AT ALL: its
--- single-owner event registrations stay exactly as they are.
---
--- TWO COSTS OF THAT CHOICE, stated rather than hidden. (i) The completion event our
--- query produces also reaches the collector's own leading-edge coalescer, so a scan
--- can cost ONE extra capture of the same list — replace-on-upload per character, so
--- idempotent rather than corrupting. (ii) The rate is bounded by this file's own 2 s
--- leading-edge coalescer plus the visit-start deferral: the lane sits behind the
--- collector in the AUCTION_HOUSE_SHOW fan-out (priority 35) and never queries while
--- the collector's own visit query is outstanding — it reads the answer to THAT query
--- instead.
---
--- EVENT ROUTING IS PER EVENT, NOT PER POLICY, because AceEvent binds ONE callback
--- per (addon, event) and a second bare `RegisterEvent` for an event another module
--- owns silently REPLACES it. Which module holds what is flavor-dependent:
--- `Scanner.lua` loads on four clients (not Retail), `OwnedAuctions.lua` on every
--- flavor, and the collector's own close registration sits inside its MODERN branch.
--- So:
---
---   AUCTION_OWNED_LIST_UPDATE / OWNED_AUCTIONS_UPDATED — a PRIVATE unnamed frame,
---     the shape `Scanner.lua` already uses for its own list updates. Registered per
---     GENERATION, so only the chosen path's completion event is ever live.
---   AUCTION_HOUSE_CLOSED — never bare-registered. Where a module already owns it
---     the lane reads that module's answer; where NOBODY owns it (a build where
---     neither module loaded) the lane takes it on its own private frame inside a
---     pcall.
---   AUCTION_HOUSE_SHOW — the `Collectors` fan-out at priority 35, behind scanner 0,
---     owned auctions 10, AuctionTab 20, coordinator 25 and the modern cue 30.
---
--- WHERE THE WRITE HALF IS. Below, under its own banner (ES-AUC-11): the `cancel`
--- family's registration with `Actions.lua`, the live revalidation the player's click
--- runs, the one protected call, the observation window that says what the client
--- actually did, and the repost lineage hand-off. The two halves share this file
--- because they share the owned read: a revalidation that re-read the player's
--- listings through a second accessor would be revalidating against a different list
--- from the one the queue was built from.
---
--- IT RE-DERIVES NOTHING THE PROGRAM ALREADY DECIDED. The generation verdict comes
--- from `BBB:WorkflowActionGeneration()`, the targeted-search permission from
--- `BBB:WorkflowSearchAllowed()`, the resume point from `BBB:WorkflowScanCursor` /
--- `BBB:AdvanceWorkflowScanCursor`, the action block from `BBB:WorkflowActionTask`
--- (the sole reachable route to one), and the search itself from `BBB:AHSearch`
--- through the coordinator. There is no flavor-to-generation table here and there
--- never may be.
+-- The lane calls the generation's own owned query itself and never edits
+-- OwnedAuctions.lua's registrations (AceEvent binds one callback per (addon, event), so
+-- its list events live on a private frame). It re-derives nothing the program decided:
+-- generation, search permission, cursor, action block and search come from their owners.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 -- ── Switches and bounds ─────────────────────────────────────────────────────
 
--- The lane's own kill switch (D-H). Default ON and fail-visible: a switched-off
--- lane refuses with a word the surface has a sentence for, never silently.
+-- The lane's own kill switch. Default on and fail-visible: a switched-off lane refuses
+-- with a word the surface has a sentence for, never silently.
 BBB.AH_CANCEL_ENABLED = BBB.AH_CANCEL_ENABLED ~= false
 
 -- How old an owned read may be when a cancel is revalidated against it. The write
@@ -69,12 +23,9 @@ BBB.AH_CANCEL_ENABLED = BBB.AH_CANCEL_ENABLED ~= false
 -- It bounds the CONFIRMATION only: a sweep starts from any read of this visit.
 BBB.AH_OWNED_REVALIDATE_MAX_AGE = BBB.AH_OWNED_REVALIDATE_MAX_AGE or 2
 
--- How long an owned query may stand unanswered before a PLAYER's press asks again.
--- The throttled-message system can drop a message (AUCTION_HOUSE_THROTTLED_MESSAGE_
--- DROPPED), and the lane waited on the collector's visit query and on its own with
--- nothing bounding the wait: one dropped answer left every press refused "a read is
--- already coming" for the rest of the visit. Past this bound a forced read (a press)
--- asks again; below it the answer is simply on its way.
+-- How long an owned query may stand unanswered before a player's press asks again: the
+-- throttled-message system can drop an answer, and an unbounded wait would refuse every
+-- press for the rest of the visit.
 BBB.AH_OWNED_QUERY_GRACE = BBB.AH_OWNED_QUERY_GRACE or 4
 
 -- Seconds one completed owned read suppresses another. LEADING edge, like the
@@ -99,12 +50,9 @@ BBB.AH_OWNED_MAX_ROWS = BBB.AH_OWNED_MAX_ROWS or 500
 -- scans 18 items and says so.
 BBB.AH_CANCEL_SCAN_MAX_SEARCHES = BBB.AH_CANCEL_SCAN_MAX_SEARCHES or 60
 
--- How long one item's market reading, taken on this visit, stands in for a new search.
--- The search is per ITEM, so a second listing of the same item needs none, and a
--- Rescan pressed between cancels re-reads the player's listings without paying for a
--- market it read a minute ago: every cancel used to force a full rescan, and the
--- visit's sixty searches then cancelled two listings of twenty-five (adversarial
--- review, 2026-09-29). The row still shows the reading's own age.
+-- How long one item's market reading, taken on this visit, stands in for a new search:
+-- the search is per item, so a second listing or a Rescan between cancels reuses it rather
+-- than spending the visit's searches. The row still shows the reading's age.
 BBB.AH_CANCEL_READING_REUSE = BBB.AH_CANCEL_READING_REUSE or 300
 
 -- How long one of the sweep's searches may stand unanswered before the section says
@@ -130,25 +78,21 @@ BBB.AH_CANCEL_VERDICTS = {
     "unavailable",
 }
 
--- The words THIS lane can answer with, over and above the choke's own closed set
--- (`adapter_unsupported`, `wrong_character`, `wrong_realm`, `house_closed`,
--- `wrong_generation`, …) and the cross-cutting rules' (`throttled`). Each names a
--- fact the player can act on. The last two are TERMINAL rather than refusals — a
--- sweep that finished and one the player left — and they are in the same set
--- because `AHCancelScanState().reason` is one field: a surface iterating a set that
--- omitted them would render the end of a run as an unrecognised state.
+-- The words this lane answers with beyond the choke's and the cross-cutting rules'.
+-- `complete` and `stopped` are terminal states rather than refusals, in the set because
+-- `AHCancelScanState().reason` is one field.
 BBB.AH_CANCEL_REFUSALS = {
     "adapter_disabled", "owned_unreadable", "owned_stale", "no_items",
     "visit_query", "coalesced", "in_flight", "budget_spent",
     "complete", "stopped",
-    -- The write half's old terminal state: a confirmed cancel used to ABANDON the
-    -- queue. It no longer does (reconcileQueue finds each row again by identity), and
-    -- the word stays in the set so a surface reading an older state still has its
-    -- sentence.
+    -- Not emitted: the write half keeps the queue after a cancel (reconcileQueue). The
+    -- surfaces still map it.
     "rescan_required",
 }
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
+
+local ActionKit = BBB.ActionKit
 
 local function callable(value)
     return type(value) == "function"
@@ -159,13 +103,9 @@ local function guarded(fn, ...)
     return pcall(fn, ...)
 end
 
--- The frame clock, in the coordinator's own idiom, and NIL where the client
--- publishes neither. Nil rather than 0, and the difference is load-bearing in both
--- directions: a constant 0 makes every age read 0, which would leave the coalescer
--- permanently suppressing the next read (age 0 is always inside the debounce) while
--- simultaneously telling the write half that a read taken an hour ago is two
--- seconds old. Unstamped means "this client cannot say", which the coalescer treats
--- as "no reason to wait" and the freshness guard treats as "not proven stale".
+-- The frame clock, in the coordinator's idiom, and nil where the client publishes
+-- neither. Nil rather than 0: a constant 0 would leave the coalescer suppressing every
+-- read and tell the write half an hour-old read is fresh. Unstamped means "cannot say".
 local function frameClock()
     if callable(_G.GetTimePreciseSec) then
         local ok, value = pcall(_G.GetTimePreciseSec)
@@ -198,15 +138,10 @@ local function copperOf(value)
     return n
 end
 
--- A band on the wire's own 1..4 scale, or nil where the row states none. A number
--- out of range is clamped; NO band stays nil rather than becoming 1 = "Short",
--- because this snapshot is what pane 1 and the cancel scan render and the `expiring`
--- rule arm reads. A missing band read as Short put "under 30 min" and "expiring" on
--- every sold row either house holds and on every row whose time left went unread —
--- which, while the modern reader took only the band, was every listing on WoW
--- Forever (owner report 2026-09-25) — and proposed each of them to an `expiring`
--- rule. The collector's wire tuple keeps its own 1 (`OwnedAuctions.lua` clampBand),
--- since the wire has no unknown.
+-- A band on the wire's 1..4 scale, or nil where the row states none. Out of range is
+-- clamped; no band stays nil rather than 1 = "Short", because this snapshot feeds the
+-- `expiring` rule arm and a missing band would propose every unread row. The collector's
+-- wire tuple keeps its own 1 (`OwnedAuctions.lua` clampBand): the wire has no unknown.
 local function bandOf(value)
     local n = tonumber(value)
     if n == nil or n ~= n then return nil end
@@ -235,18 +170,14 @@ end
 
 -- ── Lane state ──────────────────────────────────────────────────────────────
 --
--- All of it per SESSION and none of it in SavedVariables. The sweep's ordering key
--- is explicitly session-only (§9.3 step 2): a margin-at-risk computed from last
--- visit's market is not a fact about this one, and the resume point that DOES
--- survive a reload is the shared workflow cursor, which is client state Bridge.lua
--- owns.
+-- All per session, none in SavedVariables (§9.3 step 2: a margin at risk from last
+-- visit's market is not a fact about this one). The resume point that survives a reload
+-- is WorkflowPlan.lua's shared workflow cursor.
 local eventFrame = nil
 local ownedEventsArmed = nil
--- Which of the write half's two outcome events this client let us register. Kept as
--- a map rather than a flag because they are DIFFERENT facts: a client with no
--- `AUCTION_CANCELED` can still be observed through the owned-list diff, and a
--- readout that collapsed the two would report a lane as unwired when it is merely
--- less attributable.
+-- Which of the write half's two outcome events this client let us register, per event:
+-- each registration stands or fails on its own, and a client with no `AUCTION_CANCELED`
+-- can still be observed through the owned-list diff.
 local writeEventsArmed = {}
 -- Forward-declared because it is defined beside the frame it acts on (§ Wiring) and
 -- called from the read above it: a `local function` referenced from a function
@@ -257,8 +188,6 @@ local armOwnedEvents
 -- both of those live above the section that defines them.
 local armCancelWriteEvents, onCancelOwnedRefreshed
 local visitSource = "own"
-local ownsCloseEvent = false
-local wired = false
 
 -- Our own view of the visit, for the flavors where no other module can answer.
 -- Three states: true, false, and nil for "no auction house seen yet this session".
@@ -276,32 +205,21 @@ local ownedSkips = 0
 local ownedRefusals = 0
 
 -- The visit and the scan press, in one table (the chunk's local budget):
---
---   visit         a serial bumped at every AUCTION_HOUSE_SHOW, stamped on each stored
---                 read, so a sweep starts only from a read of the listings in front
---                 of the player rather than from a list the last visit left;
---   pendingStart  the task a scan press asked for while there was no such read: the
---                 read is asked for, the section says it is reading, and the sweep
---                 starts when the read lands — "the scan starts when the list
---                 arrives", which the refusal's own sentence always promised;
---   startRefusal  why the last press started nothing, so the section can say so
---                 rather than repaint "press Scan my auctions" over a press that did
---                 nothing.
---   queryAt       when the owned query the lane is waiting on went out (the
---                 collector's visit query, or the lane's own), for the grace above;
---   readings      this visit's market reading per item and variant (the search's
---                 lowest, the lowest with a named owner, when it was read), which a
---                 second listing of the item and a Rescan reuse while it is fresh;
---   cancelled     how many cancels the player made on this visit, which the section's
---                 head says so a queue a cancel shortened never reads as unchecked;
---   serial        a count of stored owned reads, so a row the sweep built from an
---                 older read is found again in the newer one;
---   queueBuilds   how many times the queue was rebuilt, which the harness reads to hold
---                 a Rescan over this visit's readings to one build, not one per listing.
+--   visit         a serial bumped at every AUCTION_HOUSE_SHOW and stamped on each stored
+--                 read, so a sweep starts only from a read of the listings in front of
+--                 the player;
+--   pendingStart  the task a scan press asked for before such a read: the sweep starts
+--                 when the read lands;
+--   startRefusal  why the last press started nothing, for the section to say;
+--   queryAt       when the owned query the lane waits on went out (the grace above);
+--   readings      this visit's market reading per item and variant, reused while fresh;
+--   cancelled     the cancels made on this visit, which the section's head counts;
+--   serial        a count of stored owned reads, so a row built from an older read is
+--                 found again in a newer one;
+--   queueBuilds   how many times the queue was rebuilt (a harness observation);
 --   focus         the owned-list index the surface's cancel press stands on, and
 --   focusNext     the one it would hand on to (`BBB:AHCancelFocus`): the licence's pair;
---   ranked        the resolved entries in queue order, which the licence reads its
---                 figures from without rebuilding the queue.
+--   ranked        the resolved entries in queue order, which the licence reads.
 local lane = { visit = 0, pendingStart = nil, startRefusal = nil, queryAt = nil,
     readings = {}, cancelled = 0, serial = 0, queueBuilds = 0,
     focus = nil, focusNext = nil, ranked = {} }
@@ -310,15 +228,11 @@ local lane = { visit = 0, pendingStart = nil, startRefusal = nil, queryAt = nil,
 -- queue's reconciliation are defined with the sweep and the write half, below it.
 local startScan, reconcileQueue
 
--- The three counters the write half's U3 guard reads (§9.3, the cancel path step 1).
--- On legacy an owner index is a POSITION in a list the server rebuilds, and nothing
--- correlates the row a queue was built from to the row the client will cancel — so
--- "no intervening list update" has to be a fact this file can state rather than one
--- it hopes for. Each counter is bumped where the event actually happens: a completed
--- owned read, a browse-list refresh, and a page request we ourselves issued. A
--- monotonic count rather than a boolean, because the guard compares the value taken
--- at revalidation against the value inside the click, and two updates that cancelled
--- out would read as none.
+-- The three counters the write half's U3 guard reads (§9.3, the cancel path step 1): on
+-- legacy an owner index is a position in a list the server rebuilds, so "no intervening
+-- list update" must be stated, not hoped for. Bumped where each event happens (a
+-- completed owned read, a browse-list refresh, a page request we issued); monotonic, so
+-- two updates never read as none.
 local ownedEpoch, listEpoch, pageEpoch = 0, 0, 0
 
 local scan = nil
@@ -343,23 +257,10 @@ local function frameVisible()
     return nil
 end
 
--- Is an auction house open in front of the player? `true`, `false`, or `nil` for
--- "cannot tell".
---
--- FOUR CASES, in order, each feature-detected and contained, because the one
--- predicate a naive reading would reach for does not exist on every flavor:
--- `BBB:IsAuctionHouseOpen()` is defined in `Scanner.lua`, which Retail does not
--- load, and the collector's own frame probe is file-local and equally absent
--- there.
---
---   1. the scanner's published three-state read, taken VERBATIM (its `nil` means
---      "no auction house seen yet", never "closed");
---   2. otherwise the collector's close, consumed through the fan-out it already
---      created rather than by taking its event;
---   3. otherwise this lane's own AUCTION_HOUSE_CLOSED registration;
---   4. and in every case where 1-3 answered nil, Blizzard's frame.
---
--- The answer is that three-state reading and nothing narrower.
+-- Is an auction house open in front of the player? `true`, `false`, or nil for "cannot
+-- tell", from four sources in order (Retail loads no Scanner.lua): the scanner's
+-- three-state read verbatim; else the collector's close through its fan-out; else this
+-- lane's own AUCTION_HOUSE_CLOSED; and wherever those answered nil, Blizzard's frame.
 function BBB:AHVisitOpen()
     if callable(self.IsAuctionHouseOpen) then
         local ok, state = pcall(self.IsAuctionHouseOpen, self)
@@ -381,14 +282,10 @@ local function generationOf(self)
     return "unknown"
 end
 
--- The sort pin, in the shape this repo already ships (`Scanner.lua`'s
--- `SortAuctionSetSort` call): it sets the criteria the NEXT query carries, which is
--- what a read needs, while `SortAuctionApplySort` re-sorts the frame the player is
--- reading and is forbidden for that reason. It matters on the OWNER list because a
--- bulk poster's rows are identical by construction and the player can re-sort the
--- list by clicking a column header — which is not a completion event any guard
--- watches. Honours the owner knob and is contained, so an absent global is an
--- answer rather than a raise.
+-- The sort pin, in Scanner.lua's shape: `SortAuctionSetSort` sets the criteria the next
+-- query carries, while `SortAuctionApplySort` would re-sort the frame the player reads
+-- and is forbidden. It matters on the owner list, whose bulk rows are identical and which
+-- the player can re-sort with no event. Honours `SCAN_PIN_SORT`; contained.
 local function pinOwnerSort()
     if BBB.SCAN_PIN_SORT == false then return false end
     if not callable(_G.SortAuctionSetSort) then return false end
@@ -422,11 +319,9 @@ local function ownedEntry(o)
         timeLeftBand = bandOf(o.band),
         saleStatus = (tonumber(o.saleStatus) == 1) and 1 or 0,
         link = o.link,
-        -- The modern cancel addresses a VALUE rather than a row position, so the id
-        -- is carried through the shared entry rather than derived a second time from
-        -- the raw row: the write half must cancel the auction this row IS, and an id
-        -- re-read from a list that moved is the hazard AUC-D6 exists to remove.
-        -- Absent on legacy, which has no such id and cancels by index.
+        -- The modern cancel addresses a value rather than a row position, so the id is
+        -- carried through the shared entry: an id re-read from a list that moved could
+        -- name another auction. Absent on legacy, which cancels by index.
         auctionId = o.auctionId,
         unitCopper = (count > 0) and math.floor(buyout / count) or 0,
     }
@@ -479,15 +374,9 @@ local function readLegacyOwned()
     return rows, nil, incomplete
 end
 
--- The modern owned list. One call, one table, and the per-unit derivation every
--- modern owned reader shares.
---
--- Each row's buyout is its STACK TOTAL, the figure `ownedEntry` and every reader of
--- this snapshot take (spec 02 §5.9 fact 1), and on the modern house the client's
--- `buyoutAmount` is a UNIT price (`OwnedAuctions.lua` OwnedAuctionStackTotal, which
--- the collector's upload and the Dashboard read too). Read as a total, a ten-stack at
--- 441 a unit came out at 44 a unit, under every competitor, and the undercut rule
--- read every undercut commodity stack as "lowest".
+-- The modern owned list. Each row's buyout is its STACK TOTAL, the figure `ownedEntry`
+-- and every reader of this snapshot take (spec 02 §5.9 fact 1), while the modern
+-- client's `buyoutAmount` is a unit price (`OwnedAuctions.lua` OwnedAuctionStackTotal).
 local function readModernOwned()
     local ns = _G.C_AuctionHouse
     if type(ns) ~= "table" or not callable(ns.GetOwnedAuctions) then
@@ -521,15 +410,10 @@ local function readModernOwned()
     return rows, nil, false
 end
 
--- Ask the client for this character's own listings.
---
--- Refuses rather than queues: every refusal is a word the surface has a sentence
--- for, and none of them arms a timer. `opts.force` skips only the coalescer — the
--- visit-start deferral and the in-flight guard are not politeness, they are what
--- keeps one visit to one query.
---
--- `opts` is `{ force = boolean }`. Answers whether a read started, and the refusal
--- where none did — a member of `BBB.AH_CANCEL_REFUSALS`, or a choke word.
+-- Ask the client for this character's own listings. Refuses rather than queues, and arms
+-- no timer. `opts.force` skips only the coalescer: the visit-start deferral and the
+-- in-flight guard keep one visit to one query. Answers whether a read started, and the
+-- refusal (a `BBB.AH_CANCEL_REFUSALS` member or a choke word) where none did.
 function BBB:AHOwnedRead(opts)
     opts = opts or {}
     if BBB.AH_CANCEL_ENABLED ~= true then return false, "adapter_disabled" end
@@ -645,19 +529,12 @@ local function storeOwned(generation, rows, incomplete)
     }
 end
 
--- READ THE LIST THE CLIENT IS HOLDING, AGAIN, WITH NO QUERY. The owner list a legacy
--- `CancelAuction(index)` indexes, and the owned list a modern cancel's auction id
--- names, are the client's own copy — readable at any moment through the same reads
--- the completion event makes (`GetAuctionItemInfo("owner", i)`,
--- `C_AuctionHouse.GetOwnedAuctions()`). Read inside the player's click, that copy
--- IS the list the call acts on, so a row proven against it is proven at age zero,
--- however long the player took to press: AUC-D2's "owned read no older than
--- `AH_OWNED_REVALIDATE_MAX_AGE`", met where it matters. The two-second window this
--- replaces could only be met by a click landing within two seconds of a server
--- answer, which no player at a reading pace ever made (owner report 2026-09-29), and
--- a list the client changed WITHOUT an event was never looked at again at all.
--- Answers whether a read was stored; a client that cannot read its list now, a
--- modern set still assembling, or an empty read of a shut frame stores nothing.
+-- Read the list the client is holding again, with no query. The owner list a legacy
+-- `CancelAuction(index)` indexes and the owned list a modern cancel's id names are the
+-- client's own copy, so read inside the player's click it is the list the call acts on,
+-- proven at age zero (`AH_OWNED_REVALIDATE_MAX_AGE`, met where it matters). Answers
+-- whether a read was stored; a client that cannot read now, a modern set still
+-- assembling, or an empty read of a shut frame stores nothing.
 local function readOwnedNow(self)
     local generation = generationOf(self)
     local rows, incomplete
@@ -695,11 +572,11 @@ function BBB:OnAHCancelOwnedUpdate(_event)
             return
         end
     end
-    local rows, reason, incomplete
+    local rows, _, incomplete
     if generation == "legacy" then
-        rows, reason, incomplete = readLegacyOwned()
+        rows, _, incomplete = readLegacyOwned()
     elseif generation == "modern" then
-        rows, reason, incomplete = readModernOwned()
+        rows, _, incomplete = readModernOwned()
     else
         return
     end
@@ -744,17 +621,12 @@ end
 
 -- ── The rule arms ───────────────────────────────────────────────────────────
 
--- One listing against one rule, as a pure function of the numbers.
---
--- `own` is the player's own per-unit price; `lowest` is the OWN-LISTING-EXCLUDED
--- minimum, nil where nothing else is listed. Excluding our own rows is not tidiness:
--- including them makes `lowest == own` and silently suppresses every proposal, and
--- on a multi-character account character A's listing would flag character B's.
---
--- `row` is an owned row, `rule` the task's `rule` block, `item` the task's own
--- `items[]` entry whose values OVERRIDE the rule's, and `lowest` the competing
--- per-unit minimum. The verdict is a member of `BBB.AH_CANCEL_VERDICTS`.
-function BBB:AHCancelVerdict(row, rule, item, lowest)
+-- One listing against one rule, as a pure function of the numbers. `lowest` is the
+-- own-listing-excluded minimum: including our own rows makes `lowest == own` and
+-- suppresses every proposal, and flags one alt's listing against another's. `item` is
+-- the task's own `items[]` entry, whose values override the rule's. Answers a
+-- `BBB.AH_CANCEL_VERDICTS` member.
+local function cancelVerdict(self, row, rule, item, lowest)
     if type(row) ~= "table" or type(rule) ~= "table" then return "unavailable" end
     local kind = rule.kind
     if kind == "all" then return "propose" end
@@ -790,19 +662,11 @@ function BBB:AHCancelVerdict(row, rule, item, lowest)
     return "unavailable"
 end
 
--- THE IDENTITY TUPLE (§9.3, the cancel path step 1). Six cells the client answered
--- for one owned row, plus the LINK, which is what makes it an identity at all on
--- legacy: a bulk poster's listings are identical by construction (twenty stacks of
--- twenty at one price), so item id, count, buyout, bid, band and sale status match
--- several rows at once and a tuple of those alone would authorise a cancel on any of
--- them. The modern id joins it where the client publishes one, and there the tuple
--- is a belt beside the braces — a modern cancel addresses the id itself.
---
--- Taken at SWEEP time and compared again at revalidation: "the identity tuple must
--- equal what the row was built from" is a claim about two readings, so the first one
--- has to be kept. Held on the lane's own resolved record and deliberately NOT copied
--- into the queue's row model — the model is what a surface renders, and these are the
--- player's own listing figures, not a set of cells a section should be handed.
+-- The identity tuple (§9.3, the cancel path step 1): six cells for one owned row plus the
+-- link, which is what makes it an identity on legacy (a bulk poster's listings match on
+-- the six alone), and the modern id where the client publishes one. Taken at sweep time
+-- and compared again at revalidation; kept on the lane's resolved record and never
+-- copied into the row model a surface renders.
 local function fingerprintOf(row)
     return {
         itemId = row.itemId,
@@ -860,35 +724,19 @@ end
 
 -- ── The sweep ───────────────────────────────────────────────────────────────
 
--- The worklist: every owned row whose item AND variant identity appear in the task's
--- own `items[]`. An itemID-only match would propose a cancel on the wrong listing, so
--- a key carrying a suffix demands a link that carries the same one, and an unreadable
--- link is a row REFUSED rather than an itemID match.
---
--- A SOLD row is not a listing any more: it is money on its way by mail, and neither
--- house lets it be cancelled (the confirm's own `CanCancelAuction` gate refuses it).
--- Swept, it spent one of the visit's targeted searches, came back "not checked" under
--- an `expiring` rule, and under `all` or `below_min` was proposed as a cancel the
--- player could never make. It is left off the worklist, and so out of the queue.
---
--- THE LINK IS READ BY THE ADDON'S ONE PARSER (Containers.lua's ParseItemLink, which
--- the post lane's variantOf reads too), never by a pattern of its own: the client
--- writes an empty field for a zero, so the suffix is the SEVENTH payload field, and a
--- pattern that took the third read a gem slot — nil on the live client's link, so a
--- suffixed task matched none of the player's listings. A link the parser cannot
--- represent (a bonus-id list) refuses a suffixed key, as an absent link does.
---
--- Each work item carries the suffix its search is asked with: the listing's own where
--- its link names one, else the key's. A suffixed listing is a version of the item the
--- search cannot address by the base id (AHSearchIdentityRefusal), whatever the key.
+-- The worklist: every owned row whose item AND variant appear in the task's `items[]`; a
+-- suffixed key demands a link carrying the same suffix, and an unreadable link is
+-- refused rather than matched by itemID. A sold row is not a listing (neither house
+-- cancels it) and is left off. Links are read by Containers.lua's ParseItemLink, never a
+-- pattern of its own (the suffix is the seventh payload field). Each work item carries
+-- the suffix its search is asked with: the listing's own, else the key's.
 local function buildWorklist(action, rows)
-    local wanted, order = {}, {}
+    local wanted = {}
     for _, entry in ipairs(action.items or {}) do
         local id, suffix = parseItemKey(entry.k)
         if id then
             wanted[id] = wanted[id] or {}
             wanted[id][#wanted[id] + 1] = { entry = entry, suffix = suffix }
-            if #wanted[id] == 1 then order[#order + 1] = id end
         end
     end
     local parser = BBB.Containers and BBB.Containers.ParseItemLink
@@ -928,14 +776,11 @@ local function rankedPosition(ranked, index)
     return nil
 end
 
--- THE LICENCE FOLLOWS THE PRESS (cancel-2). At most `AH_LOWEST_VISIBLE_ROWS` rows carry
--- a market-derived figure (`lowestCopper`, `lowestAt`, `riskCopper`): the listing the
--- surface's press stands on and the one it would hand on to (`BBB:AHCancelFocus`),
--- then the queue's own first ranks for whatever the bound leaves. Licensed by rank
--- alone, a listing the player picked further down, or the default after two skips,
--- was armed under "Lowest -" beside its own "! undercut". Rewritten in place on the
--- queue's models, so moving the licence is not a rebuild. Answers whether any row's
--- figures changed.
+-- The licence follows the press: at most `AH_LOWEST_VISIBLE_ROWS` rows carry a
+-- market-derived figure (`lowestCopper`, `lowestAt`, `riskCopper`): the listing the
+-- surface's press stands on and the one it would hand on to (`BBB:AHCancelFocus`), then
+-- the queue's first ranks. Rewritten in place, so moving it is not a rebuild. Answers
+-- whether any row's figures changed.
 local function applyLicence()
     local bound = math.max(0, math.floor(tonumber(BBB.AH_LOWEST_VISIBLE_ROWS) or 2))
     local ranked = lane.ranked or {}
@@ -973,18 +818,10 @@ local function applyLicence()
     return changed
 end
 
--- Where the queue is rebuilt from what the sweep has resolved so far: the proposals
--- first, each tier ordered by margin at risk descending. The order is the whole
--- model; the LICENSED rows (applyLicence) are the only ones that carry a market-derived
--- figure — every other row renders the player's own price, a verdict and nothing that
--- could reconstruct that row's market lowest.
---
--- PROPOSALS LEAD because the licensed rows are "the row in flight and the row next to
--- confirm", and only a proposal is ever confirmed. `riskOf` counts a listing nobody
--- undercuts at its whole value, so ranked by risk alone the listings the player LEADS
--- outranked the ones to cancel, the licence went to them, and the armed proposal's
--- detail line read "Lowest -": the player never saw what they were undercut by
--- (cancel-scan diagnosis, 2026-09-29).
+-- The queue, rebuilt from what the sweep has resolved: proposals first, each tier by
+-- margin at risk descending. Only the licensed rows (applyLicence) carry a market-derived
+-- figure, and proposals lead because the licence goes to "the row in flight and the row
+-- next to confirm", and only a proposal is ever confirmed.
 local function rebuildQueue()
     lane.queueBuilds = lane.queueBuilds + 1
     local rows = {}
@@ -1072,27 +909,19 @@ local function stopScan(self, reason, blocked)
     rebuildQueue()
 end
 
--- One resolved item: the search's answer turned into a verdict and a risk. `known` is
--- the lowest listing whose owner the client named (lowestOf).
---
--- A PROPOSAL ONLY A COLD ROW MAKES IS NOT MADE. A row whose owner cell the client has
--- not cached could not be own-excluded, so it may be this account's own listing (an
--- alt whose name is not cached yet) — spec 03's `owner_unknown`, which the post lane
--- refuses to undercut. A cancel proposed against it forfeits a deposit to undercut
--- ourselves, so where the listings with a named owner would not propose, the listing
--- "could not be checked".
---
--- `batch` is a listing resolved inside a run of this visit's readings (sweepNext): the
--- queue is built once after the run, not once per listing, and the legacy re-match
--- below waits for the run's end too, which no press can land inside.
+-- One resolved item: the search's answer turned into a verdict and a risk. `known` is the
+-- lowest listing whose owner the client named. A proposal only a cold row makes is not
+-- made: an uncached owner may be this account's own alt (spec 03 `owner_unknown`), so the
+-- listing reads "could not be checked". `batch` marks a listing resolved inside a run of
+-- this visit's readings, whose queue build waits for the run's end.
 local function resolveItem(self, work, lowest, lowestAt, unavailable, known, batch)
     local verdict
     if unavailable then
         verdict = "unavailable"
     else
-        verdict = self:AHCancelVerdict(work.row, scan.rule, work.item, lowest)
+        verdict = cancelVerdict(self, work.row, scan.rule, work.item, lowest)
         if verdict == "propose" and known ~= lowest
-            and self:AHCancelVerdict(work.row, scan.rule, work.item, known) ~= "propose" then
+            and cancelVerdict(self, work.row, scan.rule, work.item, known) ~= "propose" then
             verdict = "unavailable"
         end
     end
@@ -1123,9 +952,7 @@ local function resolveItem(self, work, lowest, lowestAt, unavailable, known, bat
         knownCopper = known,
         unchecked = unavailable and true or nil,
         -- The VARIANT of the listing, carried rather than re-parsed: the worklist read
-        -- it off the listing's own link (the key's where the link names none), and
-        -- the repost lineage has to hand the freed units to a post task for the same
-        -- version of the same item.
+        -- it off the listing's own link (the key's where the link names none).
         variant = work.suffixId,
     }
     if verdict == "propose" then scan.proposed = scan.proposed + 1 end
@@ -1220,18 +1047,11 @@ local function gateRecheckSeconds()
     return seconds
 end
 
--- THE CLIENT'S OWN GATE, SHUT BEHIND THE SWEEP'S OWN SEARCH, IS A WAIT. The legacy
--- `CanSendAuctionQuery()` stays shut for a short delay after every query ("usually
--- less than a second", matrix row "Throttle, normal"), and a targeted search usually
--- answers inside it — so the next search, asked for the moment the last one
--- answered, met the gate that search had shut. It was refused, its listing read
--- "could not be checked", and the refusal chained straight into the next listing,
--- refused the same way on the same turn: one listing checked and every other one not.
--- The same listing is asked again at the coordinator's own interval instead. The wait
--- is bounded by the per-item deadline (`AHC_RESPONSE_TIMEOUT`): a gate still shut past
--- it is somebody else's traffic, so the sweep stops `throttled` with the listing
--- unresolved and the cursor on it, and the next scan resumes there. A listing the
--- sweep never searched is never read as "could not be checked".
+-- The client's own gate, shut behind the sweep's own search, is a wait: the legacy
+-- `CanSendAuctionQuery()` stays shut briefly after every query, so the next listing is
+-- asked again at the coordinator's interval rather than refused as "could not be
+-- checked". Bounded by `AHC_RESPONSE_TIMEOUT`: a gate still shut past it is somebody
+-- else's traffic, and the sweep stops `throttled` with the cursor on that listing.
 local function awaitGate(self, run)
     if run.gateIndex ~= run.index then run.gateIndex, run.gateWaits = run.index, 0 end
     local interval = gateRecheckSeconds()
@@ -1269,12 +1089,10 @@ end
 sweepNext = function(self, chained)
     if not scan or not scan.running then return end
     -- An item this visit already read, recently enough, is resolved from that reading
-    -- with no search: a second listing of the same item, or a Rescan pressed between
-    -- cancels. Neither the budget nor the gate is spent on it. A RUN of such listings is
-    -- resolved in one pass and the queue built once after it: a Rescan over this
-    -- visit's readings rebuilt and re-sorted the whole queue once per listing, all in
-    -- one frame (94 ms of CPU for 500 listings under LuaJIT, round-2 review).
-    local work, reused = nil, false
+    -- with no search (a second listing of the item, or a Rescan between cancels). A run of
+    -- such listings is resolved in one pass and the queue built once after it.
+    local work
+    local reused = false
     while true do
         work = scan.work[scan.index]
         -- A listing that left the player's list while the sweep ran (reconcileQueue)
@@ -1309,13 +1127,10 @@ sweepNext = function(self, chained)
     -- another lane has spent it.
     local allowed, why = self:WorkflowSearchAllowed()
     if not allowed then return stopScan(self, why or "throttled", "throttled") end
-    -- EACH LISTING'S ITEM WALKS ITS OWN PAGE ALLOWANCE. The search keeps a per-visit
-    -- page ledger (AHC_MAX_TOTAL_PAGES) under the identity it is asked with, and the
-    -- sweep asked every item under the one cancel task's uid: from the twentieth page
-    -- of the visit on, each search read nothing, answered an empty market, and the
-    -- undercut rule read "no competitor" as "lowest" — on listings nobody searched.
-    -- An item whose own allowance is spent (rescanned over and over in one visit) is
-    -- not searched at all: it could not be checked, which is what it reads.
+    -- Each listing's item walks its own page allowance: the search keeps a per-visit page
+    -- ledger (`AHC_MAX_TOTAL_PAGES`) under the identity it is asked with, so one shared
+    -- identity would exhaust it and read later items as an empty market. An item whose
+    -- own allowance is spent is not searched: it reads "could not be checked".
     local pageIdentity = tostring(scan.taskUid) .. "|" .. tostring(work.row.itemId)
         .. ":" .. tostring(work.suffixId or 0)
     local stateOk, searchState = guarded(self.AHSearchState, self)
@@ -1346,12 +1161,9 @@ sweepNext = function(self, chained)
         -- with every version of the item, or on the legacy house with none at all.
         suffixId = work.suffixId,
         qty = work.row.count,
-        -- P0b, the band for a run the player started, and not P0: a "Buy next" or a
-        -- post confirmation preempts the sweep rather than queueing behind it. Not P1
-        -- either: the coordinator's refresh floor (`AHC_REFRESH_MIN`) bounds refreshes
-        -- nobody pressed, and a sweep asks for its next search the moment the last one
-        -- answers — inside that floor, so every listing after the first was refused and
-        -- read "could not be checked". AHPost's build walks at P0b for the same reason.
+        -- P0b, the band for a run the player started: a "Buy next" or a post
+        -- confirmation preempts it, while P1's refresh floor (`AHC_REFRESH_MIN`) would
+        -- refuse every listing after the first. AHPost's build walks at P0b likewise.
         band = "P0b",
         family = "cancel",
         taskUid = scan.taskUid,
@@ -1371,14 +1183,11 @@ sweepNext = function(self, chained)
                 and self:AHSearchPreempted(reason) then
                 return stopScan(self, reason)
             end
-            -- The same for a search the end of the visit cut short: the coordinator's
-            -- own `ah_closed`, or a visit this lane reads as over. Where the scanner's
-            -- predicate answers for the visit the lane takes no close event of its
-            -- own, so without this the sweep went on against a shut house and read
-            -- every remaining listing "could not be checked", moving the cursor past
-            -- all of them. The word is the coordinator's rather than only the lane's
-            -- predicate, because Blizzard's frame can still be shown while the close
-            -- event is being dispatched.
+            -- The same for a search the end of the visit cut short (the coordinator's
+            -- `ah_closed`, or a visit this lane reads as over): the sweep stops rather
+            -- than read every remaining listing "could not be checked". The
+            -- coordinator's word counts too, since Blizzard's frame can still show while
+            -- the close event is dispatched.
             if not ok and (reason == "ah_closed" or self:AHVisitOpen() == false) then
                 return stopScan(self, "house_closed")
             end
@@ -1430,29 +1239,18 @@ sweepNext = function(self, chained)
     end
 end
 
--- ── The local cancel source (owner 2026-09-25) ──────────────────────────────
+-- ── The local cancel source ─────────────────────────────────────────────────
 --
--- "Work on there own and on the website": a player with no cancel task — task sync
--- off, or a plan that never built one — still has listings to check. So the lane
--- carries ONE local task of its own, `local:cancel`, which is not a plan task: no
--- plan accessor resolves it, it writes no workflow receipt (`receipt` finds no plan
--- stamps for it) and it moves no workflow scan cursor. Its operation is the player's
--- own posting rules (AHPost.lua `AuctioningDefaults`): every item they have listed
--- right now, under the `undercut` rule, with their own undercut as the threshold — a
--- competitor within one undercut step of the player is where a repost would put
--- them anyway, so it proposes nothing. It reaches the sweep and the confirmation
--- through `BBB:LocalActionTask`, the plan choke's gates that are not about a plan,
--- and from there runs the very same sweep, revalidation and one-press cancel as a
--- plan task. A plan's own cancel tasks, when task sync delivers any, come first.
+-- A player with no cancel task (task sync off, or no plan) still has listings to check,
+-- so the lane carries ONE local task, `local:cancel`: no plan accessor resolves it, it
+-- writes no receipt and moves no workflow cursor. Its operation is the player's own
+-- posting rules (AHPost.lua `AuctioningDefaults`): every listed item, under the
+-- `undercut` rule with their own undercut as the threshold. It reaches the sweep and the
+-- confirmation through `BBB:LocalActionTask`; a plan's own cancel tasks come first.
 BBB.AH_CANCEL_LOCAL_UID = "local:cancel"
 
 local function isLocalCancel(taskUid)
     return taskUid == BBB.AH_CANCEL_LOCAL_UID
-end
-
---- Whether a task uid names the lane's own local cancel task.
-function BBB:AHCancelIsLocal(taskUid)
-    return isLocalCancel(taskUid)
 end
 
 -- The threshold the local operation proposes past: the player's own undercut, on the
@@ -1471,16 +1269,11 @@ local function localThreshold(self)
 end
 
 -- The local task's wire-shaped `cancel_scan` block over the owned read as it stands:
--- every item the player has listed (a sold row is money in the mail, not a listing),
--- at most the wire's two hundred. Nil and the word where there is nothing to scan.
---
--- NO CLOCK, NO BLOCK. The threshold's legend entry (`source = 0`, the first `srcs`
--- row) is stamped with when the rules were read, and `LocalActionTask` has no
--- freshness gate of its own to catch a made-up stamp: an invented epoch would reach
--- the sweep as a threshold dated 1970. So a client that cannot say the time — the
--- read absent, raising, or answering something that is not a positive whole instant
--- — gets the arm registry's own `no_clock` refusal, and the read is guarded so a
--- raise stays a refusal instead of escaping into the start or the confirm.
+-- every listed item (a sold row is not a listing), at most the wire's two hundred. Nil
+-- and the word where there is nothing to scan. No clock, no block: the threshold's legend
+-- entry is stamped with when the rules were read and `LocalActionTask` has no freshness
+-- gate to catch an invented epoch, so a client that cannot say the time gets the arm
+-- registry's `no_clock` refusal.
 local function localCancelBlock(self)
     if ownedSnapshot == nil then return nil, "owned_stale" end
     local items, seen = {}, {}
@@ -1515,28 +1308,15 @@ local function actionFor(self, taskUid)
     return self:WorkflowActionTask(taskUid)
 end
 
--- Start a cancel sweep for one `cancel_scan` task.
+-- Start a cancel sweep for one `cancel_scan` task. Every refusal is a word: the lane's
+-- kill switch, then the eligibility choke (`wrong_character`, `wrong_realm`,
+-- `house_closed`, `adapter_unsupported`), then the shared targeted-search rule. Answers
+-- whether a sweep started, and the refusal word where none did.
 --
--- Every refusal is a word rather than a silence, and the first three are the
--- program's own: the lane's kill switch, then the eligibility choke (which is where
--- `wrong_character`, `wrong_realm`, `house_closed` and `adapter_unsupported` come
--- from — this file re-derives none of them), then the shared targeted-search rule.
---
--- Asked of one `taskUid`; answers whether a sweep started, and the refusal word
--- where none did.
---
--- THE SWEEP NEEDS A READ OF THIS VISIT, NOT A TWO-SECOND-OLD ONE. The start used to
--- apply the confirmation's identity ceiling (`AH_OWNED_REVALIDATE_MAX_AGE`) to the
--- worklist: a read older than two seconds was refused `owned_stale`, a fresh read
--- was asked for, and nothing started the sweep when it landed — so a player who read
--- the section before pressing "Scan my auctions", which is every player, pressed a
--- button that did nothing, and the section repainted the same "press Scan my
--- auctions" (owner report 2026-09-29). Searching and ranking need only a list of
--- what is listed on this visit; the cancel itself proves its listing against the
--- client's own row inside the click (`AHCancelConfirm`). With no read of this visit
--- the press is HELD, not refused into silence: the read is asked for, the lane
--- reports `owned_stale` ("reading your auctions — the scan starts when the list
--- arrives") and the completion event starts the sweep.
+-- The sweep needs a read of this visit, not a two-second-old one: the cancel itself
+-- proves its listing inside the click (`AHCancelConfirm`). With no read of this visit the
+-- press is held, not refused: the read is asked for, the lane reports `owned_stale` ("the
+-- scan starts when the list arrives"), and the completion event starts the sweep.
 function BBB:AHCancelScanStart(taskUid)
     return startScan(self, taskUid, false)
 end
@@ -1655,12 +1435,10 @@ function BBB:AHCancelScanState()
         proposed = scan and scan.proposed or 0,
         unavailable = scan and scan.unavailable or 0,
         ceiling = scan and scan.ceiling or 0,
-        -- A press waiting on this visit's read says so first, then a press that
-        -- started nothing over a section with no checked row, then the last sweep's
-        -- own ending. A Rescan the shared search rule refused over a finished sweep's
-        -- rows is not the section's state: those rows are still the reading of this
-        -- visit, and naming the refusal as the reason hid every one of them
-        -- (`startRefusal` below still says why the press did nothing).
+        -- A press waiting on this visit's read says so first, then a press that started
+        -- nothing over a section with no checked row, then the last sweep's own ending.
+        -- A Rescan the search rule refused over a finished sweep's rows is not the
+        -- section's state (`startRefusal` still says why the press did nothing).
         reason = (lane.pendingStart ~= nil and "owned_stale")
             or (rows == 0 and lane.startRefusal)
             or (scan and scan.reason) or lane.startRefusal or nil,
@@ -1740,27 +1518,6 @@ function BBB:AHCancelRefusalText(reason)
     return nil
 end
 
--- The verdict's own sentence, one home for six words. `verdict` is a member of
--- `BBB.AH_CANCEL_VERDICTS`.
-function BBB:AHCancelVerdictText(verdict)
-    if verdict == "propose" then
-        return BBB.LocaleLabel("AHCANCEL_VERDICT_PROPOSE", "undercut")
-    elseif verdict == "top_listed" then
-        return BBB.LocaleLabel("AHCANCEL_VERDICT_TOP", "top listed")
-    elseif verdict == "within_threshold" then
-        return BBB.LocaleLabel("AHCANCEL_VERDICT_THRESHOLD",
-            "undercut by less than your threshold")
-    elseif verdict == "above_min" then
-        return BBB.LocaleLabel("AHCANCEL_VERDICT_ABOVE_MIN", "at or above your min price")
-    elseif verdict == "not_expiring" then
-        return BBB.LocaleLabel("AHCANCEL_VERDICT_NOT_EXPIRING", "not expiring yet")
-    elseif verdict == "unavailable" then
-        return BBB.LocaleLabel("AHCANCEL_VERDICT_UNAVAILABLE",
-            "this listing could not be checked")
-    end
-    return nil
-end
-
 -- ── Wiring ──────────────────────────────────────────────────────────────────
 
 local OWNED_EVENTS = {
@@ -1781,26 +1538,13 @@ local FRAME_EVENTS = {
     AUCTION_CANCELED = "OnAHCancelAuctionCanceled",
 }
 
--- What the write half registers, and WHEN, because the two are different answers.
---
--- `AUCTION_CANCELED` stands for the session: nothing else in this addon takes it, it
--- fires only when an auction actually ended, and a lane that armed it per attempt
--- would miss the client's own announcement on the modern house, which arrives inside
--- the very call that asked for it.
---
--- `AUCTION_ITEM_LIST_UPDATE` is armed ONLY WHILE AN ARM IS OUTSTANDING — the same
--- rule `AHCoordinator.lua` applies to its own response events, and for the same
--- reason: `Scanner.lua` moved that event onto a private frame precisely so that
--- another registration is DETECTABLE (the crawl ends "listing-contended" rather than
--- blaming the server), and a lane idling on it would sit inside that measurement for
--- the whole session rather than for the length of one armed cancel. The window it
--- guards is exactly arm → commit, which is where the browse list moving under an
--- owner index can actually reach us: `arm` may be issued a frame or thirty before
--- the player's click.
---
--- Each registration is pcall'd on its own: a bare `RegisterEvent` RAISES on an event
--- this client does not publish, and a single protected block around a pair would lose
--- the second whenever the first was unknown.
+-- What the write half registers, and when. `AUCTION_CANCELED` stands for the session:
+-- nothing else takes it, and the modern client announces a cancel inside the very call
+-- that asked for it. `AUCTION_ITEM_LIST_UPDATE` is armed only while an arm is
+-- outstanding, as AHCoordinator.lua arms its response events: Scanner.lua keeps that
+-- event on a private frame so another registration is detectable, and the window it
+-- guards is arm to commit. Each registration is pcall'd on its own (`RegisterEvent`
+-- raises on an unpublished event).
 local WRITE_EVENTS = { "AUCTION_CANCELED" }
 local ARM_EVENTS = { "AUCTION_ITEM_LIST_UPDATE" }
 
@@ -1857,13 +1601,11 @@ function BBB:OnAHCancelShow()
     -- that would clear the flag (OnAHCancelVisitClosed), so one read cut short by the
     -- player walking away refused every read of every later visit.
     ownedInFlight = false
-    -- The collector queries ONCE per visit, ahead of us at priority 10. Its answer
-    -- is the answer our own read wants, so the lane waits for it rather than paying
-    -- for a second query — and this is the flag `AHOwnedRead` refuses on. Only where
-    -- Core WIRED the collector with an API, though: its file loads on every flavor,
-    -- but `InitOwnedAuctions` runs only under the characters lane's grant and never
-    -- on plain Classic Era, and it is what sets `_ownedApi` (Collectors.lua reads the
-    -- same field). Waiting on a query nobody sent refused every read of the visit.
+    -- The collector queries once per visit, ahead of us at priority 10, and the lane
+    -- waits for that answer rather than paying for a second query (the flag
+    -- `AHOwnedRead` refuses on), but only where Core wired the collector with an API
+    -- (`_ownedApi`, set by `InitOwnedAuctions` under the characters lane's grant): a
+    -- query nobody sent would refuse every read of the visit.
     visitQueryOutstanding = callable(self.OnOwnedAuctionsShow)
         and (self._ownedApi == "legacy" or self._ownedApi == "modern")
     lane.queryAt = frameClock()
@@ -1891,34 +1633,28 @@ function BBB:InitAHCancel()
     -- generation-independent: neither event belongs to another module on any flavor,
     -- and a client that publishes only one of them still gets that one.
     armCancelWriteEvents(self)
-    -- THE GENERATION IS NOT ASKED FOR HERE, and that is a correctness property
-    -- rather than a saving. `BBB:AHGeneration()` MEMOIZES the first answer and
-    -- re-reads it only at `AUCTION_HOUSE_SHOW`, precisely so a progression realm can
-    -- roll over between two visits — so a read at wire time, before the client has
-    -- published its auction API or latched a deprecation, would freeze the session's
-    -- verdict at whatever a freshly-logged-in client happened to look like. The
-    -- completion event is armed instead at the visit and at the first read, both of
-    -- which are after the discriminator can answer.
+    -- The generation is not asked for here: `BBB:AHGeneration()` memoizes its first
+    -- answer until AUCTION_HOUSE_SHOW, and a read at wire time, before the client has
+    -- published its auction API, would freeze the session's verdict. The completion
+    -- event is armed at the visit and at the first read instead.
 
     -- Priority 35: behind scanner 0, owned auctions 10, AuctionTab 20, coordinator
     -- 25 and the modern cue 30 — which is what puts this lane's read AFTER the
     -- collector's own visit query rather than beside it.
     pcall(self.AddEventListener, self, "AUCTION_HOUSE_SHOW", "OnAHCancelShow", 35)
 
-    -- WHO ANSWERS "is the auction house open". Three sources and one fallback, and
-    -- the choice is recorded so the harness can assert which one a client took
-    -- rather than inferring it.
+    -- WHO ANSWERS "is the auction house open". Three sources and one fallback; the
+    -- choice is recorded (`AHCancelScanState().visitSource`, `/bbb probe`) rather than
+    -- left to be inferred.
     if callable(self.IsAuctionHouseOpen) then
         -- `Scanner.lua` ships here and owns AUCTION_HOUSE_CLOSED on every Classic
         -- flavor. Taking the event would silently replace the crawl teardown.
         visitSource = "scanner"
-        ownsCloseEvent = false
     elseif callable(self.OnOwnedAuctionsClosed) then
         -- `OwnedAuctions.lua` ships and, on the modern branch, holds the close
         -- through the fan-out. We join that fan-out rather than registering the
         -- event, so the collector's own handler stays live.
         visitSource = "fanout"
-        ownsCloseEvent = false
         pcall(self.AddEventListener, self, "AUCTION_HOUSE_CLOSED",
             "OnAHCancelVisitClosed", 35)
     else
@@ -1927,96 +1663,40 @@ function BBB:InitAHCancel()
         -- Ours, on our own frame, inside a pcall.
         visitSource = "own"
         local frame = eventFrame
-        ownsCloseEvent = frame ~= nil and callable(frame.RegisterEvent)
-            and pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_CLOSED") or false
+        if frame ~= nil and callable(frame.RegisterEvent) then
+            pcall(frame.RegisterEvent, frame, "AUCTION_HOUSE_CLOSED")
+        end
     end
 
-    wired = true
-    return wired
-end
-
---- Whether `InitAHCancel` has run and what it managed to wire. Published for the
---- harness's per-profile event-ownership assertions.
-function BBB:AHCancelWiring()
-    local writeEvents = {}
-    for _, event in ipairs(WRITE_EVENTS) do
-        writeEvents[event] = writeEventsArmed[event] and true or false
-    end
-    for _, event in ipairs(ARM_EVENTS) do
-        writeEvents[event] = writeEventsArmed[event] and true or false
-    end
-    return {
-        wired = wired,
-        eventFrame = eventFrame ~= nil,
-        ownedEvent = ownedEventsArmed,
-        ownsCloseEvent = ownsCloseEvent,
-        visitSource = visitSource,
-        -- The write half's own state, so the harness can assert which of the two
-        -- outcome signals this client actually gave us rather than inferring it
-        -- from a silence.
-        writeEvents = writeEvents,
-        adapter = BBB.ACTION_ADAPTERS ~= nil and BBB.ACTION_ADAPTERS.cancel ~= nil,
-    }
+    return true
 end
 
 -- ════════════════════════════════════════════════════════════════════════════
---  THE WRITE HALF (ES-AUC-11)
+--  THE WRITE HALF
 -- ════════════════════════════════════════════════════════════════════════════
 --
--- The half above answers "which of your listings is undercut". This one answers the
--- three questions that cost the player money: may this client cancel at all, is the
--- row on screen still the row the client will act on, and what actually happened
--- afterwards.
---
--- ON LEGACY THE TUPLE IS NOT AN IDENTITY, and the whole revalidation is shaped
--- around that. `CancelAuction(index)` addresses a POSITION in a list the server
--- rebuilds, a bulk poster's rows are identical by construction, and the player can
--- re-sort the owner list by clicking a column header — which is not a completion
--- event any guard watches. So three things hold together: the read pins its own sort
--- (`SCAN_PIN_SORT`, above), `GetAuctionItemLink` joins the tuple, and the U3 guard
--- refuses an index whose read has aged or whose list has moved. After a cancel every
--- later index shifts, so the queue finds each row again by what its listing is
--- (reconcileQueue) rather than trusting where it stood.
---
--- ON MODERN THE ADDON SELECTS NOTHING (AUC-D6). `C_AuctionHouse.CancelAuction`
--- addresses `ownedAuctionID`, a value rather than a row, so nothing here touches
--- Blizzard's own selection. The wiki's documented workaround chains `/click` on
--- `CancelAuctionButton` and then on the client's own confirmation dialog; this addon
--- does neither, and this file names neither for a guard to find. A confirmation the
--- client raises is simply LEFT STANDING for the player: there is no addon-visible
--- signal that one appeared, which is why this lane declares no word for it — a
--- vocabulary it could spell but never reach would teach the next reader that it
--- observes something it does not.
---
--- LEGACY `CancelAuction` IS ENTIRELY [H]. Its wiki page 404s, so its arity, its
--- return and its protection class are all unverified. Handled by construction:
--- feature-detected by `type`, called with EXACTLY ONE argument inside a `pcall`, and
--- a raise reported as `adapter_unsupported` with the family latched off FOR THE
--- SESSION ONLY — a client patch fixes it on the next login, and a persisted verdict
--- would outlive the client it was about.
---
--- NO TIMER CANCELS ANYTHING. The only clock in this half is the observation window's
--- deadline, and the one thing it does is decide what to RECORD.
+-- May this client cancel at all, is the row on screen still the row the client will act
+-- on, and what happened afterwards. On legacy the tuple is not an identity:
+-- `CancelAuction(index)` addresses a position in a list the server rebuilds, so the read
+-- pins its sort (`SCAN_PIN_SORT`), `GetAuctionItemLink` joins the tuple, the U3 guard
+-- refuses an index whose list has moved, and after a cancel each row is found again by
+-- what its listing is (reconcileQueue). On modern the addon selects nothing:
+-- `C_AuctionHouse.CancelAuction` addresses `ownedAuctionID`, and a confirmation the
+-- client raises is left standing for the player. Legacy `CancelAuction` is unverified
+-- [H]: feature-detected, called with exactly one argument inside a pcall, and a raise
+-- latches the family off for the session only. No timer cancels anything.
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 
--- How long the lane waits for the client to say what its cancel did. On legacy
--- nothing says it at all, so this is the honest window after which the outcome is
--- recorded as `unknown` — never as failed, because a cancel that produced no signal
--- is not a cancel that did not happen.
+-- How long the lane waits for the client to say what its cancel did; past it the outcome
+-- is `unknown`, never `failed` (on legacy nothing says it at all).
 BBB.AH_CANCEL_OBSERVE_TIMEOUT = BBB.AH_CANCEL_OBSERVE_TIMEOUT or 10
 
 -- ── The closed vocabulary ───────────────────────────────────────────────────
 
 -- Every word this adapter refuses with. All but the last are members of the wire's
--- own `task_blocked` set: a token the receipt lane cannot store is a refusal the
--- site never sees, and one a surface cannot map renders as nothing at all — which
--- tells the player the click did not happen without telling them why.
---
--- `receipt_queue_full` is the ONE exception and is lane-local BY CONSTRUCTION: it
--- names the state in which a receipt cannot be written, so a wire word for it could
--- never travel. It is a pre-attempt stop that writes nothing, exactly as the buy
--- lane's own capacity gate is.
+-- `task_blocked` set; `receipt_queue_full` is lane-local by construction (it names the
+-- state in which no receipt can be written), a pre-attempt stop that writes nothing.
 BBB.AH_CANCEL_BLOCK_REASONS = {
     "adapter_disabled", "adapter_unsupported", "wrong_generation", "wrong_character",
     "in_combat", "client_refused", "validation_failed", "revalidation_diff",
@@ -2094,13 +1774,9 @@ local BLOCK_TEXT = {
     end,
 }
 
--- The player-facing sentence for one of the write half's refusals, or nil for a
--- token outside the closed set. Nil rather than the token itself: a surface that
--- rendered `index_mismatch` is a surface nobody proof-read, and one that renders
--- nothing is a test failure. Separate from `AHCancelRefusalText` because the two
--- vocabularies answer different questions — that one is why a SCAN is not running,
--- this one is why a CANCEL did not happen. `reason` is one of the write half's
--- own refusal words.
+-- The player-facing sentence for one of the write half's refusals, or nil for a token
+-- outside the closed set. Separate from `AHCancelRefusalText`, which says why a scan is
+-- not running; this says why a cancel did not happen.
 function BBB:AHCancelBlockText(reason)
     local entry = type(reason) == "string" and BLOCK_TEXT[reason] or nil
     if not entry then return nil end
@@ -2133,11 +1809,9 @@ local armListWatch, disarmListWatch
 -- verdict would outlive the patch that fixed it, and the player would have to
 -- reinstall to find out.
 local latched = nil
--- Whether the latch was set TOGETHER WITH the registry's degrade of this family, which
--- is what makes the registry's own "try the button" press (`UpgradeActionMechanism`)
--- the signal that lifts it. Nothing shipped calls `AHCancelClearLatch`, so a latch
--- that waited for it outlived the player asking for the button back. A latch the
--- registry never recorded has no such signal and waits for the explicit clear.
+-- Whether the latch was set together with the registry's degrade of this family, which
+-- makes the registry's "try the button" press (`UpgradeActionMechanism`) the signal that
+-- lifts it. A latch the registry never recorded stands for the session.
 local latchFollowsRegistry = false
 
 -- Why the latch still stands, or nil once the registry says the player asked again:
@@ -2154,34 +1828,13 @@ local function latchStands()
     return latched
 end
 
---- Why the cancel family switched itself off this session, or nil.
-function BBB:AHCancelLatched() return latchStands() end
-
---- The "try the button again" affordance's direct half; the registry's
---- `UpgradeActionMechanism` lifts it too (see latchStands).
-function BBB:AHCancelClearLatch()
-    latched, latchFollowsRegistry = nil, false
-    return true
-end
-
 local function latch(reason)
-    latched, latchFollowsRegistry = reason or "adapter_unsupported", false
-    if callable(BBB.DegradeActionMechanism) then
-        local ok, degraded = pcall(BBB.DegradeActionMechanism, BBB, "cancel", latched)
-        latchFollowsRegistry = ok and degraded == true
-    end
+    latched = reason or "adapter_unsupported"
+    latchFollowsRegistry = ActionKit.degrade(BBB, "cancel", latched)
     return latched
 end
 
 -- ── The client surface, feature-detected per generation ─────────────────────
-
-local function combatLocked()
-    local fn = _G.InCombatLockdown
-    if not callable(fn) then return false end
-    local ok, value = pcall(fn)
-    if not ok then return false end
-    return value and true or false
-end
 
 -- The modern namespace, or nil. Read through `_G` on every call rather than cached:
 -- a client publishes its auction API when the player opens an auction house, and a
@@ -2224,18 +1877,11 @@ end
 
 -- ── The cost the player is about to pay ─────────────────────────────────────
 
--- What cancelling this listing costs, as a KIND plus a sentence, because the two
--- generations know different things and neither may be dressed up as the other.
---
---   modern, non-zero  the client's own `GetCancelCost`, which the wiki documents as
---                     non-zero exactly when the auction has a bid. Rendered.
---   modern, zero      nothing to say.
---   legacy            the deposit is forfeited (matrix section 4) and the deposit
---                     actually paid is NOT readable back from an owned row — so the
---                     row says so in WORDS rather than fabricating a number.
---
--- Asked of one owned row; the answer is
--- `{ kind = "cost"|"forfeit"|"none", copper = number|nil, sentence }`.
+-- What cancelling this listing costs, as a kind plus a sentence: modern non-zero is the
+-- client's `GetCancelCost` (non-zero exactly when the auction has a bid), modern zero
+-- says nothing, and legacy forfeits the deposit, which no owned row reads back, so the
+-- sentence says so in words. Answers `{ kind = "cost"|"forfeit"|"none",
+-- copper = number|nil, sentence }`.
 function BBB:AHCancelCostNotice(row)
     local generation = generationOf(self)
     if generation == "legacy" then
@@ -2248,12 +1894,9 @@ function BBB:AHCancelCostNotice(row)
     local ns = modernHouse()
     local id = type(row) == "table" and row.auctionId or nil
     -- A surface asks with the queue's row model, which names the listing by its owner
-    -- index and carries no identity tuple (rebuildQueue). That index is the SWEEP's,
-    -- so it is resolved on the sweep's own record of the row first — the auction the
-    -- confirm will address — and on the owned read only where no sweep holds it: a
-    -- later read can list the same auctions in another order. So the cost the surface
-    -- shows is the cost the press is held to; without it every bid auction showed
-    -- none and the confirm's own cost check stopped each press.
+    -- index and carries no tuple. That index is the sweep's, so it resolves on the
+    -- sweep's record first (the auction the confirm will address) and on the owned read
+    -- only where no sweep holds it: the cost shown is the cost the press is held to.
     if id == nil and type(row) == "table" then
         local index = countOf(row.index)
         for _, entry in ipairs(scan and scan.resolved or {}) do
@@ -2302,12 +1945,10 @@ local function resolvedRow(taskUid, index)
     return nil
 end
 
--- The owned row the client is holding for the listing the sweep built this record
--- from, or nil. On the modern house the listing IS its auction id (AUC-D6), so the
--- row is found by that id wherever a later read put it; on the legacy house the
--- position is the only address `CancelAuction` takes, so the row is the one at the
--- position the listing was last found at (reconcileQueue), and the identity tuple
--- decides whether it is still that listing.
+-- The owned row the client holds for the listing this record was built from, or nil. On
+-- the modern house the listing is its auction id, found wherever a later read put it; on
+-- the legacy house the position is the only address, so the row at the position the
+-- listing was last found at (reconcileQueue), and the tuple decides whether it still is.
 local function liveOwned(built)
     if type(ownedSnapshot) ~= "table" or type(built) ~= "table" then return nil end
     local id = built.auctionId
@@ -2322,26 +1963,14 @@ local function liveOwned(built)
     return nil
 end
 
--- FIND EVERY LEGACY ROW AGAIN in the owner list the lane now holds. A cancel, a sale,
--- an expiry or the player's own cancel in Blizzard's window moves every listing below
--- it up a place, and the queue used to be thrown away after each of our own cancels
--- for that reason — one visit then cancelled almost nothing (adversarial review,
--- 2026-09-29). A row is found again by what its listing IS, never by where it was:
--- four passes, the most exact first — the whole tuple where the row already stands,
--- the whole tuple anywhere, then the listing's identity (identityOf) where it stands,
--- then anywhere — each claiming one unsold position once, in list order. A listing
--- found by identity alone may have taken a bid or ticked into a shorter band, and the
--- press still proves every cell of the tuple, so such a row stops with the diff.
---
--- A row whose listing the list now shows SOLD (its identity on a sold row nobody else
--- claimed) leaves the queue, as a sold modern auction does. A row the list does not
--- account for at all is never pointed at another listing: it is marked `unfound`, and
--- where the read describes every row the client holds, that read PROVES the listing
--- gone (cancelled in Blizzard's own window, expired), so it leaves the queue too
--- (reconcileQueue). Only a read still describing a row (hasAllInfo false), which may be
--- that very listing, leaves it where it was: its press stops with what moved, and
--- "Check the new numbers" on it says to rescan (AHCancelAcceptNumbers). Answers the rows
--- that sold.
+-- Find every legacy row again in the owner list the lane now holds: a cancel, a sale or an
+-- expiry moves every listing below it up a place. A row is found by what its listing is,
+-- never by where it was, in four passes, most exact first (the whole tuple where the row
+-- stands, then anywhere; its identity (identityOf) where it stands, then anywhere), each
+-- claiming one unsold position once. A row found by identity alone still has its whole
+-- tuple proven at the press. A row the list shows sold leaves the queue; one the list
+-- does not account for is marked `unfound`, never pointed at another listing, and leaves
+-- only where the read describes every row. Answers the rows that sold.
 local function rematchLegacy(entries)
     local rows = type(ownedSnapshot) == "table" and ownedSnapshot.rows or nil
     if type(rows) ~= "table" then return {} end
@@ -2397,26 +2026,19 @@ local function rematchLegacy(entries)
     return sold
 end
 
--- THE QUEUE FOLLOWS THE LIST (owner report 2026-09-29), on both houses. On the modern
--- house (WoW Forever, Retail, MoP Classic 5.5.4) a listing IS its auction id (AUC-D6):
--- one that left the player's list — cancelled here or in Blizzard's own window, sold,
--- expired — leaves the queue, and every other row keeps its place. On the legacy house
--- each row is found again by what its listing is (rematchLegacy): the one this press
--- cancelled, one the list shows sold, and one a WHOLE read no longer holds leave the
--- queue, as they do on the modern house. A listing cancelled in Blizzard's own window
--- stayed queued as "undercut" until its own press stopped on it (round-2 review). Only
--- a read the client has not finished describing leaves an unaccounted row where it
--- was, for its press to stop on with what moved.
+-- The queue follows the list, on both houses. On the modern house a listing is its
+-- auction id: one that left the player's list leaves the queue and every other row keeps
+-- its place. On the legacy house each row is found again by what its listing is
+-- (rematchLegacy): the one this press cancelled, one shown sold, and one a whole read no
+-- longer holds leave the queue; only a read still being described leaves an unaccounted
+-- row in place, for its press to stop on.
 --
--- NEVER THE NUMBERS. A read moves no row's record of its listing: the tuple the sweep
--- took is what the row on screen shows, and a listing whose bid, quantity or time left
--- moved since stops its press and shows the difference. Only the player's own "Check
--- the new numbers" takes the new ones (AHCancelAcceptNumbers), so the next press is
--- the player agreeing to the numbers on screen. A read that overwrote the tuple let a
--- partly bought stack or a listing a bid had landed on be cancelled with no stop.
+-- Never the numbers: a read moves no row's record of its listing, so a listing whose
+-- bid, quantity or time left moved stops its press with the difference. Only the
+-- player's "Check the new numbers" (AHCancelAcceptNumbers) takes the new ones.
 --
--- Called with one owned row it answers only whether that row is still listed, which
--- is how the sweep skips a listing that left before its turn.
+-- Called with one owned row it answers only whether that row is still listed, which is
+-- how the sweep skips a listing that left before its turn.
 reconcileQueue = function(self, row)
     local complete = type(ownedSnapshot) == "table" and not ownedSnapshot.truncated
     -- A legacy read proves a listing gone only where it describes every row: a row the
@@ -2474,9 +2096,8 @@ local IDENTITY_REASONS = {
     -- is what cancelling now costs, and on either house it is a figure the player
     -- never saw on the row.
     { cell = "bidCopper", reason = "bid_changed", field = "bid", kind = "money" },
-    -- Time left ticking into a shorter band is the listing's own clock, not a listing
-    -- the game cannot name: "the game cannot say which listing that row is" read as a
-    -- fault the player had to work around.
+    -- Time left ticking into a shorter band is the listing's own clock, named as such
+    -- rather than as a listing the game cannot name.
     { cell = "timeLeftBand", reason = "time_left_changed" },
 }
 
@@ -2535,35 +2156,24 @@ end
 -- a proposal into a listing left alone and never the other way round by accident.
 local function verdictOver(self, entry, row)
     if entry.unchecked then return "unavailable" end
-    local verdict = self:AHCancelVerdict(row, scan.rule, entry.item, entry.lowestCopper)
+    local verdict = cancelVerdict(self, row, scan.rule, entry.item, entry.lowestCopper)
     if verdict == "propose" and entry.knownCopper ~= entry.lowestCopper
-        and self:AHCancelVerdict(row, scan.rule, entry.item, entry.knownCopper) ~= "propose" then
+        and cancelVerdict(self, row, scan.rule, entry.item, entry.knownCopper) ~= "propose" then
         verdict = "unavailable"
     end
     return verdict
 end
 
---- "Check the new numbers": the player takes the numbers the stop showed.
+--- "Check the new numbers": the player takes the numbers the stop showed. Re-reads the
+--- client's own list with no query, finds the row's listing again, and takes its cells
+--- as the row's record and shown figures, so the next press is the player agreeing to the
+--- numbers on screen (and still proves every cell inside its own click).
 ---
---- A stopped press shows what moved (a bid that landed, units that sold, the time
---- left ticking into a shorter band). This re-reads the client's own list with no
---- query, finds the row's listing again, and takes its cells as the row's record AND
---- as the row's shown figures — its quantity, its own price, its time left, the verdict
---- they reach — so the next press is the player agreeing to the numbers on screen, and
---- that press still proves every cell again inside its own click.
----
---- ONLY THE NUMBERS THE STOP SHOWED. `shown` is the stop's own difference: where the
---- listing's cells are no longer the ones it was read from (`listing`, identityDiff) —
---- a second bid landing while the stop was on screen — nothing is taken, and the
---- answer carries the new difference for the press to stop on. It used to take the
---- cells as they stood, which let the next click pay a bid the player never saw (round
---- 4, 2026-09-29). A stop that showed no cells takes none that moved from the row's
---- own record either.
----
---- A legacy row the list does not account for is never pointed at another listing: it
---- is marked moved, cannot be armed, and the answer says the player has to rescan.
---- Answers true, or false and `listing_gone` (the listing left, and the queue moved on),
---- `listing_moved` (rescan to find it) or `numbers_moved` and the difference to show.
+--- Only the numbers the stop showed: where the listing's cells moved again since `shown`
+--- (a second bid while the stop was on screen) nothing is taken, and the answer carries
+--- the new difference. A legacy row the list does not account for is marked moved and
+--- cannot be armed. Answers true, or false and `listing_gone`, `listing_moved` (rescan)
+--- or `numbers_moved` with the difference.
 function BBB:AHCancelAcceptNumbers(taskUid, index, shown)
     local at = countOf(index)
     if at == nil or not scan or scan.taskUid ~= taskUid then return false, "listing_gone" end
@@ -2589,11 +2199,8 @@ function BBB:AHCancelAcceptNumbers(taskUid, index, shown)
     if fromRecord ~= nil and type(showed) ~= "table" then
         return false, "numbers_moved", identityDiff(built.fingerprint, now, fromRecord)
     end
-    -- A NEW STOP SAYS WHAT MOVED SINCE THE STOP ON SCREEN, from the figures that stop
-    -- showed. Measured from the row's record it named the first stop's cells again: a
-    -- time left ticking during a bid stop re-stopped on the very same bid, which read
-    -- as a press that did nothing, and a second bid read "from no bid" rather than from
-    -- the bid the player had just been shown (round-5 verifier, 2026-09-29).
+    -- A new stop says what moved since the stop on screen, from the figures that stop
+    -- showed, so a band ticking during a bid stop never re-stops on the same bid.
     local sinceShown = fromRecord ~= nil and fingerprintDiff(showed, now) or nil
     if sinceShown ~= nil then
         return false, "numbers_moved", identityDiff(showed, now, sinceShown)
@@ -2636,12 +2243,9 @@ local function guardDrift(self, taken)
     return nil
 end
 
--- Is the evidence queue able to take this cancel's rows? Section 9.7's
--- all-protected case: at the declared cap with nothing the drop ladder may take, the
--- next money row would be refused — and a cancel whose result cannot be recorded is
--- one the site will never learn about. Refusing to ARM is the only branch that
--- neither drops money evidence nor grows the file without bound, and it is a
--- pre-attempt stop, so it writes nothing itself.
+-- Is the evidence queue able to take this cancel's rows (§9.7's all-protected case)? A
+-- cancel whose result cannot be recorded is refused before it arms, which neither drops
+-- money evidence nor grows the file; a pre-attempt stop that writes nothing.
 local function receiptRoom(self)
     if not callable(self.WorkflowReceiptCapacity) then return true end
     local ok, capacity = guarded(self.WorkflowReceiptCapacity, self)
@@ -2650,16 +2254,11 @@ local function receiptRoom(self)
     return false, { rows = capacity.rows, cap = capacity.cap }
 end
 
--- Everything the cancel call needs, revalidated against the client as it is NOW, or
--- nil plus the refusal the row renders.
---
--- The order is the order the facts are cheapest and most decisive in: this build's
--- own switches, then what the client can do at all, then who this row belongs to,
--- then whether the evidence lane can record the answer, and only then the two live
--- reads that cost something.
---
--- The `request` is `{ taskUid, taskRevision, index, action, itemName }`; the answer
--- is the prepared record, or the refusal the row renders instead of it.
+-- Everything the cancel call needs, revalidated against the client now, or nil plus the
+-- refusal the row renders. Ordered cheapest and most decisive first: this build's
+-- switches, what the client can do, whose row it is, whether the evidence lane can record
+-- the answer, and only then the two live reads that cost something. `request` is
+-- `{ taskUid, taskRevision, index, action, itemName }`.
 function BBB:AHCancelPrepare(request)
     if type(request) ~= "table" then return refuse("validation_failed") end
     local index = countOf(request.index)
@@ -2681,15 +2280,12 @@ function BBB:AHCancelPrepare(request)
     end
     local generation = capability.generation
 
-    if combatLocked() then return refuse("in_combat") end
+    if ActionKit.inCombat("open") then return refuse("in_combat") end
 
-    -- The character this cancel was selected for, which rides INSIDE the action
-    -- block: the task's own scope stays realm-faction, so the choke's gate 4 has
-    -- nothing to compare it against and the refusal is the adapter's.
-    -- The comparison is Bridge.lua's, because the site composes the key from the
-    -- DISPLAY realm while `GetPlayerRegionCharacterKey` normalizes it, and the post
-    -- adapter asks the identical question. An unresolvable identity refuses,
-    -- exactly as the exact-match comparison this replaced did.
+    -- The character this cancel was selected for rides inside the action block (the
+    -- task's scope stays realm-faction, so the choke's gate 4 cannot compare it). The
+    -- comparison is Bridge.lua's, since the site composes the key from the display realm
+    -- and `GetPlayerRegionCharacterKey` normalizes it; an unresolvable identity refuses.
     local action = request.action
     local character = type(action) == "table" and action.character or nil
     if character ~= nil then
@@ -2778,26 +2374,11 @@ end
 
 -- ── commit: the one protected call ──────────────────────────────────────────
 --
--- Reachable from a real OnClick and from nowhere else. Every cancel call in this
--- file lives inside this function.
+-- Reachable from a real OnClick only; every cancel call in this file lives inside it.
 
--- The verdict the client gave OUR call, mapped to the wire's words. Reached only
--- through the pending-action token, so a bystander addon refused inside our window
--- cannot latch our adapter.
-local function refusalVerdict(token)
-    if not callable(BBB.WorkflowActionRefusal) then return nil end
-    local ok, verdict = pcall(BBB.WorkflowActionRefusal, BBB, token)
-    if not ok or type(verdict) ~= "string" then return nil end
-    if verdict == "action_blocked" or verdict == "action_forbidden" then return verdict end
-    return nil
-end
-
-local function armCall(taskUid, call)
-    if not callable(BBB.ArmWorkflowAction) then return nil end
-    local ok, token = pcall(BBB.ArmWorkflowAction, BBB, taskUid, call)
-    if not ok then return nil end
-    return token
-end
+-- The verdict the client gave our call is read through the pending-action token
+-- (ActionKit.refusalVerdict, under ActionKit.armCall), so a bystander addon refused
+-- inside our window cannot latch our adapter.
 
 local function commitResult(prepared, refusalRecord, extra)
     local row = { taskUid = prepared and prepared.taskUid or nil,
@@ -2827,7 +2408,7 @@ local function commit(prepared)
             return commitRefusal(prepared, reason or "wrong_generation")
         end
     end
-    if combatLocked() then return commitRefusal(prepared, "in_combat") end
+    if ActionKit.inCombat("open") then return commitRefusal(prepared, "in_combat") end
 
     -- U3, re-checked INSIDE the click. The revalidation above ran before the player
     -- pressed anything; this is the reading that decides whether the index is still
@@ -2839,12 +2420,12 @@ local function commit(prepared)
     if prepared.generation == "legacy" then
         local fn = _G.CancelAuction
         if not callable(fn) then return commitRefusal(prepared, "adapter_unsupported") end
-        local token = armCall(prepared.taskUid, "CancelAuction")
+        local token = ActionKit.armCall(BBB, prepared.taskUid, "CancelAuction")
         -- EXACTLY ONE ARGUMENT, inside a pcall. The page 404'd, so the arity is a
         -- hypothesis: a raise is caught here and reported rather than reaching
         -- Blizzard's frame dispatch as a Lua error over the player's auction house.
         local called, answered = pcall(fn, prepared.index)
-        local verdict = refusalVerdict(token)
+        local verdict = ActionKit.refusalVerdict(BBB, token)
         if verdict then
             latch(verdict)
             return commitRefusal(prepared, verdict, { call = "CancelAuction" })
@@ -2878,9 +2459,9 @@ local function commit(prepared)
         if ok then cost = countOf(quoted) end
     end
     local call = "C_AuctionHouse.CancelAuction"
-    local token = armCall(prepared.taskUid, call)
+    local token = ActionKit.armCall(BBB, prepared.taskUid, call)
     local called = pcall(ns.CancelAuction, prepared.auctionId)
-    local verdict = refusalVerdict(token)
+    local verdict = ActionKit.refusalVerdict(BBB, token)
     if verdict then
         latch(verdict)
         return commitRefusal(prepared, verdict, { call = call })
@@ -2921,7 +2502,7 @@ local function dryRun(task)
     if task == nil then return "no_task" end
     local capability = BBB:AHCancelCapability()
     if not capability.available then return "blocked_protection" end
-    if combatLocked() then return "blocked_protection" end
+    if ActionKit.inCombat("open") then return "blocked_protection" end
     if BBB:ActionMechanism("cancel") == "player-executes" then
         return "blocked_protection"
     end
@@ -2940,7 +2521,7 @@ end
 -- the generation the arm was made under, which is what the commit re-checks.
 local function arm(prepared)
     if type(prepared) ~= "table" then return false end
-    prepared.armToken = armCall(prepared.taskUid, nil)
+    prepared.armToken = ActionKit.armCall(BBB, prepared.taskUid, nil)
     -- The browse-list watch opens HERE and closes when the window settles: the arm
     -- may stand for the whole `ACTION_ARM_WINDOW_SECONDS`, and that is exactly the
     -- stretch in which a list this index addresses can move underneath it.
@@ -2957,11 +2538,9 @@ local function observe()
     return outcome
 end
 
--- REGISTERED AT FILE LOAD, with the feature detection inside `describe` rather than
--- around this call (ES-AUC-08's registration ruling). The registry asserts a nil
--- slot, so registering twice is a load-order bug rather than a tolerated retry — and
--- a family that registered only once a client proved itself would report
--- `not_loaded` on exactly the client where the answer matters.
+-- Registered at file load, with feature detection inside `describe`: the registry
+-- asserts a nil slot, and a family that registered only once a client proved itself
+-- would report `not_loaded` exactly where the answer matters.
 BBB:RegisterActionAdapter({
     family = "cancel",
     enabled = adapterEnabled,
@@ -2975,169 +2554,9 @@ BBB:RegisterActionAdapter({
 
 -- ── Receipts ────────────────────────────────────────────────────────────────
 
--- The plan's own stamps, read fresh: the wire pairs uid and revision in both
--- directions, and a row carrying a revision the plan does not have is a row the
--- server refuses.
-local function planStamps(self, taskUid)
-    if not callable(self.WorkflowPlanState) then return nil end
-    local ok, state = pcall(self.WorkflowPlanState, self)
-    if not ok or type(state) ~= "table" then return nil end
-    if state.planSequence == nil then return nil end
-    local revision
-    if taskUid ~= nil and callable(self.WorkflowTasks) then
-        local tasksOk, tasks = pcall(self.WorkflowTasks, self)
-        if tasksOk and type(tasks) == "table" then
-            for _, task in ipairs(tasks) do
-                if task.taskUid == taskUid then revision = task.revision break end
-            end
-        end
-        if revision == nil then return nil end
-    end
-    return {
-        planSequence = state.planSequence,
-        deviceRef = state.deviceRef,
-        taskUid = taskUid,
-        taskRevision = revision,
-    }
-end
-
--- One receipt. NO `family` is ever passed from this lane: the family key is the
--- writer's opt-in dedupe for family-WIDE facts, and folding a per-task refusal into
--- it would let one task's refusal suppress the next task's.
-local function receipt(self, event, taskUid, extra)
-    if not callable(self.StoreWorkflowReceipt) then return false end
-    local details = planStamps(self, taskUid)
-    if not details then return false end
-    for key, value in pairs(extra or {}) do details[key] = value end
-    local ok, stored = pcall(self.StoreWorkflowReceipt, self, event, details)
-    return ok and stored == true
-end
-
--- ── The repost lineage hand-off ─────────────────────────────────────────────
---
--- THE REPOST IS A `post` TASK THE PLAN ALREADY CARRIES, never a block on this one
--- and never a task this lane mints. Two economically consequential actions get two
--- confirmations, and here that property is STRUCTURAL rather than promised: the
--- repost half is a `post` task, so `ACTION_ADAPTERS.post = false` stops it outright,
--- the post revalidation runs on it, its price is decided by AUC-D4 against its OWN
--- floor, and it emits `post_observed`. Chaining a repost onto the cancel's click
--- would be the automation this product does not have.
-
-local handoffs = {}
-
--- The `post` task whose title carries this cancel task's uid and whose action is for
--- the same item. The title is the lineage carrier (spec 02 section 5.3): the wire
--- gives a repost no block of its own, so the compiler stamps the parent's uid into
--- the task it emitted and the client reads it back.
-local function repostTaskFor(self, cancelTaskUid, itemId, variant)
-    if type(cancelTaskUid) ~= "string" then return nil end
-    if not callable(self.WorkflowTasks) then return nil end
-    local ok, tasks = pcall(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return nil end
-    for _, task in ipairs(tasks) do
-        if task.kind == "post" and type(task.title) == "string"
-            and task.title:find(cancelTaskUid, 1, true) then
-            local block = self:WorkflowActionTask(task.taskUid)
-            if type(block) == "table" then
-                local blockItem, keySuffix = parseItemKey(block.itemKey)
-                local blockVariant = keySuffix
-                if type(block.variant) == "table" then
-                    blockVariant = tonumber(block.variant.itemSuffix) or blockVariant
-                end
-                -- The item AND the variant, because a repost of the wrong version of
-                -- an item is the same mistake the sweep's own worklist refuses.
-                if blockItem == itemId and blockVariant == variant then
-                    return task, block
-                end
-            end
-        end
-    end
-    return nil
-end
-
--- The `post` task a cancel's freed units belong to, or nil where the plan carries
--- none (the operation's repost setting was off when it compiled). Published so a
--- surface can offer the hand-off without performing it. Answers that task and its
--- own validated `action` block.
-function BBB:AHCancelRepostTask(cancelTaskUid, itemId, variant)
-    return repostTaskFor(self, cancelTaskUid, itemId, variant)
-end
-
--- Record what an observed cancel freed. The quantity is a CEILING of the post
--- task's own compiled `qty` and never above it: the cancel freed what it freed, and
--- a hand-off offering more than the plan asked for would be this lane deciding how
--- much to post. Answers the hand-off record it noted, or nil where there was none
--- to note.
-function BBB:AHCancelNoteRepost(row)
-    if type(row) ~= "table" then return nil end
-    local task, block = repostTaskFor(self, row.taskUid, row.itemId, row.variant)
-    if not task then return nil end
-    local freed = countOf(row.count) or 0
-    local wanted = countOf(block.qty)
-    if wanted ~= nil and freed > wanted then freed = wanted end
-    handoffs[row.taskUid] = {
-        cancelTaskUid = row.taskUid,
-        postTaskUid = task.taskUid,
-        itemId = row.itemId,
-        variant = row.variant,
-        freedQty = freed,
-        at = frameClock(),
-    }
-    return handoffs[row.taskUid]
-end
-
---- What an observed cancel handed to the post lane, as a fresh record, or nil.
-function BBB:AHCancelRepostHandoff(cancelTaskUid)
-    local held = handoffs[cancelTaskUid]
-    if type(held) ~= "table" then return nil end
-    local out = {}
-    for key, value in pairs(held) do out[key] = value end
-    return out
-end
-
--- Hand the freed units to the post lane and answer where its row stands. NEVER
--- confirms: the repost is its own confirmation, on its own row, at a price the post
--- lane decides live.
---
--- The post queue is built here only when that lane holds NO queue at all — a queue
--- in flight is one with reservations and a focused row, and dropping it to surface
--- a repost would abandon work the player is in the middle of.
---
--- The hand-off is `{ postTaskUid, freedQty, state, reason, sentence }`, or — where
--- there is nothing to hand off — the reason word instead of it.
-function BBB:AHCancelRepost(cancelTaskUid, opts)
-    opts = opts or {}
-    local held = self:AHCancelRepostHandoff(cancelTaskUid)
-    if not held then return nil, "no_repost_task" end
-    if not callable(self.AHPostRow) then return nil, "adapter_unsupported" end
-
-    local row = self:AHPostRow(held.postTaskUid)
-    -- The post lane lists a plan's rows between builds (the local-first overhaul), so
-    -- the repost's row can already be there, WAITING for a reading nobody has taken.
-    -- That row is priced by the same build an absent one is — when the lane holds no
-    -- queue in flight (`AHPostQueueIdle`: no build running, nothing focused, no stock
-    -- reserved, no post being watched), which is the "no queue at all" this always
-    -- meant.
-    local unpriced = type(row) == "table" and row.state == "deferred"
-        and row.reason == "not_priced"
-    if (row == nil or unpriced) and opts.build ~= false
-        and callable(self.AHPostQueueBuild) and callable(self.AHPostQueue) then
-        local queued = self:AHPostQueue()
-        local idle = callable(self.AHPostQueueIdle) and self:AHPostQueueIdle() == true
-        if type(queued) == "table" and (#queued == 0 or idle) then
-            pcall(self.AHPostQueueBuild, self, {})
-            row = self:AHPostRow(held.postTaskUid)
-        end
-    end
-    if row == nil then
-        held.state = "not_queued"
-        return held, "not_queued"
-    end
-    held.state = row.state
-    held.reason = row.reason
-    held.sentence = row.sentence
-    return held, nil
-end
+-- One receipt about a plan task, stamped with the plan's own revision; the lane's own
+-- `local:cancel` task writes none, and no `family` is passed (ActionKit.taskReceipt).
+local receipt = ActionKit.taskReceipt
 
 -- ── The observation window ──────────────────────────────────────────────────
 
@@ -3168,31 +2587,20 @@ local function fingerprintMatches(fingerprint)
     return matches
 end
 
--- Is the attempt's listing gone from the player's own list? Compared on the identity
--- tuple rather than on the index, because after a cancel every later index shifted —
--- the very reason the queue is rebuilt rather than re-indexed.
---
--- FEWER LISTINGS WITH THE TUPLE THAN AT THE CLICK, never "none left": a bulk poster's
--- listings are identical by construction (twenty stacks of twenty at one price), so
--- cancelling one of two left a match standing and the cancel was never observed — no
--- `cancel_observed`, no completion, no repost. The post lane counts its own listing
--- the same way (matchingOwned against the count before its call).
+-- Is the attempt's listing gone? Compared on the identity tuple (later indices shift
+-- after a cancel), as fewer listings with the tuple than at the click, never "none
+-- left": a bulk poster's listings are identical, so one of two cancelled leaves a match.
+-- The post lane counts its own listing the same way (matchingOwned).
 local function listingGone(row)
     local now = fingerprintMatches(row.fingerprint)
     if now == nil then return false end
     return now < (tonumber(row.matchesBefore) or 1)
 end
 
--- The deposit the server handed back, inferred from the purse across the window and
--- clamped at zero.
---
--- STATED PLAINLY BECAUSE IT IS AN INFERENCE: no client on either generation
--- publishes a refunded deposit, and the money delta is the only observable there is.
--- The cancel cost the client charged is added back so a FEE never books as a
--- negative refund, and the result is clamped at zero so an unrelated debit inside the
--- window cannot invent one either. Where either reading is missing the field is
--- OMITTED rather than sent as zero — an absence and a measured nothing are different
--- claims, and the ledger's projection treats them differently.
+-- The deposit the server handed back, inferred from the purse across the window (no
+-- client publishes it): the cancel cost is added back so a fee never books as a negative
+-- refund, the result is clamped at zero, and where either reading is missing the field
+-- is omitted rather than sent as zero.
 local function refundedDeposit(row)
     local after = purse()
     if row.moneyBefore == nil or after == nil then return nil end
@@ -3203,10 +2611,6 @@ end
 
 -- Close the outstanding attempt's window and record what happened. Idempotent.
 -- Answers the outcome word it recorded, or nil where there was nothing outstanding.
-function BBB:AHCancelSettle()
-    return settleAttempt(self)
-end
-
 settleAttempt = function(self)
     local row = attempt
     if not row or row.done then
@@ -3269,10 +2673,6 @@ settleAttempt = function(self)
         -- Counted for the section's head on the observation too, so "3 cancelled"
         -- never counts a press the game did not act on.
         lane.cancelled = lane.cancelled + 1
-        -- The lineage hand-off, recorded on the OBSERVED cancel and never before it:
-        -- a repost offered for units that were not actually freed is a post at a
-        -- quantity the bags do not hold.
-        self:AHCancelNoteRepost(row)
     end
 
     -- Numbered, so two cancels that ended alike — two of a bulk poster's identical
@@ -3379,18 +2779,12 @@ end
 
 -- ── The confirmation ────────────────────────────────────────────────────────
 
--- Cancel the addressed listing. **Call this from inside the OnClick handler of a
--- button the player pressed, and from nowhere else.**
---
--- The revalidation reads only locally-readable state and ISSUES NO QUERY: a server
--- answer cannot arrive inside the click that must make the call, but the list the
--- client already holds can be read again right here (`readOwnedNow`), and that list is
--- the one the call acts on. Only a client that cannot read its list now falls back to
--- asking for it: this click asks, and the next one cancels against the answer.
---
--- Asked of one `taskUid`, with `opts` carrying `{ index, itemName }`. The answer is
--- whether the call was issued, the result on success or the refusal word instead
--- of it, and the diff or the guard behind a refusal.
+-- Cancel the addressed listing. **Call this from inside the OnClick handler of a button
+-- the player pressed, and from nowhere else.** The revalidation issues no query: the list
+-- the client holds is read again in the click (`readOwnedNow`), and only a client that
+-- cannot read it now asks, for the next click to cancel against. `opts` carries
+-- `{ index, itemName }`; answers whether the call was issued, the result or the refusal
+-- word, and the diff or guard behind a refusal.
 function BBB:AHCancelConfirm(taskUid, opts)
     opts = opts or {}
     local index = countOf(opts.index)
@@ -3400,7 +2794,7 @@ function BBB:AHCancelConfirm(taskUid, opts)
     -- lane's own local task has no plan to be stale against.
     local stamps = nil
     if not isLocalCancel(taskUid) then
-        stamps = planStamps(self, taskUid)
+        stamps = ActionKit.planStamps(self, taskUid)
         if not stamps then return false, "plan_stale" end
     end
 
@@ -3516,14 +2910,10 @@ function BBB:AHCancelConfirm(taskUid, opts)
         attempt.cancelCostCopper = outcome.cancelCostCopper
     end
 
-    -- THE QUEUE STAYS. Only the listing this press cancelled leaves it (by its auction
-    -- id on the modern house, where the client may already have named it); every
-    -- other row keeps the verdict the sweep reached, and the next proposal arms for
-    -- the player's next press. It used to be thrown away, forcing a full rescan per
-    -- cancel, so a seller with twenty-five undercut listings cancelled two per visit.
-    -- On the legacy house every row below this one moves up a place when the client's
-    -- list catches up, and each is found again by what its listing is when the owner
-    -- list's own update lands (reconcileQueue): never by where it stood.
+    -- The queue stays: only the listing this press cancelled leaves it (by its auction id
+    -- on the modern house); every other row keeps its verdict and the next proposal arms
+    -- for the next press. On the legacy house each row below is found again by what its
+    -- listing is when the owner list's update lands (reconcileQueue).
     local cancelledRow = resolvedRow(taskUid, index)
     if cancelledRow ~= nil then cancelledRow.cancelledOnClient = true end
     pcall(reconcileQueue, self)
@@ -3544,13 +2934,4 @@ function BBB:AHCancelConfirm(taskUid, opts)
         end
     end
     return true, outcome
-end
-
---- Throw away every scrap of SESSION state the write half holds. What a `/reload`
---- does to it, published so a surface's own resets can be exercised without one.
-function BBB:AHCancelResetSession()
-    attempt, lastOutcome = nil, nil
-    handoffs = {}
-    disarmListWatch()
-    return true
 end

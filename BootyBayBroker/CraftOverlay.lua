@@ -1,87 +1,24 @@
--- CraftOverlay.lua — cost, sell value, auction-house cut and profit drawn INSIDE the
--- game's own profession windows, on every flavor: the shared core the two window
--- adapters build on.
---
--- WHY IT EXISTS (owner 2026-09-26, playing WoW Forever): "it should show profit/cost
--- etc in the actual blizzard price menus for each game version themselves and note
--- that each game version the proffesions etc are different". Three windows answer
--- that across the flavors, and each has its own adapter file:
---
---   * CraftOverlayClassic.lua — the legacy TradeSkillFrame (Classic Era, TBC and MoP
---     Classic, each its own variant) and the separate CraftFrame the oldest clients
---     open for Enchanting;
---   * CraftOverlayModern.lua — the ProfessionsFrame Retail and WoW Forever share.
---
--- This file is everything the two share: whether a paint may draw figures, the
--- arithmetic for one recipe, the words and money strings, the addon-owned widgets
--- the figures are drawn in, keeping them honest while shown, noticing when Blizzard's
--- load-on-demand window code arrives, and the WoW Forever capture nudge.
---
--- PRICES, AND THE FENCE. This file names no price reader: every figure is
--- CraftQueue.lua's (`BBB:CraftMathForRecord` over `BBB:CraftRowMath`, the crafting
--- menu's own arithmetic), which reads prices at the QUOTE tier under the owner's value
--- rule, the delivery windows, the scan-fresh source, Forever's continuous path and the
--- kill switch — exactly Crafting.lua's standing (tests/support/price_fence.lua keeps
--- this file, and both adapters, off its allowlist). A price is shown only for a recipe
--- the window is showing, and every figure names its source and age.
---
--- READ-ONLY TOWARD BLIZZARD, the taint rule the adapters inherit: the game's Create
--- button must run CraftRecipe / DoTradeSkill from untainted code, so nothing here
--- replaces a Blizzard global or method, writes a field onto a Blizzard frame or data
--- table, moves a Blizzard panel or calls a Blizzard mutator. The overlay's objects are
--- the addon's own frames, PARENTED to a Blizzard region and held in weak-keyed tables
--- here — never stored on the region.
---
--- THE CONTRACT THE ADAPTERS BUILD AGAINST:
---
---   registry     BBB:CraftOverlayRegister(adapter) -> true | false, reason
---                  adapter = { id = "classic" | "modern" | ..., addons = { "<Blizzard
---                  addon name>", ... }, install = function(adapter, addonName) ->
---                  true once that addon's hooks are in, capture? = the same shape,
---                  the hooks that keep the crafting menu's index filling with the
---                  release lever off (below) }
---                BBB:InitCraftOverlay()            the watcher + the first sweep (Core)
---                BBB:CraftOverlaySweep(addonName?) re-offer every loaded watched addon
---                BBB:CraftOverlayInstalled(id, addonName) -> bool
---                BBB:CraftOverlayAddonLoaded(addonName) -> bool
---   one recipe   BBB:CraftReadRecipe(family, ref)  CraftSchematics.lua (the record)
---                BBB:CraftMathForRecord(record, memo) CraftQueue.lua (its money)
---   a paint      local paint = BBB:CraftOverlayPaint()
---                paint:Math(record) -> math | nil     every row FIRST
---                paint:Usable() -> bool               then the verdict
---                paint:Cell(math) -> { text, tone, copper } | nil
---                paint:Detail(record, math) -> { title, lines } | nil
---                paint:Ticks() / paint:Drew() -> bool
---                paint:Finish(owner, repaint)         retraction + the 1 s tick
---   words        BBB:CraftOverlayCompactMoney(copper) -> string | nil
---                BBB:CraftOverlayNoFiguresText(cause?) -> string
---   widgets      BBB:CraftOverlayRowCell(host, opts) -> cell
---                BBB:CraftOverlayDetailBlock(host, opts) -> block
---                  block:SetDetail(detail, { compact = true }?) -> height
---                BBB:CraftOverlayOwner(host) -> an invisible addon frame under host
---   keeping      BBB:CraftOverlayArm(owner, repaint, drew, ticking)
---                BBB:CraftOverlayStandDown(owner)
---   capture      BBB:CraftKnownNudge() -> bool
---
--- LOAD POSITION: after CraftQueue.lua, whose figures this file renders, on all four
--- manifests and unannotated — every symbol either reads from the other resolves at
--- CALL time, and each adapter decides by feature detection whether its window exists
--- on the client it loads on. Every label resolves at call time, which is what makes
--- the far side of Locales\enUS.lua safe.
+-- CraftOverlay.lua — cost, sell value, auction-house cut and profit drawn inside the
+-- game's own profession windows: the core both window adapters (CraftOverlayClassic.lua,
+-- CraftOverlayModern.lua) register with. It owns the paint verdict, one recipe's figures,
+-- the words and money strings, the addon-owned widgets and keeping them honest while
+-- shown, the load-on-demand watcher and the WoW Forever capture nudge.
+-- Prices: this file and both adapters read none (tests/support/price_fence.lua keeps them
+-- off its allowlist); every figure is CraftQueue.lua's `BBB:CraftMathForRecord`.
+-- Read-only toward Blizzard: the Create button must run CraftRecipe / DoTradeSkill from
+-- untainted code, so the overlay's frames are its own, parented to Blizzard regions and
+-- held here in weak-keyed tables, never stored on a Blizzard frame.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 local label = BBB.LocaleLabel
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
--- The release lever, and deliberately not a player toggle: the overlay rides the same
--- entitlement and kill switch as the tooltip (`IN_GAME_PRICE_DELIVERY_ENABLED`), and
--- the owner ruled out a new `/bbb` switch. False paints nothing and installs none of
--- the hooks that paint — but it keeps an adapter's CAPTURE hooks (the registry's
--- `capture`), because on WoW Forever those are what fill the crafting menu's recipe
--- index, and pulling the overlay must not bring back "Crafting doesnt show at all".
+-- The release lever, not a player toggle (the overlay rides the tooltip's entitlement and
+-- kill switch). False paints nothing but keeps each adapter's `capture` hooks, which fill
+-- the crafting menu's recipe index on WoW Forever.
 BBB.CRAFT_OVERLAY_ENABLED = true
 
 -- ── Small guards ────────────────────────────────────────────────────────────
@@ -100,11 +37,9 @@ local function overlayOff()
     return BBB.CRAFT_OVERLAY_ENABLED == false
 end
 
--- A FontString's WHOLE string width, through the kit's one measure (UI.TextWidth)
--- where it is loaded. A modern client answers GetStringWidth with the width a region
--- was CUT to once it has been given one, so a region sized to its text measured its
--- old text ever after; the kit reads GetUnboundedStringWidth first. The region's own
--- read is the fallback on a build without the kit. 0 for no text.
+-- A FontString's whole string width through UI.TextWidth where the kit is loaded (a
+-- modern client answers GetStringWidth with the width a region was cut to); the region's
+-- own read otherwise. 0 for no text.
 local function stringWidth(text)
     if callable(UI.TextWidth) then
         local ok, width = pcall(UI.TextWidth, text, 0)
@@ -161,10 +96,8 @@ end
 local COIN = "|TInterface\\MoneyFrame\\UI-%sIcon:0:0:2:0|t"
 local MAX_COPPER = 2 ^ 52
 
--- One amount as ONE denomination, rounded to the nearest, for a row cell that has
--- room for a figure and not a sentence: 12g 49s 99c is "12g", 99s 60c is "1g". The
--- detail block beside it carries the exact amount, so the cell is the at-a-glance
--- reading and never the only one.
+-- One amount as one denomination, rounded, for a row cell with room for a figure and not
+-- a sentence: 12g 49s 99c is "12g", 99s 60c is "1g". The detail block has the exact amount.
 local function compactMoney(copper)
     local n = tonumber(copper)
     if n == nil or n ~= n or n < 0 or n >= MAX_COPPER then return nil end
@@ -184,12 +117,6 @@ local function compactMoney(copper)
         if ok and type(grouped) == "string" then text = grouped end
     end
     return text
-end
-
---- One amount in a single rounded denomination with its coin ("12g" with the gold
---- coin), or nil for anything that is not a plausible amount.
-function BBB:CraftOverlayCompactMoney(copper)
-    return compactMoney(copper)
 end
 
 -- The exact amount with its three coins, the tooltip's own form.
@@ -256,18 +183,9 @@ local function figureStamp(figure)
 end
 
 -- ── A paint ─────────────────────────────────────────────────────────────────
---
--- ONE MEMO PER PAINT, and the figures stand or fall together: CraftQueue.lua's rule,
--- which is Bags.lua's. A window pass reads every visible row through one memo, so a
--- material five rows share is read once; and if a source that was open at the first
--- read has closed by a later one, NO figure in the pass may show. So an adapter works
--- in two phases — every row's `Math` first, then the texts — and a text asked for
--- before the last read is still decided by the verdict at the moment it is asked.
---
--- ANOTHER PLAYER'S BOOK SHOWS NOTHING. A linked profession, a guild's view and a
--- crafting-order window list recipes this character may not know and may not be
--- able to make; the pass reads that once (`BBB:CraftForeignWindow`) and every row
--- and detail answers nil under it.
+-- One memo per paint and the figures stand or fall together (CraftQueue.lua's rule):
+-- every row's `Math` first, then the texts, and if a source closed between reads no figure
+-- in the pass shows. Another player's book (`BBB:CraftForeignWindow`) shows nothing.
 
 local Paint = {}
 Paint.__index = Paint
@@ -287,10 +205,8 @@ local function mathTicks(result)
     return ticks(result.valueFigure)
 end
 
--- A Death Knight's Runeforging opens in the same modern window, and Blizzard draws it
--- as its own condensed mode beside crafting orders (`compact` in
--- ProfessionsCraftingPageMixin, live branch): a rune applied to a weapon, with no
--- material list or product the block could price. The overlay stands down there.
+-- Runeforging opens in the same modern window as a condensed mode (`compact` in
+-- ProfessionsCraftingPageMixin) with no material list or product to price.
 local function runeforging()
     local api = rawget(_G, "C_TradeSkillUI")
     local fn = type(api) == "table" and rawget(api, "IsRuneforging") or nil
@@ -342,17 +258,10 @@ function Paint:Ticks() return self.ticking == true end
 --- Whether this paint handed out a figure to be drawn.
 function Paint:Drew() return self.drew == true end
 
---- A recipe row's compact figure: `{ text, tone, copper }` with tone "profit",
---- "loss" or "cost", or nil where the row shows none. The profit where there is one;
---- the cost for a recipe that makes nothing to sell (an enchant) or whose product the
---- game did not name; nothing for a recipe whose profit is unknown, because a cost
---- shown where a profit belongs would read as one.
----
---- NO SOURCE, NO AGE, deliberately — the one carve-out from "every figure names its
---- source and age", recorded in CLAUDE.md's product invariants: a row has room for a
---- figure and not a sentence, so the cell is an at-a-glance reading of a recipe the
---- player can select, and the selected recipe's block names the source and age of
---- every figure behind it.
+--- A recipe row's compact figure `{ text, tone, copper }` (tone "profit", "loss" or
+--- "cost"), or nil. Cost only for a recipe with nothing to sell; nothing where the profit
+--- is unknown, since a cost there would read as one. No source or age: the row cell is the
+--- one carve-out, and the selected recipe's block names them.
 function Paint:Cell(result)
     if type(result) ~= "table" or not self:Usable() then return nil end
     local copper, tone
@@ -413,20 +322,10 @@ local function costsTiers(record, result)
     return false
 end
 
---- The selected recipe's block: `{ title, lines }`, each line one of
----   { kind = "cost" | "value" | "cut" | "profit" | "loss", label, copper, money,
----     source?, age?, stamp?, tone }        a figure, `money` the exact coin string
----   { kind = "cost" | "value", label, money, missing = true, tone = "muted" }
----                                          "no price for <item>", never a zero
----   { kind = "note", text, tone = "muted" } one sentence
---- or nil where the recipe shows nothing (absent, not learnt, not a craft from a
---- material list, another player's window, or nothing to price at all: no material
---- read and no product named). With no usable figure the block is the one sentence
---- that says why.
----
---- THE VERDICT FIRST: profit (or loss), then the cost, the sale and the cut it is
---- worked from. The legacy windows hang the block under the reagents in a detail pane
---- 176 tall, so the line a player opened it for has to be the one above the fold.
+--- The selected recipe's block `{ title, lines }`; each line is a figure (`kind` cost,
+--- value, cut, profit or loss, with `money`, `source`, `age`, `stamp`), a missing price
+--- (`missing = true`, never a zero) or a `note`; nil where the recipe shows nothing.
+--- The verdict comes first: the legacy pane is 176 tall, so it must sit above the fold.
 function Paint:Detail(record, result)
     if self.off or self.foreign then return nil end
     if type(record) ~= "table" or record.learned ~= true or record.produces == "none" then
@@ -512,25 +411,16 @@ function Paint:Detail(record, result)
     return detail
 end
 
---- Keep what this paint drew honest while `owner` (an addon frame — a block's, or
---- `BBB:CraftOverlayOwner`'s) is shown: the shared retraction at the open window's
---- end, and the 1 s refresh where a figure's age ticks. `repaint` redraws the surface
---- and calls Finish again.
+--- Keep what this paint drew honest while `owner` (an addon frame) is shown: the
+--- retraction at the open window's end, and the 1 s refresh where an age ticks.
 function Paint:Finish(owner, repaint)
     return BBB:CraftOverlayArm(owner, repaint, self:Drew(), self:Ticks())
 end
 
 -- ── Keeping figures honest while shown ──────────────────────────────────────
---
--- Two mechanisms, both scoped to an addon-owned OWNER frame, never a Blizzard one:
---
---   * THE RETRACTION (UI.ArmPriceRetraction, Widgets.lua): one repaint at the moment
---     the earliest open window ends, stood down on the owner's hide — Crafting.lua's
---     `armRetraction` pattern, unchanged.
---   * THE 1 S TICK for WoW Forever's continuous source, whose ages count seconds and
---     which has no end to retract at. A private child frame's OnUpdate, which the
---     client runs only while it is visible, repaints once a second while the owner
---     is; a paint that shows no ticking figure stands it down.
+-- Both keepers hang on an addon-owned owner frame: the retraction (UI.ArmPriceRetraction)
+-- repaints when the earliest open window ends, and for Forever's continuous source, whose
+-- ages count seconds, a child frame's OnUpdate repaints once a second while it is shown.
 
 local TICK_SECONDS = 1
 
@@ -555,6 +445,8 @@ local function armTick(owner, repaint)
         if frame == nil then return false end
         call(frame, "SetSize", 1, 1)
         call(frame, "SetPoint", "TOPLEFT", owner, "TOPLEFT", 0, 0)
+        -- A handle on the owner (always an addon frame), so the frame walk reaches it.
+        owner.tick = frame
         state = { frame = frame, armed = false }
         tickers[owner] = state
     end
@@ -600,19 +492,10 @@ function BBB:CraftOverlayStandDown(owner)
     standDownTick(owner)
 end
 
---- Whether `owner`'s 1 s tick is running.
-function BBB:CraftOverlayTicking(owner)
-    local state = tickers[owner]
-    return state ~= nil and state.armed == true
-end
-
 -- ── Widgets ─────────────────────────────────────────────────────────────────
---
--- The addon's own frames, each PARENTED to the Blizzard region it decorates, so they
--- show, hide and scroll with it — and each held HERE, weak-keyed by that region, so
--- nothing is ever written onto a Blizzard frame. A region the client recycles (a
--- pooled recipe row) keeps its one cell, and the adapter re-derives what it shows on
--- every paint. A factory that could not build answers nil, once and for the session.
+-- The addon's own frames, parented to the Blizzard region they decorate and held here
+-- weak-keyed by it; a recycled region keeps its one cell. A factory that cannot build
+-- answers nil for the session.
 
 local owners = setmetatable({}, { __mode = "k" })
 
@@ -653,9 +536,8 @@ function Cell:NeededWidth()
     return stringWidth(self.text)
 end
 
---- Show `model` (a `paint:Cell` answer) or clear the cell for nil. With `room`, the
---- figure shows only where it fits: a row whose own text leaves less room than the
---- figure needs shows no figure rather than one over the game's words. Answers
+--- Show `model` (a `paint:Cell` answer) or clear the cell for nil. With `room`, a figure
+--- that does not fit is not shown rather than drawn over the game's words. Answers
 --- whether the cell is showing.
 function Cell:SetFigure(model, room)
     if type(model) ~= "table" or type(model.text) ~= "string" then
@@ -691,14 +573,9 @@ end
 --- Whether the cell is showing a figure.
 function Cell:Shown() return self.shown == true end
 
---- A recipe row's figure cell: an addon frame parented to `host` (the row), holding
---- one right-justified, single-line FontString. One per host, built on first ask.
----   opts = { anchor = <region the cell's right edge sits against, default host>,
----            point = "RIGHT", relativePoint = "RIGHT", x = -4, y = 0, height = 14,
----            font = <a font template, default GameFontHighlightSmall> }
---- The cell answers :Place(anchor, point, relativePoint, x, y), :SetFigure(model,
---- room), :NeededWidth(), :Clear(), :Shown(); `cell.frame` and `cell.text` are its
---- two regions.
+--- A recipe row's figure cell: an addon frame parented to `host` holding one
+--- right-justified FontString, built on first ask. `opts`: anchor, point, relativePoint,
+--- x, y, height, font. Methods: Place, SetFigure, NeededWidth, Clear, Shown.
 function BBB:CraftOverlayRowCell(host, opts)
     if type(host) ~= "table" then return nil end
     local held = cells[host]
@@ -764,11 +641,8 @@ function Block:Slot(index)
     call(slot.value, "SetJustifyH", "RIGHT")
     call(slot.value, "SetWordWrap", false)
     call(slot.source, "SetJustifyH", "LEFT")
-    -- WRAPPED: a source is the tooltip's own sentence, and the scan-fresh wording at a
-    -- two-digit age ("oldest price: from your scan · last scanned 40 m 0 s ago") runs
-    -- past the modern block's 240 in English and every translation past the legacy
-    -- block's 270 — cut to "…", it lost the "ago" or the whole age. It folds under its
-    -- figure instead, and the line takes the height it measures (`layFigure`).
+    -- Wrapped: the scan-fresh wording at a two-digit age outruns both blocks' widths in
+    -- some languages, and a cut line lost its "ago" or the whole age.
     call(slot.source, "SetWordWrap", true)
     call(slot.note, "SetJustifyH", "LEFT")
     call(slot.note, "SetWordWrap", true)
@@ -790,11 +664,9 @@ local function put(text, frame, x, y, width)
     call(text, "Show")
 end
 
--- Lay one figure line at `y` (negative, from the top): the label left, the money
--- right, and the source under the label unless `bare`. Answers the height it took.
--- `row` is the headline form (below): the label starts `row.left` in, beside the
--- title, the label and money sit `row.drop` down to share the title's line, and the
--- row is `row.height` tall.
+-- Lay one figure line at `y` (negative, from the top): label left, money right, the source
+-- under the label unless `bare`. `row` is the headline form, laid beside the title.
+-- Answers the height it took.
 local function layFigure(block, slot, line, y, bare, row)
     local width = block.width
     local left = row and row.left or 0
@@ -836,47 +708,11 @@ local function layNote(block, slot, line, y)
     return textHeight(slot.note, BLOCK.LINE)
 end
 
---- Show `detail` (a `paint:Detail` answer), or hide the block for nil. Answers the
---- height the block now takes (0 hidden), which an adapter hosting it in a scroll
---- child needs.
----
---- THE HEADLINE: a block that opens on its verdict (profit or loss) draws that line
---- ON the title's own row — "BootyBayBroker · Profit ....... 4g 28s 30c" — with its
---- age under it. The legacy detail pane is 176 tall and the block hangs under the
---- reagents, so the title row is often the last one above the fold; the figure the
---- player opened the block for has to be on it.
----
---- ONE SOURCE LINE PER RUN OF ONE AGE (crafting-9). A figure whose source and age are
---- those of the source line last laid above it lays no line of its own: on a delivered
---- price the cost, the sale and the profit all read "updated 30 m ago", and the block
---- said it three times between its four figures. Compared on the source and age alone
---- (`line.age`), so "oldest price: updated 30 m ago" and "updated 30 m ago" are one
---- age. Compared with the LAST line laid, never with every line above: a reader takes
---- an age line to belong to the figures down to the next one, so a sale whose age the
---- verdict named two lines up, under a cost of another age, read as the cost's
---- (fresher) age. It lays its own line there. Figures with distinct ages (WoW Forever's
---- continuous prices, each from its own scan) keep each its own, so the block still
---- names the source and age of every figure. Re-decided on every lay, which a ticking
---- age repaints each second.
----
---- ONE AGE IS ONE MOMENT, NOT ONE SPELLING (production-4). Where both lines carry the
---- stamp of the price behind them (`line.stamp`, `BBB:CraftFigureStamp`), equal words
---- are one age only when the stamps are equal too. Past an hour Forever's ticking age
---- drops its seconds ("1 h 1 m"), so a sale seen 40 s after the oldest material read
---- the same as it for part of every minute and not for the rest: re-laid each second,
---- the sale's line came and went and the cut line under it jumped twice a minute.
---- Two figures from different scans now keep a line each at every tick, which is
---- stable and names both. A line with no stamp is compared by its words alone.
----
---- `opts.compact` lays the same lines with ONE source line: the first figure's that
---- has one — with the verdict first, the profit's, which names the OLDEST price behind
---- every figure in the block, so no figure is shown older than what the block says.
---- For a form with room for the lines and not for every age under them (WoW
---- Forever's narrow form below four materials).
----
---- THE BRAND IS MUTED: the title is the addon's name and the headline label beside it
---- is the figure's, so the brand reads as the block's label and "Profit" as the
---- figure's ("BootyBayBroker  Profit" read as one phrase in one colour).
+--- Show `detail` (a `paint:Detail` answer), or hide for nil; answers the height taken.
+--- The verdict sits on the title's own row. One source line per run of one age: a figure
+--- whose age (and price stamp, where both have one) matches the last laid source line lays
+--- none, so every figure's age is named and none is read as another figure's.
+--- `opts.compact` lays only the first source line, the verdict's (the oldest price).
 function Block:SetDetail(detail, opts)
     if type(detail) ~= "table" or type(detail.lines) ~= "table" or #detail.lines == 0 then
         self:Clear()
@@ -941,13 +777,9 @@ end
 --- The height the block takes now, 0 hidden.
 function Block:Height() return self.height or 0 end
 
---- The selected recipe's block: an addon frame parented to `host` (the detail pane
---- or its scroll child), a title and a pool of figure lines. One per host.
----   opts = { width = 280, anchor = <region, default host>, point = "TOPLEFT",
----            relativePoint = "BOTTOMLEFT", x = 0, y = 0,
----            fonts = { label =, value =, source =, title = } }
---- The block answers :Place(anchor, point, relativePoint, x, y), :SetDetail(detail)
---- -> height, :Height(), :Clear(); `block.frame` and `block.title` are its regions.
+--- The selected recipe's block: an addon frame parented to `host` with a title and a
+--- pool of figure lines, one per host. `opts`: width, anchor, point, relativePoint, x, y,
+--- fonts. Methods: Place, SetDetail, Height, Clear.
 function BBB:CraftOverlayDetailBlock(host, opts)
     if type(host) ~= "table" then return nil end
     local held = blocks[host]
@@ -977,16 +809,10 @@ function BBB:CraftOverlayDetailBlock(host, opts)
 end
 
 -- ── The registry and the load watcher ──────────────────────────────────────
---
--- Blizzard's three profession UIs are LOAD-ON-DEMAND addons: Blizzard_TradeSkillUI
--- and Blizzard_CraftUI load when their window first opens, Blizzard_Professions when
--- the Professions window does — after this addon, as a rule, and before it where
--- another addon forced the load. So an adapter names the addons its window lives in,
--- and the core offers it each one: at `BBB:InitCraftOverlay()` for every one already
--- loaded, and on that addon's own ADDON_LOADED (on a private frame, so no module's
--- AceEvent registration is displaced) — until the adapter answers true for it. The
--- load event fires inside the load, before the window's first update, so the hooks
--- are in before anything is drawn.
+-- Blizzard's profession UIs are load-on-demand addons. The core offers each adapter the
+-- addons it names: at `BBB:InitCraftOverlay()` those already loaded, then on each one's
+-- ADDON_LOADED (on a private frame; it fires before the window first draws) until the
+-- adapter answers true.
 
 local adapters, order, installed = {}, {}, {}
 local watcher = nil
@@ -1010,9 +836,9 @@ local function ensureWatcher()
     return true
 end
 
---- Whether the game has loaded the addon `name` (Blizzard's own included), asked the
---- way each client spells it.
-function BBB:CraftOverlayAddonLoaded(name)
+-- Whether the game has loaded the addon `name` (Blizzard's own included), asked the
+-- way each client spells it.
+local function addonLoaded(name)
     if type(name) ~= "string" or name == "" then return false end
     local ns = rawget(_G, "C_AddOns")
     local fn = type(ns) == "table" and ns.IsAddOnLoaded or nil
@@ -1049,7 +875,7 @@ local function sweepAdapter(adapter, only)
     if kind == nil then return end
     for _, name in ipairs(adapter.addons) do
         if (only == nil or only == name) and not ledger[adapter.id][name]
-            and BBB:CraftOverlayAddonLoaded(name) then
+            and addonLoaded(name) then
             offer(adapter, name)
         end
     end
@@ -1096,31 +922,16 @@ function BBB:CraftOverlayRegister(adapter)
     return true
 end
 
---- Whether adapter `id` has its hooks in for the addon `name` (the full, painting
---- install; the lever-off capture hooks are `CraftOverlayCaptureInstalled`'s).
-function BBB:CraftOverlayInstalled(id, name)
-    local done = installed[id]
-    return done ~= nil and done[name] == true
-end
-
---- Whether adapter `id` has its capture-only hooks in for the addon `name`, which is
---- what the release lever off leaves installed.
-function BBB:CraftOverlayCaptureInstalled(id, name)
-    local done = captured[id]
-    return done ~= nil and done[name] == true
-end
-
---- The ids registered, in registration order.
-function BBB:CraftOverlayAdapters()
+-- The ids registered, in registration order (`BBB._introspect`).
+BBB._seams.CraftOverlayAdapters = function()
     local out = {}
     for index, id in ipairs(order) do out[index] = id end
     return out
 end
 
---- The core's one wiring step (Core.lua's OnInitialize): the load watcher, built only
---- when an adapter registered and has something to be offered (with the release
---- lever off, only an adapter's capture hooks), then a sweep over what is loaded
---- already. Idempotent. Answers whether the watcher is listening.
+--- Core.lua's OnInitialize wiring: the load watcher (built only when an adapter has
+--- something to be offered) and a sweep over what is loaded. Idempotent; answers whether
+--- the watcher is listening.
 function BBB:InitCraftOverlay()
     initialized = true
     if not anyOffer() then return false end
@@ -1130,16 +941,10 @@ function BBB:InitCraftOverlay()
 end
 
 -- ── The WoW Forever capture nudge ───────────────────────────────────────────
---
--- The crafting menu's recipe index is written by CraftQueue.lua's walk of the open
--- profession window, which the profession collector starts on the TRADE_SKILL_*
--- events. WoW Forever's Professions key opens an OVERVIEW that lists no recipe and
--- fires none of them, and the owner's saved files after a Forever session held no
--- index at all — so the modern adapter calls this whenever the game's own recipe
--- list is on screen, and it starts the walks the event path would have (the menu's,
--- and the professions lane's where it is granted): only where no walk has read the
--- open line yet (or the last one found the list still empty), never over another
--- player's window, and at most once a second while nothing changed.
+-- Forever's Professions key opens an overview that fires no TRADE_SKILL_* event, so the
+-- crafting menu's recipe walk never starts; the modern adapter calls this whenever the
+-- recipe list is on screen. It walks only an unread (or still empty) line, never another
+-- player's window, at most once a second while nothing changed.
 
 local NUDGE_SECONDS = 1
 local nudged = { line = nil, at = nil }
@@ -1158,12 +963,9 @@ function BBB:CraftKnownNudge()
     if not callable(self.CraftKnownCapture) or not callable(self.CraftLiveLine) then
         return false
     end
-    -- Another player's book is never walked, and the refusal is RECORDED (which
-    -- predicate said so, on which line), because on a client where one misfires over
-    -- the player's own book this is the whole of the Crafting menu staying empty.
-    -- Recorded once per predicate and line: the list asks on every scroll pass, the
-    -- record's family read enumerates the whole recipe list, and a repeat would also
-    -- overwrite the window event that first met the refusal with "overlay".
+    -- Another player's book is never walked; the refusal is recorded once per predicate
+    -- and line (the list asks on every scroll pass), since a misfiring predicate here
+    -- leaves the Crafting menu empty.
     if callable(self.CraftForeignRead) then
         local ok, read = pcall(self.CraftForeignRead, self)
         if ok and type(read) == "string" then
@@ -1202,10 +1004,8 @@ function BBB:CraftKnownNudge()
     end
     nudged.line, nudged.at = open, at
     local ok, answered = pcall(self.CraftKnownCapture, self, "TRADE_SKILL_LIST_UPDATE")
-    -- The consented professions lane observes the same click: the window event that
-    -- would have reached it never fires here either (Professions.lua
-    -- `CaptureProfessionsNudged`, which asks its own consent). Only where the menu's
-    -- walk went ahead, so a window refused above is refused for both.
+    -- The consented professions lane misses the same window event
+    -- (`CaptureProfessionsNudged` asks its own consent); only where the menu's walk ran.
     if ok and answered == true and callable(self.CaptureProfessionsNudged) then
         pcall(self.CaptureProfessionsNudged, self)
     end

@@ -1,43 +1,13 @@
--- UI/Theme.lua — the in-game design system: palette, state register, typography,
--- spacing, row metrics, borders and icons. The first file of addon/UI/, and the one
--- every later toolkit file reads its values from.
---
--- It publishes ONE namespace, BBB.UI, and one table on it, BBB.UI.Theme. Nothing
--- here creates a frame of its own, registers an event, reads a price, or touches
--- SavedVariables except through BBB:ProfileTable, so a client that refuses every
--- optional call below still gets numbers back and loses only paint.
---
--- THREE RULES DECIDE EVERY SHAPE IN THIS FILE.
---
--- 1. STATE IS NEVER CARRIED BY HUE ALONE. Every state renders as glyph + colour,
---    the glyph pair is ASCII-safe, and the ok/danger pair keeps a luminance step in
---    BOTH palettes so it survives greyscale as well as dichromacy.
---
--- 2. THE FACE COMES FROM THE CLIENT, NEVER FROM A LITERAL. WoW swaps the font FILE
---    per client locale — Locales/enUS.lua:290-294 states the hazard in this
---    codebase's own words — so a hardcoded Western path SUCCEEDS on a
---    koKR/zhCN/zhTW/ruRU client and renders every client-supplied item, character
---    and realm name as boxes. The shipped addon already names no font file
---    anywhere; this file keeps that property, reads the path off the client's own
---    font OBJECTS, and falls back to those objects when the setter refuses.
---    CreateFont is not used at all: it takes a required name and publishes a global
---    by it, which either breaks the shell's one-new-global statement or slips past
---    both of run.lua's leak patterns.
---
--- 3. EVERY CLIENT CALL IS FEATURE-DETECTED AND pcall'd, AND EVERY DEGRADATION IS
---    LOCAL. A missing backdrop costs a border, not a panel; a refused SetFont costs
---    a face, not the text; an unreadable profile cell costs that field, not the
---    table. What actually degraded is readable through Theme.diagnostics(), so the
---    Settings section can say so instead of the player guessing.
---
--- LOAD POSITION. This file sits after Bags.lua and BEFORE Locales\enUS.lua in every
--- TOC, which is deliberate: it is the louder side of the hazard
--- AuctionTab.lua's locale-label note describes. A label captured at module load here
--- would be nil for the whole session and fail a test, rather than freezing English
--- silently on every translated client. So every string is resolved at CALL time
--- through BBB.LocaleLabel (Constants.lua), captured as a FUNCTION at load.
+-- UI/Theme.lua — the in-game design system (palette, state register, typography,
+-- spacing, row metrics, borders, icons), published as BBB.UI.Theme. It creates no frame,
+-- registers no event, reads no price, and touches SavedVariables only through
+-- BBB:ProfileTable. State is never carried by hue alone (glyph + colour, ASCII-safe
+-- glyphs). The face comes from the client's own font objects, never a literal path (WoW
+-- swaps the font FILE per client locale) and never CreateFont (which publishes a named
+-- global). Every client call is feature-detected and pcall'd; what degraded is readable
+-- through Theme.diagnostics(). Strings resolve at CALL time (this loads before enUS).
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -51,19 +21,10 @@ local label = BBB.LocaleLabel
 
 -- ── The shell kill switch ───────────────────────────────────────────────────
 --
--- BBB.UI_SHELL_ENABLED is declared in Constants.lua beside
--- IN_GAME_PRICE_DELIVERY_ENABLED, not here: Constants.lua is first in every TOC and
--- uses no external libs, so the switch is readable even on a build where this file
--- failed to load, and both switches are found in one place.
---
--- Published as ONE call-time read rather than copied into Window.lua, AHDock.lua
--- and the launcher: three copies are three chances to capture it at load, and a
--- switch a player throws mid-session has to be seen on the next call rather than at
--- the next /reload — the same discipline BBB:CanReceivePriceDelivery follows.
---
--- ABSENT MEANS SEVERED. The switch grants nothing, so failing closed costs a window
--- the player can still reach through /bbb; failing open would mean a build that
--- dropped the declaration silently shipped the shell anyway.
+-- BBB.UI_SHELL_ENABLED is declared in Constants.lua (first in every TOC, beside
+-- IN_GAME_PRICE_DELIVERY_ENABLED) and read through this ONE call-time accessor, so a
+-- switch thrown mid-session is seen on the next call. ABSENT MEANS SEVERED: it grants
+-- nothing, and /bbb still reaches the player.
 function UI.ShellEnabled()
     return BBB.UI_SHELL_ENABLED == true
 end
@@ -112,11 +73,9 @@ end
 
 -- ── The player's own presentation settings ──────────────────────────────────
 --
--- db.profile.ui is read through BBB:ProfileTable (Bridge.lua:1352), which is the
--- whole "is this cell readable" test and answers nil for a corrupt scalar. The
--- table is deliberately NOT in DB_DEFAULTS — AceDB deletes a stored scalar EQUAL to
--- its default at logout, so a defaulted table would have every field stripped on
--- the way out — which is why every read below fills field-wise instead.
+-- db.profile.ui through BBB:ProfileTable (nil for a corrupt scalar), deliberately NOT in
+-- DB_DEFAULTS (AceDB strips a stored scalar equal to its default at logout), so every read
+-- fills field-wise.
 local function uiSettings()
     if type(BBB.ProfileTable) ~= "function" then return nil end
     local ok, section = pcall(BBB.ProfileTable, BBB, "ui")
@@ -132,15 +91,9 @@ end
 
 -- ── Palette ─────────────────────────────────────────────────────────────────
 --
--- Flat dark. Every value is stated once as #RRGGBB and converted to the 0..1
--- triples WoW takes, so the hex a reviewer reads and the colour the client paints
--- cannot come to disagree.
---
--- bg.row and bg.rowAlt are a two-percent luminance step: banding a long list
--- without the stripes that make one unreadable at a glance.
---
--- CONTRAST IS MEASURED, NOT CHOSEN BY EYE (spec 2026-09-22 section 1.1, pinned by
--- test_ui_theme's T-T5 with the WCAG 2.1 formula). Two rules follow from the numbers:
+-- Flat dark, every value stated once as #RRGGBB and converted to WoW's 0..1 triples.
+-- bg.row and bg.rowAlt are a two-percent luminance step. CONTRAST IS MEASURED (spec
+-- 2026-09-22 section 1.1, WCAG 2.1, pinned in test_ui_theme), and two rules follow:
 --
 --   L1. `text.low` sits at >= 4.5:1 on the four resting grounds only (window, panel,
 --       row, rowAlt: 5.63 / 5.19 / 4.71 / 4.95). On bg.hover and bg.active it is under
@@ -150,10 +103,8 @@ end
 --       list row the word is `text.hi` and the glyph alone carries the hue, because
 --       `danger` on bg.row is 4.33:1 — enough for a glyph (3:1), not for small text.
 --
--- EVERY GROUND IS OPAQUE, the window's included. It was drawn at 0.94, and the content
--- well has no ground of its own, so the Blizzard window behind ours (the auction
--- house's captions, its red close button) showed through every section; the contrast
--- figures above were measured against the solid hex, which only an opaque ground is.
+-- EVERY GROUND IS OPAQUE, the window's included: the contrast figures assume it, and a
+-- translucent window showed the Blizzard frame behind it through every section.
 local PALETTE = {
     ["bg.window"]   = { hex = "#14161A" },            -- window ground
     ["bg.panel"]    = { hex = "#1B1E24" },            -- section panels, sidebar
@@ -169,8 +120,8 @@ local PALETTE = {
     ["accent"]      = { hex = "#E8B04B" },            -- BootyBay gold
     ["accent.dim"]  = { hex = "#A87C2E" },            -- pressed accent, accent borders
     ["accent.text"] = { hex = "#1A1509" },            -- text on an accent fill
-    -- The danger BUTTON's fill. Not the `danger` state colour, which is a hue for a
-    -- glyph and a word: text.hi on that was 3.48:1, on this it is 5.55:1.
+    -- The danger BUTTON's fill, not the `danger` state hue (a glyph's): text.hi on it is
+    -- 5.55:1.
     ["danger.fill"] = { hex = "#A83A34" },
     -- THE GREYED PRESS, a token pair of its own (rule L1 holds on it). A disabled
     -- primary that kept the accent fill under a text.low caption read as the one
@@ -188,12 +139,9 @@ local PALETTE = {
     -- also wears: 9.27:1 on the window and 5.89:1 on bg.active, a graphic everywhere.
     ["select.mark"] = { hex = "#E8B04B" },
     ["line.focus"]  = { hex = "#E8B04B" },
-    -- THE PROGRESS BAR'S TRACK, the share still to read. It was bg.row, 1.10:1 on the
-    -- panel and 1.19:1 on the window, so the dock's and the auction tab's scan bars
-    -- read as a gold stub with no end. A graphic now, at 3.03:1 on the panel and 3.29:1
-    -- on the window (cleanup core-5); the accent fill stays 2.82:1 off it, a 3.5x
-    -- luminance step that survives greyscale, and apart in hue. The figure the bar
-    -- draws is always written beside it, so the bar is never the only reading.
+    -- THE PROGRESS BAR'S TRACK, the share still to read: a graphic at 3.03:1 on the panel
+    -- and 3.29:1 on the window; the accent fill stays a 3.5x luminance step off it. The
+    -- figure the bar draws is always written beside it.
     ["bar.track"]   = { hex = "#646973" },
     -- The three registers of a tooltip the addon writes itself, drawn on the client's
     -- own tooltip ground: the head in the client's gold, the body in white, and the
@@ -223,10 +171,8 @@ for _, entry in pairs(PALETTE) do
     entry.a = entry.a or 1
 end
 
--- r, g, b, a for a palette token, or nil for one this build does not ship. A colour
--- is optional at every call site — a texture that was never painted is a missing
--- tint, not a missing frame — so nil is the honest answer and no caller has to
--- guess which token it mistyped from a wrong colour.
+-- r, g, b, a for a palette token, or nil for one this build does not ship (a colour is
+-- optional at every call site).
 function Theme.color(token)
     local entry = type(token) == "string" and PALETTE[token] or nil
     if not entry then return nil end
@@ -240,28 +186,15 @@ end
 
 -- ── The state register ──────────────────────────────────────────────────────
 --
--- WHY NOT A CHECK MARK AND A CROSS. U+2713 and U+2715 are Dingbats-block characters
--- outside the coverage of the Latin UI faces on Western clients, and this codebase
--- already records the hazard (Locales/enUS.lua:290-294): WoW swaps the font FILE
--- per client locale and a glyph present in one face is not guaranteed in the
--- others, where a missing one renders as a box or a blank. A blank is the worst
--- possible failure for the one affordance that carries the colour-vision contract,
--- and no Lua harness can see it.
+-- No U+2713 / U+2715: the Dingbats block is outside the Latin UI faces, and WoW swaps the
+-- font file per locale, so a glyph can render as a box or a blank. The ok/danger states
+-- use TEXTURE ESCAPES over client atlas paths with ASCII fallbacks; no byte above 0x7F
+-- ships in any state glyph.
 --
--- So the two states that carry the ok/danger load use TEXTURE ESCAPES over client
--- atlas paths, every glyph has an ASCII fallback, and NO byte above 0x7F ships in
--- any state glyph. The three ASCII-only states carry the same character in both
--- forms, which is the point: there is nothing there that can go missing.
---
--- THE DICHROMAT COLUMN is blue/orange — the pair that survives protanopia,
--- deuteranopia and tritanopia together — and it keeps a luminance step of its own,
--- because a hue swap that lands two states on the same lightness has moved the
--- problem rather than solved it. A `tritan` selection swaps `info` only: the
--- blue/yellow axis is the one that fails there and ok/danger already sit off it.
---
--- The ok/danger luminance step is 0.412 / 0.250 = 1.65x in the default palette and
--- 1.69x in the dichromat one, both above the 1.4x that survives greyscale; `muted`
--- follows `text.low` so a quiet state reads exactly as quiet text does.
+-- THE DICHROMAT COLUMN is blue/orange (the pair that survives protanopia, deuteranopia
+-- and tritanopia) with its own luminance step; `tritan` swaps `info` only. The ok/danger
+-- step is 1.65x in the default palette and 1.69x in the dichromat one (above the 1.4x
+-- that survives greyscale); `muted` follows `text.low`.
 local STATES = {
     ok = {
         hex = "#5CBF83", dichromat = "#7FC4FF",
@@ -324,18 +257,11 @@ end
 
 -- ── Typography ──────────────────────────────────────────────────────────────
 --
--- Sizes are the type steps; the FACE is probed off the client's own font objects in
--- order, and the object itself is the fallback when no probe answers a path. Five
--- tokens, two faces: the text face for everything a player reads as prose, and the
--- client's number face for right-aligned numeric columns, which keeps a money
--- string inside its column at every UI scale in range.
--- `display` is the headline-figure step (the Dashboard's KPI strip, owner 2026-09-25:
--- "needs a huge quality upgrade"): one number a player reads at a glance, larger than
--- any title, and only ever in the number face (`numLarge` below).
--- A REAL STEP BETWEEN A HEADING AND ITS ROWS. head sat at 13, one point over the
--- 12-point body it titles ("Warehouse" over "Linen Cloth"), which read as the same
--- text in a slightly larger hand. 14 is two points over body and two under title, so
--- every step of the ladder is visible; a 14-point line still fits the 20-unit row.
+-- Sizes are the type steps; the FACE is probed off the client's own font objects in order,
+-- the object itself the fallback. Two faces: the text face for prose, the client's number
+-- face for right-aligned numeric columns. `display` is the headline-figure step (the
+-- Dashboard's KPI strip), only in the number face (`numLarge`). head sits two points over
+-- body and two under title, so every step is visible; 14 points still fits a 20-unit row.
 local SIZES = { title = 16, head = 14, body = 12, small = 11, display = 18 }
 
 -- The step ladder the legible-size floor climbs. head is the ceiling: raising past
@@ -344,11 +270,8 @@ local SIZES = { title = 16, head = 14, body = 12, small = 11, display = 18 }
 local STEP_UP = { small = "body", body = "head", head = "head", title = "title",
     display = "display" }
 
--- THE FLOOR IS IN PHYSICAL PIXELS (A8-15). It used to compare UI units against 8,
--- which ignores the display: at the minimum UI scale 0.65 every small, body and num
--- step escalated to head, and the density a player chose that scale FOR was lost —
--- although 12 pt at 0.65 on a 1440-row display is 14.6 physical pixels. A UI unit
--- is (physical rows / 768) pixels at scale 1, so that ratio is what converts.
+-- THE FLOOR IS IN PHYSICAL PIXELS: a UI unit is (physical rows / 768) pixels at scale 1,
+-- so 12 pt at scale 0.65 on a 1440-row display (14.6 pixels) keeps its step.
 local MIN_LEGIBLE_PIXELS = 9
 local REFERENCE_HEIGHT = 768
 
@@ -426,9 +349,8 @@ local function clientScale()
     return BBB.StoredBound(scale, 1)
 end
 
--- Physical display rows over the 768-row reference, or 1 where the client does not
--- publish the physical size (feature-detected, pcall'd, and a nonsense answer
--- degrades to the UI-unit reading every client was measured by before).
+-- Physical display rows over the 768-row reference, or 1 where the client does not publish
+-- the physical size (feature-detected, pcall'd; a nonsense answer degrades to UI units).
 local function physicalRatio()
     local fn = _G.GetPhysicalScreenSize
     if type(fn) ~= "function" then return 1 end
@@ -455,13 +377,9 @@ function Theme.physicalPixels(token)
     return SIZES[entry.step] * uiScale() * clientScale() * physicalRatio()
 end
 
--- A descriptor rather than a font object: CreateFont publishes a global by a
--- required name (rule 2 in the header), and per-region SetFont needs none.
---
--- BELOW THE LEGIBLE FLOOR THE TYPE STEP RISES, NOT THE WINDOW SCALE. A player at
--- ui.scale 0.70 under a client UI scale of 0.64 on a small display would otherwise
--- read five-pixel text; silently overriding the scale they set would be worse,
--- because they set it.
+-- A descriptor rather than a font object (CreateFont publishes a named global; per-region
+-- SetFont needs none). BELOW THE LEGIBLE FLOOR THE TYPE STEP RISES, never the window scale
+-- the player set.
 function Theme.font(token)
     local requested = (type(token) == "string" and FONTS[token]) and token
         or DEFAULT_FONT_TOKEN
@@ -490,11 +408,8 @@ end
 
 -- ── Fonts follow the settings ───────────────────────────────────────────────
 --
--- Every region Theme.applyFont has dressed, with the token it asked for, in a
--- WEAK-KEYED registry: a region the addon dropped is collected, and one still on
--- screen is re-dressed by Theme.Reapply when the scale moves (A8-17). Before this, a
--- font applied at build kept its build-time step for the session, so the Settings
--- scale stepper could not rescue text it had just made illegible.
+-- Every region Theme.applyFont dressed, with its token, in a WEAK-KEYED registry, so one
+-- still on screen is re-dressed by Theme.Reapply when the scale moves.
 local dressed = setmetatable({}, { __mode = "k" })
 
 local applyFont
@@ -509,10 +424,9 @@ function Theme.Reapply()
     return count
 end
 
--- Two arms, in falling order of fidelity: the client's own path at our size, then
--- the shipped Blizzard object at whatever size it carries. Returns which arm was
--- taken, or nil when the region carries neither setter — a caller that wants to
--- know whether its text is at the theme's size can ask, and none has to.
+-- Two arms, in falling order of fidelity: the client's own path at our size, then the
+-- shipped Blizzard object at its own size. Returns which arm was taken, or nil when the
+-- region has neither setter.
 function Theme.applyFont(region, token)
     if type(region) ~= "table" then return nil end
     return applyFont(region, token)
@@ -573,17 +487,13 @@ end
 
 -- ── Control heights ─────────────────────────────────────────────────────────
 --
--- THREE HEIGHTS, EACH ONE OF THE ROW METRICS, so a press, a field and a choice on one
--- line share a top and a bottom. Presses were sized per call site at 18, 20, 22 and
--- 24, and a 22-unit stepper beside a 24-unit press on one baseline sat 6 units off at
--- the top and 8 at the bottom.
---
+-- THREE HEIGHTS, EACH ONE OF THE ROW METRICS, so a press, a field and a choice on one line
+-- share a top and a bottom:
 --   sm  20  the hit-target floor (a regular row): a compact control inside a row
 --   md  22  every inline control: buttons, fields, steppers, dropdowns, tabs, chips
 --   lg  24  an action-bar press (the `bar` row), the one place a press is taller
---
--- Read from ROWS rather than restated, so a row metric that moves takes its controls
--- with it. An unknown size is the inline one.
+-- Read from ROWS, so a row metric that moves takes its controls with it. An unknown size
+-- is the inline one.
 local CONTROLS = { sm = "regular", md = "header", lg = "bar" }
 local DEFAULT_CONTROL = "md"
 
@@ -651,7 +561,7 @@ local function drawStrips(frame, r, g, b, a)
 end
 
 -- Returns which path was drawn ("backdrop" / "strips") or nil when the frame can do
--- neither. A frame without a border is a frame; a raise here would be a section.
+-- neither: a frame without a border is still a frame.
 function Theme.border(frame, token)
     if type(frame) ~= "table" then return nil end
     local r, g, b, a = Theme.color(token or "line.hard")
@@ -702,17 +612,11 @@ end
 
 -- ── Icons ───────────────────────────────────────────────────────────────────
 --
--- Theme icons use the client's own paths; the minimap launcher separately uses
--- the packaged BB logo. Each path here is DOCUMENTED rather than
--- verified — whether a given path resolves on a given flavor is a question no Lua
--- harness can answer, so every call site renders the state glyph where Theme.icon
--- answers nil or the texture fails to load. The owner's in-client checklist is what
--- turns a wrong path into a report rather than into a green square nobody notices.
---
--- Two families, both as old as the UI: GossipFrame's per-service icons and
--- Minimap\Tracking's. INV_Misc_Coin_02 is the addon's OWN `## IconTexture:` in every
--- TOC, and UI-GoldIcon is already drawn by Bridge.lua's `coin` in every money
--- text, so those two are proven to resolve on every flavor this addon runs on.
+-- The client's own paths (the minimap launcher uses the packaged logo). Each path is
+-- documented rather than verified (no Lua harness can resolve art), so every call site
+-- renders the state glyph where Theme.icon answers nil or the texture fails. Two families,
+-- GossipFrame's service icons and Minimap\Tracking's; INV_Misc_Coin_02 (the addon's own
+-- `## IconTexture:`) and UI-GoldIcon (Bridge.lua's `coin`) are proven on every flavor.
 local ICONS = {
     dashboard  = "Interface\\Icons\\INV_Misc_Coin_02",
     task       = "Interface\\GossipFrame\\ActiveQuestIcon",
@@ -734,21 +638,15 @@ function Theme.icon(id)
     return ICONS[id]
 end
 
--- ── The theme broadcast (A8-17) ─────────────────────────────────────────────
+-- ── The theme broadcast ─────────────────────────────────────────────────────
 --
--- ONE CALL, EVERY MOUNTED WIDGET. The Settings section persists a scale, a density
--- or a colour-vision choice and then broadcasts it; every widget that renders one
--- of those registered itself here when it was built, and repaints itself on the
--- broadcast rather than at the next /reload. Three kinds:
---
---   "scale"    fonts are re-dressed through Theme.Reapply (the legibility floor
---              may have moved a step), then every listener hears it;
---   "density"  lists that follow the player's density re-read it and re-pool;
+-- ONE CALL, EVERY MOUNTED WIDGET: the Settings section persists a choice and broadcasts it,
+-- and every widget that registered here repaints without a /reload:
+--   "scale"    fonts are re-dressed through Theme.Reapply, then every listener hears it;
+--   "density"  lists following the player's density re-read it and re-pool;
 --   "colour"   badges, state views and action bars repaint their state hues.
---
--- A nil kind is all three. Listeners are held WEAKLY: a frame the addon dropped is
--- no reason to keep a broadcast target alive. A listener that raises costs its own
--- repaint and nobody else's.
+-- A nil kind is all three. Listeners are held WEAKLY; one that raises costs only its own
+-- repaint.
 local themeListeners = setmetatable({}, { __mode = "k" })
 
 local THEME_KINDS = { scale = "scale", density = "density", colour = "colour",

@@ -1,26 +1,10 @@
--- PasteImport.lua — the desktop app's prices pasted into the game (lane C of
--- docs/superpowers/specs/2026-10-14-live-lanes.md, § 4).
---
--- The desktop app's install card copies, for one WoW folder, every PRICES chunk it
--- would write into AppData.lua right now (the same carry rules and windows), each
--- encoded with pack v1 (Pack.lua, kind 1), as one `BBB1!` + base64 string on the
--- clipboard. `/bbb paste` opens a small window with a box to paste it into and an
--- Import press; Import decodes it under pcall, refuses anything Pack refuses
--- (`PASTE_REFUSED`), any scan record (`PASTE_WRONG_KIND`: this lane carries
--- delivered chunks only, and the peer lane is where a scan travels) and any record whose
--- token is not the one this install's own AppData.lua carries (`PASTE_WRONG_INSTALL`:
--- the string was copied by another install of the desktop app, or no desktop app writes
--- this one), and hands each chunk to Bridge.lua's `AdmitPriceTable`, which holds it to
--- the window a file chunk is read under, to the running client's game version and to a
--- delivery stamp the clock could have produced, and settles this realm's chunk. Then
--- `LiveResettle` releases the rest and tells the price surfaces, so the tooltip draws it
--- at once. The success line counts only what became this realm's prices; a paste that
--- held none says so (`PASTE_IMPORTED_NONE_HERE`).
---
--- No plan, no policy and no scan crosses this lane, and nothing here reads a price:
--- the figures reach the screen only through the accessors every other source uses,
--- under the same kill switch. Pack's own bounds are the parse budget; the box takes at
--- most PASTE_MAX_BYTES.
+-- PasteImport.lua — lane C of the live lanes (docs/addon-design.md decision 24):
+-- `/bbb paste` takes the desktop app's `BBB1!` string (pack v1 kind 1 PRICES chunks),
+-- decodes it under pcall, admits each chunk through Bridge's AdmitPriceTable under the
+-- file path's own rules, then resettles prices.
+-- Invariants: a scan record (PASTE_WRONG_KIND) and a record whose token is not this
+-- install's APP_INFO.pasteToken (PASTE_WRONG_INSTALL) are refused; no plan, policy or scan
+-- crosses this lane, and nothing here reads a price. The box takes at most PASTE_MAX_BYTES.
 local _, BBB = ...
 
 BBB.PASTE_MAX_BYTES = 2 * 1024 * 1024
@@ -331,5 +315,3 @@ function BBB:OpenPasteImport()
     if frame.box then call(frame.box, "SetFocus") end
     return true
 end
-
-function BBB:PasteImportFrame() return paste.frame end

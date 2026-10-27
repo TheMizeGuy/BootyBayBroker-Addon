@@ -1,42 +1,16 @@
 <!--
   Bindings.xml — the addon's one user-assignable key binding.
 
-  SHIPPED AT THE ADDON ROOT AND LISTED IN NO TOC, and that is the load-bearing
-  part. The client loads Bindings.xml automatically from an addon's folder; listing
-  it in a .toc re-loads the XML and RE-DECLARES every <Binding>, which shows up in
-  a live client as a duplicated row in Game Menu -> Key Bindings and nowhere else.
-  No harness can catch it: addon/tests/mock_wow.lua filters TOC entries to
-  `%.lua$`, and scripts/tests/verify-toc-manifests.test.mjs enforces full sequence
-  equality over the source list, so a TOC entry here would have frozen the wrong
-  contract into a six-flavor merge gate. The ONLY registries that cover this file
-  are scripts/package-addon-release.sh's `allowed_root` and `mandatory`, and THIS
-  file's row in each of them is asserted by addon/tests/test_ui_theme.lua's
-  the_packager_carries_the_ui_directory_and_the_bindings_file — so a later reviewer
-  does not "fix" the omission. Two suites read those same two arrays and they ask
-  different questions: test_ui_theme.lua asserts the membership above, while
-  addon/tests/test_toc.lua PARSES both arrays to cross-check them against the
-  shipped Lua source list, which is the claim the script's own comments beside the
-  arrays make and the reason they stay free of parentheses.
+  Lives at the addon root and is listed in NO TOC: the client loads it automatically,
+  and a TOC entry would re-declare the binding (a duplicated Key Bindings row).
+  scripts/package-addon-release.sh's `mandatory` list is its only registry, and
+  test_toc.lua asserts no manifest lists it.
 
-  NO KEY IS ASSIGNED FROM CODE. The binding is DECLARED here and the player picks
-  the key in Blizzard's own Key Bindings UI; an addon that binds keys for the
-  player takes a decision that is not its to take, and a source guard in
-  addon/tests/test_ui_theme.lua —
-  the_bindings_file_declares_one_binding_against_one_published_global — keeps that
-  call out of this file.
-
-  BINDING_HEADER_BOOTYBAYBROKER and BINDING_NAME_BBB_TOGGLE_WINDOW are the two
-  strings the client reads for this file, and they are assigned as GLOBALS in
-  addon/Locales/enUS.lua rather than as L[...] entries: the client reads them off
-  _G, and nothing in the addon reads them, so an L entry would be an orphan key
-  that a translator is asked to translate for a surface that never shows it.
-
-  The body runs from a real key press, which is a hardware event. Irrelevant for a
-  window toggle, and stated because it is the property the action surfaces later
-  depend on. It is guarded because Bindings.xml is loaded by the client whether or
-  not the addon's Lua reached its own publication: BBB_ToggleWindow is published at
-  file scope by UI/Window.lua, and a build whose libraries are missing never gets
-  there.
+  No key is assigned from code: the player picks it in Blizzard's Key Bindings UI.
+  BINDING_HEADER_BOOTYBAYBROKER and BINDING_NAME_BBB_TOGGLE_WINDOW are GLOBALS in
+  addon/Locales/enUS.lua, since the client reads them off _G. The body is guarded
+  because the client loads this file even when the addon's Lua never published
+  BBB_ToggleWindow (UI/Window.lua).
 -->
 <Bindings>
   <Binding name="BBB_TOGGLE_WINDOW" header="BOOTYBAYBROKER" category="BINDING_CATEGORY_ADDONS">

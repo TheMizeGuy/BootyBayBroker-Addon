@@ -11,48 +11,28 @@
 --       localGoldCaptureEnabled=false, collectionGeneration=nil,
 --       policySequence=1001}]])
 --
--- APP_INFO — the collection/consent policy and generation — is always present.
--- The PRICES chunks the bridge also accepts belong to in-game price delivery, on
--- one of its three lanes: a Classic realm's window is EARNED by a scan the ingest
--- service accepted, Retail — which is never crowdsourced — is DELIVERED one hourly
--- under a TTL the server stamps, without earning anything, and WoW Forever is
--- delivered CONTINUOUSLY with no expiry at all. The app writes one chunk per realm it
--- has prices for. A Classic or Retail chunk is stamped with its window's expiry,
--- which the addon re-checks on every hover without telling those two lanes apart; a
--- Forever chunk carries `deliveryMode = "continuous"` and no `expiresAt`, and the
--- addon admits it only on a live Forever client:
+-- APP_INFO, the collection/consent policy and generation, is always present. PRICES
+-- chunks, one per realm with prices, are in-game price delivery: a Classic window is
+-- EARNED by an accepted scan, Retail is delivered hourly under a server-stamped TTL,
+-- and both carry an `expiresAt` the addon re-checks on every hover; a WoW Forever chunk
+-- carries `deliveryMode = "continuous"` and no `expiresAt`, admitted only on a live
+-- Forever client:
 --   BBB:LoadData("PRICES", "US/Atiesh-Alliance",
 --       [[return {downloadTime=0, expiresAt=0, fields={"itemId","minBuyout","marketValue","numAuctions","historical"}, data={}}]])
 --
--- This placeholder OMITS every policy key on purpose. Core:ApplyCollectionPolicy
--- reads an explicit `false` as a consent REVOCATION and deletes the matching local
--- tables, while a missing field only withholds new collection and preserves what is
--- already stored. Writing explicit falses here would make the packaged file
--- byte-indistinguishable from the helper's revocation message — so an addon manager
--- that clobbers AppData.lua (the hazard named above) would silently destroy every
--- unsynced scan, BMAH snapshot and character record on the next login. Collection
--- still fails closed without them: every consent predicate in Bridge.lua requires an
--- explicit `true` AND a positive collectionGeneration. This packaged placeholder
--- also omits `policySequence`: only the desktop helper may advance the persistent
--- rollback floor.
+-- This placeholder OMITS every policy key on purpose: Core:ApplyCollectionPolicy reads
+-- an explicit `false` as a REVOCATION and deletes local tables, so a packaged file with
+-- falses would make an addon manager's clobber destroy every unsynced capture. A missing
+-- key only withholds collection (every consent predicate needs an explicit `true` and
+-- a positive collectionGeneration). It also omits `policySequence` (only the helper
+-- advances the rollback floor) and `appVersion`/`lastSync` (on an unwritten install
+-- this table IS APP_INFO, and a version here read as "desktop app v0.1.0").
 --
--- And it names NO `appVersion` or `lastSync`. On an install the helper has never
--- written, this unsequenced table IS the addon's APP_INFO, so a version here was
--- rendered by the Dashboard and the auction panel as "desktop app v0.1.0" — the app
--- talking to this install — while every consent surface said it had not written
--- yet. The helper tells its own file from this one by policy keys, not by version.
---
--- THIS PLACEHOLDER IS ALSO WHAT A HAND-INSTALLED COPY SHIPS: the signed ZIP the website
--- offers for download carries this exact file. On an install no helper has ever written
--- to (no policy here AND no `appDataPolicySequenceFloor` in the SavedVariables), the
--- addon runs STANDALONE on it (Bridge.lua `IsStandalone`): it scans for the player's
--- own prices, keeps them in a table the helper never reads, and shares nothing.
---
--- NEVER REPLACE THE DESKTOP APP'S COPY BY HAND. Extracting the ZIP over a folder the
--- app manages puts this placeholder over the file the app wrote; the floor its first
--- policy persisted is still on disk, so the placeholder is refused as unsequenced and
--- every lane stays shut — delivered prices and plans included — until the app's next
--- sync rewrites the file and the player /reloads. That install is not standalone.
+-- The signed ZIP the website offers ships this exact file. On an install no helper has
+-- ever written to (no policy here AND no `appDataPolicySequenceFloor`), the addon runs
+-- STANDALONE (Bridge.lua IsStandalone). Extracting the ZIP over a helper-managed folder
+-- is NOT standalone: the persisted floor refuses this placeholder as unsequenced, and
+-- every lane stays shut until the app's next sync and a /reload.
 
 local _, BBB = ...
 if not BBB or not BBB.LoadData then return end

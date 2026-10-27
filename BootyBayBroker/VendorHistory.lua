@@ -1,82 +1,14 @@
--- VendorHistory.lua — what this character sold to merchants: every sale, what it
--- fetched, when and where, and what the same items would fetch on the auction house
--- NOW. Owner, 2026-09-25: "the vendor menu doesnt keep a history of items vendored
--- and thats supposed to be the entire point of it its not a task list". This file is
--- that history: the capture, the store, the reads, the Vendor section's History tab,
--- the merchant's companion dock and the warning before (and after) something worth
--- far more on the auction house goes to a vendor.
---
--- ── WHAT IT NEVER DOES ──────────────────────────────────────────────────────
---
--- It never sells, never buys back and never calls the merchant's bulk junk sale: the
--- player sells in Blizzard's own window and buys back on Blizzard's own Buyback tab,
--- and this file only READS what happened. No hook, no protected call, no container
--- write; tests/test_source_guards_logistics.lua bans the sell and buyback tokens here
--- as it does in every logistics file.
---
--- ── HOW A SALE IS SEEN ──────────────────────────────────────────────────────
---
--- Nothing in the client says "the player sold X". A sale is inferred one merchant
--- VISIT at a time, from three readings the client does give:
---
---   * the BUYBACK LIST — Blizzard's own record of this session's last twelve sales,
---     each with the price the merchant paid and the stack's quantity. A new entry
---     prices a sale by Blizzard's own figure. This is the primary evidence, and never
---     the only one: an entry is recorded only once this visit saw its stack leave the
---     bags (it waits for the drop, and is unconfirmed at the close without one), so a
---     list the client reorders or refills in place cannot record an older sale again.
---   * the CARRIED BAGS, by item and variant — a stack that left explains a buyback
---     entry, and names the item where the client gives the entry only a name.
---   * the MONEY — the only evidence left for a sale the buyback list cannot show
---     (more than twelve sold at once, or a client without the buyback getters): a
---     drop from the bags counts as a sale only when the money gained is EXACTLY what
---     a vendor pays for it. Anything else that left the bags — food eaten, an item
---     destroyed, a quest turned in, a sale mixed with a repair — is not recorded, and
---     is counted as unconfirmed for the visit rather than guessed at. A sale is never
---     recorded at zero.
---
--- A visit opens at MERCHANT_SHOW with the three readings as its baseline and settles
--- on MERCHANT_UPDATE, BAG_UPDATE_DELAYED and PLAYER_MONEY, on a private unnamed frame
--- (AceEvent keeps one callback per event per addon, and Gold.lua, Bags.lua and the
--- location sweep already hold those). A buyback — an entry leaving the list — marks
--- the matching sale "bought back" rather than deleting it. Everything is local: the
--- history is never uploaded, and it books no ledger row, so the ledger and dashboard
--- totals are exactly what they were.
---
--- ── THE STORES ──────────────────────────────────────────────────────────────
---
--- Both in the per-character file (`BootyBayBrokerCharDB`), billed in Collectors.lua's
--- LOCAL-FIRST block, never read by the helper:
---
---   vendorHistory = { v = 1, nextVisit = <n>, refused = <n>, names = { ... },
---       merchants = { ... }, rows = { "<at>,<itemId>,<variant>,<qty>,<unit>,<total>,
---       <quality>,<flags>,<visit>,<merchantIdx>,<nameIdx>", ... } }
---     PLAYER HISTORY, never evicted: at most BBB.VENDOR_HISTORY_MAX rows; item names
---     interned at most BBB.VENDOR_HISTORY_MAX_NAMES (64 bytes each) and merchants at
---     most BBB.VENDOR_HISTORY_MAX_MERCHANTS (48 bytes each). At the cap a new sale is
---     NOT recorded, `refused` counts how many were not, and the view says so in a
---     sentence. The player makes room by clearing the sales older than a range, or
---     all of them (`BBB:VendorHistoryClear`), never the addon on its own. `flags`: 1
---     the stack was bound, 2 bought back, 4 priced from the item's own vendor value
---     (the money path) rather than from the buyback list.
---   vendorPrices = { v = 1, prices = { [<itemId>] = "<copper>:<at>" } }
---     RE-CREATABLE: what a merchant charges for one of an item it sells, at most
---     BBB.VENDOR_PRICES_MAX items, captured whenever a merchant's list is read and
---     the oldest dropped first. Crafting reads it (`BBB:VendorPriceFor`).
---
--- No market price is ever saved: the auction-house column is read at display time.
---
--- ── THE PRICE FENCE ─────────────────────────────────────────────────────────
---
--- tests/support/price_fence.lua allows THIS file to read prices at the QUOTE tier,
--- and only for items the player's own history or bags hold — never an item looked up
--- by name. Every figure goes through `BBB:ItemUnitValue` (the owner's value rule: the
--- cheapest current min buyout, else the market value), names its source and age with
--- `BBB:PriceAgeText`, and vanishes when the window closes (`UI.ArmPriceRetraction`) or
--- the kill switch is off. The vendor figures are the player's own money and always
--- show. VendorAdapter.lua, Logistics.lua and UI/ViewLedger.lua stay off the list.
+-- VendorHistory.lua — what this character sold to merchants (every sale, what it fetched,
+-- when and where, and what it would fetch on the auction house now): the capture, the
+-- stores, the reads, the Vendor section's History tab, the merchant dock, and the warning
+-- before (and after) something worth far more at auction goes to a vendor.
+-- It only reads: it never sells, buys back or calls the bulk junk sale (the logistics
+-- source guards ban those tokens here). A sale is inferred per merchant visit from the
+-- buyback list, the carried bags and the money, and is never recorded at zero or guessed.
+-- `vendorHistory` (BootyBayBrokerCharDB) is player history, never evicted: at the cap a
+-- sale is refused and counted. Local only; it books no ledger row and is never uploaded.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -105,8 +37,6 @@ local MAX_MERCHANT_ROWS = 512
 -- auction house, AND at least one gold more for the stack.
 local WARN_RATIO = 5
 local WARN_MIN_GAIN = 10000
-BBB.VENDOR_WARN_RATIO = WARN_RATIO
-BBB.VENDOR_WARN_MIN_GAIN = WARN_MIN_GAIN
 
 local FLAG_BOUND, FLAG_BOUGHT_BACK, FLAG_ITEM_VALUE = 1, 2, 4
 
@@ -197,9 +127,9 @@ local function itemFacts(itemId)
     return readable(name), tonumber(quality), tonumber(sellPrice)
 end
 
---- What a vendor pays for one of `itemId` on this client (the item data's own
---- figure), or nil where the client has not cached it. 0 means it cannot be sold.
-function BBB:VendorSellValue(itemId)
+-- What a vendor pays for one of `itemId` on this client (the item data's own figure), or
+-- nil where the client has not cached it. 0 means it cannot be sold.
+local function sellValue(itemId)
     local _, _, sellPrice = itemFacts(tonumber(itemId))
     if sellPrice == nil or sellPrice ~= sellPrice or sellPrice < 0 then return nil end
     return math.floor(sellPrice)
@@ -254,14 +184,9 @@ local function intern(list, cap, text, bytes)
     return #list
 end
 
--- One persisted whole-number cell. `%.0f`, NEVER `%d` (issue #484, Ledger.lua's
--- `token` and Scanner.lua's packed writer give the same rule): PUC 5.1's `%d` casts
--- through a C `long`, 32 bits on Windows WoW, and wraps past 2^31, so a sale of
--- 214,748g or more, or a merchant price past it (Retail's 5,000,000g Brutosaur), was
--- written negative and fell out of every read below. `%.0f` spells an integral
--- number exactly to 2^53 on every build, and reads back through the same
--- `tonumber` and `%d+` patterns a `%d` cell always did. Zero is spelled by hand: a -0
--- would come out "-0", which the price pattern does not read.
+-- One persisted whole-number cell, `%.0f` never `%d`: PUC 5.1's `%d` casts through a
+-- 32-bit C long on Windows WoW and wraps past 2^31 (a 214,748g sale). Zero is spelled by
+-- hand, since `%.0f` writes -0 as "-0", which the price pattern does not read.
 local function cell(value)
     if value == 0 then return "0" end
     return ("%.0f"):format(value)
@@ -308,9 +233,9 @@ end
 
 local listeners = {}
 
---- A surface asks to be told when the history or the visit changes. `fn` is called
---- with no arguments; a raise costs that listener, never the capture.
-function BBB:VendorHistoryListen(fn)
+-- A surface asks to be told when the history or the visit changes. `fn` is called with
+-- no arguments; a raise costs that listener, never the capture.
+local function listen(fn)
     if callable(fn) then listeners[#listeners + 1] = fn end
 end
 
@@ -418,83 +343,41 @@ end
 
 -- ── The client reads a visit is built from ──────────────────────────────────
 
-local function containerApi()
-    local ns = _G.C_Container
-    if type(ns) == "table" and callable(ns.GetContainerNumSlots)
-        and callable(ns.GetContainerItemInfo) then
-        return { slots = ns.GetContainerNumSlots, info = ns.GetContainerItemInfo, struct = true }
-    end
-    if callable(_G.GetContainerNumSlots) and callable(_G.GetContainerItemInfo) then
-        return { slots = _G.GetContainerNumSlots, info = _G.GetContainerItemInfo, struct = false }
-    end
-    return nil
-end
-
-local function carriedBags()
-    local containers = BBB.Containers
-    local bags = { 0 }
-    local count = containers.bagSlotCount(_G.NUM_BAG_SLOTS) or 4
-    for i = 1, count do bags[#bags + 1] = i end
-    if containers.hasReagentBag() then
-        local enum = _G.Enum
-        local bagIndex = type(enum) == "table" and enum.BagIndex or nil
-        local published = type(bagIndex) == "table"
-            and containers.containerIndex(bagIndex.ReagentBag) or nil
-        bags[#bags + 1] = published or (count + 1)
-    end
-    return bags
-end
-
-local function slotCount(api, bag)
-    local ok, n = guarded(api.slots, bag)
-    n = ok and tonumber(n) or 0
-    if not n or n ~= n or n < 0 or n > MAX_SLOTS then return 0 end
-    return math.floor(n)
-end
-
--- One carried slot: its item, variant, count, name (from the link), quality, and
--- whether it is bound or has no value. nil for an empty or unreadable slot.
-local function readSlot(api, bag, slot)
-    local count, link, quality, bound, noValue, itemId
-    if api.struct then
-        local ok, info = pcall(api.info, bag, slot)
-        if not ok or type(info) ~= "table" then return nil end
-        count, link, quality = info.stackCount, info.hyperlink, info.quality
-        bound, noValue, itemId = info.isBound, info.hasNoValue, info.itemID
-    else
-        local ok, texture, itemCount, _, q, _, _, hyperlink, _, nv, id, isBound =
-            pcall(api.info, bag, slot)
-        if not ok or texture == nil then return nil end
-        count, link, quality, noValue, itemId, bound = itemCount, hyperlink, q, nv, id, isBound
-    end
-    link = readable(link)
-    local id, variant, representable = BBB.Containers.ParseItemLink(link)
-    id = id or tonumber(itemId)
-    if id == nil then return nil end
+-- One carried slot as the history keeps it, from Containers.readSlot's record: its
+-- item (the link's id, else the client's), the variant (0 for none), count, name,
+-- quality, and whether it is bound or has no value (only a positive answer counts).
+-- nil for an empty or unreadable slot. Unlike the logistics key, `key` here falls back
+-- to the base id: the history records what was sold, not which stack to touch.
+local function historySlot(slotRead)
+    if slotRead == nil or slotRead.itemId == nil then return nil end
+    local id = slotRead.itemId
     local key = "i:" .. id
-    if variant and representable then key = key .. ":" .. variant end
+    if slotRead.variant then key = key .. ":" .. slotRead.variant end
     -- The client's own cached name first, for the history to show, and the link's
     -- bracketed text beside it: a buyback entry that carries only a name is matched
     -- against either.
+    local link = slotRead.link
     local linkName = link and link:match("|h%[(.-)%]|h") or nil
     return {
-        id = id, variant = (representable and variant) or 0, key = key,
-        count = math.max(0, math.floor(tonumber(count) or 0)),
+        id = id, variant = slotRead.variant or 0, key = key,
+        count = slotRead.count,
         name = itemFacts(id) or linkName, linkName = linkName,
-        quality = tonumber(quality), bound = bound == true, noValue = noValue == true,
-        bag = bag, slot = slot,
+        quality = slotRead.quality, bound = slotRead.bound == true,
+        noValue = slotRead.noValue == true,
+        bag = slotRead.bag, slot = slotRead.slot,
     }
 end
 
 -- The carried bags, one walk: per key the total and the facts a sale is recorded
 -- with, and a name -> key index for a buyback entry that carries only a name.
 local function snapshotBags()
-    local api = containerApi()
+    local api = BBB.Containers.readApi()
     local out = { byKey = {}, byName = {} }
     if api == nil then return out end
-    for _, bag in ipairs(carriedBags()) do
-        for slot = 1, slotCount(api, bag) do
-            local record = readSlot(api, bag, slot)
+    local scratch = {}
+    for _, bag in ipairs(BBB.Containers.carriedBags()) do
+        for slot = 1, BBB.Containers.slotCountOf(api, bag, MAX_SLOTS) do
+            local record = historySlot(BBB.Containers.readSlot(api, bag, slot, scratch))
             if record ~= nil then
                 local held = out.byKey[record.key]
                 if held == nil then
@@ -549,18 +432,10 @@ local function sameEntry(a, b)
     return a.name == b.name
 end
 
--- What changed in the buyback list: the entries added (sales) and removed (buybacks),
--- or nil where the change cannot be read with confidence — then nothing is recorded
--- from it and the baseline simply moves on.
---
--- The list is Blizzard's FIFO: a sale appends, and at twelve the oldest scrolls off
--- the front. A buyback removes one entry from anywhere.
---
--- A full list in which NOTHING of the last reading survives in place is not read as
--- twelve new sales: that match is trivially true of any two lists, so it is the least
--- confident reading there is (a client that replaces a slot in place, rather than
--- shifting, would produce exactly that). It answers nil, and whatever left the bags
--- is proved by the money at the visit's close instead.
+-- What changed in the buyback list (Blizzard's twelve-entry FIFO): the entries added
+-- (sales) and removed (buybacks), or nil where it cannot be read with confidence. A full
+-- list with nothing of the last reading surviving in place is not twelve new sales (a
+-- client that replaces a slot in place looks exactly so); the money settles it instead.
 local function diffBuyback(prev, cur)
     local n, m = #prev, #cur
     if m == n - 1 then
@@ -659,11 +534,9 @@ local function writeRow(self, sale)
     return #store.rows
 end
 
--- One proved sale. The visit's own bookkeeping and the warning come first and never
--- hang on the store: a history at its cap still warns about a sale worth far more on
--- the auction house, and the merchant dock still says what this visit sold — and that
--- the history could not keep it. Answers the row's index, or nil where the store
--- refused it.
+-- One proved sale. The visit's bookkeeping and the warning never hang on the store, so a
+-- full history still warns and the dock still says what this visit sold. Answers the
+-- row's index, or nil where the store refused it.
 local function recordSale(self, sale)
     if BBB.VENDOR_HISTORY_ENABLED == false then return nil end
     local index, why = writeRow(self, sale)
@@ -683,8 +556,7 @@ local function recordSale(self, sale)
             sale.total) or nil
         if warning ~= nil then
             warning.name = sale.name
-            -- The sale it is about, so a buyback of that sale takes the warning with
-            -- it (round-1 hunt LOGI-06).
+            -- The sale it is about, so a buyback of that sale takes the warning with it.
             warning.sale = made
             visit.warnings[#visit.warnings + 1] = warning
             if callable(self.Print) then
@@ -746,9 +618,8 @@ local function flagBoughtBack(store, index)
     store.rows[index] = packRow(row)
     if visit ~= nil then
         visit.boughtBack = visit.boughtBack + 1
-        -- This visit's own sale of that row stops counting as sold, and its warning
-        -- stops asking the player to buy back what they just did (round-1 hunt
-        -- LOGI-06).
+        -- This visit's own sale of that row stops counting as sold, and its warning stops
+        -- asking for a buyback that already happened.
         for _, sale in ipairs(visit.sales) do
             if sale.index == index then sale.boughtBack = true end
         end
@@ -845,12 +716,9 @@ local function keyForEntry(entry)
     return visit.byName[entry.name]
 end
 
--- One buyback entry, taken as a sale ONLY with the proof: this visit saw its stack
--- leave the bags. Answers true where the entry is settled (recorded, or refused for
--- good), false where its drop has not been seen yet — the entry is then held and
--- tried again at the next reading, and at the visit's close it is unconfirmed rather
--- than recorded. An entry the client can reorder or replace is never, on its own, a
--- sale.
+-- One buyback entry, taken as a sale only with the proof that this visit saw its stack
+-- leave the bags. Answers true where settled, false where the drop is not seen yet (held,
+-- and unconfirmed at the visit's close): a reorderable entry alone is never a sale.
 local function takeEntry(self, entry)
     local key = keyForEntry(entry)
     local pending = key and visit.pending[key] or 0
@@ -886,7 +754,7 @@ local function reconcile(self, final)
         if qty > 0 then
             pendingQty = pendingQty + qty
             local held = visit.seen[key]
-            local unit = held and held.id and self:VendorSellValue(held.id) or nil
+            local unit = held and held.id and sellValue(held.id) or nil
             if unit == nil or unit <= 0 or (held and held.noValue) then
                 priced = false
             else
@@ -902,7 +770,7 @@ local function reconcile(self, final)
         for key, qty in pairs(visit.pending) do
             if qty > 0 then
                 local held = visit.seen[key]
-                local unit = self:VendorSellValue(held.id)
+                local unit = sellValue(held.id)
                 recordSale(self, { itemId = held.id, variant = held.variant, qty = qty,
                     total = unit * qty, quality = held.quality, bound = held.bound,
                     name = held.name, byItemValue = true })
@@ -1030,16 +898,10 @@ local function closeVisit(self)
 end
 
 -- ── The warning before a sale ───────────────────────────────────────────────
---
--- The owner asked for "a warning before vendoring something worth 5x more", and the
--- merchant dock that lists those stacks ships closed on the legacy house. So the
--- warning is said in chat as well, whatever the dock shows: at the merchant's opening,
--- one line per carried stack worth five times its vendor price on the auction house
--- (the largest gains first, at most BEFORE_LINES, then one line counting the rest),
--- and afterwards only for an item that comes into the bags while the merchant is
--- open. Each item is valued once per merchant visit, so selling does not re-read every
--- price in the bags. The history's own switch does not silence it: it is a warning,
--- not a record.
+-- Said in chat as well as on the dock (which ships closed on the legacy house): at the
+-- merchant's opening, one line per carried stack worth five times its vendor price at
+-- auction (largest first, at most BEFORE_LINES), then only for items arriving while it
+-- is open. Each item is valued once per visit; the history's switch does not silence it.
 local BEFORE_LINES = 3
 local looked = nil      -- the items valued at the merchant open now, or nil
 local worthMore         -- assigned with the reads below
@@ -1108,11 +970,9 @@ local function itemNameFor(store, row)
     return name
 end
 
---- The recorded sales, NEWEST FIRST, as fresh tables: `index`, `at`, `itemId`,
---- `itemKey`, `variant`, `qty`, `unitCopper`, `totalCopper`, `quality`, `bound`,
---- `boughtBack`, `byItemValue`, `visit`, `merchant` (text or nil), `name` (or nil
---- while the client has not cached the item). `filter`: `since` (epoch seconds) and
---- `itemId`.
+--- The recorded sales, newest first, as fresh tables (`index`, `at`, `itemId`, `itemKey`,
+--- `variant`, `qty`, `unitCopper`, `totalCopper`, `quality`, `bound`, `boughtBack`,
+--- `byItemValue`, `visit`, `merchant`, `name`). `filter`: `since` and `itemId`.
 function BBB:VendorHistoryRows(filter)
     local out = {}
     local store = historyStore(false)
@@ -1181,11 +1041,9 @@ function BBB:VendorHistoryClearCount(before)
     return count
 end
 
--- This session's bookkeeping, pointed at the rows' new places after a clear:
--- `moved[old]` is a kept row's new index, and a row with no entry is gone. A session
--- sale whose row went has nothing left to mark bought back, so it leaves the session;
--- the visit's copy keeps the sale and loses the index, as one the history no longer
--- holds. The open visit's merchant is interned again, so its next sale names it.
+-- This session's bookkeeping, pointed at the rows' new places after a clear (`moved[old]`
+-- is a kept row's new index). A session sale whose row went leaves the session; the
+-- visit's copy keeps the sale without an index. The open visit's merchant is re-interned.
 local function afterClear(store, moved)
     local kept = {}
     for _, sale in ipairs(session) do
@@ -1207,12 +1065,9 @@ local function afterClear(store, moved)
     end
 end
 
---- Forget recorded sales on this character: the ones sold before `before` (epoch
---- seconds), keeping every later one, or all of them for nil. The player's own press,
---- behind a confirmation; the merchant prices and the ledger are untouched. A full
---- history records again once this makes room, so the count of sales it could not
---- keep is spent. Answers true and how many were forgotten, or false where there is
---- no history to clear.
+--- Forget recorded sales on this character sold before `before` (epoch seconds), or all
+--- for nil: the player's own confirmed press. Merchant prices and the ledger are
+--- untouched, and the refused-sales count is spent. Answers true and the count, or false.
 function BBB:VendorHistoryClear(before)
     local db = charDb(false)
     if db == nil or type(db.vendorHistory) ~= "table" then return false end
@@ -1263,14 +1118,10 @@ function BBB:VendorHistoryClear(before)
     return true, removed
 end
 
---- The visit in progress, or the last one this session: `open`, `merchant`, `sales`
---- (this visit's proved sales, oldest first; `index` is nil on one the history could
---- not keep, `boughtBack` true on one the player bought back), `proceeds` (every
---- sale's, bought back or not), `boughtBack`, `unconfirmed` (units that left the bags
---- and could not be proved sold), `unrecorded` (proved sales a full history refused)
---- and `warnings` (as they stood at each sale, the bought-back sales' left out: a
---- surface re-values them before showing any). nil before the first merchant this
---- session.
+--- The visit in progress, or this session's last: `open`, `merchant`, `sales` (oldest
+--- first; `index` nil where the history could not keep one), `proceeds`, `boughtBack`,
+--- `unconfirmed` (units not proved sold), `unrecorded` (proved sales a full history
+--- refused) and `warnings` (as at each sale; re-value before showing). nil before any.
 function BBB:VendorVisit()
     if visit == nil then return nil end
     local sales = {}
@@ -1306,11 +1157,10 @@ local function figureAge(self, quote, basis)
     return nil
 end
 
---- What `qty` of `itemId` would fetch on the auction house now, through the owner's
---- value rule: `total, unit, basis, quote`, or nil where no source prices it (and
---- nil everything where no price source is open at all). A figure whose source and
---- age cannot be stated is no figure: it answers nil like an unpriced item.
-function BBB:VendorAuctionValue(itemId, qty)
+-- What `qty` of `itemId` would fetch at auction now through `BBB:ItemUnitValue`:
+-- `total, unit, basis, quote`, or nil where nothing prices it or its source and age
+-- cannot be stated.
+local function auctionValue(self, itemId, qty)
     if not callable(self.ItemUnitValue) then return nil end
     local unit, basis, quote = self:ItemUnitValue(itemId)
     if unit == nil or figureAge(self, quote, basis) == nil then return nil, nil, nil, quote end
@@ -1326,12 +1176,12 @@ function BBB:VendorSaleWarning(itemId, qty, vendorTotal)
     qty = math.max(1, math.floor(tonumber(qty) or 1))
     if id == nil then return nil end
     if vendorTotal == nil then
-        local unit = self:VendorSellValue(id)
+        local unit = sellValue(id)
         vendorTotal = unit and unit * qty or nil
     end
     vendorTotal = tonumber(vendorTotal)
     if vendorTotal == nil or vendorTotal <= 0 then return nil end
-    local total, unit, basis, quote = self:VendorAuctionValue(id, qty)
+    local total, unit, basis, quote = auctionValue(self, id, qty)
     if total == nil then return nil end
     if total >= WARN_RATIO * vendorTotal and total - vendorTotal >= WARN_MIN_GAIN then
         return { itemId = id, qty = qty, auctionTotal = total, vendorTotal = vendorTotal,
@@ -1341,9 +1191,9 @@ function BBB:VendorSaleWarning(itemId, qty, vendorTotal)
 end
 
 -- The carried stacks worth warning about, largest gain first, at most `limit` (all
--- of them for nil). `looked`, where given, is the set of items already valued this
+-- of them for nil). `seen`, where given, is the set of items already valued this
 -- merchant visit: those are skipped, and every item valued here joins it.
-worthMore = function(self, limit, looked)
+worthMore = function(self, limit, seen)
     local out = {}
     local bags = snapshotBags()
     local byId = {}
@@ -1351,7 +1201,7 @@ worthMore = function(self, limit, looked)
         -- Stack by stack: one bound stack of an item says nothing about the others.
         for _, slot in ipairs(held.slots) do
             if not slot.bound and not slot.noValue
-                and not (looked and looked[held.id]) then
+                and not (seen and seen[held.id]) then
                 local entry = byId[held.id]
                 if entry == nil then
                     entry = { itemId = held.id, qty = 0, name = held.name }
@@ -1362,7 +1212,7 @@ worthMore = function(self, limit, looked)
         end
     end
     for id, entry in pairs(byId) do
-        if looked then looked[id] = true end
+        if seen then seen[id] = true end
         local warning = self:VendorSaleWarning(id, entry.qty)
         if warning ~= nil then
             warning.name = entry.name or itemFacts(id)
@@ -1422,12 +1272,8 @@ end
 -- ════════════════════════════════════════════════════════════════════════════
 -- THE VIEW HALF — the History tab, and the merchant's companion dock
 -- ════════════════════════════════════════════════════════════════════════════
---
--- Logistics.lua hosts the Vendor section and its Task list tab; the History tab and
--- the merchant dock are built here, because they show auction values and this is the
--- file the price fence lets read them. The vendor figures are the player's own money
--- and always show; every auction figure names its source and age and is gone when
--- the price window closes or the kill switch is off.
+-- Built here because they show auction values and this is the file the price fence lets
+-- read them. Vendor figures are the player's own money and always show.
 
 local function call(object, method, ...)
     if type(object) ~= "table" or not callable(object[method]) then return nil end
@@ -1547,13 +1393,9 @@ local RANGES = {
     { id = "all", key = "VENDOR_RANGE_ALL", text = TEXT.rangeAll, seconds = nil },
 }
 
--- The time a sale is shown with: the player's own clock, its day in the player's own
--- language — the Dashboard's short date, each month a locale key holding the whole
--- date, day included — and the relative age where the client has no date formatter.
--- A bare "09-04" read as 9 April to every reader whose dates put the day first
--- (round-1 hunt LOCALE-07). The keys are the Dashboard's (UI/ViewDashboard.lua), and
--- each resolver carries its literal key and fallback, the shape the locale scanner
--- reads.
+-- The time a sale is shown with: the player's clock and its day in the player's language
+-- (the Dashboard's month keys, each holding the whole date), so "09-04" is never read as
+-- 9 April; the relative age where the client has no date formatter.
 local MONTH_DAY = {
     function(day) return BBB.FormatLabel("UI_DASH_DATE_JAN", "Jan %s", day) end,
     function(day) return BBB.FormatLabel("UI_DASH_DATE_FEB", "Feb %s", day) end,
@@ -1591,46 +1433,11 @@ local function whenText(self, at)
     return nil
 end
 
+-- The source-and-age words for the figures on screen, through Warehouse.lua's shared
+-- `BBB:FigureAgeSummary`; no words where it is absent.
 local function ageSummary(self, figures)
-    local groups, order = {}, {}
-    local firstStamp, single = nil, true
-    for _, figure in ipairs(figures or {}) do
-        local quote, market = figure.quote, figure.basis == "market"
-        local source = type(quote) == "table"
-            and (market and quote.marketSource or quote.source) or nil
-        if source ~= nil then
-            local kind = tostring(source) .. ((not market and quote.fromScan == true)
-                and ":scan" or "")
-            local asOf = tonumber(market and quote.marketAsOf or quote.asOf)
-            local stamp = kind .. "@" .. tostring(asOf)
-            if firstStamp == nil then
-                firstStamp = stamp
-            elseif stamp ~= firstStamp then
-                single = false
-            end
-            local group = groups[kind]
-            if group == nil then
-                groups[kind] = { figure = figure, asOf = asOf }
-                order[#order + 1] = kind
-            elseif asOf ~= nil and (group.asOf == nil or asOf < group.asOf) then
-                group.figure, group.asOf = figure, asOf
-            end
-        end
-    end
-    local parts, ticking = {}, false
-    for _, kind in ipairs(order) do
-        local figure = groups[kind].figure
-        if callable(self.PriceAgeText) then
-            local ok, text, tick = pcall(self.PriceAgeText, self, figure.quote,
-                figure.basis == "market" and "market" or nil)
-            if ok and type(text) == "string" and text ~= "" then
-                parts[#parts + 1] = text
-                if tick then ticking = true end
-            end
-        end
-    end
-    if #parts == 0 then return nil, false, single end
-    return table.concat(parts, "; "), ticking, single
+    if not callable(self.FigureAgeSummary) then return nil, false, true end
+    return self:FigureAgeSummary(figures)
 end
 
 -- Whether one figure's age counts seconds (a WoW Forever figure).
@@ -1641,25 +1448,11 @@ local function figureTicks(self, quote, basis)
     return ok and tick == true
 end
 
--- A counting age is said again once a second while its surface is on screen — the
--- tooltip's own updater, and UI.SourceAgeChip's. ONE chain per frame, latched by a
--- generation: a repaint starts a new chain and the old one dies at its next wake, a
--- hidden frame's chain simply ends, and the OnShow repaint starts the next. `paint`
--- re-says words from the figures already read (it answers whether any still counts);
--- it never acts, and no price is re-read to say them.
+-- A counting age re-said once a second while its surface shows, through Warehouse.lua's
+-- shared `BBB.TickFigureAges`.
 local function tickAges(frame, paint)
-    frame._ageGeneration = (frame._ageGeneration or 0) + 1
-    local generation = frame._ageGeneration
-    local after = BBB.ClientAfter
-    if not callable(after) then return false end
-    local function tick()
-        if frame._ageGeneration ~= generation then return end
-        local ok, shown = pcall(frame.IsVisible, frame)
-        if not (ok and shown) then return end
-        local fine, again = pcall(paint)
-        if fine and again then after(1, tick) end
-    end
-    return after(1, tick) and true or false
+    if not callable(BBB.TickFigureAges) then return false end
+    return BBB.TickFigureAges(frame, paint)
 end
 
 -- Hook a frame's script where the client can, and set it where it cannot.
@@ -1682,10 +1475,8 @@ local CLEAR_MIN_WIDTH = 150
 local CLEAR_MAX_WIDTH = 300
 local CLEAR_PAD = 12
 
--- A button caption that carries a count. UI.Button captions are locale keys, so the
--- key goes first (it makes the caption region, and the words are its translation),
--- then the counted words are written through the button's own SetText, the same sink
--- the key's Refresh writes through. The press is then sized to the words.
+-- A button caption that carries a count: the locale key first (it makes the caption
+-- region), then the counted words through the button's own SetText; sized to the words.
 local function countedCaption(button, key, fallback, text)
     if type(button) ~= "table" then return end
     call(button, "SetKey", key, fallback)
@@ -1711,12 +1502,9 @@ end
 
 -- ── The History list ────────────────────────────────────────────────────────
 
--- The words first and the figures last, so a left-aligned name never sits against a
--- right-aligned amount. The merchant cell names the merchant; where it stood is in
--- the sentence under the list, which has the room.
--- The widest date this client prints with its clock, measured rather than typed: a
--- fixed 84 units cut eight of nine dates at 1.4x text (flags-10). Every month's day
--- 28 at 23:59, the longest by character count in the language on screen.
+-- Words first and figures last, so a left-aligned name never sits against an amount.
+-- The widest date this client prints with its clock, measured (day 28 at 23:59 of every
+-- month in the language on screen) rather than typed, so 1.4x text does not cut it.
 local function widestWhen()
     local widest = ""
     for month = 1, #MONTH_DAY do
@@ -1731,9 +1519,7 @@ local HISTORY_COLUMNS = {
         sample = widestWhen, cell = "text", sortable = true },
     -- The item gives the date its room (its icon and hover name it).
     { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 96, sortable = true },
-    -- The merchant drops first as the window narrows, and the note that marks a sale
-    -- bought back outlives it (logistics-7): at 1.4x text the note dropped and a
-    -- bought-back sale read exactly like one that stands.
+    -- The merchant drops first as the window narrows; the bought-back note outlives it.
     { key = "merchant", titleKey = "VENDOR_COL_MERCHANT", titleFallback = "Merchant",
         width = 136, cell = "text", priority = 3, dropOrder = 1 },
     { key = "note", titleKey = "VENDOR_COL_NOTE", titleFallback = "Note", width = 64,
@@ -1772,48 +1558,20 @@ local function makeHistoryProvider()
         if cells.merchant then cells.merchant:SetUntrusted(cache:Get(id, "merchant")) end
         if cells.note then cells.note:SetUntrusted(cache:Get(id, "note")) end
     end
+    -- Every column sorts by the sale's own field, any column without one by the item's
+    -- name; none of them by a cached string.
+    local sortField = { when = "at", qty = "qty", sold = "totalCopper", auction = "auction" }
+    local function rowField(i, field) return provider.rows[i][field] end
+    local function sortValue(i, key) return rowField(i, sortField[key] or "name") end
     function provider:sort(key, dir)
-        local ascending = dir ~= "desc"
-        local rows = self.rows
-        table.sort(self.index, function(a, b)
-            local av, bv
-            if key == "when" then av, bv = rows[a].at, rows[b].at
-            elseif key == "qty" then av, bv = rows[a].qty, rows[b].qty
-            elseif key == "sold" then av, bv = rows[a].totalCopper, rows[b].totalCopper
-            elseif key == "auction" then av, bv = rows[a].auction, rows[b].auction
-            else av, bv = rows[a].name, rows[b].name end
-            if av == bv then return a < b end
-            if av == nil then return false end
-            if bv == nil then return true end
-            if ascending then return av < bv end
-            return av > bv
-        end)
-        return true
+        return self.cache:SortIndex(self.index, key, dir ~= "desc", sortValue)
     end
     -- Search narrows the player's OWN sales by name and merchant: it never looks an
     -- item up anywhere else.
+    local searchFields = { "name", "merchant" }
     function provider:setFilter(text)
-        local wanted = (type(text) == "string" and text ~= "") and text:lower() or nil
-        self.filter = wanted
-        local write = 0
-        for i = 1, #self.rows do
-            local row = self.rows[i]
-            local keep = wanted == nil
-            if not keep then
-                for _, hay in ipairs({ row.name, row.merchant }) do
-                    if type(hay) == "string" and hay:lower():find(wanted, 1, true) then
-                        keep = true
-                        break
-                    end
-                end
-            end
-            if keep then
-                write = write + 1
-                self.index[write] = i
-            end
-        end
-        for i = write + 1, #self.index do self.index[i] = nil end
-        return true
+        self.filter = text
+        return self.cache:FilterIndex(self.index, #self.rows, searchFields, text, rowField)
     end
     function provider:Fill(rows)
         self.rows = rows or {}
@@ -1853,7 +1611,7 @@ local function valuedRows(self, since)
         if not row.bound then
             local cached = byItem[row.itemId]
             if cached == nil then
-                local _, unit, basis, quote = self:VendorAuctionValue(row.itemId, 1)
+                local _, unit, basis, quote = auctionValue(self, row.itemId, 1)
                 cached = { itemId = row.itemId, unit = unit, basis = basis, quote = quote }
                 byItem[row.itemId] = cached
                 if unit ~= nil then quotes[#quotes + 1] = cached end
@@ -1875,10 +1633,9 @@ end
 --- Build the History tab into `parent` (the Vendor section's body, Logistics.lua).
 --- Answers the pane, whose `Refresh()` repaints it from the store. `opts.tabRow` is
 --- where its search box sits.
-function BBB:VendorHistoryBuildPane(parent, opts)
+function BBB.VendorHistoryBuildPane(owner, parent, opts)
     opts = type(opts) == "table" and opts or {}
     if type(parent) ~= "table" or not widgetsReady() then return nil end
-    local owner = self
     local pane = UI.Stack(parent, {
         gap = "sm",
         point = { { "TOPLEFT", parent, "TOPLEFT", 0, 0 },
@@ -1895,11 +1652,9 @@ function BBB:VendorHistoryBuildPane(parent, opts)
         if callable(opts.onChange) then pcall(opts.onChange) end
     end
 
-    -- The range chips: ONE segmented control (UI.ChipGroup), never a second strip of
-    -- tabs under the section's own (logistics-7). Parented to the pane, so they show
-    -- only while this tab does, and placed by `SetLoneTab`: in the section's tab row,
-    -- at its left, while History is the one tab offered (the row then holds nothing
-    -- else but the search box), else on a row of their own under the tabs.
+    -- The range chips: one segmented control (UI.ChipGroup), parented to the pane and
+    -- placed by `SetLoneTab`: in the section's tab row while History is the only tab,
+    -- else on a row of their own under the tabs.
     local chipRow = UI.Frame(host, { height = rowHeight })
     pane.chipRow = chipRow
     if callable(UI.ChipGroup) then
@@ -1940,9 +1695,7 @@ function BBB:VendorHistoryBuildPane(parent, opts)
     end
 
     -- The source line: the one reading every Auction now figure came from, or each
-    -- source's oldest, as one muted line above the figures it qualifies (decision 1:
-    -- on screen beside them, never only in a tooltip). Two lines at most, for the
-    -- longer languages.
+    -- source's oldest, on screen above the figures it qualifies; two lines at most.
     pane.source = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.low" })
     pane:Add(pane.source, { measure = true })
 
@@ -1982,11 +1735,8 @@ function BBB:VendorHistoryBuildPane(parent, opts)
     pane.provider = makeHistoryProvider()
     if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
 
-    -- THE TOTALS, as figures under their columns (logistics-7): what the sales that
-    -- stand were sold for under Sold for, what they would fetch now under Auction now,
-    -- full gold, silver and copper (decision 4), and on the left what they count and
-    -- the sales bought back the totals leave out. A sentence used to carry both sums,
-    -- wrapping and breaking its own words.
+    -- The totals as figures under their columns (Sold for, Auction now; full gold, silver
+    -- and copper), with the count and the bought-back sales they leave out on the left.
     local totals = UI.Frame(host, { height = rowHeight })
     pane.totals = totals
     totals.sold = UI.MoneyText(totals, { mode = "table", justify = "RIGHT", width = 80 })
@@ -2017,20 +1767,20 @@ function BBB:VendorHistoryBuildPane(parent, opts)
     function pane:PlaceTotals()
         local first = nil
         for _, key in ipairs({ "sold", "auction" }) do
-            local money, column = totals[key], columnOf(key)
-            if money ~= nil then
+            local figure, column = totals[key], columnOf(key)
+            if figure ~= nil then
                 local shown = column ~= nil and column.shown ~= false and column.x ~= nil
                     and totals[key .. "Copper"] ~= nil
                 if shown then
-                    call(money, "ClearAllPoints")
-                    call(money, "SetPoint", "LEFT", totals, "LEFT", column.x, 0)
-                    call(money, "SetWidth", column.w or column.width or 80)
-                    money:SetCopper(totals[key .. "Copper"])
-                    call(money, "Show")
+                    call(figure, "ClearAllPoints")
+                    call(figure, "SetPoint", "LEFT", totals, "LEFT", column.x, 0)
+                    call(figure, "SetWidth", column.w or column.width or 80)
+                    figure:SetCopper(totals[key .. "Copper"])
+                    call(figure, "Show")
                     if first == nil or column.x < first then first = column.x end
                 else
-                    money:SetCopper(nil)
-                    call(money, "Hide")
+                    figure:SetCopper(nil)
+                    call(figure, "Hide")
                 end
             end
         end
@@ -2066,20 +1816,10 @@ function BBB:VendorHistoryBuildPane(parent, opts)
     pane.full = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
     pane:Add(pane.full, { measure = true })
 
-    -- The foot: how much of the store is used, and the clear press.
-    --
-    -- THE PRESS CLEARS WHAT THE RANGE DOES NOT SHOW. Under 24 hours, 7 days or 30
-    -- days it forgets the sales older than the range and keeps every sale the list
-    -- shows, so a player whose history filled makes room without losing the recent
-    -- part; under Everything it forgets them all. Its caption names that scope and the
-    -- count ("Clear 1200 older sales", "Clear all 1500 sales"), and the second press
-    -- names the count again.
-    --
-    -- ONE LOOK FOR AN ARMED CLEAR (the final review's design-5): the press rests as the
-    -- Ledger's clear does (secondary) and steps to the danger kind while it is armed,
-    -- because the next press deletes history and must look it; armed by its caption
-    -- alone, a ghost "Press again to clear 2" read as a quieter press than the one it
-    -- replaced. Through the button's own SetKind, which moves between filled kinds.
+    -- The foot: how much of the store is used, and the clear press. It clears what the
+    -- range does not show (older than 24 hours, 7 or 30 days; all under Everything),
+    -- naming scope and count. It rests as a secondary press and steps to the danger kind
+    -- while armed, since the next press deletes history.
     local paintClear
     local foot = UI.Frame(host, { height = rowHeight })
     pane.foot = foot
@@ -2088,11 +1828,9 @@ function BBB:VendorHistoryBuildPane(parent, opts)
         tooltipKey = "VENDOR_CLEAR_TIP", tooltipFallback = TEXT.clearTip(),
         point = { "RIGHT", foot, "RIGHT", 0, 0 },
         onClick = function()
-            -- Two presses: the first arms, the second clears. Anything else — a range,
-            -- a row, a repaint, the tab hiding — stands it down again. The second
-            -- press counts only once the "Press again" caption has been on screen a
-            -- moment and not for long: a double-click is one intent, not two, and a
-            -- press long after the arming is a new first press.
+            -- Two presses: the first arms, the second clears; anything else stands it
+            -- down. The second counts only after "Press again" has shown a moment and not
+            -- for long: a double-click is one intent, a late press a new first press.
             local scope = pane.clearScope
             if scope == nil then return end
             local now = frameNow()
@@ -2337,9 +2075,8 @@ function BBB:VendorHistoryBuildPane(parent, opts)
                 end
             end
         end
-        -- The sales the list shows and the totals leave out, said: the title row counts
-        -- every listed sale, and "8 sales" over "7 sales" told the player nothing about
-        -- the one missing (round-1 hunt LOGI-16).
+        -- Name the listed sales the totals leave out, so "8 sales" over "7 sales"
+        -- explains itself.
         if back > 0 and BBB.VENDOR_HISTORY_ENABLED ~= false then
             local note = BBB.FormatLabel("VENDOR_TOTALS_BACK", "%d bought back, not counted", back)
             words = words ~= nil and BBB.FormatLabel("VENDOR_TOTALS_JOIN", "%s · %s", words, note)
@@ -2398,15 +2135,12 @@ function BBB:VendorHistoryBuildPane(parent, opts)
 
     -- A sale landing while the tab shows repaints it; one landing while it does not
     -- marks it, and it catches up when it shows.
-    self:VendorHistoryListen(function()
+    listen(function()
         local ok, shown = pcall(pane.IsVisible, pane)
         if ok and shown then pane:Refresh() else pane.dirty = true end
     end)
-    -- EVERY SHOW RE-READS, not only a dirty one. The price window's retraction stands
-    -- down while the tab is hidden (UI.ArmPriceRetraction), so a window that ended
-    -- while the addon window was shut — or the kill switch thrown meanwhile — would
-    -- otherwise bring the last figures back with an age that stopped counting. A
-    -- window that OPENED meanwhile is picked up the same way.
+    -- Every show re-reads: the retraction stands down while the tab is hidden, so a window
+    -- that ended or opened (or a kill switch thrown) meanwhile must be picked up.
     hook(pane, "OnShow", function()
         if pane.built then pane:Refresh() end
     end)
@@ -2415,21 +2149,13 @@ function BBB:VendorHistoryBuildPane(parent, opts)
 end
 
 -- ── The merchant's companion dock ───────────────────────────────────────────
---
--- UI/AHDock.lua mounts this beside the merchant window: this visit's sales, the
--- warning for anything sold that was worth far more on the auction house (with the
--- Buyback pointer), and — before the player sells — the carried stacks worth five
--- times their vendor price there.
+-- UI/AHDock.lua mounts this beside the merchant window: this visit's sales, the warning
+-- for anything sold worth far more at auction (with the Buyback pointer), and the carried
+-- stacks worth five times their vendor price.
 
--- The item with its icon and hover, as the History tab shows it. The Vendor and
--- Auction now figures are the whole carried stack's, so the count stays beside them
--- at the default text size: the item's floor is MEASURED, the icon and a nine-letter
--- name in the face on screen (never displayed, only measured), which at 1.0x fits the
--- dock's 356 units beside the count and two full-precision money columns. Where a
--- larger text scale widens the name and the money alike, the count and then the
--- vendor's price give way (flags-10) rather than the names being cut: the item and
--- what it would fetch are what the list is for. A typed floor (90, then 76) either
--- dropped the count at 1.0x or cut every name at 1.4x.
+-- Item, count, then the whole stack's Vendor and Auction now figures. The item's floor is
+-- measured (icon plus a nine-letter name in the face on screen), so at larger text the
+-- count and then the vendor price give way before names are cut.
 local WORTH_COLUMNS = {
     { key = "item", titleId = "ITEM", cell = "item", flex = true, sample = "Linen Bag" },
     { key = "qty", titleId = "QTY", width = 36, cell = "num", justify = "RIGHT",
@@ -2439,8 +2165,6 @@ local WORTH_COLUMNS = {
     { key = "auction", titleKey = "VENDOR_COL_AUCTION", titleFallback = "Auction now",
         cell = "money" },
 }
-
-local function vendorPaysText() return label("VENDOR_COL_VENDOR_PAYS", "Vendor") end
 
 local function makeWorthProvider()
     local provider = { columns = WORTH_COLUMNS, cache = UI.RowCache(WORTH_COLUMNS),
@@ -2479,8 +2203,8 @@ end
 -- to learn whether any source is open, so it never names an item it was not handed.
 local function carriedItemId()
     local bags = snapshotBags()
-    for _, held in pairs(bags.byKey) do return held.id end
-    return nil
+    local _, held = next(bags.byKey)
+    return held ~= nil and held.id or nil
 end
 
 local function openHistory()
@@ -2490,9 +2214,8 @@ local function openHistory()
     end
 end
 
-local function buildDock(self, container)
+local function buildDock(owner, container)
     if not widgetsReady() then return false end
-    local owner = self
     local stack = UI.Stack(container, {
         gap = "sm",
         point = { { "TOPLEFT", container, "TOPLEFT", 0, 0 },
@@ -2504,16 +2227,13 @@ local function buildDock(self, container)
     local rowHeight = themeRow("header", 22)
     container.visit = UI.TextBlock(host, { maxLines = 3, font = "body", color = "text.hi" })
     stack:Add(container.visit, { measure = true })
-    -- A history that is full, on its own muted line under the visit's (logistics-12):
-    -- appended to the visit's white sentence it made six lines of prose.
+    -- A full history on its own muted line under the visit's, not appended to its sentence.
     container.full = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.mid" })
     stack:Add(container.full, { measure = true })
 
-    -- THE WARNING, AS A CALLOUT (logistics-12): the warn glyph beside it, so the state
-    -- is never carried by hue alone (spec 1.4 rule 1); a title per item saying what it
-    -- is worth on the auction house, without the sale the visit line above already
-    -- says; the next step; and the figures' source and age as a muted line of their own
-    -- (decision 1: on screen, beside the figure). Full gold, silver and copper.
+    -- The warning as a callout: the warn glyph (state never by hue alone), a title per
+    -- item saying its auction worth, the next step, and the figures' source and age on a
+    -- muted line of their own.
     local callout = UI.Frame(host, {})
     container.warning = callout
     callout.glyph = UI.Badge(callout, { width = 14, state = "warn",
@@ -2551,8 +2271,7 @@ local function buildDock(self, container)
     })
     container.provider = makeWorthProvider()
     if container.list then stack:Add(container.list, { fill = true, min = 22 + 2 * 20 }) end
-    -- Three lines in the dock's 356 units: the oldest-figure sentence ends on the age,
-    -- which two lines cut in French, Spanish and Russian (round-1 hunt LOCALE-03).
+    -- Three lines in the dock's 356 units, so the oldest-figure sentence keeps its age.
     container.source = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.low" })
     stack:Add(container.source, { measure = true })
     local foot = UI.Frame(host, { height = rowHeight })
@@ -2585,9 +2304,9 @@ local function buildDock(self, container)
     -- the figure it carried at the sale, so one whose price window has since closed (or
     -- whose item fell below the threshold, or the kill switch) is simply gone. Answers
     -- the sentences and the figures they show.
-    local function warningLines(visit)
+    local function warningLines(current)
         local lines, figures = {}, {}
-        for _, stored in ipairs(visit and visit.open and visit.warnings or {}) do
+        for _, stored in ipairs(current and current.open and current.warnings or {}) do
             local warning = owner:VendorSaleWarning(stored.itemId, stored.qty, stored.vendorTotal)
             if warning ~= nil then
                 warning.name = stored.name
@@ -2619,11 +2338,10 @@ local function buildDock(self, container)
     end
 
     local function paint()
-        local visit = owner:VendorVisit()
-        -- The sales that stand: one the player bought back is not sold, and is counted
-        -- beside the line instead (round-1 hunt LOGI-06).
+        local current = owner:VendorVisit()
+        -- The sales that stand: one bought back is counted beside the line instead.
         local standing, back, kept = {}, 0, 0
-        for _, sale in ipairs(visit and visit.open and visit.sales or {}) do
+        for _, sale in ipairs(current and current.open and current.sales or {}) do
             if sale.boughtBack then
                 back = back + 1
             else
@@ -2658,7 +2376,7 @@ local function buildDock(self, container)
         end
         -- A sale the full history could not keep is still this visit's, and the line
         -- that counts it says so.
-        local unrecorded = visit and visit.open and visit.unrecorded or 0
+        local unrecorded = current and current.open and current.unrecorded or 0
         local full = nil
         if unrecorded == 1 then
             full = label("VENDOR_DOCK_UNRECORDED_ONE",
@@ -2724,7 +2442,7 @@ local function buildDock(self, container)
         paint()
         return true
     end
-    owner:VendorHistoryListen(function() container:Repaint() end)
+    listen(function() container:Repaint() end)
     call(container, "SetScript", "OnShow", function(self) self:Repaint() end)
     paint()
     return true

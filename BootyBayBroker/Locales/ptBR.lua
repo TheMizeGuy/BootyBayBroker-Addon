@@ -10,12 +10,8 @@
 -- changing a value here. addon/tests/test_locale_translations.lua holds this file to
 -- that one: every key translated and none added, and per value the same format
 -- sequence, escapes, slash commands, brand names and leading whitespace.
---
--- The five `-- ── overhaul: … ──` markers near the end are the one comment among the
--- values: the in-game overhaul's Wave 1 lanes (2026-09-25) each add their keys inside
--- their own block, the same block the key has in enUS.lua.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 -- BBB.ClientCall answers nil for a GetLocale that is missing, replaced or raising,
 -- and nil is not "ptBR": such a client keeps English rather than raising here.
@@ -445,6 +441,7 @@ L["CMD_OWNED_COUNT_UNREADABLE"] = "Não foi possível ler a contagem da lista do
 L["CMD_NAMES_LOCALE_CAP"] = "Os nomes de itens já estão indexados em %d idiomas, o máximo que o aplicativo de desktop lê. Os nomes em %s não estão sendo registrados."
 L["CMD_AH_MODERN_CUE"] = ". /bbb status mostra o que ainda é coletado aqui."
 L["CMD_FAULT_REPORT"] = " — por favor, relate o problema em bootybaybroker.com."
+L["CMD_FAULT_UNNAMED"] = "Uma falha sem nome"
 L["CMD_FAULT_APPDATA"] = "Não foi possível ler o AppData %s (aviso único): %s"
 L["CMD_FAULT_OWNER_READ"] = "Falha ao ler a lista dos seus leilões (aviso único): %s"
 L["CMD_FAULT_LISTENER"] = "%s: o ouvinte %s falhou: %s"
@@ -515,16 +512,9 @@ L["UI_REASON_STEPPER_AT_MIN"] = "Não dá para diminuir mais."
 L["UI_REASON_STEPPER_AT_MAX"] = "Não dá para aumentar mais."
 L["UI_SEARCH_PLACEHOLDER"] = "Busque ou dê Shift+clique em um link de item"
 L["UI_SEARCH_PLACEHOLDER_SHORT"] = "Buscar"
-L["UI_FILTER_ALL"] = "Todos"
-L["UI_FILTER_KIND"] = "Tipo"
-L["UI_FILTER_WHO"] = "Quem"
-L["UI_FILTER_RANGE_7D"] = "7 dias"
-L["UI_FILTER_RANGE_30D"] = "30 dias"
-L["UI_FILTER_RANGE_ALL"] = "Tudo"
 L["UI_STATE_TIMED_OUT"] = "Isto demorou demais para responder, então o addon parou de esperar."
 L["UI_STATE_TIMED_OUT_TITLE"] = "Sem resposta a tempo"
 L["UI_STATE_TIMED_OUT_NEXT"] = "Feche e abra de novo para tentar outra vez."
-L["UI_CHART_COMPRESSION"] = "%s (%d pontos por pixel)"
 L["UI_STATUS_READY"] = "Pronto"
 L["UI_STATUS_QUEUED"] = "Na fila"
 L["UI_STATUS_WAITING"] = "Aguardando"
@@ -551,7 +541,6 @@ L["UI_CONFIRM_STALE"] = "atualize a lista e clique novamente."
 L["UI_CONFIRM_NO_REVALIDATE"] = "esta ação não tem como se verificar novamente, por isso não é oferecida."
 L["UI_CONFIRM_NO_MECHANISM"] = "esta ação não diz como seria confirmada, por isso não é oferecida."
 L["UI_CONFIRM_NO_PERFORM"] = "esta ação não indica qual chamada fazer, por isso não é oferecida."
-L["UI_CONFIRM_NO_SECURE"] = "esta ação não indica um botão seguro para receber o seu clique, por isso não é oferecida."
 L["UI_CONFIRM_NO_GUIDED"] = "esta ação não tem instruções para você, por isso não é oferecida."
 L["UI_CONFIRM_TRY_BUTTON"] = "Usar o botão do addon"
 L["UI_CONFIRM_TRY_ENABLE"] = "Ativar %s"
@@ -559,8 +548,6 @@ L["UI_CONFIRM_TRY_WARNING"] = "O jogo pode responder com uma mensagem de ação 
 L["UI_CONFIRM_TASK_HELD"] = "outra cópia desta lista já tem essa tarefa preparada."
 L["UI_CONFIRM_UNKNOWN_LATCH"] = "O jogo nunca informou se isso deu certo. Confira suas bolsas e o correio antes de tentar novamente."
 L["UI_CONFIRM_DISARMED"] = "algo mudou, então esta ação foi suspensa."
-L["UI_CONFIRM_ARM_EXPIRED"] = "esta ação esperou demais e foi suspensa."
-L["UI_CONFIRM_ARM_COMBAT"] = "o jogo não deixa preparar isto durante o combate."
 L["UI_DIFF_TITLE"] = "Algo mudou"
 L["UI_DIFF_REVIEW"] = "Conferir os novos valores"
 L["UI_DIFF_NEXT_LISTING"] = "Mostrar o próximo leilão"
@@ -871,7 +858,6 @@ L["AHC_NOT_READY_THROTTLED"] = "a Casa de Leilões está limitando as buscas; ag
 L["AHC_NOT_READY_GENERATION"] = "este addon não consegue identificar a Casa de Leilões deste cliente"
 L["AHC_NOT_READY_DISABLED"] = "as ações na Casa de Leilões estão desativadas"
 L["AHC_NOT_READY_UNSUPPORTED"] = "este cliente não é compatível com ações na Casa de Leilões"
-L["AHC_WAITING_FOREIGN"] = "aguardando: você ou outro addon está buscando"
 L["AH_SEARCH_ITEM_INFO_UNAVAILABLE"] = "o jogo ainda não carregou este item; tente novamente em instantes"
 L["AH_SEARCH_ITEM_KEY_AMBIGUOUS"] = "a busca não distingue as variantes deste item; use a janela da Casa de Leilões"
 L["AH_SEARCH_SHAPE_UNVERIFIED"] = "a Casa de Leilões respondeu de um jeito que este addon nunca viu; use a busca da própria Casa de Leilões"
@@ -922,7 +908,6 @@ L["AH_POST_OUTCOME_UNKNOWN"] = "não foi possível confirmar o anúncio; confira
 L["AH_POST_DIFF_SHORTFALL"] = "leiloar %d em vez de %d"
 L["AH_POST_DIFF_PRICE_MOVED"] = "o preço mudou para %s por unidade"
 L["AH_POST_DIFF_CAP_REDUCED"] = "seu limite de leilões permite mais %d"
-L["AH_POST_SEARCHES_LEFT"] = "buscas restantes nesta visita: %d"
 L["AH_POST_ROW_WRONG_REALM"] = "este leilão pertence a outro reino e facção"
 L["AH_POST_ROW_SCHEMA_UNSUPPORTED"] = "esta lista de tarefas é mais nova que este addon; atualize-o"
 L["AH_POST_ROW_REVALIDATION_DIFF"] = "algo mudou; confira a diferença antes de leiloar"
@@ -936,12 +921,6 @@ L["AHCANCEL_OWNED_UNREADABLE"] = "não foi possível ler sua lista de leilões; 
 L["AHCANCEL_NO_ITEMS"] = "nenhum dos seus leilões está na lista de itens desta tarefa"
 L["AHCANCEL_BUDGET_SPENT"] = "as buscas desta visita acabaram; feche e reabra a Casa de Leilões para varrer o resto"
 L["AHCANCEL_VISIT_QUERY"] = "ainda aguardando a Casa de Leilões enviar seus leilões"
-L["AHCANCEL_VERDICT_PROPOSE"] = "preço coberto"
-L["AHCANCEL_VERDICT_TOP"] = "no topo da lista"
-L["AHCANCEL_VERDICT_THRESHOLD"] = "coberto por menos que seu limiar"
-L["AHCANCEL_VERDICT_ABOVE_MIN"] = "no seu preço mínimo ou acima"
-L["AHCANCEL_VERDICT_NOT_EXPIRING"] = "ainda não está expirando"
-L["AHCANCEL_VERDICT_UNAVAILABLE"] = "não foi possível verificar este leilão"
 L["AHCANCEL_RESCAN_REQUIRED"] = "seus leilões mudaram de posição quando aquele leilão foi cancelado; varra novamente para ver o resto"
 L["AH_CANCEL_BLOCK_ADAPTER_DISABLED"] = "cancelar está desativado"
 L["AH_CANCEL_BLOCK_ADAPTER_UNSUPPORTED"] = "o jogo não deixa um addon cancelar leilões; cancele-o na própria janela da Casa de Leilões"
@@ -1613,7 +1592,7 @@ L["UI_DASH_SYNC_PLAN_PLAIN"] = "Lista de tarefas ativa"
 L["DESTROY_VALUE_UNKNOWN"] = "desconhecido"
 L["DESTROY_CONFIRM_VALUE"] = "esta pilha vale %s; o ganho esperado é %s"
 L["DESTROY_PROGRESS"] = "destruídos: %d de %d"
-L["DESTROY_COMBINE_STACKS"] = "junte suas pilhas: %d de %d necessários para uma operação"
+L["DESTROY_COMBINE_STACKS"] = "sua maior pilha tem %d dos %d necessários para uma operação; junte suas pilhas primeiro."
 L["DESTROY_GUIDED_PLAIN"] = "faça você mesmo pelas bolsas; esta lista confirma que aconteceu."
 L["DESTROY_GUIDED_SLOT"] = "lance %s você mesmo e escolha a bolsa %d, espaço %d; esta lista confirma que aconteceu."
 L["DESTROY_CAST_FIRST"] = "lance %s primeiro"
@@ -1633,7 +1612,7 @@ L["DESTROY_REFUSAL_NO_PENDING_CAST"] = "lance o feitiço primeiro; nada foi toca
 L["DESTROY_REFUSAL_SPELL_UNKNOWN"] = "este personagem não aprendeu esse feitiço."
 L["DESTROY_REFUSAL_ITEM_ABSENT"] = "esse item não está onde esta destruição esperava."
 L["DESTROY_REFUSAL_VARIANT_MISMATCH"] = "esse espaço não contém mais o item que esta destruição indicou."
-L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "essa pilha é pequena demais para uma operação; junte-a primeiro."
+L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "quantidade insuficiente deste item para uma operação."
 L["DESTROY_REFUSAL_LOCALLY_IGNORED"] = "você pediu para este addon pular este item."
 L["DESTROY_REFUSAL_NEGATIVE_MARGIN"] = "sua lista de tarefas prevê prejuízo nisso; não será oferecido."
 L["DESTROY_REFUSAL_DESTROY_IN_FLIGHT"] = "a última ainda não terminou; espere suas bolsas se estabilizarem."
@@ -1702,9 +1681,6 @@ L["UI_MONEY_INPUT_INVALID"] = "Este campo não consegue ler esse valor. Digite a
 L["UI_ITEM_DROP_PLACEHOLDER"] = "Dê Shift+clique ou arraste um item para cá"
 L["SV_DROPPED_CACHE"] = "1 cache de menu"
 L["SV_DROPPED_CACHES"] = "%d caches de menu"
-
-
--- ── overhaul: shopping ──
 L["SHOP_BUY_LINE_DONE"] = "Tudo nesta linha foi comprado. Aumente a quantidade ou clique em Zerar compras."
 L["SHOP_BUY_LINE_REMOVED"] = "esse item não está mais na sua lista, então nada foi comprado"
 L["SHOP_BUY_LINE_CHANGED"] = "você alterou esta linha; confira os novos valores e pressione de novo"
@@ -1775,9 +1751,6 @@ L["SHOP_FUNDS_SHORT_TITLE"] = "Ouro insuficiente"
 L["SHOP_CAP_TOTAL_LABEL"] = "Total máx."
 L["SHOP_OVER_CEILING"] = "nenhum anúncio cabe nos %s definidos para a compra inteira"
 L["SHOP_OVER_CEILING_SAMPLE"] = "nenhum anúncio verificado até agora cabe nos %s definidos para a compra inteira"
-
-
--- ── overhaul: auctioning ──
 L["AUC_PANE_POST_BAGS"] = "Leiloar das suas bolsas"
 L["AUC_STATE_BAGS_EMPTY"] = "Nada nas suas bolsas pode ser leiloado. Leve algo para vender e ele aparece aqui."
 L["AUC_STATE_CHOOSE"] = "escolha um item para avaliá-lo e anunciá-lo, ou avalie todos."
@@ -1852,9 +1825,6 @@ L["AUC_SETTINGS_NOTE"] = "Como seus itens são anunciados: a rebaixa, os limites
 L["AUC_SKIP_FIGURES"] = "menor oferta %s · seu preço mínimo %s"
 L["AUC_SKIP_FIGURES_AGED"] = "menor oferta %s · %s · seu preço mínimo %s"
 L["AUC_STATE_BELOW_FLOOR"] = "As ofertas estão abaixo do seu preço mínimo. Use-o ou digite um preço para anunciar mesmo assim."
-
-
--- ── overhaul: crafting ──
 L["CRAFT_TAB_RECIPES"] = "Receitas"
 L["CRAFT_COL_PROFIT"] = "Lucro"
 L["CRAFT_COL_COST"] = "Custo"
@@ -1951,9 +1921,6 @@ L["CRAFT_OVERLAY_NO_PRICES_OFF"] = "Os preços estão desligados no addon."
 L["CRAFT_OVERLAY_NO_PRICES_NO_POOL"] = "Este reino não tem preços de mercado."
 L["CRAFT_OVERLAY_NO_PRICES_NO_SCAN"] = "Ainda não há preços de mercado."
 L["CRAFT_OVERLAY_CHEAPEST_TIER"] = "O custo usa a qualidade mais barata de cada material."
-
-
--- ── overhaul: logistics ──
 L["VENDOR_ITEM_FALLBACK"] = "Item %d"
 L["VENDOR_WARN_SOLD"] = "Você vendeu %s por %s; na casa de leilões isso vale %s agora. Recompre na aba Recompra do comerciante."
 L["VENDOR_WARN_BEFORE"] = "%s: um comerciante paga %s, a casa de leilões %s agora. Venda lá."
@@ -2114,9 +2081,6 @@ L["LOGISTICS_WAREHOUSE_READY"] = "%d movimentações prontas. Aperte Mover tudo.
 L["LOGISTICS_WAREHOUSE_RUNNING"] = "Mover tudo está percorrendo esta lista. Parar encerra depois da pilha em andamento."
 L["LOGISTICS_NOTE_COVERED_ONE"] = "%d movimento da lista de tarefas fica por conta da sua própria regra para esse item."
 L["LOGISTICS_NOTE_COVERED_MANY"] = "%d movimentos da lista de tarefas ficam por conta das suas próprias regras para esses itens."
-
-
--- ── overhaul: dashboard ──
 L["UI_DASH_SCOPE_ALL"] = "Todos os personagens"
 L["UI_DASH_GOLD"] = "Ouro"
 L["UI_DASH_KPI_CHANGE"] = "Variação"
@@ -2128,6 +2092,7 @@ L["UI_DASH_KPI_SINCE"] = "%s desde %s"
 L["UI_DASH_KPI_SINCE_PLAIN"] = "desde %s"
 L["UI_DASH_DECIMAL_MARK"] = ","
 L["UI_DASH_KPI_NO_HISTORY"] = "Ainda sem histórico"
+L["UI_DASH_KPI_PAST_HORIZON"] = "Saldo com mais de %d dias"
 L["UI_DASH_KPI_TRADES"] = "%d vendidos · %d comprados"
 L["UI_DASH_KPI_UNPRICED"] = "%d sem preço"
 L["UI_DASH_KPI_MAIL"] = "incl. %s no correio"
@@ -2142,6 +2107,8 @@ L["UI_DASH_PART_BANK"] = "Banco"
 L["UI_DASH_PART_AUCTIONS"] = "Leilões"
 L["UI_DASH_PART_MAIL"] = "Caixa de correio"
 L["UI_DASH_GOLD_NONE"] = "Seu histórico de ouro começa na primeira vez que seu ouro mudar."
+L["UI_DASH_GOLD_CARRY"] = "O gráfico mantém o último saldo de um personagem por até %d dias: %d mantidos, %d excluídos."
+L["UI_DASH_GOLD_PAST_HORIZON"] = "O gráfico exclui saldos com mais de %d dias."
 L["UI_DASH_FLOW_TITLE"] = "Vendas e compras"
 L["UI_DASH_FLOW_NONE"] = "Nenhuma venda ou compra neste período."
 L["UI_DASH_SOLD"] = "Vendido"

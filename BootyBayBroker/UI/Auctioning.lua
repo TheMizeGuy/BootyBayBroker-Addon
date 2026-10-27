@@ -1,87 +1,13 @@
--- UI/Auctioning.lua — the auctioning dock section: the player's own listings, and
--- every auctionable item in their bags, posted one confirmation at a time.
---
--- NINE RULES DECIDE EVERY SHAPE IN THIS FILE.
---
--- 1. TWO PANES, AND NEITHER WAITS FOR A PLAN (owner 2026-09-25: "the auction should
---    show all auctionable items in your bags"). Pane 1 is MY AUCTIONS — the player's
---    own listings, read live by `AHCancel.lua`'s owned read; it depends on the auction
---    house being open and the read having answered, and on nothing else. Pane 2 is
---    POST FROM YOUR BAGS: one row per auctionable item the bags hold (`AHPost.lua`'s
---    local source), with a delivered plan's post tasks merged in first as an extra
---    source when task sync is on. A pane is never empty merely because no plan
---    arrived; its one empty sentence says what to do in game.
---
--- 2. TWO KINDS OF FIGURE, AND BOTH ARE ATTRIBUTED. A row's LIVE figure is the auction
---    house's own answer to a search for that row, and every row that has one carries
---    it (owner 2026-09-25, "Yes, show prices": the list is the player's own bags, not
---    a market browse) beside its source and its age, which ticks while it is shown
---    (`armAgeTick`). A row with no live figure shows its ESTIMATE, which the lane reads
---    through `BBB:ItemPriceQuote` at every call: it names its source and age
---    (`BBB:PriceAgeText`), and it goes the moment the price window closes or the kill
---    switch is off, because nothing here or in the lane keeps it — and a live figure
---    the operation measured off a delivered price is re-priced when that price goes
---    (AHPost.lua `settleRow`). The posted price is always the live one, and a reading
---    older than the arming window never posts: the press over it re-prices first.
---
--- 3. THE STATE IS A LADDER OVER PUBLISHED READERS, NEVER A SECOND OPINION.
---    `BBB:AHReady("post")`, `BBB:AHPostQueueState()`, `BBB:WorkflowPlanState()` and
---    `BBB:AHCoordinatorState()` are the four answers; this file orders them and
---    names the sentence. A second ladder would be a second definition of
---    "throttled", which is the one word a player reads as "wait" rather than "fix".
---
--- 4. EVERY VALUE REGION IS CLEARED, NOT MERELY HIDDEN. A hidden FontString keeps
---    the last string it was given, and the price fences here walk FRAMES rather
---    than screens. Each paint clears every region the current state does not
---    render — money through `SetCopper(nil)`, counts through `SetNumber(nil)`,
---    text through the blank resolver — including the action bar's context line,
---    which only HIDES the elements a context leaves unset.
---
--- 5. THE SURFACE DECIDES NOTHING. It renders what `AHPost.lua` and `AHCancel.lua`
---    answer. The build press, the focus and the confirmation are player presses; no
---    timer invokes any of them, and the post affordance is a `UI.ConfirmButton`, so
---    the protected call happens inside the OnClick the player generated and nowhere
---    else. A row renders its OWN `state`/`reason`, never the word the confirm call
---    returned: the call's word is about one attempt, the row's is about the row.
---    What the surface DOES do after a click is observe: the lane's own observation
---    window settles the press that made the post (`Settle`), so a listed auction
---    reads "Done" rather than turning "Not confirmed" ten seconds later.
---
--- 6. TWO MOUNTS, ONE STATE. The surface registers as a shell SECTION and as a dock
---    SURFACE over one module-level selection, and only the VISIBLE mount arms —
---    `UI.ConfirmButton` refuses a task another live button holds, so arming the
---    hidden mount would leave whichever view painted second explaining a refusal
---    the player cannot act on. A hidden mount is not painted at all: it is marked
---    dirty and repainted the moment it is shown (spec 2026-09-22 D11).
---
--- 7. NO BLIZZARD-OWNED FRAME IS TOUCHED. Every frame here is built under the
---    container this surface was handed; this file never reparents, re-anchors,
---    shows or hides a frame it does not own.
---
--- 8. ONE MEASURED STACK, ONE ACTION BAR (spec 2026-09-22 sections 2.1, 2.4, 3.4).
---    Pane 1, pane 2, the focused row's editor and detail line and the action bar are
---    the children of one `UI.Stack`, and pane 2's list is its one fill child: nothing
---    is placed on a hand-typed offset, so no state sentence can draw over a list and
---    no bar over the last rows. The list holds whole rows only, and in the dock's
---    column pane 1 folds to its head while a bag row's editor is open (relayout).
---    Every press, every stop and every outcome lands on the bar — the primary press,
---    the difference it stopped on, the state line — and the bar describes the ONE
---    post its press lists (one stack on the item paths), never the row's whole shape;
---    the detail line says which stack of the row that is. A row the task list set
---    says so in its source line and on its detail line, since it opens no editor.
---
--- 9. AN EDIT IS A CHANGE OF TERMS, NEVER A CLICK. The focused bag row's editor (a
---    price, a stack, a stack count, a duration) hands the player's own terms to the
---    lane on Enter, on leaving the box or on a step — never per keystroke — and the
---    press is re-armed over the new figures by the next paint. A press already
---    waiting on the game keeps its figures: an edit then is refused and repainted.
---
--- LOAD POSITION. Inside the UI block — after `UI\Window.lua`, whose section and
--- dock registries it registers into, and BEFORE `Locales\enUS.lua`, which is the
--- block's own rule: a label captured at module load is nil for the whole session
--- and loud in a test rather than frozen English on a translated client.
+-- UI/Auctioning.lua — the auctioning section: the player's own listings (pane 1,
+-- AHCancel.lua's owned read) and every auctionable item in their bags (pane 2,
+-- AHPost.lua's local source, with plan post tasks merged in), posted one confirmation
+-- at a time. Every figure names its source and age; the posted price is always the
+-- live one. The state is a ladder over the lanes' published readers, never a second
+-- opinion; every value region is CLEARED, not merely hidden; no timer presses anything;
+-- only the visible mount arms; and no Blizzard-owned frame is touched. An edit is a
+-- change of terms handed to the lane on commit, never a click.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -128,22 +54,6 @@ UI.AUCTIONING_COMPACT_WIDTH = 356
 -- refit for a stop.
 UI.AUCTIONING_DIFF_RESERVE = 40
 
--- Pane 1's four columns and pane 2's six, in the order the wireframe fixes them.
--- The item cell is the icon and the name drawn as ONE cell, which is what the widget
--- catalog builds; its width is what the others leave.
-UI.AUCTIONING_MY_COLUMNS = { "item", "qty", "timeLeft", "status" }
-UI.AUCTIONING_QUEUE_COLUMNS = { "item", "have", "qty", "unit", "total", "source",
-    "duration", "state" }
-
--- The five words a listing of the player's own may carry in pane 1. `undercut` and
--- `lowest` come from the CURRENT cancel-scan run and from nowhere else — a verdict
--- with no in-flight evaluation behind it is not a number we may render — while
--- `expiring` is read off the player's own time-left band, which is their own
--- listing's own fact rather than anything about the market, and `sold` off the
--- client's own sale status: a sold row stays in the owned list until its money is
--- mailed, and it is not a listing any more.
-UI.AUCTIONING_OWN_STATUSES = { "undercut", "lowest", "expiring", "unknown", "sold" }
-
 -- Every section state pane 2 can be in. CLOSED, because an unenumerated `reason`
 -- string is how invariant 9's fail-visible rule becomes a blank panel.
 UI.AUCTIONING_STATES = {
@@ -164,45 +74,12 @@ local DISARMED_STATES = {
     in_combat = true,
 }
 
--- Pane 1's own two, which are all it has: it renders its rows in every other case,
--- plan or no plan.
-UI.AUCTIONING_MY_STATES = { "ah_closed", "reading", "ready" }
-
 -- ── Client and shell reads, each feature-detected and pcall'd ───────────────
 
-local function call(object, method, a, b, c, d, e)
-    if type(object) ~= "table" then return false end
-    local fn = object[method]
-    if type(fn) ~= "function" then return false end
-    local ok, value = pcall(fn, object, a, b, c, d, e)
-    if not ok then return false end
-    if value == nil then return true end
-    return value
-end
-
-local function ask(name, a, b, c)
-    local fn = BBB[name]
-    if type(fn) ~= "function" then return nil end
-    local ok, value, second, third = pcall(fn, BBB, a, b, c)
-    if not ok then return nil end
-    return value, second, third
-end
-
-local function themeRow(token, fallback)
-    local t = UI.Theme
-    if type(t) ~= "table" or type(t.row) ~= "function" then return fallback end
-    local ok, value = pcall(t.row, token)
-    if ok and type(value) == "number" then return value end
-    return fallback
-end
-
-local function themeSpace(token, fallback)
-    local t = UI.Theme
-    if type(t) ~= "table" or type(t.space) ~= "function" then return fallback end
-    local ok, value = pcall(t.space, token)
-    if ok and type(value) == "number" then return value end
-    return fallback
-end
+-- The task surfaces' shared scaffold (UI/Surface.lua).
+local Surface = UI.Surface
+local call, ask = Surface.call, Surface.ask
+local themeRow, themeSpace = Surface.themeRow, Surface.themeSpace
 
 -- A frame's own width, or 0 where it has none to give.
 local function widthOf(region)
@@ -211,14 +88,9 @@ local function widthOf(region)
     return (ok and type(w) == "number") and w or 0
 end
 
--- The frame clock, `GetTime` FIRST, AND THAT ORDER IS LOAD-BEARING. This instant
--- crosses a file boundary: `UI/Widgets.lua`'s freshness belt reads `GetTime` and
--- nothing else, so a reading stamped with `GetTimePreciseSec` and measured with
--- `GetTime` compares two epochs on a client that publishes both, and the two presses
--- below would arm stale from the first paint of the session. `UI/Shopping.lua`
--- states the rule at length over its own `frameNow` and this is the same one; the
--- precise clock stays only as the fallback for a client with no `GetTime`, where the
--- widget's own reading is nil too and nothing compares these numbers.
+-- The frame clock, `GetTime` FIRST: Confirm.lua's freshness belt reads `GetTime`, so a
+-- stamp from `GetTimePreciseSec` would compare two epochs (UI/Shopping.lua's
+-- `frameNow` keeps the same rule). The precise clock is only the fallback.
 local function frameNow()
     local get = _G.GetTime
     if type(get) == "function" then
@@ -401,85 +273,45 @@ local MY_STATE_TEXT = {
     end,
 }
 
---- The sentence pane 1 renders while it has no rows to show.
-function UI.AuctioningMyStateLabel(token)
-    local entry = type(token) == "string" and MY_STATE_TEXT[token] or nil
-    if not entry then return nil end
-    return entry()
-end
-
-local OWN_STATUS_TEXT = {
-    undercut = function() return label("AUC_OWNED_UNDERCUT", "Undercut") end,
-    lowest = function() return label("AUC_OWNED_LOWEST", "Lowest") end,
-    expiring = function() return label("AUC_OWNED_EXPIRING", "Expiring") end,
-    unknown = function() return label("AUC_OWNED_UNKNOWN", "Unchecked") end,
-    sold = function() return label("AUC_OWNED_SOLD", "Sold") end,
-}
-
---- The chip one of the player's own listings renders, or nil outside the set.
-function UI.AuctioningOwnStatusLabel(token)
-    local entry = type(token) == "string" and OWN_STATUS_TEXT[token] or nil
-    if not entry then return nil end
-    return entry()
-end
-
--- The same four words as a BADGE: the state's glyph beside the word, the word in
--- the row's own text colour and only the glyph in the state's hue (spec 2026-09-22
--- rule L2). The pairs are the ones `OWN_STATUS_TEXT` resolves — `UI.Badge` takes a
--- key and a fallback rather than a resolver — and the suite pins that the two agree.
+-- Pane 1's status words, each { tone, word } and drawn as a BADGE: the state's glyph
+-- beside the word, the word in the row's own text colour and only the glyph in the
+-- state's hue (spec 2026-09-22 rule L2).
 local OWN_STATUS_BADGE = {
-    undercut = { "warn", "AUC_OWNED_UNDERCUT", "Undercut" },
-    lowest = { "ok", "AUC_OWNED_LOWEST", "Lowest" },
-    expiring = { "warn", "AUC_OWNED_EXPIRING", "Expiring" },
-    unknown = { "muted", "AUC_OWNED_UNKNOWN", "Unchecked" },
-    sold = { "ok", "AUC_OWNED_SOLD", "Sold" },
+    undercut = { "warn", function() return label("AUC_OWNED_UNDERCUT", "Undercut") end },
+    lowest = { "ok", function() return label("AUC_OWNED_LOWEST", "Lowest") end },
+    expiring = { "warn", function() return label("AUC_OWNED_EXPIRING", "Expiring") end },
+    unknown = { "muted", function() return label("AUC_OWNED_UNKNOWN", "Unchecked") end },
+    sold = { "ok", function() return label("AUC_OWNED_SOLD", "Sold") end },
 }
 
--- The post queue's row words: the ROW's own state as one short word under its
--- glyph. The row's whole sentence — why it is blocked, what it waits on — is the
--- detail line's once the row is focused: a 96-px cell cannot hold "that item is not
--- in your bags", and a cell that cut it short would say half of why.
-local ROW_WORD = {
-    ready = function() return label("AUC_ROW_READY", "Ready") end,
-    armed_stale = function() return label("AUC_ROW_REPRICE", "Re-checking") end,
-    deferred = function() return label("AUC_ROW_QUEUED", "Queued") end,
-    skipped = function() return label("AUC_ROW_SKIPPED", "Skipped") end,
-    blocked = function() return label("AUC_ROW_BLOCKED", "Blocked") end,
-    -- Two words a waiting row says more precisely than "queued": its search is out,
-    -- or nothing prices it and it waits for the player's own figure.
-    checking = function() return label("AUC_ROW_CHECKING", "Checking") end,
-    needs_price = function() return label("AUC_ROW_NEEDS_PRICE", "Needs price") end,
-    -- A task-list row that has listed all its task asked for: the word a settled post
-    -- says, since that is what every one of its posts did.
-    done = function() return label("AH_POST_OUTCOME_CONFIRMED", "Listed") end,
-}
-
--- THE KIT'S ONE STATUS VOCABULARY (UI.STATUS_IDS) GIVES EACH OF ITS WORDS ONE TONE on
--- every surface, and the words this queue shares with it wear that tone: "ready" ok,
--- "queued" and "skipped" muted, "blocked" the amber warn '!', never the red 'x' that
--- belongs to a refusal (final review design-2: this queue drew "blocked" with a red x
--- where the logistics plan rows, which bind the vocabulary, draw it amber). The
--- words stay this file's own keys; the suite pins each tone against UI.StatusState.
+-- The post queue's row words: the ROW's own state as one short word under its glyph
+-- (the detail line carries the whole sentence once the row is focused). Words the kit's
+-- status vocabulary (UI.STATUS_IDS) also names wear its one tone ("blocked" the amber
+-- warn '!', never the refusal's red 'x'); the suite pins each tone.
 local ROW_BADGE = {
-    ready = { "ok", "AUC_ROW_READY", "Ready" },
-    armed_stale = { "info", "AUC_ROW_REPRICE", "Re-checking" },
-    deferred = { "muted", "AUC_ROW_QUEUED", "Queued" },
+    ready = { "ok", function() return label("AUC_ROW_READY", "Ready") end },
+    armed_stale = { "info", function() return label("AUC_ROW_REPRICE", "Re-checking") end },
+    deferred = { "muted", function() return label("AUC_ROW_QUEUED", "Queued") end },
     -- A task-list row skipped under its task's min price waits on the market and on
     -- nothing the player can type: the vocabulary's quiet "skipped". A BAG row skipped
     -- the same way needs the player (their min price, or a price of their own), and
     -- says so in the word that means it (rowBadgeKey): "needs price", in warn.
-    skipped = { "muted", "AUC_ROW_SKIPPED", "Skipped" },
-    blocked = { "warn", "AUC_ROW_BLOCKED", "Blocked" },
-    checking = { "info", "AUC_ROW_CHECKING", "Checking" },
-    needs_price = { "warn", "AUC_ROW_NEEDS_PRICE", "Needs price" },
-    done = { "ok", "AH_POST_OUTCOME_CONFIRMED", "Listed" },
+    skipped = { "muted", function() return label("AUC_ROW_SKIPPED", "Skipped") end },
+    blocked = { "warn", function() return label("AUC_ROW_BLOCKED", "Blocked") end },
+    -- Two words a waiting row says more precisely than "queued": its search is out,
+    -- or nothing prices it and it waits for the player's own figure.
+    checking = { "info", function() return label("AUC_ROW_CHECKING", "Checking") end },
+    needs_price = { "warn", function() return label("AUC_ROW_NEEDS_PRICE", "Needs price") end },
+    -- A task-list row that has listed all its task asked for: the word a settled post
+    -- says, since that is what every one of its posts did.
+    done = { "ok", function() return label("AH_POST_OUTCOME_CONFIRMED", "Listed") end },
 }
 
 --- The word a queue row's state renders as, or nil for a state outside the set.
 function UI.AuctioningRowWord(state)
-    local entry = type(state) == "string" and ROW_WORD[state] or nil
+    local entry = type(state) == "string" and ROW_BADGE[state] or nil
     if not entry then return nil end
-    return entry()
+    return entry[2]()
 end
 
 -- The badge a row wears: its own state, or one of the two waiting words where the
@@ -532,9 +364,9 @@ end
 -- Where this client's Long band ends (`OwnedAuctions.lua` AuctionLongBandEdgeHours):
 -- 8 h on Classic Era, 12 h everywhere else. Looked up at call time.
 local function longBandEdgeHours()
-    local ask = BBB.AuctionLongBandEdgeHours
-    if type(ask) ~= "function" then return 12 end
-    local ok, hours = pcall(ask)
+    local edgeHours = BBB.AuctionLongBandEdgeHours
+    if type(edgeHours) ~= "function" then return 12 end
+    local ok, hours = pcall(edgeHours)
     return (ok and tonumber(hours)) or 12
 end
 
@@ -571,15 +403,6 @@ local CAPTION = {
     -- The same press over a row skipped under the player's min price: what it takes.
     ACCEPT_FLOOR = function() return label("AUC_EDIT_ACCEPT_FLOOR", "Use min price") end,
 }
-
---- The caption a button on this surface carries, or nil for an id this build does
---- not ship. nil rather than the id: a caption reading "BUILDD" is a typo shipped
---- to a player.
-function UI.AuctioningCaption(id)
-    local entry = type(id) == "string" and CAPTION[id] or nil
-    if not entry then return nil end
-    return entry()
-end
 
 -- The counters. ICU-style format keys, never concatenated: a translator needs the
 -- whole sentence to reorder it.
@@ -623,16 +446,10 @@ local function durationText(hours)
     return BBB.FormatLabel("AUC_DURATION_HOURS", "%d h", hours)
 end
 
--- ONE SPELLING OF AN AGE ON THIS SURFACE, the addon's own (Constants.lua
--- `BBB.AgeAgoText`): "just now" under a minute, then "3 m ago", "2 h ago". A list
--- read "0 s ago", "15 min ago", "last scanned 25 m 0 s ago" and "2h ago" on four
--- consecutive lines, which reads as four different clocks.
---
--- A price source's age sentence, in the tooltip's own words (`BBB:PriceAgeText`) in
--- its STILL form (a list cell is painted, not counted up every second: "last scanned
--- 25 m ago", never a frozen "25 m 0 s ago"), or the stated unknown: on a figure whose
--- age cannot be read, silence would read as "current". The second answer says the
--- words move (every age does), so a shown list repaints them (armAgeTick).
+-- ONE SPELLING OF AN AGE on this surface, `BBB.AgeAgoText` ("just now", "3 m ago").
+-- A price source's age sentence (`BBB:PriceAgeText`) in its STILL form (a list cell is
+-- painted, not counted up), or the stated unknown: silence would read as "current". The
+-- second answer says the words move, so a shown list repaints them (armAgeTick).
 local function quoteAge(quote, figure)
     local ok, text = pcall(BBB.PriceAgeText, BBB, quote, figure, true)
     if ok and type(text) == "string" and text ~= "" then return text, true end
@@ -662,36 +479,21 @@ local function sinceWords(at)
     return ageWords(now - at)
 end
 
--- The focused row's provenance, as one line: the legend entry's source in the
--- player's words ("market value", never the site's "dbmarket" token) and how old the
--- reading behind it is, both from the task list's own legend — through the addon's
--- one source-name map and age form (`BBB:SourceAttributionText`). A custom source is
--- the player's own name and passes through as typed; every region this line reaches
--- draws it through a sanitizing setter.
---
--- NOTHING WHERE THE MAP DOES NOT ANSWER, as the logistics money line does: the
--- fallback spelled the legend's raw token ("dbmarket · 15 m ago"), which no player
--- reads as a source (house style: a source is named in player words, never as a raw
--- token), and the shared map is the only way to print one.
+-- The focused row's provenance as one line: the legend entry's source in the player's
+-- words and its reading's age (`BBB:SourceAttributionText`). A custom source passes as
+-- typed, through sanitizing setters. Nothing where the map does not answer: a raw
+-- token is never shown.
 local function sourceLine(name, asOf)
     local ok, text = pcall(BBB.SourceAttributionText, BBB, name, asOf)
     if ok and type(text) == "string" and text ~= "" then return text end
     return nil
 end
 
--- The figure a row shows, and the line that names where it came from and how old it
--- is — the rule every price on this surface is held to. LIVE (the auction house's own
--- answer) first; then the ESTIMATE, re-read through the quote at every call; then
--- nothing. The plan's own figure names its legend entry and age.
---
--- The second answer is how the words age: `fast` where they count seconds, `slow`
--- where they count minutes, nil where they do not move (the player's own price).
---
--- The third is the line's SHORTER FORM, where it has one: an estimate's own age
--- sentence without the words for what was measured ("from your scan · updated 1 h
--- ago" for "undercut min buyout · from your scan · updated 1 h ago"), which still
--- names the source and the age whole. A cell too narrow for the line says that
--- instead of cutting the line at its end, where the age is (queueProvider:bind).
+-- The figure a row shows and the line naming its source and age: LIVE first, then the
+-- ESTIMATE (re-read through the quote at every call), then nothing; a plan's own figure
+-- names its legend entry. The second answer is how the words age (`fast`, `slow`, or
+-- nil); the third the line's SHORTER form (the estimate's own age sentence, still whole)
+-- for a cell too narrow for the line (queueProvider:bind).
 local function figureSource(model)
     if type(model) ~= "table" then return nil end
     -- A row skipped under the player's min price shows NO figure (the estimate it
@@ -765,9 +567,9 @@ local function figureSource(model)
     return nil
 end
 
---- The line naming where a row's figure came from and how old it is, or nil for a
---- row showing no figure.
-function BBB:AuctioningSourceText(model)
+-- The line naming a row's figure source and age, recomputed from the row rather than
+-- read off a painted cell.
+BBB._seams.AuctioningSourceText = function(model)
     return (figureSource(model))
 end
 
@@ -860,21 +662,15 @@ local warnings = {}
 -- those and no others.
 local shownHeld = nil
 
--- THE VISIT, LATCHED HERE AND NOWHERE ELSE, and it is a split guard rather than a
--- second opinion. Neither published predicate answers this question on every client
--- the surface loads on: `BBB:AHVisitOpen()` falls through to Blizzard's own frame,
--- which a harness — and a client that leaves the frame constructed — reports as
--- shown before the player has visited anything; and the coordinator's
--- `auctionHouseOpen` never turns FALSE on the clients where `Scanner.lua` owns
--- `AUCTION_HOUSE_CLOSED` through the Collectors fan-out (ES-SHOP-13 F-1). So this
--- file takes BOTH edges on its own frame, exactly as UI/Shopping.lua takes the close
--- edge for its run, and both panes read the one latch — a section whose two halves
--- disagreed about whether the auction house is open is a section that renders a
--- queue over a shut window.
+-- THE VISIT, LATCHED HERE: neither published predicate is right on every client
+-- (`BBB:AHVisitOpen()` falls through to a Blizzard frame that can report shown before
+-- any visit; the coordinator's `auctionHouseOpen` never turns false where Scanner.lua
+-- owns AUCTION_HOUSE_CLOSED). So this file takes BOTH edges on its own frame, as
+-- UI/Shopping.lua takes its close edge, and both panes read the one latch.
 local visitOpen = false
 
 -- The item ids the two lists are showing right now, so an item-info event for an
--- item nobody here displays costs nothing (A8-19). Refilled in place, never rebuilt.
+-- item nobody here displays costs nothing. Refilled in place, never rebuilt.
 local displayedItems = {}
 
 -- Registers the data events while a visit is open and a mount exists, and drops them
@@ -886,79 +682,9 @@ local armAgeTick
 
 -- ── The plan's post tasks, memoized per PLAN rather than per call ───────────
 --
--- `BBB:WorkflowTasks()` hands out a fresh deep copy of every resident task, and
--- this file asks the list two questions on every paint. Read once per plan and
--- dropped when the plan sequence moves, exactly as UI/Shopping.lua does and for the
--- same measured reason.
-local taskCache = nil
-local scopedCache = nil
-local planSequenceSeen = nil
-
-local function invalidateTasks()
-    taskCache, scopedCache = nil, nil
-end
-
--- Whether this character may work this task at all: revalidation checks 3 and 3b
--- applied at RENDER time. FAIL CLOSED on a scope vocabulary this build does not
--- know — a row whose scope cannot be compared may belong to another realm entirely.
---
--- The scope is read by Bridge's `MatchesWorkflowScope`, the predicate the choke's
--- gate 4 asks before AHPost builds a row, so the pane presents exactly the rows the
--- queue will build: a realm-faction key in its three readings (the market key
--- `<Realm>-<Faction>` the site's scope set is built from, the data key, and the
--- site's DISPLAY spelling of a realm whose name carries a space, as the WoW Forever
--- beta's `Classic Beta PvP 2` does), a character key, a game version.
-local function inScope(task)
-    if type(task) ~= "table" or task.kind ~= "post" then return false end
-    if ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
-        task.scopeGameVersion) ~= true then
-        return false
-    end
-    if task.assignedCharacter ~= nil then
-        local name = ask("GetPlayerName")
-        if type(name) ~= "string" or name ~= task.assignedCharacter then return false end
-    end
-    return true
-end
-
-local function notePlanSequence()
-    local state = ask("WorkflowPlanState")
-    local sequence = type(state) == "table" and state.planSequence or nil
-    if sequence == planSequenceSeen then return false end
-    planSequenceSeen = sequence
-    invalidateTasks()
-    return true
-end
-
-local function postTasks()
-    if taskCache ~= nil then return taskCache, scopedCache end
-    local all, scoped = {}, {}
-    local tasks = ask("WorkflowTasks")
-    if type(tasks) == "table" then
-        for _, task in ipairs(tasks) do
-            if type(task) == "table" and task.kind == "post" then
-                all[#all + 1] = task
-                if inScope(task) then scoped[#scoped + 1] = task end
-            end
-        end
-        table.sort(scoped, function(a, b)
-            if a.displayOrder ~= b.displayOrder then
-                return (a.displayOrder or 0) < (b.displayOrder or 0)
-            end
-            return tostring(a.taskUid) < tostring(b.taskUid)
-        end)
-    end
-    taskCache, scopedCache = all, scoped
-    return all, scoped
-end
-
---- The post tasks this character may work, in the plan's own display order.
-function BBB:AuctioningTasks()
-    local _, scoped = postTasks()
-    local out = {}
-    for index, task in ipairs(scoped) do out[index] = task end
-    return out
-end
+-- The scope filter is the one the choke asks before AHPost builds a row, so the pane
+-- shows exactly the rows the queue builds.
+local postTasks, notePlanSequence = Surface.planTasks("post")
 
 -- ── The two lane reads ──────────────────────────────────────────────────────
 
@@ -970,12 +696,9 @@ local function queueRows()
     return rows
 end
 
--- The queue's counts, read off the lane's own tally (`BBB:AHPostQueueState()`, which
--- buckets a row a running build has not reached yet rather than raising over it). A
--- tally, not the row models: the models carry every row's estimate, re-read through
--- the price quote, and the state ladder asks for the counts several times a paint.
--- A read that failed answers an empty tally with `unread` set, so the ladder can say
--- "nothing here" only when the lane actually said so.
+-- The queue's counts off the lane's own tally (`BBB:AHPostQueueState()`), never the row
+-- models (each re-reads its estimate through the quote). A failed read answers an empty
+-- tally with `unread` set, so "nothing here" means the lane said so.
 local function queueState()
     local out = { rows = 0, ready = 0, deferred = 0, blocked = 0, skipped = 0,
         stale = 0, pricing = 0, throttled = 0, localRows = 0 }
@@ -995,14 +718,11 @@ local function queueState()
     return out
 end
 
--- The verdicts the CURRENT cancel-scan run reached, keyed by the owned-list index
--- the sweep resolved. Empty whenever no run is behind them, which is what keeps
--- pane 1's status column attributed: a verdict with no in-flight evaluation behind
--- it is not a number we may render. Each carries the listing the sweep read at that
--- index (its item, count, own unit price and time-left band), because the index is
--- where the listing stood THEN (ownStatus). The same verdicts are also keyed by that
--- listing's own four figures, joined with ":", for a listing the owned list has moved
--- since — `false` where two listings alike in all four reached different verdicts.
+-- The verdicts the CURRENT cancel-scan run reached, keyed by the owned-list index the
+-- sweep resolved; empty with no run behind them, so pane 1's status column stays
+-- attributed. Each carries the listing read at that index; the verdicts are also keyed
+-- by that listing's four figures joined with ":" (`false` where two alike listings
+-- reached different verdicts), for a listing the owned list has moved since.
 local function scanVerdicts()
     local out = {}
     local queue = ask("AHCancelQueue")
@@ -1027,27 +747,19 @@ local function scanVerdicts()
     return out
 end
 
---- The status word one of the player's own listings carries.
----
---- `undercut` and `lowest` come from the current cancel-scan run alone. `expiring`
---- is the player's OWN time-left band — their listing's own fact, not the market's —
---- and `unknown` is the honest answer for a listing nothing has evaluated.
----
---- A `propose` is "undercut" only when the run's rule was `undercut`. Under the
---- `expiring` rule the proposal IS the listing running out, so it reads "expiring";
---- under `below_min` or `all` it says nothing about the market, so the listing keeps
---- the word its own time left gives it. Reading every proposal as "undercut" labelled
---- an expiring listing "undercut" and counted it in the header's undercut total.
+--- The status word one of the player's own listings carries: `undercut` and `lowest`
+--- from the current cancel-scan run alone, `expiring` from the listing's own time-left
+--- band, `unknown` for one nothing evaluated. A `propose` reads "undercut" only under
+--- the `undercut` rule; under `expiring` it reads "expiring", and under `below_min` or
+--- `all` the listing keeps its own time-left word.
 local function ownStatus(row, verdicts)
     -- A sale the client has not mailed yet: money on its way, never a listing to
     -- check, undercut or let expire.
     if tonumber(row.saleStatus) == 1 then return "sold" end
     local scanned = verdicts[row.index]
-    -- The verdict is the listing's the sweep read, joined by what the listing IS: the
-    -- one at this index while it is still that listing, else the one reached for a
-    -- listing alike in all four figures. A listing that expired or was cancelled moves
-    -- every later one up a place, and joined by index alone each inherited the verdict
-    -- of the one ahead of it — the lowest listing on the market read "undercut".
+    -- The verdict is joined by what the listing IS: the one at this index while it is
+    -- still that listing, else the one reached for a listing alike in all four figures
+    -- (an expired listing moves every later one up a place).
     if scanned == nil or scanned.itemId ~= row.itemId or scanned.count ~= row.count
         or scanned.unitCopper ~= row.unitCopper
         or scanned.timeLeftBand ~= row.timeLeftBand then
@@ -1112,13 +824,10 @@ function BBB:AuctioningState()
     -- Away from the house the list is a PREVIEW of the bags: every row renders, with
     -- its estimate, and nothing arms.
     if not visitOpen then return "ah_closed" end
-    -- THE PACER ONLY SPEAKS FOR A SECTION WITH WORK. The client's query gate is shut
-    -- for the round trip of every query anybody sends, this tab's own owned-auction
-    -- read on activation included, so a section with nothing to search that asked it
-    -- said "throttling" on every visit (owner report, WoW Forever, 2026-09-25). A
-    -- section with no search waiting — no rows, or rows nobody has asked to price —
-    -- asks the readiness ladder WITHOUT the pacer, so it neither reports the gate nor
-    -- arms a wait on it; every other refusal still outranks it.
+    -- THE PACER ONLY SPEAKS FOR A SECTION WITH WORK: the client's query gate shuts for
+    -- every query's round trip (this tab's own owned read included), so a section with
+    -- no search waiting asks the readiness ladder WITHOUT the pacer and neither reports
+    -- the gate nor waits on it. Every other refusal still outranks it.
     local searching = state.building == true or (tonumber(state.pricing) or 0) > 0
         or (tonumber(state.throttled) or 0) > 0
     local ready, reason = ask("AHReady", "post", noRows or not searching)
@@ -1162,83 +871,28 @@ function BBB:AuctioningState()
         if (tonumber(state.pricing) or 0) > 0 then return "building" end
         return "choose"
     end
-    -- Rows, and not one of them armable. The rows still RENDER, each carrying its
-    -- own reason: `ready` here would be a section claiming an affordance it has
-    -- none of, and one sentence over a hidden list would be the empty black well
-    -- the owner rejected.
+    -- Rows, and not one armable: they still RENDER with their own reasons.
     return "blocked"
 end
 
---- A read-only view of the section, for the harness, `/bbb verify` and ES-AUC-13.
-function BBB:AuctioningStatus()
-    local state = queueState()
-    local all, scoped = postTasks()
-    local plan = ask("WorkflowPlanState")
-    return {
-        state = BBB:AuctioningState(),
-        myState = BBB:MyAuctionsState(),
-        taskUid = selected,
-        generation = ask("AHPostGeneration"),
-        planSequence = type(plan) == "table" and plan.planSequence or nil,
-        tasks = #all,
-        scoped = #scoped,
-        rows = state.rows or 0,
-        ready = state.ready or 0,
-        blocked = state.blocked or 0,
-        skipped = state.skipped or 0,
-        waiting = state.deferred or 0,
-        stale = state.stale or 0,
-        reason = state.reason,
-        budgetRemaining = state.budgetRemaining,
-        owned = #BBB:MyAuctionRowModels(),
-        views = #views,
-    }
-end
-
--- ── The refresh economy (spec 2026-09-22 D11, A8-19) ────────────────────────
+-- ── The refresh economy (spec 2026-09-22 D11) ───────────────────────────────
 --
--- The auction house fires item-info, search-result and owned-list events in bursts
--- while the player browses, and a repaint per event rebuilt both lists and the bar
--- dozens of times a second — including for mounts nobody could see. So an event
--- asks for ONE repaint, on the next frame, however many arrive before it runs; a
--- hidden mount is marked dirty rather than painted; and an item's data arriving
--- repaints only when an item on screen is the one it was for. A press, a selection
--- and the harness still repaint through `BBB:AuctioningRefresh()` at once.
-local refreshArmed = false
-
-local function refreshNow()
-    refreshArmed = false
+-- An event asks for ONE repaint on the next frame however many arrive; a hidden mount
+-- is marked dirty rather than painted; an item's data repaints only for an item on
+-- screen. A press, a selection and the harness repaint at once
+-- (`BBB:AuctioningRefresh()`).
+local scheduleRefresh, refreshNow = Surface.refreshScheduler(function()
     return BBB:AuctioningRefresh()
-end
+end)
 
 -- The price window's end (UI.ArmPriceRetraction): the lane re-derives every bag row
--- over the sources as they stand now — a figure measured off a delivered price goes
--- with it (AHPost.lua `settleRow` does the same at every read) — and the list
--- repaints.
+-- over the sources as they stand now (AHPost.lua `settleRow`) and the list repaints.
 local function retractNow()
     ask("AHPostMarkDirty")
     return refreshNow()
 end
 
-local function scheduleRefresh()
-    if refreshArmed then return true end
-    local timer = _G.C_Timer
-    if type(timer) ~= "table" or type(timer.After) ~= "function" then
-        refreshNow()
-        return true
-    end
-    if not pcall(timer.After, 0, refreshNow) then
-        refreshNow()
-        return true
-    end
-    refreshArmed = true
-    return true
-end
-
 -- ── The presses that change state ───────────────────────────────────────────
-
---- The selected row's task uid, or nil.
-function BBB:AuctioningSelection() return selected end
 
 -- The presses a new focus stands down: an ended press stops describing a row the
 -- player has left, and a press armed for the old row stops holding its task. Never
@@ -1257,12 +911,9 @@ local function standDownPresses()
     end
 end
 
--- Focus a row. `fromList` says the list itself announced it, so the highlight is
--- already where the player put it; every other caller — a slash arm, a Tasks jump,
--- a test — has its focus drawn on the list and scrolled into view (spec 2.2,
--- "selection mirroring").
--- The focus move itself, with no repaint: `focusRow` repaints after it, and the
--- advance after a post (advanceAfterPost) runs it inside a repaint already under way.
+-- Focus a row. `fromList`: the list announced it, so the highlight is already there;
+-- any other caller has its focus drawn and scrolled into view. This is the move alone:
+-- `focusRow` repaints after it, and advanceAfterPost runs it inside a repaint.
 local function moveFocus(taskUid, fromList)
     if taskUid ~= selected then
         -- What the player typed goes to the row they typed it for, before the
@@ -1302,15 +953,12 @@ local function focusRow(taskUid, fromList, handedOn)
     return true
 end
 
--- THE NEXT POST, FOCUSED FOR THE PLAYER (TSM's "Post" walking the list). After a post
--- the client confirmed, the focus moves on: to the SAME row where it still has a
--- stack to post (a legacy "20 (x2)" posts one stack per press), else to the next row
--- down that is priced or waiting to be — never to one that needs the player's own
--- price, is blocked or was skipped — wrapping to the top. UI GUIDANCE and nothing
--- else: the move searches (P0, then the P1 pre-warm behind it) and re-arms the Post
--- press over the new row's own figures, and the player's next click is what posts.
--- No timer invokes it — it runs on the repaint the post's own settle asked for — and
--- a player who already picked another row keeps their pick.
+-- THE NEXT POST, FOCUSED FOR THE PLAYER: after a confirmed post the focus moves to the
+-- SAME row while it has a stack left, else the next row down that is priced or being
+-- priced (never one needing the player's price, blocked or skipped), wrapping. UI
+-- GUIDANCE only: the move searches and re-arms the Post press over the new row, and the
+-- player's next click posts. It runs on the repaint the post's settle asked for, never a
+-- timer, and a row the player picked meanwhile keeps their pick.
 local advanceFrom = nil
 
 local function postable(model)
@@ -1359,14 +1007,10 @@ function BBB:AuctioningSelect(taskUid)
     return focusRow(taskUid, false)
 end
 
--- The player's "build the queue" press. One bounded build over the plan's own post
--- tasks; every search inside it is the lane's, paced by the coordinator. Answers
--- whether a build started, and on a refusal the lane's own word for why it did not.
---
--- A BUILD IS THE RE-READ AN UNKNOWN WAITS FOR. It re-derives what is postable from
--- the bags and the owned list as they are now: a post that did go through left the
--- bags without its stack and blocks, one that did not is offered again. So the
--- unknown latch a press set on a post task is released here and nowhere earlier.
+-- The player's "build the queue" press: one bounded build over the plan's post tasks,
+-- its searches paced by the coordinator. Answers whether it started, or the lane's
+-- refusal word. A BUILD IS THE RE-READ AN UNKNOWN WAITS FOR (it re-derives what is
+-- postable from the bags and the owned list), so the unknown latch is released here.
 function BBB:AuctioningBuild()
     local _, scoped = postTasks()
     if type(UI.ClearUnknownLatch) == "function" then
@@ -1405,15 +1049,10 @@ end
 -- ── The post the next press lists ───────────────────────────────────────────
 --
 -- THE BAR SHOWS THE POST THE NEXT PRESS LISTS, never the row's whole shape: one stack
--- on the item paths (AUC-D5), so "20 (x2)" beside one stack's total read as the price
--- of all forty; a commodity's collapsed quantity (one quantity, never stacks: AUC-D9);
--- the post the client is holding for its second press; the reduced post a latched
--- shortfall offers. Each carries its own total from the lane, and the detail line says
--- which stack of the row a press lists (stackOfText). The deposit beside it is read for
--- this same post, so the two figures on screen describe one listing.
---
--- Answers the quantity, the unit and the total, and the held post where the client is
--- holding one.
+-- on the item paths, a commodity's single quantity, the post the client holds for its
+-- second press, or the reduced post a latched shortfall offers, each with the lane's
+-- own total (the detail line says which stack: stackOfText). The deposit is read for
+-- the same post. Answers the quantity, the unit, the total and any held post.
 local function pressPost(row)
     local live = type(row.live) == "table" and row.live or nil
     local unit = live and live.unitCopper or nil
@@ -1444,15 +1083,10 @@ end
 -- and `BBB:AHPostDuration` is the one place that maps between them.
 local DURATION_CODES = { "short", "medium", "long" }
 
--- Where the focused row's own price came from: the legend entry's name and the
--- instant the account's reading of it was taken, or — where there is neither — the
--- refusal word instead of both.
---
--- Read through `BBB:WorkflowActionTask`, which is the ONE door to a validated
--- action block — so a task whose block failed a gate answers a refusal word rather
--- than a provenance, and the bar renders nothing instead of inventing one. This is
--- PLAN data carrying source and asOf, which section 4.2 permits on the current
--- validated task whatever the price-delivery window is doing.
+-- Where the focused row's own price came from (the legend entry's name and when it was
+-- read), or a refusal word, through `BBB:WorkflowActionTask`, the one door to a
+-- validated action block. Plan data with source and asOf, which section 4.2 permits on
+-- the current validated task whatever the price window is doing.
 function BBB:AuctioningSource(taskUid)
     local action, reason = ask("WorkflowActionTask", taskUid)
     if type(action) ~= "table" then
@@ -1472,13 +1106,9 @@ function BBB:AuctioningSource(taskUid)
     return entry.name, tonumber(entry.asOf)
 end
 
--- What this client says the deposit on a row would be, in copper, or nil and the
--- lane's own word for why not — `unstaged` where a legacy house has not priced the
--- stack yet because it is not in the sell slot.
---
--- Asked for the FOCUSED row only: a per-row deposit read would be a client call per
--- row per paint (and, on the legacy house, one that only answers for the stack in
--- the sell slot), for a figure only the press about to be made needs.
+-- The client's deposit for a row in copper, or nil and the lane's word (`unstaged`: a
+-- legacy house prices only the stack in the sell slot). Asked for the FOCUSED row only:
+-- per-row it would be a client call per row per paint.
 function BBB:AuctioningDeposit(taskUid)
     local row = taskUid ~= nil and ask("AHPostRow", taskUid) or nil
     -- A task listed in full has no press left to charge a deposit for.
@@ -1499,12 +1129,10 @@ function BBB:AuctioningDeposit(taskUid)
         local verdict = ask("AHPostCommodityStatus", { itemID = row.itemId })
         commodity = verdict == "commodity"
     end
-    -- THE DEPOSIT OF THE POST THE BAR SHOWS (pressPost), for a task-list row and a bag
-    -- row alike, and in the context the lane's own commit reads it in: the modern
-    -- house prices that quantity, and the legacy one that one stack — its size, ONE
-    -- stack, and the stack's total as both prices, which is what Blizzard's own sell
-    -- frame hands `GetAuctionDeposit`. Sized to the row's whole shape, a three-stack
-    -- task's deposit was three posts' beside a press that lists one.
+    -- The deposit of the post the bar shows (pressPost), in the context the lane's own
+    -- commit reads it: the modern house prices that quantity, the legacy one ONE stack
+    -- (its size, and its total as both prices, as Blizzard's sell frame hands
+    -- `GetAuctionDeposit`).
     local quantity, unit = pressPost(row)
     quantity = math.floor(tonumber(quantity) or 0)
     if quantity < 1 then quantity = 1 end
@@ -1527,16 +1155,11 @@ end
 
 -- ── Pane 1's provider ───────────────────────────────────────────────────────
 --
--- IDENTITY IS THE ITEM CELL'S, not a name this file formats. `UI.ItemCell` reads
--- the CLIENT's own cache for the icon and the name and repaints itself on
--- `GET_ITEM_INFO_RECEIVED`, which is why an uncached row here renders its icon and
--- its id rather than an empty cell — and why the plan's website-authored title
--- never reaches a row.
+-- Identity is the item cell's (the client's own cache, repainted on
+-- GET_ITEM_INFO_RECEIVED), so the plan's website-authored title never reaches a row.
 
--- A LEFT-ALIGNED TEXT COLUMN AFTER A RIGHT-ALIGNED FIGURE TAKES THE LIST'S LEAD
--- (`lead = true`, UI.LIST_FIGURE_LEAD). With the one column gap between them the two
--- read as one run — "10 over 8 h", "Unit Price from", a "-" dash beside a "- queued"
--- badge.
+-- A left-aligned text column after a right-aligned figure takes the list's lead
+-- (`lead = true`, UI.LIST_FIGURE_LEAD), or the two read as one run.
 local MY_COLUMNS = {
     { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 120,
       sortable = false },
@@ -1547,16 +1170,10 @@ local MY_COLUMNS = {
     { key = "status", cell = "badge", titleId = "STATUS", width = 96, sortable = false },
 }
 
--- PANE 1 IN THE DOCK'S COLUMN (AUCT-14). The wide set needs 382 units against the
--- column's 356, so the listing's time left — the one column that says how long it
--- still runs — was the one dropped, while the item took 184. The compact set gives
--- the name a narrower floor and the count a narrower cell, so the time left stays
--- beside it wherever the column's width holds the four (a translation whose words
--- run longer still drops it first, as the wide set does, rather than cut every name).
--- The floor is an icon and about 84 px of name — "Light Leather" whole in the
--- client's font. At 84 it was the icon and 64 px, so French, Italian and Spanish,
--- whose Time left words measure wider, kept the time left and cut every name to "Light
--- Leath…" (RV-AUCT-03); English keeps 112 here and so the time left.
+-- PANE 1 IN THE DOCK'S 356-UNIT COLUMN: the compact set gives the name a narrower floor
+-- (an icon and about 84 px, "Light Leather" whole) and the count a narrower cell, so the
+-- time left stays beside it; a longer translation drops the time left first rather than
+-- cut every name.
 local MY_COMPACT_COLUMNS = {
     { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 104,
       sortable = false },
@@ -1567,13 +1184,9 @@ local MY_COMPACT_COLUMNS = {
     { key = "status", cell = "badge", titleId = "STATUS", width = 96, sortable = false },
 }
 
--- THE TIME-LEFT COLUMN IS AS WIDE AS ITS WIDEST WORD, measured in the cell's own font
--- the way UI.MoneyColumnWidth measures the money columns: a fixed 86 px cut "under 30
--- min" on a client whose strings run longer (a translation, a larger font). The
--- declared width is the floor. Measured when a mount is built, before its list first
--- lays the columns out.
--- The columns' measuring labels and the time-left floor, one table rather than three
--- main-chunk locals (the chunk sits near Lua's 200-local limit).
+-- The time-left column is as wide as its widest word, measured in the cell's font when a
+-- mount is built (the declared width is the floor). The measuring labels and the floor
+-- share one table (the chunk sits near Lua's 200-local limit).
 local probes = { timeLeftFloor = 86, timeLeft = nil, badge = nil }
 
 -- One hidden label in the body font the cells and the column heads draw in, made once:
@@ -1594,10 +1207,8 @@ local function columnProbe()
 end
 
 --
--- IN THE DOCK'S COLUMN IT IS ITS WORDS' WIDTH AND NO MORE (review R5): the declared 86
--- is the wide set's floor, and in the 356-unit column its slack was room an item name
--- needed once the column showed a fifth listing ("Bolt of Linen C…"). There the
--- column is its widest word's, or its own head's where that is wider.
+-- In the dock's column it is its words' width and no more (its own head's where wider):
+-- the floor's slack is room an item name needs.
 local function sizeTimeLeftColumn()
     columnProbe()
     local width = probes.timeLeftFloor
@@ -1662,7 +1273,7 @@ function myProvider:bind(row, index)
     -- The badge latches on (state, key), so re-binding the same row costs nothing.
     if cells.status ~= nil and type(cells.status.SetState) == "function" then
         local badge = OWN_STATUS_BADGE[model.status] or OWN_STATUS_BADGE.unknown
-        cells.status:SetState(badge[1], badge[2], badge[3])
+        cells.status:SetState(badge[1], badge[2])
     end
 end
 
@@ -1697,9 +1308,6 @@ local function refillMy()
     return myProvider
 end
 
---- Pane 1's persistent provider, for the harness and for the list.
-function BBB:MyAuctionRows() return refillMy() end
-
 -- The dock's column's pane 1: the same rows, cache and bind over the compact column
 -- set (MY_COMPACT_COLUMNS). A list keeps the provider it is handed, so each mount is
 -- handed the one for its shape (paintMyPane).
@@ -1708,38 +1316,19 @@ local myCompactProvider = setmetatable({ columns = MY_COMPACT_COLUMNS },
 
 -- ── Pane 2's provider ───────────────────────────────────────────────────────
 
--- The columns and their drop order (spec 2026-09-22 section 3.4): the item takes the
--- width the others leave, and as the width runs out the duration goes first, then
--- the total, then the post's own stack shape (the editor states it for the focused
--- row), then the bag count, and only then the unit and the source — the unit first,
--- so a figure never stands without the column that names where it came from. THE
--- PRICE OUTLASTS THE BAG COUNT: the count went last of all, and at a larger text
--- scale the legacy list read Item, In bags, Price from, State — a posting list with
--- where a price came from and no price. The item and the row's state never drop; the
--- focused row's detail line and action bar carry every figure whatever the width.
--- Money columns take the one measured money width, never a hand-typed one (A8-5).
+-- The columns and their drop order (spec 2026-09-22 section 3.4): the item takes what
+-- the others leave; as width runs out the duration goes, then the total, then the stack
+-- shape, then the bag count, and only then the unit and the source, so a figure never
+-- stands without the column naming its source. The item and the state never drop; the
+-- detail line and the bar carry every figure. Money columns take the one measured
+-- money width.
 --
--- THE SOURCE COLUMN IS AS WIDE AS WHAT IT SAYS, AND NEVER CUTS AN AGE (auctioning-11,
--- flags-6; review R1, R2). A fixed 250 units held "lowest listing · just now" in a
--- third of its width on the legacy house's 736-unit well while the Qty and Total
--- columns dropped for want of room, and in German a longer line was cut at its age,
--- leaving a figure with no age (decision 1). Measured from two lines only, it then
--- cut the line every install without the desktop app shows ("undercut min buyout ·
--- from your scan · updated 1 h ago"), and took three quarters of the spare width
--- while the item beside it was squeezed to "Bolt of Linen C…".
---
--- TWO MEASUREMENTS, in the client's own words and face (surface.sourceLines):
---   * its FLOOR is the widest line a row can always fall back to — a live reading
---     and its age, or an estimate's own age sentence ("from your scan · updated 59 m
---     ago") — so at any width the column is shown, some whole form of every row's
---     line fits it. A row whose whole line is wider than its cell says the shorter
---     form (queueProvider:bind); nothing is cut at its end, where the age stands.
---   * its CEILING is the widest whole line a row carries, so it stops at its words
---     and the item column takes everything the other columns leave.
--- The item keeps room for an ordinary name (an icon and about 100 units: "Bolt of
--- Woolen Cloth", "Major Healing Potion" whole), and where the well cannot hold that,
--- the figures and the source's floor, the columns give way in their own order: the
--- duration, the total, then the stack shape — never the name.
+-- THE SOURCE COLUMN IS AS WIDE AS WHAT IT SAYS AND NEVER CUTS AN AGE. Its FLOOR is the
+-- widest line every row can fall back to (a live reading and its age, or an estimate's
+-- own age sentence), so some whole form of every line fits; its CEILING the widest whole
+-- line, so it stops at its words. A row wider than its cell says the shorter form
+-- (queueProvider:bind). The item keeps room for an ordinary name (an icon and about 100
+-- units); past that the duration, total and stack shape give way, never the name.
 function surface.sourceLines()
     -- At the widest age a row can name: "just now" is longer than "59 m ago" in
     -- German ("gerade eben"), and a day or an hour count in others.
@@ -1846,14 +1435,10 @@ local function declaredListWidth(columns, skip)
         + (tonumber(UI.SCROLLBAR_WIDTH) or 12)
 end
 
--- THE COMPACT MOUNT'S COLUMNS. The dock's companion column is 356 units wide, and
--- the wide set dropped everything there but the item, the bag count and the state —
--- so on the modern house, the only host Forever, Retail and MoP 5.5.4 have, no row
--- showed a price at all. The compact list keeps the figure in a column and moves
--- the rest to each row's SUBLINE (UI.List `SetSubline`): where the figure came from
--- and how old it is, the stack shape, the duration and the bag count, in small type
--- under the item. A figure there never stands without its source: the line beside
--- it names it.
+-- THE COMPACT MOUNT'S COLUMNS (the dock's 356-unit companion column, the only host on
+-- the modern house): the figure keeps a column, and its source and age, the stack
+-- shape, the duration and the bag count move to each row's SUBLINE (UI.List
+-- `SetSubline`), so a figure never stands without its source.
 local QUEUE_COMPACT_COLUMNS = {
     { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 96,
       sortable = false },
@@ -1863,25 +1448,15 @@ local QUEUE_COMPACT_COLUMNS = {
       lead = true },
 }
 
--- THE SHORT COLUMNS ARE AS WIDE AS THEIR OWN HEADS. A fixed 56 units cut "Dans les
--- sacs" (69), "In den Taschen" and "Nelle borse" to "Nelle bo…" over a count of two
--- digits, the dock's 32-unit count column cut "Menge", and the window's 44-unit
--- duration "Duración". Measured once when a mount is built, in the head's own font,
--- each column's declared width its floor.
---
--- AND THE STATE COLUMNS ARE AS WIDE AS THEIR WIDEST WORD. A badge is its glyph, a
--- hair and its word in the small font; in the dock's column its 96 fixed units were
--- room the item name needed once a figure's lead took its own (the "Light Leather" a
--- translated time-left column had already narrowed), so there the badge columns take
--- their words' width and no more (the declared 96 their ceiling, which no word here
--- outgrew before), and in the window and the legacy well the declared width stays
--- their floor.
-
+-- The short columns are as wide as their own heads (a translated "In bags" or "Qty" is
+-- longer than a fixed width), measured once per mount in the head's font, the declared
+-- width the floor. The state columns are as wide as their widest word: in the dock's
+-- column they take their words' width and no more (the declared 96 the ceiling); in the
+-- window and the legacy well the declared width is the floor.
 --
 -- `drawn` asks for the width the badge itself draws (its glyph's slot, a hair and the
--- word: UI.Badge's own measure), for a column at the list's right edge, where the
--- gutter and the scrollbar's band stand after it rather than another column.
-local function badgeWidth(words, drawn)
+-- word: UI.Badge's own measure), for a column at the list's right edge.
+local function badgeWidth(badges, drawn)
     if probes.badge == nil then
         probes.badge = false
         local host = type(probes.timeLeft) == "table" and probes.timeLeft:GetParent() or nil
@@ -1893,8 +1468,8 @@ local function badgeWidth(words, drawn)
         probes.badge:SetUntrusted(mark)
         glyph = math.max(glyph, UI.TextWidth(probes.badge, 0))
     end
-    for _, resolver in pairs(words) do
-        probes.badge:SetResolver(resolver)
+    for _, badge in pairs(badges) do
+        probes.badge:SetResolver(badge[2])
         word = math.max(word, UI.TextWidth(probes.badge, 0))
     end
     local slot = tonumber(UI.BADGE_GLYPH_SLOT)
@@ -1919,10 +1494,10 @@ local function sizeCountColumns()
             end
         end
     end
-    local rowWords, ownWords = badgeWidth(ROW_WORD), badgeWidth(OWN_STATUS_TEXT)
-    -- Pane 1's status in the dock's column is its last column and holds what the
-    -- badge draws, so a fifth listing's name keeps the room (review R5).
-    local ownDrawn = badgeWidth(OWN_STATUS_TEXT, true)
+    local rowWords, ownWords = badgeWidth(ROW_BADGE), badgeWidth(OWN_STATUS_BADGE)
+    -- Pane 1's status in the dock's column is its last column and holds what the badge
+    -- draws, so the listing's name keeps the room.
+    local ownDrawn = badgeWidth(OWN_STATUS_BADGE, true)
     for _, spec in ipairs({ { QUEUE_COMPACT_COLUMNS, "state", rowWords, true },
         { QUEUE_COLUMNS, "state", rowWords, true },
         { MY_COMPACT_COLUMNS, "status", ownDrawn, true },
@@ -1983,9 +1558,8 @@ function surface.shortLead(model, tag)
 end
 
 -- And the legacy list's Price from cell's, in the order it gives words up: the "task
--- list" mark first (the row's detail line says where its terms come from), then the
--- words for what an estimate was measured off, which leaves its own age sentence —
--- the source and the age, whole (figureSource's shorter form).
+-- list" mark first, then the words for what an estimate was measured off, leaving its
+-- own age sentence (figureSource's shorter form).
 surface.SOURCE_SHORTER = { "source2", "source3" }
 
 local function newQueueCache()
@@ -2041,12 +1615,9 @@ function queueProvider:bind(row, index)
             cell:SetUntrusted(self.cache:Get(index, key) or "")
         end
     end
-    -- THE PRICE FROM CELL NEVER CUTS ITS AGE (review R1). A line wider than its cell
-    -- was cut at its end, which is where the age stands, so a figure stood with a
-    -- source and no age. The cell says the whole line where it fits and the next
-    -- shorter whole form where it does not (surface.SOURCE_SHORTER); the column's
-    -- floor is the widest of the last forms, so one always fits. Latched on the line
-    -- and the cell's width, so a re-bind measures nothing.
+    -- THE PRICE FROM CELL NEVER CUTS ITS AGE: it says the whole line where it fits and
+    -- the next shorter whole form where it does not (surface.SOURCE_SHORTER); the
+    -- column's floor fits the last form. Latched on the line and the cell's width.
     local sourceCell = cells.source
     if sourceCell ~= nil and type(sourceCell.SetUntrusted) == "function" then
         local full = self.cache:Get(index, "source") or ""
@@ -2071,7 +1642,7 @@ function queueProvider:bind(row, index)
     end
     if cells.state ~= nil and type(cells.state.SetState) == "function" then
         local badge = ROW_BADGE[rowBadgeKey(model)] or ROW_BADGE.deferred
-        cells.state:SetState(badge[1], badge[2], badge[3])
+        cells.state:SetState(badge[1], badge[2])
     end
     -- The row's second line (the list builds it only where it is on), in this shape's
     -- own form: the compact line, or the source line alone (subSource).
@@ -2079,12 +1650,8 @@ function queueProvider:bind(row, index)
     if subline ~= nil and type(subline.SetUntrusted) == "function" then
         local key = self.sublineKey or "sub"
         local full = self.cache:Get(index, key) or ""
-        -- WHOLE FRAGMENTS, NEVER A CUT ONE. The compact line joins where the figure
-        -- came from and its age, the bag count, the stack and the duration, and a
-        -- fixed width cut it mid-fragment — "… · 24 h · 40 i…", the bag count shown
-        -- nowhere else in the dock. Where the whole line is wider than its row, the
-        -- least needed fragment goes first (sublineParts) until it fits. Latched on
-        -- the line and the width, so a re-bind measures nothing.
+        -- WHOLE FRAGMENTS, never a cut one: where the line is wider than its row the
+        -- least needed fragment goes first (sublineParts). Latched on line and width.
         local width = widthOf(subline)
         if row._subFull ~= full or row._subWidth ~= width or row._subShown == nil then
             local shown = full
@@ -2122,15 +1689,10 @@ end
 local compactProvider = setmetatable({ columns = QUEUE_COMPACT_COLUMNS, sublineKey = "sub" },
     { __index = queueProvider })
 
--- THE WINDOW'S BAGS LIST NAMES EACH FIGURE'S SOURCE ON THE ROW'S SECOND LINE. The
--- source column was a fixed 250 units, and a translated source and its age run to 330
--- ("sotto il compralo subito minimo · ultima scansione 4 h 0 m fa") where the other
--- columns leave no more: the cut fell at the end, on the age, so every priced row's
--- figure stood with no age at all. The window has the height for two lines a row, so
--- its list takes the wide set without that column and says the source and its age in
--- full under the item — the compact list's own shape, with every figure's column kept.
--- The legacy auction frame's well keeps the column: at 296 units it has no height to
--- give.
+-- THE WINDOW'S BAGS LIST NAMES EACH FIGURE'S SOURCE ON THE ROW'S SECOND LINE: a
+-- translated source and its age outrun any column the others leave, and a cut there
+-- lands on the age. The window has the height for two lines, so it takes the wide set
+-- without that column; the legacy well (296 units) keeps the column.
 local QUEUE_WINDOW_COLUMNS = {}
 for _, column in ipairs(QUEUE_COLUMNS) do
     if column.key ~= "source" then QUEUE_WINDOW_COLUMNS[#QUEUE_WINDOW_COLUMNS + 1] = column end
@@ -2165,12 +1727,9 @@ function queueProvider:figures(model)
     return nil, nil
 end
 
--- The sentence a row's state stands for: the ROW's own `state` and `reason`, never
--- the word a confirm call returned. A call's word is about one attempt; the row's is
--- about the row, and a surface that rendered the former would tell the player that
--- a `price_stale` click meant a `below_min` row. Rendered on the detail line once the
--- row is focused (`full`); the row itself carries the one-word badge, and a narrow
--- row's own line leads with this where it has no figure to name.
+-- The sentence a row's state stands for: the ROW's own `state` and `reason`, never the
+-- word a confirm call returned (about one attempt, not the row). On the detail line
+-- once the row is focused (`full`); the row carries the one-word badge.
 local function rowStateText(model, full)
     if model.state == "deferred" then
         -- The row's own sentence first: a waiting row can say more than its reason
@@ -2195,9 +1754,8 @@ local function rowStateText(model, full)
             local okLow, low = pcall(BBB.FormatMoneyIcons, BBB, skip.lowestCopper)
             local okMin, min = pcall(BBB.FormatMoneyIcons, BBB, skip.minCopper)
             if okLow and okMin and type(low) == "string" and type(min) == "string" then
-                -- THE LOWEST LISTING IS A FIGURE, AND NAMES ITS AGE (review R9) where
-                -- the lane says how old the reading is (`skip.ageSeconds`), as every
-                -- live figure here does ("lowest listing 60s 0c · just now").
+                -- The lowest listing is a figure and names its age where the lane says
+                -- it (`skip.ageSeconds`).
                 if tonumber(skip.ageSeconds) ~= nil then
                     return BBB.FormatLabel("AUC_SKIP_FIGURES_AGED",
                         "lowest listing %s · %s · your min price %s", low,
@@ -2214,13 +1772,9 @@ local function rowStateText(model, full)
         -- The row itself goes with its word: a plan row refused at a neutral house
         -- carries the wire's `wrong_realm` and says the house is neutral.
         local sentence = ask("AHPostRowText", model.reason, model)
-        -- A refused row's OWN sentence, where the lane said more than its wire word
-        -- can: the search's reason ("this item has variants the auction house search
-        -- cannot tell apart"), a caged pet, a market that could not be read. The
-        -- word's generic sentence ("the game refused this post") named a refusal that
-        -- never happened. It is the detail line's (`full`); the row's own line is too
-        -- narrow to hold one, and gives no reason there rather than the wrong one —
-        -- its state cell still says blocked.
+        -- A refused row's OWN sentence where the lane said more than its word can (a
+        -- search that cannot tell variants apart, a caged pet, an unreadable market),
+        -- on the detail line only; the row's state cell still says blocked.
         local own = model.state == "blocked" and type(model.sentence) == "string"
             and model.sentence ~= "" and model.sentence ~= sentence and model.sentence
             or nil
@@ -2247,21 +1801,11 @@ local function rowStateText(model, full)
     return UI.AuctioningRowWord(model.state) or UI.AuctioningRowWord("deferred")
 end
 
--- A row's subline: where its figure came from and how old it is (or, with no figure,
--- what the row is waiting on), the bag count, the stack shape and the duration — the
--- wide list's four text columns, in one line of small type, in the order a narrow
--- row gives them up: the duration first (the editor and the detail line carry it for
--- the focused row), then the stack shape, then the bag count, which the dock shows
--- nowhere else. The source and its age never go: they are the figure's attribution.
--- Answers the whole line, its three shorter forms and the lead alone.
---
--- EVERY FIGURE ON IT SAYS WHAT IT COUNTS (copy-11). "· 20 · 24 h" and "· 8 (x3) ·"
--- were bare numbers in a line of words — and in the dock, which has no Qty or Time
--- column, the only place the stack shape is said: "2 stacks of 20", "stack of 20",
--- "24 to post" for a commodity's one quantity, and "24 h listing". A task-list row
--- that has listed part of its task says how far it has got instead ("16 of 24
--- listed"), which the shape on its own never said. The Qty column keeps its compact
--- "20 (x2)" under its own head.
+-- A row's subline: its figure's source and age (or what it waits on), the bag count, the
+-- stack shape and the duration, in the order a narrow row gives them up (duration,
+-- stack shape, bag count; never the source and age). Every figure says what it counts
+-- ("2 stacks of 20", "24 to post", "24 h listing", "16 of 24 listed"). Answers the whole
+-- line, its three shorter forms and the lead alone.
 function surface.listingHours(hours)
     return BBB.FormatLabel("AUC_SUB_DURATION", "%d h listing", hours)
 end
@@ -2395,15 +1939,9 @@ local function refillQueue()
     return queueProvider
 end
 
---- Pane 2's persistent provider, for the harness and for the list.
-function BBB:AuctioningProvider() return refillQueue() end
-
--- THE AGES MOVE. A shown list whose rows name a reading's age ("lowest listing ·
--- 4 s ago", Forever's "last scanned 3 m 12 s ago") repaints on its own: once a
--- second while an age counts seconds, every thirty seconds while the finest counts
--- minutes. A REPAINT, never an action: it reads and draws, and a press it re-arms is
--- still the player's to click. ONE pending tick; a paint over no mount the player can
--- see arms none, so a hidden or closed list stands the tick down by itself.
+-- THE AGES MOVE: a shown list naming a reading's age repaints itself once a second
+-- while an age counts seconds, every thirty while the finest counts minutes. A REPAINT,
+-- never an action. One pending tick; a paint over no visible mount arms none.
 local ageTickArmed = false
 
 armAgeTick = function()
@@ -2433,12 +1971,11 @@ local function noteDisplayed()
     end
 end
 
--- ── The difference, as the diff panel draws it (A8-3, surface half) ─────────
+-- ── The difference, as the diff panel draws it ──────────────────────────────
 
--- The refusal words the lane answers, mapped onto the diff panel's own closed
--- reason set (UI/Widgets.lua). Only the ones that MEAN the same thing: a word with
--- no counterpart renders the generic review, because a diff row naming a reason the
--- catalog does not ship would render nothing at all.
+-- The lane's refusal words mapped onto the diff panel's closed reason set
+-- (UI/Confirm.lua), only where they MEAN the same; anything else renders the generic
+-- review.
 local DIFF_REASON_FOR = {
     plan_stale = "plan_stale",
     wrong_realm = "realm_changed",
@@ -2453,17 +1990,15 @@ local DIFF_REASON_FOR = {
     reserved = "qty_changed",
     item_absent = "item_changed",
     revalidation_diff = "quote_changed",
-    -- The two remaining `AH_POST_DIFF_KINDS`. Without them a latched shortfall or a
-    -- reduced cap rendered the GENERIC review, which names nothing the player can
-    -- act on — and both are latches the acceptance press below exists to answer.
+    -- A latched shortfall and a reduced cap are latches the acceptance press answers,
+    -- so they name a reason.
     shortfall = "qty_changed",
     cap_reduced = "cap_exceeded",
 }
 
--- Which field each latched difference moved, and how its two figures render. The
--- lane's `row.diff` is `{ kind, was, now }`; the panel draws one field with both
--- (spec 2026-09-22 section 2.4, item 3: "Auctioning: `row.diff.kind` -> one field").
--- A shortfall and a reduced cap are COUNTS of units, never money.
+-- Which field each latched difference moved and how its two figures render: the lane's
+-- `row.diff` is `{ kind, was, now }`, drawn as one field. A shortfall and a reduced cap
+-- are COUNTS, never money.
 local DIFF_FIELD_FOR = {
     shortfall = { key = "qty", kind = "count" },
     price_moved = { key = "unitPrice", kind = "money" },
@@ -2484,9 +2019,8 @@ end
 
 -- ── One view ────────────────────────────────────────────────────────────────
 
--- A pane's head row: its title on the left and its counters on the right, the
--- counters one bounded line that cuts short with its whole self in a tooltip rather
--- than running under the title (A8-16).
+-- A pane's head row: its title on the left and its counters on the right, one bounded
+-- line cut short with its whole self in a tooltip.
 local function buildHead(pane, titleFn)
     local rowHeight = themeRow("nav", 24)
     pane.title = UI.Label(pane, {
@@ -2582,14 +2116,8 @@ local function buildQueuePane(view, host)
             focusRow(uid, true)
         end,
     })
-    -- THE STACK'S FILL. Pane 2 takes the height the other children leave, and hands
-    -- its list the part under its head: the list sizes its row pool from what it is
-    -- handed rather than from a build-time number (A8-9).
-    --
-    -- WHOLE ROWS. The list is handed its header and as many whole rows as the height
-    -- holds, and the remainder stays under it as space: a row cut in half over the
-    -- editor reads as a row the player cannot reach, and its second line as a
-    -- sentence cut off. The pane keeps the whole height, so the stack is unchanged.
+    -- THE STACK'S FILL: pane 2 hands its list the height under its head, and the list
+    -- takes its header and WHOLE ROWS only; the remainder stays as space under it.
     function pane:SetListSize(width, height)
         local h = tonumber(height)
         if h ~= nil then call(self, "SetHeight", h) end
@@ -2634,11 +2162,9 @@ local DURATION_WORD = {
     long = function() return label("AUC_DURATION_LONG", "Long") end,
 }
 
--- THE THREE DURATIONS IN THIS CLIENT'S OWN HOURS (auctioning-12). The dropdown read
--- "Medium" while the row, the Time column and the detail line said "24 h", and the
--- word means 8 h on one house and 24 h on another: the hours are read at call time
--- from the lane's one mapping (`BBB:AHPostDuration`), the word only where it answers
--- none.
+-- The three durations in this client's own hours, read at call time from the lane's one
+-- mapping (`BBB:AHPostDuration`): "Medium" is 8 h on one house and 24 h on another. The
+-- word only where it answers none.
 local DURATION_ITEMS = {}
 for _, code in ipairs({ "short", "medium", "long" }) do
     DURATION_ITEMS[#DURATION_ITEMS + 1] = { id = code, text = function()
@@ -2683,24 +2209,16 @@ local function defaultEditRefusal()
         "That is not a value this setting takes. Nothing was changed.")
 end
 
--- Hand one edit to the lane, and repaint. Never while a paint is writing the
--- controls, and never under a press that is waiting on the game.
---
--- AN EDIT BELONGS TO THE ROW IT WAS TYPED FOR. `uid` is the row the editor was
--- painted over (`editor._uid`), never the selection at the moment the commit fires:
--- a WoW edit box keeps its focus when the player clicks a list row, so Enter or the
--- focus leaving could fire after the selection moved, and the typed price became the
--- NEXT item's fixed price — and that item's Post press armed at it. An edit whose
--- row is no longer the one selected is dropped; the focus is released before any
--- selection moves (releaseEditorFocus), so a box the player leaves commits to its
--- own row first.
+-- Hand one edit to the lane and repaint; never while a paint writes the controls, and
+-- never under a press waiting on the game. AN EDIT BELONGS TO THE ROW IT WAS TYPED FOR:
+-- `uid` is the row the editor was painted over (`editor._uid`), since a WoW edit box
+-- keeps focus when the player clicks another row; an edit whose row is no longer
+-- selected is dropped, and the focus is released before any selection moves
+-- (releaseEditorFocus).
 local function commitTerms(terms, uid)
     if painting or selected == nil or uid == nil or uid ~= selected then return false end
-    -- THE PLAYER'S OWN PRESS ON THE FOCUSED ROW: the last post's record has been read
-    -- (sectionLine keeps it "until the player presses or picks again"). It stood on
-    -- beside a press re-armed at a price typed since, and — where the advance had
-    -- landed on a row with no press, which hides it — came back as "Done: listed
-    -- <the previous item>" the moment "Use this price" or "Use min price" armed one.
+    -- The player's own press on the focused row means the last post's record has been
+    -- read (sectionLine keeps it until the player presses or picks again).
     surface.lastPosted = nil
     if pressInFlight() then
         editNote = { taskUid = uid, sentence = label("AUC_TERMS_REFUSED_IN_FLIGHT",
@@ -2719,10 +2237,9 @@ local function commitTerms(terms, uid)
     return ok == true
 end
 
--- The price box's own commit: Enter, or leaving the box. A box the player did not
--- change commits nothing — the figure it was painted with is the row's already — and
--- an EMPTY box is "use the suggested price". An amount the box cannot read commits
--- nothing either: the box's own echo already says so.
+-- The price box's own commit (Enter, or leaving the box). An unchanged box commits
+-- nothing, an EMPTY box means "use the suggested price", and an unreadable amount
+-- commits nothing (the box's echo says so).
 local function commitPrice(box, editor, fromEnter)
     if painting or type(box) ~= "table" or type(editor) ~= "table" then return end
     local copper, valid = box:Reparse()
@@ -2740,9 +2257,8 @@ local function commitPrice(box, editor, fromEnter)
 end
 
 -- Let go of the editor's keyboard focus on every mount, BEFORE the selection or the
--- panel moves: a focused box's own OnEditFocusLost then commits what was typed to the
--- row it was typed for (commitTerms), and the next paint writes the new row's
--- figures into boxes nobody is typing in (paintEditor skips a focused box).
+-- panel moves: the box's own OnEditFocusLost commits to its row (commitTerms), and the
+-- next paint writes into boxes nobody is typing in.
 releaseEditorFocus = function()
     for _, view in ipairs(views) do
         local editor = type(view.detail) == "table" and view.detail.editor or nil
@@ -2776,12 +2292,9 @@ function surface.chainBoxes(list)
     return ok and count or 0
 end
 
--- THE ECHO READS BACK A TYPED AMOUNT, AND ONLY THAT. Beside a box holding the figure
--- the paint put there it said the same price a second time ("1g 19s 0c" in the box,
--- 1g 19s 00c beside it, and again in the row and on the line under it), so it shows
--- only while the box reads an amount other than the one it was painted with — what
--- the player is typing — and is emptied while hidden (rule 4). The two presses after
--- it close up to the box while it is away.
+-- The echo reads back a TYPED amount only: shown while the box reads an amount other
+-- than the one it was painted with, emptied while hidden (rule 4). The two presses
+-- after it close up to the box while it is away.
 function surface.showEcho(editor, copper)
     local echo = editor.priceEcho
     if type(echo) ~= "table" then return false end
@@ -2903,11 +2416,8 @@ local function layoutEditor(editor, lines, quantityOnly)
         call(region, "ClearAllPoints")
         call(region, "SetPoint", "LEFT", prev, "RIGHT", offset, 0)
     end
-    -- ONE LEFT EDGE FOR THE CONTROLS (auctioning-10). Each control started where its
-    -- own caption ended ("Price" 25 units, "Stack" 26, "Duration" 48), so the box, the
-    -- stepper and the dropdown never lined up and the editor read as loose controls.
-    -- Where the captions stand in a column (two or three lines), they take the widest
-    -- one's width; on one line each keeps its own.
+    -- ONE LEFT EDGE FOR THE CONTROLS: where the captions stand in a column they take the
+    -- widest one's width; on one line each keeps its own.
     local captions = { editor.priceLabel, editor.stackLabel, editor.durationLabel }
     local widest = 0
     for _, region in ipairs(captions) do
@@ -2955,15 +2465,11 @@ end
 
 -- ── The posting rules: the local default operation ──────────────────────────
 --
--- The owner's accepted defaults (2026-09-25) are EDITABLE: the undercut, the undercut
--- where the house posts whole silver only, the floor and the ceiling as percents of
--- the market value, the vendor-price floor and the duration (`db.profile.auctioning`,
--- AHPost.lua's `AuctioningDefaults`). They are edited HERE, beside the items they
--- price, rather than in the window's Settings section: that section is held to
--- carrying no price control at all (test_ui_window.lua's T-W9, the in-game half of
--- GUARD 18), and a floor and a ceiling are exactly the words it bans. The panel takes
--- pane 2's place while it is open — the list comes back with one press — so it needs
--- no height of its own on any mount.
+-- The defaults are EDITABLE (the undercut, the undercut where the house posts whole
+-- silver, the floor and ceiling as percents of market value, the vendor-price floor,
+-- the duration: `db.profile.auctioning`, AHPost.lua's `AuctioningDefaults`). Edited HERE,
+-- never in the window's Settings section, which carries no price control (GUARD 18's
+-- in-game half). The panel takes pane 2's place while open.
 
 local RULE_TEXT = {
     open = function() return label("AUC_RULES_OPEN", "Posting rules") end,
@@ -2974,10 +2480,8 @@ local RULE_TEXT = {
     end,
     floor = function() return label("AUC_RULES_FLOOR", "Min price") end,
     ceiling = function() return label("AUC_RULES_CEILING", "Max price") end,
-    -- The unit the two percent steppers count in, said after each: a bare "50" beside
-    -- "Min price" was a figure the player had to look up the meaning of. The sign is
-    -- the code's, so no translation carries a bare "%" its checks would read as a
-    -- format conversion.
+    -- The unit the percent steppers count in; the sign is the code's, so no translation
+    -- carries a bare "%" its checks would read as a format conversion.
     percent = function() return "% " .. label("AUC_RULES_OF_VALUE", "of value") end,
     vendor = function()
         return label("AUC_RULES_VENDOR", "Never post below the vendor price")
@@ -2990,13 +2494,6 @@ local RULE_TEXT = {
             .. " for it.")
     end,
 }
-
---- The word a duration code renders as, or nil for a code outside the three.
-function UI.AuctioningDurationWord(code)
-    local entry = type(code) == "string" and DURATION_WORD[code] or nil
-    if not entry then return nil end
-    return entry()
-end
 
 -- The lane's own sentence for a rule it refused, said under the rules until the next
 -- edit succeeds.
@@ -3034,11 +2531,8 @@ function surface.ruleEcho(echo, box, copper)
     return shown
 end
 
--- THE RULES ARE ONE FORM ON ONE GRID (UI.FieldRows): a caption column as wide as its
--- widest caption, each control at the same left edge after it, one row each. They
--- had been placed after each caption's own measured end, in one or two columns, with
--- captions folded onto second lines ("Undercut where copper cannot be posted" over
--- two lines beside a box), which read as loose controls rather than a form.
+-- The rules are one form on one grid (UI.FieldRows): a caption column as wide as its
+-- widest caption, each control at one left edge after it, one row each.
 local function buildRulesControls(rules)
     local header = themeRow("header", 22)
     rules.grid = UI.FieldRows(rules, { density = "header", gap = "xs", labelMin = 96,
@@ -3119,11 +2613,9 @@ local function buildRulesControls(rules)
         rules.ceilingLabel = grid.ceiling and grid.ceiling.label or nil
         rules.durationLabel = grid.duration and grid.duration.label or nil
     end
-    -- A REFUSED RULE LOOKS REFUSED (auctioning-8). The lane's sentence took the help
-    -- note's place, in its slot and its colour, so a refusal read as help and the help
-    -- went away. It stands on its own line now, between the rules and the note, with
-    -- the warn mark before it — glyph and hue, never hue alone — in the high text
-    -- colour the contrast floors hold for a sentence; the note stays.
+    -- A REFUSED RULE LOOKS REFUSED: the lane's sentence on its own line between the rules
+    -- and the note, the warn mark before it (glyph and hue), in the high text colour; the
+    -- note stays.
     rules.refusalMark = UI.Badge(rules, { width = 16, state = "warn" })
     rules.refusal = UI.TextBlock(rules, { maxLines = 3, font = "small", color = "text.hi" })
     call(rules.refusalMark, "Hide")
@@ -3234,9 +2726,6 @@ function BBB:AuctioningToggleRules(open)
     return rulesOpen
 end
 
---- Whether the posting rules are open, for the harness.
-function BBB:AuctioningRulesOpen() return rulesOpen end
-
 -- Paint the rules from the lane's own reading of them (never a copy of ours), with
 -- the list put away while they are open and brought back when they close.
 local function paintRules(view)
@@ -3287,12 +2776,9 @@ local function paintRules(view)
     call(rules, "Show")
     local defaults = ask("AuctioningDefaults")
     if type(defaults) ~= "table" then return end
-    -- ONE UNDERCUT, THE ONE THIS CLIENT POSTS UNDER. The lane undercuts by the copper
-    -- figure where the house takes copper and by the silver one where it does not
-    -- (AHPost.lua `localBlock`, AHCancel.lua), so the other is a setting that moves
-    -- nothing here: "Undercut where copper cannot be posted" on Vanilla, where every
-    -- price takes copper, was a row nobody could see an effect of. A client whose
-    -- grain cannot be read shows both.
+    -- ONE UNDERCUT, the one this client posts under: the lane undercuts by copper where
+    -- the house takes copper and by silver where it does not (AHPost.lua `localBlock`,
+    -- AHCancel.lua). A client whose grain cannot be read shows both.
     local grain = ask("AHPostPriceGrain")
     local applies = nil
     if type(grain) == "number" then applies = grain > 1 and "silver" or "copper" end
@@ -3359,12 +2845,9 @@ local function paintRules(view)
     layoutRules(rules, type(rules.GetWidth) == "function" and rules:GetWidth() or nil)
 end
 
--- The focused row's detail: the editor over a bag row, and one line under it — the
--- deposit (or the words for a deposit a legacy house has not priced yet) and the
--- figure's provenance, its source and age and the auction's duration — or, for a
--- row that cannot post, the row's own sentence. Labelled, where the action bar's
--- context line is not: two unlabelled figures side by side are figures the player
--- has to guess at.
+-- The focused row's detail: the editor over a bag row, and one labelled line under it
+-- (the deposit or the words for an unpriced legacy deposit, then the figure's source,
+-- age and the duration), or the row's own sentence for a row that cannot post.
 local function buildDetail(view, host)
     local detail = UI.Frame(host, { height = UI.AUCTIONING_DETAIL_HEIGHT })
     if detail == nil then return nil end
@@ -3385,11 +2868,9 @@ local function buildDetail(view, host)
         mode = "table", justify = "LEFT", pad = false,
         point = { "LEFT", detail.depositLabel or detail, "RIGHT", themeSpace("sm", 4), 0 },
     })
-    -- Up to three lines where one does not hold it: a translated source, its age and
-    -- the "is cheaper" verdict ran past one line in the dock's column and were cut, and
-    -- a blocked row's reason — the one place such a row explains itself — needs three
-    -- in German or at a larger text scale (auctioning-9). A row that cannot post opens
-    -- no editor, so the band has the room; relayout grows it by what the line takes.
+    -- Up to three lines where one does not hold it (a translated source and verdict, a
+    -- blocked row's reason); a row that cannot post opens no editor, so the band has the
+    -- room, and relayout grows it.
     detail.note = UI.TextBlock(detail, {
         maxLines = 3, font = "small", color = "text.mid",
     })
@@ -3398,13 +2879,7 @@ end
 
 -- ── The presses ─────────────────────────────────────────────────────────────
 
--- Is this press waiting on the game? Such a press is never re-armed, disarmed,
--- hidden or replaced: its observation window is what turns the attempt into an
--- outcome, and the player has to be able to watch it do so.
-local function inFlight(press)
-    local phase = call(press, "Phase")
-    return phase == "pending" or phase == "blizzard_confirm"
-end
+local inFlight = Surface.inFlight
 
 -- The codes a failed press returns that are STOPS rather than endings: the row
 -- itself now says what happened (a latched difference, a re-price, the client's own
@@ -3454,30 +2929,17 @@ end
 -- ── A press handed on by a click on the bar ─────────────────────────────────
 --
 -- A PRESS HANDED ON BY A CLICK ON THE BAR ACTS ONLY ONCE THE PLAYER HAS SEEN IT ARMED.
--- Every click on this bar can put a different press, or the same press over other
--- numbers, on the very spot the player just clicked, a frame later: Post next stops on
--- a short stack and "Post the difference" arms in its place; a confirmed post moves the
--- focus on (advanceAfterPost) and Post next arms over the next item; "Check the new
--- numbers" and a stale press's click re-price the row; "Price all items" and "Confirm
--- the post" sit at the primary's edge while nothing is armed, and so does the guided
--- row's "Enable Post next", whose climb remounts Post next there. The second click of the
--- player's double-click then posted something nobody had been shown armed: the
--- difference, or the next item (final review auction-1, 2026-10-12; the cancel scan
--- closed the same gap in its round 5).
+-- Many clicks here put a different press (or the same press over other numbers) on the
+-- spot just clicked a frame later (a short stack's "Post the difference", the advance to
+-- the next item, a re-price, the guided row's climb), and a double-click's second
+-- click must not post what nobody saw armed. So a click leaves `surface.handOn`, and the
+-- next arm carries the instant it was first shown (`shownAt`), which UI.ConfirmButton
+-- holds for UI.CONFIRM_SETTLE_SECONDS; no timer acts in its place. The instant is kept
+-- while the arm stands. The very arm the player clicked is not a hand-on; their own pick
+-- (focusRow) or the visit's end ends it; a guided row has nothing to click.
 --
--- So a click on the bar leaves `surface.handOn`, and the arm the paint gives the
--- primary after it carries the instant it was first shown (`shownAt`, the press
--- context's), which `UI.ConfirmButton` holds for UI.CONFIRM_SETTLE_SECONDS: a click
--- before that does nothing, and no timer acts in its place. The instant is kept while
--- the arm stands, so a repaint over the same arm moves nothing. The first arm after the
--- click, where it is the very arm the player clicked, is not a hand-on: they saw it.
--- The player's own pick ends it (focusRow), as does the end of the visit, and once an
--- arm since the click has stood out the dwell, a later one is ordinary again. Only a
--- press whose click calls the game waits: a guided row has nothing to click.
---
--- `exempt` keeps the arm the bar showed at the click (`view.armedPress`/`armedKey`,
--- written by every paint) as the one that needs no dwell; a confirmed post's hand-on
--- has none, because the row the advance moves to is new whatever it looks like.
+-- `exempt` keeps the arm the bar showed at the click (`view.armedPress`/`armedKey`) as
+-- needing no dwell; a confirmed post's hand-on has none (the next row is new).
 function surface.noteHandOn(view, exempt)
     surface.handOn = {
         view = view,
@@ -3500,9 +2962,8 @@ function surface.viewOfPress(press)
 end
 
 -- The instant the arm this paint gives `press` (its reading's `key`) was first shown,
--- where it is handed on by a click and has to stand on screen before it acts; nil for
--- an arm that acts at once. `plain` names one of the bar's plain presses (settleEdge),
--- whose click always does something: it has no mechanism to ask.
+-- where it is handed on by a click and must stand before it acts; nil for one that acts
+-- at once. `plain` names one of the bar's plain presses (settleEdge).
 function surface.settleFor(view, press, key, plain)
     local pending = surface.handOn
     if type(pending) ~= "table" or press == nil then return nil end
@@ -3523,20 +2984,12 @@ function surface.settleFor(view, press, key, plain)
     return pending.at
 end
 
--- THE PLAIN PRESS AT THE PRIMARY'S EDGE WAITS TOO. With nothing to post the bar stands
--- its secondary where the primary stands, and two of the presses that go there act on
--- one click: "Confirm the post", the client's own second press, which lists the
--- auction the client is holding, and "Price all items", which throws the queue away and
--- spends the visit's searches on it again. A client that answers Post next with "confirm
--- this first" put "Confirm the post" under the second click of the player's
--- double-click a frame later, and that click listed the auction before the player had
--- read the question the game asked (final review auction-1, revise pass R1). Neither is
--- a confirm widget, so the dwell is held here: the paint stamps the instant such a
--- press was first shown after a click on the bar (settleFor, the same hand-on as the
--- primary's), and its click does nothing before UI.CONFIRM_SETTLE_SECONDS have passed
--- (edgeSettling). No timer acts in its place. Beside a primary that holds the edge the
--- secondary stands to its left, under no click on the primary, and needs none; a
--- guided primary presses nothing there and leaves the edge to it (UI.ActionBar).
+-- THE PLAIN PRESS AT THE PRIMARY'S EDGE WAITS TOO: "Confirm the post" (the client's own
+-- second press) and "Price all items" act on one click and can arrive under a
+-- double-click's second click. Neither is a confirm widget, so the dwell is held here:
+-- the paint stamps when such a press was first shown after a click on the bar
+-- (settleFor) and its click does nothing before UI.CONFIRM_SETTLE_SECONDS
+-- (edgeSettling). Beside a primary that holds the edge the secondary needs none.
 function surface.settleEdge(view, bar, primary)
     local open = primary == nil or call(primary, "Mechanism") == "player-executes"
     local edge = open and bar:Secondary() or nil
@@ -3565,8 +3018,8 @@ function surface.edgeSettling(bar, press)
 end
 
 -- Remember what a confirmed post listed, for `lastPostedText`: the lane's own outcome
--- (its quantity, total and deposit) where it is about this task, and the item the bar
--- was describing for it — a bag row whose last stack listed is gone from the list.
+-- where it is about this task, and the item the bar described (a bag row whose last
+-- stack listed is gone from the list).
 function surface.notePosted(uid, press)
     local outcome = ask("AHPostOutcome")
     if type(outcome) ~= "table" or outcome.taskUid ~= uid then outcome = nil end
@@ -3627,15 +3080,11 @@ local function warningLine(record)
     end
 end
 
--- AN AGED READING IS RE-READ, NEVER LEFT STANDING. The lane's arming window (AHPost.lua
--- check 4, about eleven seconds) is shorter than the press's own belt (thirty), so a
--- press clicked between the two stops on `price_stale` with the row marked
--- `armed_stale` — and a press past the belt stands stale with "refresh the list, then
--- press again." on it. The lane waits for a fresh reading in both, so the surface asks
--- for one: the focused row is searched again (the lane's own focus, which searches a
--- row that is not fresh), the bar's "re-checking the price." is then what is
--- happening, and the next paint arms Post over the new figure. A SEARCH, which is
--- guidance: the post is still the player's next click.
+-- AN AGED READING IS RE-READ, NEVER LEFT STANDING: the lane's arming window (AHPost.lua
+-- `steps.checkFreshness`, about eleven seconds) is shorter than the press's belt
+-- (thirty), so a press between the two stops on `price_stale`, and one past the belt
+-- stands stale. Either way the focused row is searched again; a SEARCH is guidance, and
+-- the post is still the player's next click.
 local function repriceFocused(uid)
     if uid == nil or uid ~= selected or not visitOpen then return false end
     ask("AHPostFocus", uid)
@@ -3643,9 +3092,9 @@ local function repriceFocused(uid)
     return true
 end
 
--- One press's outcome callback. `attempted` opens the watch the paint settles from;
--- a review (`blocked`) is a stop the bar already shows; everything else is an
--- ENDING, and an ending on a row is kept on the bar until the player moves on.
+-- One press's outcome callback: `attempted` opens the watch the paint settles from; a
+-- review (`blocked`) is a stop the bar shows; anything else is an ENDING, kept on the bar
+-- until the player moves on.
 local function postOutcome(pressRef)
     return function(ctx, result, code)
         local uid = type(ctx) == "table" and ctx.taskUid or nil
@@ -3704,26 +3153,13 @@ local function postOutcome(pressRef)
     end
 end
 
--- The two posting affordances, BUILT FROM THE MECHANISM RECORD AND REBUILT WHEN IT
--- MOVES. Both are `post`, so both read one record and both have to move together: a
--- client that refuses `PostAuction` must not leave "Post the difference" clickable
--- next to a Post-next that has already degraded.
+-- The two posting affordances, BUILT FROM THE MECHANISM RECORD AND REBUILT WHEN IT MOVES
+-- (`onMechanismChanged`, and the guided row's try press the other way): both are `post`
+-- and must move together. Old controls are disarmed and hidden, never destroyed.
 --
--- WHY IT IS A FUNCTION rather than a block inside the pane build. The mechanism is
--- read once, when a control is created — so a refusal mid-session used to leave a
--- clickable button standing for the rest of it, every press dead-ending in the
--- registry's arm gate. `onMechanismChanged` calls this again, and the guided row's
--- own try-again press calls it back the other way. The old controls are disarmed and
--- hidden rather than destroyed: WoW frames cannot be destroyed, and this runs at
--- most twice per family per session.
---
--- THE CONFIRM WIDGET'S OWN CLICK, NEVER A BARE BINDER. A commit binder (the shape
--- the logistics families bind through) sets a button's OnClick to a bare
--- `CommitAction` of a token armed beforehand; this press's OnClick is the confirm
--- widget's own (freshness belt, unknown latch, revalidate, pending window), and its
--- `perform` is `AHPostConfirm`, which already arms and commits through the registry
--- INSIDE the lane's seven checks, its attempt receipt and its observation window.
--- A binder over this button would bypass every one of them.
+-- The confirm widget's own click, never a bare commit binder: its `perform` is
+-- `AHPostConfirm`, which arms and commits through the registry INSIDE the lane's seven
+-- checks, attempt receipt and observation window, all of which a binder would bypass.
 local function mountPostConfirms(view)
     local bar = type(view) == "table" and view.bar or nil
     if type(bar) ~= "table" then return false end
@@ -3757,17 +3193,10 @@ local function mountPostConfirms(view)
             mountPostConfirms(view)
             BBB:AuctioningRefresh()
         end,
-        -- THE GUIDED FALLBACK, DECLARED AT BUILD, because the mechanism is a RUNTIME
-        -- answer per (family, flavor, generation) and `post` takes it on the legacy
-        -- house: `PostAuction` is restricted there, so the shipped ladder hands the
-        -- player the action rather than firing a call the client refuses. A button
-        -- built without this would refuse to build at all on exactly those clients —
-        -- which is a surface with no affordance instead of a degraded one.
-        --
-        -- The sentence is the CATALOG's generic instruction rather than a key of this
-        -- file's own: `UI.GuidedText` owns the four the widget layer ships, and a
-        -- fifth spelled here would be invisible to the locale scanner (a key handed
-        -- to a widget through an opts field is not a resolver call).
+        -- THE GUIDED FALLBACK, declared at build: the mechanism is a runtime answer, and
+        -- `post` is guided on the legacy house (`PostAuction` is restricted), where a
+        -- button without it would refuse to build. The catalog's generic instruction,
+        -- since `UI.GuidedText` owns the shipped instruction keys.
         guided = { instructionId = "GENERIC" },
         outcome = postOutcome(function() return post end),
         -- The stale press's own click: the reading it stood over is re-read, and the
@@ -3781,12 +3210,13 @@ local function mountPostConfirms(view)
             -- WoW edit box keeps the keyboard across a click on a button, so the box
             -- could read 5 beside a press armed over the stack of 20 it would list.
             -- Letting go commits it (commitTerms), the row's terms move, and the lane's
-            -- check 1 stops this click; the next paint arms the press over them.
+            -- `steps.checkTerms` stops this click; the next paint arms the press over
+            -- them.
             releaseEditorFocus()
             local row = ask("AHPostRow", ctx and ctx.taskUid)
             if type(row) ~= "table" then return false, { reason = "plan_stale" } end
-            -- A latched difference is drawn, both figures, in the bar's diff panel
-            -- (A8-3): the stop the player reads names what moved and by how much.
+            -- A latched difference is drawn, both figures, in the bar's diff panel: the
+            -- stop the player reads names what moved and by how much.
             if type(row.diff) == "table" then return false, diffFor(row.diff) end
             if row.state ~= "ready" then
                 local mapped = DIFF_REASON_FOR[row.reason]
@@ -3809,17 +3239,11 @@ local function mountPostConfirms(view)
         end,
     })
 
-    -- The difference's OWN press, which is what `AHPost.lua`'s check 6 promises when
-    -- it stops a short stack: "an explicitly reduced post as its own button". A
-    -- revalidation stop latches `row.diff`, the bar draws the difference, and THIS
-    -- button — never the Post one — is the press that carries `acceptDiff` back into
-    -- the lane. Without it the first difference was terminal: nothing shipped ever
-    -- set `acceptDiff`, so the row could only be re-offered by the next visit's
-    -- rebuild, where the same short stack stops again.
-    --
-    -- A confirmation rather than a plain button, because accepting IS the protected
-    -- call: it happens inside the player's own click and against `AHPostConfirm`'s
-    -- full seven checks, of which only the one the player just read is waived.
+    -- The difference's OWN press, AHPost.lua `steps.checkBags`'s "explicitly reduced
+    -- post as its own button": a stop latches `row.diff`, the bar draws it, and THIS
+    -- button (never Post) carries `acceptDiff` back. A confirmation, because accepting
+    -- IS the protected call, inside the player's click and every confirm step but the
+    -- one just read.
     local accept
     accept = UI.ConfirmButton(slot, {
         family = "post",
@@ -3890,12 +3314,10 @@ end
 local function buildBar(view, host)
     local bar = UI.ActionBar(host, {
         family = "post",
-        -- "Check the new numbers" RE-PRICES the row: a fresh reading is what retires
-        -- a latched difference (AHPost.lua's `priceRow`), and the press that posts is
-        -- the bar's primary, a separate click after the player has read the result.
-        -- The default — re-running the primary's click — would post the difference
-        -- from a press that says it checks. The press armed over the result waits out
-        -- the dwell (surface.noteHandOn), noted BEFORE the re-price repaints at once.
+        -- "Check the new numbers" RE-PRICES the row (a fresh reading retires a latched
+        -- difference: AHPost.lua `priceRow`); the post is the primary's separate click.
+        -- The press armed over the result waits out the dwell (surface.noteHandOn),
+        -- noted before the re-price repaints.
         onReview = function()
             if selected == nil then return end
             surface.noteHandOn(view, true)
@@ -3908,16 +3330,10 @@ local function buildBar(view, host)
     -- The handle pane 2 keeps: the bar is pane 2's action, and the fences that walk
     -- pane 2 walk it with the pane.
     view.queuePane.confirm = bar
-    -- TWO presses for the one price check, one per slot and each parented to the slot
-    -- it sits in: the secondary while nothing on the bar posts (it is the thing to do
-    -- next), a ghost tertiary beside a press that does (a re-check is a detour then).
-    -- A press parented outside its slot would draw inside a sibling's box.
-    --
-    -- Both, and the client's own second press, stand at the primary's edge while
-    -- nothing is armed there, so the Post press their click brings up waits out the
-    -- dwell (surface.noteHandOn). The secondary standing there, the client's press or
-    -- "Price all items", waits it out too where a click on the bar brought it there: a
-    -- click inside it does nothing (surface.settleEdge).
+    -- TWO presses for the one price check, each parented to its own slot: the secondary
+    -- while nothing on the bar posts, a ghost tertiary beside a press that does. Both, and
+    -- the client's own second press, stand at the primary's edge while nothing is armed,
+    -- so what their click brings up waits out the dwell (noteHandOn, settleEdge).
     local slots = type(bar.slots) == "table" and bar.slots or {}
     bar.build = UI.Button(slots.secondary or bar, {
         kind = "secondary", fit = true, minWidth = 120,
@@ -3975,10 +3391,9 @@ local function myRows(height, mode)
     return rows
 end
 
--- The one measured stack (rule 8). Pane 1 at a height its rows decide, pane 2 as
--- the fill, then the focused row's detail line and the action bar at the foot.
--- Pane 1's fold press, shown where the pane folds: its caption says what a click
--- does, and the counters beside it end at its left edge rather than under it.
+-- The one measured stack (rule 8): pane 1 at a height its rows decide, pane 2 the fill,
+-- then the detail line and the action bar. Pane 1's fold press, shown where the pane
+-- folds; the counters beside it end at its left edge.
 local function paintMyToggle(pane, foldable, folded)
     local toggle = type(pane) == "table" and pane.toggle or nil
     if toggle == nil then return end
@@ -4025,9 +3440,6 @@ function BBB:AuctioningToggleMyAuctions(open)
     return myExpanded
 end
 
---- Whether pane 1 is unfolded over the editor, for the harness.
-function BBB:AuctioningMyAuctionsExpanded() return myExpanded end
-
 -- What the detail line's band takes beyond its one line: the second line of a note
 -- that needs two (placeNote), measured, or nothing.
 local function detailNoteExtra(view)
@@ -4068,13 +3480,9 @@ end
 -- and its rules press: one line of the small font.
 UI.AUCTIONING_HEAD_SECOND_LINE = 14
 
--- PANE 2'S COUNTERS NEVER SHRINK BELOW THEMSELVES. They sat between the title and the
--- rules press on one line, and where a translation lengthened the three (frFR, deDE,
--- and "Zurück zu deinen Gegenständen" with the rules open) they were squeezed to
--- "2 pr…" or to nothing at all. Where the one line cannot hold all three at their own
--- widths, the counters take a second line under the title, and the list and the
--- rules move down by it. Measured on every relayout, so a shape or a text change
--- that makes room puts them back.
+-- Pane 2's counters never shrink below themselves: where one line cannot hold the
+-- title, the counters and the rules press, the counters take a second line and the list
+-- moves down by it. Re-measured on every relayout.
 local function fitQueueHead(view)
     local pane = view.queuePane
     if type(pane) ~= "table" or pane.counts == nil then return false end
@@ -4165,16 +3573,9 @@ local function relayout(view)
     local pane = view.myPane
     local rowHeight = themeRow("nav", 24)
     local height
-    -- THE DOCK'S COLUMN GIVES THE LIST BEING WORKED THE ROOM. With a bag row open in
-    -- the editor, the companion column held four of the player's own listings over a
-    -- three-row window on the bags, one of them cut in half over the editor. There
-    -- pane 1 folds to its head — its title and its counters, which still say what is
-    -- posted and undercut — and its press unfolds it on the player's word.
-    --
-    -- AND SO DOES ANY MOUNT TOO SHORT FOR BOTH. The legacy auction frame's well is
-    -- about 296 units tall: pane 1 at its two rows, pane 2's floor, the editor's two
-    -- lines and the bar came to 304, so the bar's sentence sat on the well's bottom
-    -- border and the bags list the player works held two rows (tightUnderEditor).
+    -- The list being worked gets the room: with a bag row open in the editor (in the
+    -- dock's column, or any mount too short for both, such as the legacy well), pane 1
+    -- folds to its head and its press unfolds it on the player's word.
     local myBaseRows, myRoom = nil, 0
     local foldable = pane ~= nil and view.myHasRows == true and view.editorShown == true
         and (view.mode == "compact" or tightUnderEditor(view, stack, rowHeight))
@@ -4229,9 +3630,8 @@ local function relayout(view)
             -- handed out of pane 2's spare (below), so it never runs past the stack.
             myRoom = fit - rows
         end
-        -- And the rows the dock's column handed it out of pane 2's spare last time
-        -- (below), so a relayout that lands where the last one did sizes nothing again:
-        -- the list is sized here, before the stack moves it, as it always was.
+        -- And the rows the dock's column handed it out of pane 2's spare last time, so a
+        -- relayout that lands where the last one did sizes nothing again.
         myBaseRows = rows
         local granted = 0
         -- Only over the bags list: the posting rules in its place hold no spare of the
@@ -4256,27 +3656,13 @@ local function relayout(view)
     end
     view.mySpec.height = height
     local placed = stack:Reflow()
-    -- NO BLANK STRIP BETWEEN THE LIST AND THE EDITOR IN THE DOCK (auctioning-7). The
-    -- list holds whole rows only (SetListSize), and in the dock's column the part of
-    -- pane 2 a row did not fill — up to a row's height — stood as an empty band between
-    -- the last row and the editor that acts on the focused one. Measured after the
-    -- stack placed the pane, and once: the second flow hands the pane exactly its
-    -- whole rows.
-    --
-    -- THE SPARE UNITS GO TO A ROW SOMEBODY CANNOT SEE, WHERE THERE IS ONE (review R5).
-    -- Handed whole to the detail band, they only moved the strip: 42 blank units stood
-    -- between the line and the bar while the bags list's sixth row sat scrolled away
-    -- for want of two. In order:
-    --   1. the bags list takes one more whole row where it has rows it is not showing
-    --      and the spare, with what the detail line's band holds beyond its own words
-    --      (surface.detailSlack), comes to a row: the band gives up that blank;
-    --   2. else pane 1, unfolded with listings scrolled away, takes whole rows of its
-    --      own (20 units each) out of the spare;
-    --   3. what is left falls under the detail line as before, so the editor still
-    --      sits flush under the last whole row.
-    -- Never past the stack: each step hands out units pane 2 was already holding. The
-    -- rows pane 1 holds from the last decision are counted back into pane 2 first, so
-    -- the decision is the geometry's alone and a repaint makes the same one.
+    -- NO BLANK STRIP BETWEEN THE LIST AND THE EDITOR in the dock: the list holds whole
+    -- rows, so the spare under them (up to a row) goes, in order, to (1) one more bags
+    -- row where rows are scrolled away and the spare plus the detail band's slack
+    -- (surface.detailSlack) makes a row, (2) else whole rows of an unfolded pane 1 with
+    -- listings scrolled away, (3) else under the detail line. Measured once, after the
+    -- stack placed the pane; never past the stack (pane 1's rows from the last decision
+    -- are counted back first, so a repaint makes the same decision).
     local queue = view.queuePane
     if view.mode == "compact" and view.detailSpec ~= nil and type(queue) == "table"
         and type(queue._sizeH) == "number" and queue.list ~= nil
@@ -4332,13 +3718,9 @@ local function buildView(container, host, kind)
     if stack == nil then return nil end
     view.stack = stack
     local stackHost = stack:Host()
-    -- THE SECTION'S TITLE, in the window (shell-3): the kit's one header band, the
-    -- section's nav word in the heading face, as every other section opens. This one
-    -- opened straight on "My auctions", so nothing on the page said which section it
-    -- was. A DOCK MOUNT DRAWS NONE: its own tab (the companion's strip, the legacy
-    -- tab's sub-tab) already names the surface, and the 356-unit column has no row to
-    -- spend saying it twice. The two pane heads stay in every mount: they name two
-    -- different lists and carry each one's counters and press.
+    -- THE SECTION'S TITLE in the window: the kit's header band, as every section opens.
+    -- A dock mount draws none (its tab names the surface). The two pane heads stay in
+    -- every mount: they carry each list's counters and press.
     if kind == "window" and type(UI.SectionHeader) == "function" then
         view.header = UI.SectionHeader(stackHost, { titleResolver = TEXT.section })
         container.header = view.header
@@ -4393,23 +3775,7 @@ end
 
 -- ── The paint ───────────────────────────────────────────────────────────────
 
--- Is this view the one the player is actually looking at? Only that one is painted
--- and only that one arms the post: `UI.ConfirmButton` refuses a task another live
--- button already holds, so arming the hidden mount as well would leave whichever
--- view painted second explaining a refusal the player cannot act on.
-local function viewIsVisible(view)
-    local container = view.container
-    if type(container) ~= "table" then return true end
-    if type(container.IsVisible) == "function" then
-        local ok, shown = pcall(container.IsVisible, container)
-        if ok then return shown and true or false end
-    end
-    if type(container.IsShown) == "function" then
-        local ok, shown = pcall(container.IsShown, container)
-        if ok then return shown and true or false end
-    end
-    return true
-end
+local viewIsVisible = Surface.viewIsVisible
 
 local function paintMyPane(view)
     local pane = view.myPane
@@ -4457,11 +3823,9 @@ local function paintQueueHead(pane, state, status, compact)
         else
             counts = function() return queueText(ready, blocked) end
         end
-        -- The visit's shared search budget moves under the section, so it is re-read
-        -- at paint time rather than captured when the pane was built — and only while
-        -- a visit is open, since a search is only ever spent at the house. The dock's
-        -- companion column has no room for it beside the rules press; the bar says so
-        -- the moment the budget is what stops a row.
+        -- The visit's search budget, re-read at paint time and only while a visit is
+        -- open; the companion column has no room for it (the bar says so when the
+        -- budget stops a row).
         local _, _, remaining = ask("WorkflowSearchBudget")
         if visitOpen and not compact and type(remaining) == "number" then
             setResolver(pane.counts, function()
@@ -4541,30 +3905,15 @@ end
 
 -- ── The reading behind the confirm bar ──────────────────────────────────────
 --
--- `UI.ConfirmButton` step 4 ages a context from `ctx.asOf` where the surface declares
--- one and FROM THE ARM where it declares none, and the arm is the wrong instant for
--- the two presses below. Every repaint re-arms, so a bar standing over a search
--- nobody has repeated used to reset its own belt each time an unrelated event redrew
--- the section — and the belt then measured the redraw rather than the figure on
--- screen, which is the one thing it exists to bound.
---
--- WHAT THE READING IS: the row as the lane priced it — its state, its live figure,
--- the quantities and duration the post would use, any latched difference — together
--- with the PLAN legend entry the provenance line names, which is the other half of
--- what this bar renders. The instant is stamped when that content first stands and
--- KEPT while it does, so a repaint over an unchanged reading stays exactly as old as
--- the reading is.
---
--- KEYED BY CONTENT, and STAMPED AT THE READING'S OWN AGE. The lane publishes each
--- live figure's age in whole seconds (`live.ageSeconds`) rather than its instant —
--- `row.pricedAt` is private to AHPost.lua and stamped on the precise clock, which is
--- not the series the belt measures — so the instant is this clock's now less that
--- age, taken when the content first stands and kept while it does. A row keeps its
--- reading for the whole visit, so a stamp taken at the paint would call a reading
--- minutes old fresh the moment the player selected it; this one lets the belt judge
--- it stale at once, and the lane's own check 4 (the arming window) stops a press over
--- it whatever the belt says. The reading's instant is part of the key, so a focus
--- that re-priced to the very same numbers is a new reading with a new stamp.
+-- UI.ConfirmButton ages a context from `ctx.asOf` (else from its arm, which every repaint
+-- resets), so the surface declares the READING: the row as the lane priced it (state,
+-- live figure, quantities, duration, latched difference) plus the plan legend entry the
+-- provenance names. KEYED BY CONTENT, STAMPED AT THE READING'S OWN AGE: the lane
+-- publishes each live figure's age in whole seconds (`live.ageSeconds`; `row.pricedAt`
+-- is private and on another clock), so the instant is this clock's now less that age,
+-- taken when the content first stands and kept while it does. A reading minutes old is
+-- judged stale at once, and the lane's own `steps.checkFreshness` stops a press over it
+-- regardless.
 local reading = nil
 
 local function readingKey(uid, row, sourceName, sourceAsOf)
@@ -4583,9 +3932,8 @@ local function readingKey(uid, row, sourceName, sourceAsOf)
     }, "\1")
 end
 
--- ONE SLOT, on purpose: a keyed table would be an unbounded cache on a repaint path
--- (review R0-03). Alternating between two rows re-stamps each on its return, from
--- its reading's own age, so the stamp names the reading and not the selection.
+-- ONE SLOT, never a keyed table (an unbounded cache on a repaint path). Alternating rows
+-- re-stamp from their own reading's age.
 local function noteReading(uid, row, sourceName, sourceAsOf)
     local key = readingKey(uid, row, sourceName, sourceAsOf)
     if reading == nil or reading.key ~= key then
@@ -4598,13 +3946,10 @@ local function noteReading(uid, row, sourceName, sourceAsOf)
     return reading.at
 end
 
--- Whether a press has to be (re-)armed for this context: not armed, armed for
--- another reading, or armed for a reading the freshness belt now judges stale —
--- which only `SetContext` itself decides, so a context that aged is always handed
--- back. An unchanged, fresh arm is left alone: re-arming it would take down the
--- difference the bar is drawing beside it. `shownAt` is the instant a press handed
--- on by a click on the bar was first shown (surface.settleFor), and an arm that
--- carries another one is armed again with it.
+-- Whether a press must be (re-)armed for this context: not armed, armed for another
+-- reading, or one the belt now judges stale (only `SetContext` decides that, so an aged
+-- context is always handed back). A fresh arm is left alone (re-arming would take down
+-- the difference beside it). `shownAt` is a handed-on press's first-shown instant.
 local function needsArm(press, uid, asOf, unit, acceptDiff, termsKey, shownAt)
     if call(press, "Phase") ~= "armed" then return true end
     local ctx = call(press, "Context")
@@ -4686,14 +4031,10 @@ local function paintEditor(view, row)
     -- held.
     local moved = editor._uid ~= row.taskUid
     editor._uid = row.taskUid
-    -- The price box: the typed price, else the figure the next press would post (the
-    -- live one where the row carries it, else the estimate), else the price on offer
-    -- to a row nothing prices. Never rewritten under the player's own cursor.
-    --
-    -- NEVER A FIGURE NO PRESS POSTS. A row skipped under the player's min price kept
-    -- its estimate in the box, where Enter committed nothing (it was the painted
-    -- figure) and the bar said to type a price: the box OFFERS the min price instead,
-    -- beside a press that takes it, and the next press posts what was taken.
+    -- The price box: the typed price, else the figure the next press posts (live, else
+    -- the estimate), else the price on offer. Never rewritten under the player's cursor,
+    -- and never a figure no press posts: a row skipped under the min price OFFERS the min
+    -- price, beside a press that takes it.
     local live = type(row.live) == "table" and row.live or nil
     local belowFloor = row.state == "skipped" and row.reason == BBB.AH_SKIP_REASON_BELOW_MIN
     local estimate = (not belowFloor and type(row.estimate) == "table") and row.estimate
@@ -4774,12 +4115,9 @@ local function offerText(offer)
         (ageWords(offer.ageSeconds)))
 end
 
--- Put the detail's one line after `anchor` (or at the line's start) and say `line`.
---
--- The line's band starts under the editor's lines. The text sits beside the deposit
--- where one line there holds it; where it does not, it takes the full width under
--- the deposit, up to two lines. relayout grows the band by what it takes
--- (detailNoteExtra, from `detail._noteTop`).
+-- Put the detail's one line after `anchor` (or at the line's start): beside the deposit
+-- where one line holds it, else the full width under it, up to two lines; relayout grows
+-- the band (detailNoteExtra, from `detail._noteTop`).
 local function placeNote(view, detail, anchor, line)
     local note = detail.note
     local bandTop = view.editorShown and (view.editorLines or 1) * UI.AUCTIONING_EDITOR_LINE
@@ -4811,12 +4149,9 @@ local function placeNote(view, detail, anchor, line)
     if type(note.Fit) == "function" then pcall(note.Fit, note) end
 end
 
--- In the dock's column, whose bar keeps the count and the total and gives up the unit
--- price: the post the press lists as its quantity and that unit price, labelled
--- ("8 × 12s 0c each"), from the same figures the bar shows (pressPost). Said only for a
--- row with no editor (a task-list row): a bag row's editor already states the price
--- in its box and the stack in its steppers, and the line said it a second time. Nil
--- where the row carries no unit figure.
+-- In the dock's column (whose bar keeps the count and the total): the post the press
+-- lists as quantity and unit price, labelled ("8 × 12s 0c each"), for a row with no
+-- editor only (a bag row's editor already states both). Nil without a unit figure.
 local function pressLine(row)
     local quantity, unit = pressPost(row)
     quantity = tonumber(quantity)
@@ -4847,10 +4182,8 @@ local function paintDetail(view, row, name, asOf)
         if hours == nil or view.editorShown then return text end
         return metaText(text, surface.listingHours(hours))
     end
-    -- A plan row's line says where its terms come from: it has no editor, and the line
-    -- is where the player looks for why. A row that posts opens on it; a row that
-    -- cannot says its reason FIRST and the provenance after, so a line too long for its
-    -- lines gives up "set by your task list" and never the reason (flags-5).
+    -- A plan row's line says where its terms come from (it has no editor). A row that
+    -- cannot post says its reason FIRST, so a cut takes the provenance, never the reason.
     local planTerms = row.source == "plan"
         and label("AUC_PLAN_TERMS", "set by your task list") or nil
     local function withPlan(text)
@@ -4898,12 +4231,9 @@ local function paintDetail(view, row, name, asOf)
         call(detail.deposit, "Hide")
         clearLabel(detail.depositLabel)
     end
-    -- The live figure's provenance — the reading that set it ("lowest listing · 4 s
-    -- ago", "your price"), for a task-list row as for a bag row, since the list's own
-    -- source column names that reading and one figure has one source — then the
-    -- auction's duration, then the warning a typed price carries when a competing
-    -- listing is cheaper. Only a task-list figure nobody else's listing moved is the
-    -- task list's own normal price, and that one names the legend entry and its age.
+    -- The live figure's provenance (the reading that set it, one source per figure),
+    -- then the duration, then the warning a typed price carries when a listing is
+    -- cheaper. Only an unmoved task-list figure names its legend entry and age.
     local source
     if row.source == "plan" and live.basis == "normal" and type(name) == "string" then
         source = sourceLine(name, asOf)
@@ -4914,19 +4244,10 @@ local function paintDetail(view, row, name, asOf)
     -- bar's total beside it reads as that stack's rather than the row's. A held post
     -- and a standing difference carry their own quantity on the bar.
     local stackOf = (row.pending == nil and row.diff == nil) and stackOfText(row) or nil
-    -- THE ORDER A NARROW LINE KEEPS. Where the terms come from, then — in the dock's
-    -- column, whose bar has room for the total alone — the post the press lists, then
-    -- the figure's source and age and the warning a typed price carries, and only
-    -- then which stack it is and the duration, which the editor states too. The line
-    -- takes two lines where one does not hold it (relayout grows the band), so a
-    -- translation keeps the age and the "is cheaper" verdict rather than losing them
-    -- to the cut at the end.
-    --
-    -- A legacy house's deposit before the stack is staged is the words for when it is
-    -- charged, as the line's first fact and set off from the source by the line's own
-    -- separator: beside the source with a bare gap, "deposit charged when it lists
-    -- lowest listing · 0 s ago" read as one phrase. The duration is the editor's
-    -- dropdown's to say where the editor is open.
+    -- THE ORDER A NARROW LINE KEEPS: where the terms come from, then (in the dock) the
+    -- post the press lists, then the figure's source and age and the warning, and only
+    -- then which stack and the duration (the editor states those too). Up to two lines.
+    -- An unstaged legacy deposit is the line's first fact, set off by the separator.
     local parts = {}
     local function add(part)
         if part ~= nil and part ~= "" then parts[#parts + 1] = part end
@@ -5047,14 +4368,9 @@ local function sectionLine(bar, state, row)
             or STATE_TEXT.needs_price_typed })
         return true
     end
-    -- Rows waiting for a reading, or priced and ready, and none focused: what to do
-    -- next. A ready list with nothing picked drew an idle bar with no press and no
-    -- word, and the Post press only arrives with a pick.
-    --
-    -- A PROMPT IN THE NEUTRAL REGISTER, the muted mark (final review auction-6 and
-    -- design-9): the guided kind's amber '!' is the one this bar wears for a stop the
-    -- player must act on, and Mail, Destroy and Vendor say "Nothing selected" muted
-    -- (Logistics.lua, the kit gallery's example 5). Nothing here is wrong or waiting.
+    -- Rows waiting or ready and none focused: a prompt for what to do next, in the
+    -- NEUTRAL muted register (as Mail, Destroy and Vendor say "Nothing selected"): the
+    -- amber '!' is for a stop the player must act on.
     if primary == nil and (state == "choose" or (state == "ready" and row == nil)) then
         bar:SetState("disarmed", { titleResolver = TEXT.chooseTitle,
             becauseResolver = STATE_TEXT.choose })
@@ -5104,12 +4420,9 @@ local function settlePost()
 end
 
 -- An unknown the press's own deadline settled while the lane was still observing,
--- decided by what the lane saw once its window closed. A listing the lane observed
--- is the observation the unknown latch waits for (`UI.ClearUnknownLatch`: "a surface
--- that has SEEN what happened"), so the task is released and the bar says Done; a
--- refusal released it too, because nothing was listed; silence keeps the latch and
--- says so in the lane's own words. A window still open is looked at again, a
--- bounded number of times — the lane's own deadline closes it.
+-- decided by what the lane saw once its window closed: an observed listing clears the
+-- latch (`UI.ClearUnknownLatch`) and the bar says Done; a refusal clears it too;
+-- silence keeps it. An open window is looked at again, a bounded number of times.
 local RECONCILE_TRIES = 3
 
 local function reconcilePost()
@@ -5171,9 +4484,8 @@ local function paintPresses(bar, state, row, primary)
     local awaiting = row ~= nil and row.reason == "awaiting_client_confirmation"
         and not DISARMED_STATES[state]
     local secondary, tertiary = nil, nil
-    -- NO DETOUR BESIDE A STOP. While a difference stands, the bar's presses are the
-    -- stop's own (accept it, or check the new numbers): a "Price all items" beside
-    -- them re-read the whole queue from under the difference the player was reading.
+    -- No detour beside a stop: while a difference stands, the bar's presses are the
+    -- stop's own.
     local stopped = row ~= nil and type(row.diff) == "table"
     if awaiting then
         secondary = bar.clientConfirm
@@ -5239,14 +4551,9 @@ local function paintBar(view, state)
         elseif shownHeld ~= nil and shownHeld.taskUid == uid then
             shownHeld = nil
         end
-        -- A TASK-LIST ROW IN THE DOCK: THE COUNT AND THE TOTAL, LABELLED. The column
-        -- has room for the item, the count and one or two figures, and with the unit
-        -- price kept beside the total the bar showed two bare figures ("×8 12s 00c
-        -- 96s 00c"), its "each" and "total" given up for room. Such a row opens no
-        -- editor, so its detail line says the unit price as a price each (pressLine),
-        -- and the bar is handed the two figures it keeps and labels them. A bag row's
-        -- editor box holds its unit price; there the bar keeps its own order (the unit
-        -- is what gives way first), and the item's name stays whole.
+        -- A TASK-LIST ROW IN THE DOCK: the count and the total, labelled; such a row has
+        -- no editor, so its detail line says the unit price (pressLine). A bag row keeps
+        -- the bar's own order (the unit gives way first) with the item's name whole.
         local barUnit = unit
         if view.mode == "compact" and not surface.editableRow(row) then barUnit = nil end
         local contextKey = table.concat({ tostring(uid), tostring(row.itemId),
@@ -5290,11 +4597,9 @@ local function paintBar(view, state)
                 shownAt = shownAt })
         end
         if call(primary, "Phase") == "armed" then armedPress, armedKey = primary, key end
-        -- The guided row renders its instruction from `Refresh`, so the sentence
-        -- resolves at CALL time like every other string here. A confirm BUTTON is
-        -- never refreshed from here: its caption is the confirm state's to write
-        -- ("Review this action", the stale sentence), and the button's own `Refresh`
-        -- would put its build-time caption back over it.
+        -- A guided row renders its instruction on `Refresh`, so the sentence resolves at
+        -- call time. A confirm BUTTON is never refreshed from here: its caption is the
+        -- confirm state's to write.
         if call(primary, "Mechanism") == "player-executes" then call(primary, "Refresh") end
     end
     -- What the bar shows armed, for the next click on it (surface.noteHandOn).
@@ -5303,11 +4608,8 @@ local function paintBar(view, state)
     -- read, so a press over another held post is a new one (surface.settleEdge).
     surface.settleEdge(view, bar, primary)
 
-    -- The difference, then the state line over it. In this order because a stop the
-    -- state line titles in no words of its own is titled from the difference the bar
-    -- is showing (`UI.ActionBar` SetState "review"): the other way round, the first
-    -- paint of a stop titled it from the panel's last difference, or from none
-    -- ("Something changed"), until a later repaint (final review auction-5).
+    -- The difference, then the state line over it: a stop titled in no words of its own
+    -- is titled from the difference the bar shows (`UI.ActionBar` SetState "review").
     local primaryPhase = primary ~= nil and call(primary, "Phase") or nil
     if row ~= nil and type(row.diff) == "table" and primary == bar.accept
         and primaryPhase ~= "review" then
@@ -5420,14 +4722,10 @@ function BBB:AuctioningRefresh()
     return #views
 end
 
---- The mounted views, for the harness.
-function UI.AuctioningViews() return views end
-
 -- ── The registration ────────────────────────────────────────────────────────
 
--- The mode a dock mount was told, if it was told one (spec 2026-09-22 section 2.8):
--- the companion is `compact`, the legacy well `wide`. A window section chooses its
--- own shape from the height it has, through `myRows`.
+-- The mode a dock mount was told, if any: the companion is `compact`, the legacy well
+-- `wide`. A window section chooses from its height, through `myRows`.
 local function viewFor(container)
     for _, view in ipairs(views) do
         if view.container == container then return view end
@@ -5548,29 +4846,15 @@ end
 
 -- ── The events this surface listens to ──────────────────────────────────────
 --
--- OUR OWN FRAME, not the addon's AceEvent registry: on the three Classic flavors
--- `Scanner.lua` owns `AUCTION_HOUSE_CLOSED` through the Collectors fan-out and a
--- second AceEvent handler would silently replace the crawl's teardown. Each
--- registration is its own pcall: `RegisterEvent` RAISES on an event this client
--- does not publish, and a single protected block would lose the survivor.
+-- OUR OWN FRAME, never the AceEvent registry (Scanner.lua owns AUCTION_HOUSE_CLOSED
+-- through the fan-out), each registration its own pcall (RegisterEvent raises on an
+-- event the client lacks). The search-result events are here because the lane prices
+-- on them; every one repaints on the NEXT frame, after the lanes' own handlers.
 --
--- THE SEARCH-RESULT EVENTS ARE HERE BECAUSE THE LANE PRICES ON THEM. The queue's
--- rows are priced when a targeted search answers, and nothing else tells this
--- surface a row moved; the post outcome events are the observation window's, which
--- the paint settles the press from. Every one of them repaints on the NEXT frame, so
--- the lanes' own handlers for the same event have run first.
---
--- TWO SETS. The visit's two edges are held from load, because the latch above has
--- to see the open edge whenever the player visits. Everything else only means
--- something while a visit is open AND a mount exists to show it, so it is
--- registered for exactly that span: a session that never opens this surface pays
--- nothing for the auction house's event traffic, and the scanner's list-update
--- event keeps the one frame of its own the crawl reads pages through.
---
--- THE BAGS ARE HELD FROM LOAD TOO, and cost one flag each time: pane 2 lists what
--- the bags hold whether or not a visit is open, so a bag change marks the lane's rows
--- for re-deriving on its next read (`AHPostMarkDirty`), and repaints only a mount the
--- player can see — a hidden one is marked dirty and repaints the moment it shows.
+-- TWO SETS: the visit's edges and the bags are held from load (the latch must see the
+-- open edge; pane 2 lists the bags at any time, so a bag change marks the lane dirty,
+-- `AHPostMarkDirty`, and repaints only a visible mount); everything else is registered
+-- only while a visit is open AND a mount exists.
 local LIFECYCLE_EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "BAG_UPDATE_DELAYED" }
 local DATA_EVENTS = {
     "AUCTION_OWNED_LIST_UPDATE", "OWNED_AUCTIONS_UPDATED",
@@ -5613,11 +4897,9 @@ local function ensureListener()
             pcall(BBB.AuctioningRefresh, BBB)
             return
         elseif event == "AUCTION_HOUSE_CLOSED" then
-            -- The visit ended, so every reading the queue holds describes a house the
-            -- player left: the lane drops them (the bags' rows stay, as a preview) and
-            -- the surface drops its SELECTION so a reopened auction house does not
-            -- paint a confirm bar for a row that no longer exists — and repaints NOW,
-            -- so no figure outlives the visit.
+            -- The visit ended: the lane drops the readings (the bags' rows stay as a
+            -- preview) and the surface drops its selection, and repaints NOW so no
+            -- figure outlives the visit.
             visitOpen = false
             syncDataEvents()
             releaseEditorFocus()
@@ -5654,6 +4936,3 @@ local function ensureListener()
 end
 
 ensureListener()
-
---- The listener frame, for the harness.
-function UI.AuctioningListener() return listener end

@@ -1,164 +1,86 @@
--- Verify.lua — `/bbb verify`, the READ-ONLY action-capability readout (story
--- ES-HVR-13).
+-- Verify.lua — `/bbb verify`, the READ-ONLY action-capability readout, plus the four
+-- `/bbb tasks` read-outs (adapters, receipts, support, search).
 --
--- WHAT IT IS FOR. `/bbb probe` answers "what does this client export"; this command
--- answers the question the owner's in-client checklist actually asks: which of this
--- addon's action families can run on THIS client, why not where they cannot, and
--- what kind of evidence stands behind each answer. One command replaces a page of
--- hand-typed reads, and its output is a wall of closed tokens the owner pastes into
--- `docs/verification/in-client-<flavor>-<yyyymmdd>.md` and a later reader diffs.
---
--- THE BOUNDARY, AND IT IS THE WHOLE POINT. This file asks each registered family
--- what it CAN do and what it WOULD answer for an idle task. It reaches no further
--- rung of the adapter ladder, touches no auction house, no mailbox, no merchant, no
--- container and no trade skill, and puts NOTHING on the wire. That refusal is
--- enforced four ways rather than promised once:
---
---   1. THE NAMES ARE NOT HERE AT ALL. No restricted call is named anywhere in this
---      file — not in code, not in a comment — and neither are the three upper rungs
---      of the adapter ladder, as plain words. `test_action_verify.lua` runs that
---      grep mechanically over more than thirty names, with a negative-control
---      fixture the same matcher must flag. The rung words are banned as SUBSTRINGS,
---      which is why nothing here is ever described as being made ready, as being
---      handed over, or as being made live in the third of those spellings.
---   2. ONLY TWO RUNGS ARE EVER CALLED, through the registry's own two accessors
---      (`BBB:DescribeAction`, `BBB:DryRunAction`), both of which the registry
---      documents as pure client reads that may not issue a server request.
---   3. EVERY CROSS-FILE CALL IS pcall'ed INDIVIDUALLY, so one broken family costs
---      its own row. This file is reached from the one slash handler AceConsole does
---      NOT wrap, so a raise here would cost the whole command.
---   4. ZERO SERVER REQUESTS, ASSERTED BY COUNTER. The suite pins that a full run
---      leaves the legacy query count, the owned-auction query count, the modern
---      search call count and the client's own query-cooldown clock untouched. The
---      checklist runs this command several times a session, twice with the auction
---      house open, over fourteen families; a readout that quietly spent the
---      player's query budget would be a bug the readout itself hides.
---
--- WHY IT SHIPS IN EVERY TOC. This is not a collector: it uploads nothing, joins no
--- consent lane and issues no request. Workflow plans deliver on every flavor and
--- action families load on every flavor, so the evidence readout is needed on every
--- one.
---
--- NOT IN THE HELP LIST, deliberately, for the reason the probe states:
--- every row of `/bbb`'s command block is a command a player has a reason to type,
--- and this one answers a wall of capability tokens for a checklist.
---
--- THE RECORD IS LOCAL AND RIDES NO CONSENT LANE. It describes this client's own
--- capability surface plus the identity block the evidence is attributable by. There
--- is no lane to upload it on, and adding one would be a new lane with its own
--- consent. It lives under its own `verify` key so a probe run cannot overwrite it.
+-- `/bbb verify` says which action families can run on THIS client, why not where they
+-- cannot, and what evidence stands behind each answer, as closed tokens the owner
+-- pastes into `docs/verification/in-client-<flavor>-<yyyymmdd>.md`. It asks each
+-- family only what it CAN do and what it WOULD answer for an idle task, and puts
+-- nothing on the wire:
+--   1. No restricted call, and none of the three upper adapter rungs as a plain word,
+--      appears anywhere in this file (test_action_verify.lua greps them as
+--      SUBSTRINGS, with a negative control).
+--   2. Only `BBB:DescribeAction` and `BBB:DryRunAction` are called, both pure reads.
+--   3. Every cross-file call is pcall'd on its own: the slash handler is not wrapped.
+--   4. The suite asserts by counter that a run issues zero server requests.
+-- Ships in every TOC, absent from the help list (a checklist tool, not a player
+-- command). The record is local, rides no consent lane, and lives under its own
+-- `verify` key so a probe run cannot overwrite it.
 
 local ADDON_NAME, BBB = ...
 
 -- ── Bounds ──────────────────────────────────────────────────────────────────
---
--- Mirroring `Probe.lua`'s discipline, and for its reason: a SavedVariables file is
--- ONE Lua chunk whose distinct literals share an 18-bit constant table, so a record
--- with no ceiling is one that can eventually cost the whole file its ability to
--- compile — taking exports, characters and the realm registry with it. A run
--- REPLACES the previous record rather than appending to it, so the section cannot
--- grow across runs however often the command is typed.
+-- As Probe.lua's: the SavedVariables file is ONE chunk sharing an 18-bit constant
+-- table, so the record is capped, and a run REPLACES it.
 
--- Protection refusals this session that the client blamed on THIS addon. Pruned by
--- refusing NEW rows rather than dropping old ones: the FIRST refusal after a run is
--- the one a diagnosis wants.
+-- Refusals the client blamed on THIS addon; past the cap new rows are refused (the
+-- first after a run is the one a diagnosis wants).
 local MAX_REFUSAL_ROWS = 20
--- Refusals the client blamed on somebody else, kept as a genuine ring — newest
--- five, oldest dropped. The opposite rule to the list above, and deliberately so:
--- these rows are CONTEXT for what just happened rather than evidence about us, and
--- the useful context is the most recent.
+-- Refusals blamed on other addons: a ring of the newest five, since they are context
+-- for what just happened, not evidence about us.
 local MAX_FOREIGN_ROWS = 5
--- Any client-answered string reaching a chat line or the record goes through
--- BBB.SafeEcho at this cap: an addon that hooked a getter can answer a megabyte,
--- and SafeEcho also strips the `|` that would otherwise smuggle a UI escape into a
--- line the owner is about to paste into a document.
+-- Every client-answered string goes through BBB.SafeEcho at this cap (a hooked getter
+-- can answer a megabyte; `|` is stripped).
 local MAX_TOKEN_BYTES = 40
--- One rendered chat line's ceiling, in bytes. WoW's chat frame wraps a long line
--- into a wall with no hierarchy, and a wrapped wall is exactly what a transcriber
--- cannot read off. Applied to the composed line rather than trusted, so no hostile
--- client answer can widen it.
+-- One chat line's ceiling in bytes, applied to the composed line so no client answer
+-- can widen it.
 local VERIFY_LINE_MAX = 150
--- What the CELLS of a packed line may take, with the rest reserved for the wrapper
--- the block's own template puts around them — two spaces of indent plus a noun
--- ("other addons: ") or a family name and a colon. Packing to the full ceiling and
--- then letting the byte cap trim the result would silently cut a cell off the end
--- of a transcript, which is the one failure this readout cannot afford: a missing
--- verdict reads as a verdict nobody recorded.
+-- What a packed line's CELLS may take, the rest reserved for the block's wrapper, so
+-- the byte cap never trims a cell off the end (a missing verdict reads as unrecorded).
 local VERIFY_CELL_MAX = VERIFY_LINE_MAX - 30
 local SEPARATOR = " · "
 
--- The default adapter-row cap. The live value is the REGISTRY's own constant, read
--- at call time (see `adapterRowCap`), so the readout and `Actions.lua` cannot come
--- to hold two different numbers about the same table.
+-- The default adapter-row cap; the live value is the registry's own constant, read at
+-- call time (adapterRowCap).
 local ADAPTER_ROWS_DEFAULT = 16
 
 -- ── The vocabularies this file owns ─────────────────────────────────────────
---
--- Arrays rather than sets, because the merge gate ITERATES them: the acceptance is
--- that every token the readout prints is asserted to be a member of a declared set
--- by walking the set, and a membership table alone gives nothing to walk. The four
--- borrowed vocabularies — reason, mode, dry-run verdict and evidence kind — are
--- declared once in `Actions.lua` and are consumed by id here, never re-declared.
+-- Arrays, because test_action_verify.lua asserts every printed token is a member by
+-- walking them. Reason, mode, dry-run verdict and evidence kind are Actions.lua's.
 
--- Whether a family can run at all. Two words rather than a bare boolean, so a
--- transcribed row reads the same as every other cell on it.
+-- Whether a family can run, as a word like every other cell.
 local AVAILABILITY = { "yes", "no" }
 
--- What the auction-house discriminator can answer. `n/a` is the fourth because a
--- family with no auction house in it still has a cell to fill.
+-- The auction-house verdicts; `n/a` fills the cell for a family with no house in it.
 local GENERATIONS = { "legacy", "modern", "unknown", "n/a" }
 
--- HOW that verdict was reached — a separate field on purpose, because "this client
--- says legacy" and "this client publishes no predicate" are different facts about
--- the realm and a transcript has to keep them apart.
---
--- The token names the rung of the shipped ladder (`BBB:AuctionGeneration`, in
--- Constants.lua) that ANSWERED, and the set follows that ladder rather than any
--- other reading of it:
---   scanner    the scanner's own predicate, which carries the deprecation latch —
---              a realm it has already latched is modern however the raw predicate
---              answers, so a transcript reading `answered` there would send its
---              reader looking for a client predicate nobody consulted.
+-- WHICH rung of `BBB:AuctionGeneration`'s ladder (Constants.lua) answered, kept apart
+-- from the verdict because "the client says legacy" and "no predicate" differ:
+--   scanner    the scanner's deprecation latch is set (a latched realm is modern
+--              whatever the raw predicate says).
 --   answered   the client's own discriminator answered.
---   detected   neither of those settled it and feature detection over the two
---              namespaces did. A predicate that RAISED lands here too: the ladder
---              does not stop at a raise, it falls through, and this cell names the
---              rung that answered rather than the rung that failed.
---   ambiguous  feature detection could not settle it either (both namespaces or
---              neither), so the verdict is `unknown` and every auction-house family
---              is switched off visibly rather than routed on a guess.
+--   detected   feature detection over the two namespaces settled it (a predicate
+--              that RAISED falls through to here).
+--   ambiguous  detection could not settle it: the verdict is `unknown` and every
+--              auction-house family is visibly off.
 --   unreadable this build publishes no discriminator at all.
---
--- NOTHING HERE RE-DERIVES THE VERDICT. The routing answer comes from the shipped
--- accessor and from nowhere else; this cell is settled from which of the addon's
--- own accessors could have spoken, plus that verdict — which is why no auction-house
--- symbol is named in this file at all.
+-- The verdict itself comes only from the shipped accessor; no auction-house symbol is
+-- named here.
 local GENERATION_EVIDENCE = {
     "scanner", "answered", "detected", "ambiguous", "unreadable",
 }
 
--- The bridge's own read-time plan verdict, COPIED rather than recomputed: two
--- answers to "is this plan fresh" is one answer too many, and the checklist has to
--- read the one the surfaces actually obey.
---
--- The first four are the bridge's own vocabulary. `unknown` is this file's, for a
--- word a later bridge answers that this build does not know: the alternative is to
--- fall back on `none`, which would report "no task list is on this device" about a
--- plan that is sitting right there — a diagnostic that lies is worse than one that
--- says it cannot tell. An ABSENT plan surface is still `none`, because a build with
--- no plan machinery genuinely has no plan.
+-- The bridge's read-time plan verdict, COPIED, never recomputed. `unknown` is this
+-- file's word for one a later bridge answers that this build does not know (`none`
+-- would deny a plan that is there); an ABSENT plan surface is still `none`.
 local PLAN_STATES = { "none", "active", "expired", "clockless", "unknown" }
 
--- A lane's RECORDING state, and never an availability verdict. Three independent
--- purposes means three cells: one string could not say "ledger granted, tasks
--- revoked", which is a state a live install reaches the moment one is withdrawn.
+-- A lane's RECORDING state, never an availability verdict; one cell per lane, since
+-- "ledger granted, tasks revoked" is a real state.
 local LANE_STATES = { "on", "off" }
 
--- The three upload lanes, each with the accessor that answers for it. A lane whose
--- accessor this build does not ship reports `off`, which is the honest reading:
--- nothing records on a lane that does not exist here. It is still only a RECORDING
--- fact — no family's availability moves with any of them, which is why `consent_off`
--- is not a member of the reason set at all.
+-- The three upload lanes and their accessors. A lane whose accessor this build lacks
+-- reports `off`. No family's availability moves with any of them (so `consent_off` is
+-- no reason).
 local LANES = {
     { name = "tasks", accessor = "TaskSyncAllowed" },
     { name = "ledger", accessor = "LedgerSyncAllowed" },
@@ -179,10 +101,8 @@ local function callable(value)
     return type(value) == "function"
 end
 
--- The two-step every client-global read here goes through, split into a named
--- upvalue and a `pcall` of it rather than a closure per call: `_G` can carry a
--- metatable another addon installed, so even an index can raise, and this file is
--- reached from the one slash handler AceConsole does not wrap.
+-- A named upvalue under pcall rather than a closure per call: `_G` can carry another
+-- addon's metatable, and the slash handler is not wrapped.
 local function readGlobal(name)
     return _G[name]
 end
@@ -195,17 +115,14 @@ local function globalValue(name)
     return value
 end
 
--- A value as a stable, transcribable token. Deliberately NOT prose: the owner
--- pastes these into an evidence file and a later reader diffs two runs, so `true`,
--- `absent` and `50504` have to mean the same thing in every locale. That is also
--- why nothing here is translated — a token is not a sentence.
+-- A value as a stable, untranslated token (`true`, `absent`, `50504`): the owner pastes
+-- these and diffs runs across locales.
 local function token(value)
     if value == nil then return "absent" end
     local kind = type(value)
     if kind == "boolean" then return value and "true" or "false" end
     if kind == "number" then
-        -- NaN first: it is the one number that is not equal to itself, so every
-        -- comparison below would answer false and `%d` would render garbage.
+        -- NaN first: every comparison below would answer false.
         if value ~= value then return "nan" end
         if value == math.huge then return "inf" end
         if value == -math.huge then return "-inf" end
@@ -220,12 +137,8 @@ local function token(value)
     return safe
 end
 
--- `pcall`'s SECOND return is the value on success and THE ERROR MESSAGE on failure,
--- and an error message is a string. So a `type(x) == "string"` guard placed after
--- `select(2, pcall(...))` accepts "Verify.lua:123: attempt to index a nil value" as
--- a realm key — a fabricated observation, printed and persisted, on exactly the
--- hostile-client path these guards exist for. The success flag is therefore read
--- FIRST and separately, in the one place it can still be told apart from the value.
+-- pcall's second return is the ERROR MESSAGE on failure, also a string, so the success
+-- flag is read first: otherwise an error text would be stored as a realm key.
 local function guarded(self, method, ...)
     local f = self[method]
     if not callable(f) then return false, nil end
@@ -234,9 +147,7 @@ local function guarded(self, method, ...)
     return true, value
 end
 
--- The method's number, or nil where it is absent, raised, or answered anything that
--- is not a finite number — NaN and both infinities included: each is a number by
--- `type` and none of them is a timestamp.
+-- The method's number, or nil where it is absent, raised, or not finite.
 local function guardedNumber(self, method)
     local ok, value = guarded(self, method)
     if not ok or type(value) ~= "number" then return nil end
@@ -245,28 +156,16 @@ local function guardedNumber(self, method)
 end
 
 -- ── The private frame ───────────────────────────────────────────────────────
---
--- UNNAMED, always. `CreateFrame` publishes every NAMED frame as a global, and an
--- addon global left behind is a leak the test runner fails on — but the reason that
--- rule exists is the live client: a named frame is a handle any other addon in the
--- session can take. It is also never AceEvent's shared frame, which binds ONE
--- callback per (addon, event), so a bare registration there would silently REPLACE
--- whatever module already owned the event.
---
--- IT IS A SECOND LISTENER, AND THAT IS DELIBERATE. `Probe.lua` owns the session's
--- unfiltered refusal record and publishes it through `BBB:LastProtectionRefusal`.
--- This readout needs a different thing: the bounded set SPLIT by which addon the
--- client blamed, because taint attribution is unreliable and a twenty-row list with
--- no source filter fills up with other addons' refusals — after which a checklist
--- paste-back attributes them to us. Two frames both receive a client event, so
--- neither listener takes anything away from the other, and this one registers
--- nothing the probe's does not already listen for.
+-- UNNAMED (a named frame is a global any addon can take) and never AceEvent's frame
+-- (a bare registration there replaces another module's callback). A SECOND refusal
+-- listener beside Probe.lua's, on purpose: this one splits refusals by the addon the
+-- client blamed, so other addons' refusals cannot fill our rows. Both frames receive
+-- every event; neither takes anything from the other.
 local verifyFrame
 
 local function ensureFrame()
     if verifyFrame then return verifyFrame end
-    -- Read through the guarded global helper like every other client read here: a
-    -- bare `_G.X` under a hostile `__index` raises out of an unwrapped handler.
+    -- Through the guarded read: a bare `_G.X` under a hostile `__index` raises.
     local create = globalValue("CreateFrame")
     if not callable(create) then return nil end
     local made, frame = pcall(create, "Frame")
@@ -279,23 +178,18 @@ end
 
 local PROTECTION_EVENTS = { "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN" }
 
--- The refusals seen this session. These are the tables the stored record
--- REFERENCES, so an append here reaches SavedVariables at the next flush without
--- the player re-running anything — a session's whole point, since the checklist
--- provokes its refusals AFTER the readout has been transcribed.
+-- This session's refusals. The stored record REFERENCES these tables, so a refusal
+-- provoked after a run still reaches SavedVariables at the next flush.
 local refusals = {}
 local foreignRows = {}
 local foreignCount = 0
 local listenerLive
--- The record this session last stored, so the foreign COUNTER — a number, which
--- cannot be shared by reference the way the two lists are — stays current between
--- runs.
+-- The record last stored, so the foreign COUNTER (a number, not shareable by
+-- reference) stays current between runs.
 local storedRecord
 
 local function noteRefusal(_, event, addon, action)
     if addon == ADDON_NAME then
-        -- Refuses new rows rather than dropping old ones: the first refusal after a
-        -- run is the one a diagnosis wants.
         if #refusals >= MAX_REFUSAL_ROWS then return end
         refusals[#refusals + 1] = { event = token(event), action = token(action) }
         return
@@ -308,9 +202,8 @@ local function noteRefusal(_, event, addon, action)
     end
 end
 
--- Register the listener once per session. `Frame:RegisterEvent` raises on an event
--- the client does not publish, which makes a pcall'd registration a safe existence
--- test — the same property `Mail.lua` and `OwnedAuctions.lua` already rely on.
+-- Register once per session. RegisterEvent raises on an event the client does not
+-- publish, so a pcall'd registration is a safe existence test.
 local function startListening()
     if listenerLive then return listenerLive end
     local frame = ensureFrame()
@@ -328,32 +221,22 @@ end
 
 -- ── The generation ladder's evidence half ───────────────────────────────────
 
--- Which rung of `BBB:AuctionGeneration`'s ladder answered. Settled from the
--- addon's OWN accessors plus that verdict, and from no client auction symbol: a
--- second reading of the discriminator here would be a second answer to the one
--- question every auction-house family routes on.
+-- Which rung of `BBB:AuctionGeneration`'s ladder answered, settled from the addon's
+-- own accessors plus that verdict, never a second reading of the discriminator.
 local function generationVerdict(self)
     if not callable(self.AuctionGeneration) then return "unknown", "unreadable" end
     local ok, verdict = pcall(self.AuctionGeneration, self)
     if not ok or not GENERATION_SET[verdict] then return "unknown", "unreadable" end
 
-    -- Rung 1: the AUCTION_HOUSE_SCRIPT_DEPRECATED latch Scanner.lua owns, and only
-    -- where it is SET — which is the ladder's own rung 1 (Constants.lua), so the two
-    -- ask one question.
-    --
-    -- It used to read `IsAuctionHouseScannable`, and that predicate is TOTAL: it
-    -- answers on every flavor whose TOC carries Scanner.lua, whatever decided the
-    -- verdict. So Vanilla, TBC and Mists printed `scanner` while rung 2 or rung 3
-    -- had done the deciding, and a transcriber reading `legacy (evidence: scanner)`
-    -- would look for a latch that was never set. The VERDICT was right throughout;
-    -- only the attribution was wrong.
+    -- Rung 1: the AUCTION_HOUSE_SCRIPT_DEPRECATED latch Scanner.lua owns, only where
+    -- SET (the ladder's own rung 1). Not IsAuctionHouseScannable, which answers on every
+    -- flavor carrying Scanner.lua whatever decided the verdict.
     if callable(self.AuctionScriptDeprecated) then
-        local ok, latched = pcall(self.AuctionScriptDeprecated, self)
-        if ok and latched then return verdict, "scanner" end
+        local okLatch, latched = pcall(self.AuctionScriptDeprecated, self)
+        if okLatch and latched then return verdict, "scanner" end
     end
-    -- Rung 2: the client's own discriminator. Its ANSWER is not consulted — only
-    -- whether it had one — because the verdict above is the single reading of it
-    -- this addon makes.
+    -- Rung 2: the client's discriminator. Only whether it answered is consulted: the
+    -- verdict above is the single reading of it.
     local predicate = globalValue("IsUsingLegacyAuctionClient")
     if callable(predicate) and pcall(predicate) then
         return verdict, "answered"
@@ -365,24 +248,16 @@ end
 
 -- ── Line rendering ──────────────────────────────────────────────────────────
 
--- Every printed line passes through here, which is what makes the byte ceiling a
--- property of the surface rather than of each call site — and strips the `|` a
--- client answer could otherwise smuggle into a transcript.
+-- Every printed line passes through here, making the byte ceiling and `|` stripping
+-- properties of the surface.
 local function emit(self, text)
     self:Print(BBB.SafeEcho(text, VERIFY_LINE_MAX))
 end
 
--- Pack `name=verdict` cells into lines no wider than the ceiling, handing each
--- finished line to its block's own renderer — so a transcriber reading a wrapped
--- block never has to look upward to know what a cell belongs to.
---
--- `render` is a CLOSURE rather than a locale key and a fallback passed through as
--- arguments, and that is a deliberate trade against this file's own no-closures-in-
--- a-loop habit. `test_locales.lua` pins every inline fallback against the shipped
--- English by scanning for a `("KEY", "fallback"` pair inside a resolver CALL, so a
--- key routed through a helper's parameters is a key the gate cannot see — and an
--- unseen key is one a translator is never asked to translate and nobody notices has
--- drifted. Five short-lived closures per command, once, is the cost.
+-- Pack `name=verdict` cells into lines under the ceiling, each handed to its block's
+-- renderer. `render` is a closure rather than a key passed through parameters because
+-- test_locales.lua finds each inline fallback only at a resolver CALL; a key routed
+-- through a helper would escape that check.
 local function emitCells(self, cells, render)
     local line
     for _, cell in ipairs(cells) do
@@ -404,9 +279,7 @@ local function adapterRowCap()
     return BBB.StoredBound(BBB.MAX_ACTION_ADAPTER_ROWS, ADAPTER_ROWS_DEFAULT)
 end
 
--- Whether a file has registered for this family. Asked through the registry's own
--- accessor rather than by reading its table, so a build that changes how the
--- registry stores its entries changes one place.
+-- Whether a file has registered for this family, through the registry's accessor.
 local function familyIsLoaded(self, family)
     if not callable(self.ActionAdapter) then return false end
     local ok, entry = pcall(self.ActionAdapter, self, family)
@@ -418,15 +291,13 @@ local function sortedFamilies(self)
     local families = BBB.ACTION_FAMILIES
     if type(families) ~= "table" then return out end
     for family in pairs(families) do out[#out + 1] = family end
-    -- Sorted rather than transcribed into a second ordered family list: a hand-kept
-    -- order here would be a second family set that could drift from the registry,
-    -- and a transcriber diffing two runs needs only that the order is STABLE.
+    -- Sorted, not a hand-kept list that could drift from the registry; diffing two
+    -- runs needs only a stable order.
     table.sort(out)
     return out
 end
 
--- One family's row. Every registry call is pcall'ed on its own, so a broken build
--- of one family costs its own line and nothing else.
+-- One family's row; each registry call is pcall'd, so a broken family costs its row.
 local function describeFamily(self, family)
     local ok, row = pcall(self.DescribeAction, self, family)
     if not ok or type(row) ~= "table" then
@@ -440,8 +311,8 @@ local function describeFamily(self, family)
         mode = row.mode,
         evidence = row.evidence,
     }
-    -- A dry run is asked only where there is something to ask: an unavailable
-    -- family has no idle verdict, and a read-only surface has no task kind at all.
+    -- A dry run only where it means something: not for an unavailable family, nor a
+    -- read-only surface (no task kind).
     if out.available and out.mode ~= "read_only" then
         local asked, code = pcall(self.DryRunAction, self, family, nil)
         out.dryRun = asked and code or nil
@@ -463,8 +334,7 @@ local function planBlock(self, record)
     record.planFresh = false
     local ok, state = guarded(self, "WorkflowPlanState")
     if not ok or type(state) ~= "table" then return end
-    -- Matched against the declared set by walking it, so a word this build does not
-    -- know becomes `unknown` rather than silently reading as "no plan".
+    -- Matched by walking the declared set, so an unknown word becomes `unknown`.
     local status = state.status
     record.planState = "unknown"
     for _, name in ipairs(PLAN_STATES) do
@@ -476,17 +346,12 @@ local function planBlock(self, record)
 end
 
 local function buildRecord(self)
-    -- Started BEFORE the walk, so a refusal the walk itself provokes is caught. It
-    -- registers two events on the private frame and does nothing else.
+    -- Started BEFORE the walk, so a refusal the walk provokes is caught.
     startListening()
 
-    -- Five families register LAZILY, from their own surfaces, and each publishes an
-    -- idempotent entry point for exactly this caller. Knocked on ONCE here, at the top
-    -- of the pass, so the readout answers for the client rather than for the windows
-    -- this session happened to open: without it a fresh login reported buy, move,
-    -- vendor_sell and destroy as `not_loaded` on a client that supports all four.
-    -- The resolver lives in `Actions.lua` beside the family table so
-    -- this surface and `/bbb probe` cannot come to know a different set.
+    -- Knock on the lazily-registering families once (Actions.lua
+    -- EnsureActionAdapters, shared with `/bbb probe`), so the readout answers for the
+    -- client rather than for the windows this session opened.
     if callable(self.EnsureActionAdapters) then pcall(self.EnsureActionAdapters, self) end
 
     local record = {
@@ -499,9 +364,8 @@ local function buildRecord(self)
         otherAddonRefusals = foreignCount,
     }
 
-    -- The identity block the evidence is attributable by, taken from the accessor
-    -- the probe publishes so the two surfaces cannot disagree about which client
-    -- they are on. Absent or raising degrades every cell to the `absent` token.
+    -- The identity block from Probe.lua's CapabilityIdentity, so the two surfaces
+    -- agree on the client; absent or raising leaves every cell `absent`.
     local ok, id = guarded(self, "CapabilityIdentity")
     if ok and type(id) == "table" then
         record.build = token(id.build)
@@ -516,9 +380,8 @@ local function buildRecord(self)
     record.laneConsent = laneConsent(self)
     planBlock(self, record)
 
-    -- One row per declared family, bounded. The cap is stated headroom rather than
-    -- slack: a fifteenth family must not silently truncate a checklist's readout,
-    -- so what the bound drops is COUNTED and printed rather than lost.
+    -- One row per declared family, bounded; what the bound drops is COUNTED and
+    -- printed.
     local cap = adapterRowCap()
     local rows, kept, dropped, loaded = {}, 0, 0, 0
     for _, family in ipairs(sortedFamilies(self)) do
@@ -553,12 +416,9 @@ end
 local function planCells(record)
     local cells = { "state=" .. record.planState }
     if record.planSequence then cells[#cells + 1] = "seq=" .. token(record.planSequence) end
-    -- SECONDS REMAINING rather than the stamp itself, and rounded to nothing: the
-    -- question a player types this command to answer is whether the plan outlives
-    -- this session, and an epoch is a number they would have to subtract from a
-    -- clock they cannot see. The absolute stamp stays in the RECORD, which is what a
-    -- later run is diffed against. Omitted outright where the clock is unreadable —
-    -- an unknown remainder is not zero.
+    -- SECONDS REMAINING, not the stamp: whether the plan outlives the session is the
+    -- question. The stamp stays in the RECORD. Omitted where the clock is unreadable
+    -- (an unknown remainder is not zero).
     if record.planExpiresAt and record.at then
         local left = record.planExpiresAt - record.at
         if left < 0 then left = 0 end
@@ -586,9 +446,7 @@ local function printRecord(self, record)
     emitCells(self, identityCells(record), function(line)
         return BBB.FormatLabel("VERIFY_IDENTITY", "identity: %s", line)
     end)
-    -- Fixed arity, so this one carries its values inline rather than as packed
-    -- cells: two facts that always both exist read better as a sentence, and there
-    -- is nothing here for a wrap to split.
+    -- Two facts that always exist, so a sentence rather than packed cells.
     emit(self, "  " .. BBB.FormatLabel("VERIFY_GENERATION",
         "auction generation: %s (evidence: %s)",
         record.generation, record.generationEvidence))
@@ -604,10 +462,8 @@ local function printRecord(self, record)
         return BBB.FormatLabel("VERIFY_LANES", "lanes: %s", line)
     end)
 
-    -- Fourteen identical `not_loaded` rows are a wall a transcriber cannot read, so
-    -- the state a fresh install is in says it once. The RECORD still carries every
-    -- family, because the machine half is what a later run is diffed against and it
-    -- has to stay uniform.
+    -- A fresh install's all-`not_loaded` rows say it once; the RECORD still carries
+    -- every family, uniform for diffing.
     if record.loadedAdapters == 0 then
         emit(self, "  " .. BBB.LocaleLabel("VERIFY_NO_ADAPTERS",
             "No action adapter has registered on this"
@@ -616,9 +472,7 @@ local function printRecord(self, record)
         local families = {}
         for family in pairs(record.adapters) do families[#families + 1] = family end
         table.sort(families)
-        -- ONE renderer for every row, closing over a name the loop moves, rather
-        -- than a closure per family: the leading cell is the only thing that
-        -- differs between fourteen rows.
+        -- One renderer for every row, closing over the moving family name.
         local leader
         local function renderRow(line)
             return BBB.FormatLabel("VERIFY_ADAPTER_ROW", "%s: %s", leader, line)
@@ -647,11 +501,8 @@ local function printRecord(self, record)
     end)
 end
 
--- Replace the stored record, never append to it: a run describes THIS client now,
--- and a second run of the same command must not double the section's size.
--- Answers whether the record was stored, and nil where no database could be reached
--- — which the closing chat line reports rather than claiming a record that does not
--- exist.
+-- Replace the stored record, never append. Nil where no database could be reached,
+-- which the closing line reports instead of claiming a record.
 local function storeRecord(self, record)
     if not callable(self.GlobalTable) then return nil end
     local ok, store = pcall(self.GlobalTable, self, "verify")
@@ -664,17 +515,8 @@ end
 
 -- ── The published surface ───────────────────────────────────────────────────
 
---- The record for this client, without printing and without storing. The machine
---- half of the command, for the merge gate and for whatever later surface needs the
---- answers rather than the chat block.
-function BBB:ActionVerifySummary()
-    return buildRecord(self)
-end
-
---- The five caps this readout is built against, as a fresh table. Published rather
---- than transcribed into the gate, for the reason the probe publishes its descriptor
---- table: a copy in a test cannot falsify what it copies.
-function BBB.ActionVerifyLimits()
+--- The five caps this readout is built against, as a fresh table.
+BBB._seams.ActionVerifyLimits = function()
     return {
         adapters = BBB.StoredBound(BBB.MAX_ACTION_ADAPTER_ROWS, ADAPTER_ROWS_DEFAULT),
         refusals = MAX_REFUSAL_ROWS,
@@ -684,9 +526,8 @@ function BBB.ActionVerifyLimits()
     }
 end
 
---- The vocabularies this file owns, as fresh copies, so the gate can assert
---- membership by walking them rather than by holding a second transcript of each.
-function BBB.ActionVerifyVocabularies()
+--- This file's vocabularies as fresh copies.
+BBB._seams.ActionVerifyVocabularies = function()
     local function copy(list)
         local out = {}
         for index, value in ipairs(list) do out[index] = value end
@@ -701,17 +542,14 @@ function BBB.ActionVerifyVocabularies()
     }
 end
 
---- `/bbb verify` — read this client, print the result, and replace the local
---- record. Total by contract: it never raises, because the slash handler that
---- reaches it is the one AceConsole does not wrap.
+--- `/bbb verify`: read this client, print the result, replace the local record. Never
+--- raises (the slash handler is not wrapped).
 function BBB:RunActionVerify()
     local record = buildRecord(self)
     printRecord(self, record)
     local stored = storeRecord(self, record)
-    -- SavedVariables flush ONLY on /reload, logout or quit — never live, never on
-    -- login. A player told "it was recorded" and then shown an empty file would read
-    -- that as a bug in the addon rather than as the client's write model, so the
-    -- line that claims the record names what has to happen for it to exist on disk.
+    -- SavedVariables flush only on /reload, logout or quit, so the line says what puts
+    -- the record on disk.
     emit(self, stored
         and BBB.LocaleLabel("VERIFY_RECORDED",
             "Copy the lines above into the in-client checklist; /reload"
@@ -719,4 +557,253 @@ function BBB:RunActionVerify()
         or BBB.LocaleLabel("VERIFY_NOT_RECORDED",
             "Copy the lines above into the in-client checklist."
             .. " This client could not store the record."))
+end
+
+-- ── The four `/bbb tasks` read-outs ────────────────────────────────────────
+-- Each reads accessors other files publish, feature-detected, because a raise inside
+-- the slash handler costs the whole `/bbb` surface. An unreadable subject is reported,
+-- never shown as zero.
+
+--- Ask a published accessor for a table, or nil where it is absent or raised.
+local function guardedTable(self, method)
+    local fn = self[method]
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn, self)
+    if not ok or type(value) ~= "table" then return nil end
+    return value
+end
+
+--- Peek at a db.global sub-table without creating it: unlike BBB:GlobalTable, a
+--- diagnostic must not write bookkeeping into SavedVariables. A corrupt section reads
+--- as absent.
+local function peekGlobal(self, name)
+    local db = self.db
+    if type(db) ~= "table" then return nil end
+    local ok, section = pcall(function() return db.global[name] end)
+    if not ok or type(section) ~= "table" then return nil end
+    return section
+end
+
+--- `/bbb tasks adapters` — every declared action family and the state it is in.
+function BBB:PrintWorkflowAdapters()
+    if not self.Print then return end
+    local families = BBB.ACTION_FAMILIES
+    if type(families) ~= "table" then
+        self:Print(BBB.LocaleLabel("CMD_TASKS_ADAPTERS_NONE",
+            "No action family is loaded at all."))
+        return
+    end
+    self:Print(BBB.LocaleLabel("CMD_TASKS_ADAPTER_HEADER",
+        "Action families here:"))
+    local names = {}
+    for family in pairs(families) do names[#names + 1] = family end
+    table.sort(names)
+    local enabled = BBB.ACTION_FAMILY_ENABLED
+    local master = BBB.ACTION_ADAPTERS_ENABLED ~= false
+    for _, family in ipairs(names) do
+        local registered = type(BBB.ACTION_ADAPTERS) == "table"
+            and BBB.ACTION_ADAPTERS[family] ~= nil
+        local on = master and not (type(enabled) == "table" and enabled[family] == false)
+        local state
+        if not registered then
+            state = BBB.LocaleLabel("CMD_TASKS_ADAPTER_UNSUPPORTED", "not offered here")
+        elseif on then
+            state = BBB.LocaleLabel("CMD_TASKS_ADAPTER_ON", "on")
+        else
+            state = BBB.LocaleLabel("CMD_TASKS_ADAPTER_OFF", "switched off")
+        end
+        self:Print("  " .. BBB.FormatLabel("CMD_TASKS_ADAPTER_STATE", "%s: %s",
+            family, state))
+    end
+end
+
+--- `/bbb tasks receipts` — both evidence queues, their caps and their overflow. A
+--- standalone install (Bridge.lua `IsStandalone`) has no app to wait for, so the header
+--- is skipped, and its ledger line is the local store's own count and refusals.
+function BBB:PrintWorkflowQueues()
+    if not self.Print then return end
+    local standalone = false
+    if type(self.IsStandalone) == "function" then
+        local ok, answer = pcall(self.IsStandalone, self)
+        standalone = ok and answer == true
+    end
+    local indent = standalone and "" or "  "
+    if not standalone then
+        self:Print(BBB.LocaleLabel("CMD_TASKS_QUEUES_HEADER",
+            "Evidence waiting for the desktop app:"))
+    end
+
+    -- BBB.MAX_WORKFLOW_RECEIPT_ROWS mirrors the collector's structural ceiling; a build
+    -- whose collector never loaded publishes none (the else branch below).
+    local ceiling = tonumber(BBB.MAX_WORKFLOW_RECEIPT_ROWS)
+    if ceiling then
+        local receipts = peekGlobal(self, "workflowReceipts")
+        local rows = 0
+        if receipts and type(receipts.rows) == "table" then rows = #receipts.rows end
+        -- The denominator is the cap the receipt gate enforces (the plan's
+        -- `receiptQueueMax`, else the shipped default), read through the collector's
+        -- pure cap accessor because the capacity reading creates the store.
+        local cap = ceiling
+        if type(self.WorkflowReceiptQueueCap) == "function" then
+            local okCap, published = pcall(self.WorkflowReceiptQueueCap, self)
+            published = okCap and tonumber(published) or nil
+            if published and published > 0 then cap = published end
+        end
+        self:Print(indent .. BBB.FormatLabel("CMD_TASKS_RECEIPT_QUEUE",
+            "task receipts: %d of %d", rows, cap))
+        -- The ceiling is said on its own line where it differs: protected rows (the
+        -- player's answer, a refusal, an observed outcome) are kept past the cap up to it.
+        if cap < ceiling then
+            self:Print(indent .. BBB.FormatLabel("CMD_TASKS_RECEIPT_CEILING",
+                "receipts this addon must not drop are kept past that, up to %d",
+                ceiling))
+        end
+        local dropped = receipts and tonumber(receipts.overflow) or 0
+        if dropped > 0 then
+            self:Print(indent .. (dropped == 1
+                and BBB.FormatLabel("CMD_TASKS_RECEIPT_OVERFLOW_ONE",
+                    "%d task receipt was dropped because the queue was full", dropped)
+                or BBB.FormatLabel("CMD_TASKS_RECEIPT_OVERFLOW",
+                    "%d task receipts were dropped because the queue was full", dropped)))
+        end
+    else
+        self:Print(indent .. BBB.LocaleLabel("CMD_TASKS_RECEIPT_UNREADABLE",
+            "task receipts: that queue cannot be read"))
+    end
+
+    local ledger = guardedTable(self, "LedgerState")
+    if ledger and ledger.standalone == true then
+        -- The local store, in the footer's own words: its count against its own cap and
+        -- the days a row is kept, and the rows a full store could not keep.
+        local rows = tonumber(ledger.rows) or 0
+        local capacity = tonumber(ledger.localCapacity) or tonumber(ledger.capacity) or 0
+        local days = tonumber(ledger.retainDays) or 0
+        self:Print(rows == 1
+            and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_ONE",
+                "%d row of %d kept on this computer; a row is dropped after %d days, never"
+                .. " to make room.", rows, capacity, days)
+            or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_MANY",
+                "%d rows of %d kept on this computer; a row is dropped after %d days, never"
+                .. " to make room.", rows, capacity, days))
+        local refused = tonumber(ledger.localRefused) or 0
+        if refused > 0 then
+            self:Print(refused == 1
+                and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_ONE",
+                    "%d more row could not be recorded because the ledger on this computer"
+                    .. " is full.", refused)
+                or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_FULL_MANY",
+                    "%d more rows could not be recorded because the ledger on this computer"
+                    .. " is full.", refused))
+        end
+        local unkeyable = tonumber(ledger.unkeyable) or 0
+        if unkeyable > 0 then
+            self:Print(unkeyable == 1
+                and BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE_ONE",
+                    "%d invoice was seen but not recorded:"
+                    .. " the game gives no server time", unkeyable)
+                or BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE",
+                    "%d invoices were seen but not recorded:"
+                    .. " the game gives no server time", unkeyable))
+        end
+    elseif ledger then
+        self:Print(indent .. BBB.FormatLabel("CMD_TASKS_LEDGER_QUEUE",
+            "your own transaction evidence: %d of %d", tonumber(ledger.rows) or 0,
+            tonumber(ledger.capacity) or 0))
+        local lost = tonumber(ledger.overflowLost) or 0
+        if lost > 0 then
+            self:Print(indent .. (lost == 1
+                and BBB.FormatLabel("CMD_TASKS_LEDGER_OVERFLOW_ONE",
+                    "%d row was dropped because the queue was full", lost)
+                or BBB.FormatLabel("CMD_TASKS_LEDGER_OVERFLOW",
+                    "%d rows were dropped because the queue was full", lost)))
+        end
+        local unkeyable = tonumber(ledger.unkeyable) or 0
+        if unkeyable > 0 then
+            self:Print(indent .. (unkeyable == 1
+                and BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE_ONE",
+                    "%d invoice was seen but not recorded:"
+                    .. " the game gives no server time", unkeyable)
+                or BBB.FormatLabel("CMD_TASKS_LEDGER_UNKEYABLE",
+                    "%d invoices were seen but not recorded:"
+                    .. " the game gives no server time", unkeyable)))
+        end
+    else
+        self:Print(indent .. BBB.LocaleLabel("CMD_TASKS_LEDGER_UNREADABLE",
+            "your own transaction evidence: that queue cannot be read"))
+    end
+end
+
+--- `/bbb tasks support` — the schema declaration this build writes for the helper.
+function BBB:PrintWorkflowSupport()
+    if not self.Print then return end
+    local declared = self:WorkflowSupportDeclaration()
+    self:Print(BBB.FormatLabel("CMD_TASKS_SUPPORT_LINE",
+        "addon %s reads task lists %s, receipts %s, ledger %s, professions %s",
+        tostring(declared.addonVersion),
+        table.concat(declared.planSchemaVersions, ","),
+        table.concat(declared.receiptSchemaVersions, ","),
+        table.concat(declared.ledgerSchemaVersions, ","),
+        table.concat(declared.professionsSchemaVersions, ",")))
+    -- True means the helper still reads the older declaration until a /reload.
+    local changed = self:PublishWorkflowSupport()
+    if changed == nil then
+        self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SUPPORT_UNWRITTEN",
+            "The declaration for the desktop app could not be stored."))
+    elseif changed then
+        self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SUPPORT_STALE",
+            "The desktop app is still reading an older"
+            .. " declaration. /reload or log out to publish this one."))
+    end
+end
+
+--- `/bbb tasks search` — the visit's targeted-search budget and who holds the slot.
+function BBB:PrintWorkflowSearchBudget()
+    if not self.Print then return end
+    local budget = self.WorkflowSearchBudget
+    if type(budget) ~= "function" then
+        self:Print(BBB.LocaleLabel("CMD_TASKS_SEARCH_UNREADABLE",
+            "The auction house search budget cannot be read."))
+        return
+    end
+    local ok, spent, ceiling, remaining = pcall(budget, self)
+    if not ok or type(spent) ~= "number" or type(ceiling) ~= "number" then
+        self:Print(BBB.LocaleLabel("CMD_TASKS_SEARCH_UNREADABLE",
+            "The auction house search budget cannot be read."))
+        return
+    end
+    remaining = tonumber(remaining) or math.max(0, ceiling - spent)
+    if remaining <= 0 then
+        self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_BUDGET_SPENT",
+            "This visit's auction house searches are spent (%d of %d)."
+            .. " Close and reopen the auction house to continue.", spent, ceiling))
+    else
+        self:Print(BBB.FormatLabel("CMD_TASKS_SEARCH_REMAINING",
+            "auction house searches this visit: %d of %d used", spent, ceiling))
+    end
+    -- The client has one query slot; who holds it decides whether a task can search.
+    local coordinator = guardedTable(self, "AHCoordinatorState")
+    if not coordinator then
+        self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SEARCH_SLOT_UNREADABLE",
+            "and who holds the auction house query slot cannot be read"))
+        return
+    end
+    -- Who holds the slot, as the coordinator reports it (an item key names what is
+    -- looked up, never a price). A held slot with nothing readable gets its own word
+    -- rather than printing "nil".
+    local active = coordinator.active
+    local holder = nil
+    if type(active) == "table" then
+        local subject = active.itemKey or active.id
+        if active.band ~= nil then
+            holder = tostring(active.band) .. " " .. tostring(subject or "?")
+        elseif subject ~= nil then
+            holder = tostring(subject)
+        else
+            holder = BBB.LocaleLabel("CMD_TASKS_SEARCH_SLOT_HELD", "held, unreadable")
+        end
+    end
+    self:Print("  " .. BBB.FormatLabel("CMD_TASKS_SEARCH_SLOT",
+        "auction house query slot: %s", holder
+            and BBB.SafeEcho(holder, BBB.ECHO_MAX)
+            or BBB.LocaleLabel("CMD_TASKS_SEARCH_SLOT_FREE", "free")))
 end

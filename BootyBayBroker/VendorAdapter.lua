@@ -1,87 +1,23 @@
--- VendorAdapter.lua — the vendor family's two arms: a sell CHECKLIST the player
--- executes, and one player-confirmed purchase.
+-- VendorAdapter.lua — the vendor family's two arms (spec 07): a sell checklist the
+-- player executes in Blizzard's own window, and one player-confirmed purchase. Registers
+-- `vendor_sell` (no commit: the addon never sells) and `vendor_buy` in Actions.lua's
+-- registry and renders nothing.
 --
--- WHAT THIS FILE IS. `Logistics.lua` reads the plan's `vendor` tasks and renders
--- them; this file is what turns ONE of those rows into either a checked-off sale
--- the player performed in Blizzard's own window, or ONE merchant purchase. It
--- registers the two `vendor` entries of `Actions.lua`'s adapter registry and
--- answers the fields that contract declares. It builds no frame a player sees,
--- owns no section and renders nothing: the surface asks, this answers.
---
--- ── THE ADDON NEVER SELLS, AND THAT IS THE DESIGN ───────────────────────────
---
--- The capability matrix states it outright: addons cannot sell an item to a
--- vendor, because the container call that performs a sale is reserved to secure
--- code and refuses from any addon's own click. So the sell lane is a CHECKLIST —
--- identification, valuation, ordering, progress and safety — and the player makes
--- the sale in Blizzard's window. There is no `commit` on the sell entry at all,
--- which is the registry's own way of saying "this family prepares a list and
--- performs nothing": a `Sell next` button behind a no-op commit would be exactly
--- the misleading affordance the confirmation doctrine exists to prevent, so the
--- sell row's control is a non-action verb ("mark sold") and this file only
--- OBSERVES what the player did.
---
--- Four client calls could each turn this file into one that sells or re-buys, and
--- none of them is named anywhere in it: the container-use call (the sale itself,
--- and the destroy family's alone), the merchant-cursor call (the other documented
--- sell path), the bulk grey-item sale (unscopeable — it sells everything grey,
--- which is never the set the plan selected) and the buy-back call (buying back is
--- a purchase; this file shows the slot and the player clicks Blizzard's button).
--- LOG-18's source guard greps for those four names, and it must match them as
--- IDENTIFIERS with word boundaries rather than as bare substrings: two READ calls
--- this file legitimately makes — `GetNumBuybackItems` and `GetBuybackItemInfo` —
--- carry the fourth name inside their own longer identifier, and a substring grep
--- would flag the reads that PROVE the sale rather than the call that performs one.
---
--- ── THE BUY ARM IS ONE CALL, RE-DERIVED AND RE-PRICED INSIDE THE CLICK ───────
---
--- `BuyMerchantItem` is the one money-moving call in this domain, and it is named
--- exactly once, inside `commit`, in this file that registers an `OnClick`. Merchant
--- indices are POSITIONAL: a merchant whose list moved between the arm and the click
--- would sell a different item at the same index, so the index is re-derived from
--- the item's own identity every time and never carried across the click. The unit
--- price AND the resulting total are both re-read and compared against the task's
--- own attributed leaves; any difference stops with the diff. The spend fence is
--- `maxUnitCopper × qty`, computed here — the wire's `vendor` object carries no
--- total cap, and a fence that named a field the wire does not have would be no
--- fence at all. And a quantity is ALWAYS passed: from 4.1 onward, omitting it buys
--- a whole stack, so a task asking for five would buy five stacks.
---
--- ── WHAT THIS FILE DELIBERATELY DOES NOT DO ─────────────────────────────────
---
--- No protection revalidation. A protection ("never vendor this item") is a
--- COMPILE-TIME exclusion carried as the task's absence: nothing delivers one to
--- the client, no wire object has a field for one, and no reason code names one, so
--- a client-side check against a protection could only ever be a check against
--- nothing. What the player gets in game instead is their own skip list, read
--- through `BBB:LogisticsIgnored` and refused as `locally_ignored`.
---
--- No list-wide total, no per-row money and no sorting by value. A searchable,
--- value-sorted list of attributed prices is an item-addressable price view however
--- each cell is attributed, which is what the execution-surface fence forbids; the
--- rows this file hands the surface carry identity, quantity and state, and the
--- money belongs to the row the player selected.
---
--- CLIENT SURFACE: the container read pair, the merchant reads (both the legacy
--- positional getters and the modern namespace), the buy-back reads, the item's own
--- value, the junk counters, `GetMoney` and `InCombatLockdown`, and whether the bank,
--- guild bank, mailbox or trade window is shown (a guided purchase's context) — every
--- one feature-detected at CALL time and every call `pcall`ed, because this file runs
--- from a click handler the client does not wrap. Nothing here branches on the
--- flavor: a call this client does not publish is refused by callability.
+-- No sale, merchant-cursor, bulk-junk or buy-back call is named anywhere in this file (a
+-- source guard greps for them as identifiers). `BuyMerchantItem` is named once, inside
+-- `commit`, with the merchant index re-derived from the item's identity and an explicit
+-- quantity on every call.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 local label = BBB.LocaleLabel
+local ActionKit = BBB.ActionKit
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
---
--- Each is `X or default` so a test can pin it and so a build that loads this file
--- twice keeps the first value (Constants.lua's stored-number rule).
+-- Each is `X or default`, so a test can pin it and a second load keeps the first value.
 
--- How many container slots one bag walk may read. Five bags of 36 is well inside
--- it; the ceiling exists so a poisoned slot-count global is a refused walk rather
--- than a frozen client, which is the hazard `Containers.lua`'s bounds block states.
+-- How many container slots one bag walk may read: a poisoned slot-count global is a
+-- refused walk rather than a frozen client.
 BBB.VENDOR_MAX_SLOTS_SCANNED = BBB.VENDOR_MAX_SLOTS_SCANNED or 4096
 
 -- How many merchant rows one index re-derivation may read. A merchant page is ten
@@ -89,34 +25,23 @@ BBB.VENDOR_MAX_SLOTS_SCANNED = BBB.VENDOR_MAX_SLOTS_SCANNED or 4096
 -- poisoned count from walking forever inside a click handler.
 BBB.VENDOR_MAX_MERCHANT_ROWS = BBB.VENDOR_MAX_MERCHANT_ROWS or 512
 
--- How many buy-back slots the undo window may show. The client keeps twelve; the
--- constant is read rather than assumed so a client that keeps fewer simply shows
--- fewer.
+-- How many buy-back slots a sale's observation reads, newest first. The client keeps
+-- twelve.
 BBB.VENDOR_BUYBACK_WINDOW = BBB.VENDOR_BUYBACK_WINDOW or 12
-
--- How many vendor rows one list build may answer. The plan's own ceiling is 200
--- action tasks, so this is that number rather than one of its own.
-BBB.VENDOR_MAX_ROWS = BBB.VENDOR_MAX_ROWS or 200
 
 -- How long a purchase's observation window may stand before this file stops waiting
 -- for a client that never reported. Long enough for a slow realm, short enough that
 -- a player whose client went quiet is not left holding a dead button.
 BBB.VENDOR_SETTLE_SECONDS = BBB.VENDOR_SETTLE_SECONDS or 10
 
--- How long a guided hand-off's reading of the bags stands without being renewed
--- (`BBB:VendorBuyGuidedArm`). The surface renews it on every paint where nothing has
--- moved, so this bounds the time a reading can go unlooked-at, not how long a player
--- may browse a merchant. Past it the reading counts nothing, and the next paint takes
--- a fresh one.
+-- How long a guided hand-off's reading of the bags stands unrenewed
+-- (`BBB:VendorBuyGuidedArm`); every paint where nothing moved renews it.
 BBB.VENDOR_GUIDED_SECONDS = BBB.VENDOR_GUIDED_SECONDS or 600
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 --
--- Published as ARRAYS because the surfaces iterate them, which is the rule every
--- other vocabulary in this program follows: a membership table alone gives a
--- readout nothing to walk. Every member is also a member of the wire's own
--- `task_blocked` set, and `test_vendor_adapter.lua` asserts that in one direction —
--- a word this file could answer but no receipt could carry renders as nothing.
+-- Every refusal is also a member of the wire's `task_blocked` set: a word no receipt
+-- could carry renders as nothing.
 
 local REFUSALS = {
     -- The plan side: the choke refused the task, or the plan disagrees with itself.
@@ -145,32 +70,12 @@ for _, reason in ipairs(REFUSALS) do REFUSAL_SET[reason] = true end
 -- gold may well have moved.
 BBB.VENDOR_OUTCOMES = { "confirmed", "failed", "unknown" }
 
--- The two registry entries this file owns. Published as an array because the
--- surface and `/bbb verify` walk it; the split is the registry's (`Actions.lua`
--- declares both) and this file only fills the slots.
+-- The two registry entries this file owns; the split is the registry's (Actions.lua
+-- declares both).
 BBB.VENDOR_FAMILIES = { "vendor_sell", "vendor_buy" }
 
--- The plan-choke word to ours. The choke answers in the wire's `task_blocked`
--- vocabulary and this is where the two meet: a reason naming a fact this surface
--- has a sentence for keeps its meaning, and everything else becomes
--- `adapter_unsupported` rather than travelling as a token nothing renders.
-local CHOKE_REFUSALS = {
-    plan_stale = "plan_stale",
-    schema_unsupported = "schema_unsupported",
-    validation_failed = "validation_failed",
-    adapter_disabled = "adapter_disabled",
-    adapter_unsupported = "adapter_unsupported",
-    wrong_realm = "wrong_realm",
-    wrong_character = "wrong_character",
-    house_closed = "house_closed",
-    in_combat = "in_combat",
-    client_refused = "client_refused",
-    wrong_generation = "adapter_unsupported",
-}
-
--- Our refusal to spec 01's closed diff vocabulary, which is what the diff panel
--- renders. Two consumers, two vocabularies, one table — and a code with no diff
--- meaning maps to nothing rather than to a near miss.
+-- Our refusal to spec 01's closed diff vocabulary, which the diff panel renders. A code
+-- with no diff meaning maps to nothing rather than to a near miss.
 local DIFF_OF_REFUSAL = {
     item_absent = "item_changed",
     variant_mismatch = "item_changed",
@@ -209,23 +114,14 @@ local function guarded(fn, ...)
 end
 
 local function refuse(reason, detail)
-    -- Unreachable today: every call site passes a literal from the set. It exists
-    -- for the edit that adds a refusal and forgets the vocabulary, because a token
-    -- no surface can map renders as nothing — the player is told the click did not
-    -- happen without being told why.
+-- Unreachable while every call site passes a literal from the set; it guards the edit
+-- that adds a refusal and forgets the vocabulary, whose token would render as nothing.
     if not REFUSAL_SET[reason] then reason = "client_refused" end
     return nil, reason, detail
 end
 
-local function field(key, was, now, kind)
-    return { key = key, was = was, now = now, kind = kind or "text" }
-end
-
--- The diff a stopped confirmation carries, in spec 01's closed shape. `fields` is
--- what the panel lists; a refusal with no field-level story still names its reason.
-local function diffFor(reason, fields)
-    return { reason = DIFF_OF_REFUSAL[reason] or "revalidation_raised", fields = fields or {} }
-end
+local field = ActionKit.field
+local diffFor = ActionKit.diffFor(DIFF_OF_REFUSAL)
 
 local function positive(value)
     local n = tonumber(value)
@@ -233,17 +129,9 @@ local function positive(value)
     return math.floor(n)
 end
 
--- Whether a protected call is legal right now. An ABSENT predicate reads as IN
--- COMBAT, which is the fail-closed half: guessing "out of combat" would run a call
--- the client refuses, mid-fight, with nothing to say so. `Actions.lua` reads the
--- same absence the same way.
-local function inCombat()
-    local f = _G.InCombatLockdown
-    if not callable(f) then return true end
-    local ok, value = pcall(f)
-    if not ok then return true end
-    return value and true or false
-end
+-- A protected call is legal only out of combat, and an unreadable predicate is a
+-- fight: guessing otherwise runs a call the client refuses with nothing to say so.
+local inCombat = ActionKit.inCombat
 
 -- The base item id a `i:<id>[:<variant>]` key names, or nil. The one place this
 -- file turns a wire key back into a client id, so a malformed key is refused once.
@@ -257,21 +145,7 @@ end
 --
 -- Two generations, one shape, on every family below. NOTHING here branches on the
 -- flavor: a client that publishes neither shape has no vendor family at all, which
--- is what `describe` reports.
-
-local function containerApi()
-    local ns = _G.C_Container
-    if type(ns) == "table" and callable(ns.GetContainerNumSlots)
-        and callable(ns.GetContainerItemInfo) then
-        return { slots = ns.GetContainerNumSlots, info = ns.GetContainerItemInfo,
-                 struct = true }
-    end
-    if callable(_G.GetContainerNumSlots) and callable(_G.GetContainerItemInfo) then
-        return { slots = _G.GetContainerNumSlots, info = _G.GetContainerItemInfo,
-                 struct = false }
-    end
-    return nil
-end
+-- is what `describe` reports. The container reads are Containers.lua's.
 
 -- The merchant READ surface. The legacy getters are deprecated on current Retail
 -- in favour of the namespace's struct form, so the namespace is preferred where it
@@ -298,12 +172,9 @@ local function readMerchantRow(api, index)
     if api.modern then
         local ok, info = guarded(api.struct, index)
         if not ok or type(info) ~= "table" then return nil end
-        -- `MerchantItemInfo`'s OWN field names (MerchantFrameDocumentation.lua, live
-        -- and forever), which are not the tuple's: the lot size is `stackCount` and
-        -- the currency flag `hasExtendedCost` — exactly what Blizzard's own
-        -- MerchantFrame.lua reads. Read under the tuple's names both were always
-        -- absent, so a lot of five was priced as a lot of one and a gold-plus-currency
-        -- row passed as gold only.
+        -- `MerchantItemInfo`'s own field names (MerchantFrameDocumentation.lua), not the
+        -- tuple's: the lot size is `stackCount` and the currency flag `hasExtendedCost`,
+        -- as Blizzard's MerchantFrame.lua reads them.
         return {
             index = index,
             price = tonumber(info.price),
@@ -376,89 +247,18 @@ local function merchantRowFor(api, itemKey)
     return nil, unreadable
 end
 
-local function slotCount(api, bag)
-    local ok, n = guarded(api.slots, bag)
-    if not ok then return 0 end
-    n = tonumber(n)
-    if not n or n ~= n or n < 0 or n > BBB.VENDOR_MAX_SLOTS_SCANNED then return 0 end
-    return math.floor(n)
-end
-
--- One slot, normalized across the two generations. `nil` for an empty slot, which
--- is the client's own answer.
---
--- The variant key is `Containers.lua`'s parser and nothing else: the two shipped
--- inventory readers are variant-BLIND because they count stacks, and a base id is
--- the right key for counting — but anything that names a SPECIFIC stack needs the
--- variant, and there a guessed one is not a smaller answer, it is a wrong one.
-local function readSlot(api, bag, slot)
-    local count, locked, link
-    if api.struct then
-        local ok, info = pcall(api.info, bag, slot)
-        if not ok or type(info) ~= "table" then return nil end
-        count, locked, link = info.stackCount, info.isLocked, info.hyperlink
-    else
-        local ok, texture, itemCount, isLocked, _, _, _, hyperlink =
-            pcall(api.info, bag, slot)
-        if not ok or texture == nil then return nil end
-        count, locked, link = itemCount, isLocked, hyperlink
-    end
-    local id, variant, representable = BBB.Containers.ParseItemLink(link)
-    local key = nil
-    if id ~= nil and representable then
-        key = variant and ("i:" .. id .. ":" .. variant) or ("i:" .. id)
-    end
-    return {
-        bag = bag,
-        slot = slot,
-        count = math.max(0, math.floor(tonumber(count) or 0)),
-        locked = locked and true or false,
-        key = key,
-        readable = id ~= nil and representable,
-        id = id,
-    }
-end
-
--- The bags this character carries. Derived HERE from `Containers.lua`'s own bounds
--- rather than borrowed from `Locations.lua`, for a coverage reason rather than a
--- design one: a capture on that file's locals would be nil on a build whose
--- `Locations.lua` did not load while this adapter did.
-local function carriedContainers()
-    local containers = BBB.Containers
-    local bags = { 0 }
-    local count = containers.bagSlotCount(_G.NUM_BAG_SLOTS) or 4
-    for i = 1, count do bags[#bags + 1] = i end
-    if containers.hasReagentBag() then
-        -- THE TYPE at both depths. `Enum` is an ordinary global any addon in the
-        -- chain can assign, and `_G.Enum and _G.Enum.BagIndex` reaches the index for
-        -- every truthy value it can hold — where it raises, out of the walk every
-        -- refusal on this adapter is derived from. Containers.lua's bankWalk states
-        -- the same rule; the fallback below is what an absent enum already took.
-        local enum = _G.Enum
-        local bagIndex = type(enum) == "table" and enum.BagIndex or nil
-        local published = type(bagIndex) == "table"
-            and containers.containerIndex(bagIndex.ReagentBag)
-        bags[#bags + 1] = published or (count + 1)
-    end
-    return bags
-end
-
--- ONE WALK OF THE BAGS, and every reader answers out of it. A list build asks about
--- up to 200 rows and a bag walk is ~40 container reads: resolving each row with its
--- own walk would be 8,000 reads per paint, on the path a section repaints whenever a
--- plan lands. The index is built once per question instead, which is the same shape
--- the shipping shopping surface had to be repaired into under the 200-task gate.
---
--- Two maps, because the refusals need two different questions answered:
+-- One walk of the bags per question, and every reader answers out of it. Two maps,
+-- because the refusals ask two questions:
 --   byKey  the variant-strict key the plan named -> its largest stack and its total
---   byId   the base item id -> the first readable stack of ANOTHER variant, and the
---          first stack whose link this build's parser could not name
+--   byId   the base item id the slot's own link names -> the first readable stack of
+--          ANOTHER variant, and the first stack whose link this build's parser could
+--          not name
 local function bagIndex(api, containers)
     local byKey, byId = {}, {}
     for _, bag in ipairs(containers) do
-        local slots = slotCount(api, bag)
+        local slots = BBB.Containers.slotCountOf(api, bag, BBB.VENDOR_MAX_SLOTS_SCANNED)
         for slot = 1, slots do
-            local record = readSlot(api, bag, slot)
+            local record = BBB.Containers.readSlot(api, bag, slot)
             if record then
                 if record.key ~= nil then
                     local held = byKey[record.key]
@@ -469,11 +269,11 @@ local function bagIndex(api, containers)
                         if record.count > held.largest.count then held.largest = record end
                     end
                 end
-                if record.id ~= nil then
-                    local held = byId[record.id]
+                if record.linkId ~= nil then
+                    local held = byId[record.linkId]
                     if held == nil then
                         held = {}
-                        byId[record.id] = held
+                        byId[record.linkId] = held
                     end
                     if record.readable then
                         held.variant = held.variant or record
@@ -487,15 +287,10 @@ local function bagIndex(api, containers)
     return { byKey = byKey, byId = byId }
 end
 
--- The best bag slot for `key`: the largest matching stack, the one the row points the
--- player at. The row wants `qty` sold in all and the player sells stack by stack in
--- Blizzard's window, so it is covered by everything the bags carry of the key and
--- short only when all of it together falls under `qty` — and the refusal says so
--- rather than pointing at a stack that cannot finish the task.
---
--- The two miss reports are separate on purpose: a link this build's parser cannot
--- name is a different refusal from an absent item, and telling a player their cloth
--- is gone while it sits in front of them is the worse of the two.
+-- The best bag slot for `key`: the largest matching stack, which the row points the
+-- player at. The player sells stack by stack, so the row is short only when everything
+-- the bags carry of the key falls under `qty`. An unnameable link is a different refusal
+-- from an absent item.
 local function anchorFrom(index, key, qty)
     local held = index.byKey[key]
     local seen = held and held.largest or nil
@@ -521,11 +316,8 @@ end
 
 -- ── The item's own value ────────────────────────────────────────────────────
 --
--- The eleventh return of the client's item getter is what a vendor PAYS, and no
--- merchant call exposes it: the merchant reads price what it SELLS for. So the
--- sell arm's live figure comes from the item data or not at all, and "not at all"
--- is a refusal rather than a zero — an unpriced row rendered as "worth nothing"
--- is the one number a checklist must never invent.
+-- What a vendor pays is the item getter's eleventh return; no merchant call exposes it.
+-- Where the client has none the sell arm refuses rather than render a zero.
 
 local function itemGetter()
     local ns = _G.C_Item
@@ -538,7 +330,7 @@ end
 -- nil where the client has not cached the item yet — the honest answer, and the
 -- one that makes the row wait rather than sell at a guess. Answers the unit price
 -- in copper and the item's name together, or neither.
-function BBB:VendorItemValue(itemKey)
+local function itemValue(self, itemKey)
     local getter = itemGetter()
     local id = itemIdOf(itemKey)
     if getter == nil or id == nil then return nil, nil end
@@ -560,93 +352,26 @@ end
 
 -- ── The plan side ───────────────────────────────────────────────────────────
 
-local function planState(self)
-    if not callable(self.WorkflowPlanState) then return nil end
-    local ok, state = pcall(self.WorkflowPlanState, self)
-    if not ok or type(state) ~= "table" then return nil end
-    if state.status ~= "active" then return nil end
-    return state
-end
-
--- The task's validated `action` block, through the plan choke and nowhere else.
--- `BBB:WorkflowActionTask` is the only reachable route to one, and the block it
--- answers is a fresh per-call copy that has already passed every eligibility gate.
--- The family it routes to is the block's own `direction`, so a sell arm asked about
--- a buy task refuses rather than valuing the wrong side of the trade.
-local function actionFor(self, taskUid, wanted)
-    if not callable(self.WorkflowActionTask) then return nil, "adapter_unsupported" end
-    local ok, action, reason, family = pcall(self.WorkflowActionTask, self, taskUid)
-    if not ok then return nil, "client_refused" end
-    if action == nil then
-        return nil, CHOKE_REFUSALS[reason] or "adapter_unsupported"
-    end
-    if family ~= wanted then return nil, "validation_failed" end
-    return action, nil, family
-end
-
--- The player's own "skip always" list, read through a feature-detected accessor so
--- the story that lands `/bbb logistics ignored` changes nothing here.
-local function locallyIgnored(self, action)
-    if not callable(self.LogisticsIgnored) then return false end
-    local ok, ignored = pcall(self.LogisticsIgnored, self, action.itemKey)
-    return ok and ignored == true
-end
-
--- The task record itself, for its revision and its plan-side progress.
-local function taskRecord(self, uid)
-    if not callable(self.WorkflowTasks) then return nil end
-    local ok, tasks = pcall(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return nil end
-    for i = 1, #tasks do
-        local task = tasks[i]
-        if type(task) == "table" and task.taskUid == uid then return task end
-    end
-    return nil
-end
+local planState = ActionKit.planState
+-- The family the choke routes a task to is the block's own `direction`, so a sell arm
+-- asked about a buy task refuses rather than valuing the wrong side of the trade.
+local actionFor = ActionKit.actionFor
+local locallyIgnored = ActionKit.locallyIgnored
+local taskRecord = ActionKit.taskRecord
 
 -- ── What a task has already bought or sold, kept across a reload ────────────
 --
--- A merchant caps one purchase (`GetMerchantItemMaxStack`), so a task bigger than
--- that cap is several presses, one lot each. A press that re-read the WHOLE quantity
--- every time bought a lot, recorded it as the task's completion, and bought another
--- on the next press: a task for four bought six over three presses. So the buy arm
--- counts what the task has bought, buys at most what it still wants, and completes it
--- once, when the count reaches the task's own quantity.
---
--- The sell arm counts the same way. The site sends a sell task's WHOLE surplus as
--- one quantity, never split by stack, so a surplus of 40 over two stacks of 20 is
--- sold a stack at a time in Blizzard's window, each "mark sold" books what left the
--- bags, and the task completes once, when the sales reach its quantity.
---
--- PERSISTED, which closes the reload hole `CraftAdapter.lua` and `AHBuy.lua` close
--- the same way: a /reload flushes the receipts, but the plan resident after it is the
--- SAME plan (the helper publishes a new one only after reading that flush), so a count
--- held in a file-local table died with the reload and a finished task read as
--- untouched. What counts is the larger of the plan's own `progress.qty` (what the
--- server has receipts for) and this record (what the plan cannot know yet).
---
--- The PER-CHARACTER file, because the purchase is this character's and the
--- account-wide file is already past its constant budget (`CraftAdapter.lua` says the
--- same). One store per arm (`BOUGHT`, `SOLD`), one entry per task, reset by a new
--- revision, and bounded by the resident plan: an entry whose task the plan no longer
--- carries is dropped on the next write.
-local PROGRESS_SV_GLOBAL = "BootyBayBrokerCharDB"
+-- A merchant caps one purchase (`GetMerchantItemMaxStack`), so a big buy task is several
+-- presses, one lot each; a sell task's whole surplus is sold a stack at a time, each
+-- "mark sold" booking what left the bags. Each arm counts what its task has done, acts
+-- only on what it still wants, and completes it once. Kept in the per-character file,
+-- because the plan resident after a /reload is the same plan: what counts is the larger
+-- of the plan's `progress.qty` and this record. One store per arm, one entry per task,
+-- reset by a new revision, dropped once the plan no longer carries the task.
 local BOUGHT, SOLD = "vendorBuyProgress", "vendorSellProgress"
 
 local function progressStore(create, arm)
-    local db = rawget(_G, PROGRESS_SV_GLOBAL)
-    if type(db) ~= "table" then
-        if not create then return nil end
-        db = {}
-        _G[PROGRESS_SV_GLOBAL] = db
-    end
-    local store = db[arm]
-    if type(store) ~= "table" then
-        if not create then return nil end
-        store = {}
-        db[arm] = store
-    end
-    return store
+    return ActionKit.progressStore(arm, create)
 end
 
 -- What counts against a task: this character's own record under `revision`, or the
@@ -693,23 +418,11 @@ end
 
 -- ── Attributed money ────────────────────────────────────────────────────────
 --
--- A money leaf is `{copper, source}` or `{reason}`, and a leaf whose `source` does
--- not resolve to a legend entry with a name and an `asOf` BLOCKS its task and
--- renders nothing (spec 02's binding rule). So this returns three answers, not two:
--- the figure, "the plan says there is none" (an absence arm, which is legal), and
--- "the plan says there is one and its provenance is broken" — the last of which is
--- a refusal, because a cap with no source behind it is not a cap.
+-- A money leaf is `{copper, source}` or `{reason}`. A leaf whose source does not resolve
+-- to a named, dated legend entry blocks its task (spec 02): a cap with no source behind
+-- it is not a cap.
 
-local function legendEntry(action, leaf)
-    if type(leaf) ~= "table" or type(leaf.source) ~= "number" then return nil end
-    local srcs = type(action) == "table" and action.srcs or nil
-    if type(srcs) ~= "table" then return nil end
-    local entry = srcs[leaf.source + 1]
-    if type(entry) ~= "table" then return nil end
-    if type(entry.name) ~= "string" or entry.name == "" then return nil end
-    if type(entry.asOf) ~= "number" then return nil end
-    return entry
-end
+local legendEntry = ActionKit.legendEntry
 
 -- One attributed money leaf out of an action block: the figure in copper, or nil
 -- where the leaf carries none. The second answer is the BLOCKED flag — true when a
@@ -726,22 +439,11 @@ end
 
 -- ── Receipts and the evidence queue ─────────────────────────────────────────
 
-local function receipt(self, event, details)
-    if not callable(self.StoreWorkflowReceipt) then return false end
-    local ok, stored = pcall(self.StoreWorkflowReceipt, self, event, details)
-    return ok and stored == true
-end
+local receipt = ActionKit.receipt
 
 local function blockedReceipt(self, prepared, reason)
-    local state = planState(self)
-    if state == nil or prepared == nil then return false end
-    return receipt(self, "task_blocked", {
-        planSequence = state.planSequence,
-        deviceRef = state.deviceRef,
-        taskUid = prepared.taskUid,
-        taskRevision = prepared.taskRevision,
-        reasonCode = reason,
-    })
+    if prepared == nil then return false end
+    return ActionKit.blockedReceipt(self, prepared.taskUid, prepared.taskRevision, reason)
 end
 
 -- The gate every family that creates money rows reads before it arms. A device
@@ -756,12 +458,9 @@ local function evidenceFull(self)
     return capacity.full == true
 end
 
--- One ledger row. A money fact that is both a receipt and ledger evidence is
--- recorded on BOTH lanes independently, and neither is gated on the other: a device
--- with `tasks` granted and `ledger` revoked still completes the task, and a device
--- with `ledger` granted still books the money. The basis is `bag_diff` on both
--- vendor kinds and this file has no other to offer: neither arm gets a client event
--- naming what moved, so the containers ARE the evidence.
+-- One ledger row. Receipts and ledger rows are recorded on their own lanes, neither
+-- gated on the other. The basis is `bag_diff`: neither arm gets a client event naming
+-- what moved, so the containers are the evidence.
 local function ledgerRow(self, kind, row)
     if not callable(self.RecordLedgerObservation) then return false end
     local ok, stored = pcall(self.RecordLedgerObservation, self, kind, {
@@ -777,22 +476,12 @@ end
 
 -- ── The purchase's observation window ───────────────────────────────────────
 --
--- A purchase publishes no per-call result: the client answers through the BAGS, and
--- a bag diff read in the same frame as the call reads PRE-purchase state. So the
--- window stands open until the client has reported a bag change (or long enough
--- that a client which never reports is not holding the button hostage), and until
--- then the honest answer is `unknown` rather than `failed` — collapsing the two
--- would mint a false negative on the one lane where the gold has already moved.
---
--- ARMED ONLY WHILE A PURCHASE IS OUTSTANDING, on a PRIVATE UNNAMED frame: `Bags.lua`
--- and the location sweep already consume `BAG_UPDATE_DELAYED` through the shared
--- fan-out, and AceEvent binds ONE callback per (addon, event), so a fan-out
--- registration here would silently replace whichever module registered first.
---
--- THE HANDLER SETS A FLAG AND DOES NOTHING ELSE. It performs no call, arms nothing
--- and never reaches `commit`: the next purchase is the player's decision, and an
--- event that advanced a queue would be the timer-driven action the confirmation
--- doctrine forbids.
+-- A purchase publishes no per-call result and a same-frame bag diff reads pre-purchase
+-- state, so the window stands until the client reports a bag change or times out, and
+-- until then the answer is `unknown`, never `failed`. Armed only while a purchase is
+-- outstanding, on a private unnamed frame: AceEvent binds one callback per (addon,
+-- event), so a fan-out registration would replace Bags.lua's. The handler sets a flag
+-- and performs nothing; the next purchase is the player's.
 local pending = nil
 local settleFrame = nil
 local settleArmed = false
@@ -828,47 +517,17 @@ local function disarmSettle()
     settleArmed = false
 end
 
--- Read-time expiry, exactly as the plan window and the arm window are read. A
--- clockless client has no expiry at all, which is the direction that cannot report
--- a purchase as failed before the client has answered.
+-- A clockless client has no expiry at all, the direction that cannot report a
+-- purchase as failed before the client has answered.
 local function settleDone(self)
-    if pending == nil then return true end
-    if pending.reported then return true end
-    local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.VENDOR_SETTLE_SECONDS, 10)))
-    if callable(self.ServerNow) and pending.at ~= nil then
-        local ok, now = pcall(self.ServerNow, self)
-        if ok and type(now) == "number" and now - pending.at >= ceiling then
-            pending.timedOut = true
-            return true
-        end
-    end
-    return false
-end
-
---- The purchase still in flight, or nil. A read, and the only route a surface has to
---- the outstanding attempt's own facts.
-function BBB:VendorBuyPending()
-    if pending == nil then return nil end
-    return {
-        taskUid = pending.taskUid,
-        reported = pending.reported and true or false,
-        timedOut = pending.timedOut and true or false,
-    }
+    return ActionKit.settleDone(self, pending, BBB.VENDOR_SETTLE_SECONDS)
 end
 
 -- ── The session latch (the buy arm's) ───────────────────────────────────────
 --
--- A client that refused this family's purchase once refuses it again, and a lane
--- that re-attempted would spend the player's clicks proving it. Per SESSION and per
--- client; the registry persists the matching mechanism degrade so the surface offers
--- guided manual rather than a button that does nothing. The SELL arm has no latch
--- because it has no call to be refused.
+-- Per session and per client; the registry persists the matching mechanism degrade so
+-- the surface offers guided manual. The sell arm has no call to be refused.
 local latched = false
-
---- Whether this client has refused the vendor purchase in this session.
-function BBB:VendorLatched()
-    return latched
-end
 
 --- Clear the latch. The "try the button again" affordance, and nothing else.
 function BBB:VendorClearLatch()
@@ -878,9 +537,7 @@ end
 
 local function latch(self, reason)
     latched = true
-    if callable(self.DegradeActionMechanism) then
-        pcall(self.DegradeActionMechanism, self, "vendor_buy", reason)
-    end
+    ActionKit.degrade(self, "vendor_buy", reason)
 end
 
 -- ── describe: capability only ───────────────────────────────────────────────
@@ -911,7 +568,7 @@ function BBB:VendorDescribe(family)
         -- The sell arm needs the bags (to find the stack), the item value (to judge
         -- it) and nothing else: the sale itself is the player's, so no write call
         -- can be missing from this client.
-        if containerApi() == nil or itemGetter() == nil then
+        if BBB.Containers.readApi() == nil or itemGetter() == nil then
             return { available = false, reason = "api_absent", generation = "n/a" }
         end
         return { available = true, reason = "ok", generation = "n/a" }
@@ -926,23 +583,16 @@ end
 
 -- ── The sell arm ────────────────────────────────────────────────────────────
 
--- The sell revalidation, in ONE function, called by `VendorSellRows` to state a
--- row's verdict and by `VendorSellPrepare` to build the confirmation. Two
--- implementations of "the same checks" is how a checklist comes to tick a row it
--- never actually validated.
---
--- `index` is an optional prebuilt bag walk: the list build hands its own in so a
--- 200-row paint costs ONE walk, and a single-row caller passes nothing and gets a
--- fresh one. Same checks either way — the argument moves where the walk happens,
--- never what it decides.
-local function sellResolve(self, uid, index)
+-- The sell revalidation, in ONE function, called by `VendorSellPrepare` to build the
+-- confirmation and by the dry run.
+local function sellResolve(self, uid)
     local action, reason = actionFor(self, uid, "vendor_sell")
     if action == nil then return refuse(reason, diffFor(reason)) end
     if locallyIgnored(self, action) then
         return refuse("locally_ignored", diffFor("locally_ignored"))
     end
 
-    local api = containerApi()
+    local api = BBB.Containers.readApi()
     if api == nil then return refuse("adapter_unsupported") end
     if not merchantOpen() then return refuse("house_closed", diffFor("house_closed")) end
 
@@ -954,8 +604,7 @@ local function sellResolve(self, uid, index)
     local done = doneSoFar(SOLD, uid, record and record.revision or nil, record)
     local remaining = qty - done
     if remaining <= 0 then return refuse("plan_stale", diffFor("plan_stale")) end
-    local containers = carriedContainers()
-    index = index or bagIndex(api, containers)
+    local index = bagIndex(api, BBB.Containers.carriedBags())
     local source, seen, unreadable, variant = anchorFrom(index, action.itemKey, remaining)
     if source == nil then
         if seen == nil then
@@ -999,7 +648,7 @@ local function sellResolve(self, uid, index)
         return refuse("validation_failed", diffFor("validation_failed"))
     end
 
-    local live, itemName = self:VendorItemValue(action.itemKey)
+    local live, itemName = itemValue(self, action.itemKey)
     if live == nil and threshold ~= nil then
         -- Nothing to judge the sale by. `quote_unavailable` rather than a zero: an
         -- uncached item has no value on this client YET, and the row becomes
@@ -1064,21 +713,12 @@ local function buybackRow(index)
     return row
 end
 
--- The sale this row named, as the slots the window GAINED since the reading record it,
--- or nil. BY IDENTITY ONLY: where the client answers with an item id (Retail's own
--- getter) that id decides, and where it does not, the name does. There is no positional
--- fallback. It used to take the newest slot whatever it held, so a grey item sold
--- beside a task whose stack left the bags some other way booked the task's item at the
--- grey's price; a slot that names no sale of this item prices nothing, and the
--- observation falls back to the item's own value exactly as it does on a client with no
--- buy-back read at all.
---
--- EVERY gained slot that names the item counts, not only the newest. A surplus spans
--- stacks and one Mark as sold may follow several sales, one slot each, so the newest
--- slot alone booked two stacks' worth of Linen at one stack's price. The gained slots
--- are the top `held - heldBefore`, where Blizzard's own merchant frame reads the newest
--- sale; the answer is `{ index, price, quantity }`, the index the newest match's and the
--- price nil when any matched slot will not say what the vendor paid.
+-- The sale this row named, as the buy-back slots the window gained since the reading, or
+-- nil. By identity only (the item id where Retail's getter answers, else the name), never
+-- by position: a slot that names no sale of this item prices nothing. Every gained slot
+-- naming the item counts, since one "mark sold" may follow several sales. Answers
+-- `{ index, price, quantity }`: the newest match's index, and a nil price when any
+-- matched slot will not say what the vendor paid.
 local function buybackSale(itemId, itemName, heldBefore, held)
     local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.VENDOR_BUYBACK_WINDOW, 12)))
     local floor = math.max(1, heldBefore + 1, held - ceiling + 1)
@@ -1101,124 +741,9 @@ local function buybackSale(itemId, itemName, heldBefore, held)
     return sale
 end
 
---- The buy-back window as the player can still undo it: the client's own slots,
---- bounded. A READ, and the reason this file never re-buys anything — the row names
---- the slot and the player clicks Blizzard's own control.
-function BBB:VendorBuybackSlots()
-    local held = buybackCount()
-    if held == nil or held == 0 then return {} end
-    local ceiling = math.max(1, math.floor(BBB.StoredBound(BBB.VENDOR_BUYBACK_WINDOW, 12)))
-    local out = {}
-    for index = 1, math.min(held, ceiling) do
-        local row = buybackRow(index)
-        if row ~= nil then out[#out + 1] = row end
-    end
-    return out
-end
-
--- Whether the plan's own sell selection is exactly this client's junk set. Where it
--- is, the surface says so and points at Blizzard's own bulk control — the one place
--- this addon is slower than the incumbent and the honest way to close the gap. Both
--- reads are read-only, and an absent pair simply means the affordance is not offered.
---
--- `rowCount` is the list build's own count, so a surface that already painted its
--- rows does not pay for a second walk to ask this question. The answer is
--- `{ matches, junkCount, enabled, rows }`, or nil where there is nothing to say.
-function BBB:VendorJunkSet(rowCount)
-    local ns = _G.C_MerchantFrame
-    if type(ns) ~= "table" or not callable(ns.GetNumJunkItems)
-        or not callable(ns.IsSellAllJunkEnabled) then
-        return nil
-    end
-    local okCount, junk = guarded(ns.GetNumJunkItems)
-    local okEnabled, enabled = guarded(ns.IsSellAllJunkEnabled)
-    if not okCount or not okEnabled then return nil end
-    local count = positive(junk) or 0
-    local rows = positive(rowCount)
-    if rows == nil then rows = #self:VendorSellRows() end
-    return {
-        junkCount = count,
-        enabled = enabled and true or false,
-        rows = rows,
-        matches = enabled == true and count > 0 and count == rows,
-    }
-end
-
---- The sell checklist, ordered by item NAME rather than by value.
----
---- Value-descending would make this a ranked price list, which is the one shape the
---- execution-surface fence forbids however each figure is attributed; a name sort is
---- what a player scans a merchant window with anyway. Each row carries identity,
---- quantity and its own verdict — and NO money key at all, because a queued row
---- cannot render a figure it was never handed.
-function BBB:VendorSellRows()
-    self:VendorEnsureAdapter()
-    local rows = {}
-    if planState(self) == nil then return rows end
-    if not callable(self.WorkflowTasks) then return rows end
-    local ok, tasks = pcall(self.WorkflowTasks, self)
-    if not ok or type(tasks) ~= "table" then return rows end
-
-    local budget = math.max(1, math.floor(BBB.StoredBound(BBB.VENDOR_MAX_ROWS, 200)))
-    -- ONE bag walk for the whole paint, handed to every row's verdict. A walk per
-    -- row is the O(n x slots) shape a 200-task plan turns into 8,000 container reads
-    -- on the login paint.
-    local api = containerApi()
-    local walk = api and bagIndex(api, carriedContainers()) or nil
-    for index = 1, #tasks do
-        if #rows >= budget then break end
-        local task = tasks[index]
-        if type(task) == "table" and task.kind == "vendor"
-            and type(task.taskUid) == "string" then
-            local action, reason = actionFor(self, task.taskUid, "vendor_sell")
-            if action ~= nil then
-                local resolved, why = sellResolve(self, task.taskUid, walk)
-                local _, name = self:VendorItemValue(action.itemKey)
-                rows[#rows + 1] = {
-                    taskUid = task.taskUid,
-                    revision = task.revision,
-                    itemKey = action.itemKey,
-                    itemName = name,
-                    qty = action.qty,
-                    reason = action.reason,
-                    state = resolved and "ready" or "blocked",
-                    blocked = resolved == nil and why or nil,
-                    bag = resolved and resolved.source.bag or nil,
-                    slot = resolved and resolved.source.slot or nil,
-                }
-            elseif reason ~= "validation_failed" then
-                -- A vendor task the choke refused for a reason that is about THIS
-                -- client (a shut merchant, a stale plan) is still this section's
-                -- row: a refusal never hides the task. A `validation_failed` here is
-                -- the buy arm's task seen from the sell arm, and that one belongs to
-                -- the other list rather than to this one.
-                rows[#rows + 1] = {
-                    taskUid = task.taskUid,
-                    revision = task.revision,
-                    state = "blocked",
-                    blocked = reason,
-                }
-            end
-        end
-    end
-    table.sort(rows, function(a, b)
-        local an, bn = a.itemName or a.itemKey or "", b.itemName or b.itemKey or ""
-        if an ~= bn then return an < bn end
-        return (a.taskUid or "") < (b.taskUid or "")
-    end)
-    return rows
-end
-
--- Everything a "mark sold" tick needs, and nothing it does not.
---
--- Reads only. Nothing here writes to the store, emits a receipt or touches a
--- client call: the SALE is the player's, performed in Blizzard's own window, and
--- this is the reading taken immediately before it so the observation afterwards has
--- something to diff against.
---
--- The answer is the prepared record, or the refusal — a member of
--- `BBB.VENDOR_REFUSALS` — and, where an input moved, the diff in spec 01's closed
--- shape.
+-- Everything a "mark sold" tick needs: the reading taken just before the player's own
+-- sale, for the observation to diff against. Reads only. Answers the prepared record,
+-- or a `BBB.VENDOR_REFUSALS` member and, where an input moved, the diff.
 function BBB:VendorSellPrepare(request)
     local uid = type(request) == "table" and request.taskUid or request
     if type(uid) ~= "string" then return refuse("validation_failed") end
@@ -1227,7 +752,7 @@ function BBB:VendorSellPrepare(request)
         return refuse(row.reason == "kill_switch_off" and "adapter_disabled"
             or "adapter_unsupported")
     end
-    if inCombat() then return refuse("in_combat", diffFor("in_combat")) end
+    if inCombat("closed") then return refuse("in_combat", diffFor("in_combat")) end
     -- The evidence queue, asked BEFORE the player is told to sell: a sale whose
     -- record cannot be kept is one the site will never learn about, and a checklist
     -- that ticked it anyway would be losing the money evidence silently.
@@ -1247,12 +772,13 @@ function BBB:VendorSellPrepare(request)
         end
     end
 
+    local stamps = state and self:WorkflowReceiptStamps(uid) or {}
     return {
         taskUid = uid,
         family = "vendor_sell",
         taskRevision = task and task.revision or nil,
-        planSequence = state and state.planSequence or nil,
-        deviceRef = state and state.deviceRef or nil,
+        planSequence = stamps.planSequence,
+        deviceRef = stamps.deviceRef,
         itemKey = resolved.itemKey,
         itemId = resolved.itemId,
         itemName = resolved.itemName,
@@ -1280,9 +806,9 @@ end
 -- `{ sold, proceeds, unitCopper, buybackIndex }` beside it.
 function BBB:VendorSellObserve(prepared)
     if type(prepared) ~= "table" then return "unknown" end
-    local api = containerApi()
+    local api = BBB.Containers.readApi()
     if api == nil then return "unknown" end
-    local containers = carriedContainers()
+    local containers = BBB.Containers.carriedBags()
     local now = carriedCount(api, containers, prepared.itemKey)
     local before = (prepared.before and prepared.before.carried) or 0
     local sold = before - now
@@ -1307,11 +833,9 @@ function BBB:VendorSellObserve(prepared)
                 detail.proceeds = sale.price
                 detail.unitCopper = unit
             elseif unit ~= nil then
-                -- The gained slots do not account for everything that left the bags: a
-                -- full window pushed its oldest slot out as a sale landed, so the count
-                -- grew by less than the sales. The slots still say what the vendor pays
-                -- a unit, and the bag diff is the sale's evidence, so it is priced at
-                -- that unit times what was sold rather than at the slots' own sum.
+                -- The gained slots account for less than left the bags (a full window
+                -- pushed its oldest slot out), so the sale is priced at the slots' unit
+                -- times what the bag diff says was sold.
                 detail.unitCopper = unit
                 detail.proceeds = unit * sold
             end
@@ -1330,12 +854,10 @@ function BBB:VendorSellObserve(prepared)
     return "confirmed", detail
 end
 
--- Record the sale the player performed. The sell row's control is a NON-ACTION
--- verb and this is what it runs: an observation, its result receipt (and the
--- completion, on the sale that reaches the task's quantity) and one ledger row. It
--- performs no client call, and nothing here begins the next row. Answers the outcome
--- word it recorded, with the observation's detail beside it; a confirmed record also
--- carries the task's running total as `prepared.progress`.
+-- Record the sale the player performed: the observation, its result receipt (and the
+-- completion, on the sale that reaches the task's quantity) and one ledger row. No
+-- client call, and nothing here begins the next row. Answers the outcome word and the
+-- observation's detail; a confirmed record also carries `prepared.progress`.
 function BBB:VendorSellRecord(prepared)
     if type(prepared) ~= "table" then return "unknown" end
     if prepared.recorded then return prepared.recorded, prepared.recordedDetail end
@@ -1389,13 +911,9 @@ function BBB:VendorSellRecord(prepared)
     return outcome, detail
 end
 
---- Bind the sell row's control. It is NOT a commit and it is not bound like one:
---- the button records what the player already did, so the file that owns the
---- observation owns the press that reads it.
----
---- `context.prepared` is what `VendorSellPrepare` answered. `context.onResult`, when
---- present, is handed what the press recorded (`VendorSellRecord`'s outcome and its
---- detail); a raise inside it is contained.
+--- Bind the sell row's control. Not a commit: the button records what the player
+--- already did, so the file that owns the observation owns the press.
+--- `context.onResult`, when present, is handed what the press recorded.
 function BBB:VendorSellBindMark(button, context)
     self:VendorEnsureAdapter()
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
@@ -1410,10 +928,8 @@ end
 
 -- ── The buy arm ─────────────────────────────────────────────────────────────
 
--- The buy revalidation, in ONE function, called by `VendorBuyPrepare` to build the
--- confirmation and by `commit` to re-derive it INSIDE the click. Two implementations
--- of "the same checks" is how a confirmed purchase comes to have been validated
--- against a merchant list the click never re-read.
+-- The buy revalidation, in ONE function, for `VendorBuyPrepare`'s confirmation and for
+-- `commit`'s re-derivation inside the click.
 local function buyResolve(self, uid)
     local action, reason = actionFor(self, uid, "vendor_buy")
     if action == nil then return refuse(reason, diffFor(reason)) end
@@ -1516,15 +1032,10 @@ local function buyResolve(self, uid)
         }))
     end
 
-    -- THE SPEND FENCE IS `maxUnitCopper × qty`, COMPUTED HERE, because the wire's
-    -- `vendor` object carries no total cap at all — `maxTotalCopper` is the `buy`
-    -- object's field, and a fence that named a field this object does not have would
-    -- be no fence. Held per lot: a lot inside `cap × lot` for every lot keeps the
-    -- task's whole spend inside `cap × qty`. One comparison, not two: the per-unit
-    -- form is strictly implied by it (a price ceilinged per unit can never total less
-    -- than the ceiling times the quantity), so a second check would be a branch no
-    -- input can reach. The diff names both figures because the player recognises the
-    -- per-unit one.
+    -- The spend fence is `maxUnitCopper × qty`, computed here: the wire's `vendor`
+    -- object carries no total cap. Held per lot, which keeps the task's whole spend
+    -- inside `cap × qty`; the per-unit check is implied by it. The diff names both
+    -- figures because the player recognises the per-unit one.
     if total > cap * buyQty then
         return refuse("cap_exceeded", diffFor("cap_exceeded", {
             field("unit_price", cap, unit, "money"),
@@ -1559,12 +1070,8 @@ local function buyResolve(self, uid)
     }
 end
 
---- Everything a purchase confirmation needs, and nothing it does not.
----
---- Reads only. Nothing here writes to the store, emits a receipt or touches the
---- purchase call, so a surface may run it to decide whether to arm a button — and
---- `VendorBuyCommit` runs the same checks AGAIN inside the click handler, which is
---- the whole point of a *final* revalidation.
+--- Everything a purchase confirmation needs. Reads only; `VendorBuyCommit` runs the
+--- same checks again inside the click.
 function BBB:VendorBuyPrepare(request)
     local uid = type(request) == "table" and request.taskUid or request
     if type(uid) ~= "string" then return refuse("validation_failed") end
@@ -1574,7 +1081,7 @@ function BBB:VendorBuyPrepare(request)
             or "adapter_unsupported")
     end
     if latched then return refuse("adapter_unsupported") end
-    if inCombat() then return refuse("in_combat", diffFor("in_combat")) end
+    if inCombat("closed") then return refuse("in_combat", diffFor("in_combat")) end
     if evidenceFull(self) then return refuse("throttled", diffFor("throttled")) end
     -- A purchase already in flight is not a second click's business: one
     -- confirmation buys one lot, and the next needs the client to have answered for
@@ -1585,14 +1092,14 @@ function BBB:VendorBuyPrepare(request)
     local resolved, reason, diff = buyResolve(self, uid)
     if resolved == nil then return nil, reason, diff end
 
-    local state = planState(self)
-    local api = containerApi()
+    local stamps = planState(self) and self:WorkflowReceiptStamps(uid) or {}
+    local api = BBB.Containers.readApi()
     return {
         taskUid = uid,
         family = "vendor_buy",
         taskRevision = resolved.taskRevision,
-        planSequence = state and state.planSequence or nil,
-        deviceRef = state and state.deviceRef or nil,
+        planSequence = stamps.planSequence,
+        deviceRef = stamps.deviceRef,
         itemKey = resolved.itemKey,
         itemId = resolved.itemId,
         index = resolved.index,
@@ -1606,7 +1113,8 @@ function BBB:VendorBuyPrepare(request)
         expectedUnitCopper = resolved.expectedUnitCopper,
         funds = resolved.funds,
         before = {
-            carried = api and carriedCount(api, carriedContainers(), resolved.itemKey) or nil,
+            carried = api and carriedCount(api, BBB.Containers.carriedBags(), resolved.itemKey)
+                or nil,
             money = resolved.funds,
         },
     }
@@ -1614,26 +1122,11 @@ end
 
 local function commitRefusal(self, prepared, reason, diff)
     blockedReceipt(self, prepared, reason)
-    return {
-        ok = false,
-        taskUid = prepared and prepared.taskUid or nil,
-        bought = 0,
-        refusal = { reason = reason, diff = diff or diffFor(reason) },
-        guided = latched or nil,
-    }
+    return ActionKit.commitRefusal(prepared, reason, diff or diffFor(reason), "bought", latched)
 end
 
--- The verdict the client gave OUR call, and only ours. The refusal events are
--- global and carry the offending addon and function name, so time alone would
--- attribute any other addon's refusal inside the window to this call — and the latch
--- would then make the misattribution durable.
-local function refusalVerdict(self, token)
-    if not callable(self.WorkflowActionRefusal) then return nil end
-    local ok, verdict = pcall(self.WorkflowActionRefusal, self, token)
-    if not ok or type(verdict) ~= "string" then return nil end
-    if verdict == "action_blocked" or verdict == "action_forbidden" then return verdict end
-    return nil
-end
+-- Only OUR call's refusal latches the family (ActionKit.refusalVerdict).
+local refusalVerdict = ActionKit.refusalVerdict
 
 -- THE ONE FUNCTION IN THIS FILE THAT NAMES A PURCHASE, and it is named `commit`
 -- because that is the only frame the shipped movement guard admits a writer in.
@@ -1650,7 +1143,7 @@ local function commit(self, prepared)
             row.reason == "kill_switch_off" and "adapter_disabled" or "adapter_unsupported")
     end
     if latched then return commitRefusal(self, prepared, "adapter_unsupported") end
-    if inCombat() then return commitRefusal(self, prepared, "in_combat") end
+    if inCombat("closed") then return commitRefusal(self, prepared, "in_combat") end
     if evidenceFull(self) then return commitRefusal(self, prepared, "throttled") end
     if not settleDone(self) then return commitRefusal(self, prepared, "throttled") end
 
@@ -1761,26 +1254,16 @@ local function commit(self, prepared)
     }
 end
 
---- Perform ONE purchase. Reachable from a real `OnClick` and from nowhere else: no
---- timer, event handler or `OnUpdate` in this file reaches it, and the next purchase
---- is the player's decision rather than a consequence of this one.
----
---- Re-derives the merchant index, re-reads both prices and re-checks the fence, the
---- funds and the switches first, and STOPS on any difference with the diff and zero
---- purchases.
+--- Perform ONE purchase, from a real `OnClick` only: no timer, event or OnUpdate in this
+--- file reaches it. Re-derives the index, re-reads both prices and re-checks the fence,
+--- the funds and the switches first, and stops on any difference with zero purchases.
 function BBB:VendorBuyCommit(prepared)
     return commit(self, prepared)
 end
 
---- Bind a confirm control to the buy arm's commit. The surface owns the button's
---- look and its arming; this file owns what its click DOES, because the file that
---- spends a player's gold is the file that must be reachable from the click that
---- spent it.
----
---- `context.prepared` is what `VendorBuyPrepare` answered. `context.onResult`, when
---- present, is handed the click's answer (`VendorBuyCommit`'s own table, refusal and
---- diff included): a client ignores what an OnClick returns, so without it a refused
---- purchase is a press that silently did nothing. A raise inside it is contained.
+--- Bind a confirm control to the buy arm's commit: the surface owns the button's look
+--- and arming, this file what its click does. `context.onResult`, when present, is
+--- handed the click's answer (a client ignores an OnClick's return).
 function BBB:VendorBuyBindCommit(button, context)
     self:VendorEnsureAdapter()
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
@@ -1810,13 +1293,11 @@ end
 
 -- ── The guided hand-off: what the player's own purchase could have caused ───
 --
--- On guided manual the player buys in Blizzard's window and this list checks the
--- purchase arrived. It may count only a change that purchase could have caused: the
--- task's own item arriving while a merchant offering it is open and no other window
--- an item arrives through is (the bank, the guild bank, the mailbox, a trade), against
--- the bags as they read when the surface ARMED the hand-off, inside its window. The
--- reading used to be whatever the row's prepare had taken, never retaken, so four
--- Linen taken out of the bank completed the task and booked a 400-copper purchase.
+-- On guided manual the player buys in Blizzard's window and this checks the purchase
+-- arrived. It counts only a change that purchase could have caused: the task's item
+-- arriving while a merchant offering it is open and no other window an item arrives
+-- through (bank, guild bank, mailbox, trade) is, against the bags as they read when the
+-- surface armed the hand-off, inside its window.
 local OTHER_ITEM_SOURCES = { "BankFrame", "GuildBankFrame", "MailFrame", "TradeFrame" }
 
 local function frameShown(name)
@@ -1838,12 +1319,7 @@ local function purchaseContext(itemKey)
     return merchantRowFor(api, itemKey) ~= nil
 end
 
-local function serverNow(self)
-    if not callable(self.ServerNow) then return nil end
-    local ok, now = pcall(self.ServerNow, self)
-    if not ok or type(now) ~= "number" then return nil end
-    return now
-end
+local serverNow = ActionKit.serverNow
 
 -- Read-time expiry. A client with no clock has no window to stand inside, so its
 -- reading counts nothing rather than standing forever.
@@ -1854,27 +1330,23 @@ local function handoffLapsed(self, handoff)
     return now - handoff.at > ceiling
 end
 
---- Arm the guided hand-off on `prepared`: the reading of the bags the player's own
---- purchase is measured against. The surface calls it when it hands the row to the
---- player and again on every paint after, passing the record the standing hand-off
---- is on as `standing` so it moves onto this paint's reading (and the quote the
---- observation books at is the one on screen). A standing hand-off whose bags have not
---- moved is renewed (it loses nothing); one whose bags HAVE moved is left for the
---- observation that will judge the move; a lapsed one is replaced. Out of context — no
---- merchant offering the item, or another window an item arrives through open — it
---- arms nothing and clears any hand-off it held. Answers whether one stands.
+--- Arm the guided hand-off on `prepared`: the bag reading the player's own purchase is
+--- measured against. Called on every paint with the standing record as `standing`:
+--- unmoved bags renew it, moved bags leave it for the observation, a lapsed one is
+--- replaced. Out of context (no merchant offering the item, or another arrival window
+--- open) it arms nothing and clears what it held. Answers whether one stands.
 function BBB:VendorBuyGuidedArm(prepared, standing)
     if type(prepared) ~= "table" or prepared.attempted == true then return false end
     if type(standing) == "table" and standing ~= prepared
         and type(standing.handoff) == "table" then
         prepared.handoff = standing.handoff
     end
-    local api = containerApi()
+    local api = BBB.Containers.readApi()
     if api == nil or not purchaseContext(prepared.itemKey) then
         prepared.handoff = nil
         return false
     end
-    local carried = carriedCount(api, carriedContainers(), prepared.itemKey)
+    local carried = carriedCount(api, BBB.Containers.carriedBags(), prepared.itemKey)
     local handoff = prepared.handoff
     if type(handoff) == "table" and not handoffLapsed(self, handoff) then
         if handoff.carried == carried then handoff.at = serverNow(self) end
@@ -1884,35 +1356,21 @@ function BBB:VendorBuyGuidedArm(prepared, standing)
     return true
 end
 
--- What the client actually did with the purchase `prepared` named, by BAG DIFF. No
--- client write, and no state of its own: a purchase publishes no per-call result,
--- so the containers are the evidence and `unknown` is the honest answer while they
--- have not moved. The outcome is a member of `BBB.VENDOR_OUTCOMES`, with the
--- detail `{ bought, spent }` beside it.
---
--- TWO KINDS OF RECORD ARRIVE HERE. An ATTEMPTED one is the purchase `commit` made
--- from the player's click, read once the window below closed. A GUIDED one was never
--- attempted: on guided manual — the shipped default, and where a refused call
--- degrades to — the player buys in Blizzard's own window and `VendorGuidedText`
--- promises that this list checks it arrived. No call of ours was made, so what counts
--- is the guided hand-off (`BBB:VendorBuyGuidedArm`): the item arriving in the
--- purchase's own context, against the reading the surface armed, is a lot the player
--- bought — `confirmed`, however much of the task it covers, because the merchant's
--- per-purchase ceiling binds the player's hand too. No hand-off, nothing arrived, or
--- a reading that lapsed or left its context is `unknown`, and a reading this row
--- cannot own (the context gone, the window past, the bag shrunk) comes back marked
--- `discard` so the surface re-arms rather than carries it. Never `failed`: a player
--- who has not bought yet has not failed, and no call of ours was refused.
+-- What the client did with the purchase `prepared` named, by bag diff: a purchase
+-- publishes no per-call result, so `unknown` is the answer while the bags have not
+-- moved. An attempted record is read once the window closed. A guided one counts the
+-- item arriving in the purchase's own context against the armed reading, `confirmed`
+-- however much of the task it covers, and is never `failed`; a reading the row cannot
+-- own comes back marked `discard` so the surface re-arms. Answers a
+-- `BBB.VENDOR_OUTCOMES` member and `{ bought, spent }`.
 function BBB:VendorBuyObserve(prepared)
     if type(prepared) ~= "table" then return "unknown" end
-    local api = containerApi()
+    local api = BBB.Containers.readApi()
     if api == nil then return "unknown" end
-    -- The window first: a diff read before the client reported is a diff over
-    -- PRE-purchase state, and reporting that as a failure is the false negative this
-    -- window exists to prevent. A guided row waits on it too: a purchase of ours in
-    -- flight is filling the same bags the player's own purchase is measured in.
+    -- The window first: a diff read before the client reported is over pre-purchase
+    -- state. A guided row waits too, since a purchase of ours may be filling the bags.
     if not settleDone(self) then return "unknown" end
-    local now = carriedCount(api, carriedContainers(), prepared.itemKey)
+    local now = carriedCount(api, BBB.Containers.carriedBags(), prepared.itemKey)
     if prepared.attempted ~= true then
         local handoff = prepared.handoff
         if type(handoff) ~= "table" then return "unknown", { bought = 0 } end
@@ -1945,16 +1403,10 @@ function BBB:VendorBuyObserve(prepared)
     return "unknown", detail
 end
 
--- Close the outstanding purchase and record what the client did. Called by the
--- surface AFTER the merchant reported, never by a timer: the receipt is a statement
--- about a purchase the player made, and nothing here begins the next one. Answers
--- the outcome word it recorded, with the observation's detail beside it.
---
--- A GUIDED row (see `VendorBuyObserve`) records only a purchase it OBSERVED, the
--- way the move and destroy rows' guided observations do: the result, the
--- completion and the ledger row, and no `action_attempted` — the player made the
--- purchase, not this file. Until the bags show it there is nothing to record, and
--- the row stays open for the purchase still to come.
+-- Close the outstanding purchase and record what the client did. Called by the surface
+-- after the merchant reported, never by a timer. A guided row records only a purchase
+-- it observed (result, completion and ledger row, no `action_attempted`); until the
+-- bags show it the row stays open. Answers the outcome word and the detail.
 function BBB:VendorBuySettle(prepared)
     if type(prepared) ~= "table" then return "unknown" end
     if prepared.settled then return prepared.settled, prepared.settledDetail end
@@ -1991,12 +1443,10 @@ function BBB:VendorBuySettle(prepared)
     elseif outcome == "failed" then
         details.payload = { result = "failed", progress = { qty = 0 } }
         details.reasonCode = "interrupted"
-        -- THE SILENT NO-OP, and it is reported rather than left as a blank row. An
-        -- ATTRIBUTED refusal never reaches here — `commit` answers that one and the
-        -- window is never armed — so a window that closed with the call made, no
-        -- error, no payload and nothing in the bags is exactly the case §10.3 names:
-        -- the client did nothing and did not say why. Fail-visible on the action,
-        -- fail-closed on the latch: no family is latched for an unattributed refusal.
+        -- The silent no-op, reported rather than left blank: an attributed refusal never
+        -- arms the window, so one that closed with the call made and nothing in the bags
+        -- is the client doing nothing unsaid (§10.3). Visible on the action; no family
+        -- is latched for an unattributed refusal.
         blockedReceipt(self, prepared, "call_refused_unattributed")
         prepared.refusal = "call_refused_unattributed"
     else
@@ -2091,33 +1541,10 @@ function BBB:VendorDryRun(family, task)
     return "unknown"
 end
 
---- A read-only view of both arms, for `/bbb verify`, the surface and the harness.
---- Fresh tables only, and never a figure: this is a diagnostic, not a panel.
-function BBB:VendorState()
-    self:VendorEnsureAdapter()
-    local sell = self:VendorDescribe("vendor_sell")
-    local buy = self:VendorDescribe("vendor_buy")
-    return {
-        registered = callable(self.ActionAdapter)
-            and self:ActionAdapter("vendor_sell") ~= nil
-            and self:ActionAdapter("vendor_buy") ~= nil or false,
-        sell = { available = sell.available, reason = sell.reason },
-        buy = { available = buy.available, reason = buy.reason },
-        latched = latched,
-        inFlight = pending ~= nil and not settleDone(self),
-        merchantOpen = merchantOpen(),
-        buybackSlots = #self:VendorBuybackSlots(),
-        mechanism = callable(self.ActionMechanism)
-            and self:ActionMechanism("vendor_buy") or nil,
-    }
-end
-
 -- ── The rendered words ──────────────────────────────────────────────────────
 --
--- One sentence per refusal, each a one-line FUNCTION because `Locales\enUS.lua`
--- loads after this file: a label resolved at load is nil for the session. The
--- literal key sits beside its literal fallback at a resolver call, which is the only
--- shape `test_locales.lua`'s scanner reads.
+-- One-line functions because `Locales\enUS.lua` loads after this file; each keeps its
+-- literal key beside its fallback, the shape `test_locales.lua`'s scanner reads.
 
 local REFUSAL_TEXT = {
     plan_stale = function()
@@ -2231,14 +1658,10 @@ function BBB:VendorRefusalText(reason)
     return entry()
 end
 
---- What to tell a player whose client refused the purchase, and what to tell one
---- working the sell checklist. Guided manual is the shipped shape on the sell side
---- rather than an error state: this addon identifies, values, orders and verifies,
---- and the player performs the sale in Blizzard's own window.
----
---- `count`, where a surface passes one, is how many the buy task still wants: the
---- instruction names it, since a task a merchant sells in lots is several purchases
---- and the player is owed the number rather than the whole task's quantity again.
+--- What to tell a player whose client refused the purchase, and one working the sell
+--- checklist: the player performs the trade in Blizzard's own window. `count`, where
+--- passed, is how many the buy task still wants, since a task sold in lots is several
+--- purchases.
 function BBB:VendorGuidedText(direction, count)
     if direction == "buy" then
         local left = positive(count)
@@ -2260,32 +1683,11 @@ end
 
 -- ── The registry entries ────────────────────────────────────────────────────
 --
--- REGISTERED LAZILY, on the first question anybody asks this family, which is
--- `AHBuy.lua`'s shape and the one the registry's own contract allows beside a
--- file-load registration. The registry is per-SESSION state and
--- `RegisterActionAdapter` asserts a nil slot, so a family that claimed its slot at
--- load would refuse every later registration for it — including the ones the
--- surfaces' own suites make to describe a client this file is not the subject of.
---
--- TWO ENTRIES, and the split is the point: `vendor_sell` carries NO commit, because
--- the registry's contract defines a commit as the single protected call made from a
--- real click and a checklist has neither. `vendor_buy` carries one, and it is the
+-- Registered lazily, on the first question asked of this family: the registry is
+-- per-session and `RegisterActionAdapter` asserts a nil slot. Two entries: `vendor_sell`
+-- carries no commit (a checklist has no protected call), and `vendor_buy`'s commit is the
 -- only purchase call this domain makes.
 local registered = { vendor_sell = false, vendor_buy = false }
-
-local function ensureFamily(self, family, entry)
-    if callable(self.ActionAdapter) then
-        local ok, held = guarded(self.ActionAdapter, self, family)
-        if ok and held ~= nil then
-            registered[family] = true
-            return true
-        end
-    end
-    if registered[family] then return false end
-    registered[family] = true
-    pcall(self.RegisterActionAdapter, self, entry)
-    return self:ActionAdapter(family) ~= nil
-end
 
 --- Register both vendor families with `Actions.lua` if they are not already there.
 --- Idempotent and never raises. Published so `/bbb verify` and the surface can ask
@@ -2296,30 +1698,34 @@ function BBB:VendorEnsureAdapter()
     -- switches: the logistics surface's kill switch also takes both arms down,
     -- because a switched-off surface must not leave a live commit behind.
     local enabled = function() return BBB.LOGISTICS_ENABLED ~= false end
-    local sell = ensureFamily(self, "vendor_sell", {
-        family = "vendor_sell",
-        enabled = enabled,
-        describe = function() return BBB:VendorDescribe("vendor_sell") end,
-        dryRun = function(task) return BBB:VendorDryRun("vendor_sell", task) end,
-        prepare = function(request) return BBB:VendorSellPrepare(request) end,
-        -- Nothing is configured on a secure frame for this arm, and nothing ever
-        -- will be: there is no call to arm. The registry refuses to arm a checklist
-        -- family anyway, so this answers that it has nothing of its own to do.
-        arm = function() return true end,
-        observe = function(prepared) return BBB:VendorSellObserve(prepared) end,
-    })
-    local buy = ensureFamily(self, "vendor_buy", {
-        family = "vendor_buy",
-        enabled = enabled,
-        describe = function() return BBB:VendorDescribe("vendor_buy") end,
-        dryRun = function(task) return BBB:VendorDryRun("vendor_buy", task) end,
-        prepare = function(request) return BBB:VendorBuyPrepare(request) end,
-        -- The purchase is an ordinary call from our own OnClick, so the arm is
-        -- bookkeeping the registry owns and this answers that it has nothing of its
-        -- own to configure.
-        arm = function() return true end,
-        commit = function(prepared) return BBB:VendorBuyCommit(prepared) end,
-        observe = function(prepared) return BBB:VendorBuyObserve(prepared) end,
-    })
+    local sell = ActionKit.ensureFamily(self, "vendor_sell", function()
+        return {
+            family = "vendor_sell",
+            enabled = enabled,
+            describe = function() return BBB:VendorDescribe("vendor_sell") end,
+            dryRun = function(task) return BBB:VendorDryRun("vendor_sell", task) end,
+            prepare = function(request) return BBB:VendorSellPrepare(request) end,
+            -- Nothing is configured on a secure frame for this arm, and nothing ever
+            -- will be: there is no call to arm. The registry refuses to arm a checklist
+            -- family anyway, so this answers that it has nothing of its own to do.
+            arm = function() return true end,
+            observe = function(prepared) return BBB:VendorSellObserve(prepared) end,
+        }
+    end, registered)
+    local buy = ActionKit.ensureFamily(self, "vendor_buy", function()
+        return {
+            family = "vendor_buy",
+            enabled = enabled,
+            describe = function() return BBB:VendorDescribe("vendor_buy") end,
+            dryRun = function(task) return BBB:VendorDryRun("vendor_buy", task) end,
+            prepare = function(request) return BBB:VendorBuyPrepare(request) end,
+            -- The purchase is an ordinary call from our own OnClick, so the arm is
+            -- bookkeeping the registry owns and this answers that it has nothing of its
+            -- own to configure.
+            arm = function() return true end,
+            commit = function(prepared) return BBB:VendorBuyCommit(prepared) end,
+            observe = function(prepared) return BBB:VendorBuyObserve(prepared) end,
+        }
+    end, registered)
     return sell and buy
 end

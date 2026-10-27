@@ -1,81 +1,14 @@
--- Dashboard.lua — the dashboard's model: ONE read both the window section
--- (UI/ViewDashboard.lua) and the `/bbb dashboard` chat read-out render, so the two can
--- never disagree. It builds no frame of its own beyond one hidden event listener, and
--- it writes only the two local caches it owns.
---
--- WHAT IT ANSWERS (owner decisions 2026-09-25, docs/superpowers/specs/
--- 2026-09-25-ingame-local-first-overhaul.md): the player's gold and profit ACROSS THE
--- ACCOUNT by default, with a per-character filter and never summed across economies
--- (a game version and its region token: Era, Season of Discovery and Hardcore apart,
--- US apart from EU); what the items they hold are worth, counting bags, bank, their
--- own listings and the mailbox, each part with its age and each character priced
--- only at its own auction house; and what is waiting in each section. Everything is
--- local. Nothing here crosses the wire.
---
--- THE API:
---   BBB:DashboardModel(rangeId, scope)  range "1d" | "3d" | "7d" | "30d"
---                                       (GoldSeries.lua's ranges), scope "all" (every
---                                       character in this economy, the default)
---                                       or a character key. Answers { range, scope,
---                                       characters, gold, ledger, items, auctions,
---                                       todo, status }; each block is built under its
---                                       own pcall, so one unreadable store costs one
---                                       block and says so.
---   BBB:DashboardItemsValue(scope)      the items block alone — bank, bags, own
---                                       listings and the mailbox — valued through
---                                       `BBB:ValueItemCounts` and `BBB:ItemUnitValue`
---                                       only (Bags.lua, Bridge.lua)
---   BBB:DashboardCharacters()           the characters in this economy, for the
---                                       scope picker
---   BBB:DashboardStoredView()           the stored range and scope, read-only
---   BBB:StoreDashboardView(field, v)    a PLAYER choice of range or scope
---   BBB:DashboardRefreshRollup()        packs this character's roll-up and item
---                                       snapshot now (also run as the character
---                                       leaves the world)
---
--- THE STORES, account-wide in `db.global.dashboard`, billed in Collectors.lua's
--- LOCAL-FIRST block, never read by the helper, and both RE-CREATABLE — rungs on
--- SavedVarsBudget.lua's logout ladder, rebuilt from each character's own stores the
--- next time that character plays:
---   rollup[<characterKey>] = "<packed>"  ONE string per character: its game version,
---     name and realm, its last balance, 168 hours and 90 local days of
---     { close gold, sold, bought, fees }, and its newest ledger rows until the string
---     is full. At most BBB.DASHBOARD_ROLLUP_MAX_CHARACTERS characters, each at most
---     BBB.DASHBOARD_ROLLUP_MAX_CHARS.
---   items[<characterKey>] = "<packed>"   ONE string per character: its bags, bank,
---     own listings and mailbox as counted rows, each part with the instant it was
---     read. At most BBB.LOCAL_ITEMS_MAX_CHARACTERS characters, each at most
---     BBB.LOCAL_ITEMS_MAX_CHARS.
--- A packed string is ONE constant-table literal whatever it carries, which is why the
--- account file can afford one per character (SavedVarsBudget.lua's header states the
--- 262,143-literal ceiling this is measured against). The player's view settings are
--- two scalars in `db.profile.dashboard` (range, scope), created on the first change,
--- never on open.
---
--- WHY A ROLL-UP AT ALL. A character's gold history (GoldSeries.lua) and its ledger
--- (Ledger.lua) live in the PER-CHARACTER file, which WoW loads for that character
--- alone. So an account-wide chart needs each character to leave a summary where the
--- others can read it: the account file. The character playing is always read live
--- from its own stores; every other one from the summary it left last time it played.
---
--- WHY THE ITEMS ARE READ HERE. The consented collectors (Inventory.lua,
--- OwnedAuctions.lua, Mail.lua) write what the helper uploads, under the characters
--- grant. The items value is local and ungated (owner 2026-09-25), so this file keeps
--- its own reading of the four places an item can be — read-only client calls, on the
--- client's own events, and never uploaded. Where a consented reading is newer (a
--- character that has not played since this build), it is used in its place. The
--- mailbox and the listings are read under the refusals their consented readers
--- learned (Mail.lua, OwnedAuctions.lua): an empty answer from a mailbox or house
--- that is shut, or a list the client has not finished, never replaces a reading.
---
--- THE PRICE FENCE: tests/support/price_fence.lua allows THIS file (and
--- UI/ViewDashboard.lua) to read prices at the QUOTE tier: `BBB:ValueItemCounts` and
--- `BBB:ItemUnitValue`, for the items the player holds and nothing else. Gold, the
--- ledger and the characters' balances are the player's own money and read no price.
--- The kill switch is read first: with `BBB.IN_GAME_PRICE_DELIVERY_ENABLED` off the
--- items block makes no price call at all.
+-- Dashboard.lua — the dashboard's model: the one read both UI/ViewDashboard.lua and the
+-- `/bbb dashboard` chat read-out render, so they never disagree. Gold and profit across
+-- the account (never summed across economies: game version plus region token), the worth
+-- of items held in bags, bank, own listings and mail (each character priced only at its
+-- own house), and what waits in each section. Local only; nothing crosses the wire.
+-- It owns two re-creatable caches in `db.global.dashboard` (`rollup` and `items`, one
+-- packed string per character, so the account file pays one constant each): other
+-- characters' gold and ledger live in per-character files WoW loads for them alone.
+-- Prices only at the quote tier (`BBB:ValueItemCounts`, `BBB:ItemUnitValue`), for held items.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 -- ── Shape constants ─────────────────────────────────────────────────────────
 
@@ -122,11 +55,8 @@ local MAX_ITEM_ID = 2147483647
 local MAX_COUNT = 10000000
 
 -- ── Base-36 integers ────────────────────────────────────────────────────────
---
--- Every number in a packed string is a base-36 integer: 2^53 copper is eleven
--- characters rather than sixteen, which is what lets a busy character's summary fit
--- its cap. Decoded by hand rather than through `tonumber(s, 36)`, whose C routine
--- (strtoul) is 32 bits wide on the client's Windows build and would clamp a gold
+-- Every number in a packed string is base-36 (2^53 copper in eleven characters), decoded
+-- by hand: `tonumber(s, 36)` uses a 32-bit strtoul on the Windows client and clamps a
 -- balance past 429,496 gold.
 local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 local DIGIT_VALUE = {}
@@ -299,12 +229,9 @@ local function keyParts(key)
     return name, realm
 end
 
--- The ECONOMY a character key belongs to: its region token, which carries the special
--- ruleset's prefix (Constants.lua `specialModePrefix`: "HC-" for Hardcore, "SoD-" for
--- Season of Discovery) as well as US or EU. Plain Era, Season of Discovery and
--- Hardcore all answer the one game version, "classic-era", and a WoW Forever
--- Hardcore character answers "forever" beside a normal one; the token is what keeps
--- their gold apart, because gold never moves between them.
+-- The economy a character key belongs to: its region token, which carries the ruleset
+-- prefix ("HC-", "SoD-") as well as US or EU. Era, SoD and Hardcore share one game
+-- version, so the token is what keeps their gold apart.
 local function economyOf(key)
     if type(key) ~= "string" then return nil end
     return key:match("^([^/]+)/[^/]+/")
@@ -368,12 +295,8 @@ function BBB:StoreDashboardView(field, value)
 end
 
 -- ── The live session: this character's own readings ─────────────────────────
---
--- What this file has read of the character playing, in RAM, keyed to that character:
--- a character switch inside one addon load (a relog without a /reload) must not carry
--- one character's bank into the next one's snapshot. Seeded from the character's own
--- stored snapshot at first use, so a bank read in an earlier session survives a login
--- that has not been to a banker yet.
+-- Keyed to the character playing, so a relog without a /reload never carries one
+-- character's bank into the next; seeded from its stored snapshot at first use.
 local session = { key = nil }
 
 local parseItems -- defined with the item snapshot below
@@ -397,28 +320,6 @@ local function claimSession()
 end
 
 -- ── Reading the four places an item can be ──────────────────────────────────
-
--- The carried containers: backpack, the equipped bags and the reagent bag where this
--- client has one — the walk the bag line and Inventory.lua make, through the same
--- container map.
-local function carriedBags()
-    local containers = BBB.Containers
-    local bags = { 0 }
-    local slots = 4
-    if type(containers) == "table" and type(containers.bagSlotCount) == "function" then
-        slots = containers.bagSlotCount(_G.NUM_BAG_SLOTS) or 4
-    end
-    for i = 1, slots do bags[#bags + 1] = i end
-    if type(containers) == "table" and type(containers.hasReagentBag) == "function"
-        and containers.hasReagentBag() then
-        local enum = _G.Enum
-        local bagIndex = type(enum) == "table" and enum.BagIndex or nil
-        local published = type(bagIndex) == "table" and type(containers.containerIndex) == "function"
-            and containers.containerIndex(bagIndex.ReagentBag) or nil
-        bags[#bags + 1] = published or 5
-    end
-    return bags
-end
 
 -- Walk a list of containers into counted rows, one per item: `{ itemId, count,
 -- bound }` where `bound` is true only when EVERY stack of the item is bound (the rule
@@ -461,8 +362,16 @@ local function walkContainers(list)
     return order
 end
 
+-- The carried containers, through the same container map the bag line and Inventory.lua
+-- read, resolved and contained as readBank's list is.
 local function readBags()
-    local rows = walkContainers(carriedBags())
+    local containers = BBB.Containers
+    if type(containers) ~= "table" or type(containers.carriedBags) ~= "function" then
+        return nil
+    end
+    local ok, list = pcall(containers.carriedBags)
+    if not ok or type(list) ~= "table" then return nil end
+    local rows = walkContainers(list)
     if rows == nil then return nil end
     return { at = serverNow(), rows = rows }
 end
@@ -840,18 +749,10 @@ local function ledgerRows(filter)
     return summary
 end
 
--- Why this character's ledger records nothing here, or nil where it does. The store
--- (Ledger.lua `ledgerStore` / `readableStore`) is scoped to the desktop app's
--- collection generation and neither writes nor reads a row without one — except in
--- standalone mode, where no desktop app has ever written this install and the rows
--- land in a local store of their own (Ledger.lua "Standalone mode") — and the addon's
--- own switch (`BBB.LEDGER_ENABLED`) closes it too. Each is a different sentence from
--- "nothing was sold": the summary answers zeros in all three, and a zero there would
--- read as a fact about the player's trading.
---   "unreadable"  the ledger's reader is missing
---   "off"         transaction recording is switched off in the addon
---   "unrecorded"  no collection generation and not standalone (a helper-written
---                 install whose policy is not loaded), so no row is written
+-- Why this character's ledger records nothing here, or nil where it does: the store is
+-- scoped to the app's collection generation (or its standalone store) and closed by
+-- `BBB.LEDGER_ENABLED`, and a zero must not read as "nothing was sold". "unreadable" (no
+-- reader), "off" (the switch) or "unrecorded" (no generation and not standalone).
 local function ledgerNotRecording()
     if type(BBB.LedgerSummary) ~= "function" then return "unreadable" end
     if BBB.LEDGER_ENABLED == false then return "off" end
@@ -943,11 +844,9 @@ local function textField(value)
     return (value:gsub("[|;]", ""))
 end
 
--- One roll-up as its packed string, from its parts: `r.hours` and `r.days` map an
--- absolute bucket index to `{ g, s, b, f }` (close gold, sold, bought, fees), over the
--- ROLLUP_HOURS hours ending at `r.lastHour` and the ROLLUP_DAYS days ending at
--- `r.lastDay`; `r.rows` are ledger rows newest first. Answers nil for a summary whose
--- buckets alone overfill the cap even without its days.
+-- One roll-up as its packed string: `r.hours` / `r.days` map a bucket index to
+-- `{ g, s, b, f }` (close gold, sold, bought, fees) ending at `r.lastHour` / `r.lastDay`;
+-- `r.rows` are ledger rows newest first. nil when the buckets alone overfill the cap.
 local function packRollupFields(r)
     local fields = {
         ROLLUP_VERSION, r.gv or "", enc(r.at or 0), r.gold and enc(r.gold) or "",
@@ -969,10 +868,8 @@ local function packRollupFields(r)
         if code then
             local cell = enc(row.at) .. "," .. code .. "," .. enc(row.itemId or 0) .. ","
                 .. enc(row.qty or 0) .. "," .. enc(row.signedNet or 0)
-            -- A row with no id (a sale booked from its mailbox invoice) carries its
-            -- name as a trailing sixth field, else it reached the other characters'
-            -- pages nameless. Everything after the fifth comma is the name, so a
-            -- comma inside it survives; a reader that predates the field reads five.
+            -- A row with no id (a sale from its mailbox invoice) carries its name as a
+            -- trailing sixth field; everything after the fifth comma is the name.
             local name = row.itemId == nil and textField(row.itemName) or ""
             if name ~= "" then cell = cell .. "," .. name end
             if used + #cell + 1 > budget then
@@ -1138,11 +1035,8 @@ end
 
 -- ── The characters on this game version ─────────────────────────────────────
 
--- Parsed summaries, kept while their packed string is unchanged: a repaint re-reads
--- the account file's strings, and re-parsing fifty 8 KB summaries on every range press
--- would be most of a repaint's cost. A string that changed (a character's next
--- logout) is parsed once again. The parse is a pure read, so a parsed table is shared
--- only with readers that do not write to it (the model copies what it keeps).
+-- Parsed summaries, kept while their packed string is unchanged (re-parsing every
+-- summary on each range press would dominate a repaint). Shared read-only.
 local rollupCache, itemsCache = {}, {}
 
 local function cachedParse(cache, key, packed, parse)
@@ -1153,12 +1047,9 @@ local function cachedParse(cache, key, packed, parse)
     return parsed
 end
 
--- Every character this computer knows in the running ECONOMY: the one playing, every
--- roll-up, every item snapshot and every roster row on the same game version AND the
--- same region token (`economyOf`). Gold never moves between game versions, between
--- Era, Season of Discovery and Hardcore, or between US and EU, so a character in
--- another economy is in no total here. A client that cannot name its own character
--- cannot place itself in one, and reads no other character at all.
+-- Every character this computer knows in the running economy (same game version and
+-- region token, `economyOf`): gold never moves between economies. A client that cannot
+-- name its own character reads no other.
 local function collectCharacters()
     local mine = gameVersion()
     local me = currentKey()
@@ -1340,19 +1231,52 @@ local function bucketOf(range, at)
     return math.floor(at / HOUR)
 end
 
--- One character's readings across the range: `lane[i]` its balance in bucket i, its
--- newest reading carried forward because a balance stands until it moves, nil before
--- its first; `observed[i]` where bucket i holds a reading of its own. The seed is the
--- newest reading before the window, so a quiet character stands from the window's
--- first bucket; a day reading seeds an hour range when the hours hold nothing that old.
+-- How long the account's gold chart carries a character's last balance, the website's
+-- ECONOMY_GOLD_CARRY_DAYS: past it the character leaves that bucket's total.
+BBB.GOLD_CARRY_DAYS = 14
+
+-- When a reading was filed: an hour cell at its hour's start, a day cell as its local
+-- day (its time inside the day is unknown), a balance at its own instant.
+local function cellMark(scale, index)
+    if scale == "day" then return { day = index } end
+    return { at = index * HOUR }
+end
+
+local function markDay(mark)
+    return mark.day or localDay(mark.at)
+end
+
+-- Whether reading `a` is newer than `b`; an instant beats a day cell of its own day.
+local function newerMark(a, b)
+    if b == nil then return true end
+    if a.at ~= nil and b.at ~= nil then return a.at > b.at end
+    local da, db = markDay(a), markDay(b)
+    if da ~= db then return da > db end
+    return a.at ~= nil
+end
+
+-- Whether a reading is past the carry horizon at absolute bucket `index`: in local days
+-- where either side is a day (the 30-day range, a day cell standing before a range of
+-- hours), else in seconds from the bucket's start, the website's measure.
+local function pastHorizon(mark, index, range, days)
+    if range.scale == "day" then return index - markDay(mark) > days end
+    if mark.day ~= nil then return localDay(index * HOUR) - mark.day > days end
+    return index * HOUR - mark.at > days * DAY
+end
+
+-- One character's readings across the range: `lane[i]` its balance in bucket i, carried
+-- forward from the newest reading before the window (nil before its first); `observed[i]`
+-- where bucket i holds a reading of its own; `marks[i]` when the newest reading at or
+-- before bucket i was filed.
 local function readingLane(c, range)
     local cells = characterCells(c, range.scale)
-    local seed, seedIndex = nil, nil
+    local seed, seedIndex, seedMark = nil, nil, nil
     for index, value in pairs(cells) do
         if index < range.first and (seedIndex == nil or index > seedIndex) then
             seed, seedIndex = value, index
         end
     end
+    if seedIndex ~= nil then seedMark = cellMark(range.scale, seedIndex) end
     if seed == nil and range.scale == "hour" then
         local days = characterCells(c, "day")
         local firstDay = localDay(range.first * HOUR)
@@ -1361,46 +1285,47 @@ local function readingLane(c, range)
                 seed, seedIndex = value, index
             end
         end
+        if seedIndex ~= nil then seedMark = cellMark("day", seedIndex) end
     end
-    local lane, observed = {}, {}
-    local running = seed
+    local lane, observed, marks = {}, {}, {}
+    local running, mark = seed, seedMark
     for i = 1, range.buckets do
-        local reading = cells[range.first + i - 1]
+        local index = range.first + i - 1
+        local reading = cells[index]
         if reading ~= nil then
-            running = reading
+            running, mark = reading, cellMark(range.scale, index)
             observed[i] = true
         end
-        lane[i] = running
+        lane[i], marks[i] = running, mark
     end
-    return lane, observed
+    return lane, observed, marks
 end
 
--- The account's (or one character's) balance per bucket over the range.
---
--- EVERY BUCKET SUMS THE SAME CHARACTERS: each one with a known balance, in every
--- bucket from the first that any character has a reading for. A character stands in
--- the buckets before its own first reading at its EARLIEST known balance (that first
--- reading, or, with none in the window, the balance it holds now), held flat: a
--- character whose history starts inside the range, or who is known only by the
--- balance it left (a roll-up with no cells, a roster row), adds a flat band rather
--- than arriving in one bucket as a cliff. The change is therefore the sum of each
--- character's own movement and never a balance appearing, and the last bucket is
--- every character's balance now, so the chart and the headline cannot disagree
--- about it.
---
--- A bucket before any character had a reading is a gap, never a zero, and a first
--- session's live balance alone is not a history: with no reading anywhere there is
--- no chart and no change, only the balance.
+-- A state a bucket's total counts the character in.
+local COUNTED = { contributing = true, carried = true }
+
+-- The account's (or one character's) balance per bucket over the range, the website's
+-- fold: a bucket counts each character at its reading there ("contributing"), at its
+-- last reading while that is no older than BBB.GOLD_CARRY_DAYS ("carried"), not at all
+-- past it ("dropped"), and not at all before its first reading ("unobserved"). A bucket
+-- no character counts in is a gap, never a zero; with no reading, no chart. The headline
+-- is every character's newest balance whatever its age, as the site's purses are.
 local function goldBlock(range, chars)
     local gap = gapValue()
+    local days = BBB.GOLD_CARRY_DAYS
     local n = range.buckets
     local values, carried = {}, {}
-    for i = 1, n do values[i] = gap end
+    local counts = { contributing = {}, carried = {}, dropped = {}, unobserved = {} }
+    for i = 1, n do
+        values[i] = gap
+        counts.contributing[i], counts.carried[i], counts.dropped[i] = 0, 0, 0
+        counts.unobserved[i] = 0
+    end
     local lanes = {}
     local now, mailNow, nowAt, historyFrom = 0, 0, nil, nil
     for _, c in ipairs(chars) do
         local gold, mail, at = characterGold(c)
-        local lane, observed = readingLane(c, range)
+        local lane, observed, marks = readingLane(c, range)
         local first = nil
         for i = 1, n do
             if lane[i] ~= nil then
@@ -1421,36 +1346,85 @@ local function goldBlock(range, chars)
             lane[n] = balance
             -- The character playing is READ in its last bucket, not carried into it.
             if c.current and gold ~= nil then observed[n] = true end
-            lanes[#lanes + 1] = { lane = lane, observed = observed }
+            -- The balance is a reading too: read in its own bucket, and standing from it
+            -- on wherever it is the newest. A roster balance has no cell to be dated by.
+            if at ~= nil then
+                local own = { at = at }
+                local k = bucketOf(range, at) - range.first + 1
+                for i = math.max(1, k), n do
+                    if newerMark(own, marks[i]) then marks[i], lane[i] = own, balance end
+                end
+                if k >= 1 and k <= n then observed[k] = true end
+            end
+            local state = {}
+            for i = 1, n do
+                local mark = marks[i]
+                if observed[i] then
+                    state[i] = "contributing"
+                elseif mark == nil then
+                    state[i] = "unobserved"
+                elseif pastHorizon(mark, range.first + i - 1, range, days) then
+                    state[i] = "dropped"
+                else
+                    state[i] = "carried"
+                end
+            end
+            lanes[#lanes + 1] = { lane = lane, state = state }
         end
     end
-    if historyFrom ~= nil then
-        for i = historyFrom, n do
-            local sum = 0
+    for i = 1, n do
+        if historyFrom == nil or i < historyFrom then
+            -- Before any recorded reading the chart has no history: nobody is counted.
+            counts.unobserved[i] = #lanes
+        else
+            local sum, counted = 0, false
             for _, l in ipairs(lanes) do
-                sum = sum + l.lane[i]
-                if not l.observed[i] then carried[i] = true end
+                local state = l.state[i]
+                counts[state][i] = counts[state][i] + 1
+                if COUNTED[state] then
+                    sum, counted = sum + l.lane[i], true
+                    if state == "carried" then carried[i] = true end
+                end
             end
-            values[i] = sum
+            if counted then values[i] = sum end
         end
     end
     local block = {
-        series = { values = values, carried = carried, firstBucket = range.first,
+        series = { values = values, carried = carried, counts = counts, firstBucket = range.first,
             lastBucket = range.last, seconds = range.seconds, labelUtc = range.labelUtc },
         characters = #lanes,
+        -- How the chart's newest bucket stands, the site's `coverage`.
+        coverage = { days = days, contributing = counts.contributing[n],
+            carried = counts.carried[n], dropped = counts.dropped[n] },
     }
     if #lanes > 0 then block.now = now end
     -- The part of "gold now" waiting in mailboxes, so the headline can say so.
     if mailNow > 0 then block.mail = mailNow end
     block.nowAt = nowAt
-    -- THE CHANGE IS THE CHART'S OWN: its last bucket less its first, over the same
-    -- characters, so it is what moved and nothing that merely came into view.
-    if historyFrom ~= nil then
-        local start, last = values[historyFrom], values[n]
+    -- THE CHANGE IS WHAT MOVED: each character counted in the chart's last drawn bucket,
+    -- from the first drawn bucket it is counted in, so a character coming into view or
+    -- leaving it past the horizon is neither a gain nor a loss.
+    local from, to = nil, nil
+    for i = historyFrom or (n + 1), n do
+        if values[i] ~= gap then
+            from = from or i
+            to = i
+        end
+    end
+    if from ~= nil then
+        local start, moved = 0, 0
+        for _, l in ipairs(lanes) do
+            if COUNTED[l.state[to]] then
+                local since = from
+                while not COUNTED[l.state[since]] do since = since + 1 end
+                start = start + l.lane[since]
+                moved = moved + l.lane[to] - l.lane[since]
+            end
+        end
         block.start = start
-        block.startBucket = range.first + historyFrom - 1
-        block.change = last - start
-        if start > 0 then block.pct = (last - start) / start * 100 end
+        block.startBucket = range.first + from - 1
+        block.change = moved
+        if start > 0 then block.pct = moved / start * 100 end
     end
     return block
 end
@@ -1560,24 +1534,10 @@ local function ledgerBlock(range, chars)
     end
     block.net = block.sales - block.purchases - block.fees
     block.rowsSeen = #rows
-    -- THE BLOCK'S STATUS. The character playing speaks first: its reason is this
-    -- install's (the generation and the switch are the install's, so no character
-    -- here records while it does not), and an unreadable store is a fault to state,
-    -- never to fold into a total of the others. Otherwise "ok" once any character
-    -- in scope has a ledger this page reads, its figures being those characters'
-    -- (`notRecorded` counts the rest); else the strongest reason among the summaries
-    -- (an unreadable store, recording switched off, no collection generation); and
-    -- "unplayed" for a scope of characters that have left no summary yet (known only
-    -- from the roster), whose trading this computer has never seen.
-    --
-    -- "full" is "ok" with a WARNING: the figures stand, but the character playing runs
-    -- standalone (Ledger.lua "Standalone mode") and its full local store has refused
-    -- `refused` rows, so they leave out that many transactions. Never "ok", which would
-    -- claim the profit is the whole of the player's trading; never a reason in place of
-    -- the figures, which would hide the trading it did keep. The count is the store's
-    -- own (`BBB:LedgerState`): its rows lost for good are spent once its rows age out
-    -- or the player clears room, and a refused mail sale counts until a later mailbox
-    -- visit records it.
+    -- The block's status: the playing character's reason first (it is the install's), an
+    -- unreadable store stated rather than folded; else "ok" once any character in scope
+    -- records (`notRecorded` counts the rest), else the strongest summary reason, else
+    -- "unplayed". "full" is "ok" with a warning: a standalone store refused `refused` rows.
     local notRecorded = 0
     for _, count in pairs(reasons) do notRecorded = notRecorded + count end
     local refused = 0
@@ -1610,15 +1570,10 @@ local function ledgerBlock(range, chars)
     end
     block.unreadable = block.status == "unreadable" or nil
 
-    -- THE FLOW BARS PARTITION THE RANGE: a day of hours one bar an hour, three days in
-    -- the local day's six-hour quarters, a week in local days, a month one bar a day.
-    -- Grouped from the same buckets the totals are summed from, so the bars always add
-    -- up to the Sold and Spent figures under them. A grouped bar is a block of the
-    -- player's OWN clock (BBB.LocalBlockIndex, GoldSeries.lua), not `per` hours counted
-    -- from the range's first: counted from there, a week's bar ran from the current
-    -- hour to the same hour the next day, so it straddled two dates, stood half across
-    -- the midnight labels, and its hover named only its first hour. The range's two
-    -- ends are then part-blocks, and `spans` says how many buckets each bar holds.
+    -- The flow bars partition the range (hours, six-hour quarters, local days) from the
+    -- same buckets the totals sum, so the bars add up to Sold and Spent. A grouped bar is a
+    -- block of the player's own clock (BBB.LocalBlockIndex), so the range's ends are
+    -- part-blocks and `spans` says how many buckets each bar holds.
     local per = FLOW_GROUP[range.id] or 1
     local flow = { sales = {}, spent = {}, starts = {}, spans = {}, seconds = range.seconds,
         labelUtc = range.labelUtc, per = per, buckets = range.buckets }
@@ -1633,11 +1588,11 @@ local function ledgerBlock(range, chars)
         end
         return math.floor(at / blockSeconds)
     end
-    local bar, key = 0, nil
+    local bar, barBlock = 0, nil
     for i = 1, range.buckets do
         local k = blockOf(i)
-        if bar == 0 or k ~= key then
-            bar, key = bar + 1, k
+        if bar == 0 or k ~= barBlock then
+            bar, barBlock = bar + 1, k
             flow.sales[bar], flow.spent[bar], flow.spans[bar] = 0, 0, 0
             flow.starts[bar] = range.first + i - 1
         end
@@ -1647,13 +1602,9 @@ local function ledgerBlock(range, chars)
     end
     block.flow = flow
 
-    -- A SALE HAS A NAME AND NO ID: a mailbox invoice names its item and carries no id
-    -- (Mail.lua), so a row keyed by id alone left every sale out of Top items. An
-    -- id-less row takes the id another row in scope files under the same name (a
-    -- purchase, a post: the player's own client named both), and is keyed by its
-    -- name where none does. ONLY ONE id: Retail's quality-tier reagents are distinct
-    -- ids under one name, and a name two ids share says nothing about which tier
-    -- sold (`false` marks it). A craft's name is its recipe's, never an item's.
+    -- A mailbox sale names its item and carries no id, so an id-less row takes the one id
+    -- another row in scope files under that name, else is keyed by name. A name two ids
+    -- share (Retail's quality tiers) yields none (`false`); a craft's name is the recipe's.
     local idByName = {}
     for _, row in ipairs(rows) do
         if row.itemId ~= nil and type(row.itemName) == "string"
@@ -1802,14 +1753,9 @@ local function characterParts(c)
             end
         end
     end
-    -- A LISTING PAST ITS END OF LIFE is no longer at the house. The owner list is
-    -- re-read only at an auction house, so an expired listing stayed an active row
-    -- while its items came home in the mailbox — valued twice, the listing plus the
-    -- mail — and one that sold since valued its items beside the money in the gold
-    -- tile.
-    -- Ended by the rule the auctions location block applies (Locations.lua
-    -- `BBB.OwnedAuctionEnded`), and dropped from a copy: the session's own reading
-    -- is what the snapshot packs, and it stays the reading it was.
+    -- A listing past its end of life is not at the house (its items came home or sold):
+    -- ended by `BBB.OwnedAuctionEnded` and dropped from a copy, so the session's own
+    -- reading stays what it was.
     local listings = parts.auctions
     local ended = BBB.OwnedAuctionEnded
     if listings ~= nil and type(ended) == "function" then
@@ -1847,17 +1793,10 @@ local function valueOf(counts)
     return answer("ValueItemCounts", counts)
 end
 
--- Whether one character's holdings are priced by THIS client's prices: "here", or
--- "elsewhere" (another realm, the other faction's house where the house is split,
--- another region or ruleset), or "unknown". Every price the quote reads answers for
--- the auction house the character PLAYING stands at, so an alt at another house
--- valued through it would be priced from a market it cannot sell into.
---
--- The alt's own snapshot names its house (`packItems`' market field). A character
--- with none — known only from the consented roster, not played since this build —
--- is placed by what its roster row says: the same region token and realm as the
--- character playing and, on a faction-split house (Classic, WoW Forever), the same
--- faction. Anything it cannot place is not priced here.
+-- Whether one character's holdings are priced by this client's prices: "here",
+-- "elsewhere" (another realm, faction house, region or ruleset) or "unknown"; every quote
+-- answers for the playing character's house. A character without its own snapshot is
+-- placed by its roster row; anything unplaceable is not priced here.
 local function marketOf(c, here, me)
     if c.current then return "here" end
     if here == nil then return "unknown" end
@@ -1880,11 +1819,9 @@ local function marketOf(c, here, me)
     return "here"
 end
 
--- The quote among `quotes` whose figure is the OLDEST, and what the set says about
--- its sources: `spread` when the figures were not all read at one instant, `mixed`
--- when they came from more than one source (a sweep of the player's own beside a
--- delivery, say). A total summing items of different ages states the oldest, so the
--- age it names is one no price in it is older than.
+-- The quote among `quotes` whose figure is oldest, plus `spread` (not all read at one
+-- instant) and `mixed` (more than one source): a total states an age no price in it is
+-- older than.
 local function oldestQuote(quotes)
     local oldest, oldestAt, sources, stamps = nil, nil, {}, {}
     local nSources, nStamps = 0, 0
@@ -1913,23 +1850,11 @@ local function oldestQuote(quotes)
     return oldest, nStamps > 1, nSources > 1
 end
 
-local itemsBlock
-
---- The items block for one scope: `{ state, total, unpriced, counted, quote, spread,
---- mixed, parts, top, byCharacter, perCharacter, elsewhere, pool }`. `state` is
---- "off" (the kill switch), "closed" (no price source is open; `pool` false where
---- this realm has none at all), "elsewhere" (everything read is held at another
---- auction house), "empty" (nothing held has been read) or "ok".
-function BBB:DashboardItemsValue(scope)
-    local list = collectCharacters()
-    local chars = {}
-    for _, c in ipairs(list) do
-        if scope == nil or scope == "all" or scope == c.key then chars[#chars + 1] = c end
-    end
-    return itemsBlock(chars)
-end
-
-itemsBlock = function(chars)
+--- The items block (`DashboardModel(...).items`): `{ state, total, unpriced, counted, quote,
+--- spread, mixed, parts, top, byCharacter, perCharacter, elsewhere, pool }`; `state` is
+--- "off", "closed" (`pool` false where the realm has no source), "elsewhere", "empty" or
+--- "ok".
+local function itemsBlock(chars)
     local block = { parts = {}, top = {}, byCharacter = {}, perCharacter = {},
         generation = itemsGeneration }
     local here, me = marketKey(), currentKey()
@@ -2079,11 +2004,7 @@ itemsBlock = function(chars)
         block.top[i] = { itemId = held.itemId, count = held.count, value = held.value,
             unit = unit[held.itemId], basis = held.basis, quote = quotes[held.itemId] }
     end
-    -- THE FIGURE'S SOURCE AND AGE ARE ITS OLDEST PRICE'S. A total summing many items
-    -- can lean on prices of different ages (a WoW Forever delivery ages each item on
-    -- its own; a sweep of the player's own and a delivery mix per item), and the age
-    -- a total states must be one no price in it is older than. `spread` and `mixed`
-    -- say whether that single age tells the whole story.
+    -- The figure's source and age are its oldest price's (`oldestQuote`).
     block.quote, block.spread, block.mixed = oldestQuote(valued)
     return block
 end
@@ -2162,9 +2083,8 @@ end
 
 -- ── Status ──────────────────────────────────────────────────────────────────
 
--- The desktop's version, sanitized, and only once the app has written this install:
--- a placeholder file preserved across addon updates can still name one it never
--- wrote (A3-6). Fails closed where the sanitizer is missing.
+-- The desktop's version, sanitized, and only once the app has written this install (a
+-- placeholder preserved across updates can name one it never wrote). Fails closed.
 local function appVersion()
     if answer("CollectionPolicyUnwritten") ~= false then return nil end
     local info = BBB.appInfo
@@ -2187,10 +2107,8 @@ local function statusBlock()
     -- Whether the desktop app has written this install at all, which is a different
     -- fact from the version it names: an older helper writes a policy with no version.
     block.appWritten = answer("CollectionPolicyUnwritten") == false
-    -- Whether the addon runs standalone: no desktop app has EVER written this install,
-    -- which is a different fact again from "not written now" — a hand-replaced install
-    -- is unwritten and still the app's. Bridge.lua's `BBB:IsStandalone` is the one
-    -- definition.
+    -- Standalone (no app has ever written this install) differs from "not written now":
+    -- a hand-replaced install is unwritten and still the app's. `BBB:IsStandalone` decides.
     block.standalone = answer("IsStandalone") == true
     return block
 end
@@ -2249,16 +2167,9 @@ function BBB:DashboardTodo()
 end
 
 -- ── The events this file listens for ────────────────────────────────────────
---
--- ONE hidden frame of its own, never an AceEvent registration: AceEvent binds one
--- handler per (addon, event), and every event below already has a handler elsewhere
--- in this addon (Inventory.lua, Mail.lua, OwnedAuctions.lua, Gold.lua) that a second
--- registration would silently replace. Each registration is pcall'd: a client that
--- does not know an event raises on RegisterEvent, and that costs the one reading.
---
--- Nothing here reads on a timer of its own accord. A bag change is re-read a moment
--- after the client's own delayed bag event settles; everything else is read on the
--- event that says it changed.
+-- One hidden frame, never AceEvent, which binds one handler per (addon, event) and would
+-- replace Inventory.lua's, Mail.lua's, OwnedAuctions.lua's and Gold.lua's. Each
+-- RegisterEvent is pcall'd. Nothing is read on a timer of its own accord.
 
 local EVENTS = {
     "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD",
@@ -2272,24 +2183,11 @@ local BAG_DEBOUNCE = 1
 local bankOpen = false
 local pending = {}
 
--- THE MAILBOX, read the way Mail.lua reads it and for its reasons. The inbox answers
--- 0 mails for a mailbox it cannot read — shut, or not yet answered after MAIL_SHOW —
--- which is indistinguishable from one the player has just emptied, and a 0 stored
--- here is the mail gold gone from the Gold tile, the mailed items gone from the item
--- value, and the empty reading saved for every other character's page at logout.
---   mail.open      a MAIL_SHOW has been seen and neither MAIL_CLOSED nor
---                  PLAYER_ENTERING_WORLD since: a BELIEF, and only those two retract it
---   mail.vouched   a MAIL_INBOX_UPDATE has landed since this visit's MAIL_SHOW, so the
---                  list the inbox answers from has been built
---   mail.readAt    the throttle's clock: the first update of a burst reads AT ONCE
---                  (leading edge), the rest arm one read a moment later
---   mail.armed     that later read is owed; MAIL_CLOSED flushes it while the inbox may
---                  still answer, and it is dropped if the mailbox shut first
--- A read is refused when it finds no mail and the mailbox is not believed open, and
--- the one read taken AT the close refuses a zero outright: at that instant an inbox
--- that has stopped answering and one emptied a moment ago look the same, and keeping
--- the last reading costs a staleness the next visit heals where storing the zero
--- erases a real mailbox.
+-- The mailbox, read as Mail.lua reads it: the inbox answers 0 for a mailbox it cannot
+-- read, indistinguishable from an emptied one. `open` is a belief (MAIL_SHOW until
+-- MAIL_CLOSED or PLAYER_ENTERING_WORLD), `vouched` an update since this visit's MAIL_SHOW,
+-- `readAt` / `armed` the leading-edge throttle. An empty read while not believed open, or
+-- any zero at the close, is refused: a stale reading heals, a stored zero does not.
 local mail = { open = false, vouched = false, readAt = nil, armed = false }
 
 local function later(slot, delay, fn)
@@ -2305,11 +2203,8 @@ local function later(slot, delay, fn)
     end
 end
 
--- Whether this file's own readings are needed this session. Under the characters
--- grant the consented collectors (Inventory.lua, OwnedAuctions.lua, Mail.lua) read the
--- same bank, listings and mailbox into the roster on the same events, and the model
--- reads those (characterParts) — so this file stands down rather than walking the
--- same containers and lists a second time on every event.
+-- Whether this file's own readings are needed: under the characters grant the consented
+-- collectors read the same places into the roster, which the model reads instead.
 local function ownReadsNeeded()
     local fn = BBB.CharacterCollectionAllowed
     if type(fn) ~= "function" then return true end
@@ -2338,11 +2233,9 @@ handlers.PLAYER_ENTERING_WORLD = function()
     claimSession()
 end
 
--- The one write that matters: SavedVariables are serialized after the character
--- leaves the world (a logout, a quit or a /reload), and this fires ahead of
--- PLAYER_LOGOUT on each of them. NOT on PLAYER_LOGOUT itself, deliberately:
--- SavedVarsBudget.lua's logout net measures the account file on that event, and a
--- write landing after its count would be a literal the net never saw.
+-- SavedVariables serialize after the character leaves the world, and this fires before
+-- PLAYER_LOGOUT on every path; not on PLAYER_LOGOUT itself, where SavedVarsBudget.lua's
+-- net measures the account file and a later write would be a literal it never saw.
 handlers.PLAYER_LEAVING_WORLD = function() BBB:DashboardRefreshRollup() end
 
 handlers.BAG_UPDATE_DELAYED = function()
@@ -2364,12 +2257,9 @@ end
 
 handlers.BANKFRAME_CLOSED = function() bankOpen = false end
 
--- A listings reading is kept only when it can be the player's list. An EMPTY one
--- with the auction frame shut is the client having dropped the list, not the player
--- having sold everything (OwnedAuctions.lua `StoreOwnedAuctions` refuses the same),
--- and a PARTIAL one never replaces a reading already held: the client re-fires the
--- event as it finishes the list, and that event carries the whole of it. A partial
--- reading with nothing before it stands, flagged, unless it read nothing at all.
+-- A listings reading is kept only when it can be the player's list: an empty one with
+-- the frame shut is a dropped list (`StoreOwnedAuctions` refuses the same), and a partial
+-- one never replaces a held reading (the client re-fires as it finishes).
 local function ownedChanged()
     if not ownReadsNeeded() then return end
     local s = claimSession()
@@ -2470,18 +2360,9 @@ handlers.MAIL_CLOSED = function()
     mail.open, mail.vouched, mail.armed = false, false, false
 end
 
---- The event entry point, published so the suites can drive it the way the client
---- does; the frame below is its only caller in game.
-function BBB:DashboardOnEvent(event, ...)
-    local handler = handlers[event]
-    if handler == nil then return false end
-    local ok = pcall(handler, ...)
-    return ok
-end
-
---- What this file has read of the character playing, for the suites: a copy of each
---- part's row count and stamp.
-function BBB:DashboardSessionState()
+-- What this file has read of the character playing: a copy of each part's row count and
+-- stamp (Introspect.lua publishes it).
+BBB._seams.DashboardSessionState = function()
     local s = session
     local out = { key = s.key, generation = itemsGeneration, bankOpen = bankOpen,
         mailOpen = mail.open }
@@ -2503,6 +2384,14 @@ BBB._dashboardCodec = {
 }
 
 do
+    -- The event entry point; the frame below is its only caller. Scoped to this block,
+    -- so it costs the main chunk no local.
+    local function onEvent(event, ...)
+        local handler = handlers[event]
+        if handler == nil then return false end
+        local ok = pcall(handler, ...)
+        return ok
+    end
     local create = _G.CreateFrame
     if type(create) == "function" then
         local ok, frame = pcall(create, "Frame")
@@ -2510,10 +2399,9 @@ do
             for _, event in ipairs(EVENTS) do pcall(frame.RegisterEvent, frame, event) end
             if type(frame.SetScript) == "function" then
                 pcall(frame.SetScript, frame, "OnEvent", function(_, event, ...)
-                    BBB:DashboardOnEvent(event, ...)
+                    onEvent(event, ...)
                 end)
             end
-            BBB._dashboardEventFrame = frame
         end
     end
 end

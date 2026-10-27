@@ -1,115 +1,15 @@
--- UI/Shopping.lua — guided buying's surface, over two sources: the synced plan's
--- buy tasks, and the shopping lists the player builds IN GAME.
---
--- THE OWNER, 2026-09-25: "shopping lists should also be buildable in game", and the
--- in-game menus "work on there own and on the website". So the pane's rows are a
--- merged row model (`scopedTasks`): the resident plan's buy tasks, read-only, then the
--- lines of the player's own lists (ShoppingLists.lua), editable here — two rows for
--- one item where both carry it, never summed. The header above the list builds those
--- lists (the picker, New list, rename, reorder, a two-press delete, and an add box
--- that takes a drag or a shift-click; `/bbb shop add` is its chat half), and a local
--- line's editor sets its quantity and its FIXED max price, with the market line for
--- that one item — each figure through `BBB:ItemPriceQuote`, naming its source and age,
--- retracted when its window closes. A local line buys through the same four states
--- and the same Buy next, on AHBuy.lua's LOCAL lane (no plan, no task receipt; the
--- count lands on the line). Nothing here sends the player to the website.
---
--- NINE RULES DECIDE EVERY SHAPE IN THIS FILE.
---
--- 1. FOUR RENDER STATES, AND THE STATE IS ASKED, NEVER DERIVED HERE.
---    `BBB:AHBuyRenderState(taskUid, {searched=...})` (AHBuy.lua) is the single
---    answer to "which of spec 04 section 9.6's four states is this task in", and
---    this file consumes it. A second ladder here would be a second definition of
---    `unconfirmed`, which is the one state whose whole purpose is to stop a player
---    paying twice for something they may already have bought.
---
---      (a) idle        no task selected — status only, and NO value of any kind
---      (b) selected    a task, no search yet — item and quantity; a PLAN row shows no
---                      price, a local line its own max price and its market line
---      (c) active      searched — the task's own attributed numbers, and the
---                      current auction-house response backing the in-flight action
---      (d) unconfirmed an attempt whose window closed at `unknown` — the attempt's
---                      own facts, and NO directly-armed Buy affordance
---
---    State (b) is the deliberate one for a PLAN row. A quantity is identity; the
---    plan's CAP is a price carrying plan-delivered market attribution, so it waits
---    for the search the player asked for. A local line's max price is the player's
---    own figure, set on this pane, so it is shown where it is edited.
---
--- 2. EVERY VALUE REGION IS CLEARED, NOT MERELY HIDDEN. A hidden FontString keeps
---    the last string it was given, and the price fences this surface is gated by
---    walk frames rather than screens: they read a hidden region exactly as they read
---    a visible one. So each paint CLEARS every region the current state does not
---    render — money through `SetCopper(nil)`, counts through `SetNumber(nil)`, text
---    through the blank resolver — and a state that stops rendering a number takes
---    that number off the tree rather than off the screen. The action bar's context
---    line is one of those regions: `UI.ActionBar:SetContext` hides a field it is not
---    given and keeps its text, so this file clears the bar's fields itself. A mount
---    that is off screen is cleared the same way, because it is on the tree too.
---
--- 3. THE SURFACE DECIDES NOTHING. It renders what AHBuy.lua and AHSearch.lua
---    answer, and every affordance is a player press: the search, the buy, the
---    acknowledgement, the page load. No timer invokes any of them, and the Buy
---    affordance is a `UI.ConfirmButton`, so the protected call happens inside the
---    OnClick the player generated and nowhere else.
---
--- 4. THE SNAPSHOT IS DISCARDED WHEN THE VISIT ENDS. A listing table is a reading of
---    ONE auction-house response; the moment the auction house closes, that reading
---    describes nothing. `AUCTION_HOUSE_CLOSED` on this file's OWN frame drops it
---    (spec 04 section 9.2G) — an own frame rather than the addon's AceEvent
---    registry, because on the three Classic flavors `Scanner.lua` owns that event
---    through the Collectors fan-out and a second AceEvent handler would silently
---    replace the crawl's teardown.
---
--- 5. TWO MOUNTS, ONE STATE. The surface registers as a shell SECTION and as a dock
---    SURFACE, so a player reaches it from the nav rail and from the auction house —
---    and both views read one module-level selection. Two independent selections
---    would be two answers to "which task is armed", and `UI.ConfirmButton`'s own
---    `armedByTask` guard would then refuse the second view with no explanation. A
---    selection made outside a list (a Tasks jump, the other mount) is MIRRORED into
---    every list, so the highlight follows the state rather than the last click.
---
--- 6. NO BLIZZARD-OWNED FRAME IS TOUCHED. Every frame here is built under the
---    container this surface was handed. The dock decides where that container
---    lives; this file never reparents, re-anchors, shows or hides a frame it does
---    not own, and the suite walks the parent chain to say so.
---
--- 7. ONE ACTION BAR, AND A STOP STAYS ON IT UNTIL THE PLAYER MOVES. Every press
---    that spends money sits on the pane's `UI.ActionBar` (spec 2026-09-22 section
---    2.4). The confirm machinery writes the bar's state line and draws the
---    difference into its panel; this file writes only what the machinery cannot
---    know — the lane's own sentence for a stop the widget's catalog has no word for,
---    the search in flight, the attempt nobody confirmed — and it NEVER re-arms a
---    press that is waiting on the game or showing a stop. An incidental repaint (an
---    item name arriving, a bag update) is exactly what used to erase both.
---
--- 8. A PAINT NOBODY CAN SEE IS NOT PAID FOR. A mount that is off screen is marked
---    dirty and painted when it is shown; an item event for an item no row carries
---    repaints nothing; a burst of events costs one repaint. The explicit
---    `BBB:ShoppingRefresh()` stays synchronous, because every press expects its own
---    effect on screen when it returns.
---
--- 9. A PRICE IS READ FOR THE ONE ITEM THE PANE IS ABOUT, THROUGH THE QUOTE, AND IT
---    LEAVES WITH ITS WINDOW. The market line is the selected local line's item and
---    no other — never a list row, never an item the player did not put on a list —
---    read through `BBB:ItemPriceQuote` (Bridge.lua) and nothing under it
---    (tests/support/price_fence.lua's quote tier). Each figure names its source and
---    age (`UI.SourceAgeChip`, the tooltip's words); a pane showing one arms
---    `UI.ArmPriceRetraction`, so the figure is gone the moment its window closes, and
---    under the kill switch the quote answers nil and nothing is drawn. The max price a
---    press saves from it is a FIXED copper figure: the purchase gate is the number the
---    player saw, and nothing re-reads the market inside a click.
---
--- LOAD POSITION. Inside the UI block — after `UI\Window.lua`, whose section and dock
--- registries it registers into, and BEFORE `Locales\enUS.lua`, which is the block's
--- own rule: a label captured at module load is nil for the whole session and loud in
--- a test rather than frozen English on a translated client. Spec 04 section 9.1 put
--- this file after the locale table; the shipped TOC contract (test_ui_theme.lua's
--- UI-block assertion, and test_toc.lua's for the two record views) is the higher
--- authority and it puts every `UI\*.lua` inside one contiguous block. Every string
--- below resolves at CALL time either way.
+-- UI/Shopping.lua — guided buying's surface over two sources merged at the row model
+-- (`scopedTasks`): the synced plan's buy tasks, read-only, and the lines of the
+-- player's own lists (ShoppingLists.lua), built and edited here and bought on AHBuy.lua's
+-- local lane; one item on both is two rows, never summed. The render state is ASKED of
+-- `BBB:AHBuyRenderState` (idle, selected, active, unconfirmed), never derived here; every
+-- value region is CLEARED, not merely hidden; every affordance is a player press (Buy
+-- next is a UI.ConfirmButton); the snapshot dies with the visit; a price is read through
+-- `BBB:ItemPriceQuote` for the one item the pane is about, and leaves with its window.
+-- Every function that names the session state, and the price read, is here; the frames
+-- that need neither are UI/ShoppingFrames.lua's.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -118,17 +18,16 @@ local UI = BBB.UI
 -- note above; this is the shape every shipped UI file already uses.
 local label = BBB.LocaleLabel
 
-local SECTION_ID = "shopping"
+-- UI/ShoppingFrames.lua's, bound as that file loads (`bindFrames`, at the foot of this
+-- one); the paint and the line editor below call them by these names.
+local fitPress, lineRow, fitColumns, fillBand, clearDetail, paintStopOn
 
 -- ── Named quantities ────────────────────────────────────────────────────────
 
--- How many listing rows the detail pane may render at once: the chosen row plus a
--- comparison band. It is a BOUND rather than a page size, and the bound is the
--- point — spec 08 section 11.2's N-market class asks that a response carrying
--- thirty rows still renders only the rows belonging to the current validated task's
--- selection, because a surface that renders the whole response is a market table
--- however it was sourced. Fewer render where the pane is short (spec 2026-09-22
--- section 3.3's band-row rule); never more.
+-- How many listing rows the detail pane may render at once: a BOUND, not a page size.
+-- A response of thirty rows still renders only the current validated task's selection
+-- and a comparison band (spec 08 section 11.2), or the surface is a market table.
+-- Fewer where the pane is short; never more.
 UI.SHOPPING_LISTING_ROWS = 5
 
 -- The left pane's default width (spec 04 section 9.8a) and the band a player may
@@ -149,20 +48,11 @@ UI.SHOPPING_DETAIL_MIN_WIDTH = 380
 -- many the provider counts.
 UI.SHOPPING_LIST_HEIGHT = 320
 
--- The left pane's columns (spec 2026-09-22 section 3.3): the item flexes, and the
--- quantity and the status are MEASURED from the words they hold (the List's `sample`)
--- between these bounds, so a title keeps every unit the two do not need. The
--- quantity's 84 is its ceiling and the status's 72 the floor of its measurement; the
--- status may grow to its own ceiling for a language whose words are longer.
---
--- THE STATUS IS THE LAST OF THE THREE TO GO. It is the column that carries a row's
--- state ("No max price", "Bought"), and in the default 320-wide list a language whose
--- status words reach the ceiling (Spanish, Italian, Russian) left no room for it
--- beside the quantity: the whole column dropped, and with it every row's warning. So
--- the Max price column gives way first; then the item's name gives up to its own
--- floor (a cut name keeps its whole self on the row's hover, a cut status word has
--- none); then a status measured wider than SHOPPING_LIST_STATUS_KEEP narrows toward
--- it; then the quantity goes, and the status only after that.
+-- The left pane's columns (spec 2026-09-22 section 3.3): the item flexes, the quantity
+-- and the status are MEASURED from their words (the List's `sample`) between these
+-- bounds. THE STATUS IS THE LAST TO GO (it carries the row's warning): the Max price
+-- column gives way first, then the item's name to its floor, then a status measured
+-- wider than SHOPPING_LIST_STATUS_KEEP narrows toward it, then the quantity goes.
 UI.SHOPPING_LIST_QTY_WIDTH = 84
 UI.SHOPPING_LIST_QTY_MIN_WIDTH = 40
 UI.SHOPPING_LIST_STATUS_WIDTH = 72
@@ -181,12 +71,9 @@ UI.SHOPPING_LIST_STATUS_INSET = 4
 UI.SHOPPING_LIST_ROW_HEIGHT = 20
 
 -- The mode rule (spec 2026-09-22 section 3): a pane too narrow for both panes side by
--- side stacks the detail UNDER the list instead. The dock's 380-px companion is always
--- compact, and its inner width is the second number — which is also the narrowest the
--- detail pane is ever drawn, so "side by side" means the list's own floor, a gap, and
--- that width. The section's own table puts the 688-px well in the WIDE layout and the
--- 528-px one in the compact, which this threshold keeps (the section-wide "under 700"
--- would have put the default window's well in the compact one).
+-- side stacks the detail UNDER the list. The dock's companion inner width is also the
+-- narrowest the detail is ever drawn, so "side by side" is the list's floor, a gap and
+-- that width; the 688-px well stays wide and the 528-px one compact.
 UI.SHOPPING_COMPACT_WIDTH = 356
 UI.SHOPPING_WIDE_MIN_WIDTH = UI.SHOPPING_LIST_MIN_WIDTH + 8 + UI.SHOPPING_COMPACT_WIDTH
 
@@ -195,27 +82,19 @@ UI.SHOPPING_WIDE_MIN_WIDTH = UI.SHOPPING_LIST_MIN_WIDTH + 8 + UI.SHOPPING_COMPAC
 UI.SHOPPING_COMPACT_MIN_HEIGHT = 300
 UI.SHOPPING_COMPACT_LIST_ROWS = 5
 
--- THE DOCK KEEPS ONE HEIGHT FOR A WHOLE VISIT (shopping-1). It used to declare what
--- the state on screen measured, so every selection resized the companion, moved its
--- tabs and slid the list under the pointer. The compact mount now declares the
--- tallest of what it has measured this visit, seeded with the room the detail of a
--- line being bought takes (its item, quantity, max price and market lines, the
--- presses, the outcome, three listing rows and the action bar with its sentence), and
--- the list takes whatever a lighter state leaves. Held under the room the dock has
--- (own.dockRoom): the screen's, and where the minimap stands in the dock's column only
--- what is under it, so the dock never covers the minimap; a state taller than that
--- takes the squeeze ladder instead of the dock growing over it.
+-- THE DOCK KEEPS ONE HEIGHT FOR A WHOLE VISIT, so a selection never resizes the
+-- companion or slides the list under the pointer: the compact mount declares the
+-- tallest it has measured this visit, seeded with a line being bought's detail, and the
+-- list takes what a lighter state leaves. Held under the dock's room (own.dockRoom: the
+-- screen's, or what is under the minimap in the dock's column); a taller state takes
+-- the squeeze ladder instead.
 UI.SHOPPING_COMPACT_DETAIL_BUDGET = 430
 
--- ── The listing table's closed column set (GAP-7) ───────────────────────────
+-- ── The listing table's closed column set ───────────────────────────────────
 --
--- A TASK-ATTRIBUTED COLUMN CHOICE, never a market table. Every one of the seven is
--- a projection of the CURRENT auction-house response backing the in-flight action,
--- or arithmetic over that response and the current task's own compiled cap — which
--- is exactly the pair docs/workflow-plans-design.md section 4.2 permits. The set is
--- CLOSED and lives here: a token stored by a newer build, or by a hand edit, is
--- dropped on read rather than rendered, because a column nobody wrote a cell for
--- would render an empty strip the player cannot explain.
+-- Every column is a projection of the CURRENT response backing the in-flight action, or
+-- arithmetic over it and the task's own compiled cap (docs/workflow-plans-design.md
+-- section 4.2). CLOSED: a stored token this build does not know is dropped on read.
 UI.SHOPPING_COLUMNS = {
     "unitPrice", "total", "quantity", "timeLeft", "seller", "capHeadroom", "stacks",
 }
@@ -226,10 +105,9 @@ UI.SHOPPING_DEFAULT_COLUMNS = { "quantity", "unitPrice", "total" }
 
 -- ── The left list's closed status vocabulary (section 9.6a) ─────────────────
 --
--- The six tokens a NON-selected row may carry, and not one of them is a money
--- value. That is structural rather than promised: a run leaves at most one task in
--- flight, so a figure on any other row would be a live market-derived number with
--- no action to attribute it to — a market table assembled one search at a time.
+-- The six tokens a NON-selected row may carry, none a money value: a run leaves at most
+-- one task in flight, so a figure on any other row would be market data with no action
+-- to attribute it to.
 UI.SHOPPING_RUN_STATUSES = {
     "not_searched", "under_cap", "none_at_cap", "own_only", "partial_sample",
     "blocked",
@@ -267,67 +145,17 @@ local LAYOUT = {
 
 -- ── Client and shell reads, each feature-detected and pcall'd ───────────────
 
-local function call(object, method, a, b, c, d, e)
-    if type(object) ~= "table" then return false end
-    local fn = object[method]
-    if type(fn) ~= "function" then return false end
-    local ok, value = pcall(fn, object, a, b, c, d, e)
-    if not ok then return false end
-    if value == nil then return true end
-    return value
-end
+-- The task surfaces' shared scaffold (UI/Surface.lua).
+local Surface = UI.Surface
+local call, themeSpace = Surface.call, Surface.themeSpace
 
+-- Not the scaffold's: this file reads a fourth answer, the plan choke's `cause`.
 local function ask(name, a, b, c)
     local fn = BBB[name]
     if type(fn) ~= "function" then return nil end
     local ok, value, second, third, fourth = pcall(fn, BBB, a, b, c)
     if not ok then return nil end
     return value, second, third, fourth
-end
-
-local function themeRow(token, fallback)
-    local t = UI.Theme
-    if type(t) == "table" and type(t.row) == "function" then
-        local ok, value = pcall(t.row, token)
-        if ok and type(value) == "number" then return value end
-    end
-    return fallback
-end
-
-local function themeSpace(token, fallback)
-    local t = UI.Theme
-    if type(t) == "table" and type(t.space) == "function" then
-        local ok, value = pcall(t.space, token)
-        if ok and type(value) == "number" then return value end
-    end
-    return fallback
-end
-
--- The money column width every band money cell takes: MEASURED from the worst case
--- a column must hold (spec 2026-09-22 section 2.3), never a hand-typed number — the
--- 110 this file used to carry truncated a four-digit gold price.
-local function moneyWidth()
-    if type(UI.MoneyColumnWidth) == "function" then
-        local ok, width = pcall(UI.MoneyColumnWidth)
-        if ok and type(width) == "number" and width > 0 then return width end
-    end
-    return 96
-end
-
--- A region's rendered text width, or 0 for a region carrying nothing.
-local function textWidth(region)
-    if type(UI.TextWidth) ~= "function" or type(region) ~= "table" then return 0 end
-    local ok, width = pcall(UI.TextWidth, region, 0)
-    if ok and type(width) == "number" then return width end
-    return 0
-end
-
--- A frame's own width, or `fallback` where the client will not say.
-local function frameWidth(frame, fallback)
-    if type(frame) ~= "table" or type(frame.GetWidth) ~= "function" then return fallback end
-    local ok, width = pcall(frame.GetWidth, frame)
-    if ok and type(width) == "number" and width > 0 then return width end
-    return fallback
 end
 
 -- A copper figure as the coin text every money surface shows, for a SENTENCE that
@@ -346,7 +174,7 @@ local function moneyText(copper)
 end
 
 -- THE FRAME CLOCK (`GetTime`), for the few instants this file stamps and compares.
--- `UI/Widgets.lua`'s freshness belt subtracts the instant a context declares from its
+-- `UI/Confirm.lua`'s freshness belt subtracts the instant a context declares from its
 -- own `GetTime` read, so a reading stamped from `GetTimePreciseSec` — a different
 -- series on the same client — would be a subtraction across two epochs, and a client
 -- whose precise clock sits far below its frame clock would open stale for the session.
@@ -367,9 +195,8 @@ local function frameNow()
     return 0
 end
 
--- The player's own gold. Their property, not market data (section 2 invariant 4),
--- read so a funds stop can show what the purse held when the pane was read beside
--- what it holds now.
+-- The player's own gold (their property, not market data), so a funds stop can show the
+-- purse at the read beside the purse now.
 local function playerMoney()
     local get = _G.GetMoney
     if type(get) ~= "function" then return nil end
@@ -427,55 +254,6 @@ function TEXT.houseClosedTitle()
     return label("AUC_TITLE_CLOSED", "Auction house closed")
 end
 
--- The button captions, published through `UI.ShoppingCaption` below and passed to
--- the buttons as a (key, fallback) pair at build. Both spellings are needed and
--- neither is redundant: the widget's own `Refresh` resolves the pair at call time,
--- and the resolver here is the shape `test_locales.lua`'s scanner reads — a pair
--- handed to a setter as arguments is not a resolver call, so a key with only that
--- spelling would ship as an orphan nothing is proved to read.
-local CAPTION = {
-    SEARCH = function() return label("SHOP_SEARCH", "Search this item") end,
-    TRY_AGAIN = function()
-        return label("AH_BUY_TRY_AGAIN", "I checked my bags and mail — try again")
-    end,
-    RUN_START = function() return label("SHOP_RUN_START", "Run the list") end,
-    RUN_STOP = function() return label("SHOP_RUN_STOP", "Stop") end,
-    REDUCE = function()
-        return label("SHOP_REDUCE_REMAINING", "Reduce remaining to what I have")
-    end,
-    ALREADY_STOCKED = function()
-        return label("SHOP_ALREADY_STOCKED", "I already have these")
-    end,
-    ACK_OVER_DELIVERY = function()
-        return label("SHOP_ACK_OVER_DELIVERY", "Buy the whole stack anyway")
-    end,
-    ACK_CAP_STALE = function()
-        return label("SHOP_ACK_CAP_STALE", "Use this older max price anyway")
-    end,
-    -- The player's own lists: the header's presses and the line editor's.
-    NEW_LIST = function() return label("SHOP_LIST_NEW", "New list") end,
-    RENAME = function() return label("SHOP_LIST_RENAME", "Rename") end,
-    DELETE = function() return label("SHOP_LIST_DELETE", "Delete") end,
-    MOVE_UP = function() return label("SHOP_LIST_MOVE_UP", "Move up") end,
-    MOVE_DOWN = function() return label("SHOP_LIST_MOVE_DOWN", "Move down") end,
-    SAVE = function() return label("SHOP_LIST_SAVE", "Save") end,
-    CANCEL = function() return label("SHOP_LIST_CANCEL", "Cancel") end,
-    COPY = function() return label("SHOP_LIST_COPY", "Copy to my lists") end,
-    USE_MARKET = function() return label("SHOP_USE_MARKET", "Use market value") end,
-    USE_BUYOUT = function() return label("SHOP_USE_BUYOUT", "Use min buyout") end,
-    RESET_BOUGHT = function() return label("SHOP_RESET_BOUGHT", "Reset bought") end,
-    REMOVE_LINE = function() return label("SHOP_REMOVE_LINE", "Remove from list") end,
-}
-
---- The caption a button on this surface carries, or nil for an id this build does
---- not ship. nil rather than the id, for the reason `UI.ColumnLabel` gives: a
---- caption reading "SEARCHH" is a typo shipped to a player.
-function UI.ShoppingCaption(id)
-    local entry = type(id) == "string" and CAPTION[id] or nil
-    if not entry then return nil end
-    return entry()
-end
-
 -- "Load page N", the press a wrong-page stop offers (spec 2026-09-22 section 2.4).
 -- One-based, the page the player can see; the lane counts from zero.
 function TEXT.loadPage(page)
@@ -517,11 +295,10 @@ function TEXT.notSearched()
     return label("SHOP_NOT_SEARCHED", "Not searched yet.")
 end
 
--- ── The player's own lists (owner 2026-09-25, "shopping lists should also be
---    buildable in game") ─────────────────────────────────────────────────────
+-- ── The player's own lists ──────────────────────────────────────────────────
 --
--- Every sentence says what to do IN GAME. None sends the player to the website to
--- build anything, and none says the list goes anywhere: it stays on this computer.
+-- Every sentence says what to do IN GAME; none sends the player to the website or says
+-- the list goes anywhere.
 
 function TEXT.allLists() return label("SHOP_PICK_ALL_LISTS", "All lists") end
 function TEXT.syncedLists() return label("SHOP_PICK_SYNCED", "Synced lists") end
@@ -602,8 +379,7 @@ function TEXT.alsoOn(name)
     return BBB.FormatLabel("SHOP_LINE_ALSO_ON", "Also on %s", name)
 end
 
--- One other list by name and a count for the rest: every name joined ran past the
--- pane in one cut line (shopping-12). The whole set is on the line's hover
+-- One other list by name and a count for the rest; the whole set is on the line's hover
 -- (own.hoverAlsoOn).
 function TEXT.alsoOnMore(name, more)
     return BBB.FormatLabel("SHOP_LINE_ALSO_ON_MORE", "Also on %s and %d more", name, more)
@@ -666,13 +442,10 @@ function TEXT.capRefusedBlock()
     return label("SHOP_BUY_CAP_REFUSED", "Fix the max price in the box first.")
 end
 
--- WHY BUY NEXT IS GREYED OVER A READING WITH NOTHING TO BUY, on the press's hover (and
--- the guided row's try press's). Sentences of their own: the status column's chips
--- for the same two readings ("None at max", "Partial") name a row's state in a word,
--- and a hover that answered "why is this greyed?" with "Partial" said nothing. The
--- presses take the (key, fallback) pair (paintView), which the widget resolves at
--- hover time; these resolvers are the same pair in the one shape test_locales.lua's
--- scanner reads, as the CAPTION table's are.
+-- Why Buy next is greyed over a reading with nothing to buy, on the press's hover (and
+-- the guided row's try press): sentences of their own, since the status chips' one-word
+-- forms answer nothing. Handed as a (key, fallback) pair; these resolvers are the shape
+-- test_locales reads.
 TEXT.idle = {
     noneAtMax = function()
         return label("SHOP_BUY_NONE_AT_MAX", "Nothing is listed at your max price.")
@@ -720,15 +493,6 @@ COLS.text = {
     stacks = function() return label("SHOP_COL_STACKS", "Stacks") end,
 }
 
---- The header a listing column carries, or nil for a token this build does not
---- ship. nil rather than the token, for the reason `UI.ColumnLabel` gives: a header
---- reading `capHeadroom` is a header nobody proof-read.
-function UI.ShoppingColumnLabel(token)
-    local entry = type(token) == "string" and COLS.text[token] or nil
-    if not entry then return nil end
-    return entry()
-end
-
 -- What each column is DRAWN as. The kind decides the cell's own refusal: a money
 -- cell handed nil renders the muted glyph rather than a zero somebody reads as a
 -- price, and a number cell does the same — which is what makes a column the
@@ -751,18 +515,12 @@ COLS.justify = {
 }
 
 -- Which chosen column gives way first when the band is narrower than the player's
--- choice (spec 2026-09-22 section 6: no horizontal scroll anywhere). 1 never goes:
--- the listing's own count and its two prices ARE the action the bar is about to
--- take. A dropped column is cleared as well as hidden (rule 2).
+-- choice (no horizontal scroll anywhere). 1 never goes: the listing's count and its two
+-- prices ARE the action. A dropped column is cleared as well as hidden (rule 2).
 COLS.priority = {
     unitPrice = 1, total = 1, quantity = 1,
     seller = 2, capHeadroom = 2, timeLeft = 3, stacks = 3,
 }
-
-local function columnWidth(token)
-    if COLS.kind[token] == "money" then return moneyWidth() end
-    return COLS.width[token] or 80
-end
 
 -- The client's own time-left enum, rendered as a WORD. A bare 1..4 on a money
 -- screen is a number the player has to decode. The legacy row read carries no
@@ -777,11 +535,9 @@ COLS.timeLeft = {
 
 -- ── The list's status words ─────────────────────────────────────────────────
 --
--- The run's closed set (section 9.6a) and the row states around it, each a word of
--- chip length: the column is measured from the longest of them in the player's
--- language, and "something under your cap" never fitted a list beside a title.
--- `not_searched` deliberately reuses the shipped "waiting" key rather than minting
--- a second word for one state.
+-- The run's closed set (section 9.6a) and the row states around it, each a chip-length
+-- word (the column is measured from the longest). `not_searched` reuses the shipped
+-- "waiting" key.
 COLS.status = {
     not_searched = function() return label("SHOP_STATUS_WAITING", "Waiting") end,
     under_cap = function() return label("SHOP_STATUS_UNDER_CAP", "Under max") end,
@@ -800,15 +556,10 @@ COLS.status = {
     bought = function() return label("SHOP_STATUS_BOUGHT", "Bought") end,
 }
 
--- Each word as the badge draws it: its tone (the state's glyph and hue beside the
--- word, so a status never rests on hue alone) and its key, handed to the badge so a
--- row that changes word re-resolves at once. Every key is read through the resolvers
--- above as well.
---
--- A ROW NOBODY HAS SEARCHED YET WAITS IN THE INFO TONE, the shared status vocabulary's
--- own tone for "Waiting" (UI.StatusState). The muted tone's mark is a hyphen, and
--- beside the quantity column every row of a list read "0/40 - Waiting", a dash
--- between two figures rather than a mark.
+-- Each word as the badge draws it: its tone (glyph and hue beside the word) and its key,
+-- so a row that changes word re-resolves at once. A row nobody searched yet waits in the
+-- INFO tone, the shared vocabulary's "Waiting" (the muted mark is a hyphen, which reads
+-- as a dash between two figures).
 COLS.badge = {
     not_searched = { "info", "SHOP_STATUS_WAITING", "Waiting" },
     waiting = { "info", "SHOP_STATUS_WAITING", "Waiting" },
@@ -824,13 +575,6 @@ COLS.badge = {
     skipped = { "muted", "SHOP_STATUS_SKIPPED", "Skipped" },
     bought = { "ok", "SHOP_STATUS_BOUGHT", "Bought" },
 }
-
---- The chip a run status renders as, or nil for a token outside the closed set.
-function UI.ShoppingStatusLabel(token)
-    local entry = type(token) == "string" and COLS.status[token] or nil
-    if not entry then return nil end
-    return entry()
-end
 
 -- The longest status word in the player's language, which the List measures the
 -- column from (its `sample`). Longest by characters: the List measures it in the
@@ -860,11 +604,9 @@ function TEXT.skipped()
     return label("SHOP_SKIPPED", "Skipped. A later list can bring it back.")
 end
 
--- The run's two figures, and the reason there are two. "N of M searched" is the
--- progress a player watches; the MEASURED milliseconds per task is what tells them
--- whether a two-hundred-line list is four minutes or twelve — and it is measured
--- rather than promised because the client's own query gate can only make a
--- predicted total worse.
+-- The run's two figures: "N of M searched", and the MEASURED milliseconds per task, which
+-- tells the player how long a long list takes (measured, never promised: the client's
+-- query gate can only make a prediction worse).
 function TEXT.runProgress(searched, total)
     return BBB.FormatLabel("SHOP_RUN_PROGRESS", "%d of %d searched", searched, total)
 end
@@ -893,9 +635,7 @@ function TEXT.quantity(done, wanted)
     return BBB.FormatLabel("SHOP_QTY_PROGRESS", "%d of %d", done, wanted)
 end
 
--- The same two figures in the list's Qty column, in the column's compact form ("12/40"
--- under "Qty"): the words "of" cost the column a third of its width, and the width
--- they took came out of the item's name and the status word (shopping-2).
+-- The same two figures in the list's Qty column, compact ("12/40" under "Qty").
 function TEXT.listQuantity(done, wanted)
     return BBB.FormatLabel("SHOP_LIST_QTY", "%d/%d", done, wanted)
 end
@@ -911,9 +651,8 @@ function TEXT.remaining(count)
     return BBB.FormatLabel("SHOP_REMAINING", "%d still wanted", count)
 end
 
--- The two questions an acknowledgement asks, and both name the LANE's own figures:
--- the stack it found against the remainder it exceeds, the cap's measured age
--- against the age the task declares.
+-- The two questions an acknowledgement asks, both in the LANE's own figures: the stack
+-- found against the remainder it exceeds; the cap's measured age against the task's.
 function TEXT.overDelivery(count, remaining)
     return BBB.FormatLabel("SHOP_ACK_OVER_DELIVERY_WHY",
         "this listing is %d and you still need %d; buying it takes the extra.",
@@ -925,11 +664,10 @@ function TEXT.capStale(ageText, allowedText)
         "your max price was read %s, past the %s this task allows.", ageText, allowedText)
 end
 
--- THE COMMODITY LINE, AND IT SAYS WHOSE FIGURE IT IS (A5-1, the display half).
--- Between click one and the server's answer the lane holds only our ESTIMATE of the
--- fill, summed over the cached search; the server's `COMMODITY_PRICE_UPDATED` total
--- is the QUOTE, and it is the only figure click two may pay. The two are said in
--- different words so an estimate can never read as the auction house's price.
+-- THE COMMODITY LINE SAYS WHOSE FIGURE IT IS: between click one and the server's answer
+-- the lane holds only our ESTIMATE of the fill; the server's COMMODITY_PRICE_UPDATED
+-- total is the QUOTE, the only figure click two may pay. Different words, so an estimate
+-- never reads as the auction house's price.
 function TEXT.quoteServer(quantity, total, seconds)
     local money = moneyText(total) or ""
     if seconds == nil then
@@ -975,22 +713,6 @@ local function clearLabel(region)
     return setResolver(region, BLANK)
 end
 
-local function clearMoney(region)
-    if type(region) ~= "table" or type(region.SetCopper) ~= "function" then
-        return false
-    end
-    region:SetCopper(nil)
-    return true
-end
-
-local function clearNumber(region)
-    if type(region) ~= "table" or type(region.SetNumber) ~= "function" then
-        return false
-    end
-    region:SetNumber(nil)
-    return true
-end
-
 local function clearBlock(block)
     if type(block) ~= "table" then return false end
     if type(block.Clear) == "function" then
@@ -1013,14 +735,11 @@ end
 
 -- ── The task list ───────────────────────────────────────────────────────────
 
--- The item a buy task addresses, out of its action block's `itemKey` (`i:<id>` or
--- `i:<id>:<suffix>`): the base id, and the random-suffix id where the key names one.
--- A key this build cannot parse answers nil, and a nil id renders as identity-less
--- rather than as a guess. The suffix is never dropped: a search request carries it
--- as `suffixId`, and the search refuses a variant it cannot tell apart
--- (`item_key_ambiguous`) where a search of the base id would rank, and arm, any
--- variant under the cap. The block's own `variant` rides beside it as it stands,
--- because a variant named there beside an unsuffixed key is refused the same way.
+-- The item a buy task addresses, from its action block's `itemKey` (`i:<id>` or
+-- `i:<id>:<suffix>`): the base id and any random-suffix id; nil where unparsable. The
+-- suffix is never dropped: a search carries it as `suffixId`, and refuses a variant it
+-- cannot tell apart (`item_key_ambiguous`) rather than arm any variant under the cap.
+-- The block's own `variant` rides beside it.
 local function itemIdOf(action)
     if type(action) ~= "table" or type(action.itemKey) ~= "string" then return nil end
     local id, suffix = action.itemKey:match("^i:(%d+):(%d+)$")
@@ -1028,54 +747,24 @@ local function itemIdOf(action)
     return tonumber(id), tonumber(suffix)
 end
 
--- Whether this character may see this task at all (spec 04 section 9.8's scope
--- filter, which is revalidation checks 3 and 3b applied at RENDER time). A task
--- scoped or assigned elsewhere is not presented here, because for a restock or a
--- crafting-deficit list that is the difference between buying reagents on the right
--- character and the wrong one.
---
--- FAIL CLOSED on a scope vocabulary this build does not know. The scope is read by
--- Bridge's `MatchesWorkflowScope`, the predicate the choke's gate 4 and AHBuy's
--- check 3 ask, so this list presents exactly the rows AHBuy will revalidate.
-local function inScope(task)
-    if type(task) ~= "table" or task.kind ~= "buy" then return false end
-    if ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
-        task.scopeGameVersion) ~= true then
-        return false
-    end
-    if task.assignedCharacter ~= nil then
-        local name = ask("GetPlayerName")
-        if type(name) ~= "string" or name ~= task.assignedCharacter then return false end
-    end
-    return true
-end
-
 -- ── The scoped task list, memoized per PLAN rather than per call ────────────
 --
--- `BBB:WorkflowTasks()` hands out a fresh deep copy of every resident task, and this
--- file asks four different questions of the list on every paint. Asked per call, a
--- two-hundred-task plan cost a two-hundred-record copy PER ROW, which across a
--- two-hundred-step run is two and a half million table allocations. The list is a
--- function of the RESIDENT PLAN and of this character, so it is read once per plan
--- and dropped when the plan sequence moves.
+-- `BBB:WorkflowTasks()` hands out a fresh deep copy per call, and this file asks the list
+-- four questions per paint: read once per plan and character, dropped when the plan
+-- sequence moves.
 local memo = { tasks = nil, byUid = nil, itemIds = nil }
 
--- THE VISIT'S OWN EPOCH, and the reason a REFUSAL is not memoized like an answer.
--- The plan choke hands out a buy block only while the auction house is open (its
--- gate 5), so a window opened on the Shopping section AWAY from the house is refused
--- every item id — and the memo used to keep that refusal as "this key cannot be
--- parsed" for the rest of the plan, which rendered every list row BLANK for the
--- whole session (the render harness caught it). A refusal is remembered only for the
--- visit state it was answered in; the house opening or closing moves the epoch.
+-- THE VISIT'S OWN EPOCH: the plan choke hands out a buy block only while the auction
+-- house is open (gate 5), so a refusal away from the house must not be memoized as "this
+-- key cannot be parsed". A refusal is remembered only for the visit state it was answered
+-- in; the house opening or closing moves the epoch.
 local visitEpoch = 0
 
--- THE LIST THE PLAYER IS LOOKING AT: every row (`all`), the synced plan's rows
--- (`synced`), or one of the player's own lists (`local:<id>`). Session memory, and
--- only a FILTER over the one row model: a row keeps its uid, its selection and its
--- run status whichever list is showing it.
---
--- `own` is the one namespace this file's player-list half keeps its state and its
--- helpers in: the main chunk sits near the client's 200-local ceiling.
+-- THE LIST THE PLAYER IS LOOKING AT: every row (`all`), the synced plan's (`synced`), or
+-- one of the player's lists (`local:<id>`), a session-memory FILTER over the one row
+-- model (a row keeps its uid, selection and run status whichever list shows it).
+-- `own` is the namespace the player-list half keeps its state and helpers in: the main
+-- chunk sits near the 200-local ceiling.
 local own = { filter = "all", viewCache = nil, generationSeen = nil }
 
 local function invalidateTasks()
@@ -1084,33 +773,27 @@ end
 
 -- ── The two sources, merged at the row model and never at the data layer ────
 --
--- A PLAN row is a buy task out of the resident `WORKFLOW_PLAN` (read-only here,
--- every gate of the plan choke intact). A LOCAL row is a line on one of the player's
--- own lists (ShoppingLists.lua), editable in game. The same item on both stays TWO
--- rows with two caps and two counts, never summed: summing would fold a plan's
--- receipts into the player's own progress. A local row is shaped like a task on
--- purpose — `taskUid` is its line key (`L<list>.<line>`, which can never collide with
--- a plan's 26-character uid), `revision` the line's own edit counter, `progress` its
--- bought count — so the selection, the search, the run, the four render states and
--- the buy lane's pending rows all key it the way they key a task.
+-- A PLAN row is a buy task out of `WORKFLOW_PLAN` (read-only, every gate of the plan
+-- choke intact); a LOCAL row a line of the player's own lists. One item on both stays
+-- TWO rows with two caps and counts (summing would fold a plan's receipts into the
+-- player's progress). A local row is shaped like a task: `taskUid` is its line key
+-- (`L<list>.<line>`, never a plan's 26-character uid), `revision` its edit counter,
+-- `progress` its bought count, so every path keys it as a task.
 
+-- Spec 04 section 9.8's scope filter: the one AHBuy's check 3 asks too, so the list
+-- presents exactly the rows AHBuy revalidates.
 function own.planRows()
     local out = {}
     local tasks = ask("WorkflowTasks")
     if type(tasks) ~= "table" then return out end
     for _, task in ipairs(tasks) do
-        if inScope(task) then
+        if Surface.inScope(task, "buy") then
             task.source = "plan"
             task.listKey = "synced"
             out[#out + 1] = task
         end
     end
-    table.sort(out, function(a, b)
-        if a.displayOrder ~= b.displayOrder then
-            return (a.displayOrder or 0) < (b.displayOrder or 0)
-        end
-        return tostring(a.taskUid) < tostring(b.taskUid)
-    end)
+    table.sort(out, Surface.byDisplayOrder)
     return out
 end
 
@@ -1213,10 +896,9 @@ local function taskByUid(uid)
     return memo.byUid and memo.byUid[uid] or nil
 end
 
--- The item id a task addresses, read through the plan choke ONCE per task per plan.
--- `false` is the memoized "this build cannot parse the key". A REFUSAL (the house is
--- shut, the family is off) is remembered as `{ epoch }` and asked again once the
--- visit state has moved — never kept as if it were the key's own answer.
+-- The item id a task addresses, read through the plan choke ONCE per task per plan:
+-- `false` memoizes "cannot parse"; a REFUSAL is remembered as `{ epoch }` and asked
+-- again once the visit state moves.
 local function itemIdFor(uid)
     if type(uid) ~= "string" then return nil end
     -- A line on the player's own list names its item itself: no choke to ask.
@@ -1241,10 +923,9 @@ end
 
 -- ── Module state ────────────────────────────────────────────────────────────
 --
--- One selection and one snapshot for the whole session, shared by both mounts
--- (rule 5). `snapshot` is the last COMPLETED search for the selected task and is
--- session memory only: nothing here is written to `db.global`, because an on-disk
--- per-item price table is precisely what this program may not write.
+-- One selection and one snapshot, shared by both mounts (rule 5). `snapshot` is the last
+-- COMPLETED search for the selected task, session memory only: an on-disk per-item price
+-- table is what this program may not write.
 local selected = nil
 local snapshot = nil
 local views = {}
@@ -1257,21 +938,18 @@ local views = {}
 local ack = nil
 local ackPrompt = nil
 
--- WHAT THE QUOTE LINE LAST PUT ON SCREEN, and the reason click two can exist at
--- all. `BBB:AHBuyConfirm` compares the pair it is handed with the quote the client
--- is holding and refuses `quote_changed` when they differ, so passing the RENDERED
--- figures — rather than re-reading the lane inside the click — is what makes "never
--- confirm at a price the player has not seen" a property of this surface. Only the
--- SERVER's figure is ever recorded here: an estimate is not payable.
+-- WHAT THE QUOTE LINE LAST PUT ON SCREEN: `BBB:AHBuyConfirm` refuses `quote_changed` when
+-- the pair it is handed differs from the quote the client holds, so passing the RENDERED
+-- figures (never re-reading inside the click) means no confirm at a price the player has
+-- not seen. Only the SERVER's figure is recorded: an estimate is not payable.
 local quoteShown = nil
 
 -- THE SEARCH IN FLIGHT for a task, so the bar can say "searching" while it runs.
 local searchingUid = nil
 
--- THE STOP STANDING ON THE BAR: the lane's own refusal word and its detail from the
--- last revalidation that said no, so the bar can say it in the LANE's words (a wrong
--- page names the page; a risen quote names both figures) and offer the one press
--- that clears it, for as long as the press is still in review.
+-- THE STOP STANDING ON THE BAR: the lane's refusal word and detail from the last
+-- revalidation that said no, so the bar says it in the LANE's words and offers the one
+-- press that clears it, while the press is still in review.
 local stop = nil
 
 -- A REFUSAL THE BAR KEEPS SAYING after the press that met it has settled: the lane's
@@ -1294,118 +972,17 @@ local runCacheCount = 0
 -- pause call on.
 local run = nil
 
--- How many view paints this session has run. A harness read: the refresh economy
--- (rule 8) is a property of paints, and a count is how a case says "that event
--- repainted nothing".
+-- How many view paints this session has run. The refresh economy (rule 8) is a
+-- property of paints, and a count is how a case says "that event repainted nothing".
 local paintCount = 0
 
---- The number of view paints this session has run, for the harness.
-function UI.ShoppingPaintCount() return paintCount end
+BBB._seams.ShoppingPaintCount = function() return paintCount end
 
 local function dropSnapshot()
     snapshot = nil
     -- The yes goes with the reading it answered, and so does the rendered quote.
     ack, ackPrompt, quoteShown = nil, nil, nil
 end
-
--- ── The two stored preferences ──────────────────────────────────────────────
---
--- `db.profile.shopping` lives OUTSIDE `DB_DEFAULTS` on the `db.profile.ui`
--- precedent (UI/Window.lua rule 2): AceDB's logout sweep strips every field equal to
--- the running build's default, so a default-seeded column list would be deleted on
--- the way out and read back as "never chosen". The section is created on the FIRST
--- PLAYER WRITE and never before, and every read tolerates its absence.
-
-local function profileSection()
-    if type(BBB.ProfileTable) ~= "function" then return nil end
-    local ok, section = pcall(BBB.ProfileTable, BBB, "shopping")
-    if not ok or type(section) ~= "table" then return nil end
-    return section
-end
-
--- Create-on-first-write, in ONE place, and its own pcall: `db.profile` can RAISE
--- while it is being evaluated, and this is reached from a click handler the client
--- does not wrap.
-local function profileSectionForWrite()
-    local section = profileSection()
-    if section ~= nil then return section end
-    local db = BBB.db
-    if type(db) ~= "table" then return nil end
-    local ok = pcall(function() db.profile.shopping = {} end)
-    if not ok then return nil end
-    return profileSection()
-end
-
-local COLUMN_SET = {}
-for _, token in ipairs(UI.SHOPPING_COLUMNS) do COLUMN_SET[token] = true end
-
--- VALIDATED ON READ: the stored list came off disk and the surface has to render
--- SOMETHING. Unknown tokens and duplicates are dropped, and a list that validates to
--- nothing falls back to the shipped default.
-local function validateColumns(stored)
-    local out, seen = {}, {}
-    if type(stored) ~= "table" then return nil end
-    for _, token in ipairs(stored) do
-        if type(token) == "string" and COLUMN_SET[token] and not seen[token] then
-            seen[token] = true
-            out[#out + 1] = token
-        end
-    end
-    if #out == 0 then return nil end
-    return out
-end
-
---- The listing columns this player has chosen, in their own order. A FRESH list per
---- call, so a caller cannot rewrite the stored preference through it.
-function BBB:ShoppingColumns()
-    local section = profileSection()
-    local chosen = section and validateColumns(section.columns) or nil
-    if chosen ~= nil then return chosen end
-    local out = {}
-    for index, token in ipairs(UI.SHOPPING_DEFAULT_COLUMNS) do out[index] = token end
-    return out
-end
-
---- Store the player's column choice. Returns the list that was actually stored, or
---- nil where nothing valid was offered or the profile could not be written.
-function BBB:SetShoppingColumns(tokens)
-    local valid = validateColumns(tokens)
-    if valid == nil then return nil end
-    local section = profileSectionForWrite()
-    if section == nil then return nil end
-    section.columns = valid
-    BBB:ShoppingRefresh()
-    return valid
-end
-
---- The left pane's width, clamped into section 9.8a's band on READ.
-function BBB:ShoppingListWidth()
-    local section = profileSection()
-    local stored = section and tonumber(section.listWidth) or nil
-    -- A nan compares false against every bound, so it takes the default rather
-    -- than the clamp.
-    if stored == nil or stored ~= stored then return UI.SHOPPING_LIST_WIDTH end
-    if stored < UI.SHOPPING_LIST_MIN_WIDTH then return UI.SHOPPING_LIST_MIN_WIDTH end
-    if stored > UI.SHOPPING_LIST_MAX_WIDTH then return UI.SHOPPING_LIST_MAX_WIDTH end
-    return math.floor(stored)
-end
-
---- The player's own resize, clamped before it is stored as well as on read.
-function BBB:SetShoppingListWidth(width)
-    local wanted = tonumber(width)
-    if wanted == nil or wanted ~= wanted then return nil end
-    if wanted < UI.SHOPPING_LIST_MIN_WIDTH then wanted = UI.SHOPPING_LIST_MIN_WIDTH end
-    if wanted > UI.SHOPPING_LIST_MAX_WIDTH then wanted = UI.SHOPPING_LIST_MAX_WIDTH end
-    wanted = math.floor(wanted)
-    local section = profileSectionForWrite()
-    if section == nil then return nil end
-    section.listWidth = wanted
-    BBB:ShoppingRefresh()
-    return wanted
-end
-
---- The selected task's uid, or nil.
-function BBB:ShoppingSelection() return selected end
 
 -- Declared here, defined with the views below: an edit of the selected line takes
 -- down a press standing over the old line, and a new selection one standing over
@@ -1431,10 +1008,8 @@ function BBB:ShoppingSelect(taskUid)
         selected = taskUid
         dropSnapshot()
         forgetTaskState(taskUid)
-        -- AND SO MAY NOT ITS PRESS. A review standing over the task left behind is
-        -- a press no paint of this task can clear: its stop just went, a search of
-        -- this task never touches it, and it would hold the primary slot greyed
-        -- over every row the player moves on to.
+        -- And its press: a review standing over the task left behind is one no paint of
+        -- this task can clear, and would hold the primary slot greyed.
         abandonReviews(nil, taskUid)
         -- A delete question asked about one list does not stand over a row of another:
         -- under "All lists" the header's presses act on the selected row's list, so
@@ -1456,12 +1031,10 @@ end
 
 -- ── The player's own lists: what the header's and the editor's presses do ────
 --
--- Every write goes through ShoppingLists.lua, which refuses a write past its caps
--- with a sentence and never truncates; the sentence lands on the header's message
--- line. None of these presses is economically consequential — they edit the
--- player's own words about what they want and what they would pay — so none of
--- them is a confirmation shape. The purchase is still Buy next, and a line edited
--- under an armed press STOPS it (AHBuy.lua's `list_changed`).
+-- Every write goes through ShoppingLists.lua, which refuses a write past its caps with a
+-- sentence (shown on the header's message line) and never truncates. None of these edits
+-- is a confirmation shape; the purchase is still Buy next, and a line edited under an
+-- armed press STOPS it (AHBuy.lua's `list_changed`).
 
 -- The header's message: the last add, copy or refusal, until the next press.
 function own.say(text, kind)
@@ -1616,12 +1189,9 @@ function own.blockText(block)
     return function() return label(key, block[2]) end
 end
 
--- Why a PLAN row arms nothing whatever a reading says, as the greyed press's key and
--- English plus the lane's refusal word, or nil. The same fact AHBuy.lua's ladder
--- refuses on, said before the press rather than after it: a block the server
--- compiled `blocked` renders with no Buy affordance (spec 04 section 5.4), so the
--- row is informational — its sentence, a greyed press, and no search spent on an
--- item nothing will be bought for.
+-- Why a PLAN row arms nothing whatever a reading says (the greyed press's key and
+-- English plus the lane's refusal word), or nil: a block the server compiled `blocked`
+-- renders with no Buy affordance (spec 04 section 5.4), and no search is spent on it.
 function own.planBlock(task, action)
     if type(action) ~= "table" or isLocal(task) then return nil end
     if action.blocked ~= nil then
@@ -1662,10 +1232,6 @@ function own.answer(ok, code, sentence)
     if ok == nil then own.say(sentence or code, "error") end
     return ok, code, sentence
 end
-
---- The list the pane is showing: "all", "synced" (the synced plan's buy tasks) or
---- "local:<id>" (one of the player's own lists).
-function BBB:ShoppingListFilter() return own.filter end
 
 --- Show one list. A selected row the new list does not carry is let go of.
 function BBB:ShoppingPickList(filter)
@@ -1754,8 +1320,8 @@ function BBB:ShoppingMoveList(listId, delta)
     if position < 1 then position = 1 end
     local ok, code, sentence = own.answer(BBB:ShoppingLocalMoveList(listId, position))
     if ok then
-        -- The order a move changes is the picker's, and the picker is closed while the
-        -- press is made: the header says where the list went (shopping-11).
+        -- The picker is closed while the press is made, so the header says where the
+        -- list went.
         local list, now = own.listById(listId)
         if list ~= nil and now ~= nil then
             own.say(TEXT.moved(list.name, now, #own.lists()))
@@ -1970,21 +1536,16 @@ end
 
 -- ── Drafts: what the player is typing into the editor, bound to its line ─────
 --
--- A max price or a quantity typed into the editor is a DRAFT until Enter (or leaving
--- the box) saves it, and it belongs to the line it was typed FOR — never to
--- whichever line is selected when it is saved. On the client a click on a button
--- does not take the keyboard from an edit box (only Enter, Escape, a ClearFocus or a
--- hide ends the edit), so a draft can stand while the player presses something else
--- on the pane. Hence:
+-- A typed max price or quantity is a DRAFT until Enter (or leaving the box) saves it,
+-- and it belongs to the line it was typed FOR. A click on a button does not take the
+-- keyboard from an edit box, so a draft can stand while the player presses other things:
 --   * Buy next is greyed while the selected line holds an unsaved draft, and a press
---     that races the repaint saves the draft first, so the buy lane's L1 check stops
---     and shows what moved instead of buying under the old figure;
---   * picking another line or list settles the draft onto its OWN line first (a
---     draft the box cannot read is dropped), and removing the line drops it;
+--     racing the repaint saves the draft first (AHBuy's L1 check then stops on it);
+--   * picking another line or list settles the draft onto its OWN line first (an
+--     unreadable draft is dropped), and removing the line drops it;
 --   * Escape puts the saved figure back and saves nothing.
--- Keys and boxes are session memory: the box a draft was typed in, and its line.
 
--- The quantity a typed string commits as — the stepper's own clamp — or nil.
+-- The quantity a typed string commits as (the stepper's own clamp), or nil.
 function own.clampQty(text)
     local value = tonumber(text)
     if value == nil or value ~= value then return nil end
@@ -2174,13 +1735,10 @@ function own.freeName(base)
     return nil
 end
 
--- The plan cap a copied line may carry, with the instant it was read — or nil, and
--- the line comes over with no max price for the player to set. A figure is carried
--- only where the PLAN lane itself would arm it without asking: resolved, no older
--- than the task's own `capMaxAgeSeconds` (AHBuy.lua's check 8a), and with no ceiling
--- on the whole purchase (`maxTotalCopper`), which a line of the player's own has no
--- field to hold. Copying such a figure as the player's own would hand a stale or
--- half-bounded plan figure a local line's freedom from both checks.
+-- The plan cap a copied line may carry, with its reading's instant, or nil (the line
+-- comes over with no max price). Carried only where the PLAN lane would arm it unasked:
+-- resolved, within the task's `capMaxAgeSeconds` (AHBuy.lua check 8a), and with no
+-- `maxTotalCopper` ceiling, which a local line has no field for.
 function own.carriedCap(action)
     if type(action) ~= "table" or action.maxTotalCopper ~= nil then return nil end
     local leaf = action.maxUnitCopper
@@ -2199,11 +1757,10 @@ function own.carriedCap(action)
 end
 
 --- Copy the synced plan's buy tasks into the player's own lists, one list per synced
---- list, each line's quantity what is still wanted and its max price the plan's own
---- cap where that cap is one the plan would buy under (own.carriedCap), recorded as
---- a synced figure with the time it was read. A one-way snapshot: the synced tasks are
---- untouched, and nothing goes back. The plan's items are read through the plan
---- choke, which opens only at the auction house. Answers how many lines were copied.
+--- list: each line's quantity what is still wanted, its max price the plan's cap where
+--- the plan would buy under it (own.carriedCap), recorded as a synced figure with its
+--- time. A one-way snapshot through the plan choke (open only at the auction house).
+--- Answers how many lines were copied.
 function BBB:ShoppingCopySynced()
     local groups, order = {}, {}
     local unreadable, uncapped = 0, 0
@@ -2274,17 +1831,15 @@ function BBB:ShoppingRenderState()
     return state
 end
 
---- A read-only view of the surface, for the harness, `/bbb verify` and ES-SHOP-17.
-function BBB:ShoppingState()
-    local tasks = BBB:ShoppingTasks()
+-- The surface's file-local selection and search, read in place. The render state and
+-- the task list are not here: computing them creates the buy lane's stores.
+BBB._seams.ShoppingState = function()
     local listings = 0
     if searched() and type(snapshot.result.rows) == "table" then
         listings = #snapshot.result.rows
     end
     return {
-        state = BBB:ShoppingRenderState(),
         taskUid = selected,
-        taskCount = #tasks,
         searched = searched(),
         listings = listings,
         views = #views,
@@ -2315,12 +1870,9 @@ end
 
 -- ── The cap, and where it may render ────────────────────────────────────────
 
---- The selected task's resolved cap: copper, the legend entry's name, and the
---- instant the account's own reading was taken — or nil plus the refusal word.
----
---- Read through `BBB:WorkflowActionTask`, which is the ONE door to a validated
---- action block, so a task whose block failed a gate answers a refusal word rather
---- than a number.
+--- The selected task's resolved cap: copper, the legend entry's name and the reading's
+--- instant, or nil plus the refusal word, through `BBB:WorkflowActionTask` (the one door
+--- to a validated action block).
 function BBB:ShoppingCap(taskUid)
     -- A line on the player's own list: the FIXED figure the player saved, how they
     -- set it, and when. Never a market read — the purchase gate is the number the
@@ -2345,12 +1897,9 @@ function BBB:ShoppingCap(taskUid)
     return leaf.copper, entry.name, entry.asOf
 end
 
---- The selected task's action block, or nil plus the refusal word.
----
---- The lane is POKED first: `AHBuy.lua` registers its family lazily, on the first
---- question anybody asks it, and gate 3 of the choke asks the registry — so a surface
---- that read the choke without poking the lane would be told `adapter_unsupported` on
---- a client that supports buying perfectly well.
+--- The selected task's action block, or nil plus the refusal word. The lane is POKED
+--- first: AHBuy.lua registers its family lazily, and the choke's gate 3 asks the
+--- registry.
 function BBB:ShoppingAction(taskUid)
     if type(BBB.AHBuyEnsureAdapter) == "function" then
         pcall(BBB.AHBuyEnsureAdapter, BBB)
@@ -2402,19 +1951,14 @@ function own.runRefusalText(refusal)
 end
 
 -- ── The two presses that change state ───────────────────────────────────────
+--
+-- The search press (BBB:ShoppingSearch): one targeted search for ONE task's item, never
+-- a sweep, never banked or uploaded; a new reading abandons a standing stop.
 
---- The player's "search this item" press. One targeted search for ONE task's item,
---- through the shared adapter — never a sweep, never banked, never uploaded.
---- Answers whether a search started, and on a refusal the lane's own word.
----
---- A NEW READING ABANDONS A STANDING STOP. The stop described the reading this press
---- replaces, so the Buy affordance re-arms over the new rows instead of staying in
---- review over old ones.
--- What one targeted search for a row asks, or nil and why it cannot run. A PLAN row
--- reads its item, variant and cap off the plan's validated block; a line on the
--- player's own list reads them off the line — the cap it ranks under is the
--- player's own, or none yet (the listing still ranks cheapest first, and nothing
--- arms until a cap is set).
+-- What one targeted search for a row asks, or nil and why it cannot run: a PLAN row reads
+-- its item, variant and cap off the validated block, a local line off the line (its own
+-- cap, or none yet: the listing still ranks cheapest first, and nothing arms until a cap
+-- is set).
 function own.searchFields(task)
     if isLocal(task) then
         local remaining = tonumber(task.remaining) or 0
@@ -2515,24 +2059,16 @@ end
 
 -- ── Run the list (section 9.6a) ─────────────────────────────────────────────
 --
--- THE SWEEP THAT MAKES A THREE-HUNDRED-LINE LIST WORKABLE, and the four properties
--- that keep it inside the execution-surface contract.
---
--- 1. IT ARMS NOTHING. The run issues one targeted search per task and stops there —
---    the selection, the revalidation and the click stay exactly where they were. Its
---    reading of the selected task retires what the old reading left (a review, its
---    stop, the notice) as Search this item does; the press re-arms in the paint.
--- 2. NOTHING ADVANCES IT BUT THE PREVIOUS ANSWER. The next search is issued from the
---    previous one's own completion, never from a timer.
--- 3. ONE PAUSE FOR THE WHOLE RUN. `BBB:AHBeginListRun()` gives the run its own token,
---    and the coordinator spends exactly one `PauseScanForPlayerAction` per token.
--- 4. IT ENDS WITH THE VISIT, ON AN EDGE THIS FILE OWNS. `BBB:IsAuctionHouseOpen()`
---    never turns false on the clients where `Scanner.lua` owns
---    `AUCTION_HOUSE_CLOSED`, so this file registers the event on its OWN frame and
---    that registration is the run's real end-of-visit edge.
+-- 1. IT ARMS NOTHING: one targeted search per task, and its reading of the selected task
+--    retires what the old reading left, as Search this item does.
+-- 2. NOTHING ADVANCES IT BUT THE PREVIOUS ANSWER, never a timer.
+-- 3. ONE PAUSE FOR THE WHOLE RUN: `BBB:AHBeginListRun()` gives it a token, and the
+--    coordinator spends one `PauseScanForPlayerAction` per token.
+-- 4. IT ENDS WITH THE VISIT, on AUCTION_HOUSE_CLOSED registered on this file's OWN frame
+--    (`BBB:IsAuctionHouseOpen()` never turns false where Scanner.lua owns the event).
 
--- The cache's bound is the wire's own `limits.maxTasksPerPlan`, transcribed as a
--- ceiling: the cache has to be bounded even when no plan is resident.
+-- The cache's bound is the wire's `limits.maxTasksPerPlan`, as a ceiling: the cache is
+-- bounded even with no plan resident.
 UI.SHOPPING_RUN_CACHE_MAX = 200
 
 -- The closed status vocabulary, derived from what the search adapter answered and
@@ -2587,9 +2123,9 @@ function BBB:ShoppingRunStatus(taskUid)
     return entry.status or "not_searched"
 end
 
---- A COPY of the run cache, for the harness and `/bbb verify`, so a reader cannot
---- turn a diagnostic into a write path.
-function BBB:ShoppingRunCache()
+-- A COPY of the run cache and its entry count, so a reader cannot turn a diagnostic
+-- into a write path.
+BBB._seams.ShoppingRunCache = function()
     local out, count = {}, 0
     for uid, entry in pairs(runCache) do
         out[uid] = { status = entry.status, rowsRead = entry.rowsRead,
@@ -2608,11 +2144,9 @@ local function dropRunCache()
     runCacheCount = 0
 end
 
--- Plan replacement, watched rather than heard. Nothing publishes a "the plan was
--- replaced" edge, and the run cache is keyed by task uid — so a newer plan recycling
--- a uid at a different revision would meet a status read for a search nobody ran
--- against it. Read on every refresh, the read-time shape `Bridge.currentBucket` uses.
-local planSequenceSeen = nil
+-- Plan replacement, watched on every refresh (`Bridge.currentBucket`'s read-time shape):
+-- a newer plan recycling a uid at another revision must not meet an old run status.
+local planMoved = Surface.planWatch()
 
 -- The player's own lists, watched the same way: every write to them bumps
 -- ShoppingLists.lua's session counter, and a moved counter rebuilds the rows.
@@ -2626,14 +2160,12 @@ end
 
 local function notePlanSequence()
     local movedLocal = own.noteGeneration()
-    local state = ask("WorkflowPlanState")
-    local sequence = type(state) == "table" and state.planSequence or nil
-    if sequence == planSequenceSeen then return movedLocal end
-    if planSequenceSeen ~= nil then
+    local moved, previous = planMoved()
+    if not moved then return movedLocal end
+    if previous ~= nil then
         dropRunCache()
         if run ~= nil then run.running = false end
     end
-    planSequenceSeen = sequence
     -- The memo's own invalidation: the scoped list and the item ids are functions of
     -- the resident plan (and, above, of the player's own lists).
     invalidateTasks()
@@ -2642,12 +2174,9 @@ end
 
 local runStep
 
--- A run stopped on `throttled` carries the pacer's own figure, read the moment it
--- stops — and NEVER the client gate's re-read interval: a search that meets the
--- shut gate is parked by the search adapter and never reaches a stop, so a run that
--- stops over a shut gate stopped on something else (the visit's budget, a sweep
--- holding the slot), and "1 seconds until it frees" over that would be a countdown
--- to nothing.
+-- A run stopped on `throttled` carries the pacer's own figure, read as it stops, NEVER
+-- the client gate's re-read interval: the search adapter parks a search at the shut
+-- gate, so a run that stopped stopped on something else.
 local function stopRun(reason)
     if run == nil then return false end
     run.running = false
@@ -2763,12 +2292,9 @@ local function stepOnce()
             if elapsed > 0 then run.seconds = run.seconds + elapsed end
             recordStatus(uid, ok, result, why)
             if uid == selected then
-                -- THE RUN'S READING OF THE SELECTED TASK IS A SEARCH OF IT, and it
-                -- retires what the last reading left as the search press does
-                -- (`BBB:ShoppingSearch`): a review over the old rows stands down, and
-                -- the stop and the notice that said to search again go with it. Kept,
-                -- they stood over the new reading, and once a purchase over it dropped
-                -- that reading the old stop came back over a purchase that went through.
+                -- The run's reading of the selected task is a search of it, and retires
+                -- what the last reading left (`BBB:ShoppingSearch`): the review, its stop
+                -- and the notice go.
                 abandonReviews(uid)
                 if notice ~= nil and notice.taskUid == uid then notice = nil end
                 if ok and type(result) == "table" then
@@ -2869,35 +2395,16 @@ function BBB:ShoppingRunStop()
     return stopRun("stopped")
 end
 
---- The run's own progress sentence, or nil where no run has been started.
-function BBB:ShoppingRunProgressText()
-    if run == nil then return nil end
-    return TEXT.runProgress(run.searched, run.total)
-end
-
---- The MEASURED pace, or nil before the first task completed.
-function BBB:ShoppingRunPaceText()
-    local state = BBB:ShoppingRunState()
-    if state.searched == 0 then return nil end
-    return TEXT.runPace(state.paceMillis)
-end
-
 -- ── In-client stock, and the two presses over it (section 9.8) ──────────────
 --
--- `GetItemCount(itemId, true)` is the player's own bags and bank — their property,
--- not market data. It RENDERS and it never mutates the task.
---
--- "Reduce remaining to N" writes `db.global.shopping.stockOffset`, read only by the
--- displayed remaining, and emits nothing at all. "I already have these" CLOSES the
--- task out as a SKIP rather than a completion: a completion with no purchase behind
--- it is read by the server as exact delivery.
+-- `GetItemCount(itemId, true)` is the player's own bags and bank: it RENDERS and never
+-- mutates the task. "Reduce remaining to N" writes `db.global.shopping.stockOffset`
+-- (display only, emits nothing); "I already have these" closes the task out as a SKIP,
+-- never a completion (which the server reads as exact delivery).
 
--- How many rows each press's store keeps: section 9.8 gives `stockOffset` and
--- `marks` "500 entries" each. Every task revision the player ever pressed on leaves
--- a row and nothing else removes one, so without these the saved file grew with every
--- shopping day. Held the way AHBuy.lua holds `progress` (AH_BUY_PROGRESS_MAX, whose
--- comment says why 500 is safe): the oldest write goes first, never the row just
--- written, and never a row whose task the resident plan still carries.
+-- Each press's store keeps 500 rows (section 9.8), held the way AHBuy.lua holds
+-- `progress` (AH_BUY_PROGRESS_MAX): the oldest write goes first, never the row just
+-- written, never a row whose task the resident plan still carries.
 BBB.SHOPPING_STOCK_OFFSET_MAX = BBB.SHOPPING_STOCK_OFFSET_MAX or 500
 BBB.SHOPPING_MARKS_MAX = BBB.SHOPPING_MARKS_MAX or 500
 
@@ -2918,21 +2425,18 @@ local function markKey(task)
     return tostring(task.taskUid) .. "@" .. tostring(task.revision)
 end
 
--- A row is `{ qty = <count>, at = <server time> }` in `stockOffset` and
--- `{ mark = "skipped", at = <server time> }` in `marks`. The WRITE STAMP is what makes
--- "oldest" a stored fact the bound can read, as a `progress` row carries its own.
--- Addon 0.27.0 through 0.31.0 stored the bare value — the count, the word — and
--- players' saved files still hold those rows, so every read takes both shapes and the
--- bound reads a bare row as undatable.
+-- A row is `{ qty = <count>, at = <server time> }` in `stockOffset` and `{ mark =
+-- "skipped", at = <server time> }` in `marks`; the stamp makes "oldest" readable. Older
+-- saved files hold bare values, so every read takes both shapes and a bare row is
+-- undatable.
 local function rowValue(row, field)
     if type(row) == "table" then return row[field] end
     return row
 end
 
--- A row's write stamp as an orderable number, or nil where it has none: a bare row, a
--- missing stamp, NaN, an infinity. Nil sorts OLDEST, for the reason AHBuy.lua's
--- `progressStamp` gives: NaN compares false both ways and an infinity is newest
--- forever, so either would pin its slot while a dated row was dropped in its place.
+-- A row's write stamp as an orderable number, or nil (bare, missing, NaN, infinite),
+-- which sorts OLDEST: NaN and infinity would otherwise pin their slot (AHBuy.lua's
+-- `progressStamp`).
 local function rowStamp(row)
     local at = type(row) == "table" and row.at or nil
     if type(at) ~= "number" or at ~= at or at >= math.huge or at <= -math.huge then
@@ -2956,14 +2460,10 @@ local function residentKeys()
     return keys
 end
 
--- Hold one press's store to `cap` rows, oldest write first (an undatable row before
--- every dated one, a tie broken by key so one store always loses the same rows), and
--- never `keep`, the row the caller just wrote, nor a row whose task the resident plan
--- still carries: that row is what this surface renders, and dropping it would put a
--- reduced remaining back or un-skip a task in the middle of a session. Resident rows
--- may therefore hold a store over a cap set below their count, which the plan's own
--- action-task ceiling bounds. AHBuy.lua's `pruneProgress` is the same rule over
--- `progress`, and like it a caller that cannot read the plan drops nothing.
+-- Hold one store to `cap` rows, oldest write first (undatable first, ties by key), never
+-- dropping `keep` (just written) or a row the resident plan still carries (the surface
+-- renders it), so resident rows may hold a store over a lower cap. AHBuy.lua's
+-- `pruneProgress` is the same rule; a caller that cannot read the plan drops nothing.
 local function pruneStore(rows, keep, cap)
     cap = math.max(1, math.floor(cap))
     local count = 0
@@ -3064,22 +2564,16 @@ end
 
 -- The plan stamps every receipt row needs, read the way AHPost.lua reads them.
 local function planStamps(taskUid)
-    local state = ask("WorkflowPlanState")
-    if type(state) ~= "table" or state.planSequence == nil then return nil end
+    local stamps = ask("WorkflowReceiptStamps")
+    if type(stamps) ~= "table" then return nil end
     local task = taskByUid(taskUid)
     if task == nil then return nil end
-    return {
-        planSequence = state.planSequence,
-        deviceRef = state.deviceRef,
-        taskUid = task.taskUid,
-        taskRevision = task.revision,
-    }
+    stamps.taskUid, stamps.taskRevision = task.taskUid, task.revision
+    return stamps
 end
 
---- "I already have these": the close-out press. Emits `task_skipped` and NEVER a
---- completion. THE REASON WORD IS THE SHIPPED VOCABULARY'S: `already_done` is the
---- `task_skipped` member that names the same player fact. Answers whether the skip
---- was recorded.
+--- "I already have these": the close-out press. Emits `task_skipped` with the shipped
+--- reason `already_done`, NEVER a completion. Answers whether the skip was recorded.
 function BBB:ShoppingAlreadyStocked(taskUid)
     local task = taskByUid(taskUid or selected)
     if task == nil then return false end
@@ -3157,12 +2651,9 @@ function own.attemptElsewhere()
     return nil
 end
 
---- The bar's Skip: the next task in the list's own order, selected. NAVIGATION and
---- nothing else — nothing is bought, no receipt is written, and the task walked past
---- keeps whatever state it had, because passing a task is not declining it. Answers
---- the uid now selected, or nil at the end of the list.
--- The row after the selected one in the list the player is looking at, or nil at
--- its end (or with nothing selected).
+--- The bar's Skip: NAVIGATION only (nothing bought, no receipt, the task keeps its state:
+--- passing a task is not declining it). Answers the uid now selected, or nil at the end.
+-- The row after the selected one in the list the player is looking at, or nil.
 function own.nextUid()
     local tasks = viewRows()
     for index, task in ipairs(tasks) do
@@ -3183,30 +2674,14 @@ end
 
 -- ── The left pane's provider ────────────────────────────────────────────────
 
--- Section 9.8a's columns, in its order. The item cell is the contract's icon and
--- name columns as ONE cell and takes what the other two leave (`flex`). On a narrow
--- pane the Max price column gives way first, then the quantity; the status, the one
--- that says what state a row is in, is the last to go (SHOPPING_LIST_STATUS_KEEP).
---
--- SORT IS FIXED TO `displayOrder` — every column carries `sortable = false`: the left
--- pane is a WORK QUEUE in the player's own order, not a table to rank.
---
--- THE MAX PRICE COLUMN carries the PLAYER'S OWN figure for a line of theirs — the
--- copper they typed or saved, which is theirs and not market data (owner 2026-09-25:
--- the menus work on their own, TSM-grade) — and a muted dash for a line with none. A
--- synced row's cap is a plan-compiled figure that waits for the search the player
--- asks for (state (c)), so its cell names the row's source instead: under "All lists"
--- that word is what tells a synced row from the player's own. It is the first column
--- to give way on a narrow pane; the status column, which says "No max price" for a
--- line with none, stays longest.
---
--- THE QUANTITY AND THE STATUS ARE MEASURED (shopping-2): each takes what its longest
--- value needs in the player's language and face (`sample`), between its floor and its
--- ceiling, and the title takes every unit left. A fixed 84 for "12 of 40" and a fixed
--- 72 for "nothing at your cap" cut both the titles and the words. The status is a
--- badge: its tone's glyph beside the word, so a row's state never rests on hue alone.
--- Its `minWidth` is what it keeps before another column goes: a status measured wider
--- narrows toward it, and one measured narrower never narrows at all.
+-- Section 9.8a's columns, in order: the item cell (icon and name as ONE cell) takes what
+-- the others leave. SORT IS FIXED to `displayOrder` (`sortable = false`): a work queue in
+-- the player's order. The Max price column carries the PLAYER'S OWN figure on a local
+-- line (a muted dash with none); a synced row's cap waits for the search (state (c)), so
+-- its cell names the row's source. On a narrow pane Max price gives way first, then the
+-- quantity; the status (a badge: glyph and word) goes last. The quantity and status are
+-- MEASURED (`sample`) between floor and ceiling; `minWidth` is what the status keeps
+-- before another column goes.
 local LIST_COLUMNS = {
     { key = "item", cell = "item", titleId = "ITEM", flex = true,
       minWidth = UI.SHOPPING_LIST_ITEM_MIN_WIDTH, sortable = false },
@@ -3243,8 +2718,8 @@ local function statusToken(task)
         return "selected"
     end
     if BBB:ShoppingIsSkipped(task.taskUid) then return "skipped" end
-    local run = BBB:ShoppingRunStatus(task.taskUid)
-    if COLS.badge[run] ~= nil then return run end
+    local status = BBB:ShoppingRunStatus(task.taskUid)
+    if COLS.badge[status] ~= nil then return status end
     return "waiting"
 end
 
@@ -3276,22 +2751,11 @@ function provider:indexOfId(id)
     return self.indexOf[id]
 end
 
--- THE ROW'S OWN NAME WHILE ITS ITEM CANNOT BE READ. The client's item name beats the
--- plan's title (the title is website-authored prose); but a row whose item id the
--- choke will not hand out yet — the auction house is shut — names its task by that
--- title rather than rendering BLANK, and takes the item's own name the moment the
--- house opens. The title goes to the cell AS ITS NAME: the cell's sanitized path, in
--- the name's own colour. Written over the cleared cell instead, it kept the muted
--- glyph's text.low and every such row read greyed out, like a placeholder. It goes
--- as a LABEL: a title is the plan's prose, and looked up as an item's name one that
--- read like another item gave the row that item's link and tooltip. The cell latches
--- on the name, so a rebind of the same title costs one comparison.
---
--- AND THE ICON SLOT KEEPS A MARK (auction-8). The cell hides its icon for a row it
--- cannot name by id, but the name still starts after the icon's room, so a task row
--- showed an empty slot beside its title where the player's own rows show an icon.
--- The slot draws the client's own unknown-item art, greyed in the muted tone, until
--- the item's own art takes it back in its own colours.
+-- THE ROW'S OWN NAME WHILE ITS ITEM CANNOT BE READ: with the house shut the choke hands
+-- out no item id, so a plan row names its task by its title (website prose) as the cell's
+-- sanitized NAME, as a LABEL so it is never looked up as an item, until the item's own
+-- name arrives. Its icon slot shows the client's unknown-item art, greyed muted, until
+-- the item's own art replaces it.
 UI.SHOPPING_TITLE_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 local function bindItem(cell, itemId, title)
@@ -3398,181 +2862,13 @@ local function refillProvider()
     return provider
 end
 
--- ── The difference a stop shows (spec 2026-09-22 section 2.4, item 3) ────────
-
--- The refusal words AHBuy.lua's revalidation answers, mapped onto the diff panel's
--- own closed reason set (UI/Widgets.lua). Only the ones that MEAN the same thing: a
--- word with no counterpart carries no catalog reason, and the bar's state line takes
--- the LANE's own sentence for it instead (rule 7) — `wrong_page`, the two
--- acknowledgements, a listing that turned out to be the player's own.
-DIFF.reason = {
-    plan_stale = "plan_stale",
-    not_available_here = "realm_changed",
-    listing_moved = "listing_gone",
-    cap_exceeded = "cap_exceeded",
-    insufficient_funds = "funds_short",
-    client_error = "identity_unprovable",
-    quote_changed = "quote_changed",
-    quantity_changed = "qty_changed",
-}
-
--- A moved listing is said by WHAT moved: the lane's identity field that no longer
--- matches (AHBuy.lua check 6) is the difference the player reads, so a re-priced stack
--- is a price change and a smaller one a quantity change rather than "that listing is
--- no longer there". A field with no counterpart here (the seller, the auction's own
--- id, its sale state) is the listing itself having gone. A commodity quote the rows
--- cannot explain (`quoteTotal`, handed back at click two) is the total price having
--- moved past what the rows proved: the difference drawn is that total, before and
--- after, so the stop is titled by the price rather than by a listing that went.
-DIFF.moved = {
-    buyoutCopper = "price_changed", count = "qty_changed", itemId = "item_changed",
-    quoteTotal = "price_changed",
-}
-
---- The diff panel's reason for one of the buy lane's refusal words, read with the
---- refusal's detail where the word alone does not say it, or nil where the catalog
---- ships none and the lane's own sentence is said instead.
-function UI.ShoppingDiffReason(reason, detail)
-    if type(reason) ~= "string" then return nil end
-    -- A neutral house is not another realm: the task's own scope matched, so the stop
-    -- draws no "built for another realm" diff and says the lane's own sentence instead.
-    if reason == "not_available_here" and type(detail) == "table"
-        and detail.cause == "neutral_house" then
-        return nil
-    end
-    if reason == "listing_moved" and type(detail) == "table" then
-        return DIFF.moved[detail.field] or DIFF.reason[reason]
-    end
-    return DIFF.reason[reason]
-end
-
--- AHBuy.lua's refusal `field` onto the diff panel's own field keys (the panel names
--- only its ten). A field with no counterpart is not drawn: a row the panel cannot
--- label is a row the player cannot read.
-DIFF.field = {
-    buyoutCopper = "totalPrice", total = "totalPrice", maxTotal = "totalPrice",
-    quoteTotal = "totalPrice", unit = "unitPrice",
-    count = "qty", quantity = "qty", eligible = "qty",
-    seller = "slot", saleStatus = "slot", auctionId = "slot",
-    itemId = "item",
-    money = "funds",
-    revision = "planFreshness",
-}
-
--- How a drawn field renders where the lane's value is not the panel's default kind.
-DIFF.kind = { revision = "count" }
-
--- The two identity fields whose values mean nothing to a player: an auction's own id
--- and the client's sale-state code. Drawn as a pair of integers they read as numbers
--- to compare; the stop's sentence already says the listing went, so no row is drawn.
-DIFF.unshown = { auctionId = true, saleStatus = true }
-
--- Whether a funds stop is the purse having FALLEN: the purse when the pane was read
--- covered the cost (the lane's `was`) and the purse now does not. Only then is "you no
--- longer have the money for this" true, and only then is there a before and after.
-function own.fundsFell(detail, ctx)
-    local cost = type(detail) == "table" and tonumber(detail.was) or nil
-    local atRead = type(ctx) == "table" and tonumber(ctx.fundsAtRead) or nil
-    return cost ~= nil and atRead ~= nil and atRead >= cost
-end
-
---- The panel field one of the lane's refusal fields is drawn as, or nil.
-function UI.ShoppingDiffField(field)
-    if type(field) ~= "string" then return nil end
-    return DIFF.field[field]
-end
-
--- The fields one stop draws, or nil for a stop with nothing to compare. EVERY PAIR
--- IS A BEFORE AND AN AFTER OF ONE QUANTITY:
---
---   * a moved listing or a recompiled task — the lane's own field, the value the
---     pane was showing against the value the client or the plan now holds;
---   * a price the server moved (`quote_changed`) — the figure agreed or shown, and
---     the server's;
---   * short funds — the purse when the pane was READ (`ctx.fundsAtRead`) against the
---     purse now, and only where the purse at the read covered the cost: that is the
---     one funds stop that is a change. A purse that never held the cost has no before
---     and after; the stop says the cost against the purse in words instead
---     (`own.fundsFell`), and the cost stays on the bar's context line;
---   * a cap breach — the most the cap allows for this fill against what it costs.
-local function diffFields(reason, detail, ctx)
-    if type(detail) ~= "table" then return nil end
-    if reason == "insufficient_funds" then
-        if not own.fundsFell(detail, ctx) then return nil end
-        return { { key = "funds", kind = "money",
-            was = tonumber(ctx.fundsAtRead), now = tonumber(detail.now) } }
-    end
-    if reason == "cap_exceeded" then
-        if detail.field == "quantity" or detail.field == "eligible" then
-            return { { key = "qty", kind = "count", was = detail.was, now = detail.now } }
-        end
-        if detail.field == "unit" then
-            return { { key = "unitPrice", kind = "money", was = detail.was, now = detail.now } }
-        end
-        -- The ceiling on the whole purchase is not the total's "before": the pair
-        -- read as a cap that moved. The lane's sentence names both figures instead.
-        if detail.field == "maxTotal" then return nil end
-        if detail.was ~= nil or detail.now ~= nil then
-            return { { key = "cap", kind = "money", was = detail.was, now = detail.now } }
-        end
-        return nil
-    end
-    if reason == "quote_changed" then
-        return { { key = "totalPrice", kind = "money", was = detail.was, now = detail.now } }
-    end
-    if reason == "quantity_changed" then
-        return { { key = "qty", kind = "count", was = detail.was, now = detail.now } }
-    end
-    -- A line on the player's own list, edited under the press: the figure the pane
-    -- showed against the one the line holds now.
-    if reason == "list_changed" then
-        if detail.field == "cap" then
-            return { { key = "cap", kind = "money", was = detail.was, now = detail.now } }
-        end
-        if detail.field == "qty" then
-            return { { key = "qty", kind = "count", was = detail.was, now = detail.now } }
-        end
-        return nil
-    end
-    if DIFF.unshown[detail.field] then return nil end
-    -- A slot now holding another item names both items, in the client's own words
-    -- (or "#id" while the client has not answered one): "Item 2589 -> 2592" is a
-    -- difference nobody can read.
-    if detail.field == "itemId" then
-        local was, now = tonumber(detail.was), tonumber(detail.now)
-        return { { key = "item", kind = "text",
-            was = was and own.itemName(was) or nil, now = now and own.itemName(now) or nil } }
-    end
-    local key = DIFF.field[detail.field]
-    if key == nil then return nil end
-    return { { key = key, kind = DIFF.kind[detail.field],
-        was = detail.was, now = detail.now } }
-end
-
--- The diff a lane refusal draws: its catalog reason — none for a purse that never
--- held the cost, where the lane's sentence names both figures instead — and its
--- fields.
-function own.diffFor(reason, detail, ctx)
-    local diffReason = UI.ShoppingDiffReason(reason, detail)
-    if reason == "insufficient_funds" and not own.fundsFell(detail, ctx) then
-        diffReason = nil
-    end
-    return { reason = diffReason, fields = diffFields(reason, detail, ctx) }
-end
-
 -- ── The two acknowledgements (AHBuy.lua checks 7 and 8a) ────────────────────
 --
--- Two of the lane's refusal words are QUESTIONS rather than stops: check 7's
--- `over_delivery_unconfirmed` (committed rule D24 records over-delivery, never
--- refuses and never clamps it) and check 8a's SOFT `cap_stale`. NEITHER CAN BE
--- CLEARED BY THE LANE: the request has to arrive carrying `overDeliveryAck` /
--- `capStaleAck`, and this surface is the only thing that can put them there.
---
--- THE SHAPE IS THE BOUNDARY. The acknowledgement is its own press over a rendered
--- question, it buys nothing, and the purchase is still the next press of the Buy
--- affordance — which re-runs every check over the acknowledged request. A YES
--- ANSWERS ONE LISTING: it is bound to the task, its revision and the exact row
--- table the refusal named.
+-- `over_delivery_unconfirmed` (rule D24: over-delivery is recorded, never refused or
+-- clamped) and a SOFT `cap_stale` are QUESTIONS only this surface can answer, by sending
+-- `overDeliveryAck` / `capStaleAck`. The acknowledgement is its own press, buys nothing,
+-- and the purchase is still the next Buy press re-running every check. A yes answers ONE
+-- listing: bound to the task, its revision and the exact row the refusal named.
 
 ACK.overDelivery = "over_delivery"
 ACK.capStale = "cap_stale"
@@ -3627,33 +2923,10 @@ local function withAcks(task, row, request)
     return request
 end
 
--- The question a live prompt asks, as a resolver, or nil.
-local function ackQuestion(prompt)
-    if prompt == nil then return nil end
-    if prompt.kind == ACK.overDelivery then
-        local count, remaining = prompt.count or 0, prompt.remaining or 0
-        return function() return TEXT.overDelivery(count, remaining) end
-    end
-    if prompt.kind == ACK.capStale then
-        -- Both spans in the shared age form ("2 h ago", "1 h"), never a minutes-only
-        -- count that reads "1440m ago" for a day.
-        local ageSeconds, maxSeconds = prompt.ageSeconds or 0, prompt.maxAgeSeconds or 0
-        return function()
-            local age = BBB.AgeAgoText(ageSeconds) or ""
-            local allowed = BBB.AgeSpanText(maxSeconds) or BBB.AgeAgoText(maxSeconds) or ""
-            return TEXT.capStale(age, allowed)
-        end
-    end
-    return nil
-end
-
---- The player's acknowledgement press: the explicit yes checks 7 and 8a ask for.
----
---- It BUYS NOTHING. It records a yes bound to the exact listing table and task
---- revision the refusal named; the purchase is still the next press of the Buy
---- affordance. The press that raised the question stands in review over the request
---- WITHOUT the yes, so that review is abandoned here and the affordance re-arms over
---- one that carries it. Answers whether a standing question was answered.
+--- The acknowledgement press, the explicit yes checks 7 and 8a ask for. It BUYS NOTHING:
+--- it records a yes bound to the listing table and task revision the refusal named; the
+--- review standing over the request WITHOUT it is abandoned so the affordance re-arms over
+--- one carrying it. Answers whether a standing question was answered.
 function BBB:ShoppingAcknowledgeListing()
     local prompt = ackPromptLive()
     if prompt == nil then return false end
@@ -3672,32 +2945,16 @@ end
 
 -- ── Refresh plumbing, declared before the views that call it ────────────────
 
-local refreshScheduled = false
-local runScheduledRefresh = function()
-    refreshScheduled = false
-    pcall(BBB.ShoppingRefresh, BBB)
-end
-
 -- ONE REPAINT PER FRAME for a burst (rule 8): an item event, a lane observation, a
--- press's own aftermath. Synchronous where the client publishes no timer, so a
--- client without one still repaints rather than going quiet.
-local function scheduleRefresh()
-    if refreshScheduled then return true end
-    local timer = _G.C_Timer
-    if type(timer) ~= "table" or type(timer.After) ~= "function"
-        or not pcall(timer.After, 0, runScheduledRefresh) then
-        pcall(BBB.ShoppingRefresh, BBB)
-        return true
-    end
-    refreshScheduled = true
-    return true
-end
+-- press's own aftermath.
+local scheduleRefresh = Surface.refreshScheduler(function()
+    pcall(BBB.ShoppingRefresh, BBB)
+end)
 own.scheduleRefresh = scheduleRefresh
 
--- A repaint of its OWN on the next frame, never folded into one already pending. The
--- server's quote is recorded by the lane's handler for the same event this answers,
--- and a refresh scheduled before that event may already be queued ahead of it: the
--- line would then be drawn from the moment the quote landed and read a second later.
+-- A repaint of its OWN on the next frame, never folded into one already pending: the
+-- server's quote is recorded by the lane's handler for this event, which a refresh queued
+-- earlier would run ahead of.
 local runQuoteRefresh = function() pcall(BBB.ShoppingRefresh, BBB) end
 
 local function scheduleQuoteRefresh()
@@ -3720,14 +2977,10 @@ local function eachButton(fn)
     end
 end
 
--- Take down every standing stop over `uid` (every task when nil), or over every task
--- but `keep`. The player moved past it — a new search, an answered question, a loaded
--- page, another task picked — so the press stands down and re-arms over the new facts
--- instead of staying in review over the old.
---
--- A PURCHASE STANDING AT STAGE TWO GOES WITH ITS STOP: a stop there means the quote
--- cannot be paid as it stands, so the client is handed its purchase back rather than
--- left holding one no press can finish.
+-- Take down every standing stop over `uid` (every task when nil), or over every task but
+-- `keep`: the player moved past it, so the press re-arms over the new facts. A purchase
+-- standing at stage two goes with its stop: the client is handed it back rather than left
+-- holding one no press can finish.
 abandonReviews = function(uid, keep)
     eachButton(function(_, button)
         if type(button) ~= "table" or call(button, "Phase") ~= "review" then return end
@@ -3749,13 +3002,10 @@ end
 
 -- ── The lane's own conclusion, told to the press (rule 7) ───────────────────
 --
--- A press that sent money waits on the game; the LANE decides what happened (a
--- success event, a failure event, the money delta, or nothing) and closes its own
--- observation window. The press used to learn none of that: it waited out its own
--- deadline and latched `unknown` over a purchase the client had CONFIRMED, holding
--- the task in review under "the game never said whether that went through". The
--- press is now settled from the lane's verdict, read after the lane's own handlers
--- ran, and never from a guess.
+-- A press that sent money waits on the game; the LANE decides what happened (success,
+-- failure, the money delta, or nothing) and closes its observation window, and the press
+-- is settled from the lane's verdict, read after the lane's handlers ran, never latched
+-- `unknown` over a purchase the client confirmed.
 
 local function observeSeconds()
     return math.max(0, tonumber(BBB.AH_BUY_OBSERVE_SECONDS) or 10)
@@ -3840,19 +3090,12 @@ local function beginWatch(ctx, before)
     scheduleObserve(0)
 end
 
--- What a CONFIRMED purchase does to the reading behind it, and it depends on what the
--- row addressed.
---
---   * A modern auction is addressed by an id the house keeps stable, so the one just
---     bought is gone and every other row still names its own auction: the band drops
---     that row and the next press is armed over the next listing.
---   * A legacy row is an index into a page the purchase has just re-numbered, and a
---     commodity row is the whole market for the item, which our own purchase has just
---     moved. Neither reading describes the house any more, so it is dropped and the
---     pane asks for a new search rather than arming a press over a stale one.
---
--- A NEW reading rather than an edit of the old one: the rows table is the search
--- adapter's own answer, and the adapter's last result must keep saying what it read.
+-- What a CONFIRMED purchase does to the reading behind it. A modern auction keeps a
+-- stable id, so the band drops that row and the next press arms over the next listing.
+-- A legacy row is an index into a page the purchase re-numbered, and a commodity row the
+-- market our purchase just moved, so the reading is dropped and the pane asks for a new
+-- search. A NEW reading, never an edit: the adapter's last result keeps saying what it
+-- read.
 dropBoughtRow = function(uid, row)
     if type(snapshot) ~= "table" or snapshot.taskUid ~= uid then return end
     local addressed = type(row) == "table" and row.commodity ~= true
@@ -3873,62 +3116,13 @@ end
 
 -- ── One view ────────────────────────────────────────────────────────────────
 
--- Is this view the one the player is actually looking at? Only that one arms the
--- purchase: `UI.ConfirmButton` refuses a task another live button already holds, so
--- arming the hidden mount as well would leave whichever view painted second
--- explaining a refusal the player cannot act on.
-local function viewIsVisible(view)
-    local container = view.container
-    if type(container) ~= "table" then return true end
-    if type(container.IsVisible) == "function" then
-        local ok, shown = pcall(container.IsVisible, container)
-        if ok then return shown and true or false end
-    end
-    if type(container.IsShown) == "function" then
-        local ok, shown = pcall(container.IsShown, container)
-        if ok then return shown and true or false end
-    end
-    return true
-end
+local viewIsVisible = Surface.viewIsVisible
 
--- A press sized to its own caption, between a floor and a ceiling: the caption's
--- width in this client's font (and this translation) is what a hand-typed width
--- used to guess at.
-local function fitPress(button, floor, ceiling, region)
-    if type(button) ~= "table" then return nil end
-    local width = math.floor(textWidth(region or button.caption) + 2 * LAYOUT.PRESS_PADDING + 0.5)
-    if width < floor then width = floor end
-    if ceiling ~= nil and width > ceiling then width = ceiling end
-    call(button, "SetWidth", width)
-    return width
-end
-
--- The widest of several captions one press may carry, measured on its own region.
-local function fitPressToWords(button, floor, ceiling, words)
-    if type(button) ~= "table" then return nil end
-    local widest = floor
-    for _, word in ipairs(words) do
-        if type(button.SetKey) == "function" then button:SetKey(word[1], word[2]) end
-        local width = fitPress(button, floor, ceiling)
-        if type(width) == "number" and width > widest then widest = width end
-    end
-    call(button, "SetWidth", widest)
-    return widest
-end
-
--- The purchase affordances, BUILT FROM THE MECHANISM RECORD AND REBUILT WHEN IT MOVES.
---
--- The mechanism is read once, when the control is created — so a client that refuses
--- the buy call mid-session used to leave a clickable Buy-next standing for the rest
--- of it. `onMechanismChanged` calls this again. The old controls are disarmed and
--- hidden rather than destroyed: WoW frames cannot be destroyed, and this runs at most
--- twice per FAMILY per session.
---
--- TWO CONTROLS, ONE SLOT, because the two auction-house lanes end differently. Both
--- are built into the action bar's PRIMARY slot, and the paint puts the one the armed
--- row belongs to there (`bar:SetPrimary`, which is also what ATTACHES a press to the
--- bar: a press built with the bar handed to it would keep writing the bar's state
--- line while it is not the bar's primary).
+-- The purchase affordances, BUILT FROM THE MECHANISM RECORD AND REBUILT WHEN IT MOVES
+-- (`onMechanismChanged`); old controls are disarmed and hidden, never destroyed. TWO
+-- CONTROLS, ONE SLOT, because the two lanes end differently: both are built into the
+-- bar's PRIMARY slot, and the paint puts the armed row's one there (`bar:SetPrimary`,
+-- which also ATTACHES it, so only the primary writes the bar's state line).
 local mountBuyConfirm
 
 local function outcomeFor(view)
@@ -3981,11 +3175,9 @@ mountBuyConfirm = function(view)
     -- press that clears it.
     local function revalidateBuy(ctx)
         local request = ctx and ctx.request
-        -- A DRAFT IS AN INPUT THE PRESS DEPENDS ON. A max price or quantity typed for
-        -- this line and not yet saved (a click on the press does not take the keyboard
-        -- from the box) is saved NOW, quietly — no repaint inside the click — so the
-        -- lane's L1 check finds the line moved and stops with both figures, instead of
-        -- buying under the old ones while the box shows the new. One it cannot read
+        -- A DRAFT IS AN INPUT THE PRESS DEPENDS ON: a typed figure not yet saved is
+        -- saved NOW, quietly (no repaint inside the click), so the lane's L1 check stops
+        -- on the moved line instead of buying under the old one. An unreadable draft
         -- stops the press outright.
         if type(request) == "table" and request.lane == "local" then
             own.commitDrafts(request.taskUid, true)
@@ -4015,10 +3207,9 @@ mountBuyConfirm = function(view)
             stop.ack = kind
             return false, {}
         end
-        -- A listing that moved took the reading with it: the row the press was armed
-        -- over is not on the house any more, so the pane lets go of the reading and
-        -- the next step is a new search rather than a Review that re-reads the same
-        -- moved row and stops again. The stop and its difference stay on the bar.
+        -- A listing that moved took the reading with it: the pane lets go of it and the
+        -- next step is a new search, not a Review that stops again. The stop and its
+        -- difference stay on the bar.
         local diff = own.diffFor(reason, refusal, ctx)
         stop.fundsNeverCovered = reason == "insufficient_funds"
             and not own.fundsFell(refusal, ctx)
@@ -4075,7 +3266,7 @@ mountBuyConfirm = function(view)
         onMechanismChanged = remount,
         outcome = outcome,
         -- THE GUIDED FALLBACK, DECLARED AT BUILD, because `buy` takes
-        -- player-executes on the MODERN house (UI/Widgets.lua's MECHANISM_DEFAULTS),
+        -- player-executes on the MODERN house (UI/Confirm.lua's MECHANISM_DEFAULTS),
         -- and a button built without it refuses to build at all there. The sentence
         -- is the CATALOG's generic instruction rather than a key of this file's own.
         guided = { instructionId = "GENERIC" },
@@ -4083,13 +3274,11 @@ mountBuyConfirm = function(view)
         stages = { { perform = commitBuyOnce, deadlineFn = pressDeadline } },
     })
 
-    -- THE COMMODITY LANE'S OWN AFFORDANCE, a SECOND control because the two lanes end
-    -- differently: a staged button whose first stage never sees its await event
-    -- settles `cancelled` and CANCELS the client's standing purchase, which is right
-    -- for a quote that aged out and wrong for an addressed bid — that one has to close
-    -- at `unknown` and latch. TWO CLICKS, and the client is what makes that so:
-    -- `StartCommoditiesPurchase` and `ConfirmCommoditiesPurchase` are two `#hwevent`
-    -- calls with a server round trip between them.
+    -- THE COMMODITY LANE'S OWN AFFORDANCE: a staged button whose first stage never sees
+    -- its await event settles `cancelled` and CANCELS the client's purchase, right for an
+    -- aged-out quote and wrong for an addressed bid (which must close `unknown` and
+    -- latch). Two clicks because StartCommoditiesPurchase and ConfirmCommoditiesPurchase
+    -- are two #hwevent calls with a server round trip between them.
     detail.buyCommodity = UI.ConfirmButton(slot, {
         family = "buy",
         mechanism = buyMechanism(),
@@ -4112,10 +3301,8 @@ mountBuyConfirm = function(view)
                 end,
             },
             {
-                -- Click two: pay the quote the line is showing, and NOTHING else. The
-                -- figures come off `quoteShown` — what was rendered — so a server that
-                -- re-priced under the player comes back as `quote_changed` with both
-                -- numbers instead of being paid.
+                -- Click two: pay the quote the line SHOWS (`quoteShown`), nothing else,
+                -- so a server that re-priced comes back as `quote_changed` with both.
                 perform = function(ctx)
                     local shown = quoteShown
                     -- `paintQuote` only ever records the SERVER's figure, so this is a
@@ -4151,14 +3338,11 @@ mountBuyConfirm = function(view)
                     stop = { taskUid = request.taskUid, reason = reason, detail = refusal,
                         fundsNeverCovered = reason == "insufficient_funds"
                             and not own.fundsFell(refusal, ctx) }
-                    -- A LISTING THAT MOVED TOOK THE READING WITH IT here too, as it
-                    -- does at click one (revalidateBuy): the lane has handed the
-                    -- purchase back, and the widget holds only `quote_changed`, so this
-                    -- press ends rather than standing in review. The reading goes and
-                    -- the stop keeps its difference, so the pane draws it over a greyed
-                    -- press with Search this item as the next step (paintView's state
-                    -- (b), own.paintGoneStop), instead of re-arming click one over the
-                    -- rows the lane just let go of (auction-2).
+                    -- A LISTING THAT MOVED TOOK THE READING WITH IT here too: the lane
+                    -- handed the purchase back and the widget holds only
+                    -- `quote_changed`, so this press ends; the reading goes and the stop
+                    -- keeps its difference over a greyed press (own.paintGoneStop), with
+                    -- Search this item the next step.
                     if reason == "listing_moved" then
                         stop.readingGone, stop.diff = true, diff
                         if searched() and snapshot.taskUid == request.taskUid then
@@ -4170,9 +3354,8 @@ mountBuyConfirm = function(view)
                 deadlineFn = pressDeadline,
             },
         },
-        -- The stage-1 answer. The quote it describes is recorded by AHBuy.lua's own
-        -- listener, which may not have run yet on this frame, so the repaint is
-        -- scheduled for the NEXT frame; it renders and arms nothing.
+        -- The stage-1 answer: AHBuy.lua's own listener records the quote and may not
+        -- have run yet this frame, so the repaint is on the NEXT frame; it arms nothing.
         quote = function(ctx)
             -- THE READING CLICK TWO PAYS IS THE QUOTE, NOT THE SEARCH: the freshness
             -- belt measures the server's answer, which has just arrived.
@@ -4187,132 +3370,24 @@ mountBuyConfirm = function(view)
     return detail.buy ~= nil and detail.buyCommodity ~= nil
 end
 
--- A stack child that is only a positioning box for one line of regions: its height
--- is what the layout decided it needs, and the stack measures it through that.
-local lineRowHeight = function(self) return self._shopHeight or 0 end
-
-local function lineRow(parent, height)
-    local frame = UI.Frame(parent, {})
-    if frame == nil then return nil end
-    frame._shopHeight = height
-    frame.ContentHeight = lineRowHeight
-    return frame
-end
-
-local function buildBand(detail)
-    local band = lineRow(detail, LAYOUT.BAND_HEAD_HEIGHT + LAYOUT.BAND_ROW_HEIGHT)
-    if band == nil then return nil end
-    detail.bandFrame = band
-    detail:Add(band, { measure = true })
-    detail.bandHead = {}
-    detail.band = {}
-    -- ALL SEVEN built, whatever the player has chosen: WoW frames cannot be destroyed,
-    -- so a band rebuilt on every column change would leak a full set of regions per
-    -- change. The layout places the chosen ones that fit and the paint CLEARS the
-    -- rest, which is rule 2 applied to a column the player turned off.
-    for _, token in ipairs(UI.SHOPPING_COLUMNS) do
-        local head = UI.Label(band, { font = "small", color = "text.low",
-            width = columnWidth(token), justify = COLS.justify[token] })
-        detail.bandHead[token] = head
-        band["head" .. token] = head
-    end
-    for index = 1, UI.SHOPPING_LISTING_ROWS do
-        local row = {}
-        for _, token in ipairs(UI.SHOPPING_COLUMNS) do
-            local kind = COLS.kind[token]
-            local opts = { width = columnWidth(token), justify = COLS.justify[token] }
-            local cell
-            if kind == "money" then
-                opts.mode = "table"
-                cell = UI.MoneyText(band, opts)
-            elseif kind == "number" then
-                cell = UI.Value(band, opts)
-            else
-                opts.font = "small"
-                opts.color = "text.mid"
-                cell = UI.Label(band, opts)
-            end
-            row[token] = cell
-            band["band" .. index .. token] = cell
-            -- A named handle on the pane as well, which is what the suites read.
-            detail["band" .. index .. token] = cell
-        end
-        detail.band[index] = row
-    end
-    return band
-end
-
 -- ── The line editor (a line on the player's own list) ───────────────────────
 --
--- Quantity, the max price each (the FIXED copper figure the purchase is bounded by),
--- the market line for THIS item with each figure's source and age, the two presses
--- that save a market figure as the max price, and the line's own two presses. Built
--- once per view and shown only for a local line: a plan row stays read-only here.
--- Every region hangs off the detail pane by a plain handle, so the price fences'
--- frame walks read it like every other region.
-own.MARKET_ROW_HEIGHT = 20
-
--- The editor grid's rows, by id: plain data ids the grid does not already answer to
--- (a row is published on the grid under its id, beside the stepper and the box).
-own.FIELD = { qty = "qtyField", cap = "capField", market = "market", buyout = "buyout" }
-
--- The market line's two figures, in the order they are drawn. Each is a grid of one
--- row (`grid`, its row's `id`), the row under it that holds its source and age when
--- they stand there (`ageRow`), the quote's field it shows (`field`), the chip's own
--- word for whose age to say (`figure`), and the press that saves it as the max price.
-own.FIGURES = {
-    { grid = "marketGrid", ageRow = "marketAgeRow", id = own.FIELD.market,
-      field = "market", figure = "market", press = "useMarket", label = TEXT.marketLabel },
-    { grid = "buyoutGrid", ageRow = "buyoutAgeRow", id = own.FIELD.buyout,
-      field = "buyout", press = "useBuyout", label = TEXT.buyoutLabel, gap = "xs" },
-}
-
--- The room the mark before a line under the max price box takes: the warn state's
--- glyph in its own hue, beside words in the primary text colour, so the reason is not
--- the faintest line on the pane and is never said by colour alone.
-own.HINT_GLYPH_ROOM = 16
-
--- Whether a frame takes the pointer's motion (and where the client cannot say so
--- apart, the mouse): for a row whose hover says more than the row can.
-function own.setHover(frame, on)
-    if type(frame) ~= "table" or frame._shopHover == on then return end
-    frame._shopHover = on
-    if call(frame, "SetMouseMotionEnabled", on) == false then
-        call(frame, "EnableMouse", on)
-    end
-end
-
--- A market figure's source and age on its grid's hover, for the one shape that can
--- still cut them: a pane too short to stand them under their figures keeps them
--- beside (own.squeezeEditor), and a sentence wider than the room there is cut. The
--- grid takes the pointer only while that is so (own.layoutAges).
-function own.hoverAge(grid, spec)
-    if type(UI.AttachTooltip) ~= "function" or type(grid) ~= "table" then return false end
-    -- The sentence as drawn (GetText), not the chip's own latch: the harness keeps its
-    -- shown flag in a field of the same name.
-    return (pcall(UI.AttachTooltip, grid, {
-        captionFn = spec.label,
-        bodyFn = function()
-            local text = call(grid.ageChip, "GetText")
-            return type(text) == "string" and text or nil
-        end,
-    }))
-end
+-- Quantity, the max price each (the FIXED copper figure the purchase is bounded by), the
+-- market line for THIS item with each figure's source and age, the two presses saving a
+-- market figure as the max price, and the line's two presses. Built once per view, shown
+-- only for a local line. Every region hangs off the detail pane by a plain handle, so the
+-- price fences' frame walks read it.
 
 function own.buildEditor(detail)
-    -- ONE GRID (shopping-4): label | value | source, every label in one column as wide
-    -- as the widest of the four, every value starting at one x. The flow it replaces
-    -- placed each control where its caption happened to end, so the max price box
-    -- moved between lines as a line's source came and went, and every figure under it
-    -- started somewhere else.
+    -- ONE GRID: label | value | source, every label in one column as wide as the widest,
+    -- every value at one x.
     local editRow = UI.FieldRows(detail, { density = "header" })
     detail.editRow = editRow
     detail:Add(editRow, { measure = true })
     editRow.qty = UI.Stepper(editRow, {
         min = 1, max = tonumber(BBB.SHOPPING_LOCAL_MAX_QTY) or 99999, width = 96,
-        -- A press of - or +, or a typed figure committed by Enter or by leaving the
-        -- box: saved onto the line the figure was typed FOR (else the line on the
-        -- editor), never onto whichever line is selected by then.
+        -- A press of - or +, or a typed figure committed: saved onto the line it was
+        -- typed FOR, never onto whichever line is selected by then.
         onChange = function(value)
             if own.painting then return end
             local key = own.qtyDraftKey or own.editorKey
@@ -4396,10 +3471,9 @@ function own.buildEditor(detail)
     local capField = editRow[field.cap]
     editRow.qtyLabel = editRow[field.qty] and editRow[field.qty].label
     editRow.capLabel = capField and capField.label
-    -- The amount the box read, in coins, in the max price row's source slot while a
-    -- draft is in the box. The widget's own echo stays down: it hangs off the box's
-    -- right edge at its own offset, outside the grid's slot. In the pane's one money
-    -- style, the short table form (design-4, as the cap line under it).
+    -- The amount the box read, in coins, in the max price row's source slot while a draft
+    -- is in the box (the widget's own echo hangs outside the grid's slot), in the pane's
+    -- short table money form.
     editRow.capEcho = UI.MoneyText(editRow, { mode = "table", justify = "LEFT", pad = false })
     if editRow.capEcho ~= nil and editRow.cap ~= nil then
         call(editRow.capEcho, "SetPoint", "LEFT", editRow.cap, "RIGHT", themeSpace("sm", 4), 0)
@@ -4439,23 +3513,13 @@ function own.buildEditor(detail)
     detail:Add(sourceRow, { measure = true })
     editRow.capSource = UI.Label(sourceRow, { font = "small", color = "text.low" })
 
-    -- THE MARKET LINE: the market value and the min buyout, each a one-row grid of its
-    -- own under the max price's source, whose label column the layout holds as wide as
-    -- the editor's (`own.layoutEditor`), so every value on the pane starts at one x.
-    --
-    -- EACH FIGURE'S SOURCE AND AGE (UI.SourceAgeChip, the tooltip's own words) STANDS
-    -- BESIDE THE FIGURE WHERE BOTH SENTENCES FIT THERE, ELSE UNDER IT (own.layoutAges),
-    -- on a line of its own at the value column, as the max price's source does. Beside
-    -- the figure alone it was cut wherever the sentence outgrew what the label and
-    -- money columns leave of the pane: every language at 1.4x text, Spanish at its own
-    -- width, and WoW Forever's "from your scan · last scanned 2 m 14 s ago" in
-    -- English, with no hover to read the rest. The chips are the PANE's children,
-    -- because they stand in either place and a region drawn outside its parent's box
-    -- is a layout fault; this file places them and shows them with their figure (the
-    -- kit's own chip slot is beside the figure only), and each grid keeps the handle
-    -- (`ageChip`). The row under each grid holds the room they take there. The second
-    -- figure and both of those rows follow at `xs`, the gap between two rows of one
-    -- grid, so the two figures read as one block and an age stays with its figure.
+    -- THE MARKET LINE: the market value and the min buyout, each a one-row grid whose
+    -- label column the layout holds as wide as the editor's (`own.layoutEditor`). Each
+    -- figure's source and age (UI.SourceAgeChip) stands BESIDE it where both sentences
+    -- fit, else UNDER it at the value column (own.layoutAges), so no age is cut. The chips
+    -- are the PANE's children (they stand in either place; a region outside its parent's
+    -- box is a layout fault), and each grid keeps the handle (`ageChip`). The rows follow
+    -- at `xs`, so the two figures read as one block.
     for _, spec in ipairs(own.FIGURES) do
         local grid = UI.FieldRows(detail, { density = "header" })
         detail[spec.grid] = grid
@@ -4524,288 +3588,7 @@ function own.buildEditor(detail)
         buyoutGrid, detail.buyoutAgeRow, marketRow, detail.noMarket, pressRow }
 end
 
--- The market line taken down as one: the two figures, the rows under them and the
--- ratio's row (the squeeze ladder's last rung, and a line with no figure to show).
-function own.hideMarket(detail)
-    for _, spec in ipairs(own.FIGURES) do
-        local grid = detail[spec.grid]
-        if grid ~= nil and type(grid.ShowRow) == "function" then
-            grid:ShowRow(spec.id, false)
-        end
-        setShown(grid, false)
-        setShown(grid ~= nil and grid.ageChip or nil, false)
-        setShown(detail[spec.ageRow], false)
-    end
-    setShown(detail.marketRow, false)
-end
-
--- The cap box at its declared width, or wider where its placeholder needs it: the
--- box's own chrome (its insets and its coin mark) is what it keeps beside the words.
-own.CAP_BOX_WIDTH = 104
-
-function own.fitCapBox(box, row)
-    local placeholder = box and box.placeholder
-    if placeholder == nil then return end
-    local boxWidth = frameWidth(box, own.CAP_BOX_WIDTH)
-    local chrome = boxWidth - frameWidth(placeholder, boxWidth - 8)
-    if chrome < 0 then chrome = 8 end
-    local want = math.max(own.CAP_BOX_WIDTH, math.ceil(textWidth(placeholder) + chrome))
-    if want ~= boxWidth then call(box, "SetWidth", want) end
-    -- The grid places the box at the width its row declares.
-    if type(row) == "table" and row.controlWidth ~= want then row.controlWidth = want end
-end
-
--- THE AMOUNT THE BOX READ, beside it — only while the box holds a draft that differs
--- from the line's saved figure (shopping-5). At rest the box already says the saved
--- figure, and the same amount again in coins beside it was the price said twice. While
--- it shows, the saved figure's source is cleared from the slot it shares: a source
--- named beside an amount it does not describe is the contradiction the row said after
--- a refused entry. A money cell handed no amount draws the muted dash, which beside an
--- empty box reads as a price, so no amount hides the echo outright.
-function own.echo(editRow, copper)
-    local echo = editRow and editRow.capEcho
-    if echo == nil then return end
-    local row = taskByUid(own.editorKey)
-    local saved = isLocal(row) and row.capCopper or nil
-    local drafting = own.capDraftBox ~= nil and own.capDraftBox == editRow.cap
-        and copper ~= saved
-    if drafting and copper ~= nil then
-        echo:SetCopper(copper)
-        call(echo, "Show")
-    else
-        clearMoney(echo)
-        call(echo, "Hide")
-    end
-    if drafting then
-        clearLabel(editRow.capSource)
-    else
-        own.paintCapSource(editRow, row)
-    end
-    return drafting
-end
-
--- The saved max price's source and when it was set, in the cap row's source slot.
-function own.paintCapSource(editRow, task)
-    local source = editRow and editRow.capSource
-    if source == nil then return end
-    if not isLocal(task) or task.capCopper == nil then
-        clearLabel(source)
-        return
-    end
-    local age = task.capSetAt and ask("ScanAgeText", task.capSetAt) or nil
-    local basis = task.capBasis
-    setResolver(source, function() return TEXT.localCapSource(basis, age) end)
-end
-
 -- ── The list header: the picker, the add box, and the list's own presses ────
---
--- Above the left list, in both mounts. The PICKER shows every row, the synced
--- plan's rows, or one of the player's own lists; its popup is built here and pooled
--- (WoW frames cannot be destroyed), takes the whole room the list gives up, scrolls by
--- the wheel and by its own scroll bar past that, and is parented to the pane's own
--- root so it never leaves the frame it belongs to. The ADD BOX takes an item dragged
--- onto it or shift-clicked into it (UI.ItemDropTarget); a drag onto the list itself
--- lands in the same box.
-own.PICKER_ROW_HEIGHT = 20
-own.HEADER_ROW = 24
-
-function own.buildHeader(view, root)
-    local header = UI.Frame(root, {})
-    if header == nil then return nil end
-    view.header = header
-    view.container.header = header
-
-    -- THE PICKER READS AS A DROPDOWN (shopping-11): an input's ground and edge, the
-    -- list's name, and the disclosure wedge at its right end, the shape UI.Dropdown
-    -- draws. A flat secondary fill with a word on it read as one more press. Its popup
-    -- stays this file's own: it takes the list's place and scrolls past the room,
-    -- which a player with many lists needs.
-    header.picker = UI.Button(header, {
-        kind = "flat", width = 160, height = own.HEADER_ROW,
-        onClick = function() own.togglePicker(view) end,
-    })
-    if header.picker ~= nil then
-        local picker = header.picker
-        picker.field = own.cue(picker, "bg.row", { { "TOPLEFT", picker, "TOPLEFT", 0, 0 },
-            { "BOTTOMRIGHT", picker, "BOTTOMRIGHT", 0, 0 } })
-        call(picker.field, "SetDrawLayer", "BACKGROUND", -2)
-        call(picker.field, "Show")
-        local theme = UI.Theme
-        if type(theme) == "table" and type(theme.border) == "function" then
-            pcall(theme.border, picker, "line.hard")
-        end
-        picker.chevron = own.wedge(picker, LAYOUT.PRESS_PADDING)
-        picker.word = UI.Label(picker, { font = "body", color = "text.hi" })
-        call(picker.word, "SetPoint", "LEFT", picker, "LEFT", LAYOUT.PRESS_PADDING, 0)
-        call(picker.word, "SetPoint", "RIGHT", picker, "RIGHT",
-            -(2 * LAYOUT.PRESS_PADDING + own.WEDGE_WIDTH), 0)
-    end
-    header.newList = UI.Button(header, {
-        kind = "secondary", width = 90, height = own.HEADER_ROW,
-        key = "SHOP_LIST_NEW", fallback = "New list",
-        onClick = function() own.newListPress(view) end,
-    })
-    fitPress(header.newList, 70, 160)
-
-    header.drop = UI.ItemDropTarget(header, {
-        height = own.HEADER_ROW,
-        onItem = function(itemId)
-            BBB:ShoppingAddItem(itemId, 1)
-            if header.drop ~= nil then header.drop:Clear() end
-        end,
-    })
-
-    -- The name box, for a new list and a rename, with its caption before it: an
-    -- empty field under the picker read as a second list dropdown.
-    header.nameLabel = UI.Label(header, { font = "body", color = "text.mid" })
-    setResolver(header.nameLabel, TEXT.nameLabel)
-    header.nameBox = UI.EditBox(header, {
-        height = own.HEADER_ROW, maxLetters = 48,
-        placeholderKey = "SHOP_LIST_NAME_PLACEHOLDER", placeholderFallback = "Name the list",
-        onEnter = function(text) own.commitName(text) end,
-    })
-    header.save = UI.Button(header, {
-        kind = "primary", width = 70, height = own.HEADER_ROW,
-        key = "SHOP_LIST_SAVE", fallback = "Save",
-        onClick = function() own.commitName(header.nameBox and header.nameBox:GetContents()) end,
-    })
-    fitPress(header.save, 60, 120)
-    header.cancel = UI.Button(header, {
-        kind = "ghost", width = 70, height = own.HEADER_ROW,
-        key = "SHOP_LIST_CANCEL", fallback = "Cancel",
-        onClick = function()
-            own.editing, own.confirmDelete = nil, nil
-            BBB:ShoppingRefresh()
-        end,
-    })
-    fitPress(header.cancel, 60, 120)
-
-    -- The list's own presses.
-    header.rename = UI.Button(header, {
-        kind = "ghost", width = 80, height = own.HEADER_ROW,
-        key = "SHOP_LIST_RENAME", fallback = "Rename",
-        onClick = function()
-            own.editing = { mode = "rename", listId = own.contextListId() }
-            own.confirmDelete = nil
-            BBB:ShoppingRefresh()
-            call(header.nameBox, "SetFocus")
-        end,
-    })
-    fitPress(header.rename, 60, 140)
-    -- TWO PRESSES on our own frame: the first asks, the second deletes. No
-    -- StaticPopup — that is shared Blizzard state. The asking press is a quiet one
-    -- among the list's presses; the press that deletes is the DANGER kind, beside a
-    -- quiet Cancel, so the two answers to the question never look alike (shopping-11).
-    local function deletePress()
-        local listId = own.contextListId()
-        if listId == nil then return end
-        if own.confirmDelete == listId then
-            BBB:ShoppingDeleteList(listId)
-        else
-            own.confirmDelete, own.editing = listId, nil
-            BBB:ShoppingRefresh()
-        end
-    end
-    header.delete = UI.Button(header, {
-        kind = "ghost", width = 80, height = own.HEADER_ROW,
-        key = "SHOP_LIST_DELETE", fallback = "Delete",
-        onClick = deletePress,
-    })
-    fitPress(header.delete, 60, 140)
-    header.deleteConfirm = UI.Button(header, {
-        kind = "danger", width = 80, height = own.HEADER_ROW,
-        key = "SHOP_LIST_DELETE", fallback = "Delete",
-        onClick = deletePress,
-    })
-    fitPress(header.deleteConfirm, 60, 140)
-    header.moveUp = UI.Button(header, {
-        kind = "ghost", width = 80, height = own.HEADER_ROW,
-        key = "SHOP_LIST_MOVE_UP", fallback = "Move up",
-        onClick = function() BBB:ShoppingMoveList(own.contextListId(), -1) end,
-    })
-    fitPress(header.moveUp, 60, 140)
-    header.moveDown = UI.Button(header, {
-        kind = "ghost", width = 90, height = own.HEADER_ROW,
-        key = "SHOP_LIST_MOVE_DOWN", fallback = "Move down",
-        onClick = function() BBB:ShoppingMoveList(own.contextListId(), 1) end,
-    })
-    fitPress(header.moveDown, 60, 140)
-    header.copy = UI.Button(header, {
-        kind = "secondary", width = 140, height = own.HEADER_ROW,
-        key = "SHOP_LIST_COPY", fallback = "Copy to my lists",
-        onClick = function() BBB:ShoppingCopySynced() end,
-    })
-    fitPress(header.copy, 110, 220)
-
-    -- The confirm sentence and the message line, both wrapping.
-    header.confirm = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.hi" })
-    header.message = UI.TextBlock(header, { maxLines = 2, font = "small", color = "text.mid" })
-
-    -- The picker's popup, on the pane's own root.
-    local popup = UI.Frame(root, { bg = "bg.panel", border = "line.hard", strata = "DIALOG" })
-    header.popup = popup
-    if popup ~= nil then
-        popup.rows = {}
-        call(popup, "Hide")
-        call(popup, "EnableMouseWheel", true)
-        call(popup, "SetScript", "OnMouseWheel", function(_, delta)
-            own.pickerOffset = (own.pickerOffset or 0) - (tonumber(delta) or 0)
-            own.paintPicker(view)
-        end)
-        -- More lists than the room holds: a scroll bar says so, and drags.
-        popup.scrollBar = UI.ScrollBar(popup, {
-            point = { { "TOPRIGHT", popup, "TOPRIGHT", 0, 0 },
-                { "BOTTOMRIGHT", popup, "BOTTOMRIGHT", 0, 0 } },
-            onChange = function(offset)
-                own.pickerOffset = offset
-                own.paintPicker(view)
-            end,
-        })
-    end
-    return header
-end
-
--- A flat cue on a picker row, as a TEXTURE on the row (a child frame would paint over
--- the row's own word), in a theme token, hidden until the row is the list showing.
-function own.cue(row, token, points)
-    if type(row) ~= "table" or type(row.CreateTexture) ~= "function" then return nil end
-    local ok, texture = pcall(row.CreateTexture, row, nil, "BACKGROUND")
-    if not ok or type(texture) ~= "table" then return nil end
-    for _, p in ipairs(points) do call(texture, "SetPoint", p[1], p[2], p[3], p[4], p[5]) end
-    local theme = UI.Theme
-    if type(theme) == "table" and type(theme.color) == "function" then
-        local okColor, r, g, b, a = pcall(theme.color, token)
-        if okColor and type(r) == "number" then call(texture, "SetColorTexture", r, g, b, a) end
-    end
-    call(texture, "Hide")
-    return texture
-end
-
--- The disclosure wedge a dropdown field carries at its right end: four one-unit bars
--- narrowing downward, centred on the field's middle, in text.mid. Textures rather
--- than a glyph, so no client face has to draw a triangle.
-own.WEDGE_WIDTH = 8
-
-function own.wedge(button, inset)
-    local bars, previous = {}, nil
-    for _, width in ipairs({ 8, 6, 4, 2 }) do
-        local points
-        if previous == nil then
-            points = { { "TOPRIGHT", button, "RIGHT", -inset, 2 } }
-        else
-            points = { { "TOP", previous, "BOTTOM", 0, 0 } }
-        end
-        local bar = own.cue(button, "text.mid", points)
-        if bar == nil then break end
-        call(bar, "SetDrawLayer", "ARTWORK")
-        call(bar, "SetWidth", width)
-        call(bar, "SetHeight", 1)
-        call(bar, "Show")
-        bars[#bars + 1] = bar
-        previous = bar
-    end
-    return bars
-end
 
 -- The list the header's own presses act on: the list showing, or under "All lists"
 -- the selected line's.
@@ -4819,1233 +3602,7 @@ function own.contextListId()
     return nil
 end
 
-function own.commitName(text)
-    local editing = own.editing
-    if editing == nil then return end
-    if editing.mode == "rename" and editing.listId ~= nil then
-        BBB:ShoppingRenameList(editing.listId, text)
-    else
-        BBB:ShoppingCreateList(text)
-    end
-end
-
--- One pooled popup row, built the first time the popup needs that many.
-function own.pickerRow(view, index)
-    local popup = view.header and view.header.popup
-    if popup == nil then return nil end
-    local row = popup.rows[index]
-    if row ~= nil then return row end
-    -- A row of the list, not a press: no box of its own (the accent bar and the fill
-    -- mark the list showing), the hover ground alone under the pointer.
-    row = UI.Button(popup, {
-        kind = "ghost", border = false, height = own.PICKER_ROW_HEIGHT,
-        onClick = function(self)
-            local choice = self._choice
-            own.pickerOpen = false
-            if choice ~= nil then BBB:ShoppingPickList(choice) else BBB:ShoppingRefresh() end
-        end,
-    })
-    if row == nil then return nil end
-    row.word = UI.Label(row, { font = "body", color = "text.hi" })
-    call(row.word, "SetPoint", "LEFT", row, "LEFT", LAYOUT.PRESS_PADDING, 0)
-    call(row.word, "SetPoint", "RIGHT", row, "RIGHT", -LAYOUT.PRESS_PADDING, 0)
-    -- The list showing is marked by TWO cues, never colour alone: an accent bar on
-    -- the leading edge and a fill, the nav rail's own pair.
-    row.accent = own.cue(row, "accent", { { "TOPLEFT", row, "TOPLEFT", 0, 0 },
-        { "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0 }, { "TOPRIGHT", row, "TOPLEFT", 3, 0 } })
-    row.fill = own.cue(row, "bg.active", { { "TOPLEFT", row, "TOPLEFT", 3, 0 },
-        { "BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0 } })
-    popup.rows[index] = row
-    return row
-end
-
-function own.togglePicker(view)
-    own.pickerOpen = not own.pickerOpen
-    own.pickerOffset = 0
-    own.paintPicker(view)
-end
-
--- A string that came off disk (a list's name, or a sentence carrying one), through
--- the one sanitizer, for the one place this file hands such a string to something
--- other than a widget's own untrusted setter: a tooltip's lines. FAIL CLOSED, like
--- the widgets: no sanitizer, no line.
-function own.safeText(text, bytes)
-    local echo = BBB.SafeEcho
-    if type(echo) ~= "function" or type(text) ~= "string" then return nil end
-    local ok, safe = pcall(echo, text, bytes or UI.UNTRUSTED_DEFAULT_BYTES or 480)
-    if ok and type(safe) == "string" and safe ~= "" then return safe end
-    return nil
-end
-
--- A tooltip register's colour (the kit's tip.head and tip.body tokens), or the
--- client's own tooltip colours where the theme did not load.
-function own.tipColor(token, r, g, b)
-    local theme = UI.Theme
-    if type(theme) == "table" and type(theme.color) == "function" then
-        local ok, tr, tg, tb = pcall(theme.color, token)
-        if ok and type(tr) == "number" then return tr, tg, tb end
-    end
-    return r, g, b
-end
-
--- The "also on" row's hover: the line as it is drawn, then every other list the item
--- is on, ONE TO A TOOLTIP LINE (UI.AttachTooltip draws one body line, and names
--- joined by a line break inside one line drew as a single block). The row itself
--- names one list and counts the rest, so this is where the rest are, and the row
--- takes the pointer only while there is a rest (paintIdentity): motion only where the
--- client can say so, because nothing under the row takes a click, and a row that
--- took them would be the first thing that did. Every line was sanitized when the row
--- was painted; the dismissal is this row's own, like every hover in the kit.
-function own.hoverAlsoOn(row)
-    call(row, "SetScript", "OnEnter", function(self)
-        local tip = _G.GameTooltip
-        local names = self._names
-        if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
-            or type(tip.AddLine) ~= "function" or type(names) ~= "table" or #names == 0 then
-            return
-        end
-        pcall(tip.SetOwner, tip, self, "ANCHOR_RIGHT")
-        if type(self._said) == "string" then
-            local r, g, b = own.tipColor("tip.head", 1, 0.82, 0)
-            pcall(tip.AddLine, tip, self._said, r, g, b)
-        end
-        local r, g, b = own.tipColor("tip.body", 1, 1, 1)
-        for _, name in ipairs(names) do pcall(tip.AddLine, tip, name, r, g, b) end
-        if type(tip.Show) == "function" then pcall(tip.Show, tip) end
-    end)
-    call(row, "SetScript", "OnLeave", function(self)
-        local tip = _G.GameTooltip
-        if type(tip) ~= "table" or type(tip.Hide) ~= "function" then return end
-        if type(tip.GetOwner) == "function" then
-            local ok, owner = pcall(tip.GetOwner, tip)
-            if ok and owner ~= nil and owner ~= self then return end
-        end
-        pcall(tip.Hide, tip)
-    end)
-    return true
-end
-
--- A wrapping line's height at the width it has been given: what its words fold to,
--- never more than `maxLines` of them, and nothing for a line with no words.
-function own.linesHeight(region, maxLines)
-    if type(UI.TextHeight) ~= "function" then return 0 end
-    local ok, height = pcall(UI.TextHeight, region, 0)
-    if not ok or type(height) ~= "number" or height <= 0 then return 0 end
-    local line = call(region, "GetLineHeight")
-    if type(line) ~= "number" or line <= 0 then line = LAYOUT.STRIP_LINE_HEIGHT end
-    return math.ceil(math.min(height, (maxLines or 1) * line))
-end
-
-local function buildDetail(view, root)
-    local detail = UI.Stack(root, { gap = "sm" })
-    if detail == nil then return nil end
-    view.detail = detail
-    -- The handle the CONTAINER keeps, and it is what makes the fences able to see this
-    -- pane at all: every walk in the suite follows non-underscore handles down from
-    -- the frame it was given.
-    view.container.detail = detail
-
-    -- State (a)'s sentence, as the stack's first child. How tall it stands is the
-    -- layout's to say (own.fitIdle): the stack reads this spec again on every reflow.
-    detail.state = UI.StateView(detail, { height = LAYOUT.STATE_HEIGHT })
-    detail._stateSpec = { height = LAYOUT.STATE_HEIGHT }
-    detail:Add(detail.state, detail._stateSpec)
-
-    -- The task's item, tall enough to be a target: it takes the pointer for the
-    -- item's tooltip and the shift-click that links it.
-    detail.item = UI.ItemCell(detail, { height = LAYOUT.ITEM_HEIGHT, size = LAYOUT.ITEM_ICON })
-    detail:Add(detail.item, { height = LAYOUT.ITEM_HEIGHT })
-
-    -- The list the task came from: website-authored, so one truncated line with its
-    -- whole self on the hover (spec 2026-09-22 section 2.5).
-    detail.listName = UI.TextBlock(detail, { maxLines = 1, font = "small",
-        color = "text.mid" })
-    detail:Add(detail.listName, { measure = true })
-
-    -- THE OTHER LISTS THE SAME ITEM IS ON, on a line of their own under the list's
-    -- name ("Also on Cloth and 11 more"). Joined onto the name's one truncating line,
-    -- the count was exactly the part a long list name cut off. Up to two lines, and
-    -- the row takes the pointer: its hover names every one of those lists.
-    local alsoRow = lineRow(detail, 0)
-    detail.alsoOn = alsoRow
-    if alsoRow ~= nil then
-        detail:Add(alsoRow, { measure = true })
-        alsoRow.words = UI.Label(alsoRow, { font = "small", color = "text.mid",
-            wrap = true, maxLines = 2,
-            point = { { "TOPLEFT", alsoRow, "TOPLEFT", 0, 0 },
-                { "TOPRIGHT", alsoRow, "TOPRIGHT", 0, 0 } } })
-        own.hoverAlsoOn(alsoRow)
-    end
-
-    -- The identity line: the lane's own progress, the player's own stock and the
-    -- displayed remaining. Folded onto two lines where one cannot hold all three.
-    local identity = lineRow(detail, LAYOUT.LINE_HEIGHT)
-    detail.identity = identity
-    detail:Add(identity, { measure = true })
-    identity.quantity = UI.Label(identity, { font = "body", color = "text.hi" })
-    identity.stock = UI.Label(identity, { font = "small", color = "text.mid" })
-    identity.remaining = UI.Label(identity, { font = "small", color = "text.mid",
-        justify = "RIGHT" })
-    detail.quantity, detail.stock, detail.remaining =
-        identity.quantity, identity.stock, identity.remaining
-
-    -- A local line's editor, between what the line is and what the search found.
-    local editorRegions = own.buildEditor(detail)
-
-    -- The cap line: its label, the money and the legend entry's name and age, folded
-    -- the same way.
-    local capRow = lineRow(detail, LAYOUT.LINE_HEIGHT)
-    detail.capRow = capRow
-    detail:Add(capRow, { measure = true })
-    capRow.capLabel = UI.Label(capRow, { font = "small", color = "text.mid" })
-    -- THE PANE'S FIGURES IN ITS ONE MONEY STYLE (final review design-4): the table
-    -- form the band under them draws, short (`pad = false`) as a lone figure is spelled
-    -- (spec 2026-09-22 section 9; Auctioning's echoes). The line form is the tooltip's
-    -- spaced spelling, and it drew "12s 13c" 42 units above a band of "11s00c".
-    capRow.cap = UI.MoneyText(capRow, { mode = "table", justify = "LEFT", pad = false })
-    -- The legend entry's source in the player's words and its age in the shared form
-    -- ("market value · 15 m ago"), through the one renderer of a figure's
-    -- attribution: the raw token ("dbmarket") and a minutes-only age ("1440m ago")
-    -- never reach the screen (shopping-6).
-    capRow.capSource = UI.SourceAgeChip(capRow)
-    -- The plan's ceiling on the whole purchase, on its own line under the cap each,
-    -- where the block sets one: the most a stack may cost in all, which the lane
-    -- refuses past however cheap each unit is.
-    capRow.ceilingLabel = UI.Label(capRow, { font = "small", color = "text.mid" })
-    capRow.ceiling = UI.MoneyText(capRow, { mode = "table", justify = "LEFT", pad = false })
-    detail.capLabel, detail.cap, detail.capSource =
-        capRow.capLabel, capRow.cap, capRow.capSource
-    detail.ceilingLabel, detail.ceiling = capRow.ceilingLabel, capRow.ceiling
-
-    buildBand(detail)
-
-    -- What happened to this task, or why it cannot be bought here.
-    detail.outcome = UI.TextBlock(detail, { maxLines = 2, font = "body",
-        color = "text.hi" })
-    detail:Add(detail.outcome, { measure = true })
-
-    -- The two stock presses (section 9.8). Plain buttons, deliberately: neither is an
-    -- economically consequential action — one moves a display-only number and the
-    -- other records a skip — so a confirmation shape would read as a third purchase
-    -- affordance.
-    local stockRow = lineRow(detail, LAYOUT.PRESS_HEIGHT)
-    detail.stockRow = stockRow
-    detail:Add(stockRow, { measure = true })
-    stockRow.reduce = UI.Button(stockRow, {
-        kind = "ghost", width = 200, height = LAYOUT.PRESS_HEIGHT,
-        key = "SHOP_REDUCE_REMAINING", fallback = "Reduce remaining to what I have",
-        onClick = function() BBB:ShoppingReduceRemaining() end,
-    })
-    fitPress(stockRow.reduce, 120, 260)
-    stockRow.alreadyStocked = UI.Button(stockRow, {
-        kind = "ghost", width = 160, height = LAYOUT.PRESS_HEIGHT,
-        key = "SHOP_ALREADY_STOCKED", fallback = "I already have these",
-        onClick = function() BBB:ShoppingAlreadyStocked() end,
-    })
-    fitPress(stockRow.alreadyStocked, 100, 220)
-    detail.reduce, detail.alreadyStocked = stockRow.reduce, stockRow.alreadyStocked
-
-    -- State (d)'s one press. A plain button, deliberately NOT a ConfirmButton:
-    -- nothing economic happens here, and a confirmation shape over an acknowledgement
-    -- would read as a second purchase affordance in the one state whose whole point
-    -- is that there is none. It rides its own row rather than the bar's secondary
-    -- slot, because the bar caps a secondary at 200 and "I checked my bags and mail —
-    -- try again" is the one sentence in this state the player must be able to read.
-    local tryRow = lineRow(detail, LAYOUT.PRESS_HEIGHT)
-    detail.tryRow = tryRow
-    detail:Add(tryRow, { measure = true })
-    tryRow.tryAgain = UI.Button(tryRow, {
-        kind = "secondary", width = 260, height = LAYOUT.PRESS_HEIGHT,
-        -- AHBuy.lua's own key, resolved a second time rather than re-minted.
-        key = "AH_BUY_TRY_AGAIN", fallback = "I checked my bags and mail — try again",
-        onClick = function() BBB:ShoppingAcknowledge() end,
-    })
-    fitPress(tryRow.tryAgain, 160, 356)
-    call(tryRow.tryAgain, "SetPoint", "TOPLEFT", tryRow, "TOPLEFT", 0, 0)
-    detail.tryAgain = tryRow.tryAgain
-
-    -- The standing commodity quote, in words, with its money in the sentence.
-    detail.quoteLine = UI.TextBlock(detail, { maxLines = 2, font = "small",
-        color = "text.mid" })
-    detail:Add(detail.quoteLine, { measure = true })
-
-    -- What pushes the bar to the pane's foot in the wide layout. Hidden in the compact
-    -- one, where the pane is exactly as tall as what it shows.
-    detail.spacer = UI.Frame(detail, {})
-    detail:Add(detail.spacer, { fill = true, min = 0 })
-
-    -- The action bar, the pane's last child (spec 2026-09-22 section 2.4). No Skip
-    -- handler on its difference panel: the bar's own Skip press is the one skip.
-    -- ITS CONTEXT YIELDS: the band above already draws the armed listing's count,
-    -- each and total, so in a 356-wide pane the purchase press keeps its whole word
-    -- (on the guided house the try press is the only way to buy) and the item its
-    -- whole name, and the bar's own figures are what give way.
-    --
-    -- A LINE THE BAR GROWS LATER STAYS INSIDE THE PANE. A state line that arrives
-    -- after the paint (combat, a stale reading, a stop drawn inside a click) grows the
-    -- bar; the bar says so, and the pane lays itself out again and the dock refits, so
-    -- the list gives way and the bar's words never run past the dock's foot. Never
-    -- from inside this file's own paint, which lays out and refits once at its end.
-    detail.bar = UI.ActionBar(detail, { family = "buy", contextYields = true,
-        onHeightChanged = function()
-            if own.inPaint or own.layoutView == nil then return end
-            pcall(own.layoutView, view)
-            own.refitDock()
-        end,
-    })
-    detail:Add(detail.bar, { measure = true })
-    local bar = detail.bar
-    local secondarySlot = bar and bar.slots and bar.slots.secondary or detail
-    local tertiarySlot = bar and bar.slots and bar.slots.tertiary or detail
-    local secondaryMax = UI.ACTION_BAR_SECONDARY_MAX or 200
-
-    detail.search = UI.Button(secondarySlot, {
-        kind = "secondary", width = 150,
-        key = "SHOP_SEARCH", fallback = "Search this item",
-        onClick = function() BBB:ShoppingSearch() end,
-    })
-    fitPress(detail.search, 110, secondaryMax)
-
-    -- "Load page N" (A5-4). A plain button, because a page load is a search and not a
-    -- purchase. Its word carries the page number, so it is a resolver-fed label of its
-    -- own rather than a key pair.
-    detail.loadPage = UI.Button(secondarySlot, {
-        kind = "secondary", width = 110,
-        onClick = function() BBB:ShoppingLoadPage() end,
-    })
-    if detail.loadPage ~= nil then
-        detail.loadPage.word = UI.Label(detail.loadPage, { font = "body",
-            color = "text.hi", justify = "CENTER" })
-        call(detail.loadPage.word, "SetPoint", "CENTER", detail.loadPage, "CENTER", 0, 0)
-        -- Sized once for the widest page the band can name, then CLEARED: a number
-        -- left on a hidden press is still on the tree (rule 2).
-        setResolver(detail.loadPage.word, function() return TEXT.loadPage(98) end)
-        fitPress(detail.loadPage, 100, secondaryMax, detail.loadPage.word)
-        clearLabel(detail.loadPage.word)
-    end
-
-    -- The acknowledgement press. A plain button for the reason the unconfirmed
-    -- state's is one: saying yes to a fact is not the purchase. Its caption is set
-    -- per question at paint time, so one press covers both.
-    detail.ack = UI.Button(secondarySlot, {
-        kind = "secondary", width = 200,
-        key = "SHOP_ACK_OVER_DELIVERY", fallback = "Buy the whole stack anyway",
-        onClick = function() BBB:ShoppingAcknowledgeListing() end,
-    })
-    fitPressToWords(detail.ack, 120, secondaryMax, {
-        { "SHOP_ACK_OVER_DELIVERY", "Buy the whole stack anyway" },
-        { "SHOP_ACK_CAP_STALE", "Use this older max price anyway" },
-    })
-
-    -- Skip, the one tertiary, in the shared caption vocabulary.
-    detail.skip = UI.Button(tertiarySlot, {
-        kind = "ghost", width = 70, caption = "SKIP",
-        onClick = function() BBB:ShoppingSkip() end,
-    })
-    fitPress(detail.skip, 60, UI.ACTION_BAR_TERTIARY_MAX or 200)
-
-    -- Search this item once a row is armed, on the tertiary row beside Skip: Buy
-    -- next's own numbers need row 1 then. A press of its own, because a press lives in
-    -- the slot it was built into and the secondary slot hides with nothing in it.
-    detail.searchAgain = UI.Button(tertiarySlot, {
-        kind = "secondary", width = 150,
-        key = "SHOP_SEARCH", fallback = "Search this item",
-        onClick = function() BBB:ShoppingSearch() end,
-    })
-    fitPress(detail.searchAgain, 110, UI.ACTION_BAR_TERTIARY_MAX or 200)
-
-    for _, press in ipairs({ detail.search, detail.loadPage, detail.ack, detail.skip,
-        detail.searchAgain }) do
-        call(press, "Hide")
-    end
-
-    -- Every region a paint clears and hides before it shows what its state renders,
-    -- listed once rather than built per paint.
-    detail._shopRegions = { detail.state, detail.item, detail.listName, alsoRow, identity,
-        capRow, detail.bandFrame, detail.outcome, stockRow, tryRow, detail.quoteLine,
-        detail.search, detail.loadPage, detail.ack, detail.skip, stockRow.reduce,
-        stockRow.alreadyStocked, tryRow.tryAgain, detail.searchAgain }
-    for _, region in ipairs(editorRegions) do
-        detail._shopRegions[#detail._shopRegions + 1] = region
-    end
-
-    mountBuyConfirm(view)
-    return detail
-end
-
--- The left pane's run strip: the start/stop press, the progress bar and the two
--- figures section 9.6a asks the run to report. It lives UNDER the list rather than
--- over it, so the list's own first row stays the first thing a player reads. The
--- compact mount moves the press into the header's press row (spec 2026-09-22 section
--- 3.3): a twin built on the header, the same press, so the strip under the list shows
--- only while a run has something to say.
-function own.runPress()
-    local state = BBB:ShoppingRunState()
-    if state.running then
-        BBB:ShoppingRunStop()
-        return
-    end
-    -- A run that could not start says why on the strip: the press stays offered (the
-    -- next visit, the next second, is when it can), and a press that did nothing with
-    -- nothing on screen reads as broken.
-    local started, why, retryAfter = BBB:ShoppingRunStart()
-    if not started then
-        own.runRefusal = { reason = why, retryAfter = tonumber(retryAfter) }
-        BBB:ShoppingRefresh()
-    end
-end
-
-local function buildRunStrip(view, root)
-    local strip = lineRow(root, LAYOUT.STRIP_WIDE_HEIGHT)
-    if strip == nil then return nil end
-    view.runStrip = strip
-    view.container.runStrip = strip
-
-    local presses = {}
-    for index, parent in ipairs({ strip, view.header }) do
-        local press = parent ~= nil and UI.Button(parent, {
-            kind = "secondary", width = 120, size = "lg", height = LAYOUT.PRESS_HEIGHT,
-            key = "SHOP_RUN_START", fallback = "Run the list",
-            onClick = function() own.runPress() end,
-        }) or nil
-        fitPressToWords(press, 90, 180, {
-            { "SHOP_RUN_STOP", "Stop" },
-            { "SHOP_RUN_START", "Run the list" },
-        })
-        call(press, "Hide")
-        presses[index] = press
-    end
-    strip.toggle = presses[1]
-    if view.header ~= nil then view.header.run = presses[2] end
-    strip.bar = UI.ProgressBar(strip, { width = 40, height = LAYOUT.STRIP_BAR_HEIGHT })
-    strip.progress = UI.TextBlock(strip, { maxLines = 2, font = "small",
-        color = "text.mid" })
-    strip.pace = UI.Label(strip, { font = "small", color = "text.low", justify = "RIGHT" })
-    return strip
-end
--- The section title row, the window mount's only (the dock's tab names the surface
--- already): the section's own name and how much of the list has been searched. The
--- name is the TITLE step, as UI.SectionHeader draws every section's: at the head step
--- it was the size of the headings under it, and the window had two header patterns
--- (design-1). The layout holds the row to the title's own line where that is taller.
-local function buildTitleRow(view, root)
-    local row = UI.Frame(root, { height = LAYOUT.TITLE_HEIGHT })
-    if row == nil then return nil end
-    view.titleRow = row
-    view.container.titleRow = row
-    row.title = UI.Label(row, { font = "title", color = "text.hi",
-        point = { "LEFT", row, "LEFT", 0, 0 } })
-    call(row.title, "SetWordWrap", false)
-    setResolver(row.title, TEXT.title)
-    row.meta = UI.Label(row, { font = "small", color = "text.mid", justify = "RIGHT",
-        point = { { "LEFT", row.title or row, row.title and "RIGHT" or "LEFT", 12, 0 },
-            { "RIGHT", row, "RIGHT", 0, 0 } } })
-    return row
-end
-
-local function isDockHost(host)
-    return type(host) == "table" and type(host.Refit) == "function"
-end
-
--- Every size change of the pane reaches the layout, one repaint per frame.
---
--- LAID OUT IN THE HANDLER, not queued: a size change moves geometry and nothing the
--- paint decided, so it costs a layout pass and no timer. A mount off screen only
--- remembers the size and is laid out when it is next painted.
-local layoutView
-
-local function onRootSize(self, width, height)
-    self._shopW, self._shopH = tonumber(width), tonumber(height)
-    local view = self._shopView
-    if view == nil then return end
-    -- A size handed over while the mount is still being built (a host that pinned its
-    -- container first hands it during the root's own anchoring) is only RECORDED: the
-    -- panes the layout places do not exist yet, and the build's own refresh lays the
-    -- mount out at this size (safety-6).
-    if not view.built then
-        view.dirty = true
-        return
-    end
-    if viewIsVisible(view) then
-        pcall(layoutView, view)
-    else
-        view.dirty = true
-    end
-end
-
--- A mount that went dirty off screen is painted when it is SHOWN (rule 8), in the show
--- itself: the player who opened the pane is looking at it this frame, and a queued
--- paint would be one blank frame and one more timer. The client dispatches OnShow down
--- to every shown descendant of a frame that shows, so the container's own handler is
--- the whole of it there. The handler also listens on the frames the HOST shows — the
--- container's parent (the dock's tab, the window's section) and, in a dock, the dock's
--- content — because a harness that dispatches OnShow only on the frame whose own flag
--- changed would otherwise open the dock onto a blank pane. Whichever fires first
--- paints; the others find the mount clean.
-local function onMountShown(view)
-    if view.dirty and viewIsVisible(view) then BBB:ShoppingRefresh() end
-end
-
-local function watchShows(view, container, host)
-    local frames = { container }
-    local parent = call(container, "GetParent")
-    if type(parent) == "table" then frames[#frames + 1] = parent end
-    if view.dock then
-        local content = call(host, "Content")
-        if type(content) == "table" then frames[#frames + 1] = content end
-    end
-    for _, frame in ipairs(frames) do
-        if type(frame.HookScript) == "function" then
-            pcall(frame.HookScript, frame, "OnShow", function() onMountShown(view) end)
-        end
-    end
-end
-
--- The list's own empty view: the shell's shared title for an empty section, with this
--- surface's own sentence and next step. Read at build, when Window.lua has published
--- the model; every row is a resolver, so the words are still resolved at paint time —
--- which is what lets one model say "no list yet" and, a press later, "this list is
--- empty".
-local function emptyListModel(view)
-    local model = {}
-    local shared = type(UI.StateModel) == "function"
-        and select(2, pcall(UI.StateModel, "empty", SECTION_ID)) or nil
-    if type(shared) == "table" then
-        for key, value in pairs(shared) do model[key] = value end
-    end
-    -- What to do IN GAME, in the two shapes an empty list takes: no list of the
-    -- player's own at all, or a list (or every list) with nothing on it yet. Never
-    -- the shell's shared next step, which sends the player to the site to build one
-    -- (owner 2026-09-25: a surface is never empty merely because no plan arrived).
-    model.becauseResolver = function()
-        if #own.lists() == 0 then return TEXT.emptyNoLists() end
-        return TEXT.emptyList()
-    end
-    model.nextResolver = function()
-        if #own.lists() == 0 then return TEXT.emptyNoListsNext() end
-        return TEXT.emptyListNext()
-    end
-    -- With no list at all, the next step is a press as well as a sentence: the same
-    -- New list the header carries, under the words that name it (shopping-7).
-    view.newListAction = {
-        captionResolver = CAPTION.NEW_LIST,
-        onClick = function() own.newListPress(view) end,
-    }
-    return model
-end
-
--- The New list press, from the header or from the empty view.
-function own.newListPress(view)
-    own.editing = { mode = "new" }
-    own.confirmDelete = nil
-    own.say(nil)
-    BBB:ShoppingRefresh()
-    call(view.header and view.header.nameBox, "SetFocus")
-end
-
--- The list's empty view as this paint shows it: centred in the section, and offering
--- New list while the player has no list of their own. Set before the list repaints,
--- which is when it reads the model.
-function own.prepareEmpty(view)
-    local model = view.emptyModel
-    if model == nil then return end
-    model.action = (#own.lists() == 0 and own.editing == nil) and view.newListAction or nil
-end
-
-local function buildView(container, host)
-    local view = { container = container, host = host, dock = isDockHost(host) }
-    -- The pane's own root, filling the container: the frame whose size the layout
-    -- reads. The size script is installed BEFORE the anchors, so the client's first
-    -- layout reaches it, and the root is the view's before either: a container already
-    -- sized hands the root its size inside the anchoring itself, and the handler
-    -- records it until the view is whole (onRootSize, `view.built`).
-    local root = UI.Frame(container, {})
-    if root == nil then return nil end
-    view.root = root
-    root._shopView = view
-    call(root, "SetScript", "OnSizeChanged", onRootSize)
-    call(root, "SetPoint", "TOPLEFT", container, "TOPLEFT", 0, 0)
-    call(root, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
-
-    if not view.dock then buildTitleRow(view, root) end
-    own.buildHeader(view, root)
-
-    -- The left column: the task list, and the run strip at its foot. Laid out by hand
-    -- rather than stacked: the list is sized through its own `SetListSize`, which is
-    -- the one resize that arms nothing, and a stack given an explicit size queues a
-    -- reflow timer on every paint a section walk makes.
-    view.emptyModel = emptyListModel(view)
-    local list = UI.List(root, {
-        width = BBB:ShoppingListWidth(), emptyState = view.emptyModel,
-        -- The OPENING pool: the list sizes its rows from its frame from the first
-        -- layout on, but a list built at zero would bind no row until then.
-        height = UI.SHOPPING_LIST_HEIGHT - LAYOUT.STRIP_WIDE_HEIGHT,
-        -- The list announces a selection by handing back ITSELF, so the ids are read
-        -- off it rather than expected as an argument. A selection this file MIRRORED
-        -- into the list is not the player's, and is not echoed back.
-        onSelectionChanged = function(announced)
-            if view.mirroring then return end
-            local uid
-            if type(announced) == "table" and type(announced.Selection) == "function" then
-                local ok, ids = pcall(announced.Selection, announced)
-                if ok and type(ids) == "table" then uid = ids[1] end
-            end
-            -- The click put the row under the pointer; nothing needs scrolling to it.
-            view.scrolledTo = uid
-            BBB:ShoppingSelect(uid)
-        end,
-    })
-    view.list = list
-    container.list = list
-    buildRunStrip(view, root)
-    buildDetail(view, root)
-
-    watchShows(view, container, host)
-    views[#views + 1] = view
-    -- Whole: a size change lays the mount out from here on.
-    view.built = true
-    return view
-end
-
--- ── The layout (spec 2026-09-22 section 3.3) ────────────────────────────────
-
--- The pane's size: what the client last said (OnSizeChanged), else what it answers
--- now, else the size the mount DECLARES — the dock's own contract, or the window's
--- default well (spec 2026-09-22 section 3: 880 x 720 less the sidebar, the bars and
--- the padding). A pane the client has not laid out yet is laid out at its declared
--- size rather than left unplaced, and the client's first size change re-lays it.
-local function declaredSize(view)
-    if view.dock then
-        if view.forcedMode == "compact" then
-            return tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.SHOPPING_COMPACT_WIDTH,
-                view.compactDeclared or view.compactNeed or UI.SHOPPING_COMPACT_MIN_HEIGHT
-        end
-        return BBB:ShoppingListWidth() + themeSpace("md", 8) + UI.SHOPPING_DETAIL_MIN_WIDTH,
-            UI.SHOPPING_LIST_HEIGHT
-    end
-    local pad = tonumber(UI.WINDOW_CONTENT_PADDING) or 12
-    return (tonumber(UI.WINDOW_DEFAULT_WIDTH) or 880)
-            - (tonumber(UI.WINDOW_SIDEBAR_WIDTH) or 168) - 2 * pad,
-        (tonumber(UI.WINDOW_DEFAULT_HEIGHT) or 720) - (tonumber(UI.WINDOW_TITLE_BAR_HEIGHT) or 28)
-            - (tonumber(UI.WINDOW_STATUS_BAR_HEIGHT) or 22) - 2 * pad
-end
-
-local function sizeOf(view)
-    local frame = view.root
-    local width, height = frame._shopW, frame._shopH
-    if width == nil then width = frameWidth(frame, nil) end
-    if height == nil and type(frame.GetHeight) == "function" then
-        local ok, h = pcall(frame.GetHeight, frame)
-        if ok and type(h) == "number" and h > 0 then height = h end
-    end
-    if width == nil or height == nil then
-        local declaredWidth, declaredHeight = declaredSize(view)
-        width, height = width or declaredWidth, height or declaredHeight
-    end
-    return width, height
-end
-
--- Pin a block at one corner with an explicit size, LATCHED: a layout pass that lands
--- every block where it already is re-anchors nothing.
-local function place(frame, relativeTo, x, y, width, height)
-    if type(frame) ~= "table" then return end
-    if frame._shopX ~= x or frame._shopY ~= y or frame._shopRel ~= relativeTo then
-        frame._shopX, frame._shopY, frame._shopRel = x, y, relativeTo
-        call(frame, "ClearAllPoints")
-        call(frame, "SetPoint", "TOPLEFT", relativeTo, "TOPLEFT", x, y)
-    end
-    if frame._shopBoxWidth ~= width then
-        frame._shopBoxWidth = width
-        call(frame, "SetWidth", width)
-    end
-    if frame._shopBoxHeight ~= height then
-        frame._shopBoxHeight = height
-        call(frame, "SetHeight", height)
-    end
-end
-
--- The detail stack, pinned on TWO corners to the pane with the insets the layout
--- chose, LATCHED. Its size follows the pane rather than being set, so the stack
--- re-flows itself when the pane really changes size and a repaint that lands every
--- block where it already is re-anchors and resizes nothing.
-local function pinBox(frame, relativeTo, left, top, right, bottom)
-    if type(frame) ~= "table" then return end
-    if frame._shopInsetL == left and frame._shopInsetT == top
-        and frame._shopInsetR == right and frame._shopInsetB == bottom
-        and frame._shopRel == relativeTo then
-        return
-    end
-    frame._shopInsetL, frame._shopInsetT = left, top
-    frame._shopInsetR, frame._shopInsetB, frame._shopRel = right, bottom, relativeTo
-    call(frame, "ClearAllPoints")
-    call(frame, "SetPoint", "TOPLEFT", relativeTo, "TOPLEFT", left, -top)
-    call(frame, "SetPoint", "BOTTOMRIGHT", relativeTo, "BOTTOMRIGHT", -right, bottom)
-end
-
--- The task list at one corner with the size it is given, through the list's own
--- `SetListSize` — which sizes the frame, its body and its row pool in one step and,
--- unlike a size the list hears about afterwards, queues nothing. LATCHED.
---
--- ONE AXIS AT A TIME when both move. The list also follows its own frame, on a
--- one-frame debounce that keeps the LAST size it heard; a width change heard while the
--- height is still the old pane's would be that last size, and the debounce would then
--- put the old height back a frame after the new one landed. Height first, at the
--- current width, then the width: neither step is a size the list has not been told.
-local function placeList(list, relativeTo, x, y, width, height)
-    if type(list) ~= "table" then return end
-    if list._shopX ~= x or list._shopY ~= y or list._shopRel ~= relativeTo then
-        list._shopX, list._shopY, list._shopRel = x, y, relativeTo
-        call(list, "ClearAllPoints")
-        call(list, "SetPoint", "TOPLEFT", relativeTo, "TOPLEFT", x, y)
-    end
-    if list._shopBoxWidth == width and list._shopBoxHeight == height then return end
-    local currentWidth = frameWidth(list, width)
-    if currentWidth ~= width and list._shopBoxHeight ~= height then
-        call(list, "SetListSize", currentWidth, height)
-    end
-    list._shopBoxWidth, list._shopBoxHeight = width, height
-    call(list, "SetListSize", width, height)
-end
-
--- Re-anchor a region at one point, LATCHED on the arguments.
-local function pin(region, point, relativeTo, relativePoint, x, y)
-    if type(region) ~= "table" then return end
-    if region._shopPinPoint == point and region._shopPinTo == relativeTo
-        and region._shopPinRel == relativePoint and region._shopPinX == x
-        and region._shopPinY == y then
-        return
-    end
-    region._shopPinPoint, region._shopPinTo, region._shopPinRel = point, relativeTo,
-        relativePoint
-    region._shopPinX, region._shopPinY = x, y
-    call(region, "ClearAllPoints")
-    call(region, "SetPoint", point, relativeTo, relativePoint, x, y)
-end
-
--- ── The header's and the editor's layout ────────────────────────────────────
-
--- Place `items` left to right inside `row`, a new line wherever the next one does not
--- fit: no word is cut short and nothing overlaps at any width or in any language.
--- Each item is `{ width, place = function(x, y) }` — a group whose parts stay
--- together on one line. Answers the height used (0 for no item).
-function own.flow(row, items, width, lineHeight)
-    local gap = themeSpace("md", 8)
-    local small = themeSpace("sm", 4)
-    local x, y, lines = 0, 0, 0
-    for _, item in ipairs(items) do
-        if lines == 0 then lines = 1 end
-        if x > 0 and x + item.width > width then
-            x, y, lines = 0, y + lineHeight + small, lines + 1
-        end
-        item.place(x, y)
-        x = x + item.width + gap
-    end
-    if lines == 0 then return 0 end
-    return lines * lineHeight + (lines - 1) * small
-end
-
--- One region as a flow item, `dy` down from its line's top.
-function own.item(row, region, width, dy)
-    return {
-        width = width,
-        place = function(x, y) pin(region, "TOPLEFT", row, "TOPLEFT", x, -(y + (dy or 0))) end,
-    }
-end
-
--- A label and its value as one item, so the two never land on different lines.
-function own.pair(row, labelRegion, valueRegion, valueWidth, labelDy, valueDy)
-    local gap = themeSpace("sm", 4)
-    local labelWidth = textWidth(labelRegion)
-    return {
-        width = labelWidth + gap + valueWidth,
-        place = function(x, y)
-            pin(labelRegion, "TOPLEFT", row, "TOPLEFT", x, -(y + (labelDy or 0)))
-            pin(valueRegion, "TOPLEFT", row, "TOPLEFT", x + labelWidth + gap,
-                -(y + (valueDy or 0)))
-        end,
-    }
-end
-
--- WHERE EACH MARKET FIGURE'S SOURCE AND AGE STAND (the review's R1). Beside the
--- figure, the grid's own "label | figure | source" row, where every shown figure's
--- sentence fits the room the label and money columns leave of the pane, with a tenth
--- to spare: a WoW Forever age counts seconds, so a sentence that only just fits now
--- is cut a digit later. Otherwise each under its own figure at the value column, as
--- the max price's source stands under its box, folding to a second line before any
--- of it is cut. Both figures take one shape, so the two read as one block.
---
--- A pane too short for those lines, once it has given up the prose and the two Use
--- presses, keeps the ages beside the figures (detail._agesBeside, own.squeezeEditor's
--- fourth rung): the legacy house's tab is a pane of fixed height, and there the choice
--- is a cut age or no market figure at all. A sentence cut there is whole on its
--- grid's hover (own.hoverAge).
-function own.layoutAges(detail, width)
-    local editRow = detail.editRow
-    if editRow == nil then return false end
-    local sm, md = themeSpace("sm", 4), themeSpace("md", 8)
-    local valueX = (type(editRow.LabelWidth) == "function" and editRow:LabelWidth() or 0) + md
-    local room = width - valueX - moneyWidth() - sm
-    local live, under = {}, false
-    for index, spec in ipairs(own.FIGURES) do
-        local grid = detail[spec.grid]
-        local row = grid ~= nil and type(grid.Row) == "function" and grid:Row(spec.id) or nil
-        local shown = row ~= nil and row.shown == true and grid.ageChip ~= nil
-            and shownFlag(grid)
-        live[index] = shown and row or nil
-        if shown then
-            local need = textWidth(grid.ageChip)
-            if need + math.ceil(need / 10) > room then under = true end
-        end
-    end
-    if detail._agesBeside then under = false end
-    local line = LAYOUT.STRIP_LINE_HEIGHT
-    for index, spec in ipairs(own.FIGURES) do
-        local grid, ageRow = detail[spec.grid], detail[spec.ageRow]
-        local chip = grid ~= nil and grid.ageChip or nil
-        local row = live[index]
-        -- Shown with its figure and down with it: the chip is the pane's child.
-        setShown(chip, row ~= nil)
-        if row ~= nil and under and ageRow ~= nil then
-            call(chip, "SetWordWrap", true)
-            call(chip, "SetMaxLines", 2)
-            call(chip, "ClearAllPoints")
-            call(chip, "SetPoint", "TOPLEFT", ageRow, "TOPLEFT", valueX, 0)
-            call(chip, "SetWidth", math.max(1, width - valueX))
-            -- One line's room, or two where the sentence folds; then the gap a row of
-            -- the grid keeps before the next label.
-            ageRow._shopHeight = math.max(line, own.linesHeight(chip, 2)) + themeSpace("xs", 2)
-            setShown(ageRow, true)
-            own.setHover(grid, false)
-        else
-            -- A figure that is not shown keeps its chip where it was, hidden: it is
-            -- cleared, not placed, when its line leaves the pane.
-            if chip ~= nil and row ~= nil and row.value ~= nil then
-                call(chip, "SetWordWrap", false)
-                call(chip, "ClearAllPoints")
-                call(chip, "SetPoint", "LEFT", row.value, "RIGHT", sm, 0)
-                call(chip, "SetPoint", "RIGHT", grid, "RIGHT", 0, 0)
-            end
-            if ageRow ~= nil then
-                ageRow._shopHeight = 0
-                setShown(ageRow, false)
-            end
-            -- Beside the figure and wider than the room there: the hover says it whole.
-            own.setHover(grid, row ~= nil and chip ~= nil and textWidth(chip) > room)
-        end
-    end
-    return under
-end
-
-function own.layoutEditor(detail, width)
-    local editRow = detail.editRow
-    if editRow == nil then return end
-    local press = LAYOUT.PRESS_HEIGHT
-    -- ONE LABEL COLUMN ACROSS THE EDITOR'S GRIDS, as wide as the widest of their four
-    -- labels whether or not a market figure is shown, so the max price box keeps its x
-    -- on a line with no price and every value on the pane starts at one x.
-    local grids = { { editRow, own.FIELD.qty }, { editRow, own.FIELD.cap } }
-    for _, spec in ipairs(own.FIGURES) do
-        local grid = detail[spec.grid]
-        if grid ~= nil and type(grid.Row) == "function" then
-            grids[#grids + 1] = { grid, spec.id }
-        end
-    end
-    if type(editRow.Row) == "function" then
-        local widest = 0
-        for _, pair in ipairs(grids) do
-            local row = pair[1]:Row(pair[2])
-            local w = row and textWidth(row.label) or 0
-            if w > widest then widest = w end
-        end
-        widest = math.min(UI.FIELD_LABEL_MAX or 180,
-            math.max(UI.FIELD_LABEL_MIN or 110, math.ceil(widest)))
-        -- Each grid is handed the shared column as its label floor, through the
-        -- grid's own setter, which lays the grid out again only when the floor moves.
-        for _, pair in ipairs(grids) do
-            if type(pair[1].SetLabelMin) == "function" then pair[1]:SetLabelMin(widest) end
-        end
-    end
-    -- The grid lays itself out on its own rows; it is told again here because the
-    -- box may have grown for its placeholder since its last pass.
-    if shownFlag(editRow) and type(editRow.Layout) == "function" then editRow:Layout() end
-    -- The saved figure's source, under the box at the grid's value column.
-    local sourceRow, source = detail.capSourceRow, editRow.capSource
-    if sourceRow ~= nil and source ~= nil then
-        local valueX = (type(editRow.LabelWidth) == "function" and editRow:LabelWidth() or 0)
-            + themeSpace("md", 8)
-        pin(source, "TOPLEFT", sourceRow, "TOPLEFT", valueX, -1)
-        call(source, "SetWidth", math.max(1, width - valueX))
-        -- The row keeps its height whether or not the line has a saved figure to
-        -- name, so the market figures under it stay put from line to line; only the
-        -- squeeze ladder's first rung takes it (own.squeezeEditor), and then it is
-        -- down rather than a placed row of no height.
-        local kept = shownFlag(source) and shownFlag(editRow)
-        sourceRow._shopHeight = kept and LAYOUT.STRIP_LINE_HEIGHT or 0
-        setShown(sourceRow, kept)
-    end
-    call(detail.capHint, "SetTextWidth", width)
-    own.layoutAges(detail, width)
-    local market = detail.marketRow
-    if market ~= nil then
-        local ratio = shownFlag(market.ratio) and textWidth(market.ratio) > 0
-        market._shopHeight = ratio and own.MARKET_ROW_HEIGHT or 0
-    end
-    call(detail.noMarket, "SetTextWidth", width)
-    local presses = detail.pressRow
-    if shownFlag(presses) then
-        -- The two presses that fill the max price start at the left; the line's own
-        -- two sit at the right end, Remove from list last, apart from the figures they
-        -- do not touch: on the same row where the width holds all of them, else on a
-        -- row of their own under the others.
-        local gap = themeSpace("md", 8)
-        local uses, actions = {}, {}
-        for _, name in ipairs({ "useMarket", "useBuyout" }) do
-            if shownFlag(presses[name]) then uses[#uses + 1] = name end
-        end
-        for _, name in ipairs({ "resetBought", "remove" }) do
-            if shownFlag(presses[name]) then actions[#actions + 1] = name end
-        end
-        local function span(names)
-            local total = 0
-            for index, name in ipairs(names) do
-                total = total + frameWidth(presses[name], 120) + (index > 1 and gap or 0)
-            end
-            return total
-        end
-        local used, y = 0, 0
-        if #uses > 0 and #actions > 0 and span(uses) + gap + span(actions) <= width then
-            local x = 0
-            for _, name in ipairs(uses) do
-                pin(presses[name], "TOPLEFT", presses, "TOPLEFT", x, 0)
-                x = x + frameWidth(presses[name], 120) + gap
-            end
-            used = press
-        else
-            local items = {}
-            for _, name in ipairs(uses) do
-                items[#items + 1] = own.item(presses, presses[name], frameWidth(presses[name], 120))
-            end
-            used = own.flow(presses, items, width, press)
-            if used > 0 and #actions > 0 then y = used + themeSpace("sm", 4) end
-        end
-        -- Right-aligned and in reading order, Reset bought before Remove from list: side
-        -- by side where the width holds both, else one under the other, Reset bought
-        -- on the first row. The rows are decided before anything is placed: placed
-        -- from the last press back, the one that did not fit landed UNDER the other,
-        -- and the press that destroys the line came first.
-        local rowTop = y
-        local last = y
-        if span(actions) <= width then
-            local x = width
-            for index = #actions, 1, -1 do
-                local name = actions[index]
-                x = x - frameWidth(presses[name], 120)
-                pin(presses[name], "TOPLEFT", presses, "TOPLEFT", math.max(0, x), -rowTop)
-                x = x - gap
-            end
-        else
-            for index, name in ipairs(actions) do
-                if index > 1 then rowTop = rowTop + press + themeSpace("sm", 4) end
-                pin(presses[name], "TOPLEFT", presses, "TOPLEFT",
-                    math.max(0, width - frameWidth(presses[name], 120)), -rowTop)
-                last = rowTop
-            end
-        end
-        presses._shopHeight = #actions > 0 and math.max(used, last + press) or used
-    end
-end
-
--- The rungs a local line's editor gives up, in order, on a pane too short to hold it
--- whole: the prose (the max price's source and the ratio line); the two presses that
--- save a market figure (the box still takes a typed one); the lines the market
--- figures' ages take under them (they go back beside the figures, where a long one is
--- cut and its grid's hover says it whole: a figure is never shown without its source
--- and age, so these outlast the presses); then the market line itself. NEVER given
--- up: the quantity and the max price — what a purchase is bounded by — and the line's
--- own two presses, Reset bought and Remove from list. At the auction house the dock
--- holds the list and the window's Shopping section is locked, so the pane is the only
--- place a line can be reset or removed, and the "press Reset bought" sentence over a
--- bought-out line names a press that has to be there. Answers false past the last
--- rung.
-function own.squeezeEditor(detail, rung, width)
-    local presses, market = detail.pressRow, detail.marketRow
-    if rung == 1 then
-        call(detail.editRow and detail.editRow.capSource, "Hide")
-        call(market and market.ratio, "Hide")
-    elseif rung == 2 then
-        call(presses and presses.useBuyout, "Hide")
-    elseif rung == 3 then
-        call(presses and presses.useMarket, "Hide")
-    elseif rung == 4 then
-        detail._agesBeside = true
-    elseif rung == 5 then
-        own.hideMarket(detail)
-        setShown(detail.noMarket, false)
-    else
-        return false
-    end
-    own.layoutEditor(detail, width)
-    return true
-end
--- The header, laid top to bottom at `width`. Answers its height. `toggle` is the run
--- press where the compact mount carries it: at the right end of the header's press
--- row, the row a list's own presses sit on, and a row of its own while the header is
--- naming a list or asking about a delete (shopping-8).
-function own.layoutHeader(view, width, squeeze, toggle)
-    local header = view.header
-    if type(header) ~= "table" then return 0 end
-    -- A pane too short for the whole header gives up the add box first (a drag onto
-    -- the list still lands), then the list's own row; the picker always stays.
-    squeeze = squeeze or 0
-    -- Every layout starts from the painted header, so a rung given up on a short pane
-    -- comes back when the pane grows.
-    if squeeze == 0 then own.paintHeader(view) end
-    if squeeze >= 1 then call(header.drop, "Hide") end
-    if squeeze >= 2 then
-        for _, name in ipairs({ "nameLabel", "nameBox", "save", "cancel", "rename", "delete",
-            "deleteConfirm", "moveUp", "moveDown", "copy", "confirm", "message" }) do
-            call(header[name], "Hide")
-        end
-    end
-    local row = own.HEADER_ROW
-    local gap = themeSpace("md", 8)
-    local small = themeSpace("sm", 4)
-    local y = 0
-    -- The picker takes what the New list press leaves.
-    local newWidth = frameWidth(header.newList, 90)
-    pin(header.newList, "TOPRIGHT", header, "TOPRIGHT", 0, 0)
-    pin(header.picker, "TOPLEFT", header, "TOPLEFT", 0, 0)
-    call(header.picker, "SetWidth", math.max(80, width - newWidth - gap))
-    y = y + row + small
-    if shownFlag(header.drop) then
-        pin(header.drop, "TOPLEFT", header, "TOPLEFT", 0, -y)
-        call(header.drop, "SetWidth", width)
-        y = y + row + small
-    end
-    local toggleWidth = toggle ~= nil and (frameWidth(toggle, 100) + gap) or 0
-    local toggleTop = nil
-    if shownFlag(header.nameBox) then
-        local saveWidth, cancelWidth = frameWidth(header.save, 70), frameWidth(header.cancel, 70)
-        local labelWidth = shownFlag(header.nameLabel) and (textWidth(header.nameLabel) + gap) or 0
-        pin(header.nameLabel, "TOPLEFT", header, "TOPLEFT", 0, -(y + 5))
-        pin(header.nameBox, "TOPLEFT", header, "TOPLEFT", labelWidth, -y)
-        call(header.nameBox, "SetWidth",
-            math.max(80, width - labelWidth - saveWidth - cancelWidth - 2 * gap))
-        pin(header.cancel, "TOPRIGHT", header, "TOPRIGHT", 0, -y)
-        pin(header.save, "TOPRIGHT", header.cancel, "TOPLEFT", -gap, 0)
-        y = y + row + small
-    elseif shownFlag(header.confirm) then
-        -- THE QUESTION AND ITS TWO ANSWERS ON ONE ROW, the row the list's presses sat
-        -- on, so asking moves nothing under it (shopping-11): the table used to drop
-        -- 29 units for the question's own line. A question too long for the room
-        -- folds to a second line inside the row's height.
-        local cancelWidth = frameWidth(header.cancel, 70)
-        local deleteWidth = frameWidth(header.deleteConfirm, 70)
-        pin(header.cancel, "TOPRIGHT", header, "TOPRIGHT", 0, -y)
-        pin(header.deleteConfirm, "TOPRIGHT", header.cancel, "TOPLEFT", -gap, 0)
-        local room = math.max(40, width - cancelWidth - deleteWidth - 3 * gap)
-        header.confirm:SetTextWidth(room)
-        call(header.confirm, "SetWidth", room)
-        local height = header.confirm:ContentHeight() or 0
-        call(header.confirm, "SetHeight", height)
-        local used = math.max(row, height)
-        pin(header.confirm, "TOPLEFT", header, "TOPLEFT", 0,
-            -(y + math.max(0, math.floor((used - height) / 2))))
-        y = y + used + small
-    else
-        local items = {}
-        for _, name in ipairs({ "rename", "delete", "moveUp", "moveDown", "copy" }) do
-            if shownFlag(header[name]) then
-                items[#items + 1] = {
-                    width = frameWidth(header[name], 80),
-                    place = function(x, top)
-                        pin(header[name], "TOPLEFT", header, "TOPLEFT", x, -(y + top))
-                    end,
-                }
-            end
-        end
-        local used = own.flow(header, items, width - toggleWidth, row)
-        if toggle ~= nil then
-            toggleTop = y
-            if used < row then used = row end
-        end
-        if used > 0 then y = y + used + small end
-    end
-    if toggle ~= nil and toggleTop == nil then
-        -- Naming a list or asking about a delete: the run press keeps a row of its own.
-        toggleTop = y
-        y = y + row + small
-    end
-    if toggle ~= nil then pin(toggle, "TOPRIGHT", header, "TOPRIGHT", 0, -toggleTop) end
-    if shownFlag(header.message) then
-        header.message:SetTextWidth(width)
-        call(header.message, "SetWidth", width)
-        pin(header.message, "TOPLEFT", header, "TOPLEFT", 0, -y)
-        local height = header.message:ContentHeight() or 0
-        call(header.message, "SetHeight", height)
-        y = y + height + small
-    end
-    local height = math.max(0, y - small)
-    header._shopHeight = height
-    return height
-end
--- The list's height for `rows` rows under its header.
-local function listHeightFor(rows)
-    return themeRow("header", 22) + rows * UI.SHOPPING_LIST_ROW_HEIGHT
-end
-
--- The run strip's two shapes. Wide: two rows level with the action bar's (the press
--- and, once a run has started, its progress bar; then the run's sentence and the
--- pace beside it). Compact: the press is the header's, and the strip is the progress
--- bar and the sentence, as tall as what it holds — nothing at all while a run has
--- nothing to say. Answers the strip's height.
-local function layoutRunStrip(view, width, compact)
-    local strip = view.runStrip
-    if type(strip) ~= "table" then return 0 end
-    local toggle, bar, progress, pace = strip.toggle, strip.bar, strip.progress, strip.pace
-    local gap = themeSpace("md", 8)
-    local track = view.runTrack == true
-    local said = textWidth(progress.text) > 0
-    local paceShown = shownFlag(pace) and textWidth(pace) > 0
-    local paceWidth = paceShown and (textWidth(pace) + gap) or 0
-    local height
-    if compact then
-        local y = 0
-        if track then
-            pin(bar, "TOPLEFT", strip, "TOPLEFT", 0, 0)
-            call(bar, "SetWidth", width)
-            call(bar, "Show")
-            y = LAYOUT.STRIP_BAR_HEIGHT + themeSpace("sm", 4)
-        else
-            call(bar, "Hide")
-        end
-        if said then
-            pin(progress, "TOPLEFT", strip, "TOPLEFT", 0, -y)
-            call(progress, "SetWidth", width - paceWidth)
-            progress:SetTextWidth(width - paceWidth)
-            pin(pace, "TOPRIGHT", strip, "TOPRIGHT", 0, -y)
-            y = y + math.max(LAYOUT.STRIP_LINE_HEIGHT, progress:ContentHeight() or 0)
-        else
-            call(pace, "Hide")
-        end
-        height = y
-    else
-        pin(toggle, "TOPLEFT", strip, "TOPLEFT", 0, 0)
-        local pressWidth = frameWidth(toggle, 120)
-        -- No empty track before a run: a bar with nothing measured on it read as a
-        -- control that did nothing (shopping-9).
-        if track then
-            pin(bar, "LEFT", toggle, "RIGHT", gap, 0)
-            call(bar, "SetWidth", math.max(20, width - pressWidth - gap))
-            call(bar, "Show")
-        else
-            call(bar, "Hide")
-        end
-        -- The sentence on the second row, where the bar says its own.
-        local second = LAYOUT.PRESS_HEIGHT + 6
-        pin(pace, "TOPRIGHT", strip, "TOPRIGHT", 0, -second)
-        pin(progress, "TOPLEFT", strip, "TOPLEFT", 0, -second)
-        call(progress, "SetWidth", width - paceWidth)
-        progress:SetTextWidth(width - paceWidth)
-        height = LAYOUT.STRIP_WIDE_HEIGHT
-    end
-    strip._shopHeight = height
-    return height
-end
--- Whether three regions' words fit one line of `width`, with the gaps between them.
-local function fitsOneLine(first, second, third, width)
-    local gap = themeSpace("md", 8)
-    local needs = textWidth(first) + gap + textWidth(second)
-    if third ~= nil and textWidth(third) > 0 then needs = needs + gap + textWidth(third) end
-    return needs <= width
-end
-
--- The identity line and the cap line, one line each where their words fit and two
--- where they do not: a fitted line never cuts a word short.
-local function layoutIdentity(detail, width)
-    local row = detail.identity
-    local quantity, stock, remaining = row.quantity, row.stock, row.remaining
-    pin(quantity, "TOPLEFT", row, "TOPLEFT", 0, -3)
-    pin(remaining, "TOPRIGHT", row, "TOPRIGHT", 0, -4)
-    if fitsOneLine(quantity, stock, remaining, width) then
-        pin(stock, "TOPLEFT", quantity, "TOPRIGHT", themeSpace("md", 8), -1)
-        row._shopHeight = LAYOUT.LINE_HEIGHT
-    else
-        pin(stock, "TOPLEFT", row, "TOPLEFT", 0, -(LAYOUT.SECOND_LINE + 3))
-        row._shopHeight = LAYOUT.FOLDED_HEIGHT
-    end
-end
-
-local function layoutCap(detail, width)
-    local row = detail.capRow
-    local capLabel, cap, capSource = row.capLabel, row.cap, row.capSource
-    pin(capLabel, "TOPLEFT", row, "TOPLEFT", 0, -4)
-    pin(cap, "TOPLEFT", capLabel, "TOPRIGHT", 6, 1)
-    if fitsOneLine(capLabel, cap, capSource, width) then
-        pin(capSource, "TOPLEFT", cap, "TOPRIGHT", themeSpace("md", 8), 0)
-        row._shopHeight = LAYOUT.LINE_HEIGHT
-    else
-        pin(capSource, "TOPLEFT", row, "TOPLEFT", 0, -(LAYOUT.SECOND_LINE + 4))
-        row._shopHeight = LAYOUT.FOLDED_HEIGHT
-    end
-    -- The ceiling on the whole purchase takes a line of its own under the rest.
-    if shownFlag(row.ceiling) then
-        local top = row._shopHeight
-        pin(row.ceilingLabel, "TOPLEFT", row, "TOPLEFT", 0, -(top + 2))
-        pin(row.ceiling, "TOPLEFT", row.ceilingLabel, "TOPRIGHT", 6, 1)
-        row._shopHeight = top + LAYOUT.SECOND_LINE
-    end
-end
-
--- The two stock presses side by side, or one under the other where they do not fit.
-local function layoutStockPresses(detail, width)
-    local row = detail.stockRow
-    local reduce, stocked = row.reduce, row.alreadyStocked
-    local gap = themeSpace("md", 8)
-    local reduceShown = shownFlag(reduce)
-    pin(reduce, "TOPLEFT", row, "TOPLEFT", 0, 0)
-    if not reduceShown then
-        pin(stocked, "TOPLEFT", row, "TOPLEFT", 0, 0)
-        row._shopHeight = LAYOUT.PRESS_HEIGHT
-    elseif frameWidth(reduce, 0) + gap + frameWidth(stocked, 0) <= width then
-        pin(stocked, "TOPLEFT", reduce, "TOPRIGHT", gap, 0)
-        row._shopHeight = LAYOUT.PRESS_HEIGHT
-    else
-        pin(stocked, "TOPLEFT", reduce, "BOTTOMLEFT", 0, -themeSpace("sm", 4))
-        row._shopHeight = 2 * LAYOUT.PRESS_HEIGHT + themeSpace("sm", 4)
-    end
-end
-
--- The chosen columns laid LEFT TO RIGHT in the player's own order, a column the
--- width cannot hold dropped by priority (spec 2026-09-22 section 6: no horizontal
--- scroll anywhere). Answers the fitted list, kept on the pane's own table.
-local function fitColumns(detail, width)
-    local fitted = detail._bandColumns or {}
-    for index = #fitted, 1, -1 do fitted[index] = nil end
-    for index, token in ipairs(BBB:ShoppingColumns()) do fitted[index] = token end
-    local gap = themeSpace("sm", 4)
-    local function total()
-        local sum = 0
-        for index, token in ipairs(fitted) do
-            sum = sum + columnWidth(token) + (index > 1 and gap or 0)
-        end
-        return sum
-    end
-    while #fitted > 1 and total() > width do
-        local victim = nil
-        for index, token in ipairs(fitted) do
-            local priority = COLS.priority[token] or 2
-            if priority > 1 and (victim == nil
-                or priority >= (COLS.priority[fitted[victim]] or 2)) then
-                victim = index
-            end
-        end
-        if victim == nil then break end
-        table.remove(fitted, victim)
-    end
-    detail._bandColumns = fitted
-    return fitted
-end
+-- ── The listing band's rows ─────────────────────────────────────────────────
 
 local function setBandRows(detail, rows)
     detail._bandRows = rows
@@ -6080,506 +3637,12 @@ local function stacksAt(entry)
     return count
 end
 
--- One cell, by column token. Every arm answers from the CURRENT response or from the
--- current task's own compiled cap, and nothing else reaches this function.
-local function paintCell(cell, token, entry, capCopper)
-    if type(cell) ~= "table" then return end
-    if token == "unitPrice" then
-        if type(cell.SetCopper) == "function" then cell:SetCopper(unitOf(entry)) end
-    elseif token == "total" then
-        if type(cell.SetCopper) == "function" then
-            cell:SetCopper(tonumber(entry.buyoutCopper))
-        end
-    elseif token == "capHeadroom" then
-        -- The room left under the cap, per unit: arithmetic over the permitted pair.
-        -- A row at or over the cap has no headroom to show.
-        local unit, headroom = unitOf(entry), nil
-        if capCopper ~= nil and unit ~= nil and capCopper > unit then
-            headroom = capCopper - unit
-        end
-        if type(cell.SetCopper) == "function" then cell:SetCopper(headroom) end
-    elseif token == "quantity" then
-        if type(cell.SetNumber) == "function" then
-            cell:SetNumber(tonumber(entry.count))
-        end
-    elseif token == "stacks" then
-        if type(cell.SetNumber) == "function" then cell:SetNumber(stacksAt(entry)) end
-    elseif token == "timeLeft" then
-        local resolver = COLS.timeLeft[tonumber(entry.timeLeft) or 0]
-        if resolver ~= nil then setResolver(cell, resolver) end
-    elseif token == "seller" then
-        -- The seller's own character name, off the client's response: the untrusted
-        -- path, like every other name this addon renders.
-        if type(cell.SetUntrusted) == "function" and type(entry.seller) == "string" then
-            cell:SetUntrusted(entry.seller)
-        end
-    end
-end
-
--- Every band region CLEARED and hidden (rule 2): the columns the player turned off,
--- the rows the pane has no room for, and the whole band outside state (c).
-local function clearBand(detail)
-    for _, token in ipairs(UI.SHOPPING_COLUMNS) do
-        clearLabel(detail.bandHead[token])
-        call(detail.bandHead[token], "Hide")
-    end
-    for index = 1, UI.SHOPPING_LISTING_ROWS do
-        local row = detail.band[index]
-        if row ~= nil then
-            for _, token in ipairs(UI.SHOPPING_COLUMNS) do
-                local kind = COLS.kind[token]
-                if kind == "money" then
-                    clearMoney(row[token])
-                elseif kind == "number" then
-                    clearNumber(row[token])
-                else
-                    clearLabel(row[token])
-                end
-                call(row[token], "Hide")
-            end
-        end
-    end
-end
-
--- The band's heads and cells placed for the fitted columns and rows, then filled.
-local function fillBand(detail)
-    clearBand(detail)
-    local rows = detail._bandRows or 0
-    if not detail._bandLive or rows <= 0 then return false end
-    local band = own.bandEntries()
-    local frame = detail.bandFrame
-    local capCopper = detail._capCopper
-    local gap = themeSpace("sm", 4)
-    local x = 0
-    for _, token in ipairs(detail._bandColumns or {}) do
-        local width = columnWidth(token)
-        local head = detail.bandHead[token]
-        if head ~= nil then
-            setResolver(head, COLS.text[token])
-            pin(head, "TOPLEFT", frame, "TOPLEFT", x, -2)
-            call(head, "Show")
-        end
-        for index = 1, math.min(rows, #band) do
-            local cell = detail.band[index] and detail.band[index][token] or nil
-            if cell ~= nil then
-                pin(cell, "TOPLEFT", frame, "TOPLEFT", x,
-                    -(LAYOUT.BAND_HEAD_HEIGHT + (index - 1) * LAYOUT.BAND_ROW_HEIGHT + 3))
-                paintCell(cell, token, band[index], capCopper)
-                call(cell, "Show")
-            end
-        end
-        x = x + width + gap
-    end
-    return true
-end
-
--- The detail pane's content height with its fill stood down: what it SHOWS.
-local function measureDetail(detail)
-    setShown(detail.spacer, false)
-    return detail:Reflow() or 0
-end
-
--- "NOTHING SELECTED" STANDS IN THE MIDDLE OF THE PANE IT SPEAKS FOR (final review
--- design-9). In the wide mount the idle view is the one thing the detail pane shows, and
--- it sat at the pane's top-left over some 546 empty units. There it takes the whole
--- pane, centred, as Cancel scan's pane and a list's empty view stand theirs (the kit's
--- "center" placement). The line keeps a second look elsewhere: Mail, Destroy, Vendor
--- and Auctioning say their own "Nothing selected" on the action bar's line, left-aligned
--- under the muted mark (surfaces review R4). The compact pane (the dock) is exactly as
--- tall as what it shows and keeps the short block at its top. `height` nil is the short
--- block.
-function own.fitIdle(detail, height)
-    local spec = detail._stateSpec
-    if type(spec) ~= "table" then return end
-    spec.height = height or LAYOUT.STATE_HEIGHT
-    local placement = height ~= nil and "center" or "top"
-    if call(detail.state, "Placement") ~= placement then
-        call(detail.state, "SetPlacement", placement)
-    end
-end
-
--- The "also on" line at the pane's width: its words fold at it, and the row is as
--- tall as they fold to (two lines at most).
-function own.layoutAlsoOn(detail, width)
-    local row = detail.alsoOn
-    if row == nil or row.words == nil then return end
-    call(row.words, "SetWidth", width)
-    row._shopHeight = own.linesHeight(row.words, 2)
-end
-
--- The list the line is on and the other lists it is on, taken down together on a
--- pane too short for them: the two lines a short pane gives up first. Answers
--- whether either was up.
-function own.hideListLines(detail)
-    local was = shownFlag(detail.listName) or shownFlag(detail.alsoOn)
-    setShown(detail.listName, false)
-    setShown(detail.alsoOn, false)
-    return was
-end
-
--- ── The compact mount's height, held for the visit (shopping-1) ─────────────
-
--- The dock's chrome around the surface: its title, its tab row and its padding, as
--- measured off the dock's own panel once it has been fitted, else as AHDock.lua
--- builds it (title bar, tab row, the gaps and the body's padding).
-own.DOCK_CHROME = 86
-
--- The room the screen leaves the surface inside the dock, or nil where the client
--- will not say how tall the screen is.
-function own.screenRoom(view)
-    local parent = _G.UIParent
-    if type(parent) ~= "table" or type(parent.GetHeight) ~= "function" then return nil end
-    local ok, screen = pcall(parent.GetHeight, parent)
-    if not ok or type(screen) ~= "number" or screen <= 0 then return nil end
-    local gap = tonumber(UI.DOCK_COMPANION_GAP) or 4
-    return math.floor(screen - 2 * gap - (view.dockChrome or own.DOCK_CHROME))
-end
-
--- A frame's left, right and bottom edges in UIParent's units, or nil where the client
--- will not say. READ ONLY: the frames read here are the dock's, the auction house's
--- and the minimap's, and each is asked for its edges and nothing else.
-function own.edges(frame)
-    if type(frame) ~= "table" then return nil end
-    local left, right = call(frame, "GetLeft"), call(frame, "GetRight")
-    local bottom = call(frame, "GetBottom")
-    if type(left) ~= "number" or type(right) ~= "number" or type(bottom) ~= "number" then
-        return nil
-    end
-    local scale, root = call(frame, "GetEffectiveScale"), call(_G.UIParent, "GetEffectiveScale")
-    local ratio = 1
-    if type(scale) == "number" and type(root) == "number" and root > 0 then
-        ratio = scale / root
-    end
-    return left * ratio, right * ratio, bottom * ratio
-end
-
--- The column the companion stands in, left and right in UIParent's units: where the
--- player dragged it, else where AHDock.lua's ladder puts a 380-wide companion beside
--- this house (UI.DockSide: a column on either side, or the overlap rung at the
--- screen's right edge). nil for a band above or below the house, or a house the
--- client cannot measure: there is no corner to keep clear of.
-function own.dockColumn(view)
-    local dock = view.host
-    if type(dock) ~= "table" then return nil end
-    local width = tonumber(UI.DOCK_COMPANION_WIDTH) or 380
-    local gap = tonumber(UI.DOCK_COMPANION_GAP) or 4
-    if call(dock, "Side") == "moved" then
-        local left, right = own.edges(dock.panel)
-        return left, right
-    end
-    local host = call(dock, "Host")
-    if type(host) ~= "table" or type(UI.DockSide) ~= "function" then return nil end
-    local ok, side = pcall(UI.DockSide, host, width)
-    if not ok then return nil end
-    local hostLeft, hostRight = own.edges(host)
-    if side == "right" and hostRight ~= nil then
-        return hostRight + gap, hostRight + gap + width
-    elseif side == "left" and hostLeft ~= nil then
-        return hostLeft - gap - width, hostLeft - gap
-    elseif side == "clamp" then
-        local screen = frameWidth(_G.UIParent, nil)
-        if screen ~= nil then return screen - gap - width, screen - gap end
-    end
-    return nil
-end
-
--- The lowest bottom edge the corner's residents reach in the column [left, right]:
--- the minimap cluster, or the minimap where the client publishes no cluster, and the
--- launcher on its ring (the ones AHDock.lua's overlap rung keeps clear of). nil where
--- none of them stands there.
-function own.cornerBottom(left, right)
-    local lowest = nil
-    local function note(frame)
-        if type(frame) ~= "table" or call(frame, "IsVisible") ~= true then return false end
-        local l, r, b = own.edges(frame)
-        if l == nil or r <= left or l >= right then return false end
-        if lowest == nil or b < lowest then lowest = b end
-        return true
-    end
-    if not note(_G.MinimapCluster) then note(_G.Minimap) end
-    note(type(UI.LauncherFrame) == "function" and UI.LauncherFrame() or nil)
-    return lowest
-end
-
--- The room the dock can give the surface: the screen's, and where the minimap stands
--- in the dock's column, only what is under it. AHDock.lua starts the dock one gap
--- below the corner's residents only when the whole dock still fits under them; a
--- taller one goes back up over the minimap and the launcher, which the player keeps
--- using at the auction house (spec 2026-09-22 section 7: the dock never covers them).
-function own.dockRoom(view)
-    local room = own.screenRoom(view)
-    if room == nil then return nil end
-    local left, right = own.dockColumn(view)
-    if left == nil then return room end
-    local corner = own.cornerBottom(left, right)
-    if corner == nil then return room end
-    local gap = tonumber(UI.DOCK_COMPANION_GAP) or 4
-    return math.min(room,
-        math.floor(corner - 2 * gap - (view.dockChrome or own.DOCK_CHROME)))
-end
-
--- What the compact mount declares: the tallest it has measured this visit, never
--- under the seeded budget for a line being bought, held under the room the dock has
--- (own.dockRoom: under the minimap, where it stands in the dock's column). The slack
--- goes to the list (layoutView), so a selection moves neither the dock's tabs nor the
--- list's top; a state taller than the room takes the squeeze ladder (the band's rows,
--- the header's add box and its presses' row, the list's own lines, then the editor's
--- extras), so the dock that opened clear of the minimap stays clear of it.
-function own.noteCompactNeed(view, need, chrome)
-    -- Seeded once, at the visit's first measurement: a header that later grows a line
-    -- (a message, a question) is room the list gives up, not a reason to move the dock.
-    local latched = view.compactLatch
-    if latched == nil then
-        latched = math.ceil(chrome + listHeightFor(UI.SHOPPING_COMPACT_LIST_ROWS)
-            + UI.SHOPPING_COMPACT_DETAIL_BUDGET)
-    end
-    latched = math.max(latched, need)
-    view.compactLatch = latched
-    local room = own.dockRoom(view)
-    if room ~= nil and latched > room then
-        latched = math.max(room, UI.SHOPPING_COMPACT_MIN_HEIGHT)
-    end
-    view.compactDeclared = latched
-    return latched
-end
-
--- The dock sizes its companion from this surface's own measurement.
-function own.refitDock()
-    local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
-    if dock ~= nil and type(dock.Selected) == "function"
-        and dock:Selected() == SECTION_ID and type(dock.Refit) == "function" then
-        pcall(dock.Refit, dock)
-    end
-end
-
--- The dock's chrome as the dock drew it: its panel's height less the surface's.
-function own.measureChrome(view, height)
-    local panel = type(view.host) == "table" and view.host.panel or nil
-    if type(panel) ~= "table" or type(panel.GetHeight) ~= "function" then return end
-    local ok, panelHeight = pcall(panel.GetHeight, panel)
-    if not ok or type(panelHeight) ~= "number" or panelHeight <= height then return end
-    local chrome = panelHeight - height
-    if chrome > 0 and chrome < 200 then view.dockChrome = math.ceil(chrome) end
-end
-
-layoutView = function(view)
-    local root = view.root
-    local width, height = sizeOf(view)
-    if width == nil or height == nil or width <= 0 or height <= 0 then return false end
-    local mode = view.forcedMode
-        or ((width < UI.SHOPPING_WIDE_MIN_WIDTH) and "compact" or "wide")
-    view.mode = mode
-    local compact = mode == "compact"
-    local gap = themeSpace("md", 8)
-    local small = themeSpace("sm", 4)
-    local top = 0
-    if view.titleRow ~= nil then
-        -- The band's own title row, or the title's line where a large text scale makes
-        -- that taller (UI.SectionHeader's rule): a 24-unit row hung the title over the
-        -- header under it.
-        local titleHeight = LAYOUT.TITLE_HEIGHT
-        local line = math.ceil(UI.TextHeight(view.titleRow.title, 0))
-        if line > titleHeight then titleHeight = line end
-        place(view.titleRow, root, 0, 0, width, titleHeight)
-        top = titleHeight + small
-    end
-    local detail = view.detail
-    local listWidth = width
-    -- NOTHING TO SHOW BESIDE AN EMPTY LIST (shopping-7): no row, so no selection and
-    -- no detail. The list and its empty view take the section's whole width rather
-    -- than leave half of it blank beside a list that says what to do.
-    local empty = #provider.rows == 0 and not BBB:ShoppingRunState().running
-    local detailShown = not (empty and not compact)
-    if detailShown and view._detailDown then
-        -- The bar heard no size while its pane was down: it is told its width again
-        -- below, now that it can lay its rows out.
-        if type(detail.bar) == "table" then detail.bar._shopWidth = nil end
-    end
-    view._detailDown = not detailShown
-    setShown(detail, detailShown)
-    if not compact then
-        -- The player's own width, less whatever would leave the detail narrower than
-        -- the compact pane: the list gives way before the pane the action lives in.
-        listWidth = math.max(UI.SHOPPING_LIST_MIN_WIDTH, math.min(BBB:ShoppingListWidth(),
-            width - gap - UI.SHOPPING_COMPACT_WIDTH))
-    end
-    local detailWidth = compact and width or (width - listWidth - gap)
-    -- The header keeps the list's own width; an empty list spans the section while
-    -- the pane beside it, down, keeps its own place and width.
-    local headerWidth = listWidth
-    local detailLeft = listWidth + gap
-    if empty and not compact then listWidth = width end
-    -- What the next paint fits the band against before this layout runs again.
-    view.detailWidth = detailWidth
-
-    -- The widths every measured line folds against, before anything is measured.
-    local strip = view.runStrip
-    -- The compact mount carries the run press in the header's press row (the header's
-    -- own twin of the strip's press); the wide one at the strip's head.
-    local toggle = nil
-    if strip ~= nil then
-        local offered = view.runOffered == true
-        setShown(strip.toggle, offered and not compact)
-        setShown(view.header and view.header.run, offered and compact)
-        if offered and compact then toggle = view.header.run end
-    end
-    local stripHeight = layoutRunStrip(view, listWidth, compact)
-    detail.listName:SetTextWidth(detailWidth)
-    own.layoutAlsoOn(detail, detailWidth)
-    detail.outcome:SetTextWidth(detailWidth)
-    detail.quoteLine:SetTextWidth(detailWidth)
-    layoutIdentity(detail, detailWidth)
-    own.layoutEditor(detail, detailWidth)
-    layoutCap(detail, detailWidth)
-    layoutStockPresses(detail, detailWidth)
-    fitColumns(detail, detailWidth)
-    -- The list header, above the list at the list's own width.
-    local headerHeight = own.layoutHeader(view, headerWidth, 0, toggle)
-    local headerSpace = headerHeight > 0 and (headerHeight + small) or 0
-    place(view.header, root, 0, -top, headerWidth, math.max(1, headerHeight))
-    setShown(detail.listName, detail._listNameLive == true)
-    setShown(detail.alsoOn, detail._alsoLive == true)
-    -- The bar fits its row (context, presses, the state line's room) to the width it
-    -- last heard in OnSizeChanged, and a bar the client has not sized yet would lay
-    -- the row out at its natural widths. Told here, LATCHED, so the row is fitted to
-    -- the pane before the pane is measured; its anchors still decide its rectangle.
-    local bar = detail.bar
-    if detailShown and type(bar) == "table" and bar._shopWidth ~= detailWidth then
-        bar._shopWidth = detailWidth
-        call(bar, "SetWidth", detailWidth)
-    end
-
-    local wanted = 0
-    if detail._bandLive then
-        wanted = math.min(#own.bandEntries(),
-            compact and LAYOUT.COMPACT_BAND_ROWS or UI.SHOPPING_LISTING_ROWS)
-    end
-    local rows = wanted
-    setBandRows(detail, rows)
-
-    if compact then
-        -- The list takes what the detail leaves of the height the dock holds for the
-        -- visit. Where the list would fall under three rows the band gives up rows
-        -- first, then the list name; the list never falls under one.
-        own.fitIdle(detail, nil)
-        local stripSpace = stripHeight > 0 and (stripHeight + small) or 0
-        local listMin = listHeightFor(3)
-        local function listRoom(need)
-            return height - top - headerSpace - need - stripSpace - small
-        end
-        local need = measureDetail(detail)
-        local chrome = top + headerSpace + stripSpace + small
-        view.compactNeed = math.max(UI.SHOPPING_COMPACT_MIN_HEIGHT,
-            math.ceil(chrome + listHeightFor(UI.SHOPPING_COMPACT_LIST_ROWS) + need))
-        if view.dock then
-            own.measureChrome(view, height)
-            own.noteCompactNeed(view, view.compactNeed, chrome)
-        end
-        while rows > 1 and listRoom(need) < listMin do
-            rows = rows - 1
-            setBandRows(detail, rows)
-            need = measureDetail(detail)
-        end
-        -- Then the header gives way, one rung at a time.
-        local squeeze = 0
-        while squeeze < 2 and listRoom(need) < listMin do
-            squeeze = squeeze + 1
-            headerHeight = own.layoutHeader(view, listWidth, squeeze, toggle)
-            headerSpace = headerHeight > 0 and (headerHeight + small) or 0
-            place(view.header, root, 0, -top, listWidth, math.max(1, headerHeight))
-        end
-        if listRoom(need) < listMin and own.hideListLines(detail) then
-            need = measureDetail(detail)
-        end
-        -- Last, a local line's editor gives up its extras rather than push the bar out
-        -- of the pane (own.squeezeEditor's rungs). A taller pane brings them back on the
-        -- next paint; the list keeps its one row.
-        local rung = 0
-        while listRoom(need) < listHeightFor(1) and own.squeezeEditor(detail, rung + 1,
-            detailWidth) do
-            rung = rung + 1
-            need = measureDetail(detail)
-        end
-        local listHeight = math.max(listRoom(need), listHeightFor(1))
-        local listTop = top + headerSpace
-        -- A list that shrank under the selection scrolls it back into view on this
-        -- repaint (mirrorSelection), however the selection was made.
-        if view._listHeight ~= nil and listHeight < view._listHeight then
-            view.scrolledTo = nil
-        end
-        view._listHeight = listHeight
-        placeList(view.list, root, 0, -listTop, width, listHeight)
-        setShown(strip, stripHeight > 0)
-        if stripHeight > 0 then
-            place(strip, root, 0, -(listTop + listHeight + small), width, stripHeight)
-        end
-        pinBox(detail, root, 0, listTop + listHeight + small + stripSpace, 0, 0)
-    else
-        pinBox(detail, root, detailLeft, top, 0, 0)
-        if shownFlag(detail.state) then
-            -- An idle pane is its state view alone: nothing beside it to measure or
-            -- squeeze, and no bar under it for the spacer to push to the foot. It takes
-            -- the whole pane, centred (own.fitIdle).
-            own.fitIdle(detail, height - top)
-            setShown(detail.spacer, false)
-        else
-            -- Less the gap the stack keeps before the spacer that pushes the bar to the
-            -- foot: a pane that measured exactly full ran the bar that gap past its foot.
-            local detailHeight = height - top - small
-            local need = measureDetail(detail)
-            while rows > 1 and need > detailHeight do
-                rows = rows - 1
-                setBandRows(detail, rows)
-                need = measureDetail(detail)
-            end
-            -- A pane of fixed height (the legacy house's tab) too short for a local
-            -- line's whole editor: the list name goes first, then the editor's extras.
-            if need > detailHeight and own.hideListLines(detail) then
-                need = measureDetail(detail)
-            end
-            local rung = 0
-            while need > detailHeight
-                and own.squeezeEditor(detail, rung + 1, detailWidth) do
-                rung = rung + 1
-                need = measureDetail(detail)
-            end
-            setShown(detail.spacer, true)
-        end
-        detail:Reflow()
-        -- THE RUN STRIP LEVEL WITH THE ACTION BAR (shopping-9). The bar sits at the
-        -- pane's foot, so its first row starts its own height above the foot; the
-        -- strip's press row starts there too, and the two press rows along the bottom
-        -- of the section share one baseline. The list ends a gap above them.
-        local barHeight = LAYOUT.BAR_HEIGHT
-        if shownFlag(bar) then
-            local ok, h = pcall(bar.GetHeight, bar)
-            if ok and type(h) == "number" and h > barHeight then barHeight = h end
-        end
-        local stripShown = strip ~= nil and shownFlag(strip)
-        local listBottom = height
-        if stripShown then
-            local stripTop = math.max(top + headerSpace + listHeightFor(1) + small,
-                height - barHeight)
-            place(strip, root, 0, -stripTop, listWidth, stripHeight)
-            listBottom = stripTop - small
-        end
-        placeList(view.list, root, 0, -(top + headerSpace), listWidth,
-            math.max(listHeightFor(1), listBottom - top - headerSpace))
-    end
-    if wanted > 0 then view.bandRows = rows end
-    fillBand(detail)
-    return true
-end
--- For the closures built before this point (the bar's height hook).
-own.layoutView = layoutView
 -- ── The paint ───────────────────────────────────────────────────────────────
 
--- IS THERE STILL A PURCHASE FOR CLICK TWO TO PAY? `BBB:AHBuyQuote()` answers nil only
--- once the lane has DROPPED its record; expiry is evaluated at read time and comes
--- back as a full table carrying `reason = "quote_expired"`, so the expired reading is
--- excluded by name. `quote_unavailable` and `throttle_not_ready` are purchases the
--- client is still holding, and standing the button down under either would drop a
--- quote the player is about to be able to pay.
+-- Is there still a purchase for click two to pay? `BBB:AHBuyQuote()` answers nil only
+-- once the lane DROPPED its record; an expired quote is a full table with `reason =
+-- "quote_expired"`, excluded by name. `quote_unavailable` and `throttle_not_ready` are
+-- purchases the client still holds.
 local function holdsPurchase()
     local quote = ask("AHBuyQuote")
     if type(quote) ~= "table" then return false end
@@ -6599,99 +3662,16 @@ local function busy(button)
     return type(stage) == "number" and stage > 1 and holdsPurchase()
 end
 
--- Take one purchase affordance off the task unless it is in the middle of something:
--- a PENDING press is what turns an attempt into an outcome, a press showing a STOP
--- is what the player has to read (A8-3), and a press at stage TWO has already cost
--- the player a click for the quote the client is holding.
+-- Take a purchase affordance off the task unless it is mid-action: a PENDING press turns
+-- an attempt into an outcome, a press showing a STOP is for the player to read, and a
+-- press at stage TWO has cost a click for the quote the client holds.
 local function releaseBuy(button)
     if type(button) ~= "table" then return false end
     if not busy(button) then call(button, "Disarm") end
     return true
 end
 
--- The bar's context fields, CLEARED (rule 2): the bar hides a field it is not handed
--- and keeps its text, and a hidden money region is still on the tree.
-local function clearBarContext(bar)
-    if type(bar) ~= "table" then return end
-    if type(bar.contextItem) == "table" and type(bar.contextItem.SetItem) == "function" then
-        bar.contextItem:SetItem(nil)
-    end
-    clearLabel(bar.contextQty)
-    clearMoney(bar.contextUnit)
-    clearMoney(bar.contextTotal)
-    clearBlock(bar.contextNote)
-    call(bar, "ClearContext")
-end
-
--- Everything the current state does not render is CLEARED first (rule 2), so a value
--- can never outlive the state that produced it.
 -- ── The editor and the header, painted ──────────────────────────────────────
-
--- The editor's values CLEARED (rule 2): a market figure, the player's own cap in the
--- money box and the quantity in the stepper all leave the tree with the line.
-function own.clearEditor(detail)
-    own.painting = true
-    local editRow = detail.editRow
-    -- The grid's rows come and go many times in one paint; the stack is re-laid once,
-    -- by the layout that follows, rather than on every row (each pass re-placed the
-    -- action bar under it).
-    if editRow ~= nil then editRow._inStackPass = true end
-    if editRow ~= nil then
-        clearLabel(editRow.capSource)
-        -- A draft the player is typing stays in its box: the paint that follows
-        -- decides whether it still belongs to the line on the editor.
-        if editRow.qty ~= nil and editRow.qty.box ~= nil and own.qtyDraftBox ~= editRow.qty then
-            editRow.qty.box:SetContents("")
-        end
-        if editRow.cap ~= nil and type(editRow.cap.SetCopper) == "function" then
-            if own.capDraftBox ~= editRow.cap then editRow.cap:SetCopper(nil) end
-            clearLabel(editRow.cap.placeholder)
-            call(editRow.cap.echo, "Hide")
-        end
-        if own.capDraftBox ~= editRow.cap then
-            clearMoney(editRow.capEcho)
-            call(editRow.capEcho, "Hide")
-        end
-        -- The market figures leave the tree with their rows (rule 2), and each one's
-        -- source and age with it.
-        for _, spec in ipairs(own.FIGURES) do
-            local grid = detail[spec.grid]
-            if grid ~= nil then
-                grid._inStackPass = true
-                grid:SetMoney(spec.id, nil)
-                if grid.ageChip ~= nil then grid.ageChip:SetQuote(nil) end
-            end
-        end
-        own.hideMarket(detail)
-        -- A paint starts from the whole editor: a rung a short pane took comes back
-        -- with the next paint, the ages' place under their figures among them.
-        detail._agesBeside = nil
-    end
-    clearBlock(detail.capHint)
-    local market = detail.marketRow
-    if market ~= nil then
-        clearLabel(market.ratio)
-        call(market.ratio, "Hide")
-    end
-    clearBlock(detail.noMarket)
-    if detail.pressRow ~= nil then
-        for _, name in ipairs({ "useMarket", "useBuyout", "resetBought", "remove" }) do
-            call(detail.pressRow[name], "Hide")
-        end
-    end
-    call(detail.capHint, "Hide")
-    if editRow ~= nil then editRow._inStackPass = nil end
-    for _, spec in ipairs(own.FIGURES) do
-        if detail[spec.grid] ~= nil then detail[spec.grid]._inStackPass = nil end
-    end
-    own.painting = false
-end
-
--- The retraction's own repaint: the figures a closed window no longer licenses go,
--- and anything still open is drawn again and re-armed on its own deadline.
-function own.retract()
-    pcall(BBB.ShoppingRefresh, BBB)
-end
 
 -- A local line's editor (states (b) and (c)). Answers whether a market figure is on
 -- the pane, so the caller arms the retraction for exactly that.
@@ -6776,8 +3756,7 @@ function own.paintEditor(detail, task)
             setResolver(detail.noMarket, TEXT.noMarket)
             setShown(detail.noMarket, true)
         end
-        -- How the SAVED max price compares: said only while the box holds it, never
-        -- beside a draft it does not describe (shopping-5).
+        -- How the SAVED max price compares: said only while the box holds it.
         local cap, value = tonumber(task.capCopper), tonumber(quote.market)
         if not drafting and cap ~= nil and value ~= nil and value > 0 then
             local percent = math.floor(cap * 100 / value + 0.5)
@@ -6884,144 +3863,6 @@ function own.paintHeader(view)
     end
 end
 
--- The picker's popup: as many entries as the room the list gives up holds, from the
--- offset the wheel or the scroll bar set, the list showing marked.
-function own.paintPicker(view)
-    local header = view.header
-    local popup = header and header.popup
-    if popup == nil then return end
-    if not own.pickerOpen or not viewIsVisible(view) then
-        -- Closed, its rows keep no word: a hidden row is still on the tree (rule 2).
-        for _, row in ipairs(popup.rows) do
-            row._choice = nil
-            clearLabel(row.word)
-            call(row, "Hide")
-        end
-        call(popup, "Hide")
-        call(view.list, "Show")
-        return
-    end
-    local choices = BBB:ShoppingListChoices()
-    -- THE PICKER TAKES THE LIST'S PLACE while it is open: the list stands down under
-    -- it rather than a menu drawn over rows and presses the player can still reach.
-    local list = view.list
-    local height = own.PICKER_ROW_HEIGHT
-    local listHeight = 0
-    if type(list) == "table" and type(list.GetHeight) == "function" then
-        local ok, value = pcall(list.GetHeight, list)
-        if ok and type(value) == "number" then listHeight = value end
-    end
-    local room = math.floor(listHeight / height)
-    local visible = math.min(#choices, math.max(3, room))
-    local offset = math.max(0, math.min(own.pickerOffset or 0, #choices - visible))
-    own.pickerOffset = offset
-    local width = frameWidth(list, frameWidth(header, 160))
-    local bar = popup.scrollBar
-    local scrolls = false
-    if bar ~= nil then
-        scrolls = bar:SetRange(#choices, visible) == true
-        bar:SetTrackHeight(math.max(1, visible) * height)
-        bar:SetOffset(offset)
-    end
-    local rowWidth = scrolls and (width - (UI.SCROLLBAR_WIDTH or 12)) or width
-    for index = 1, visible do
-        local row = own.pickerRow(view, index)
-        local choice = choices[offset + index]
-        if row ~= nil and choice ~= nil then
-            row._choice = choice.id
-            row.word:SetResolver(nil)
-            row.word:SetUntrusted(TEXT.pickEntry(choice.label, choice.count))
-            local current = choice.id == own.filter
-            setShown(row.accent, current)
-            setShown(row.fill, current)
-            call(row, "ClearAllPoints")
-            call(row, "SetPoint", "TOPLEFT", popup, "TOPLEFT", 0, -(index - 1) * height)
-            call(row, "SetWidth", rowWidth)
-            call(row, "Show")
-        end
-    end
-    for index = visible + 1, #popup.rows do
-        local row = popup.rows[index]
-        row._choice = nil
-        clearLabel(row.word)
-        call(row, "Hide")
-    end
-    call(popup, "ClearAllPoints")
-    call(popup, "SetPoint", "TOPLEFT", list or header, list and "TOPLEFT" or "BOTTOMLEFT", 0, 0)
-    call(popup, "SetWidth", width)
-    call(popup, "SetHeight", math.max(1, visible) * height)
-    call(list, "Hide")
-    call(popup, "Show")
-    call(popup, "Raise")
-end
-
--- A drag released over the list lands in the add box: the rows own the mouse, so
--- each recycled row, and the list itself, hands the cursor's item over.
-function own.hookDrops(view)
-    local list, drop = view.list, view.header and view.header.drop
-    if type(list) ~= "table" or drop == nil then return end
-    local frames = { list }
-    if type(list.Frames) == "function" then
-        local ok, rows = pcall(list.Frames, list)
-        if ok and type(rows) == "table" then
-            for _, row in ipairs(rows) do frames[#frames + 1] = row end
-        end
-    end
-    for _, frame in ipairs(frames) do
-        if type(frame) == "table" and not frame._shopDropHooked
-            and type(frame.HookScript) == "function" then
-            frame._shopDropHooked = true
-            pcall(frame.HookScript, frame, "OnReceiveDrag", function()
-                drop:TakeCursorItem()
-            end)
-        end
-    end
-end
-
-local function clearDetail(detail)
-    own.clearEditor(detail)
-    clearBlock(detail.listName)
-    if detail.alsoOn ~= nil then
-        -- The words and the hover's lines both: a hidden row is still on the tree.
-        clearLabel(detail.alsoOn.words)
-        detail.alsoOn._said, detail.alsoOn._names = nil, nil
-    end
-    detail._alsoLive = false
-    clearLabel(detail.quantity)
-    clearLabel(detail.stock)
-    clearLabel(detail.remaining)
-    clearLabel(detail.capLabel)
-    if type(detail.capSource) == "table" and type(detail.capSource.SetLegend) == "function" then
-        detail.capSource:SetLegend(nil)
-    else
-        clearLabel(detail.capSource)
-    end
-    clearMoney(detail.cap)
-    clearLabel(detail.ceilingLabel)
-    clearMoney(detail.ceiling)
-    setShown(detail.ceilingLabel, false)
-    setShown(detail.ceiling, false)
-    clearBlock(detail.outcome)
-    clearBlock(detail.quoteLine)
-    if detail.loadPage ~= nil then clearLabel(detail.loadPage.word) end
-    bindItem(detail.item, nil, nil)
-    detail._bandLive, detail._capCopper, detail._listNameLive = false, nil, false
-    clearBand(detail)
-    -- The editor's row is NOT hidden here and shown again by the paint: hiding the
-    -- row takes the keyboard from the box the player is typing in. paintView shows
-    -- or hides it once, for the state it paints.
-    for _, region in ipairs(detail._shopRegions or {}) do
-        if region ~= detail.editRow then setShown(region, false) end
-    end
-    clearBarContext(detail.bar)
-    -- A difference this file drew itself (own.paintGoneStop) comes down with the
-    -- paint that drew it; one a press in review drew is that press's to take down.
-    if detail._stopDiff then
-        detail._stopDiff = nil
-        call(detail.bar, "ClearDiff")
-    end
-end
-
 -- The other lists the same item is on, as one clause, or nil: the same item on a
 -- synced list and on one of the player's own is two rows with two caps and two
 -- counts, never summed, and the player is told so rather than left to find it.
@@ -7041,9 +3882,7 @@ function own.alsoOn(task, itemId)
         end
     end
     if #names == 0 then return nil end
-    -- One other list by name and a count for the rest (shopping-12): every name
-    -- joined ran a single cut line three times past the pane. The names themselves
-    -- are answered too, for the line's hover.
+    -- One other list by name and a count for the rest; the names go to the hover.
     if #names == 1 then return TEXT.alsoOn(names[1]), names end
     return TEXT.alsoOnMore(names[1], #names - 1), names
 end
@@ -7144,13 +3983,11 @@ local function isCommodityRow(row)
     return ask("AuctionGeneration") == "modern"
 end
 
--- THE ROWS THE BAND DRAWS. The reading's own — except while a commodity purchase
--- stands for the task on the pane. A commodity row is a price TIER: its count is what
--- is listed at that price and its total the whole tier's cost, neither of which is
--- what "Complete purchase" pays, since the fill is the remainder swept across tiers
--- at or under the cap. So while the lane holds a purchase, the band is that purchase
--- alone: its quantity, what it costs each on average, and its total — the server's
--- quote once it has answered, the lane's estimate before (the quote line says which).
+-- THE ROWS THE BAND DRAWS: the reading's own, except while a commodity purchase stands
+-- for the task. A commodity row is a price TIER (count and total at that price), not
+-- what "Complete purchase" pays, so then the band is that purchase alone: its quantity,
+-- average each and total (the server's quote once answered, the lane's estimate before;
+-- the quote line says which).
 function own.bandEntries()
     local band = BBB:ShoppingListingBand()
     local first = band[1]
@@ -7263,13 +4100,10 @@ quoteTick = function()
     end
 end
 
--- Arm the lane's own purchase affordance, and ANSWER THE CONTROL NOW IN THE PRIMARY
--- SLOT — nil where nothing is.
---
--- A PRESS IN FLIGHT OR SHOWING A STOP IS NEVER RE-ARMED (A8-2, A5-5, rule 7). One
--- incidental repaint used to call `SetContext` on a PENDING Buy button, which voided
--- the observation window of the purchase in flight and put "Buy next" back one click
--- away from a second purchase.
+-- Arm the lane's own purchase affordance and ANSWER THE CONTROL NOW IN THE PRIMARY SLOT
+-- (nil where nothing is). A press in flight or showing a stop is NEVER re-armed: a
+-- `SetContext` on a PENDING press would void the purchase's observation window and put
+-- "Buy next" one click from a second purchase.
 local function armBuy(detail, task)
     local bar = detail.bar
     local row = BBB:ShoppingListing()
@@ -7349,97 +4183,6 @@ local function stopFor(task)
     return stop
 end
 
--- The lane's sentence wherever it carries more than the catalog's: a page number,
--- both figures of a rise, or a word the catalog has no reason for. nil where the
--- catalog's own reason sentence is already the right one.
-local function stopSentence(current)
-    local reason, detail = current.reason, current.detail
-    local ceilingStop = reason == "cap_exceeded" and type(detail) == "table"
-        and detail.field == "maxTotal"
-    if UI.ShoppingDiffReason(reason, detail) ~= nil and reason ~= "quote_changed"
-        and reason ~= "listing_moved" and not current.fundsNeverCovered
-        and not ceilingStop then
-        return nil
-    end
-    local text = ask("AHBuyRefusalText", reason, detail)
-    if type(text) ~= "string" or text == "" then return nil end
-    return function() return text end
-end
-
--- Paint the standing stop onto the bar: its sentence, and the press that clears it.
-local function paintStopOn(view, task)
-    local detail = view.detail
-    local bar = detail.bar
-    local current = stopFor(task)
-    if current == nil or type(bar) ~= "table" then return false end
-    if call(bar:Primary(), "Phase") ~= "review" then return false end
-    if current.ack ~= nil then
-        local question = ackQuestion(ackPromptLive())
-        if question == nil then return false end
-        -- A question is not a difference: the panel comes down and the question takes
-        -- the state line, with its answer as the secondary press.
-        call(bar, "ClearDiff")
-        bar:SetState("guided", { becauseResolver = question })
-        if current.ack == ACK.overDelivery then
-            call(detail.ack, "SetKey", "SHOP_ACK_OVER_DELIVERY", "Buy the whole stack anyway")
-        else
-            call(detail.ack, "SetKey", "SHOP_ACK_CAP_STALE", "Use this older max price anyway")
-        end
-        setSecondary(bar, detail.ack)
-        return true
-    end
-    local sentence = stopSentence(current)
-    local refusal = current.detail
-    if current.reason == "wrong_page" and type(refusal) == "table"
-        and refusal.tracked ~= false and refusal.loaded ~= nil
-        and tonumber(refusal.page) ~= nil and detail.loadPage ~= nil then
-        -- No field moved: the listing sits on a page the client is not holding, so
-        -- the difference panel would stand EMPTY with a Review press of its own
-        -- beside the bar's. It comes down; the state line says which page, and the
-        -- press that loads it is the secondary.
-        local page = tonumber(refusal.page)
-        call(bar, "ClearDiff")
-        setResolver(detail.loadPage.word, function() return TEXT.loadPage(page) end)
-        setSecondary(bar, detail.loadPage)
-    end
-    if sentence ~= nil then
-        -- A purse that never held the cost is not something that changed: the stop is
-        -- titled for what it is, over the lane's cost-against-purse sentence.
-        bar:SetState("review", { becauseResolver = sentence,
-            titleResolver = current.fundsNeverCovered and TEXT.fundsShortTitle or nil })
-    end
-    if current.readingGone then
-        -- The review cannot pass: the row it would re-check is gone with the reading.
-        -- Its press greys, saying so on the hover, and Search this item beside it is
-        -- the next step; the difference stays drawn until the player takes it.
-        call(bar:Primary(), "SetReason", "AH_BUY_LISTING_MOVED",
-            "that listing changed while you were reading it; search again")
-    end
-    return true
-end
-
--- A STOP THAT TOOK THE READING WITH IT, OVER A PRESS THAT HAS ALREADY ENDED. Click
--- two of a commodity purchase is refused `listing_moved` when the server's total is
--- one the rows cannot explain, and that press ends `failed` rather than standing in
--- review (the widget holds only `quote_changed`), so paintStopOn, which speaks for a
--- press in review, has nothing to speak for. The bar says the stop itself: the lane's
--- sentence, titled by what moved, and the difference the lane named, drawn by this
--- file and taken down by the next paint (clearDetail). The greyed press beside it
--- carries the same reason, and Search this item is the next step (auction-2).
-function own.paintGoneStop(view, task)
-    local detail = view.detail
-    local bar = detail and detail.bar
-    local current = stopFor(task)
-    if current == nil or not current.readingGone or type(bar) ~= "table" then
-        return false
-    end
-    if type(current.diff) == "table" and call(bar, "ShowDiff", current.diff) == true then
-        detail._stopDiff = true
-    end
-    bar:SetState("review", { becauseResolver = stopSentence(current) })
-    return true
-end
-
 -- A refusal the bar keeps saying after its press re-armed.
 local function paintNoticeOn(view, task)
     if notice == nil or task == nil or notice.taskUid ~= task.taskUid then return false end
@@ -7474,13 +4217,10 @@ local function paintNoticeOn(view, task)
     return true
 end
 
--- The bar in state (d): no purchase press at all, the attempt's own facts on the
--- context line, and the lane's sentence under the not-confirmed title.
---
--- ANOTHER CHARACTER'S ATTEMPT gets no "I checked" press: only the character that
--- made it can check its bags and mail, and a press here once deleted the row that
--- character's buyer invoice was still to confirm. The sentence names whose purchase
--- the row waits on instead.
+-- The bar in state (d): no purchase press, the attempt's own facts on the context line,
+-- the lane's sentence under the not-confirmed title. Another character's attempt gets no
+-- "I checked" press: only that character can check its bags and mail (and its buyer
+-- invoice still has to confirm the row); the sentence names whose it is.
 local function paintUnconfirmed(detail, itemId)
     local bar = detail.bar
     local held = outstandingAttempt()
@@ -7511,14 +4251,10 @@ local function paintUnconfirmed(detail, itemId)
     call(detail.tryAgain, "Show")
 end
 
--- THE LATCH FOLLOWS THE LANE. A press that closed `unknown` latched its task
--- review-only until something observes what happened, and the lane is what observes
--- it: its buyer-invoice match or the "I checked" press retires the attempt, and an
--- attempt it settled itself left none. Past state (d) the lane holds no unsettled
--- attempt for the task at this market, so a latch still standing there is one
--- nothing would clear: the invoice route left the task's Buy in review for the rest
--- of the session, under a sentence saying the game never answered, while the lane
--- had booked the purchase. An attempt the lane is still observing keeps it.
+-- THE LATCH FOLLOWS THE LANE: an `unknown` press latched its task review-only, and the
+-- lane is what observes the outcome (a buyer-invoice match, the "I checked" press, or its
+-- own settle). Past state (d) the lane holds no unsettled attempt for the task here, so a
+-- latch still standing is released; an attempt still observed keeps it.
 function own.releaseSettledLatch(uid)
     if type(UI.IsUnknownLatched) ~= "function" or not UI.IsUnknownLatched(uid) then
         return
@@ -7532,9 +4268,8 @@ function own.releaseSettledLatch(uid)
 end
 
 -- A purchase press with nothing to arm, greyed and saying why. A press whose caption
--- still names a state it left (stale, review, the completing caption) is kept off the
--- bar instead: `Disarm` keeps the caption it was given, and "These numbers are out of
--- date" over a task nobody has searched for is a sentence about something else.
+-- still names a state it left (stale, review, completing) is kept off the bar instead
+-- (`Disarm` keeps its caption).
 local function paintIdlePress(detail, bar, reasonKey, reasonFallback)
     local primary = detail.buy
     if busy(detail.buyCommodity) then primary = detail.buyCommodity end
@@ -7560,15 +4295,10 @@ local function paintIdlePress(detail, bar, reasonKey, reasonFallback)
     return primary
 end
 
--- NOTHING TO BUY, SO NOTHING TO ENABLE (shopping-3). On the guided house the bar's
--- primary is the guided row, whose only press is "Enable Buy next": it records which
--- call the next attempt may make and buys nothing. Beside "open the auction house
--- first", a line with no max price or a reading with nothing at the max price, it was
--- the one bright press on the bar while Search this item stood greyed — a fix no
--- press makes. It is greyed there, with the same reason Search carries on its hover,
--- like every other press with nothing to do; the next paint that has a row to buy
--- offers it again (paintIdlePress, armBuy). Greyed rather than taken down: a bar whose
--- second row lost its only press re-laid its state line around the gap on every pass.
+-- NOTHING TO BUY, SO NOTHING TO ENABLE: on the guided house the primary is the guided
+-- row, whose "Enable Buy next" buys nothing; with no max price, a closed house or nothing
+-- at the max price it greys with Search's reason, and the next paint with a row to buy
+-- offers it again. Greyed rather than taken down, so the bar's row does not re-lay.
 function own.standDownTry(primary, reasonKey, reasonFallback)
     if type(primary) ~= "table" or type(primary.SetReason) == "function" then return end
     local try = primary.tryMechanism
@@ -7658,9 +4388,8 @@ local function paintView(view)
         paintStockPresses(detail, task)
     end
     call(detail.search, "Refresh")
-    -- Takes a press again on every paint: the house-closed branch below greys it for
-    -- as long as that is still true, and nothing else would ungrey it once the house
-    -- opens under a pane that was painted away from it.
+    -- Offered again on every paint: the house-closed branch below greys it while that
+    -- holds.
     call(detail.search, "SetReason", nil)
     call(detail.searchAgain, "Refresh")
     -- A local line with an unsaved edit, no max price, or bought in full arms
@@ -7872,12 +4601,8 @@ local function paintView(view)
         -- on its hover, which left the pane saying nothing at all.
         call(detail.search, "SetReason", "AH_BUY_AH_CLOSED", "open the auction house first")
         own.standDownTry(primary, "AH_BUY_AH_CLOSED", "open the auction house first")
-        -- Titled for where the player is, as Auctioning and Cancel scan title it,
-        -- rather than the generic "Not done" — AND THE TITLE SAYS IT ALONE. "Auction
-        -- house closed: open the auction house first" said one thing twice, and beside
-        -- the guided row's try press the second half took a third row of the bar to
-        -- do it. What to do is on the greyed Search press's hover, and on the guided
-        -- row's try press's.
+        -- Titled for where the player is, the title saying it alone; what to do is on the
+        -- greyed Search press's hover and the guided row's try press's.
         bar:SetState("disarmed", { titleResolver = TEXT.houseClosedTitle,
             becauseResolver = BLANK })
     elseif gone ~= nil and own.paintGoneStop(view, task) then
@@ -7887,81 +4612,8 @@ local function paintView(view)
         -- which says the sentence without the difference.
         return true
     elseif not paintNoticeOn(view, task) then
-        -- The last purchase's own word stays until the player's next move: a bought
-        -- listing drops the reading it was bought from, which is what lands here.
+        -- The last purchase's own word stays until the player's next move.
         bar:SetState("idle")
-    end
-    return true
-end
-
--- The run strip, repainted with everything else. Every figure on it comes off
--- `BBB:ShoppingRunState()`, so the numbers a test derives and the numbers a player
--- reads are the same two.
-local function paintRunStrip(view)
-    local strip = view.runStrip
-    if type(strip) ~= "table" then return false end
-    local state = BBB:ShoppingRunState()
-    -- Nothing to run: no press that could only do nothing, and no empty track under
-    -- it. A run in flight keeps its Stop whatever the list holds. The track shows once
-    -- a run has counted something; the compact strip itself shows only while it has
-    -- a track or a sentence (layoutView decides, from what this paint wrote).
-    local offered = state.running or #provider.rows > 0
-    view.runOffered = offered and true or false
-    local compact = view.mode == "compact"
-    setShown(strip.toggle, offered and not compact)
-    setShown(view.header and view.header.run, offered and compact)
-    setShown(strip, offered)
-    view.runTrack = state.running or (tonumber(state.total) or 0) > 0
-    for _, toggle in ipairs({ strip.toggle, view.header and view.header.run or false }) do
-        if toggle and type(toggle.SetKey) == "function" then
-            if state.running then
-                toggle:SetKey("SHOP_RUN_STOP", "Stop")
-            else
-                toggle:SetKey("SHOP_RUN_START", "Run the list")
-            end
-        end
-    end
-    if strip.bar ~= nil and type(strip.bar.SetProgress) == "function" then
-        strip.bar:SetProgress(state.searched, state.total)
-    end
-    -- The last Run the list press that could not start, in its own words, until the
-    -- next run starts or the visit moves.
-    local refused = not state.running and own.runRefusal or nil
-    if refused ~= nil then
-        strip.progress:SetResolver(function() return own.runRefusalText(refused) end)
-        clearLabel(strip.pace)
-        call(strip.pace, "Hide")
-        return true
-    end
-    if state.total == 0 then
-        clearBlock(strip.progress)
-        clearLabel(strip.pace)
-        call(strip.pace, "Hide")
-        return true
-    end
-    local sentenceOnly = false
-    if state.stopped == "throttled" then
-        -- The pacer's own figure where there is one, said in seconds.
-        local seconds = tonumber(state.retryAfter)
-        if seconds ~= nil then seconds = math.floor(seconds) end
-        strip.progress:SetResolver(function() return TEXT.runThrottled(seconds) end)
-        sentenceOnly = true
-    elseif state.stopped == "done" then
-        strip.progress:SetResolver(TEXT.runDone)
-        sentenceOnly = true
-    else
-        local searchedCount, total = state.searched, state.total
-        strip.progress:SetResolver(function()
-            return TEXT.runProgress(searchedCount, total)
-        end)
-    end
-    if state.searched > 0 and not sentenceOnly then
-        local millis = state.paceMillis
-        setResolver(strip.pace, function() return TEXT.runPace(millis) end)
-        call(strip.pace, "Show")
-    else
-        clearLabel(strip.pace)
-        call(strip.pace, "Hide")
     end
     return true
 end
@@ -8012,85 +4664,6 @@ local function mirrorSelection(view)
     if first < 1 or index < first or index > last then pcall(list.ScrollTo, list, index) end
 end
 
--- A mount that is off screen lets go of the task its press was holding (so the mount
--- on screen can arm it), takes its values off the tree, and waits for its OnShow.
--- A stop it was showing goes too: nobody can read it there, and a review would keep
--- holding the task the visible mount needs.
-local function releaseHidden(view)
-    view.dirty = true
-    local detail = view.detail
-    if type(detail) ~= "table" then return end
-    for _, button in ipairs({ detail.buy, detail.buyCommodity }) do
-        if call(button, "Phase") == "review" then
-            call(button, "Disarm")
-        else
-            releaseBuy(button)
-        end
-    end
-    clearDetail(detail)
-    if view.runStrip ~= nil then
-        clearBlock(view.runStrip.progress)
-        clearLabel(view.runStrip.pace)
-    end
-end
-
-local function repaint(view)
-    if not viewIsVisible(view) then
-        releaseHidden(view)
-        return false
-    end
-    view.dirty = false
-    if view.list ~= nil then
-        pcall(own.prepareEmpty, view)
-        -- The SAME provider every time: the list keeps its scroll, its filter, its sort
-        -- and its selection across a same-provider refresh (A8-1).
-        pcall(view.list.SetProvider, view.list, provider)
-        -- An empty list's view stands in the middle of the room the list has, which
-        -- is the whole section while there is nothing to show beside it.
-        call(view.list.stateView, "SetPlacement", "center")
-    end
-    pcall(paintRunStrip, view)
-    pcall(paintView, view)
-    pcall(own.paintHeader, view)
-    pcall(own.paintPicker, view)
-    pcall(paintTitle, view)
-    pcall(layoutView, view)
-    pcall(mirrorSelection, view)
-    pcall(own.hookDrops, view)
-    -- A market figure on the pane is retracted the moment the window that licensed
-    -- it closes: one callback while shown, stood down when no figure is drawn.
-    if view.marketShown and type(UI.ArmPriceRetraction) == "function" then
-        pcall(UI.ArmPriceRetraction, view.root, own.retract)
-    elseif type(UI.StandDownPriceRetraction) == "function" then
-        pcall(UI.StandDownPriceRetraction, view.root)
-    end
-    return true
-end
-
---- Repaint every mounted view. Called by this file's own presses and by the events
---- below; nothing polls.
-function BBB:ShoppingRefresh()
-    notePlanSequence()
-    own.settle()
-    refillProvider()
-    -- A write reached from inside these paints (a box losing the keyboard as its row
-    -- hides) repaints on the next frame rather than re-entering this loop.
-    local outer = own.inPaint
-    own.inPaint = true
-    local ok, err = pcall(function()
-        for _, view in ipairs(views) do repaint(view) end
-    end)
-    own.inPaint = outer
-    if not ok then error(err, 0) end
-    -- The dock sizes its companion from this surface's own measurement, which grows
-    -- only past the height held for the visit (a stop taller than any seen before).
-    own.refitDock()
-    return #views
-end
-
---- The mounted views, for the harness.
-function UI.ShoppingViews() return views end
-
 -- The views' own late-bound halves: the stop and the notice are painted from inside
 -- a click (the outcome hook), where a full repaint would be the wrong cost and the
 -- wrong moment.
@@ -8105,13 +4678,12 @@ local function bindLatePainters(view)
     end
 end
 
--- ── "Load page N" (A5-4, the surface half) ──────────────────────────────────
+-- ── "Load page N" ───────────────────────────────────────────────────────────
 
---- The player's load-page press: the page the wrong-page stop named is loaded, its
---- rows RE-RANKED under the task's own cap, and the stop taken down so the purchase
---- re-arms over the loaded page. ONE PRESS LOADS, ONE PRESS BUYS: nothing here buys,
---- and no index crosses the round trip — the ranked row IS the new reading. Answers
---- whether the load started.
+--- The load-page press: the page the wrong-page stop named is loaded, its rows RE-RANKED
+--- under the task's own cap, and the stop taken down so the purchase re-arms over it. ONE
+--- PRESS LOADS, ONE PRESS BUYS: no index crosses the round trip, the ranked row IS the
+--- new reading. Answers whether the load started.
 function BBB:ShoppingLoadPage()
     local current = stop
     local uid = selected
@@ -8153,88 +4725,6 @@ function BBB:ShoppingLoadPage()
     })
     if started ~= true then return false, why end
     return true, nil
-end
-
--- ── The registration ────────────────────────────────────────────────────────
-
-local function viewFor(container)
-    for _, view in ipairs(views) do
-        if view.container == container then return view end
-    end
-    return nil
-end
-
--- The dock's compact inner width: the dock's own published number where it ships one.
-local function compactWidth()
-    return tonumber(UI.DOCK_COMPACT_CONTENT_WIDTH) or UI.SHOPPING_COMPACT_WIDTH
-end
-
-local function isCompact(container, mode)
-    if mode == "compact" then return true end
-    if mode ~= nil then return false end
-    local view = viewFor(container)
-    return view ~= nil and view.forcedMode == "compact"
-end
-
-local entry = {
-    -- Inner dimensions, before the dock's chrome. The COMPACT mount (the dock's
-    -- 380-px companion, spec 2026-09-22 section 2.8) is 356 wide and as tall as its
-    -- stack needs; a mount the dock has put in no mode keeps the wide shape, the two
-    -- panes side by side with the right pane's declared floor.
-    contentWidth = function(container, mode)
-        if isCompact(container, mode) then return compactWidth() end
-        return BBB:ShoppingListWidth() + themeSpace("md", 8)
-            + UI.SHOPPING_DETAIL_MIN_WIDTH
-    end,
-    contentHeight = function(container, mode)
-        if isCompact(container, mode) then
-            -- The height held for the visit (own.noteCompactNeed), not the state on
-            -- screen: a selection never resizes the dock or moves its tabs.
-            local view = viewFor(container)
-            return (view and (view.compactDeclared or view.compactNeed))
-                or UI.SHOPPING_COMPACT_MIN_HEIGHT
-        end
-        return UI.SHOPPING_LIST_HEIGHT
-    end,
-    contentMinimum = true,
-    -- The dock's mode call (spec 2026-09-22 section 2.8): "compact" for the
-    -- companion, "wide" for the embedded well. A window section chooses its mode from
-    -- its own width instead.
-    -- Laid out in the call and nothing queued: the mode moves geometry and the band's
-    -- fit, both of which the layout owns, and a mount off screen is laid out when it
-    -- is next painted.
-    layout = function(container, mode)
-        local view = viewFor(container)
-        if view == nil then return false end
-        if mode ~= "wide" and mode ~= "compact" then mode = nil end
-        view.forcedMode = mode
-        if viewIsVisible(view) then
-            pcall(layoutView, view)
-        else
-            view.dirty = true
-        end
-        return true
-    end,
-    build = function(container, host)
-        local view = buildView(container, host)
-        if view == nil then return false end
-        bindLatePainters(view)
-        BBB:ShoppingRefresh()
-        return true
-    end,
-    activate = function()
-        BBB:ShoppingRefresh()
-        return true
-    end,
-    tabKey = "UI_NAV_SHOPPING",
-    tabFallback = "Shopping",
-}
-
-if type(UI.RegisterSection) == "function" then
-    pcall(UI.RegisterSection, SECTION_ID, entry)
-end
-if type(UI.RegisterDockSurface) == "function" then
-    pcall(UI.RegisterDockSurface, SECTION_ID, entry)
 end
 
 -- ── The events this surface listens to ──────────────────────────────────────
@@ -8283,10 +4773,9 @@ local function ensureListener()
             return
         end
         if event == "AUCTION_HOUSE_SHOW" then
-            -- The house opened: an item id the choke refused while it was shut is
-            -- asked again. On the NEXT frame, because the house is open to the choke
-            -- only once every handler of this event has run — and only for a mount on
-            -- screen, since a hidden one is painted when it shows.
+            -- The house opened: an item id the choke refused while it was shut is asked
+            -- again on the NEXT frame (the choke sees the house open only after every
+            -- handler of this event ran), for a mount on screen only.
             visitEpoch = visitEpoch + 1
             own.runRefusal = nil
             if anyViewVisible() then scheduleRefresh() end
@@ -8328,12 +4817,35 @@ end
 
 ensureListener()
 
--- The `/bbb verify` row. `shopping` is a read-only surface in the action registry's
--- family table (Actions.lua) and this file is what carries it, so its row is
--- registered here, at load: a client whose TOC lists this file reads the surface
--- available, and one that does not keeps `not_loaded`. It is the SURFACE's row only;
--- every purchase this surface offers still runs through the `buy` family's adapter.
--- pcall'd because the registry raises on a second registration.
+-- The `/bbb verify` row for the read-only `shopping` family (Actions.lua), registered at
+-- load so a client whose TOC lists this file reads the surface available. The surface's
+-- row only: purchases run through the `buy` family's adapter. pcall'd: the registry
+-- raises on a second registration.
 if type(BBB.RegisterReadOnlySurface) == "function" then
     pcall(BBB.RegisterReadOnlySurface, BBB, "shopping")
 end
+
+-- ── The names UI/ShoppingFrames.lua shares ──────────────────────────────────
+--
+-- One private table, taken off BBB by that file as it loads, right after this one.
+-- Every name in it is fixed by the end of this file's load; the session state is never
+-- in it, so a function that reads or writes the state lives in this file.
+BBB._shoppingShared = {
+    LAYOUT = LAYOUT, TEXT = TEXT, COLS = COLS, DIFF = DIFF, ACK = ACK,
+    call = call, ask = ask, themeSpace = themeSpace,
+    setResolver = setResolver, clearLabel = clearLabel, clearBlock = clearBlock,
+    setShown = setShown, shownFlag = shownFlag,
+    own = own, views = views, provider = provider, refillProvider = refillProvider,
+    bindItem = bindItem, isLocal = isLocal, taskByUid = taskByUid,
+    notePlanSequence = notePlanSequence, ackPromptLive = ackPromptLive,
+    viewIsVisible = viewIsVisible, mountBuyConfirm = mountBuyConfirm,
+    setBandRows = setBandRows, unitOf = unitOf, stacksAt = stacksAt,
+    releaseBuy = releaseBuy, setSecondary = setSecondary, stopFor = stopFor,
+    paintView = paintView, paintTitle = paintTitle, mirrorSelection = mirrorSelection,
+    bindLatePainters = bindLatePainters,
+    bindFrames = function(frames)
+        fitPress, lineRow, fitColumns = frames.fitPress, frames.lineRow, frames.fitColumns
+        fillBand, clearDetail = frames.fillBand, frames.clearDetail
+        paintStopOn = frames.paintStopOn
+    end,
+}

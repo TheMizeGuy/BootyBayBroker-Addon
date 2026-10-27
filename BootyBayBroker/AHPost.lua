@@ -1,108 +1,36 @@
--- AHPost.lua — the post family's write half: the adapters, the legacy staging
--- protocol, the duration ordinal, the deposit, and the UNIT each money argument is
--- in.
+-- AHPost.lua — the post family (spec 03): the write half (the adapters, the legacy
+-- staging protocol, the duration ordinal, the deposit) and the queue half that ranks,
+-- prices and observes the rows. Every path from "the player clicked Post" to the one
+-- protected call that lists an auction starts in a real OnClick.
 --
--- WHAT THIS FILE IS. Everything between "the player clicked Post" and the one
--- protected call that lists an auction. The queue that ranks rows, the undercut
--- arithmetic that prices them, the revalidation diff and the observation chain are
--- the queue half's (ES-AUC-09); this file answers four questions and refuses
--- visibly when it cannot:
---
---   * WHICH call does this client even have? Feature detection over the two
---     generations, behind `BBB:WorkflowActionGeneration()` — the sole discriminator,
---     consumed and never re-derived. There is no flavor-to-generation table here or
---     anywhere else in this addon.
---   * HOW does the item reach the sell slot? On the legacy house a post is not a
---     call, it is a protocol: the item must be ON THE CURSOR, then in the sell slot,
---     then read back, and only then posted (AUC-D10).
---   * WHICH ordinal is the duration, and what hours does the player see? The
---     semantic code resolves through gate 6b's ladder (`Bridge.lua`), which reads
---     the CLIENT's own tables. The hours are never written down here: our two
---     sources conflict (2/8/24 against 12/24/48) and either one hard-coded would be
---     wrong on the other client.
---   * WHAT UNIT is each money argument in? Three calls, two answers:
---
---       PostAuction(minBid, buyout, runTime, stackSize, numStacks, ack)
---           buyout is the STACK TOTAL                                       [D]
---       C_AuctionHouse.PostItem(item, duration, quantity, bid, buyout)
---           bid and buyout are PER ITEM; `quantity` items become that many
---           auctions of one; this lane passes NO bid                        [D]
---       C_AuctionHouse.PostCommodity(item, duration, quantity, unitPrice)
---           unitPrice is PER UNIT                                           [D]
---
---     The legacy row is settled by Blizzard's own Classic auction UI, whose
---     `GetPrices` multiplies the per-unit input by the stack size before both
---     `GetAuctionDeposit` and `PostAuction` (Blizzard_AuctionUI, every Classic
---     branch). The item row by Blizzard's own item sell frame
---     (Blizzard_AuctionHouseItemSellFrame.lua, identical on wow-ui-source `forever`
---     1.60.1, `live` 12.1.0 and `classic` 5.5.4): `GetPostDetails` hands `PostItem`
---     `self:GetQuantity()` and `GetPrice`'s `self.PriceInput:GetAmount()`,
---     `GetTotalPrice` is `self:GetQuantity() * (buyoutPrice or bidPrice or 0)`, and a
---     quantity above one is listed through `AUCTION_MULTISELL_START(numRepetitions)`,
---     `AUCTION_MULTISELL_UPDATE(createdCount, totalToCreate)` and, where it stops part
---     way, `AUCTION_MULTISELL_FAILURE`. Its bid is nil unless the player opened the
---     bid box (`GetPrice`), and `CanPostItem` refuses a buyout at or below the bid, so
---     buyout-only posting (spec 03 §13) is a nil bid on this house. The commodity row
---     by its commodities sell frame, whose `GetPostDetails` hands `PostCommodity`
---     `self:GetUnitPrice()` and whose total is `GetQuantity() * GetUnitPrice()`.
---     The error is silent in both directions: a 20-stack post at one twentieth of
---     the confirmed price, or at twenty times it, and the owned-list diff recognises
---     neither, because it compares against the same wrong figure — which is how an
---     item post of five went out at five times its price per item while this row
---     read "PER-AUCTION TOTAL [H]".
---
--- WHY THE CLICK BINDING LIVES HERE. This file names `PickupContainerItem` and
--- `SplitContainerItem` — the calls that move a player's own items — and the
--- narrowed movement guard (spec 08 section 5.4) admits them only inside a
--- registered adapter's `commit`, in a file that also registers the click that
--- reaches it. So the binding is this file's: the lane that stages a player's stack
--- owns the button that stages it, and every container call in this file sits inside
--- `commit` for the same reason.
---
--- NOTHING HERE ACTS ON ITS OWN. `commit` is reachable from a real `OnClick` and
--- from nowhere else; it issues no query (a search result cannot arrive inside the
--- click that must make the call, and a post issued from a results handler would be
--- refused); it arms no timer; and every protected call is fenced by the pending-
--- action token so a refusal is attributed to THIS call rather than to whichever
--- task happened to be open.
---
--- EVIDENCE REPORTS, IT DOES NOT GATE (ruling B.10). `BBB:ActionEvidence("post")`
--- says which KIND of evidence stands behind this family on this client —
--- `available`, `unverified_client`, `harness_only` — and a family that waited for a
--- docs commit would ship switched off on release day. The kill switches
--- (`BBB.ACTION_ADAPTERS_ENABLED`, `BBB.ACTION_FAMILY_ENABLED.post`) are what
--- actually close the lane, and both ship on.
+-- The UNIT of each money argument, as Blizzard's own sell frames pass it; the error is
+-- silent both ways, since the owned-list diff compares the same wrong figure:
+--   PostAuction(minBid, buyout, runTime, stackSize, numStacks, ack)   buyout = STACK TOTAL
+--   C_AuctionHouse.PostItem(item, duration, quantity, bid, buyout)     PER ITEM, no bid
+--   C_AuctionHouse.PostCommodity(item, duration, quantity, unitPrice)  PER UNIT
 
 local ADDON_NAME, BBB = ...
 
 local label = BBB.LocaleLabel
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
---
--- Each is `X or default` so a test can pin it and a build that loads this file
--- twice keeps the first value (Constants.lua's stored-number rule).
+-- Each is `X or default`, so a test can pin it and a second load keeps the first value.
 
--- AUC-D5. How many hardware events one `PostAuction` costs is a client fact the
--- capability matrix lists as a blocking unknown, so the lane passes `numStacks = 1`
--- and iterates over CLICKS even where the signature accepts more. Assuming a batch
--- is one confirmation is assuming precisely what the confirmation doctrine forbids.
+-- AUC-D5: how many hardware events one `PostAuction` costs is a client fact the
+-- capability matrix lists as unknown, so the lane passes `numStacks = 1` and iterates
+-- over clicks even where the signature accepts more.
 BBB.AH_POST_MULTISELL_ENABLED = BBB.AH_POST_MULTISELL_ENABLED == true
 
--- AUC-D8's modern grain. Matrix section 3.2 scopes "gold and silver only; copper
--- values silently fail" to the MODERN post calls; section 3.1 records no precision
--- restriction for the legacy one. So the grain is a GENERATION decision, and this
--- number is the modern one — Blizzard's own `COPPER_PER_SILVER`, which its price
--- sanitiser rounds to. ONE declaration for the whole auction lane: the buy lane's
--- check 10 reads the same value at call time, so the post grain and the buyout grain
--- cannot come to disagree.
+-- AUC-D8's modern grain: the modern post calls silently fail copper values (matrix §3.2;
+-- the legacy call has no such restriction), so this is Blizzard's own `COPPER_PER_SILVER`,
+-- declared once for the whole auction lane: the buy lane's check 10 reads it too.
 BBB.COPPER_PER_SILVER = BBB.COPPER_PER_SILVER or 100
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 
--- Every word this adapter can refuse with, and each is a member of the wire's own
--- `task_blocked` set: a token the receipt lane cannot store is a refusal the site
--- never sees, and one a surface cannot map renders as nothing at all — which tells
--- the player the click did not happen without telling them why.
+-- Every word this adapter can refuse with, each a member of the wire's `task_blocked`
+-- set: a token the receipt lane cannot store, or a surface cannot map, renders as
+-- nothing.
 BBB.AH_POST_BLOCK_REASONS = {
     "adapter_disabled", "adapter_unsupported", "wrong_generation", "wrong_character",
     "in_combat", "client_refused", "item_absent", "qty_short", "variant_unresolved",
@@ -226,6 +154,8 @@ end
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
+local ActionKit = BBB.ActionKit
+
 local function callable(value)
     return type(value) == "function"
 end
@@ -274,10 +204,8 @@ end
 
 -- ── The client surface, feature-detected per generation ─────────────────────
 
---- The auction-house generation this lane acts on. CONSUMED from the published
---- reader (`Bridge.lua` rule 3, which prefers the coordinator's latched view and
---- falls back to `Constants.lua`'s ladder), never re-derived: a third reading here
---- would be a third answer to the one question every auction family routes on.
+--- The auction-house generation this lane acts on, consumed from the published reader
+--- (`BBB:WorkflowActionGeneration`) and never re-derived.
 function BBB:AHPostGeneration()
     if not callable(self.WorkflowActionGeneration) then return "unknown" end
     local ok, generation = pcall(self.WorkflowActionGeneration, self)
@@ -330,19 +258,14 @@ end
 
 -- ── The session latch ───────────────────────────────────────────────────────
 --
--- A client that refused this family's protected call once refuses it again, and a
--- lane that re-attempted would spend the player's clicks proving it. The latch is
--- per SESSION and per client, and it is set only by a refusal we could attribute to
--- our own call — the registry persists the matching mechanism degrade.
+-- Set only by a refusal attributed to our own call, per session and per client; the
+-- registry persists the matching mechanism degrade.
 
 local latched = false
--- Whether the latch was set TOGETHER WITH the registry's degrade of this family, which
--- is what makes the registry's own "try the button" press (`UpgradeActionMechanism`,
--- the one the shared TryMechanismRow makes) the signal that lifts it. Nothing shipped
--- calls `AHPostClearLatch`, so a latch that waited for it outlived the player asking
--- for the button back: the press restored the mechanism and the next Post still
--- refused. A latch the registry never recorded has no such signal and waits for the
--- explicit clear.
+-- Whether the latch was set together with the registry's degrade of this family, which
+-- makes the registry's "try the button" press (`UpgradeActionMechanism`, from the shared
+-- TryMechanismRow) the signal that lifts it. A latch the registry never recorded stands
+-- for the session.
 local latchFollowsRegistry = false
 
 -- Whether the latch still stands, lifted here the moment the registry says the
@@ -364,29 +287,17 @@ function BBB:AHPostLatched()
     return latchStands()
 end
 
---- Clear the latch. The "try the button again" affordance's direct half; the
---- registry's `UpgradeActionMechanism` lifts it too (see latchStands).
-function BBB:AHPostClearLatch()
-    latched, latchFollowsRegistry = false, false
-    return true
-end
-
 local function latch(reason)
-    latched, latchFollowsRegistry = true, false
-    if callable(BBB.DegradeActionMechanism) then
-        local ok, degraded = pcall(BBB.DegradeActionMechanism, BBB, "post", reason)
-        latchFollowsRegistry = ok and degraded == true
-    end
+    latched = true
+    latchFollowsRegistry = ActionKit.degrade(BBB, "post", reason)
 end
 
 -- ── AUC-D8: the money grain, and the unit at every boundary ─────────────────
 
--- The copper grain this client's post call accepts, and which fact decided it.
--- A GENERATION decision: `SupportsCopperValues` is a modern pre-flight and is
--- absent by construction on a legacy client, so reading its absence as "floor
--- everything" would have floored every price on three of four flavors — a 45 c
--- undercut to 0, silently skipped, every sub-silver item unpostable. Answers the
--- grain and the source word naming which fact decided it.
+-- The copper grain this client's post call accepts, and which fact decided it: a
+-- generation decision, since `SupportsCopperValues` is a modern pre-flight absent by
+-- construction on legacy (reading its absence as "floor everything" would floor every
+-- legacy price). Answers the grain and the source word.
 function BBB:AHPostPriceGrain()
     if self:AHPostGeneration() ~= "modern" then return 1, "legacy" end
     local ns = modernNamespace()
@@ -425,15 +336,10 @@ end
 
 -- ── The duration ordinal ────────────────────────────────────────────────────
 
--- The ordinal `runTime`/`duration` takes, and the hours the confirmation shows.
--- The ladder itself is gate 6b's (`BBB:WorkflowActionDurationHours`): the client's
--- own duration labels (`AUCTION_DURATION_ONE`/`_TWO`/`_THREE`), then
--- `BBB.AUCTION_DURATIONS` keyed by the runtime generation. Both failing is
--- `client_refused` — visible and specific, because the family IS supported and one
--- lookup is what is missing.
---
--- Answers the ordinal 1-3 and the resolved hours — or, where the ladder found
--- nothing, no ordinal and the refusal word in the hours' place.
+-- The ordinal `runTime`/`duration` takes, and the hours the confirmation shows, through
+-- gate 6b's ladder (`BBB:WorkflowActionDurationHours`: the client's own duration labels,
+-- then `BBB.AUCTION_DURATIONS` by generation). Both failing is `client_refused`. Answers
+-- the ordinal 1-3 and the hours, or no ordinal and the refusal word in the hours' place.
 function BBB:AHPostDuration(code)
     local index = DURATION_BAND[code]
     if not index then return nil, "client_refused" end
@@ -445,74 +351,14 @@ end
 
 -- ── The bags: the anchor slot, and the variant identity that picks it ───────
 
--- The container reads, in BOTH of the client's forms. The namespaced call and the
--- pre-10.0 global are two symbols, and a lane that mixed them would read one client
--- and refuse the other. This is `Bags.lua`'s shipped shape, resolved at CALL time
--- rather than at load because a test — and a client that publishes the namespace
--- late — can move it underneath us.
---
--- `isBound` IS THE FOURTH ANSWER, as the client gave it (nil kept). A soulbound copy
--- of a bind-on-equip item shares the item id and the link of an unbound one, so a
--- reader that dropped the flag anchored a post on the bound copy and counted its
--- units — and the client then refused the post, which latched the whole family off
--- for the session. Only a POSITIVE `true` excludes a slot: an unknown fails toward
--- the stack being there, because the client's own refusal is visible and a hidden
--- listable stack is not.
-local function containerReader()
-    local ns = _G.C_Container
-    if type(ns) == "table" and callable(ns.GetContainerNumSlots)
-        and callable(ns.GetContainerItemInfo) then
-        return {
-            slots = function(bag) return tonumber(ns.GetContainerNumSlots(bag)) or 0 end,
-            info = function(bag, slot)
-                local ok, info = guarded(ns.GetContainerItemInfo, bag, slot)
-                if not ok or type(info) ~= "table" then return nil end
-                return info.itemID, tonumber(info.stackCount) or 0, info.hyperlink,
-                    info.isBound
-            end,
-        }
-    end
-    local slotFn, infoFn = _G.GetContainerNumSlots, _G.GetContainerItemInfo
-    if not callable(slotFn) or not callable(infoFn) then return nil end
-    return {
-        slots = function(bag) return tonumber(slotFn(bag)) or 0 end,
-        info = function(bag, slot)
-            local ok, _, count, _, _, _, _, link, _, _, itemID, isBound =
-                pcall(infoFn, bag, slot)
-            if not ok then return nil end
-            if itemID == nil and type(link) == "string" then
-                itemID = tonumber(link:match("item:(%d+)"))
-            end
-            return itemID, tonumber(count) or 0, link, isBound
-        end,
-    }
-end
-
--- The bags to walk: the CARRIED ones only — the backpack, the equipped bag slots and
--- the reagent bag where the client has one — because a post stages out of the bags
--- the auction house can reach, and the bank is not one of them. Derived from the
--- client's own NUM_BAG_SLOTS through Containers.lua's bounds, the way Locations.lua's
--- carried walk is, never a literal: a walk to container 5 read the first BANK bag on
--- Vanilla, TBC and Mists (readable while the bank is open), and anchored a post on a
--- stack the sell slot cannot take. Container 5 is the reagent bag only where the
--- client has one.
-local function carriedBags()
-    local containers = BBB.Containers
-    local bagSlotCount = type(containers) == "table" and containers.bagSlotCount or nil
-    local count = callable(bagSlotCount) and bagSlotCount(_G.NUM_BAG_SLOTS) or 4
-    local bags = { 0 }
-    for i = 1, count do bags[#bags + 1] = i end
-    if type(containers) == "table" and callable(containers.hasReagentBag)
-        and containers.hasReagentBag() then
-        -- The enum's type at both depths: any addon in the chain can assign `Enum`.
-        local enum = _G.Enum
-        local bagIndex = type(enum) == "table" and enum.BagIndex or nil
-        local published = type(bagIndex) == "table" and callable(containers.containerIndex)
-            and containers.containerIndex(bagIndex.ReagentBag) or nil
-        bags[#bags + 1] = published or (count + 1)
-    end
-    return bags
-end
+-- The bag walks read through Containers.lua (`readApi`, `readSlot`, `carriedBags`): the
+-- carried bags only, since container 5 is the first bank bag on the legacy layout,
+-- whose stack the sell slot cannot take. A slot's `bound` is as the client gave it: a
+-- soulbound copy of a bind-on-equip item shares the id and link of an unbound one and
+-- the client refuses to post it, so only a positive `true` excludes a slot (an unknown
+-- fails toward the stack being there, since the client's refusal is visible). The slot
+-- COUNT is read raw (`api.slots`), so a raise reaches the caller's containment rather
+-- than reading as an empty bag.
 
 -- The variant the link names, or nil plus `false` when the client's own link cannot
 -- be read. An itemID-only match is never the answer: on random-suffix greens and
@@ -526,33 +372,28 @@ local function variantOf(link)
     return variant, representable and true or false
 end
 
--- The deterministic anchor slot: lowest bag, then lowest slot, among UNBOUND slots
--- whose item id AND variant identity match the task's. Stated once here, because
--- both the staging chain and the modern `ItemLocation` derive from it and two
--- answers to "which slot" is how a bag reshuffle becomes a post of the wrong stack.
---
--- `want` is the stack a post stages, when the caller knows it: the first slot holding
--- at least that many is preferred over a smaller one ahead of it, because a legacy
--- post splits its stack out of ONE slot, and a five-count slot ahead of a twenty is a
--- post the commit refused `qty_short` over bags that hold plenty. Still deterministic
--- — the lowest such slot — and bags with no slot that large anchor on the first match
--- as before. A soulbound copy is in neither the anchor nor the total (containerReader).
--- The answer also carries the LARGEST matching slot, which is the most one legacy
--- post can stage (legacyStackLimit).
+-- The deterministic anchor slot: lowest bag, then lowest slot, among unbound slots whose
+-- item id AND variant match the task's; the staging chain and the modern `ItemLocation`
+-- both derive from it, so a bag reshuffle cannot post the wrong stack. `want`, where
+-- known, prefers the first slot holding at least that many (a legacy post splits out of
+-- one slot). The answer also carries the largest matching slot, the most one legacy post
+-- can stage (legacyStackLimit).
 local function anchorSlot(itemId, variant, want)
-    local reader = containerReader()
-    if not reader then return nil, "item_absent" end
+    local api = BBB.Containers.readApi()
+    if not api then return nil, "item_absent" end
     local total, anchor, anchorCount, largest = 0, nil, nil, 0
     local fit, fitCount = nil, nil
     local need = positiveInt(want)
     local unreadable = false
-    for _, bag in ipairs(carriedBags()) do
-        local slots = reader.slots(bag)
+    local scratch = {}
+    for _, bag in ipairs(BBB.Containers.carriedBags()) do
+        local slots = tonumber(api.slots(bag)) or 0
         if slots > 0 then
             for slot = 1, slots do
-                local id, count, link, isBound = reader.info(bag, slot)
-                if id == itemId and isBound ~= true then
-                    local slotVariant, representable = variantOf(link)
+                local held = BBB.Containers.readSlot(api, bag, slot, scratch)
+                local count = held and held.count
+                if held and held.itemId == itemId and held.bound ~= true then
+                    local slotVariant, representable = variantOf(held.link)
                     if not representable then
                         unreadable = true
                     elseif slotVariant == variant then
@@ -584,14 +425,10 @@ end
 
 -- ── The bag slot, as the client addresses it ────────────────────────────────
 
--- The client's own `ItemLocation` for one bag slot, or nil where this client
--- publishes no way to build one.
---
--- `ItemLocation:CreateFromBagAndSlot` is a STATIC METHOD, defined with a colon on
--- every branch (Blizzard_ObjectAPI's ItemLocation.lua, live through classic_era),
--- and Blizzard calls it with one. Called with a dot, the bag lands in `self`, the
--- slot in `bagID` and nothing in `slotIndex` — a location the client refuses, or
--- reads as a different slot. So the table is passed as `self` explicitly.
+-- The client's own `ItemLocation` for one bag slot, or nil where it publishes no way to
+-- build one. `CreateFromBagAndSlot` is a static method defined with a colon
+-- (Blizzard_ObjectAPI's ItemLocation.lua): called with a dot the bag lands in `self`, so
+-- the table is passed as `self` explicitly.
 local function itemLocationFor(bag, slot)
     local api = _G.ItemLocation
     if type(api) ~= "table" or not callable(api.CreateFromBagAndSlot) then return nil end
@@ -616,26 +453,21 @@ local function locationHolds(location, itemId, variant)
         if ok then bag, slot = readBag, readSlot end
     end
     if type(bag) ~= "number" or type(slot) ~= "number" then return false end
-    local reader = containerReader()
-    if not reader then return false end
-    local id, _, link = reader.info(bag, slot)
-    if id ~= itemId then return false end
-    local slotVariant, representable = variantOf(link)
+    local api = BBB.Containers.readApi()
+    if not api then return false end
+    local held = BBB.Containers.readSlot(api, bag, slot)
+    if held == nil or held.itemId ~= itemId then return false end
+    local slotVariant, representable = variantOf(held.link)
     return representable and slotVariant == variant
 end
 
 -- ── The sell slot's variant (legacy) ────────────────────────────────────────
 --
--- `GetAuctionSellItemInfo` names what the sell slot holds by item id and count and
--- by nothing that separates one random suffix of an item from another, so "the slot
--- already holds this post" cannot be read off it: a same-id item of another variant
--- passes both cells. The client's own reading of the slot is its tooltip —
--- Blizzard's Classic auction UI fills `GameTooltip` from the slot with
--- `SetAuctionSellItem` on hover — and `GetItem` on a tooltip filled that way answers
--- the staged item's link, which parses like any bag slot's. A private tooltip that
--- is never shown reads it without touching the player's own. Every step is
--- feature-detected and contained; a client where any of it is missing reads
--- nothing, and a slot this lane cannot read is never taken for the task's.
+-- `GetAuctionSellItemInfo` names the sell slot's item by id and count only, so a same-id
+-- item of another random suffix passes both cells. The slot's link is read the way
+-- Blizzard's Classic UI fills `GameTooltip` (`SetAuctionSellItem`, then `GetItem`), on a
+-- private tooltip never shown; a slot this lane cannot read is never taken for the
+-- task's.
 local SELL_SLOT_TOOLTIP_NAME = "BootyBayBrokerPostSellSlotTooltip"
 local sellSlotTooltip = nil
 
@@ -677,19 +509,11 @@ end
 
 -- ── AUC-D9: is this item a commodity? ───────────────────────────────────────
 
---- `commodity`, `item`, or nil plus `client_refused`. Derived LIVE and never from
---- the plan, and a raise is treated exactly as absence — the answer selects between
---- two different calls and two different listings (one listing of the whole
---- quantity, or that many auctions of one item), so a guess here posts through the
---- call the client does not take for this item, or lists a shape nobody confirmed.
----
---- Two readers of one fact, and a DISAGREEMENT between them is a refusal:
---- `GetItemCommodityStatus` takes the `ItemLocation` of a slot the player holds
---- (Blizzard's only caller, AuctionHouseFrameMixin:SetPostItem, passes one), and
---- `GetItemKeyInfo`'s `isCommodity` answers for the item itself. `location` is the
---- slot the post stages from; where the caller has none it is the anchor slot this
---- file would stage from, and where the player holds no such item the key info is
---- the only reader left.
+--- `commodity`, `item`, or nil plus `client_refused`, derived live and never from the
+--- plan (a raise is absence): the answer selects between two calls and two listing
+--- shapes. Two readers, and a disagreement refuses: `GetItemCommodityStatus` on the slot
+--- the post stages from (or the anchor slot), and `GetItemKeyInfo`'s `isCommodity`, the
+--- only reader left where the player holds no such item.
 function BBB:AHPostCommodityStatus(itemKey, location)
     if self:AHPostGeneration() ~= "modern" then return "item" end
     local ns = modernNamespace()
@@ -758,24 +582,15 @@ local function legacyStackStaged(itemId, stackSize)
     return true
 end
 
--- What this client says the deposit for the WHOLE post is, or nil plus why not:
--- `unknown` where the client cannot answer, `unstaged` where the legacy answer
--- would not be about this post yet.
---
--- LEGACY: Blizzard's own Classic auction UI reads it one way on every Classic
--- branch — `GetAuctionDeposit(duration, startPrice, buyoutPrice, stackSize,
--- numStacks)` for the item IN THE SELL SLOT (Blizzard_AuctionUI's UpdateDeposit),
--- prices as STACK totals, and the answer covers every stack. So it is read only once
--- this post's own stack is confirmed in the slot: before that the client answers for
--- an empty or a foreign slot, and a 0 there is not a deposit at all. Where the client
--- exports only `CalculateAuctionDeposit(runTime)` — [H] on its arity and its scope,
--- read as the staged stack's — that is the fallback, times the stacks.
---
--- A raise is treated exactly as absence everywhere: "deposit unknown", pre-check
--- skipped, and the row says so rather than blocking on a number we do not have.
--- The `context` is `{ durationIndex, itemId, stackSize, numStacks, bid, buyout }`
--- on legacy and `{ durationIndex, itemId | item, location?, quantity, commodity }`
--- on the modern house.
+-- What this client says the deposit for the whole post is, or nil plus why not:
+-- `unknown` where it cannot answer, `unstaged` where the legacy answer would not be about
+-- this post yet. Legacy: `GetAuctionDeposit(duration, startPrice, buyoutPrice,
+-- stackSize, numStacks)` for the item in the sell slot (Blizzard_AuctionUI's
+-- UpdateDeposit, prices as stack totals), read only once this post's stack is staged;
+-- `CalculateAuctionDeposit(runTime)` times the stacks is the fallback. A raise is
+-- absence: the row says "deposit unknown" rather than block. `context` is
+-- `{ durationIndex, itemId, stackSize, numStacks, bid, buyout }` on legacy and
+-- `{ durationIndex, itemId | item, location?, quantity, commodity }` on modern.
 function BBB:AHPostDeposit(context)
     context = type(context) == "table" and context or {}
     local index = context.durationIndex
@@ -852,14 +667,6 @@ end
 
 -- ── prepare: the adapter's own live revalidation ────────────────────────────
 
-local function combatLocked()
-    local fn = _G.InCombatLockdown
-    if not callable(fn) then return false end
-    local ok, value = pcall(fn)
-    if not ok then return false end
-    return value and true or false
-end
-
 --- Everything the write needs, revalidated against the client as it is NOW, or nil
 --- plus the refusal the row renders. The queue half hands in the task's uid, its
 --- validated `action` block and the unit price AUC-D4 decided; this file owns
@@ -899,15 +706,12 @@ function BBB:AHPostPrepare(request)
     end
     local generation = capability.generation
 
-    if combatLocked() then return refuse("in_combat") end
+    if ActionKit.inCombat("open") then return refuse("in_combat") end
 
-    -- The character this post was selected for, which rides INSIDE the action block:
-    -- the task's own scope stays realm-faction, so the choke's gate 4 has nothing to
-    -- compare it against and the refusal is the adapter's.
-    -- The comparison is Bridge.lua's, because the site composes the key from the
-    -- DISPLAY realm while `GetPlayerRegionCharacterKey` normalizes it, and the
-    -- cancel adapter asks the identical question. An unresolvable identity refuses,
-    -- exactly as the exact-match comparison this replaced did.
+    -- The character this post was selected for rides inside the action block (the task's
+    -- scope stays realm-faction, so the choke's gate 4 cannot compare it). The comparison
+    -- is Bridge.lua's, since the site composes the key from the display realm and
+    -- `GetPlayerRegionCharacterKey` normalizes it; an unresolvable identity refuses.
     local character = action.character
     if character ~= nil then
         if not (callable(BBB.MatchesPlayerRegionCharacterKey)
@@ -1016,28 +820,10 @@ end
 
 -- ── commit: the one protected call, and the protocol that precedes it ──────
 --
--- Reachable from a real OnClick and from nowhere else. Every container call in this
--- file lives inside this function, which is the narrowed movement guard's own rule.
+-- Reachable from a real OnClick only; every container call in this file lives inside
+-- this function (the movement guard's rule).
 
--- The verdict the client gave OUR call, mapped to the wire's words. Branch (b) of
--- the three-way refusal ladder is only ever reached through the pending-action
--- token, so a bystander addon refused inside our window cannot latch our adapter.
-local function refusalVerdict(token)
-    if not callable(BBB.WorkflowActionRefusal) then return nil end
-    local ok, verdict = pcall(BBB.WorkflowActionRefusal, BBB, token)
-    if not ok or type(verdict) ~= "string" then return nil end
-    if verdict == "action_blocked" or verdict == "action_forbidden" then return verdict end
-    return nil
-end
-
-local function armCall(taskUid, call)
-    if not callable(BBB.ArmWorkflowAction) then return nil end
-    local ok, token = pcall(BBB.ArmWorkflowAction, BBB, taskUid, call)
-    if not ok then return nil end
-    return token
-end
-
-local function result(prepared, refusalRecord, extra)
+local function commitResult(prepared, refusalRecord, extra)
     local row = { taskUid = prepared and prepared.taskUid or nil, ok = refusalRecord == nil }
     row.refusal = refusalRecord
     for key, value in pairs(extra or {}) do row[key] = value end
@@ -1046,21 +832,16 @@ end
 
 local function commitRefusal(prepared, reason, extra)
     local _, record = refuse(reason, extra)
-    return result(prepared, record)
+    return commitResult(prepared, record)
 end
 
 -- ── The client's own posting warning (legacy) ───────────────────────────────
 --
--- `PostAuction(..., false)` answers FALSE when the auction house wants a warning
--- acknowledged — its maintenance countdown, `CONFIRM_AUCTION_POSTING_TEXT` — and
--- Blizzard's AuctionFrame raises its AUCTION_HOUSE_POST_WARNING dialog in answer.
--- That dialog's Accept re-posts only Blizzard's OWN cached post
--- (AuctionPostMixin:StartPost / :ConfirmPost), so for a post this lane made it does
--- nothing at all. The acknowledgement is an argument the CALLER asserts, and this
--- lane never asserts it for the player (see the call below), so the post stops: the
--- dead dialog is taken down — it can confirm nothing — and the row carries the
--- warning instead, pointing at the auction house's own window, where the client's
--- Accept does work.
+-- `PostAuction(..., false)` answers false when the house wants a warning acknowledged,
+-- and the Accept of Blizzard's AUCTION_HOUSE_POST_WARNING dialog re-posts only
+-- Blizzard's own cached post, so for ours it does nothing. This lane never asserts the
+-- acknowledgement for the player: the post stops, the dead dialog is taken down, and the
+-- row points at the auction house's own window, where the Accept works.
 local POST_WARNING = "AUCTION_HOUSE_POST_WARNING"
 
 -- How long after a declined post a late-arriving warning dialog is taken as that
@@ -1093,9 +874,9 @@ local function hideWarningDialog()
     if callable(hide) then pcall(hide, POST_WARNING) end
 end
 
---- Whether an AUCTION_HOUSE_POST_WARNING arriving now answers a post this lane just
---- declined, and so raised a dialog whose Accept can confirm nothing.
-function BBB:AHPostWarningIsOurs()
+-- Whether an AUCTION_HOUSE_POST_WARNING arriving now answers a post this lane just
+-- declined, and so raised a dialog whose Accept can confirm nothing.
+local function warningIsOurs()
     local now = adapterClock()
     return declinedWarningUntil ~= nil and now ~= nil and now <= declinedWarningUntil
 end
@@ -1113,6 +894,80 @@ local function warningRecordExtras()
     }
 end
 
+-- The confirm's checks and `commit`'s modern arm: one table rather than a local each,
+-- so the chunk keeps its headroom under Lua's 200-local ceiling.
+local steps = {}
+
+-- `commit`'s modern arm: no staging, one handle, one call. The legacy arm stays written
+-- out in `commit` itself, the one frame the movement guard admits its container calls in.
+function steps.stageModern(prepared)
+    local surface = modernSurface(prepared.commodity)
+    if not surface then return commitRefusal(prepared, "adapter_unsupported") end
+
+    local handle = prepared.item
+    if type(handle) == "table" and callable(handle.IsValid) then
+        local ok, valid = pcall(handle.IsValid, handle)
+        if not ok or valid ~= true then
+            -- A bag reshuffle between build and confirm: re-derive the anchor once,
+            -- and failing that stop and show the difference rather than posting from
+            -- a handle the client no longer honours.
+            local anchor = anchorSlot(prepared.itemId, prepared.variant)
+            local rebuilt = anchor and itemLocationFor(anchor.bag, anchor.slot) or nil
+            if rebuilt == nil then
+                return commitRefusal(prepared, "client_refused")
+            end
+            handle = rebuilt
+            prepared.item = rebuilt
+        end
+    end
+
+    local call = prepared.commodity and "C_AuctionHouse.PostCommodity"
+        or "C_AuctionHouse.PostItem"
+    local token = ActionKit.armCall(BBB, prepared.taskUid, call)
+    -- The call's arguments, held as one tuple: a `needsConfirmation` answer must be
+    -- confirmed with exactly these (Blizzard's sell frames replay them with
+    -- `SafeUnpack`). Both modern calls take a price per unit (the header's table), and the
+    -- item call gets no bid: the lane posts buyout-only (spec 03 §13), as Blizzard's frame
+    -- does with its bid box closed. The legacy `PostAuction` keeps its `minBid`.
+    local tuple
+    if prepared.commodity then
+        tuple = { n = 4, handle, prepared.durationIndex, prepared.quantity,
+            prepared.unitCopper }
+    else
+        tuple = { n = 5, handle, prepared.durationIndex, prepared.quantity,
+            nil, prepared.unitCopper }
+    end
+    local called, answered = pcall(surface.post, unpack(tuple, 1, tuple.n))
+    local verdict = ActionKit.refusalVerdict(BBB, token)
+    if verdict then
+        latch(verdict)
+        return commitResult(prepared, select(2, refuse(verdict, { call = call })),
+            { call = call })
+    end
+    -- The modern call answers `needsConfirmation`, and `true` is the client asking
+    -- for a SECOND player click. `ConfirmPostItem` is never called on our own: the
+    -- row stays where it is, says what it is waiting for, and carries the tuple the
+    -- player's second press replays.
+    if called and answered == true then
+        return commitResult(prepared,
+            select(2, refuse("awaiting_client_confirmation", { call = call })),
+            { call = call, needsConfirmation = true, pendingPost = tuple })
+    end
+    if not called or answered == nil then
+        -- Nothing came back at all: on this generation the call answers a boolean
+        -- when it runs, so an absent answer is the client declining to run it.
+        return commitResult(prepared, select(2, refuse("client_refused", { call = call })),
+            { call = call })
+    end
+    return commitResult(prepared, nil, {
+        call = call,
+        unitCopper = prepared.unitCopper,
+        totalCopper = prepared.unitCopper * prepared.quantity,
+        durationIndex = prepared.durationIndex,
+        outcome = "unknown",
+    })
+end
+
 local function commit(prepared)
     if type(prepared) ~= "table" then
         return commitRefusal(nil, "validation_failed")
@@ -1128,23 +983,18 @@ local function commit(prepared)
             return commitRefusal(prepared, reason or "wrong_generation")
         end
     end
-    if combatLocked() then return commitRefusal(prepared, "in_combat") end
+    if ActionKit.inCombat("open") then return commitRefusal(prepared, "in_combat") end
 
-    local staged = false
     local splitStranded = false
 
     if prepared.generation == "legacy" then
         local surface = legacySurface()
         if not surface then return commitRefusal(prepared, "adapter_unsupported") end
 
-        -- Is the client's own sell slot already holding exactly this? The player may
-        -- have staged it themselves, and re-staging what is already there would put
-        -- their stack back on the cursor for no reason. A stack taken as staged skips
-        -- the staging AND the read-back below, so the match is the item, the count
-        -- and the VARIANT, read off the slot's own link: the id and the count alone
-        -- pass a same-id item of another random suffix, which would then be posted
-        -- for a task that names this one. A slot whose variant cannot be read is not
-        -- a match, and goes back to the bags like anybody else's.
+        -- Is the sell slot already holding exactly this (staged by the player, or left
+        -- by a refusal)? A match skips the staging and the read-back, so it is the item,
+        -- the count and the variant off the slot's own link; an unreadable variant is no
+        -- match and goes back to the bags.
         local slotOk, _, _, slotCount, _, _, _, _, _, _, slotId =
             pcall(_G.GetAuctionSellItemInfo)
         local alreadyStaged = slotOk and slotId == prepared.itemId
@@ -1166,10 +1016,11 @@ local function commit(prepared)
             -- Step 2. Re-read the anchor slot: between build and confirm a bag can
             -- be reshuffled, and staging by remembered coordinates alone is how the
             -- wrong stack reaches the auction house.
-            local reader = containerReader()
-            if not reader then return commitRefusal(prepared, "item_absent") end
-            local slotItem, slotStack, slotLink =
-                reader.info(prepared.bag, prepared.slot)
+            local api = BBB.Containers.readApi()
+            if not api then return commitRefusal(prepared, "item_absent") end
+            local live = BBB.Containers.readSlot(api, prepared.bag, prepared.slot)
+            local slotItem = live and live.itemId
+            local slotStack, slotLink = live and live.count, live and live.link
             local slotVariant, representable = variantOf(slotLink)
             if slotItem ~= prepared.itemId then
                 return commitRefusal(prepared, "item_absent")
@@ -1201,9 +1052,9 @@ local function commit(prepared)
                 if not callable(splitCall) then
                     return commitRefusal(prepared, "adapter_unsupported")
                 end
-                local token = armCall(prepared.taskUid, "SplitContainerItem")
+                local token = ActionKit.armCall(BBB, prepared.taskUid, "SplitContainerItem")
                 guarded(splitCall, prepared.bag, prepared.slot, prepared.stackSize)
-                local verdict = refusalVerdict(token)
+                local verdict = ActionKit.refusalVerdict(BBB, token)
                 local held = select(2, guarded(_G.GetCursorInfo))
                 if held == nil then
                     -- Nothing reached the cursor: zero adapter calls, and nothing was
@@ -1226,9 +1077,9 @@ local function commit(prepared)
                     return commitRefusal(prepared, "adapter_unsupported")
                 end
                 guarded(_G.ClearCursor)
-                local token = armCall(prepared.taskUid, "PickupContainerItem")
+                local token = ActionKit.armCall(BBB, prepared.taskUid, "PickupContainerItem")
                 guarded(pickupCall, prepared.bag, prepared.slot)
-                local verdict = refusalVerdict(token)
+                local verdict = ActionKit.refusalVerdict(BBB, token)
                 local held = select(2, guarded(_G.GetCursorInfo))
                 if held == nil then
                     -- Matrix section 11.3 lists the pickup under an unstated
@@ -1242,7 +1093,6 @@ local function commit(prepared)
 
             -- Step 5. The button takes what is on the cursor.
             guarded(_G.ClickAuctionSellItemButton)
-            staged = true
 
             -- Step 6. The read-back, on item AND count. A client that answers no
             -- count has not disagreed with us — the tuple's own cells are what they
@@ -1279,7 +1129,7 @@ local function commit(prepared)
                     end
                 end
                 guarded(_G.ClearCursor)
-                return result(prepared, select(2, refuse("staging_mismatch", {
+                return commitResult(prepared, select(2, refuse("staging_mismatch", {
                     stagedSplit = splitStranded,
                     sentence = splitStranded
                         and withSplitNote(BBB:AHPostRefusalText("staging_mismatch"))
@@ -1342,7 +1192,7 @@ local function commit(prepared)
         -- Step 7. THE call. `warningAcknowledged` is passed FALSE: it is a
         -- caller-asserted acknowledgement, and asserting it is suppressing the
         -- client's own warning — which this program never does.
-        local token = armCall(prepared.taskUid, "PostAuction")
+        local token = ActionKit.armCall(BBB, prepared.taskUid, "PostAuction")
         -- Two returns, because a refusal the CLIENT states at the call site is a
         -- different fact from one it reports through `ADDON_ACTION_*`. The live
         -- legacy client states none — it answers nothing either way — which is
@@ -1352,7 +1202,7 @@ local function commit(prepared)
         local called, answered, clientCode =
             pcall(surface.post, buyout, buyout, prepared.durationIndex,
                 prepared.stackSize, prepared.numStacks, false)
-        local verdict = refusalVerdict(token)
+        local verdict = ActionKit.refusalVerdict(BBB, token)
         -- `CancelSell` on every exit path, success or failure — but NOT `ClearCursor`
         -- yet: the drop-back below needs whatever is on the cursor, and clearing it
         -- first is what would drop a split portion into the void.
@@ -1380,8 +1230,8 @@ local function commit(prepared)
             if verdict then latch(verdict) end
             local reason = verdict or "client_refused"
             local extras = {
-                -- The client's own word for it, kept LOCAL: it is a diagnostic for
-                -- the row and for `/bbb verify`, and never a string on the wire.
+                -- The client's own word for it, kept local: a diagnostic for the row,
+                -- never a string on the wire.
                 clientCode = called and clientCode or nil,
                 stagedSplit = splitStranded,
                 call = "PostAuction",
@@ -1416,95 +1266,19 @@ local function commit(prepared)
                 end
             end
             guarded(_G.ClearCursor)
-            return result(prepared, record, { call = "PostAuction" })
+            return commitResult(prepared, record, { call = "PostAuction" })
         end
         guarded(_G.ClearCursor)
         -- Called, and the client said nothing — which is what a legacy post looks
         -- like whether it worked or not. The outcome is the observation chain's.
-        return result(prepared, nil, {
+        return commitResult(prepared, nil, {
             call = "PostAuction", buyoutCopper = buyout, minBidCopper = buyout,
             durationIndex = prepared.durationIndex, outcome = "unknown",
             stagedSplit = splitStranded,
         })
     end
 
-    -- ── The modern path: no staging, one handle, one call ───────────────────
-    local surface = modernSurface(prepared.commodity)
-    if not surface then return commitRefusal(prepared, "adapter_unsupported") end
-
-    local handle = prepared.item
-    if type(handle) == "table" and callable(handle.IsValid) then
-        local ok, valid = pcall(handle.IsValid, handle)
-        if not ok or valid ~= true then
-            -- A bag reshuffle between build and confirm: re-derive the anchor once,
-            -- and failing that stop and show the difference rather than posting from
-            -- a handle the client no longer honours.
-            local anchor = anchorSlot(prepared.itemId, prepared.variant)
-            local rebuilt = anchor and itemLocationFor(anchor.bag, anchor.slot) or nil
-            if rebuilt == nil then
-                return commitRefusal(prepared, "client_refused")
-            end
-            handle = rebuilt
-            prepared.item = rebuilt
-        end
-    end
-
-    local call = prepared.commodity and "C_AuctionHouse.PostCommodity"
-        or "C_AuctionHouse.PostItem"
-    local token = armCall(prepared.taskUid, call)
-    -- The call's arguments, held as ONE tuple: if the client answers
-    -- `needsConfirmation`, the second press has to hand `ConfirmPost*` exactly these
-    -- (Blizzard's own sell frames cache them and replay them with `SafeUnpack`).
-    -- BOTH modern calls take a price PER UNIT, and passing a total here lists every
-    -- unit at `quantity` times the confirmed price. `unitPrice` names itself; the
-    -- item call's `buyout` is the price of ONE item, because Blizzard's own item sell
-    -- frame hands `PostItem` the price typed per item beside the quantity and lists a
-    -- quantity above one as that many auctions (the header's table).
-    --
-    -- And the item call gets NO bid. The lane posts buyout-only (spec 03 §13: the plan
-    -- ships `unitBidCopper` null and the lane resolves one price), which is what
-    -- Blizzard's own frame sends with its bid box closed. A bid equal to the buyout is
-    -- a listing `CanPostItem` would refuse, and the owned list then carries it as the
-    -- auction's bid: the collector uploaded every listing this lane made as "has a
-    -- bid" at its own buyout. The legacy `PostAuction` above keeps its `minBid`, which
-    -- that call requires.
-    local tuple
-    if prepared.commodity then
-        tuple = { n = 4, handle, prepared.durationIndex, prepared.quantity,
-            prepared.unitCopper }
-    else
-        tuple = { n = 5, handle, prepared.durationIndex, prepared.quantity,
-            nil, prepared.unitCopper }
-    end
-    local called, answered = pcall(surface.post, unpack(tuple, 1, tuple.n))
-    local verdict = refusalVerdict(token)
-    if verdict then
-        latch(verdict)
-        return result(prepared, select(2, refuse(verdict, { call = call })),
-            { call = call })
-    end
-    -- The modern call answers `needsConfirmation`, and `true` is the client asking
-    -- for a SECOND player click. `ConfirmPostItem` is never called on our own: the
-    -- row stays where it is, says what it is waiting for, and carries the tuple the
-    -- player's second press replays.
-    if called and answered == true then
-        return result(prepared,
-            select(2, refuse("awaiting_client_confirmation", { call = call })),
-            { call = call, needsConfirmation = true, pendingPost = tuple })
-    end
-    if not called or answered == nil then
-        -- Nothing came back at all: on this generation the call answers a boolean
-        -- when it runs, so an absent answer is the client declining to run it.
-        return result(prepared, select(2, refuse("client_refused", { call = call })),
-            { call = call })
-    end
-    return result(prepared, nil, {
-        call = call,
-        unitCopper = prepared.unitCopper,
-        totalCopper = prepared.unitCopper * prepared.quantity,
-        durationIndex = prepared.durationIndex,
-        outcome = "unknown",
-    })
+    return steps.stageModern(prepared)
 end
 
 -- ── The adapter ─────────────────────────────────────────────────────────────
@@ -1529,7 +1303,7 @@ local function dryRun(task)
     if task == nil then return "no_task" end
     local capability = BBB:AHPostCapability()
     if not capability.available then return "blocked_protection" end
-    if combatLocked() then return "blocked_protection" end
+    if ActionKit.inCombat("open") then return "blocked_protection" end
     if BBB:ActionMechanism("post") == "player-executes" then return "blocked_protection" end
     return "ready"
 end
@@ -1543,7 +1317,7 @@ end
 -- generation the arm was made under, which is what the commit re-checks.
 local function arm(prepared)
     if type(prepared) ~= "table" then return false end
-    prepared.armToken = armCall(prepared.taskUid, nil)
+    prepared.armToken = ActionKit.armCall(BBB, prepared.taskUid, nil)
     return true
 end
 
@@ -1570,48 +1344,24 @@ BBB:RegisterActionAdapter({
 })
 
 -- ════════════════════════════════════════════════════════════════════════════
---  THE QUEUE HALF (ES-AUC-09)
+--  THE QUEUE HALF
 -- ════════════════════════════════════════════════════════════════════════════
 --
--- The half above answers "can this client post, and with which arguments". This
--- one answers the four questions that spend the player's money: WHICH row, at
--- WHAT price, WHEN it may arm, and what actually happened afterwards.
---
--- THE PRICE WALKS ITSELF DOWN IF THE ARITHMETIC IS SLOPPY. `lowest` is the lowest
--- COMPETING unit buyout — the player's own listings excluded before the minimum is
--- taken — because a poster who listed at 100 c would otherwise see their own 100 c
--- as the market on the next dock open, undercut it to 99, then 98, down to the
--- floor, with a fresh player confirmation each time so the confirmation model never
--- catches it. And where the read cannot support the arithmetic — a page-capped
--- sample, or owner cells the client has not cached — the row BLOCKS rather than
--- approximating, because undercutting a number we do not have is exactly the
--- shape that mistake takes.
---
--- A REVALIDATION THAT FALLS THROUGH IS NOT A REVALIDATION. The confirm path reads
--- only locally-readable state and issues NO query (a search result cannot arrive
--- inside the click that must make the call, and a post issued from a results
--- handler would be refused), so a price older than the arming window DISARMS the
--- row: the click re-prices it and posting costs a second, fresh click. A moved
--- price, a short bag stack and a shrunken cap each stop and show the difference.
---
--- NO TIMER INVOKES A POST. The only clock in this half is the observation
--- window's deadline, and the one thing it does is decide what to RECORD.
+-- Which row, at what price, when it may arm, and what happened afterwards. `lowest` is
+-- the lowest competing unit buyout with the player's own listings excluded (otherwise
+-- the price walks itself down), and a read that cannot support the arithmetic (a
+-- page-capped sample, uncached owners) blocks the row rather than approximating. The
+-- confirm path issues no query: a price older than the arming window disarms the row
+-- and the click re-prices it. No timer invokes a post; the observation deadline only
+-- decides what to record.
 
 -- ── Queue tunables ──────────────────────────────────────────────────────────
 --
--- Each is `X or default` so a test can pin it and a build that loads this file
--- twice keeps the first value (Constants.lua's stored-number rule).
+-- Each is `X or default`, so a test can pin it and a second load keeps the first value.
+-- A priced row keeps its reading for the visit and names its age: the arming window
+-- (`AHPostRevalidateMaxAge`) is what keeps an old figure from posting.
 
--- A priced row KEEPS its reading for the visit, and says how old it is (the model's
--- `live.ageSeconds`, which the surface names beside the figure). What bounds a stale
--- figure is the ARMING window (`AHPostRevalidateMaxAge`): a row older than it never
--- posts — a focus re-prices it and a press over it disarms and re-prices — so a
--- figure the player is only reading needs no second clock. Retiring it after thirty
--- seconds instead blanked every row of a forty-row build long before the player
--- reached it.
-
--- How many rows one build prices ahead of the player. Two hundred searches before
--- the first click is not a queue, it is a wait; the rest price on focus.
+-- How many rows one build prices ahead of the player; the rest price on focus.
 BBB.AH_QUEUE_BUILD_MAX_ITEMS = BBB.AH_QUEUE_BUILD_MAX_ITEMS or 40
 
 -- How long the outcome window stays open after the protected call. A window that
@@ -1785,14 +1535,6 @@ function BBB:AHPostDiffText(diff)
     return nil
 end
 
---- The status line's own half-sentence: what is left of the visit's SHARED
---- targeted-search budget, which the cancel lane spends from too.
-function BBB:AHPostSearchBudgetText()
-    local _, _, remaining = self:WorkflowSearchBudget()
-    return BBB.FormatLabel("AH_POST_SEARCHES_LEFT",
-        "%d searches left this visit", tonumber(remaining) or 0)
-end
-
 -- The sentence for the one refusal AUC-D4 makes that the adapter's own table does
 -- not name: an undercut against a read that cannot support it.
 local function lowestUnknownText()
@@ -1941,16 +1683,14 @@ local unshownPosts = {}
 -- What each plan task was SEEN to list, at one revision: `uid@revision` ->
 -- `{ qty, completed, at }`, the running total its results report as progress
 -- (settleAttempt). The saved store holds it (tallyRows); this table stands in only
--- where that store cannot be read, and a reload (AHPostResetSession) forgets it.
+-- where that store cannot be read, and a reload forgets it.
 local listedTally = {}
 
 -- ── The arming window, DERIVED ──────────────────────────────────────────────
 
---- Record one observed search round trip, in seconds. The lane measures what this
---- client's auction house actually costs rather than asserting a number: the
---- repo's own measurement is ~1.86 s per legacy page on top of a 0.5 s scheduling
---- floor, and a literal three-second window would make the staleness disarm the
---- NORMAL path — two clicks and two round trips for every post.
+--- Record one observed search round trip, in seconds: the window is derived from what
+--- this client's auction house costs, since a literal three-second window would make
+--- the staleness disarm the normal path.
 function BBB:AHPostObserveRoundTrip(seconds)
     local value = tonumber(seconds)
     if value == nil or value ~= value or value < 0 or value >= math.huge then
@@ -1993,36 +1733,13 @@ function BBB:AHPostMarketKey()
     return realm .. "-" .. faction
 end
 
--- Does a task's `realm_faction` scope name the market this character stands in?
---
--- BOTH readings are accepted, and the reason is a divergence rather than
--- indecision: the site scopes every task `<Realm>-<Faction>` on EVERY flavor, while
--- `BBB:GetRealmKey()` is the DATA key and drops the faction suffix on a non-Classic
--- client, so on a modern realm the two accessors name the same market with
--- different strings. `BBB:GetMarketKey()` is the market identity and equals the data
--- key on Classic.
---
--- THE THIRD reading is the realm as the CLIENT spells it. Both keys above are built
--- on `GetRealmName`, which answers the NORMALIZED spelling (spaces, hyphens and
--- periods stripped), while the site composes every scope from the display name the
--- character upload hands it — so on any realm whose name carries a separator the
--- two never met. `BBB:MatchesDisplayRealmScope()` is the choke's own comparison,
--- spent here rather than rebuilt for the reason the whole block below gives.
---
--- THE PLAN CHOKE'S GATE 4 ACCEPTS THE SAME THREE READINGS (`Bridge.lua`, the
--- `scopeKind == "realm_faction"` arm), so this lane is a SECOND gate with the same
--- reading rather than a narrower one: refusing a scope the choke has already
--- admitted would take the lane down on exactly the client the market key exists for.
---
--- WHERE THE TWO DELIBERATELY DIFFER, because "exactly this shape" used to be the
--- whole claim and it is not the whole truth: gate 4 spends the SHARED accessor
--- `BBB:GetMarketKey()`, under pcall. This lane spends `BBB:AHPostMarketKey()`
--- instead, which builds the same `<Realm>-<Faction>` string from the same two
--- accessors and then REJECTS a nil or empty half. That is not duplication for its
--- own sake: `GetMarketKey` concatenates without checking, so a client that has not
--- settled its identity yet makes it RAISE, and this function's callers want a
--- refusal they can report rather than an error inside a posting attempt. Same key
--- on every client that answers; a nil rather than a raise on one that does not.
+-- Does a task's `realm_faction` scope name the market this character stands in? Three
+-- readings are accepted, as the plan choke's gate 4 accepts them: the market key
+-- (`<Realm>-<Faction>` on every flavor, as the site scopes tasks), the data key (which
+-- drops the faction on a non-Classic client), and the realm as the client spells it
+-- (`BBB:MatchesDisplayRealmScope`). Gate 4 reads the market key through
+-- `BBB:GetMarketKey()`, which raises on a client that has not settled its identity; this
+-- lane builds the same string in `AHPostMarketKey`, which answers nil instead.
 local function scopeMatches(self, scopeValue)
     if type(scopeValue) ~= "string" then return false end
     if scopeValue == self:AHPostMarketKey() then return true end
@@ -2192,8 +1909,8 @@ function BBB:AHPostPending()
     return out
 end
 
---- Retire one pending row by its ordinal.
-function BBB:AHPostRetirePending(ordinal)
+-- Retire one pending row by its ordinal.
+local function retirePending(self, ordinal)
     local store = actionStore(self)
     if not store then return false end
     for index = #store.pending, 1, -1 do
@@ -2207,46 +1924,9 @@ end
 
 -- ── Receipts ────────────────────────────────────────────────────────────────
 
--- The plan's own stamps, read fresh: the wire pairs uid and revision in both
--- directions, and a row carrying a revision the plan does not have is a row the
--- server refuses.
-local function planStamps(self, taskUid)
-    if not callable(self.WorkflowPlanState) then return nil end
-    local ok, state = pcall(self.WorkflowPlanState, self)
-    if not ok or type(state) ~= "table" then return nil end
-    if state.planSequence == nil then return nil end
-    local revision
-    if taskUid ~= nil and callable(self.WorkflowTasks) then
-        local tasksOk, tasks = pcall(self.WorkflowTasks, self)
-        if tasksOk and type(tasks) == "table" then
-            for _, task in ipairs(tasks) do
-                if task.taskUid == taskUid then revision = task.revision break end
-            end
-        end
-        if revision == nil then return nil end
-    end
-    return {
-        planSequence = state.planSequence,
-        deviceRef = state.deviceRef,
-        taskUid = taskUid,
-        taskRevision = revision,
-    }
-end
-
--- One receipt. NO `family` is ever passed from this lane: the family key is the
--- writer's opt-in dedupe for family-WIDE facts, and folding a per-task refusal
--- into it would let one task's `throttled` suppress the next task's.
-local function receipt(self, event, taskUid, extra)
-    if not callable(self.StoreWorkflowReceipt) then return false end
-    -- A row the bags made is not a task: it has no uid or revision the wire can pair,
-    -- so it writes no receipt at all rather than one the server would refuse.
-    if type(taskUid) == "string" and taskUid:sub(1, 6) == "local:" then return false end
-    local details = planStamps(self, taskUid)
-    if not details then return false end
-    for key, value in pairs(extra or {}) do details[key] = value end
-    local ok, stored = pcall(self.StoreWorkflowReceipt, self, event, details)
-    return ok and stored == true
-end
+-- One receipt about a plan task, stamped with the plan's own revision; a row the bags
+-- made writes none, and no `family` is passed (ActionKit.taskReceipt).
+local receipt = ActionKit.taskReceipt
 
 -- ── The rows ────────────────────────────────────────────────────────────────
 
@@ -2275,10 +1955,9 @@ local function leftQuantity(row)
     return left
 end
 
--- How many of `total` units in the bags a row may list. A task-list row leaves the
--- units its operation keeps (`keepQty`) where they are: a press measured against the
--- whole bag listed the kept units too, and nothing on the bar said so. A bag row keeps
--- nothing back: it is sized from the bags as they stand.
+-- How many of `total` units in the bags a row may list: a task-list row leaves the units
+-- its operation keeps (`keepQty`) where they are; a bag row is sized from the bags as
+-- they stand.
 local function postableUnits(row, total)
     local units = tonumber(total) or 0
     if not isLocalUid(row.taskUid) and type(row.action) == "table" then
@@ -2300,10 +1979,10 @@ end
 -- the collapsed whole on a commodity (AUC-D9) — the client's own reading, where the
 -- row has taken one — and NEVER more than the row has left: the last stack of a task
 -- that listed part of itself on a reduced post is the part still owed, and a commodity
--- lists its remainder in one. `AHPostConfirm`'s check 6 caps the press it prepares to
--- this same figure, so the bar, the deposit read and the post say one number. On the
+-- lists its remainder in one. `steps.checkBags` caps the press `AHPostConfirm` prepares
+-- to this same figure, so the bar, the deposit read and the post say one number. On the
 -- legacy house a task-list row's stack is also held to what one bag slot can stage
--- (`row.stackLimit`, legacyStackLimit), which check 6 applies the same way.
+-- (`row.stackLimit`, legacyStackLimit), which `steps.checkBags` applies the same way.
 local function pressQuantity(row)
     local left = leftQuantity(row)
     if row.commodity == true then return left end
@@ -2318,7 +1997,7 @@ end
 -- the task's own stack no larger than what the row still owes (`wanted`) nor than one
 -- bag slot stages (`limit`, legacy only), and as many such stacks as fit what it owes.
 -- One stack of that shape is what a press lists (AUC-D5); all of them under multisell.
--- `AHPostConfirm`'s check 6 posts this shape and `AHPostRowGates` measures the cap
+-- `steps.checkBags` posts this shape and `rowGates` measures the cap
 -- against it, so the gate that arms a row and the press on it read one figure.
 local function itemPressShape(stackSize, numStacks, wanted, limit)
     if stackSize * numStacks > wanted then
@@ -2410,13 +2089,9 @@ local function rowModel(row)
         for key, value in pairs(row.diff) do diff[key] = value end
         model.diff = diff
     end
-    -- EVERY ROW CARRIES ITS OWN LIVE FIGURE (owner 2026-09-25, "Yes, show prices").
-    -- The pre-overhaul bound — live figures on the focused row and the next only —
-    -- held a list of the player's own bag items to a status view, so a build of forty
-    -- rows showed two prices beside forty-one "ready" badges. The live figure is the
-    -- auction house's own answer for an item this list is already about, and it names
-    -- its source and age; it is not a market browse, which is what section 4.2 still
-    -- forbids.
+    -- Every row carries its own live figure: the auction house's own answer for an item
+    -- this list is already about, naming its source and age, which is not a market
+    -- browse (§4.2).
     if row.live then
         local live = {}
         for key, value in pairs(row.live) do live[key] = value end
@@ -2483,19 +2158,8 @@ function BBB:AHPostRow(taskUid)
     return rowModel(row)
 end
 
---- Whether the queue holds nothing in flight: no build running, no row focused, no
---- stock reserved and no post being watched. A queue in this state is one a rebuild
---- abandons no work in (the cancel lane's repost asks before it builds one).
-function BBB:AHPostQueueIdle()
-    if buildRun ~= nil and buildRun.running then return false end
-    if focusedUid ~= nil then return false end
-    if attempt ~= nil and not attempt.done then return false end
-    if next(reservations) ~= nil then return false end
-    return true
-end
-
---- The reservation ledger, as a fresh copy: session-only, never SavedVariables.
-function BBB:AHPostReservations()
+-- The reservation ledger, as a fresh copy: session-only, never SavedVariables.
+BBB._seams.AHPostReservations = function()
     local out = {}
     for key, units in pairs(reservations) do out[key] = units end
     return out
@@ -2520,21 +2184,6 @@ local function releaseRow(row)
     reservations[key] = held
     row.reservedUnits = nil
     return true
-end
-
---- Release a row's hold on the player's stock. The surface's "not this one" press,
---- and what a disarmed or retired row does on its own way out.
-function BBB:AHPostAbandon(taskUid)
-    local row = rowsByUid[taskUid]
-    if not row then return false end
-    local released = releaseRow(row)
-    if row.state == "ready" or row.state == "armed_stale" then
-        row.state = "deferred"
-        row.reason = "not_priced"
-        row.sentence = self:AHPostDeferText("not_priced")
-        row.live = nil
-    end
-    return released
 end
 
 setState = function(self, row, state, reason)
@@ -2606,12 +2255,10 @@ local function sweepRunning(self)
     return progress.running == true
 end
 
--- This character's own listed quantity of one item, from the cancel lane's shared
--- owned read (§9.2 step 2 — ONE read serves both lanes). Nil where there is no read OF
--- THIS VISIT: none yet (the visit's first read has not landed), or one stamped before
--- the visit began, which cannot know what was listed since. Nil is never zero: a cap
--- measured against nothing let a character that already had its cap listed post past
--- it, so both callers wait for the read instead (awaitOwnedRead).
+-- This character's own listed quantity of one item, from the cancel lane's shared owned
+-- read (§9.2 step 2). Nil where there is no read of this visit (none yet, or one stamped
+-- before the visit began), and nil is never zero: both callers wait for the read
+-- (awaitOwnedRead).
 local function listedQuantity(self, itemId)
     if not callable(self.AHOwnedSnapshot) then return nil end
     local ok, snapshot = pcall(self.AHOwnedSnapshot, self)
@@ -2686,12 +2333,9 @@ local function heldByOwnPosts(row)
 end
 
 -- The posting cap a task-list row has left: `capQty` less this character's listed
--- quantity, less the row's own posts that read cannot count yet (heldByOwnPosts). The
--- client's owned-list refresh follows a post and may not have landed by the next press,
--- and a cap measured against the read alone let presses that outran it list past it:
--- three stacks of eight beside eight listed by hand, under a cap of twenty-four. Once a
--- read counts those posts it is the whole answer again, so it may RAISE the figure:
--- cap freed by a cancel, a sale or an expiry reaches the row. Nil where there is no
+-- quantity, less the row's own posts that read cannot count yet (heldByOwnPosts), since
+-- the owned-list refresh may not have landed by the next press. Once a read counts those
+-- posts it is the whole answer again and may raise the figure. Nil where there is no
 -- read of this visit (listedQuantity).
 local function capLeft(self, row, capQty)
     local listed = listedQuantity(self, row.itemId)
@@ -2744,48 +2388,28 @@ local function normalizeAction(action)
 end
 
 -- ════════════════════════════════════════════════════════════════════════════
---  THE LOCAL SOURCE (owner 2026-09-25)
+--  THE LOCAL SOURCE
 -- ════════════════════════════════════════════════════════════════════════════
 --
--- "The auction should show all auctionable items in your bags." A plan's post tasks
--- are one source of rows; the player's own bags are the other, and they need no plan
--- at all. Every auctionable stack in the carried bags becomes ONE row per item
--- identity (item and variant), priced by a LOCAL DEFAULT OPERATION the player edits in
--- Settings (`db.profile.auctioning`: floor 50% of the market value and never below the
--- vendor price, ceiling 300%, a one-copper undercut — one silver where the client
--- cannot post copper — and a medium duration) and by the player's own terms per row.
---
--- FOUR RULES DECIDE EVERY SHAPE BELOW.
---
---   * A PLAN TASK WINS ITS OWN QUANTITY. What a plan row still means to post is held
---     back from the bags before the local row is sized, so the same stack is never
---     offered twice; whatever is left over is the local row.
---   * A LOCAL ROW IS NOT A TASK. Its uid is `local:<identity>`, never a ULID, so no
---     plan accessor resolves it and no workflow receipt is written for it. It reaches
---     the adapter through `BBB:LocalActionTask` — the plan choke's gates that are not
---     about a plan: the kill switches, combat, the generation latch, the house, the
---     block's shape under the money ceiling and the duration — and then through the
---     same checks 4-7, the same prepare, arm and commit as a plan row.
---   * THE POSTED PRICE IS THE LIVE ONE. Focus runs the targeted search, and the row
---     posts the own-excluded competing lowest minus the undercut, clamped to the
---     operation. A row's ESTIMATE — the quote's min buyout minus the undercut, or the
---     market value — is display only and re-read through `BBB:ItemPriceQuote` at every
---     call, so it goes when the price window does; posting it could undercut the
---     player's own listing, which the live read excludes.
---   * THE PLAYER'S OWN FIGURES ARE THEIR OWN. A price they type is posted exactly — a
---     cheaper competing listing is a warning on the bar, never a substitution — and
---     the last price, stack and duration they posted an item at are remembered per
---     market (`db.global.auctioningTerms`, a re-creatable cache the logout net may drop).
-
---- Whether a queue row's uid names a row the bags made rather than a plan task.
-function BBB:AHPostIsLocal(taskUid)
-    return isLocalUid(taskUid)
-end
+-- The player's own bags are a second source of rows, needing no plan: every auctionable
+-- stack becomes one row per item identity, priced by a local default operation the
+-- player edits in Settings (`db.profile.auctioning`) and by their own terms per row.
+--   * A plan task wins its own quantity: what a plan row still means to post is held
+--     back before the local row is sized, so a stack is never offered twice.
+--   * A local row is not a task: its uid is `local:<identity>`, no plan accessor resolves
+--     it and no receipt is written; it reaches the adapter through `BBB:LocalActionTask`
+--     and the same freshness, price, bag and cap steps, prepare, arm and commit as a
+--     plan row.
+--   * The posted price is the live one (the own-excluded competing lowest less the
+--     undercut, clamped); a row's estimate is display only, re-read through
+--     `BBB:ItemPriceQuote` at every call.
+--   * A price the player types is posted exactly; their last price, stack and duration
+--     are remembered per market (`db.global.auctioningTerms`, a re-creatable cache).
 
 -- ── The local default operation (db.profile.auctioning) ─────────────────────
 
--- The shipped defaults, which the owner accepted as a set (2026-09-25). Each is also
--- the value a stored field falls back to when it cannot be read.
+-- The shipped defaults. Each is also the value a stored field falls back to when it
+-- cannot be read.
 BBB.AUCTIONING_DEFAULTS = BBB.AUCTIONING_DEFAULTS or {
     undercut = 1,
     undercutSilver = 100,
@@ -2996,11 +2620,9 @@ local function rememberTerms(self, itemId, variant, unit, stackSize, numStacks, 
         entry = { terms = {} }
         store[market] = entry
     end
-    -- `%.0f`, never `%d` (issue #484, Ledger.lua's `token`): PUC 5.1's `%d` casts
-    -- through a C `long`, 32 bits on Windows WoW, so a price of 214,748g or more was
-    -- written negative and `parseTerms` never read it back. Every cell here is a
-    -- positive whole number, so no -0 reaches the spelling; and a string an older build
-    -- wrote with `%d` below 2^31 is the same digits, so it still parses.
+    -- `%.0f`, never `%d`: PUC 5.1's `%d` casts through a C `long`, 32 bits on Windows
+    -- WoW, so a price of 214,748g or more would be written negative. A string written with
+    -- `%d` below 2^31 is the same digits, so it still parses.
     entry.terms[identityKey(itemId, variant)] = ("%.0f,%.0f,%.0f,%s,%.0f")
         :format(unit, stackSize, numStacks, durationCode, now)
     entry.at = now
@@ -3052,14 +2674,10 @@ local function itemFacts(itemId)
     return { maxStack = positiveInt(tonumber(stackCount)), sellPrice = positiveInt(tonumber(sellPrice)) }
 end
 
--- The largest stack ONE legacy post can list, or nil off the legacy house: a legacy
--- post stages one bag slot (split or whole), so no press lists more than the largest
--- matching slot the bags hold now, nor more than the item's own stack limit. An
--- operation that leaves its stack size unset compiles one stack of the whole quantity
--- (sixty ore as one stack of sixty), and every press on it was refused "your bags hold
--- fewer than this post needs" over bags holding exactly the sixty. A bag row is shaped
--- by the same two figures (resolveLocalShape); a task-list row keeps its own shape and
--- posts it in presses of this size, each shown on the bar before it is pressed.
+-- The largest stack ONE legacy post can list, or nil off the legacy house: a legacy post
+-- stages one bag slot, so no more than the largest matching slot nor the item's own stack
+-- limit. A task-list row keeps its own shape and posts it in presses of this size; a bag
+-- row is shaped by the same two figures (resolveLocalShape).
 local function legacyStackLimit(self, itemId, anchor)
     if self:AHPostGeneration() ~= "legacy" then return nil end
     local limit = type(anchor) == "table" and positiveInt(anchor.largest) or nil
@@ -3087,15 +2705,18 @@ end
 -- than vanish. Answers the groups and the order the walk met them in.
 local function bagGroups(self)
     local groups, order = {}, {}
-    local reader = containerReader()
-    if not reader then return groups, order end
+    local api = BBB.Containers.readApi()
+    if not api then return groups, order end
     local memo = {}
     local never = callable(self.SlotNeverListable) and self.SlotNeverListable or nil
-    for _, bag in ipairs(carriedBags()) do
-        local slots = reader.slots(bag)
+    local scratch = {}
+    for _, bag in ipairs(BBB.Containers.carriedBags()) do
+        local slots = tonumber(api.slots(bag)) or 0
         for slot = 1, slots do
-            local id, count, link, isBound = reader.info(bag, slot)
-            id = positiveInt(id)
+            local held = BBB.Containers.readSlot(api, bag, slot, scratch)
+            local count, link, isBound = held and held.count, held and held.link,
+                held and held.bound
+            local id = positiveInt(held and held.itemId)
             if id and count > 0 and isBound ~= true
                 and not (never and never(self, bag, slot, id, isBound, memo)) then
                 local key, variant, kind
@@ -3112,7 +2733,7 @@ local function bagGroups(self)
                 local group = groups[key]
                 if not group then
                     -- The first slot the walk met the item in, which is the slot the
-                    -- commodity question is asked about (AHPostSyncLocalRows): asked
+                    -- commodity question is asked about (syncLocalRows): asked
                     -- with no slot, AHPostCommodityStatus walks the bags again for
                     -- one, once per item per sync.
                     group = { identity = key, itemId = id, variant = variant, kind = kind,
@@ -3221,16 +2842,11 @@ local function rememberedPrice(self, row)
     return self:AHPostRememberedTerms(row.itemId, row.variant)
 end
 
--- The figure a local row's operation is measured off, what it is, and when it was
--- read: the delivered market value, else the quote's min buyout (delivered or the
--- player's own sweep), else the last price the player posted the item at. Nil where
--- there is none, which is a row that asks the player for a price.
---
--- NEVER THE LISTING THE ROW UNDERCUTS. A floor measured off the competing lowest is
--- half of the very figure the undercut is taken from, so lowest-less-one always
--- cleared it and a mispriced listing was followed all the way down. With nothing
--- else to measure against, the row offers that listing's figure as a suggestion
--- (`suggestionFor`) and posts only a price the player takes or types.
+-- The figure a local row's operation is measured off, what it is, and when it was read:
+-- the delivered market value, else the quote's min buyout, else the player's last posted
+-- price; nil asks the player for a price. Never the listing the row undercuts (a floor
+-- measured off it would follow a mispriced listing down); with nothing else, that listing
+-- is only a suggestion (`suggestionFor`).
 local function localReference(quote, remembered)
     if quote and quote.market then return quote.market, "market", quote.marketAsOf end
     if quote and quote.buyout then
@@ -3447,13 +3063,10 @@ end
 
 -- ── The commodity verdict, per item, for the visit ─────────────────────────
 --
--- The modern house answers commodity-or-item for an item, not for a slot, so the
--- answer is asked ONCE per item identity per visit — about the slot the bag walk
--- already found — and kept until the next AUCTION_HOUSE_SHOW (OnAHPostShow) or a
--- reload. A sync runs after every bag change while a menu is shown, and asking each
--- item again there, with no slot in hand, walked the whole bag once per item: 16,000
--- container reads for ninety items. An unanswered question is not kept, so an item
--- the client has not loaded yet is asked again on the next sync.
+-- The modern house answers commodity-or-item per item, so it is asked once per item
+-- identity per visit, about the slot the bag walk found, and kept until the next
+-- AUCTION_HOUSE_SHOW or a reload (asking at every sync would walk the bags per item). An
+-- unanswered question is not kept.
 local commodityVerdicts = {}
 
 commodityOf = function(self, group)
@@ -3481,16 +3094,13 @@ local function currentPlanSequence(self)
     return state.planSequence
 end
 
---- Re-derive the rows the bags make, keeping the plan's rows exactly as they are.
---- Answers how many local rows the queue now holds.
----
---- A row whose identity is still in the bags keeps its state, its reading and the
---- player's terms; its count and shape follow the bags. A row whose identity left the
---- bags drops, unless a post attempt on it is still being watched. New rows start
---- waiting (`not_priced`), a caged pet and an unnameable variant start blocked with
---- the lane's own words. The rows the bags make follow the plan's, most valuable
---- first by what they would post at, then by item id.
-function BBB:AHPostSyncLocalRows()
+-- Re-derive the rows the bags make, keeping the plan's rows exactly as they are. Answers
+-- how many local rows the queue now holds. A row whose identity is still in the bags
+-- keeps its state, its reading and the player's terms, while its count and shape follow
+-- the bags; one whose identity left drops, unless a post attempt on it is still being
+-- watched. New rows start waiting (`not_priced`), a caged pet and an unnameable variant
+-- blocked. The bag rows follow the plan's, most valuable first, then by item id.
+local function syncLocalRows(self)
     syncDirty = false
     local holds = planHolds()
     local groups, order = bagGroups(self)
@@ -3687,17 +3297,6 @@ function BBB:AHPostSetTerms(taskUid, terms)
     return true
 end
 
---- The player's own terms for a local row, as a fresh copy (or nil).
-function BBB:AHPostTerms(taskUid)
-    local row = rowsByUid[taskUid]
-    if not row or not isLocalUid(taskUid) then return nil end
-    local terms = localTerms[row.identity]
-    if type(terms) ~= "table" then return nil end
-    local out = {}
-    for key, value in pairs(terms) do out[key] = value end
-    return out
-end
-
 -- Price one row from a search answer, and emit the floor's own receipt when the
 -- market moved under the player's minimum.
 local function priceRow(self, row, ok, result, reason)
@@ -3730,12 +3329,10 @@ local function priceRow(self, row, ok, result, reason)
         return setState(self, row, "deferred", "not_priced")
     end
     if state == "unavailable" then
-        -- A bag row keeps the reading as one that could not be taken: nothing it says
-        -- about the market is known, so the row asks for a price — and a price the
-        -- player typed needs no lowest at all (applySnapshot). "The game refused this
-        -- post" was the wrong sentence twice over: nothing was posted, and on the
-        -- modern house the usual cause is an item nobody sells, whose zero-row answer
-        -- the search refuses until this install has proven its query shape.
+        -- A bag row keeps the reading as one that could not be taken and asks for a
+        -- price (a typed price needs no lowest, applySnapshot); on the modern house the
+        -- usual cause is an item nobody sells, whose zero-row answer the search refuses
+        -- until this install has proven its query shape.
         if isLocalUid(row.taskUid) then
             row.snap = { state = "unavailable", reason = reason, at = frameClock() }
             return applySnapshot(self, row, row.snap, true)
@@ -3844,14 +3441,11 @@ applySnapshot = function(self, row, snap, fromSearch)
         return
     end
 
-    -- The post this row's next press lists, which is what the figure describes: the
-    -- total shown is the total posted. A press on the item lanes lists one stack
-    -- (AUC-D5); on a commodity the lane collapses the plan's `stackSize x numStacks`
-    -- into ONE call (AUC-D9), so a figure sized to one stack showed a fraction of the
-    -- money the press moved. The commodity status is the client's own reading, taken
-    -- live here exactly as the commit takes it — never the plan's — and contained,
-    -- because this runs inside a search answer's callback and walks the bags. Either
-    -- way it is no more than a task-list row still owes (pressQuantity).
+    -- The post this row's next press lists, which is what the figure describes: one stack
+    -- on the item paths (AUC-D5), the collapsed `stackSize x numStacks` on a commodity
+    -- (AUC-D9), and no more than a task-list row still owes (pressQuantity). The commodity
+    -- status is the client's own live reading, contained, since this runs inside a search
+    -- answer's callback.
     local statusOk, status
     local known = nil
     if isLocalUid(row.taskUid) then known = commodityVerdicts[row.identity] end
@@ -3952,6 +3546,8 @@ local function searchRow(self, row, band, done)
 end
 
 local buildNext
+-- Defined with the focus below, and called by the build before it.
+local rowGates, prewarmNext
 
 buildNext = function(self)
     if not buildRun or not buildRun.running then return end
@@ -4014,20 +3610,13 @@ end
 
 -- ── What each task has listed (db.global.ahActions.listed) ──────────────────
 --
--- A task's running total of listed units, per task revision, IN THE SAVED STORE: the
--- server keeps the highest progress it was told (spec 02, Wave 3 D16), so a total
--- that restarted at a `/reload` reported 8 for a task that had listed 24 and never
--- completed it, and the row minted after the reload offered the whole task again.
---
--- THE PLAN'S OWN `progress.qty` IS NOT THAT TOTAL. The server keeps one progress figure
--- per task uid, across every revision: a recompile for the units still owed bumps the
--- revision and leaves the figure where it was, so a task that asked for 24 and listed
--- 16 comes back at revision 2 asking for 8 with progress 16. Read as "listed at this
--- revision", that figure marked the new ask listed in full: its 8 were never offered
--- and the task never completed. So what a row offers, and when its task completes,
--- come from this device's saved total alone; the plan's figure is only the floor of
--- the progress a result REPORTS (settleAttempt), which never tells the server less
--- than it already holds.
+-- A task's running total of listed units, per revision, in the saved store: the server
+-- keeps the highest progress it is told, so a total that restarted at a /reload would
+-- under-report and re-offer the task. The plan's own `progress.qty` is not that total:
+-- the server keeps one figure per task uid across revisions, so a recompile for the
+-- units still owed carries the earlier revision's progress. What a row offers and when
+-- its task completes come from this device's saved total alone; the plan's figure is
+-- only the floor of the progress a result reports (settleAttempt).
 
 local function tallyKey(taskUid, revision)
     return tostring(taskUid) .. "@" .. tostring(revision)
@@ -4248,7 +3837,7 @@ ensureSynced = function(self)
         -- under a resident plan, re-asked on every read) costs no bag walk.
         if changed then syncDirty = true end
     end
-    if syncDirty then self:AHPostSyncLocalRows() end
+    if syncDirty then syncLocalRows(self) end
     return true
 end
 
@@ -4262,20 +3851,11 @@ end
 -- priced. Takes the build's own `opts`, and answers whether a build started with the
 -- refusal word where none did.
 function BBB:AHPostQueueBuild(opts)
-    opts = opts or {}
-    -- EXCEPT WHAT THE PLAN'S ROWS LISTED THIS VISIT. The re-read tells a post that
-    -- went through by the bags, and bags that hold more of the item say nothing about
-    -- a task's own share: a task listed in full, re-minted with nothing listed, armed
-    -- again for its whole quantity ("Price all items" beside a finished task listed
-    -- it twice). A post the client refused already gave its count back
-    -- (settleAttempt), so what carries is what went out. Only a task at the same
-    -- revision carries it: a revised task is a new ask.
-    --
-    -- AND THE CAP ITS POSTS STILL HOLD (capLeft), at any revision: those listings are
-    -- on the auction house whatever the task now asks, and a row minted without them
-    -- measured its cap against a read that had not counted them yet — three stacks
-    -- listed beside eight by hand under a cap of twenty-four when "Price all items"
-    -- came between two fast presses.
+    -- Except what the plan's rows listed this visit: the bags say nothing about a task's
+    -- own share, so a re-minted row carries what went out (a refused post already gave
+    -- its count back), at the same revision only, since a revised task is a new ask. And
+    -- the cap its posts still hold (capLeft), at any revision: those listings are on the
+    -- house whatever the task now asks.
     local listed = {}
     for _, row in ipairs(queue) do
         if not isLocalUid(row.taskUid)
@@ -4299,7 +3879,7 @@ function BBB:AHPostQueueBuild(opts)
         rowsByUid[row.taskUid] = row
     end
     mintedSequence = currentPlanSequence(self)
-    self:AHPostSyncLocalRows()
+    syncLocalRows(self)
     if #queue == 0 then return false, "no_tasks" end
 
     -- The pre-search gates, in one pass and in the queue's order, so the reservation
@@ -4307,7 +3887,7 @@ function BBB:AHPostQueueBuild(opts)
     local searchable, awaiting = {}, false
     for _, row in ipairs(queue) do
         if row.action then
-            local resolved = self:AHPostRowGates(row)
+            local resolved = rowGates(self, row)
             if resolved then searchable[#searchable + 1] = row end
             if row.state == "deferred" and row.reason == "owned_unread" then
                 awaiting = true
@@ -4345,10 +3925,10 @@ function BBB:AHPostQueueBuild(opts)
 end
 
 -- The gates a row passes before it costs a search: the item's data, the caged-pet
--- refusal, the bags, the reservation ledger and the account's own posting cap.
--- Published so a focus can re-run them on a row the build deferred. Answers
--- whether the row is searchable.
-function BBB:AHPostRowGates(row)
+-- refusal, the bags, the reservation ledger and the account's own posting cap. A
+-- focus re-runs them on a row the build deferred. Answers whether the row is
+-- searchable.
+rowGates = function(self, row)
     local action = row.action
     if not action then return false end
     -- A task listed in full this visit costs no search and holds no stock.
@@ -4414,7 +3994,7 @@ function BBB:AHPostRowGates(row)
     row.have = postableUnits(row, anchor.total)
     -- What the task still owes, and so what its next stack is: a task that listed
     -- part of itself this visit needs no more than that part, from the bags or the cap
-    -- (the press lists no more either, AHPostConfirm's check 6).
+    -- (the press lists no more either, `steps.checkBags`).
     local wanted = leftQuantity(row)
     -- And on the legacy house no more than one bag slot stages (legacyStackLimit),
     -- kept on the row so the bar's press figure says the same (pressQuantity). The
@@ -4435,11 +4015,9 @@ function BBB:AHPostRowGates(row)
             return false
         end
         row.capRemaining = remaining
-        -- Measured against what ONE press lists: a stack on the item paths (every
-        -- stack under multisell), and on a commodity the whole rest in one call
-        -- (AUC-D9), as check 7 measures it. Measured against one stack, a commodity
-        -- task of three eights armed over a cap with fourteen left and its press listed
-        -- twenty-four. The client's own reading, as the press takes it.
+        -- Measured against what ONE press lists: a stack on the item paths (every stack
+        -- under multisell), and on a commodity the whole rest in one call (AUC-D9), as
+        -- `steps.checkCap` measures it; the client's own reading, as the press takes it.
         local press = stack
         local commodity = row.commodity
         if commodity == nil and self:AHPostGeneration() == "modern" then
@@ -4476,7 +4054,7 @@ function BBB:AHPostRowGates(row)
     return true
 end
 
---- A read-only view of the queue, for the surface, `/bbb verify` and the harness.
+--- A read-only view of the queue, for the surface, `/bbb probe` and the harness.
 function BBB:AHPostQueueState()
     ensureSynced(self)
     local counts = { ready = 0, deferred = 0, blocked = 0, skipped = 0, armed_stale = 0 }
@@ -4491,13 +4069,8 @@ function BBB:AHPostQueueState()
         if row.throttled and not gateShut then row.throttled = nil end
         if row.throttled then throttled = throttled + 1 end
         if isLocalUid(row.taskUid) then localCount = localCount + 1 end
-        -- BUCKETED, never indexed raw. The build mints every `post` task's row up
-        -- front and settles them one search at a time, so a row the chain has not
-        -- reached yet carries NO state — and `counts[nil] = …` RAISES `table index
-        -- is nil` in 5.1, which took this whole read-out with it on any queue wider
-        -- than the visit could search in one turn. `unqueued` is a tally bucket and
-        -- not a row state: the returned shape is unchanged, so `rows` stays the
-        -- count of rows and the five named buckets stay the settled ones.
+        -- Bucketed, never indexed raw: a row the build has not reached carries no state,
+        -- and `counts[nil]` raises in 5.1. `unqueued` is a tally bucket, not a row state.
         local state = row.state or "unqueued"
         counts[state] = (counts[state] or 0) + 1
     end
@@ -4531,23 +4104,21 @@ function BBB:AHPostQueueState()
     }
 end
 
--- ── Focus, the pre-warm, and the key-repeat guard ───────────────────────────
+-- ── Focus and the pre-warm ──────────────────────────────────────────────────
 
 -- Give a row the focus, price it if it has none, and pre-warm the next one.
 --
 -- Advancing focus is UI guidance, which the assisted-execution boundary permits;
--- what it never does is arm a button, which is why a focus move RELEASES the hold
--- state and a still-held key cannot walk the queue. Answers whether the focus
--- moved, and the refusal word where it did not.
+-- what it never does is arm a button. Answers whether the focus moved, and the
+-- refusal word where it did not.
 function BBB:AHPostFocus(taskUid, opts)
     ensureSynced(self)
     local row = rowsByUid[taskUid]
     if not row then return false, "validation_failed" end
-    row.hold = nil
     row.armSpent = nil
-    -- A row that will not post takes no focus: the lane's focus is what
-    -- `AHPostQueueIdle` reads as work in flight, and a blocked, skipped or done row is
-    -- none, so the row the player last focused keeps it (or the queue stays idle).
+    -- A row that will not post takes no focus: the lane's focus is work in flight
+    -- (`AHPostQueueState().focusUid`), and a blocked, skipped or done row is none, so
+    -- the row the player last focused keeps it (or the queue stays idle).
     if row.state == "blocked" or row.state == "skipped" or row.state == "done" then
         return false, row.reason
     end
@@ -4559,25 +4130,25 @@ function BBB:AHPostFocus(taskUid, opts)
     -- one the bags made): its gates run now, before it costs a search.
     if row.action and row.reservedUnits == nil and row.state ~= "ready"
         and row.state ~= "armed_stale" then
-        if not self:AHPostRowGates(row) then return false, row.reason end
+        if not rowGates(self, row) then return false, row.reason end
     end
     local needsPrice = row.state ~= "ready" or not rowFresh(self, row)
     if needsPrice then
         -- No pre-warm behind a search that lost its slot: the search that took it is
         -- the player's newer one, and the next row's would take it back.
         searchRow(self, row, "P0", function(ran)
-            if ran and BBB.AH_POST_PREWARM_ENABLED then BBB:AHPostPrewarm() end
+            if ran and BBB.AH_POST_PREWARM_ENABLED then prewarmNext(BBB) end
         end)
         return true, nil
     end
-    if BBB.AH_POST_PREWARM_ENABLED then self:AHPostPrewarm() end
+    if BBB.AH_POST_PREWARM_ENABLED then prewarmNext(self) end
     return true, nil
 end
 
---- Issue the next row's search at P1 while the player reads the focused one, so
---- the arming gate is normally a cache hit rather than a round trip. P1 by
---- construction: a focus or a confirm-time re-price preempts it.
-function BBB:AHPostPrewarm()
+-- Issue the next row's search at P1 while the player reads the focused one, so
+-- the arming gate is normally a cache hit rather than a round trip. P1 by
+-- construction: a focus or a confirm-time re-price preempts it.
+prewarmNext = function(self)
     local seen = false
     for _, row in ipairs(queue) do
         if row.taskUid == focusedUid then
@@ -4593,53 +4164,20 @@ function BBB:AHPostPrewarm()
     return false
 end
 
--- A key-down on the focused row's confirm button. Answers whether it ARMED.
---
--- A keypress on a focused button IS a hardware event, so one press is one
--- confirmation — but auto-repeat turns one physical action into a stream of
--- events, and with the queue pre-warmed the staleness disarm that would interrupt
--- it does not fire. So: the repeat flag is refused where the client exposes it,
--- and a key-down with no key-up between arms nothing either way. Answers whether
--- the row armed, and the refusal word where it did not.
-function BBB:AHPostKeyDown(taskUid, isRepeat)
-    local row = rowsByUid[taskUid]
-    if not row then return false, "validation_failed" end
-    if isRepeat == true then return false, "key_repeat" end
-    if row.armSpent then return false, "needs_focus" end
-    if row.hold == "held" then return false, "key_held" end
-    row.hold = "held"
-    return true, nil
-end
-
---- The key-up that makes the next key-down a fresh press.
-function BBB:AHPostKeyUp(taskUid)
-    local row = rowsByUid[taskUid]
-    if not row then return false end
-    row.hold = nil
-    return true
-end
-
 -- ── The observation window ──────────────────────────────────────────────────
 
 local settleAttempt, armWindowDeadline
 
--- THE OWNED-LIST EVENTS ARE NOT HERE. The listing is matched against the cancel
--- lane's STORED read (`BBB:AHOwnedSnapshot`), which that lane's own frame refreshes
--- on the same `AUCTION_OWNED_LIST_UPDATE` / `OWNED_AUCTIONS_UPDATED` — and this frame,
--- registered at wire time where the read registers at the visit, heard the event
--- first. Matched there, a legacy post read the list the event had not refreshed yet
--- and sat on "waiting for the game" until the deadline closed it. The read calls
--- `BBB:OnAHPostOwnedRefreshed` once it has stored, which is the one moment the answer
--- to "is our listing there" can have changed.
+-- The owned-list events are not here: the listing is matched against the cancel lane's
+-- stored read (`BBB:AHOwnedSnapshot`), which calls `BBB:OnAHPostOwnedRefreshed` once it
+-- has stored; this frame would hear the event before the read refreshed.
 --
--- THE MULTISELL EVENTS ARE. A modern item post of several is listed one auction after
--- another, and Blizzard's own item sell frame follows it through
+-- The multisell events are: a modern item post of several is listed one auction after
+-- another, and Blizzard's item sell frame follows it through
 -- `AUCTION_MULTISELL_START(numRepetitions)`, `AUCTION_MULTISELL_UPDATE(createdCount,
--- totalToCreate)` and `AUCTION_MULTISELL_FAILURE` (Blizzard_AuctionHouseItemSellFrame
--- .lua, `forever`, `live` and `classic`). Whether `AUCTION_HOUSE_AUCTION_CREATED` fires
--- once per auction as well is not something any source says, and a post counted by it
--- alone recorded one auction of twenty and handed the other nineteen, which were listed,
--- back to the task to offer again.
+-- totalToCreate)` and `AUCTION_MULTISELL_FAILURE`. No source says whether
+-- `AUCTION_HOUSE_AUCTION_CREATED` also fires per auction, so the lane counts both and
+-- takes the larger.
 local OBSERVE_EVENTS = {
     "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_POST_ERROR",
     "AUCTION_HOUSE_POST_WARNING", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
@@ -4671,12 +4209,9 @@ end
 
 -- How many auctions of ONE listing `(itemId, listingQty, listingCopper)` this lane's
 -- settled posts listed that the stored read does not show: the read a press takes its
--- baseline from (`ownedBefore`) may predate an earlier post's last auctions, and a read
--- stored while the next post lists then shows those as well. Counted as the next post's,
--- a read at three of the second stack's twenty, stored with no read since the first
--- stack's fifth, gave the second eighteen, and its cap hold shrank to two. A read stored
--- after a post settled shows it, so its count goes, except for a multisell the client is
--- still counting (observeTail).
+-- baseline from (`ownedBefore`) may predate an earlier post's last auctions, which must
+-- not be counted as the next post's. A read stored after a post settled shows it, so its
+-- count goes, except for a multisell the client is still counting (observeTail).
 local function unshownOf(itemId, listingQty, listingCopper)
     local kept, total = {}, 0
     for _, post in ipairs(unshownPosts) do
@@ -4840,12 +4375,12 @@ end
 -- the tail at once, because no clock is not a licence to hold the lane's presses.
 local function armTailDeadline(self, row)
     row.tailArmed = (tonumber(row.tailArmed) or 0) + 1
-    local arm = row.tailArmed
+    local armSeq = row.tailArmed
     local timer = _G.C_Timer
     if type(timer) == "table" and callable(timer.After) then
         local ok = pcall(timer.After, math.max(0, tonumber(BBB.AH_POST_OBSERVE_TIMEOUT) or 10),
             function()
-                if multisellTail ~= row or row.tailArmed ~= arm then return end
+                if multisellTail ~= row or row.tailArmed ~= armSeq then return end
                 endTail(BBB, "quiet")
             end)
         if ok then return end
@@ -4934,7 +4469,7 @@ local function observeHandler(self, event, first, second)
     -- Blizzard's own handler for this same event is what raises it and may run after
     -- this one, so it is taken down again once the frame's handlers have all run.
     -- Hiding a dialog that can confirm nothing moves nothing; it is not an action.
-    if event == POST_WARNING and self:AHPostWarningIsOurs() then
+    if event == POST_WARNING and warningIsOurs() then
         declinedWarningUntil = nil
         hideWarningDialog()
         local timer = _G.C_Timer
@@ -5003,7 +4538,7 @@ local function resumeAwaitingRead(self)
         if row.state == "deferred" and row.reason == "owned_unread" and row.action then
             releaseRow(row)
             setState(self, row, "deferred", "not_priced")
-            if self:AHPostRowGates(row) then resumed[#resumed + 1] = row end
+            if rowGates(self, row) then resumed[#resumed + 1] = row end
         end
     end
     if #resumed == 0 then return end
@@ -5013,7 +4548,7 @@ local function resumeAwaitingRead(self)
     for _, row in ipairs(resumed) do
         if row.taskUid == focusedUid then
             searchRow(self, row, "P0", function(ran)
-                if ran and BBB.AH_POST_PREWARM_ENABLED then BBB:AHPostPrewarm() end
+                if ran and BBB.AH_POST_PREWARM_ENABLED then prewarmNext(BBB) end
             end)
         elseif walking then
             build.rows[#build.rows + 1] = row
@@ -5109,10 +4644,6 @@ end
 
 -- Close the outstanding attempt's window and record what happened. Idempotent.
 -- Answers the outcome word it recorded, or nil where there was nothing outstanding.
-function BBB:AHPostSettle()
-    return settleAttempt(self)
-end
-
 settleAttempt = function(self)
     local row = attempt
     if not row or row.done then
@@ -5231,12 +4762,9 @@ settleAttempt = function(self)
     end
 
     -- A post the client lists as several auctions holds the cap until a read stored
-    -- AFTER it settled counts it. A read stored while it was still listing counted only
-    -- the auctions up by then — five of twenty — and releasing the whole hold on it let
-    -- the next press measure the cap as if the other fifteen were not listed: forty
-    -- against a cap of thirty. So the hold is stamped again here, at the stored read, for
-    -- exactly what that read does not show of the post (none: the read is the whole
-    -- answer, and the hold is released), and the row's cap figure is measured again.
+    -- after it settled counts it: a read stored mid-listing counted only the auctions up
+    -- by then. So the hold is stamped again here, at the stored read, for exactly what
+    -- that read does not show (none: the hold is released), and the cap measured again.
     local hold = row.capHold
     if listings > 1 and hold ~= nil and not hold.released then
         local left = (tonumber(hold.qty) or 0) - readSeen * (tonumber(row.listingQty) or 1)
@@ -5265,18 +4793,11 @@ settleAttempt = function(self)
         if row.unshownCount > 0 then unshownPosts[#unshownPosts + 1] = row end
     end
 
-    -- PROGRESS IS WHAT THE TASK HAS LISTED IN ALL, never this one post: a task of three
-    -- stacks of eight lists over three presses, and the server keeps the HIGHEST progress
-    -- it was told (spec 02, Wave 3 D16), so reporting each post's own 8 recorded 8 for a
-    -- task that had listed 24, never completed it, and let its next compile offer the
-    -- listed units again. Only a listing that was seen counts — the client's own event
-    -- or the owned list — never a refusal or a silence, and the total never passes the
-    -- request.
-    --
-    -- The REPORT never falls below the progress the plan already carries (held to the
-    -- request, as the total is); the task's COMPLETION is this revision's own total
-    -- meeting its ask, never a figure the plan carried over from an earlier revision
-    -- (see `listedSoFar`).
+    -- Progress is what the task has listed in all, never this one post: the server keeps
+    -- the highest progress it is told, so per-post counts would under-report. Only a
+    -- listing that was seen counts, and the total never passes the request. The report
+    -- never falls below the plan's own progress; the task's completion is this revision's
+    -- own total meeting its ask (see `listedSoFar`).
     local payload = { result = outcome }
     local completes = false
     if outcome == "confirmed" or row.listed then
@@ -5330,7 +4851,7 @@ settleAttempt = function(self)
             row.pendingOrdinal = self:AHPostRememberPending(row)
         end
     elseif row.pendingOrdinal ~= nil then
-        self:AHPostRetirePending(row.pendingOrdinal)
+        retirePending(self, row.pendingOrdinal)
     end
 
     -- The task's own completion, once the plan's requested quantity is met by
@@ -5372,12 +4893,12 @@ end
 -- client lists as several auctions keeps its window open while they keep arriving.
 armWindowDeadline = function(self, pending)
     pending.deadlineArmed = (tonumber(pending.deadlineArmed) or 0) + 1
-    local arm = pending.deadlineArmed
+    local armSeq = pending.deadlineArmed
     local timer = _G.C_Timer
     if type(timer) == "table" and callable(timer.After) then
         return pcall(timer.After,
             math.max(0, tonumber(BBB.AH_POST_OBSERVE_TIMEOUT) or 10), function()
-                if attempt ~= pending or pending.deadlineArmed ~= arm then return end
+                if attempt ~= pending or pending.deadlineArmed ~= armSeq then return end
                 settleAttempt(BBB)
             end)
     end
@@ -5425,12 +4946,6 @@ function BBB:AHPostOutcome()
     return out
 end
 
---- How many `ADDON_ACTION_*` refusals naming ANOTHER addon crossed our window.
---- Published for `/bbb probe`: it is a diagnostic, never a receipt.
-function BBB:AHPostForeignRefusals()
-    return foreignRefusals
-end
-
 -- ── The confirmation ────────────────────────────────────────────────────────
 
 -- A post call went out for this row: what it listed no longer waits in the bags for
@@ -5441,11 +4956,9 @@ end
 local function notePosted(self, row, quantity, pending)
     quantity = tonumber(quantity) or 0
     row.posted = (tonumber(row.posted) or 0) + quantity
-    -- The cap the row last read is lowered by its OWN listing: the owned list the client
-    -- refreshes after the post names it, and the next press's cap check measured that
-    -- against the cap read before the post — the player's own stack drawn as an outside
-    -- change ("your posting cap allows 16 more") on every later stack of a capped task.
-    -- A listing the row did not make still lowers the live read below this, and stops.
+    -- The cap the row last read is lowered by its own listing, so the next press does not
+    -- read the player's own stack as an outside change. A listing the row did not make
+    -- still lowers the live read below this, and stops.
     if type(row.capRemaining) == "number" then
         row.capRemaining = math.max(0, row.capRemaining - quantity)
     end
@@ -5491,112 +5004,98 @@ end
 -- licence posted whatever it had just recomputed, at a figure nobody was shown.
 local function accepts(row, opts, kind, was, now)
     if opts.acceptDiff ~= true then return false end
-    local latched = row.diff
-    return type(latched) == "table" and latched.kind == kind
-        and latched.was == was and latched.now == now
+    local held = row.diff
+    return type(held) == "table" and held.kind == kind
+        and held.was == was and held.now == now
 end
 
--- Post the focused row. **Call this from inside the OnClick handler of a button
--- the player pressed, and from nowhere else**: every post call is `#hwevent` +
--- `#noscript`, so a call from a timer or a callback is refused by the client and
--- the hardware event is spent on nothing.
---
--- The revalidation reads only locally-readable state and ISSUES NO QUERY. A
--- result cannot arrive inside the click that must make the call, so a row whose
--- figure aged past the arming window is disarmed here: this click re-prices it,
--- and posting needs a second fresh click on the re-priced row.
---
--- Asked of one `taskUid`, with `opts` carrying `{ unitCopper, acceptDiff }` —
--- `unitCopper` is the price the player agreed to, and a recomputation that
--- disagrees STOPS. `acceptDiff` accepts the difference the row has latched, kind
--- and both figures, and nothing wider: a check that would now latch any other
--- difference stops and latches that one. The answer is whether the call was
--- issued, the result on success or the refusal word instead of it, and the diff
--- behind a refusal.
-function BBB:AHPostConfirm(taskUid, opts)
-    opts = opts or {}
-    local row = rowsByUid[taskUid]
-    if not row or not row.action then return false, "validation_failed" end
-    if row.armSpent then return false, "needs_focus" end
-    -- A task listed in full this visit has nothing left to post: whatever a press
-    -- over it listed would be units the task never asked for.
-    if listedInFull(row) then
-        setState(self, row, "done", "task_listed")
-        return false, "task_listed"
+-- The confirm's checks. `BBB:AHPostConfirm` runs them in order, and the first to stop is
+-- the refusal the press meets. Each answers true, or the stop the confirm returns as it
+-- is; what a check settles for the press (the stamps, the action, the price, the press's
+-- shape) it leaves on `press`.
+
+-- For a row the bags made: the terms the bar showed are the terms on
+-- the row. An edit between the paint and the click is a stop, and the next
+-- paint arms the press over the new figures.
+function steps.checkTerms(self, row, opts, press)
+    if opts.termsKey ~= nil and opts.termsKey ~= termsKeyOf(row) then
+        return false, "revalidation_diff"
     end
-    -- The client is still listing an earlier post of this lane as a multisell: nothing is
-    -- posted until it ends (multisellListing), and the row waits to be priced again then
-    -- (wakeThrottled). A press here replaced that post's attempt unsettled, and the
-    -- earlier post's remaining updates were counted for this one.
-    if multisellListing() then
-        setState(self, row, "deferred", "throttled")
-        return false, "throttled"
+    return true
+end
+
+-- For a row the bags made, with no market to check (the row was read off THIS
+-- character's own bags): the plan choke's gates that are not about a plan, over a
+-- block built NOW — from the price sources as they stand, the player's own terms and
+-- the reading the row was priced from — so a window that closed or a default
+-- that moved since the paint re-prices here and stops in `steps.checkPrice`.
+function steps.checkLocalChoke(self, row, opts, press)
+    local built, _, block = localAction(self, row, quoteFor(self, row.itemId))
+    if not built then
+        row.action = shapeOnly(row)
+        setState(self, row, "deferred", "needs_price")
+        return false, "needs_price"
     end
-
-    local localRow = isLocalUid(taskUid)
-    local stamps, action = nil, nil
-    if localRow then
-        -- Check 1, for a row the bags made: the terms the bar showed are the terms on
-        -- the row. An edit between the paint and the click is a stop, and the next
-        -- paint arms the press over the new figures.
-        if opts.termsKey ~= nil and opts.termsKey ~= termsKeyOf(row) then
-            return false, "revalidation_diff"
-        end
-        -- Check 2 does not apply: the row was read off THIS character's own bags.
-        -- Check 3: the plan choke's gates that are not about a plan, over a block
-        -- built NOW — from the price sources as they stand, the player's own terms and
-        -- the reading the row was priced from — so a window that closed or a default
-        -- that moved since the paint re-prices here and stops in check 5.
-        local built, _, block = localAction(self, row, quoteFor(self, row.itemId))
-        if not built then
-            row.action = shapeOnly(row)
-            setState(self, row, "deferred", "needs_price")
-            return false, "needs_price"
-        end
-        local validated, blocked = self:LocalActionTask("post", block)
-        if not validated then
-            setState(self, row, "blocked", blocked or "validation_failed")
-            return false, blocked or "validation_failed"
-        end
-        action = built
-        row.action = action
-    else
-        -- Check 1. The plan is readable, unexpired, and this row is still the row it
-        -- compiled: a recompile under the player is a different task.
-        stamps = planStamps(self, taskUid)
-        if not stamps then return false, "plan_stale" end
-        if row.taskRevision ~= nil and stamps.taskRevision ~= row.taskRevision then
-            return false, "plan_stale"
-        end
-
-        -- Check 2. The market this row was built for, against the one we are standing
-        -- in. Constructed, never the shipped realm key.
-        if row.scopeKind == "realm_faction" and self:AHPostMarketKey() ~= nil
-            and not scopeMatches(self, row.scopeValue) then
-            return false, "wrong_realm"
-        end
-
-        -- Check 3. The choke, which is the SOLE route to an action block and carries
-        -- the kill switches, the capability probe, combat, the generation latch, the
-        -- scope, the character and the duration ladder.
-        local block, blocked, _, cause = self:WorkflowActionTask(taskUid)
-        row.neutralHouse = (not block and cause == "neutral_house") or nil
-        if not block then
-            setState(self, row, "blocked", blocked or "validation_failed")
-            return false, blocked or "validation_failed"
-        end
-        action = normalizeAction(block)
-        if not action then return false, "validation_failed" end
-        row.action = action
+    local validated, blocked = self:LocalActionTask("post", block)
+    if not validated then
+        setState(self, row, "blocked", blocked or "validation_failed")
+        return false, blocked or "validation_failed"
     end
+    local action = built
+    row.action = action
+    press.action = action
+    return true
+end
 
-    -- Check 4. Freshness, and the click ISSUES NO QUERY. A search result cannot
-    -- arrive inside the handler that must make the post call, so a row whose figure
-    -- aged past the arming window is DISARMED here and nothing else happens: the
-    -- NEXT click re-prices it, and the one after that posts. Three presses for a
-    -- stale row, one for a warm one, and never a post at a price the player did not
-    -- just see. The auctioning surface asks for that re-price itself on this stop
-    -- (UI/Auctioning.lua `repriceFocused`), so its player's next press is the post.
+-- The plan is readable, unexpired, and this row is still the row it
+-- compiled: a recompile under the player is a different task.
+function steps.checkStamps(self, row, opts, press)
+    local taskUid = press.taskUid
+    local stamps = ActionKit.planStamps(self, taskUid)
+    if not stamps then return false, "plan_stale" end
+    if row.taskRevision ~= nil and stamps.taskRevision ~= row.taskRevision then
+        return false, "plan_stale"
+    end
+    press.stamps = stamps
+    return true
+end
+
+-- The market this row was built for, against the one we are standing
+-- in. Constructed, never the shipped realm key.
+function steps.checkMarket(self, row, opts, press)
+    if row.scopeKind == "realm_faction" and self:AHPostMarketKey() ~= nil
+        and not scopeMatches(self, row.scopeValue) then
+        return false, "wrong_realm"
+    end
+    return true
+end
+
+-- The choke, which is the SOLE route to an action block and carries
+-- the kill switches, the capability probe, combat, the generation latch, the
+-- scope, the character and the duration ladder.
+function steps.checkChoke(self, row, opts, press)
+    local taskUid = press.taskUid
+    local block, blocked, _, cause = self:WorkflowActionTask(taskUid)
+    row.neutralHouse = (not block and cause == "neutral_house") or nil
+    if not block then
+        setState(self, row, "blocked", blocked or "validation_failed")
+        return false, blocked or "validation_failed"
+    end
+    local action = normalizeAction(block)
+    if not action then return false, "validation_failed" end
+    row.action = action
+    press.action = action
+    return true
+end
+
+-- Freshness, and the click ISSUES NO QUERY. A search result cannot
+-- arrive inside the handler that must make the post call, so a row whose figure
+-- aged past the arming window is DISARMED here and nothing else happens: the
+-- NEXT click re-prices it, and the one after that posts. Three presses for a
+-- stale row, one for a warm one, and never a post at a price the player did not
+-- just see. The auctioning surface asks for that re-price itself on this stop
+-- (UI/Auctioning.lua `repriceFocused`), so its player's next press is the post.
+function steps.checkFreshness(self, row, opts, press)
     if row.state == "armed_stale" then
         row.crossed = nil
         searchRow(self, row, "P0", nil)
@@ -5606,10 +5105,14 @@ function BBB:AHPostConfirm(taskUid, opts)
         setState(self, row, "armed_stale", "price_stale")
         return false, "price_stale"
     end
+    return true
+end
 
-    -- Check 5. The price, recomputed from the row's own snapshot, against the one
-    -- the player agreed to. A price the player typed is recomputed as it was priced:
-    -- against no competing lowest (snapshotPrice).
+-- The price, recomputed from the row's own snapshot, against the one
+-- the player agreed to. A price the player typed is recomputed as it was priced:
+-- against no competing lowest (snapshotPrice).
+function steps.checkPrice(self, row, opts, press)
+    local taskUid = press.taskUid
     local price, priceReason = snapshotPrice(self, row, {
         state = "answered",
         lowest = row.live and row.live.lowestCopper or nil,
@@ -5629,10 +5132,15 @@ function BBB:AHPostConfirm(taskUid, opts)
         and not accepts(row, opts, "price_moved", shown, price) then
         return stopWithDiff(self, row, "price_moved", shown, price)
     end
+    press.price = price
+    return true
+end
 
-    -- Check 6. The bags, at this row's exact variant identity. A short stack stops
-    -- and offers an explicitly reduced post as its OWN button: never a silent
-    -- substitution and never a dropped row.
+-- The bags, at this row's exact variant identity. A short stack stops
+-- and offers an explicitly reduced post as its OWN button: never a silent
+-- substitution and never a dropped row.
+function steps.checkBags(self, row, opts, press)
+    local taskUid, localRow, action = press.taskUid, press.localRow, press.action
     local anchor, anchorReason = anchorSlot(row.itemId, row.variant)
     if not anchor then
         setState(self, row, "blocked", anchorReason or "item_absent")
@@ -5646,29 +5154,20 @@ function BBB:AHPostConfirm(taskUid, opts)
     local commodity = nil
     -- Whether one bag slot now stages a different stack from the press the bar showed.
     local limitMoved = false
-    -- A task-list row asks the bags for what it has LEFT to post: what it listed this
-    -- visit is gone from the bags already (notePosted), so measuring them against the
-    -- whole task stopped every stack after the first on a false shortfall — "post 8
-    -- instead of 24" over bags holding exactly the sixteen still owed. A bag row is
-    -- re-derived from the bags after every post, so its shape is already what is left.
-    --
-    -- AND IT LISTS NO MORE THAN THAT (pressQuantity, which the bar and the deposit
-    -- read show): the last stack is the part still owed, and a commodity lists its
-    -- remainder in one call. A press that kept the task's own shape listed a whole
-    -- stack over four still owed, asked a commodity for its whole quantity again, and
-    -- was refused `qty_short` over bags holding exactly the remainder.
+    -- A task-list row asks the bags for what it has left to post (what it listed this
+    -- visit is gone from the bags, notePosted), and lists no more than that
+    -- (pressQuantity, which the bar and the deposit read show): the last stack is the part
+    -- still owed, and a commodity lists its remainder in one call. A bag row is
+    -- re-derived after every post.
     if not localRow then
         wanted = wanted - (tonumber(row.posted) or 0)
         if stackSize * numStacks > wanted then
             commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
         end
-        -- AND ON THE LEGACY HOUSE NO MORE THAN ONE BAG SLOT STAGES (legacyStackLimit),
-        -- re-read now: a larger stack is posted in presses of that size. A limit that
-        -- moves the press off the figure the bar's press was drawn from, either way, is
-        -- a stack nobody was shown: short bags say so as the shortfall below, and
-        -- otherwise the press stops and the next paint shows the new figure. Bags merged
-        -- between the paint and the press (fifteen and ten into twenty and five) listed
-        -- twenty under a bar that said fifteen when only a SHRUNK stack stopped.
+        -- And on the legacy house no more than one bag slot stages (legacyStackLimit),
+        -- re-read now. A limit that moves the press off the figure the bar was drawn
+        -- from is a stack nobody was shown: short bags say so as the shortfall below,
+        -- and otherwise the press stops and the next paint shows the new figure.
         local shownPress = pressQuantity(row)
         row.stackLimit = legacyStackLimit(self, row.itemId, anchor)
         if commodity then
@@ -5690,19 +5189,11 @@ function BBB:AHPostConfirm(taskUid, opts)
         available = postableUnits(row, available)
     end
     if available < wanted then
-        -- What a reduced post would actually LIST, and it is a figure PER LANE.
-        -- AUC-D5 posts one stack per confirmation on the item paths, so a task
-        -- wanting three stacks of eight with twenty in the bags lists eight; a
-        -- commodity is AUC-D9's single collapsed call for the whole quantity, so the
-        -- same task on that lane lists all twenty. The commodity status is derived
-        -- live here for the same reason `AHPostPrepare` derives it — it decides two
-        -- different calls and listings and the plan is not allowed to answer it.
-        --
-        -- Getting the LANE wrong here is not a cosmetic diff: `AHPostPrepare`
-        -- recomputes a commodity's quantity as `stackSize * numStacks`, so a
-        -- reduction that kept the plan's `numStacks` asked for the ORIGINAL quantity
-        -- again and was refused `qty_short` — the player pressing a button under a
-        -- sentence promising a number the press could not post (BBB-430-114).
+        -- What a reduced post would actually list, per lane: one stack per confirmation
+        -- on the item paths (AUC-D5), the whole quantity in one collapsed call on a
+        -- commodity (AUC-D9). The commodity status is derived live, as `AHPostPrepare`
+        -- derives it; keeping the plan's `numStacks` on a commodity would ask for the
+        -- original quantity again.
         if commodity == nil then
             commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
         end
@@ -5744,13 +5235,19 @@ function BBB:AHPostConfirm(taskUid, opts)
         receipt(self, "task_blocked", taskUid, { reasonCode = "revalidation_diff" })
         return false, "revalidation_diff"
     end
+    press.stackSize, press.numStacks, press.commodity = stackSize, numStacks, commodity
+    return true
+end
 
-    -- Check 7. The cap, re-read live less the row's own posts that read cannot count
-    -- yet (capLeft) — and never against no read at all: a row priced without its gates
-    -- (a pre-warm) reaches this press with none, and it stops and waits for the read
-    -- rather than posting past a cap the character may already have listed. A figure
-    -- that fell since the row last read it is a difference; one that rose is cap freed
-    -- meanwhile, and the press takes it.
+-- The cap, re-read live less the row's own posts that read cannot count
+-- yet (capLeft) — and never against no read at all: a row priced without its gates
+-- (a pre-warm) reaches this press with none, and it stops and waits for the read
+-- rather than posting past a cap the character may already have listed. A figure
+-- that fell since the row last read it is a difference; one that rose is cap freed
+-- meanwhile, and the press takes it.
+function steps.checkCap(self, row, opts, press)
+    local action, commodity = press.action, press.commodity
+    local stackSize, numStacks = press.stackSize, press.numStacks
     if action.postCapQty ~= nil then
         local previous = row.capRemaining
         local remaining = capLeft(self, row, action.postCapQty)
@@ -5760,10 +5257,8 @@ function BBB:AHPostConfirm(taskUid, opts)
         end
         if previous == nil then previous = remaining end
         row.capRemaining = remaining
-        -- Against what THIS press lists, computed as `AHPostPrepare` computes it: one
-        -- stack on the item paths, the collapsed `stackSize x numStacks` on a commodity
-        -- (AUC-D9). Against one stack, a commodity press listed past the cap it had
-        -- just read.
+        -- Against what this press lists, computed as `AHPostPrepare` computes it: one
+        -- stack on the item paths, the collapsed `stackSize x numStacks` on a commodity.
         if commodity == nil then
             commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
         end
@@ -5782,6 +5277,57 @@ function BBB:AHPostConfirm(taskUid, opts)
             return stopWithDiff(self, row, "cap_reduced", previous, remaining)
         end
     end
+    return true
+end
+
+-- Post the focused row. **Call this from inside the OnClick handler of a button the
+-- player pressed, and from nowhere else**: every post call is `#hwevent` + `#noscript`.
+-- The revalidation issues no query, so a row whose figure aged past the arming window is
+-- disarmed here and re-priced. `opts` is `{ unitCopper, acceptDiff }`: `unitCopper` is
+-- the price the player agreed to, and a recomputation that disagrees stops;
+-- `acceptDiff` accepts the latched difference (kind and both figures) and nothing wider.
+-- Answers whether the call was issued, the result or the refusal word, and the diff.
+function BBB:AHPostConfirm(taskUid, opts)
+    opts = opts or {}
+    local row = rowsByUid[taskUid]
+    if not row or not row.action then return false, "validation_failed" end
+    if row.armSpent then return false, "needs_focus" end
+    -- A task listed in full this visit has nothing left to post: whatever a press
+    -- over it listed would be units the task never asked for.
+    if listedInFull(row) then
+        setState(self, row, "done", "task_listed")
+        return false, "task_listed"
+    end
+    -- The client is still listing an earlier post of this lane as a multisell: nothing is
+    -- posted until it ends (multisellListing), and the row waits to be priced again then
+    -- (wakeThrottled). A press here replaced that post's attempt unsettled, and the
+    -- earlier post's remaining updates were counted for this one.
+    if multisellListing() then
+        setState(self, row, "deferred", "throttled")
+        return false, "throttled"
+    end
+
+    local press = { taskUid = taskUid, localRow = isLocalUid(taskUid) }
+    local passed, word, diff
+    if press.localRow then
+        passed, word, diff = steps.checkTerms(self, row, opts, press)
+        if passed then passed, word, diff = steps.checkLocalChoke(self, row, opts, press) end
+    else
+        passed, word, diff = steps.checkStamps(self, row, opts, press)
+        if passed then passed, word, diff = steps.checkMarket(self, row, opts, press) end
+        if passed then passed, word, diff = steps.checkChoke(self, row, opts, press) end
+    end
+    if passed then passed, word, diff = steps.checkFreshness(self, row, opts, press) end
+    if passed then passed, word, diff = steps.checkPrice(self, row, opts, press) end
+    if passed then passed, word, diff = steps.checkBags(self, row, opts, press) end
+    if passed then passed, word, diff = steps.checkCap(self, row, opts, press) end
+    if not passed then
+        -- Only a difference stops with a third value (stopWithDiff).
+        if diff ~= nil then return passed, word, diff end
+        return passed, word
+    end
+    local stamps, action, price = press.stamps, press.action, press.price
+    local stackSize, numStacks = press.stackSize, press.numStacks
 
     -- The adapter's own live revalidation, and then the one protected call.
     self:DescribeAction("post")
@@ -5816,10 +5362,8 @@ function BBB:AHPostConfirm(taskUid, opts)
     local token, armReason = self:ArmAction("post", prepared)
     if not token then return false, armReason or "validation_failed" end
 
-    -- A post the client is still holding for its second press is retired before this
-    -- one opens: the lane watches one attempt at a time, and one replaced unsettled
-    -- kept its "Confirm the post" (at a figure priced minutes ago, outside any
-    -- observation window) and never recorded an outcome for the attempt it wrote.
+    -- A post the client is still holding for its second press is retired before this one
+    -- opens: the lane watches one attempt at a time.
     if attempt ~= nil and not attempt.done and attempt.awaiting then
         retireHeld(self, attempt, attempt.taskUid == taskUid)
     end
@@ -5973,13 +5517,10 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     if not row or not row.awaitingConfirmation then return false, "validation_failed" end
     local ns = _G.C_AuctionHouse
     if type(ns) ~= "table" then return false, "adapter_unsupported" end
-    -- One lane, one call, chosen by an explicit branch. `row.commodity and
-    -- ns.ConfirmPostCommodity or ns.ConfirmPostItem` looks like the same selection
-    -- and is not: on a client that exports `PostCommodity` but not
-    -- `ConfirmPostCommodity` the `and` yields nil, the `or` takes the ITEM call, and
-    -- `callable` accepts it — so the player's second press on a commodity post would
-    -- be answered by the wrong call (BBB-430-113). A missing confirm is a client
-    -- that cannot finish this post, which is `adapter_unsupported` and visible.
+    -- One lane, one call, chosen by an explicit branch: `row.commodity and
+    -- ns.ConfirmPostCommodity or ns.ConfirmPostItem` would take the item call on a
+    -- client that exports `PostCommodity` but not `ConfirmPostCommodity`. A missing
+    -- confirm is `adapter_unsupported`, visibly.
     local fn
     if row.commodity then
         fn = ns.ConfirmPostCommodity
@@ -6082,31 +5623,6 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     return true, nil
 end
 
--- ── Reload recovery ─────────────────────────────────────────────────────────
-
---- Throw away every scrap of SESSION state this lane holds. What a `/reload`
---- does to it, published so the resume below can be exercised without one.
-function BBB:AHPostResetSession()
-    queue, rowsByUid, reservations = {}, {}, {}
-    buildRun, focusedUid, attempt = nil, nil, nil
-    multisellTail, unshownPosts = nil, {}
-    mintedSequence, syncDirty = false, true
-    localTerms = {}
-    commodityVerdicts = {}
-    listedTally = {}
-    return true
-end
-
--- Adopt the attempts a previous session left outstanding, so the intent-to-
--- outcome link survives a `/reload` between the protected call and the owned-list
--- refresh — and is not doubled by it: the attempt receipt was written before the
--- call and is never re-emitted. Answers how many attempts were adopted.
-function BBB:AHPostResumePending()
-    local rows = self:AHPostPending()
-    if #rows > 0 then armObserver(self) end
-    return #rows
-end
-
 -- ── Wiring ──────────────────────────────────────────────────────────────────
 
 --- The visit's start. A queue is session-scoped and rebuilt on every dock open:
@@ -6176,13 +5692,4 @@ function BBB:InitAHPost()
     pcall(self.AddEventListener, self, "AUCTION_HOUSE_SHOW", "OnAHPostShow", 40)
     armObserver(self)
     return true
-end
-
---- What `InitAHPost` managed to wire, for the harness.
-function BBB:AHPostWiring()
-    return {
-        observeFrame = observeFrame ~= nil,
-        observeEvents = observeEvents,
-        prewarm = BBB.AH_POST_PREWARM_ENABLED == true,
-    }
 end

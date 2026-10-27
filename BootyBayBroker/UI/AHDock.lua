@@ -1,69 +1,13 @@
--- UI/AHDock.lua — the dock: our surfaces beside a Blizzard window, and the auction
--- house is the first of four.
---
--- SIX RULES DECIDE EVERY SHAPE IN THIS FILE.
---
--- 1. THE PATTERN IS PUBLISHED, NOT COPIED. `UI.Dock(id, spec)` is a generic factory
---    over a HOST FRAME, a show event, an optional hide event and an optional embed
---    region. The auction house is its first instance; `UI.MailDock`,
---    `UI.MerchantDock` and `UI.BankDock` are the other three declared here so the
---    logistics surfaces mount into the same contract rather than growing a second
---    implementation of it. Every host is FEATURE-DETECTED at call time (a mailbox
---    frame is not published until the client loads the addon that owns it), never
---    assumed, never cached and never derived from the flavor.
---
--- 2. THE GENERATION COMES FROM ONE PREDICATE, AND IT IS NOT OURS.
---    `BBB:AuctionGeneration()` (Constants.lua) is the sole discriminator. This file
---    calls it and never re-derives it: a second copy would be a second ladder, and
---    the shipped one carries the deprecation latch a realm may already have
---    tripped. There is NO flavor->generation table here, and a source guard in the
---    suite keeps it that way.
---
--- 3. TWO MOUNTS, ONE CONTENT TREE. The tab bar and the surface frames are built
---    ONCE, into a content frame that is then re-parented. Embedded is the legacy
---    auction house, where the shipped `BootyBayBrokerAuctionPanel` reserves us a
---    region; companion is everything else. The difference between the two modes is
---    a parent and an anchor.
---
--- 4. THE MODERN AUCTION HOUSE GETS A COMPANION FRAME, NEVER A BLIZZARD TAB.
---    Writing into `AuctionHouseFrame.Tabs`, or calling a `PanelTemplates_` function
---    on that frame, writes a tainted value into a table Blizzard's own auction code
---    reads — and the modern purchase calls (`PlaceBid`, `StartCommoditiesPurchase`,
---    `ConfirmCommoditiesPurchase`) have been protected since 9.1.5. A taint on the
---    way to one of those breaks THE PLAYER'S OWN BUYING, not merely our tab. So
---    this file CALLS no `PanelTemplates_` function and writes into no frame it does
---    not own, and the suite greps for both — over the COMMENT-STRIPPED source
---    (`tests/support/source.lua`), which is what lets a WHY comment below name one of
---    those functions to say what it does and why we do not need it. A name in a
---    comment is documentation; a name in code is the taint. The legacy embedded mount
---    is a different case again: the shipped panel has held that tab for the product's
---    whole life and the legacy purchase call is not protected.
---
--- 5. THE HOST MAY NOT HAVE LOADED YET, AND THE RETRY IS BOUNDED TO ONE.
---    `Blizzard_AuctionUI` / `Blizzard_AuctionHouseUI` are load-on-demand and
---    UIParent loads them from the same event we are handling. `AuctionTab.lua`
---    refuses to assert engine dispatch order and retries once on a zero-delay
---    timer; this file copies that shape exactly, because on the modern generation
---    there is no panel to fall back to and a first-visit miss would mean no dock
---    until the window is closed and reopened.
---
--- 6. THE DOCK RENDERS NO MARKET FIGURE AND NO TASK NUMBER. Its first version is a
---    tab bar, its surface frames and an empty state per surface naming the list the
---    site authors. The commit that first renders a task's own attributed number
---    into one of those frames lands that surface's own frame-walking test in the
---    same commit (docs/workflow-plans-design.md section 4.3); until then
---    `test_ui_ahdock`'s fence walks the dock AND the whole window tree under an
---    OPEN delivery window and classifies every numeric token it finds. THIS FILE
---    still renders none: the merchant and bank docks' surfaces (owner 2026-09-25)
---    are BUILT by VendorHistory.lua and Warehouse.lua, the files the price fence lets
---    read a quote, and this file only mounts what they build.
---
--- LOAD POSITION. After `UI\Window.lua` and before `Locales\enUS.lua` in every
--- TOC — the block every UI file shares, so a label captured at module load would be
--- nil for the whole session and loud in a test rather than frozen English on a
--- translated client. Every string below resolves at CALL time.
+-- UI/AHDock.lua — the dock: our surfaces beside a Blizzard window. `UI.Dock(id, spec)`
+-- is the generic factory (auction house, mail, merchant, bank), every host
+-- feature-detected at call time and never derived from the flavor; the auction
+-- generation comes only from `BBB:AuctionGeneration()`. One content tree, two mounts:
+-- embedded in the legacy panel's reserved region, or a companion frame. On the modern
+-- house the dock is ALWAYS a companion: it calls no `PanelTemplates_` function and
+-- writes into no frame it does not own, since a taint there breaks the player's own
+-- protected purchases. This file renders no market figure and no task number.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -74,63 +18,35 @@ local label = BBB.LocaleLabel
 
 -- ── Named quantities ────────────────────────────────────────────────────────
 --
--- The companion frame's COMPACT width is the one number a player reads as a shape
--- rather than as a value, and it is derived rather than chosen: the legacy
--- `AuctionFrame` is 832 px wide against this program's smallest supported UIParent
--- of 1024, so a column wider than ~380 cannot sit beside it on either side at scale
--- 1. A registered workflow may declare a wider content minimum; that takes the
--- existing screen-bound overlap fallback rather than crushing its panes into this
--- compact column.
+-- The companion's COMPACT width: the legacy AuctionFrame is 832 px against the
+-- smallest supported 1024-wide UIParent, so a column over ~380 cannot sit beside it at
+-- scale 1. A wider registered minimum takes the screen-bound overlap fallback.
 UI.DOCK_COMPANION_WIDTH = 380
 -- The gap between the host's edge and ours, on whichever side we land.
 UI.DOCK_COMPANION_GAP = 4
--- Our listener's place in the Collectors fan-out. NOT 30: `Collectors.lua` seeds
--- `OnAuctionHouseModernCue` at 30 when it CREATES the AUCTION_HOUSE_SHOW list, and
--- the fan-out's contract is "lower runs first; equal priorities keep registration
--- order" — so an equal priority would make dispatch order depend on which file the
--- client happened to load first, the exact accident the priority argument exists to
--- remove. Verified neighbours: Scanner 0, OwnedAuctions 10, AuctionTab 20, the
--- modern cue 30, this 40. Last, deliberately: every collector has had its chance at
--- the visit before a surface of ours appears over it.
+-- Our place in the Collectors fan-out ("lower runs first; equal priorities keep
+-- registration order"): Scanner 0, OwnedAuctions 10, AuctionTab 20, the modern cue 30
+-- (Collectors.lua seeds it), this 40, last, so every collector has had its turn.
 UI.DOCK_PRIORITY = 40
--- The FALLBACK spacing between two neighbouring bottom tabs, for a row this client
--- will not let us measure. It is Blizzard's Classic rhythm:
--- `Blizzard_AuctionHouseUI/Shared/Blizzard_AuctionHouseFrame.xml:57,65` anchors
--- SellTab LEFT -> BuyTab RIGHT at x = -15 and AuctionsTab at the same -15, because
--- the CLASSIC tab art's left and right caps overlap by that much.
---
--- IT IS NOT THE RHYTHM THE MODERN ROW IS DRAWN AT, which is why this is a fallback
--- rather than the number: `AuctionHouseFrameMixin:OnLoad` calls
--- `PanelTemplates_SetNumTabs` (`Shared/Blizzard_AuctionHouseFrame.lua:374`) ->
--- `PanelTemplates_AnchorTabs`, which re-points every tab after the first at
--- `TOPLEFT -> TOPRIGHT, x = 3` (`Blizzard_SharedXML/Mainline/SharedUIPanelTemplates
--- .lua:549-551`), and the modern tab art has no overlapping caps. A toggle dropped at
--- -15 beside that row is 15 px UNDER the Auctions tab. So the row's own rhythm is
--- MEASURED at mount (`tabRowGap`), exactly as its last tab is READ, and this constant
--- is what a row that cannot be measured gets.
+-- The FALLBACK spacing between two bottom tabs, for a row this client will not let us
+-- measure: Blizzard's Classic rhythm (SellTab and AuctionsTab anchored at x = -15, the
+-- Classic caps overlapping). The modern row is re-anchored at x = 3 by
+-- `PanelTemplates_AnchorTabs` with no overlap, so the real rhythm is MEASURED at mount
+-- (`tabRowGap`).
 UI.DOCK_TAB_OVERLAP = 15
--- How far above the HOST our toggle draws when its tab row cannot be read. The row
--- itself is the real reference and `liftToggle` reads it: every tab family Blizzard
--- could put there lifts ITSELF four levels at load (`PanelTabButtonMixin:OnLoad`,
--- `Blizzard_SharedXML/Mainline/SharedUIPanelTemplates.lua:251-254`, and the Classic
--- template's own `OnLoad`), so a row whose frames are children at host + 1 actually
--- sits at host + 5 and a toggle at host + 2 is three levels UNDER it. +2 remains the
--- floor: it clears the host itself, which is the whole of the owner's first defect
--- (2026-09-18) — a toggle on UIParent, one level below the frame's own children, drew
--- UNDER "Buy" with only the letter it extended past Buy's left edge showing.
+-- How far above the HOST our toggle draws when its tab row cannot be read
+-- (`liftToggle` reads the row): every Blizzard tab family lifts itself four levels at
+-- load (`PanelTabButtonMixin:OnLoad`), so the row sits at host + 5. +2 is the floor that
+-- clears the host itself.
 UI.DOCK_TOGGLE_LEVEL_LIFT = 2
--- The height Blizzard's own panel templates reserve above their content, read from
--- their XML rather than guessed: `DefaultPanelBaseTemplate`'s TitleContainer is 20
--- tall anchored at y = -1, and every template that ships a real `Inset` starts it at
--- y = -26 (`SimplePanelTemplate` :461, `ButtonFrameTemplate` :713). A body that began
--- at 0 would be drawn through the title.
+-- The height Blizzard's panel templates reserve above their content, from their XML:
+-- `DefaultPanelBaseTemplate`'s TitleContainer is 20 tall at y = -1 and every real
+-- `Inset` starts at y = -26. A body starting at 0 is drawn through the title.
 UI.DOCK_TITLE_BAR = 26
 -- The breathing room between the panel's own edge (or its inset's) and our content.
 UI.DOCK_BODY_PAD = 12
--- The legacy well's inset. Inside the shipped panel's 736 x 332 well the dock is ONE
--- ground with the tab row and the selected pane on it, every edge one `lg` step in, so
--- no word, list or press of ours stands on the line it sits inside (the well used to
--- put the status text and the surfaces' first rows on its 1-unit border).
+-- The legacy well's inset: inside the panel's 736 x 332 well the dock is ONE ground with
+-- the tab row and the pane on it, every edge one `lg` step in.
 UI.DOCK_WELL_INSET = 12
 -- The room between the tab row's rule and the pane under it, on the companion mount
 -- (the embedded well keeps its own inset there, so its panes and the status view's
@@ -152,15 +68,10 @@ UI.DOCK_COMPACT_MIN_HEIGHT = 300
 
 -- ── The dock's own vocabulary ───────────────────────────────────────────────
 --
--- Each is a RESOLVER holding its literal key and its literal fallback, which is the
--- only shape test_locales' scanner can read: a key handed through a table field
--- would leave the key orphaned and its fallback unchecked against the shipped value.
---
--- The three surface captions are the dock's OWN and apply only while the surface has
--- not registered yet. A registered surface carries its own `tabKey`/`tabFallback`
--- through `UI.RegisterDockSurface` and that pair WINS, so the sidebar row and the
--- dock tab for one list cannot end up describing it in two different words once the
--- owning story lands.
+-- Resolvers holding their literal key and fallback (the shape test_locales reads). The
+-- surface captions apply only until the surface registers: a registered surface's own
+-- `tabKey`/`tabFallback` (UI.RegisterDockSurface) WINS, so its sidebar row and dock tab
+-- use one word.
 local TEXT = {
     status = function() return label("UI_DOCK_TAB_STATUS", "Status") end,
     -- Forever's own tab, and the only one of these five whose surface this file
@@ -174,21 +85,14 @@ local TEXT = {
     -- noun the player reads as a place; the key is named for where the button puts
     -- the lists rather than for the word on it.
     toggle = function() return label("UI_DOCK_IN_AH", "BootyBayBroker") end,
-    -- The same toggle on the LEGACY row, where the player kept a separate window: that
-    -- row already ends in our own "BootyBay" tab (AuctionTab.lua's status panel), and
-    -- a "BootyBayBroker" tab flush beside it was two tabs of one name opening two
-    -- different things (final review hosts-5). There it is named for what it opens,
-    -- still a noun the player reads as a place.
+    -- The same toggle on the LEGACY row, which already ends in our own "BootyBay" tab
+    -- (AuctionTab.lua): named for what it opens, so two tabs never share a name.
     toggleLegacy = function() return label("UI_DOCK_IN_AH_LEGACY", "Buying and selling") end,
 }
 
--- The (key, fallback) pairs the widget catalog needs, because `UI.Button` captions
--- through a key pair and `UI/Widgets.lua` owns the directory's ONE `SetText` call
--- site — so a caption cannot be written here as a plain string. The pairs are
--- duplicated from the resolvers above and PINNED against them by
--- `the_dock_tabs_render_the_captions_their_resolvers_declare`: a drift between the
--- two shows up as a tab whose text is not what the accessor answers, in this
--- story's own suite, rather than as an untranslated tab on a live client.
+-- The (key, fallback) pairs UI.Button captions through (Widgets.lua owns the one
+-- SetText): duplicated from the resolvers above and pinned against them in
+-- test_ui_ahdock.
 local CAPTION = {
     status = { "UI_DOCK_TAB_STATUS", "Status" },
     scan = { "UI_DOCK_TAB_SCAN", "Scan" },
@@ -213,11 +117,11 @@ end
 
 -- One guarded method call, the shape every widget in this toolkit uses: a client
 -- that publishes a method which then refuses costs the call, not the build.
-local function call(object, method, a, b, c, d, e)
+local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
     if type(fn) ~= "function" then return false end
-    local ok, value = pcall(fn, object, a, b, c, d, e)
+    local ok, value = pcall(fn, object, ...)
     if not ok then return false end
     if value == nil then return true end
     return value
@@ -280,18 +184,13 @@ end
 
 -- ── The declared hosts ──────────────────────────────────────────────────────
 --
--- Every one of them is a call-time feature detection over a GLOBAL the client
--- publishes when it loads the addon that owns the window. None asks which flavor
--- this is, and none is cached: a mailbox frame that does not exist at login exists
--- at the first mailbox, and a dock that captured nil at load would never mount again
--- for the session.
+-- Each a call-time feature detection over a GLOBAL the client publishes when it loads
+-- the window's addon; none asks the flavor, none is cached (a mailbox frame missing at
+-- login exists at the first mailbox).
 local HOSTS = {
-    -- The auction house has TWO frames and the generation says which one is live.
-    -- `unknown` (both namespaces present, or neither — the program's ruling on the
-    -- discriminator) prefers the modern frame where the client published one and
-    -- otherwise takes whatever is there: the dock issues no auction-house call, so
-    -- an unknown generation costs the surfaces their adapters, not the player their
-    -- surface.
+    -- Two frames, and the generation says which is live. `unknown` prefers the modern
+    -- frame where one exists, else whatever is there: the dock issues no auction-house
+    -- call, so an unknown generation costs the surfaces their adapters, not the dock.
     auction = function()
         local generation = auctionGeneration()
         if generation == "legacy" then return frameOrNil(_G.AuctionFrame) end
@@ -309,20 +208,10 @@ local HOSTS = {
     end,
 }
 
-function UI.DockHost(id)
-    local resolver = HOSTS[id]
-    if type(resolver) ~= "function" then return nil end
-    local ok, host = pcall(resolver)
-    if not ok then return nil end
-    return host
-end
-
 -- ── The reserved region on the legacy panel ─────────────────────────────────
 --
--- `BBB:AuctionPanelDock()` is AuctionTab.lua's ONE new public function and the only
--- thing this file asks of that surface. It answers the panel's reserved child frame
--- or nil, and nil is an ordinary answer: Retail and WoW Forever do not load
--- AuctionTab.lua at all, and on the other three the panel may not have built.
+-- `BBB:AuctionPanelDock()`, AuctionTab.lua's one contract with this file: the panel's
+-- reserved child frame, or nil (no panel on Retail, WoW Forever, or before it built).
 local function panelRegion()
     if type(BBB.AuctionPanelDock) ~= "function" then return nil end
     local ok, region = pcall(BBB.AuctionPanelDock, BBB)
@@ -332,11 +221,9 @@ end
 
 -- ── The stored preference ───────────────────────────────────────────────────
 --
--- `auto` lets the generation decide; `companion` is the player saying they want a
--- separate window even where we could embed. "embedded" is deliberately NOT a stored
--- value (Window.lua says so at `DOCK_MOUNTS`): where the dock embeds is a fact about
--- the client, never a preference, so a stored "embedded" on a modern realm would be
--- a setting that cannot be honoured.
+-- `auto` lets the generation decide; `companion` is the player asking for a separate
+-- window. "embedded" is never stored (Window.lua's `DOCK_MOUNTS`): where the dock
+-- embeds is a fact about the client, not a preference.
 local function windowState()
     if type(UI.WindowState) ~= "function" then return nil end
     local ok, state = pcall(UI.WindowState)
@@ -373,45 +260,18 @@ end
 
 -- ── The Forever scan section ────────────────────────────────────────────────
 --
--- WoW Forever is the one flavor where this dock is the ONLY scan surface there is.
--- `AuctionTab.lua` — the panel that has carried "Scan now", the progress band and the
--- last-scan line for the product's whole life — hooks the LEGACY `AuctionFrame` and
--- ships only on Vanilla, TBC and Mists. Forever has no legacy house at all, so it
--- carries no AuctionTab, so a Forever player standing at an auctioneer saw nothing of
--- ours to press and had to know `/bbb scan` existed (owner, in game on the beta,
--- 2026-09-17 23:49 EDT: "I cant see the bbb auction house tab"). This section is that
--- panel's sibling rather than a new vocabulary: the same verb, the same three facts,
--- the same shared formatters (`ScanAgeText`, `ListingPhrase`) — in the dock, because
--- that is what Forever has.
+-- On WoW Forever and on a MoP realm running the modern house this dock is the ONLY scan
+-- surface: AuctionTab.lua hooks the legacy AuctionFrame alone. The section is that
+-- panel's sibling: the same verb, the same facts, the same formatters (`ScanAgeText`,
+-- `ListingPhrase`). Declared here, not registered: UI.RegisterDockSurface is gated on
+-- the sections that also have a sidebar row, and this one has none; `surfaceEntry`
+-- looks here first.
 --
--- DECLARED HERE RATHER THAN REGISTERED. The other three sections arrive through
--- `UI.RegisterDockSurface`, which is gated on the three auction-house section ids
--- (Window.lua's `AH_SECTION`) because each of them ALSO has a sidebar row in the
--- shell and the gate is what keeps the two registries describing one list. The scan
--- section has no sidebar row, is never held by the window and is never handed off, so
--- registering it would mean widening a door whose whole job is that correspondence.
--- It is the dock's own surface, and `surfaceEntry` looks here first.
---
--- IT RENDERS NO MARKET FIGURE. Every number below is a COUNT of listings read or
--- stored, which is the `row_count` class the price fence has admitted since before
--- this file existed; no accessor in this section touches a price, and the suite walks
--- the tree under a planted market value to keep it that way.
---
--- THE GATE IS READ AT MOUNT TIME, never at file scope. `Scanner.lua`'s own
--- `if BBB.IS_RETAIL then return end` at load is the lesson: `Constants.lua` re-reads
--- the interface number until the client answers one, so a flavor latched while this
--- file loads is the wrong answer for the first seconds of a session. `UI.AHDock()`
--- asks `BBB:GetGameVersion()` when it builds the spec, which is `Core:OnEnable`.
---
--- AND MoP CLASSIC IS THE SECOND CLIENT IT SERVES. MoP 5.5.4 runs the MODERN auction
--- house (`IsUsingLegacyAuctionClient()` answers false), so Blizzard never creates the
--- legacy `AuctionFrame` there, `AuctionTab.lua` never builds its panel, and the
--- replicate lane (`ReplicateScan.lua`) is MoP's only scan. The companion dock is the
--- one surface of ours such a player sees, so the section goes wherever the replicate
--- lane is this client's lane — asked through `BBB:ReplicateLaneSupported()`, the one
--- place that is decided — and says the things that differ: the title names no client,
--- and the scan-fresh window it earns is FINITE there (`openScanPrices` reads
--- continuous only off a Forever envelope), which is the panel's own reward line.
+-- It renders no market figure: every number is a COUNT of listings (the fence's
+-- `row_count` class). The gate is read at MOUNT time (`BBB:GetGameVersion()` when
+-- UI.AHDock() builds the spec), never at file scope, where the interface number may not
+-- be answered yet. Off Forever the lane is decided by `BBB:ReplicateLaneSupported()`,
+-- and the scan-fresh window it earns there is FINITE.
 
 local function foreverClient()
     if type(BBB.GetGameVersion) ~= "function" then return false end
@@ -419,11 +279,9 @@ local function foreverClient()
     return ok and version == "forever"
 end
 
--- Whether this client's scan lane is the modern house's whole-market replicate. Forever
--- by edition (the answer this file gave before MoP had the lane, kept so a Forever
--- client whose house cannot be read yet keeps its tab), and otherwise the lane's own
--- predicate, which answers true on a MoP realm running the modern house and false on
--- the legacy one.
+-- Whether this client's scan lane is the modern house's whole-market replicate: Forever
+-- by edition (so a Forever client whose house is unread keeps its tab), else the lane's
+-- own predicate.
 local function replicateClient()
     if foreverClient() then return true end
     local fn = BBB.ReplicateLaneSupported
@@ -457,11 +315,9 @@ local function ask(name, arg)
     return value
 end
 
--- Seconds until this account's whole-market allowance refills, or nil when a scan may
--- be asked for now. The lane's own reading (`BBB:ReplicateThrottleWait`, ReplicateScan
--- .lua's `allowanceWait`): inside the window the lane sends nothing and refuses a
--- manual scan, so a button that stayed live there would be a press that only prints a
--- refusal into chat, behind the auction house window.
+-- Seconds until the whole-market allowance refills, or nil when a scan may be asked for
+-- now (`BBB:ReplicateThrottleWait`): inside the window the lane refuses a manual scan,
+-- so the button greys rather than print a refusal behind the window.
 local function replicateWait()
     local wait = tonumber(ask("ReplicateThrottleWait"))
     if wait == nil or wait ~= wait or wait <= 0 or wait == math.huge then return nil end
@@ -474,15 +330,9 @@ local function waitMinutes(wait)
     return math.max(1, math.ceil(wait / 60))
 end
 
--- The section's own words, as RESOLVERS holding their literal key beside their
--- literal fallback — the only shape `test_locales`' scanner reads, and the same
--- reason `TEXT` above is written this way rather than as a table of pairs.
---
--- `UI.Button` captions through a (key, fallback) PAIR rather than a resolver, because
--- `UI/Widgets.lua` owns the widget catalog's ONE `SetText` call site and a caption
--- cannot be written here as a plain string. So the two spellings below are
--- duplicated and PINNED against each other by this section's own suite — the identical
--- trade `TEXT` and `CAPTION` make for the tab captions.
+-- The section's own words, as resolvers (the shape test_locales reads). UI.Button
+-- captions through a (key, fallback) PAIR, so the two spellings below are duplicated
+-- and pinned against each other by the section's suite, as TEXT and CAPTION are.
 local SCAN_TEXT = {
     title = function()
         if foreverClient() then
@@ -496,10 +346,8 @@ local SCAN_TEXT = {
             .. " at once. Leave the window open until it finishes.")
     end,
     -- The flush rule, said only once there is a scan to keep (`scanCaptured`), beside
-    -- the press that does it: the game writes an addon's saved data at a reload or a
-    -- logout, and a crash before either loses the sweep. It names neither a sync nor
-    -- where a scan goes after it (owner 2026-09-25), so it is the same sentence on an
-    -- install the desktop app manages and on one running without it.
+    -- the press that does it: saved data is written at a reload or logout. It names
+    -- neither a sync nor where a scan goes, so it fits every install.
     hint = function()
         return label("UI_DOCK_SCAN_SAVE_HINT",
             "This scan is saved when you reload or log out.")
@@ -578,25 +426,11 @@ local SCAN_STATE = {
     end,
 }
 
--- The scan section's vocabulary by id, published for the caption pin and for any
--- sibling surface that has to say the same words.
-function UI.ScanSurfaceText(id)
-    local resolver = SCAN_TEXT[id] or SCAN_STATE[id]
-    if type(resolver) ~= "function" then return nil end
-    local ok, text = pcall(resolver)
-    if not ok or type(text) ~= "string" then return nil end
-    return text
-end
-
--- Is the scan lane OPEN on this client and this install? The same seam the lane opens
--- on (`ReplicateScan.lua`'s `beginVisit`: `ScanSweepAllowed`, which also opens the lane
--- on an install running without the desktop app), asked through the accessors rather
--- than re-derived, and answered as the two sentences the lane itself prints so the
--- greyed button and `/bbb scan` cannot come to disagree about why.
---
--- Returns nil when the lane is open, and otherwise the (key, fallback) pair naming the
--- refusal and the state title it goes under: a limit of the game version reads as a
--- fact (`unavailable`, muted), a closed lane the player can reopen as a warning.
+-- Is the scan lane OPEN here? The seam the lane opens on (ReplicateScan.lua's
+-- `beginVisit`: `ScanSweepAllowed`, standalone installs included), through the
+-- accessors, answered as the lane's own sentences. nil when open, else the (key,
+-- fallback) refusal and its title: a game-version limit is muted (`unavailable`), a lane
+-- the player can reopen a warning.
 local function scanLaneShut()
     local region = ask("GetUploadRegionKey")
     if not region or ask("IsScanUploadSupported", region) ~= true then
@@ -605,11 +439,9 @@ local function scanLaneShut()
             "unavailable"
     end
     if ask("ScanSweepAllowed", region) ~= true then
-        -- WHICH closed state, as `Core.lua`'s `ScanStatusText` asks it: an AppData.lua
-        -- carrying no policy at all (an addon manager's clean copy) closes the lane while
-        -- the app is signed in, so "sign in" would be advice the player cannot act on.
-        -- Only an install the helper HAS written to reaches it: one no helper has ever
-        -- written to is standalone, and the seam above has already opened its lane.
+        -- Which closed state, as Core's `ScanStatusText` asks it: an AppData.lua with no
+        -- policy closes the lane while the app is signed in, so "sign in" would be wrong
+        -- advice. Only a helper-written install reaches it (standalone is open above).
         if ask("CollectionPolicyUnwritten") == true then
             return "STATUS_POLICY_UNWRITTEN",
                 "The desktop app has not written its settings to this install yet (an addon manager"
@@ -624,12 +456,10 @@ local function scanLaneShut()
     return nil
 end
 
--- Is the house in front of the player a NEUTRAL one (Booty Bay, Gadgetzan, Everlook)?
--- The scanner's own fail-safe reading (`BBB:IsNeutralAuctionHouse`: true only on a
--- positive deposit-rate reading no auctioneer contradicts), never re-derived. A neutral
--- house is a small market of its own that no export key can hold, so both lanes stand
--- down there; this is how the section says so rather than offering a press the lane
--- will refuse. Forever publishes no deposit rate, so it always answers false there.
+-- Is the house a NEUTRAL one? The scanner's fail-safe reading
+-- (`BBB:IsNeutralAuctionHouse`), never re-derived: no export key holds that market, so
+-- both lanes stand down and the section says so. Always false on Forever (no deposit
+-- rate published).
 local function neutralHouse()
     return ask("IsNeutralAuctionHouse") == true
 end
@@ -640,11 +470,9 @@ local function neutralText()
         .. " addon does not scan. Use your faction's auction house.")
 end
 
--- The server-clock instant THIS visit began, stamped at the dock's show edge
--- (`BBB:OnAuctionDockShow`). The lane's own AUCTION_HOUSE_SHOW listener runs earlier
--- in the same dispatch (priority 10 against the dock's 40) and may already have opened
--- this visit's record, so a visit in flight at the edge moves the stamp back to its
--- own start: that record is this visit's, whichever second the two reads landed in.
+-- The server-clock instant THIS visit began, stamped at the dock's show edge. The lane's
+-- own listener runs first (priority 10 against 40) and may have opened this visit's
+-- record, so a visit in flight moves the stamp back to its own start.
 local visitSince = nil
 -- The first such instant of the SESSION. The lane's record outlives a reload, so a
 -- verdict reached inside the allowance window may belong to a sweep the last session
@@ -663,14 +491,9 @@ local function markVisit()
 end
 
 -- Is the lane's last verdict this house's to show? `scanner.lastVisit` is account-wide
--- and outlives the session, and with automatic scanning off (or inside the allowance)
--- a visit opens no record — so a fresh visit still holds whatever the last auctioneer
--- ANYWHERE left behind: another realm's "scan complete", days old, over "no scan saved
--- for this auction house yet". A verdict stands only for the house it was reached at
--- (the record's own `key`, spelled as the lane spells it), and only while it is this
--- market's freshest reading: reached during this visit, or inside the allowance window
--- where the lane asks for nothing new (the rule `Scanner.lua`'s OnAuctionHouseShow
--- keeps for the legacy verdict).
+-- and outlives the session, so a verdict stands only for the house it was reached at
+-- (the record's own `key`) and only while it is this market's freshest reading: reached
+-- this visit, or inside the allowance window (Scanner.lua's rule for the legacy verdict).
 local function recordIsThisHouses(last)
     if type(last) ~= "table" then return false end
     local region = ask("GetUploadRegionKey")
@@ -686,24 +509,18 @@ local function verdictIsThisVisits(last)
     return replicateWait() ~= nil
 end
 
--- Was the sweep this section would tell the player to save reached THIS session, at
--- this house, and did it bank rows? Only then is there something a reload writes out,
--- so only then does the save sentence (and its press) show: a first visit, a shut lane
--- and a neutral house have nothing to save, and "reload or log out to sync" under "no
--- scan saved for this auction house yet" was a sentence about nothing. The lane's
--- record has no `stored` field, so "captured" is read off its own three: the stop
--- reason, the rows banked, and when the visit began.
+-- Was a sweep reached THIS session, at this house, that banked rows? Only then is there
+-- something a reload writes out, so only then does the save sentence (and press) show.
+-- The record has no `stored` field, so "captured" is read off its stop reason, rows
+-- banked and visit start.
 local CAPTURED = {
     ["replicate-complete"] = true, ["replicate-unresolved"] = true,
     ["replicate-row-cap"] = true,
 }
 
--- NOT `verdictIsThisVisits`, and the difference is the session: that rule decides what
--- the STATE LINE may claim (this visit's verdict, or the allowance window's), and a
--- verdict 20 minutes old is no longer this visit's. But the sweep it settled is still
--- unwritten until a reload, so the save sentence and its press stay up on every later
--- visit to this house in the same session: the player who scans, closes the auction
--- house and comes back is the commonest path on Forever.
+-- Not `verdictIsThisVisits`: that decides what the STATE LINE may claim, while a sweep
+-- settled earlier this session is still unwritten until a reload, so the save sentence
+-- stays up on every later visit to this house in the session.
 local function scanCaptured()
     local last = ask("ReplicateLastVisit")
     if not recordIsThisHouses(last) or not CAPTURED[last.stopReason] then return false end
@@ -721,44 +538,24 @@ local function settledThisVisit()
     return verdictIsThisVisits(last) and CAPTURED[last.stopReason] == true
 end
 
--- Is the player in combat? `BBB:RequestSync` refuses a reload there and prints its
--- refusal to chat, behind the auction house window, so Save now greys instead.
---
--- THE EDGE FIRST, then the lockdown. The client fires PLAYER_REGEN_DISABLED BEFORE
--- InCombatLockdown answers true, so the repaint `watchCombat` runs inside that handler
--- read "not fighting" off the lockdown alone and left Save now live for the fight: the
--- section does not tick, and nothing else repainted it until the fight was over.
--- `fighting` is the edge the combat watch heard (Window.lua's `combat.fighting` keeps
--- the same one for the same reason); the lockdown still answers for a fight that began
--- before the watch was built.
+-- Is the player in combat? `BBB:RequestSync` refuses a reload there (into chat, behind
+-- the window), so Save now greys. THE EDGE FIRST, then the lockdown:
+-- PLAYER_REGEN_DISABLED fires BEFORE InCombatLockdown answers true, so `fighting` is the
+-- edge the combat watch heard (as Window.lua's `combat.fighting`).
 local fighting = false
 
 local function inCombat()
     if fighting then return true end
-    local f = _G.InCombatLockdown
-    if type(f) ~= "function" then return false end
-    local ok, locked = pcall(f)
-    return (ok and locked) and true or false
+    return BBB.ActionKit.inCombat("open")
 end
 
--- The state line, as three answers: the lane's own sentence for what this auction
--- house is doing for the player RIGHT NOW (or what it last did), the tone of the glyph
--- in front of it, and the title it goes under. The sentence may be nil where the title
--- already says it all ("Scan complete") or where another row carries the detail (the
--- allowance countdown).
---
--- A LADDER rather than a lookup table, and the reason is mechanical rather than
--- stylistic: `test_locales` scans the shipped sources for a resolver call whose
--- literal key is immediately followed by its literal fallback, and a table of pairs
--- handed to one resolver is invisible to it — every key here would read as an orphan
--- a translator is asked to translate for a surface that never shows it.
--- `Core.lua`'s `LastVisitText` states the same rule over the same scanner.
---
--- An outcome this ladder does not know falls to the idle sentence rather than being
--- narrated by a guess, which is the posture every other verdict reader in this
--- program keeps. The tones follow the panel's register: a limit of the game or of the
--- house is muted (a fact, not a fault), a state the player can clear or wait out is a
--- warning, and danger is kept for a scan the game refused or abandoned.
+-- The state line: the lane's own sentence for what this house is doing (or last did),
+-- the glyph's tone, and the title (nil sentence where the title says it all or another
+-- row carries it). A LADDER of resolver calls, never a table of pairs, which
+-- test_locales could not read (Core.lua's `LastVisitText` keeps the same rule). An
+-- unknown outcome falls to the idle sentence. Tones: a limit of the game or house is
+-- muted, a state the player can clear or wait out a warning, danger a refused or
+-- abandoned scan.
 local function scanVerdict()
     local shutKey, shutFallback, shutRung = scanLaneShut()
     if shutKey then
@@ -802,11 +599,9 @@ local function scanVerdict()
             "This version of WoW does not provide the auction house scan call."),
             "muted", SCAN_STATE.unavailable
     elseif reason == "replicate-timeout" then
-        -- THE SAME SENTENCE THE LANE PRINTS. `ReplicateScan.lua` prints this one to a
-        -- player who asked for the scan; the section shows it to one who did not, and
-        -- a second wording would be two accounts of one visit. It is also the only
-        -- verdict here that carries an instruction, because it is the only one whose
-        -- retry has to wait for the throttle allowance.
+        -- The sentence ReplicateScan.lua prints for the same timeout, so the two never
+        -- give two accounts of one visit; the only verdict with an instruction, since its
+        -- retry waits for the allowance.
         return label("SCANMSG_ANSWER_TIMEOUT", "The auction house sent no listing within"
             .. " two minutes, so the scan was"
             .. " cancelled. Try again in a few minutes."), "danger", SCAN_STATE.stopped
@@ -818,12 +613,9 @@ local function scanVerdict()
         return label("UI_DOCK_SCAN_PARTIAL", "The game could not read some listings."),
             "warn", SCAN_STATE.partial
     elseif reason == "replicate-row-cap" then
-        -- A DIFFERENT PARTIAL from the one above, and the difference is whose limit
-        -- stopped it: the client answered for every listing, and the addon's own
-        -- export ceiling refused the rest (40,000 rows off Forever, 120,000 on it).
-        -- Said plainly because the player can do nothing about it — there is no "try
-        -- again" that fits a market larger than one scan holds — under the title that
-        -- calls it incomplete, so a capped scan is never read as a whole one.
+        -- A different partial: the client answered every listing and the addon's own
+        -- export ceiling refused the rest (40,000 rows off Forever, 120,000 on it). Said
+        -- plainly under the "incomplete" title, never read as a whole scan.
         return label("UI_DOCK_SCAN_CAPPED",
             "Stopped at this addon's listing limit. The auction house holds more than"
             .. " one scan can save."), "warn", SCAN_STATE.partial
@@ -836,13 +628,10 @@ local function scanVerdict()
         .. " auction house."), "info", SCAN_STATE.ready
 end
 
--- The last scan this house banked, which is a different question from the state
--- above: the state is about this visit, this is about the sweep the store holds. Both
--- figures come off ONE envelope (`GetLastScanAt` and `GetLastScanRows` are twins over
--- the same fail-closed key), so the line cannot pair one realm's clock with another's
--- count. NOT "saved": the store reaches disk at the next reload, and the save sentence
--- under this line (with Save now beside it) is the one place this section says when,
--- so calling the banked sweep "saved" here contradicted it one row down.
+-- The last scan this house banked (the state above is this visit's). Both figures off
+-- ONE envelope (`GetLastScanAt` / `GetLastScanRows`, twins over one fail-closed key), so
+-- a clock and a count never come from two realms. Not "saved": the store reaches disk
+-- at the next reload, which the save sentence below says.
 local function scanLastText()
     local at = ask("GetLastScanAt")
     local rows = ask("GetLastScanRows")
@@ -861,20 +650,11 @@ end
 
 -- ── The section's layout: one heading, one state line, the facts, one foot ──
 --
--- The other tabs of this dock open on a heading row where they carry one (a heading
--- at the head step, with a meta line on the right: Auctioning's "My auctions",
--- Cancel's count), a list or a pane, and a bar whose primary press is right-aligned at
--- the foot; this section had none of that: its cells were inset 8 units further than every
--- other tab's, its one press sat alone at the top-left over 220 units of nothing, and
--- one-line cells were floored to a 20-unit row so the gaps alternated 8 and 16. It now
--- keeps the same frame: the heading, then a STATE LINE (a glyph in the state's tone,
--- a title in the player's words, and the lane's own sentence under it), the progress
--- bar while the read is counted, the facts, and the foot.
---
--- Each row in stacking order, with the gap it is owed from the row above it (a theme
--- spacing token) and whether it hangs under the state title's indent. A row that is
--- hidden takes no room and no gap. The foot row is the Scan now press, right-aligned;
--- Save now, when there is a scan to save, stands to its left on the same row.
+-- The dock's frame: the heading, a STATE LINE (glyph in the state's tone, a title, the
+-- lane's sentence under it), the progress bar while the read is counted, the facts, and
+-- the foot: Scan now right-aligned, Save now to its left when there is a scan to save.
+-- Each row below in stacking order with the gap it is owed (a spacing token) and whether
+-- it hangs under the state title's indent; a hidden row takes no room and no gap.
 local SCAN_ROWS = {
     { key = "scanTitle", gap = nil },
     { key = "scanState", gap = "md" },
@@ -937,14 +717,9 @@ local function scanRowHeight(cell, row)
     return themeRow("regular", 20)
 end
 
--- Stack the section's rows from their MEASURED heights, top to bottom, and answer how
--- tall the stack came out.
---
--- ONE WALK, TWO CALLERS, and that is the point: `contentHeight` (the dock sizing
--- itself) and the repaint (the rows moving) must agree about what is drawn and how
--- tall it is, and two copies of this arithmetic would be two answers. `place = false`
--- measures without touching an anchor, which is what a dock asks for before the
--- section has been laid out at all.
+-- Stack the section's rows from their MEASURED heights and answer the total. One walk
+-- for both callers, `contentHeight` (the dock sizing itself) and the repaint, so they
+-- agree; `place = false` measures without touching an anchor.
 local function stackScan(container, place)
     if type(container) ~= "table" then return nil end
     local indent = scanIndent()
@@ -977,13 +752,6 @@ local function stackScan(container, place)
     return y
 end
 
--- What a built section is actually drawing, published for the suite and for
--- `/bbb verify`: the dock's own size is a reading of this, and a claim about the
--- panel's height that could not be checked against its content would be prose.
-function UI.DockSurfaceHeight(container)
-    return stackScan(container, false)
-end
-
 -- Show one optional cell with its sentence, or hide it with NO text: every walk over
 -- this tree — both price fences, the census, `/bbb verify` — reads a region whether
 -- or not it is shown, so a hidden cell must not carry a sentence that is not true.
@@ -996,13 +764,10 @@ local function showCell(cell, resolver, shown)
     return shown and true or false
 end
 
--- THE COUNTDOWN'S ONE REPAINT. The allowance window closes on the server's clock and
--- no event says so, so a section that only repainted on the lane's announcements would
--- keep "the next is available in 12 min" — and a greyed button — on screen long after
--- the window had refilled. One timer, armed by the paint that shows the countdown and
--- due when the minute it shows changes (or the window ends); its repaint arms the next
--- while the window stays shut and the section stays on screen. A dozen at most per
--- window, and none at all for a section nobody is looking at.
+-- THE COUNTDOWN'S ONE REPAINT: the allowance window closes on the server's clock with no
+-- event, so one timer, armed by the paint that shows the countdown, fires when its
+-- minute changes (or the window ends) and re-arms while the window is shut and the
+-- section on screen.
 local WAIT_TICK_SLACK = 0.5
 local waitTick = nil
 
@@ -1069,16 +834,9 @@ local function paintScan(view)
             call(view.bar, "Hide")
         end
     end
-    -- What a scan earns, where one is earned: never with the kill switch off, which
-    -- grants nothing, and never where no scan can run, where naming the reward would
-    -- read as a taunt (the legacy panel's own rule for the same sentence). Off Forever
-    -- the window it opens is FINITE and the sentence says so; on Forever, whose prices
-    -- carry no expiry, it names no window at all.
-    --
-    -- IDLE ONLY, as the legacy panel's own reward line is: it is a promise about the
-    -- next press, so it stands down while a scan runs and under a verdict this visit
-    -- reached ("Scan complete" over "A finished scan prices ..." described a scan that
-    -- had already happened).
+    -- What a scan earns: never with the kill switch off, never where no scan can run,
+    -- and IDLE ONLY (it promises the next press). Off Forever the window it opens is
+    -- FINITE and the sentence says so; on Forever it names no window.
     local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not neutral
         and not live and not settledThisVisit()
     showCell(view.reward, foreverClient() and SCAN_TEXT.rewardForever or SCAN_TEXT.reward,
@@ -1090,11 +848,8 @@ local function paintScan(view)
     showCell(view.hint, SCAN_TEXT.hint, captured and true or false)
     if view.save ~= nil then
         if type(view.save.Refresh) == "function" then pcall(view.save.Refresh, view.save) end
-        -- GREYED IN COMBAT, with the refusal's own words: `BBB:RequestSync` declines a
-        -- reload in combat and says so in chat, behind the auction house window, so an
-        -- enabled press there did nothing the player could see. The legacy panel's
-        -- Sync now greys for the same state with the same sentence; the combat edges
-        -- repaint the section (`watchCombat`).
+        -- GREYED IN COMBAT with the refusal's own words (RequestSync declines in
+        -- combat, into chat); the combat edges repaint the section (`watchCombat`).
         if type(view.save.SetReason) == "function" then
             if captured and inCombat() then
                 pcall(view.save.SetReason, view.save, "AH_TAB_SYNC_TIP_COMBAT",
@@ -1132,11 +887,8 @@ local function paintScan(view)
     return true
 end
 
--- Repaint, THEN re-stack. Every sentence in this section changes length as a scan
--- runs — "Read 4,210 of 21,095 listings." is longer than "Scan complete" — so a layout
--- anchored once at build draws the next row through the last one the moment the
--- sentence gets longer. The measurement is the same walk the dock sizes itself from,
--- which is why the two cannot disagree.
+-- Repaint, THEN re-stack: every sentence here changes length as a scan runs, and the
+-- measurement is the walk the dock sizes itself from.
 local function repaintScan(view)
     if not paintScan(view) then return false end
     stackScan(view.container, true)
@@ -1151,37 +903,22 @@ local scanViews = {}
 -- the addon table and has to reach this file-local.
 function UI.ScanSurfaceRefresh()
     for _, view in ipairs(scanViews) do pcall(repaintScan, view) end
-    -- AND THE DOCK WITH THEM. This section's sentences change length as a scan runs,
-    -- and a dock sized to its content at the mount would clip the taller state.
-    -- Re-measured rather than grown: the reading is the same walk either way.
+    -- And re-measure the dock: a dock sized at mount would clip the taller state.
     local dock = type(UI.DockById) == "function" and UI.DockById("auction") or nil
     if dock ~= nil and type(dock.Refit) == "function" then pcall(dock.Refit, dock) end
     return #scanViews
 end
 
--- The mounted views, for the harness.
-function UI.ScanSurfaceViews() return scanViews end
-
--- THE LANE'S OWN ANNOUNCEMENT, CHAINED RATHER THAN CLAIMED. `Scanner.lua`'s
--- `notifyScanState` calls `BBB.OnScanStateChanged` after every settle, every store and
--- every progress turn — one hook, and `AuctionTab.lua` already defines it on the three
--- flavors that carry the panel. Forever carries no AuctionTab, so on the client this
--- section exists for the hook is free; but installing it by assignment at FILE SCOPE
--- would make correctness depend on which file the client loaded first, so it is
--- installed at mount time and calls whatever was there first.
---
--- Installed ONCE. A second mount re-uses the chain rather than wrapping it again,
--- which is what would turn one settle into two repaints and, over a session of
--- auction-house visits, into a chain as long as the visits.
+-- THE LANE'S ANNOUNCEMENT, CHAINED RATHER THAN CLAIMED: Scanner.lua's `notifyScanState`
+-- calls `BBB.OnScanStateChanged` after every settle, store and progress turn, and
+-- AuctionTab.lua defines it on the legacy flavors. Installed at mount time (never by
+-- file-scope assignment, which would depend on load order), calling whatever was there
+-- first, and ONCE per session.
 local scanHookInstalled = false
 
--- THE COMBAT EDGES, for Save now's greyed state (`paintScan`). Combat begins and ends
--- with no scan event behind it, and this section does not tick, so a private frame
--- hears the two edges and repaints the views on screen, re-stacking their own children
--- only: the dock is not refit here, because nothing in the section changes size with
--- combat and a refit in combat would move a frame for no reason. One frame per session,
--- built with the first scan view, so a player who never opens an auction house pays
--- for none.
+-- THE COMBAT EDGES for Save now's greyed state: a private frame hears the two edges and
+-- repaints the views on screen (their own children only; no dock refit in combat). One
+-- frame per session, built with the first scan view.
 local combatWatch = nil
 
 local function watchCombat()
@@ -1193,11 +930,9 @@ local function watchCombat()
         or type(frame.RegisterEvent) ~= "function" then
         return false
     end
-    -- The edge is recorded BEFORE the repaint reads it (`inCombat`): inside this
-    -- handler the lockdown has not begun yet, so the event is the only witness.
-    -- Only a section on screen is repainted: every way back onto it (the auction
-    -- house's show edge, the dock's own Show, its tab's `shown`) repaints it, so a
-    -- section nobody is looking at costs nothing per pull.
+    -- The edge is recorded BEFORE the repaint reads it: inside this handler the
+    -- lockdown has not begun. Only a section on screen is repainted; every way back
+    -- onto it repaints it.
     frame:SetScript("OnEvent", function(_, event)
         fighting = event == "PLAYER_REGEN_DISABLED"
         for _, view in ipairs(scanViews) do
@@ -1230,10 +965,7 @@ end
 local SCAN_SURFACE = {
     tabKey = "UI_DOCK_TAB_SCAN",
     tabFallback = "Scan",
-    -- What this section is worth to a dock sizing itself to its content. MEASURED, not
-    -- declared: three of the cells wrap, and the client folds a paragraph at the
-    -- region's width using the shipped font's own advances — which is exactly the
-    -- reading `UI.TextHeight` exists to take and no constant in this file knows.
+    -- MEASURED, not declared: three cells wrap at the client's own advances.
     contentHeight = function(container) return stackScan(container, false) end,
     build = function(container)
         if type(UI.Label) ~= "function" or type(UI.Button) ~= "function" then
@@ -1246,20 +978,13 @@ local SCAN_SURFACE = {
         -- took; one closure per view, built once.
         view.phaseResolver = function() return view.detail end
 
-        -- NO OFFSETS HERE. Every cell is created at the section's top-left and the
-        -- stack below re-anchors all of them from their measured heights — once at the
-        -- end of this build and again after every repaint, because the sentences these
-        -- cells carry change length as a scan runs.
+        -- No offsets here: every cell starts at the section's top-left and the stack
+        -- re-anchors them from their measured heights after the build and every repaint.
         local anchorTop = { { "TOPLEFT", container, "TOPLEFT", 0, 0 } }
 
-        -- THE HEADING ROW: the section's own name in the HEADING face (font.head, 14),
-        -- left-aligned, the step the dock's other headings take (Auctioning's "My
-        -- auctions", Cancel's count). The band's default is the title step (16), which
-        -- made this the largest text in the 356-unit dock, a step above every heading
-        -- of the tabs beside it, under a tab that already names the surface. The
-        -- chrome's title bar names the product (`paintPanelTitle`), so this is the one
-        -- place the scan is named, and on Forever it names the market a scan there
-        -- feeds.
+        -- THE HEADING ROW in the heading face (font.head), the step the dock's other
+        -- headings take; the chrome's title bar names the product, so this names the
+        -- scan (on Forever, the market it feeds).
         if type(UI.SectionHeader) == "function" then
             view.title = UI.SectionHeader(container, {
                 width = width, point = anchorTop, titleResolver = SCAN_TEXT.title,
@@ -1287,10 +1012,8 @@ local SCAN_SURFACE = {
                 font = "body", color = "text.hi", width = width - indent,
                 point = { "TOPLEFT", view.state, "TOPLEFT", indent, -2 },
             })
-            -- THE MARK SITS ON THE TITLE'S LINE. The badge centres its glyph in its own
-            -- box, and that box was the whole 20-unit row while the title stands 2 units
-            -- down from the row's top, so the mark hung 2 units below the words it marks.
-            -- Centred on the title's own line instead, whatever height the line comes to.
+            -- The mark sits on the title's own line: the badge centres its glyph in its
+            -- box, so the box is centred on the title's line, whatever its height.
             if view.state.badge and view.state.title then
                 call(view.state.badge, "ClearAllPoints")
                 call(view.state.badge, "SetPoint", "LEFT", view.state.title, "LEFT",
@@ -1327,14 +1050,10 @@ local SCAN_SURFACE = {
             if view.bar then call(view.bar, "Hide") end
         end
 
-        -- The allowance countdown, under the state it qualifies. Built hidden and
-        -- empty; `paintScan` shows it while the lane is inside its window.
-        --
-        -- THREE LINES for every small-print row below: the countdown, the saved scan,
-        -- the reward and the save sentence run 64 to 123 glyphs once translated
-        -- (#164), and at the dock's width a German or Spanish one folds to three. The
-        -- stack re-anchors each row from its measured height, so a third line moves
-        -- the rows under it.
+        -- The allowance countdown, under the state it qualifies; built hidden, shown by
+        -- `paintScan` inside the window. THREE LINES for every small-print row below: a
+        -- translated row folds to three at the dock's width, and the stack moves the
+        -- rows under it.
         view.wait = UI.Label(container, {
             font = "small", color = "text.mid", width = width - indent, wrap = true,
             maxLines = 3, point = anchorTop,
@@ -1362,16 +1081,10 @@ local SCAN_SURFACE = {
         })
         if view.hint then call(view.hint, "Hide") end
 
-        -- THE SAME ENTRY `/bbb scan` USES, and that is the whole point of the button:
-        -- `BBB:StartScan(true)` is where Core's slash arm dispatches, where the legacy
-        -- panel's own "Scan now" goes, and where `Scanner.lua` routes a Forever client
-        -- on to the replicate lane. A button that called `C_AuctionHouse.ReplicateItems`
-        -- itself would be a second scan lane with none of the consent, throttle or
-        -- record handling the first one carries.
-        --
-        -- THE THEME'S PRIMARY PRESS, at the foot and on the right, where every other tab
-        -- of this dock keeps its primary: one style of press and one place for it in
-        -- one frame. It greys with a reason (`SetReason`), the catalog's rule 9.
+        -- THE SAME ENTRY `/bbb scan` USES (`BBB:StartScan(true)`), which routes a
+        -- modern-house client to the replicate lane with its consent, throttle and record
+        -- handling; never a direct ReplicateItems call. The theme's primary press, at the
+        -- foot on the right, greyed with a reason.
         view.button = UI.Button(container, {
             kind = "primary", fit = true, minWidth = 120,
             key = SCAN_PAIR.now[1], fallback = SCAN_PAIR.now[2],
@@ -1385,15 +1098,10 @@ local SCAN_SURFACE = {
             end,
         })
 
-        -- SAVE NOW, the legacy panel's Sync now under the word this section's sentence
-        -- uses: `BBB:RequestSync` reloads the interface, straight from the player's own
-        -- click (ReloadUI is restricted, so it is never deferred), and refuses in combat
-        -- with its own sentence. Built hidden; shown with the save sentence.
-        --
-        -- THE CLICK RE-CHECKS THE FIGHT, as the window's own Reload press does: a press
-        -- that reached here in combat (a client that published only one of the two
-        -- edges, say) greys under its reason instead of asking for a reload whose
-        -- refusal lands in chat, behind the auction house window.
+        -- SAVE NOW: `BBB:RequestSync` reloads straight from the player's click (ReloadUI
+        -- is restricted, so never deferred) and refuses in combat. Built hidden, shown
+        -- with the save sentence. The click re-checks the fight, so a press reached in
+        -- combat greys under its reason.
         view.save = UI.Button(container, {
             kind = "secondary", fit = true,
             key = SCAN_PAIR.save[1], fallback = SCAN_PAIR.save[2],
@@ -1414,13 +1122,9 @@ local SCAN_SURFACE = {
         })
         if view.save then call(view.save, "Hide") end
 
-        -- THE HANDLES GO ON THE CONTAINER as well as in the view table, and that is
-        -- load-bearing rather than tidy: every price fence in this program is a
-        -- DERIVED frame walk that follows a frame's non-underscore handles, and a
-        -- BUTTON's caption is its own text rather than a region the container
-        -- created — so a button reachable only through this file's own table would
-        -- be rendered text no fence can see. The labels are named for the same
-        -- reason a failure should read `scan.container.phase` and not `region 2`.
+        -- The handles go on the CONTAINER too: every price fence is a frame walk over
+        -- non-underscore handles, and a button's caption is its own text, so a button
+        -- reachable only through this file's table would be text no fence sees.
         container.scanTitle = view.title
         container.scanState = view.state
         container.scanPhase = view.phase
@@ -1437,16 +1141,9 @@ local SCAN_SURFACE = {
         repaintScan(view)
         return true
     end,
-    -- NO `activate`. The three registered surfaces carry one and the shell calls it,
-    -- but `paintSurface` in this file does not — and teaching it to would fire
-    -- `CancelScan`'s activate, which spends the visit's owned-auction query, on every
-    -- flavor. The show edge below is where this section is brought current instead.
-    --
-    -- AND ITS OWN TAB'S SHOW EDGE (`shown`, which `paintSurface` calls for the dock's
-    -- own sections alone). A tab change shows a built section without painting it, and
-    -- the countdown ticks only while the section is on screen (`armWaitTick`), so a
-    -- player back from the Shopping tab read the minute the section last showed, over a
-    -- Scan now still greyed after the window had refilled.
+    -- NO `activate`: `paintSurface` does not call it (CancelScan's activate spends the
+    -- visit's owned-auction query). The section is brought current on the show edge and
+    -- on its own tab's (`shown`), so the countdown is never stale after a tab change.
     shown = function(container)
         for _, view in ipairs(scanViews) do
             if view.container == container then return repaintScan(view) end
@@ -1473,14 +1170,11 @@ local BUILTIN = { scan = SCAN_SURFACE }
 --   spec.priority       number
 --   spec.sections       list                      the surface ids this dock carries
 --   spec.sectionsAt     function -> list|nil      optional; re-asked at the build that
---                                                 turns sections into tabs, for a list
---                                                 that depends on an answer the client
---                                                 may not have given at OnEnable
+--                                                 turns sections into tabs
 --   spec.statusTab      boolean                   a first tab for the host's own view
 --   spec.ownSurfaces    boolean                   keep a private surface registry
 --
--- The dock builds NOTHING until it is mounted: a player who never opens an auction
--- house pays for one listener and no frames.
+-- The dock builds NOTHING until it is mounted.
 local docks = {}
 
 local Dock = {}
@@ -1516,22 +1210,18 @@ end
 
 -- ── The layout mode (design section 2.8) ────────────────────────────────────
 --
--- A surface entry may publish `layout(container, mode)` with `mode` "compact" or
--- "wide", and its `contentWidth(container, mode)` / `contentHeight(container, mode)`
--- answer for that mode. The COMPANION is always compact: its whole width budget is the
--- 380-px column, and even the host-wide band a below/above placement gives it is sized
--- for a compact stack's height. The EMBEDDED mount is the legacy panel's 736-px well,
--- which is wide. The mode is the MOUNT's, never the flavor's, so one surface lays itself
--- out two ways on one client when the player moves the dock between the two mounts.
+-- A surface entry may publish `layout(container, mode)` ("compact" or "wide"), with its
+-- `contentWidth` / `contentHeight` answering for that mode. The companion is always
+-- compact (its 380-px column), the embedded legacy well wide. The mode is the MOUNT's,
+-- never the flavor's.
 local function mountMode(dock)
     if dock.mode == "embedded" then return "wide" end
     return "compact"
 end
 
--- Lay one built section out for the mount it is in. Called after the build, on every
--- refit and whenever a tab is shown under a mount whose mode changed; a surface from
--- the older contract (no `layout`) keeps its one fixed layout, and its mode is still
--- recorded so the suite can say which mount it was handed.
+-- Lay one built section out for its mount: after the build, on every refit, and when a
+-- tab is shown under a changed mode. A surface with no `layout` keeps its one layout;
+-- its mode is still recorded.
 local function applyLayout(dock, id)
     local frame = id ~= nil and dock.frames and dock.frames[id] or nil
     if frame == nil or frame.container == nil then return nil end
@@ -1600,11 +1290,8 @@ local function paintSurface(dock, id)
     return false
 end
 
--- The height the nav row really occupies, and it is a READING of the bar rather than
--- the theme's own number: a tab is as tall as the bar made it, and a budget fixed at a
--- number the bar did not use either overhangs the section frames or leaves the panel
--- shorter than the content it was measured for. The theme row is the floor, for a bar
--- not built yet.
+-- The height the nav row really occupies, READ off the bar (a tab is as tall as the bar
+-- made it); the theme row is the floor for a bar not built yet.
 local function tabHeight(bar)
     local row = themeRow("header", 22)
     if type(bar) ~= "table" or type(bar.order) ~= "table" then return row end
@@ -1617,20 +1304,13 @@ local function tabHeight(bar)
     return tallest
 end
 
--- The padding a caption gets inside a press this file sizes by hand (the degraded
--- close button below): Blizzard's own `TAB_SIDES_PADDING`
--- (`Blizzard_SharedXML/Mainline/SharedUIPanelTemplates.lua:473`). The nav row's tabs
--- no longer use it: they are the theme's own fitted tabs (`UI.TabBar`'s `fit`, the
--- caption's ink plus `md` each side).
+-- The padding a caption gets inside a press this file sizes by hand (the degraded close
+-- button): Blizzard's own `TAB_SIDES_PADDING`.
 UI.DOCK_NAV_TEXT_PADDING = 20
 local NAV_TEXT_PADDING = UI.DOCK_NAV_TEXT_PADDING
 
--- Size every tab to ITS OWN CAPTION, and answer what the row came to: the bar's own
--- fitted layout, which closes up round a hidden tab.
---
--- THE FIXED 96 WAS A DEFECT. Four tabs at 96 with the theme's gap between them is 396,
--- and the dock is 380 wide with a body padding inside that — so the last tab ran off
--- the panel, which is what the owner's screenshot shows the nav row doing.
+-- Size every tab to ITS OWN CAPTION and answer what the row came to (the bar's fitted
+-- layout, closing up round a hidden tab).
 local function fitTabs(bar)
     if type(bar) ~= "table" or type(bar.Layout) ~= "function" then return 0 end
     local ok, width = pcall(bar.Layout, bar)
@@ -1638,25 +1318,9 @@ local function fitTabs(bar)
     return width
 end
 
--- The MINIMUM width the nav row has to live in: the compact dock, less the chrome's
--- body padding on both sides. A workflow surface may widen the frame, never narrow
--- it. Published so the suite can state the fit as a comparison rather than as two
--- literals that could drift apart.
-function UI.DockNavWidth()
-    return UI.DOCK_COMPANION_WIDTH - (UI.DOCK_BODY_PAD * 2)
-end
-
--- What the nav row the bar LAID OUT comes to: its shown tabs' own widths and the
--- bar's gap between them. A READING, with no layout of its own, because every refit
--- asks and the bar re-fits itself when a translation or a text scale moves its words
--- (`UI.TabBar`'s Refresh). The gap is the kit's (the theme's `sm` step).
---
--- THE COMPANION IS NEVER NARROWER THAN THIS (`measureWidth`). Four fitted words are
--- 323 of the 356 the compact dock leaves in the widest shipped translation, and a
--- client font or a text scale a tenth wider than the one that was measured puts the
--- last tab past the rule it stands on and, at a 1024-wide UI, past the screen. The
--- words cannot be squeezed back in (at that width their ink alone fills the row), so
--- the window takes the width its own tabs need, as it does for a surface's.
+-- What the laid-out nav row comes to: its shown tabs' widths and the bar's gap, a
+-- READING (the bar re-fits itself on Refresh). The companion is never narrower than this
+-- (`measureWidth`): a wider client font would otherwise push the last tab past its rule.
 local function navRowWidth(bar)
     if type(bar) ~= "table" or type(bar.order) ~= "table" or type(bar.tabs) ~= "table" then
         return 0
@@ -1683,11 +1347,6 @@ local function navRowWidth(bar)
         end
     end
     return total
-end
-
--- Published for the suite and the captures: the row's width as the dock budgets it.
-function UI.DockNavRowWidth(bar)
-    return navRowWidth(bar)
 end
 
 -- Show the tabs this mount carries and hide the rest, so a hidden one leaves no hole.
@@ -1731,11 +1390,8 @@ local function selectTab(dock, id)
             end
         end
     end
-    -- The status tab is the SHIPPED PANEL'S content, which this file does not own and
-    -- does not draw: selecting it takes our surface stack down and leaves the panel
-    -- exactly as it was. ES-UI-10 moves that content under this tab and shifts it
-    -- below the bar; until then the bar is the only thing of ours in the well while
-    -- Status is up, which is the sequencing spec 01 section 9.6 chose.
+    -- The status tab is the SHIPPED PANEL'S content, which this file does not draw:
+    -- selecting it takes our surface stack down and leaves the panel as it is.
     if dock.statusFrame ~= nil then
         if id == "status" then call(dock.statusFrame, "Show")
         else call(dock.statusFrame, "Hide") end
@@ -1754,52 +1410,28 @@ local function selectTab(dock, id)
     return true
 end
 
--- Re-ask a dock's section list, ONCE, at the build that turns it into tabs.
---
--- WHY A DOCK MAY NOT KNOW ITS OWN SECTIONS AT OnEnable. `UI.AHDock()` picks the
--- Forever list by asking `BBB:GetGameVersion()`, and that answer is not guaranteed at
--- the moment Core builds the spec: `Constants.lua` reads the interface number with a
--- pcall'd `GetBuildInfo` at FILE scope, keeps `BBB.INTERFACE` nil when the client does
--- not answer, and `GetGameVersion()` then falls to `classic-era` until a later ask
--- succeeds. Core's own repair for that window (`BBB:OnIdentitySettled`) re-runs the
--- realm registry, the faction watch and the collectors — it does not rebuild a dock,
--- and it could not: `UI.Dock` memoises by id and hands back the dock it already has.
--- So a spec built during the silence used to freeze the wrong tab set for the session.
---
--- AT THE BUILD rather than at the mount edge, because the build is where the list
--- STOPS being a question: `buildContent` memoises on `dock.content`, every other
--- reader of `spec.sections` runs at or after it (`selectTab`, `handOff`, `mount`'s own
--- `sections[1]`), and a list re-read after the tab bar exists would describe tabs
--- nobody built. One answer per session, taken as late as it can still be used.
---
--- It repairs the DOCK's half of that window and says so: on a silent load the same
--- absent reading also latches `BBB.IS_RETAIL` true, which stands `Scanner.lua` down at
--- LOAD time, and no runtime repair reaches a file that already returned.
+-- Re-ask a dock's section list ONCE, at the build that turns it into tabs. At OnEnable
+-- `BBB:GetGameVersion()` may still read `classic-era` (the interface number is unread
+-- until the client answers), `BBB:OnIdentitySettled` does not rebuild docks, and UI.Dock
+-- memoises by id; the build is where the list stops being a question (`buildContent`
+-- memoises, every other reader runs at or after it). This repairs the dock alone: the
+-- same silent load also latches `BBB.IS_RETAIL`, which no runtime repair reaches.
 local function resolveSections(dock)
     local resolver = dock.spec.sectionsAt
     if type(resolver) ~= "function" then return false end
     local ok, list = pcall(resolver)
-    -- An empty or unreadable answer leaves the construction-time list alone: a dock
-    -- with no sections is a dock with no tabs, which is strictly worse than the list
-    -- that was good enough to build the spec with.
+    -- An empty or unreadable answer keeps the construction-time list.
     if not ok or type(list) ~= "table" or #list == 0 then return false end
     dock.spec.sections = list
     return true
 end
 
--- Lay the tab row and the frames under it out for the mount the dock is in, and answer
--- how far below the content's top the panes start.
---
--- COMPANION: the chrome already pads the content, so the row starts at the content's
--- own top-left and the panes `UI.DOCK_NAV_GAP` under its rule.
---
--- EMBEDDED: the legacy well is one ground (`dock.ground`, the whole content) with the
--- tab row `md` from its top and every pane `UI.DOCK_WELL_INSET` in from its other three
--- edges and from the row's rule — so nothing of ours touches the line it sits inside.
--- The status slot is the one exception, and it is deliberate: the shipped panel's
--- status view keeps that same inset INSIDE its own frame (it also stands alone in the
--- well when the dock is a separate window), so its slot is the pane's rect grown by
--- the inset and its cells land on the panes' own lines.
+-- Lay the tab row and the panes out for the mount and answer how far below the
+-- content's top the panes start. COMPANION: the chrome pads the content, so the row
+-- starts at its top-left and the panes `UI.DOCK_NAV_GAP` under its rule. EMBEDDED: the
+-- legacy well is one ground with the row `md` from its top and every pane
+-- `UI.DOCK_WELL_INSET` in from the other edges; the status slot is the pane's rect grown
+-- by that inset, because the shipped status view keeps the inset inside its own frame.
 local function placeWell(dock)
     local content = dock.content
     if content == nil or dock.frames == nil then return nil end
@@ -1843,13 +1475,9 @@ local function buildContent(dock)
     dock.content = content
     dock.frames = {}
 
-    -- THE EMBEDDED WELL'S GROUND, under the tab row and every pane alike. Inside the
-    -- legacy panel the dock used to draw its tabs straight on the auction house's
-    -- parchment and only its panes on a ground — the "no surface" look the owner
-    -- rejected in the panel itself (2026-09-04), and two visual languages in one well.
-    -- One ground over the whole content, shown on the EMBEDDED mount only: the
-    -- companion's chrome is its own ground. Created FIRST so the bar and the section
-    -- frames, a level up by creation order, draw over it.
+    -- THE EMBEDDED WELL'S GROUND, under the tab row and every pane alike, on the
+    -- EMBEDDED mount only (the companion's chrome is its own ground). Created FIRST so
+    -- the bar and the section frames draw over it by creation order.
     if type(UI.Panel) == "function" then
         dock.ground = UI.Panel(content, {
             bg = "bg.panel", border = "line.hard",
@@ -1864,12 +1492,9 @@ local function buildContent(dock)
         end
     end
 
-    -- The surface frames FIRST, so the tab bar's own initial selection has something
-    -- to select. `UI.TabBar` selects its first tab as it is built and calls back into
-    -- `onSelect`, which is a live handler the moment the bar exists. Placed by
-    -- `placeWell` once the bar exists and the mount is known.
-    -- A provisional anchor (the companion's) until then, so a surface the bar's first
-    -- selection builds is never laid out into a frame with no size.
+    -- The surface frames FIRST, so the tab bar's first selection (its onSelect fires as
+    -- it is built) has something to select; a provisional anchor until `placeWell` runs,
+    -- so no surface is laid out into a frame with no size.
     local provisional = {
         { "TOPLEFT", content, "TOPLEFT", 0, -(tabHeight() + UI.DOCK_NAV_GAP) },
         { "BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0 },
@@ -1887,11 +1512,9 @@ local function buildContent(dock)
                 variant = "empty", model = stateModel(id, "empty"),
             })
             dock.frames[id] = frame
-            -- Kept on the CONTENT frame under the section's own name as well, and
-            -- that is load-bearing rather than tidy: every price fence in this
-            -- program is a DERIVED frame walk that follows non-underscore handles, so
-            -- a surface reachable only through an inner table would be a surface the
-            -- fence cannot see.
+            -- Also kept on the CONTENT frame by its id: every price fence is a frame walk
+            -- over non-underscore handles, and a surface only in an inner table is one
+            -- no fence sees.
             content[id] = frame
         end
     end
@@ -1914,20 +1537,15 @@ local function buildContent(dock)
         local key, fallback = captionPair(dock, id)
         tabs[#tabs + 1] = { id = id, key = key, fallback = fallback }
     end
-    -- THE THEME'S OWN TABS, fitted to their words, on the rule they stand on — the tab
-    -- strip the BootyBayBroker window and every surface inside this dock already speak.
-    -- Blizzard's art stays where it meets Blizzard's frame (the companion's own
-    -- nine-slice, title bar and close X, and the toggle in Blizzard's tab row); inside,
-    -- a red-and-gold tab strip over flat panes was two visual languages in one frame.
+    -- The theme's own tabs, fitted to their words, the strip every surface inside this
+    -- dock speaks; Blizzard's art stays where it meets Blizzard's frame (the chrome and
+    -- the toggle in Blizzard's row).
     content.tabBar = UI.TabBar(content, {
         tabs = tabs, fit = true,
         onSelect = function(id) selectTab(dock, id) end,
     })
-    -- Each tab button gets a DIRECT handle on the content frame as well as its place
-    -- in the bar's own index. The bar keeps its buttons in a plain table, which a
-    -- derived frame walk cannot descend into — so without these the captions would be
-    -- rendered text no price fence could see, including the shipped panel's own walk
-    -- once the dock is embedded inside it.
+    -- Each tab button also gets a DIRECT handle on the content frame: the bar keeps its
+    -- buttons in a plain table a frame walk cannot descend into.
     if content.tabBar ~= nil and type(content.tabBar.order) == "table" then
         for i = 1, #content.tabBar.order do
             local id = content.tabBar.order[i]
@@ -1940,21 +1558,14 @@ end
 
 -- ── Geometry: where the companion mount goes ────────────────────────────────
 --
--- THE LADDER (design section 2.8, A8-12): right -> left -> below -> above -> overlap.
--- The legacy `AuctionFrame` is 832 px wide against this program's smallest supported
--- UIParent of 1024, and the modern `AuctionHouseFrame` is 800 placed at x 20, so a
--- 380-px column fits beside the modern house on a 16:9 screen at UI scale 1 (20 + 800
--- + 4 + 380 = 1204 < 1365) and beside neither house on a 4:3 one. Where no column
--- fits, a band above or below the host is the next best: it hides nothing of the
--- house. Only where none of the four fits does the dock overlap the house — inside
--- UIParent's right edge, toplevel and raised, so it draws over the host's right column
--- rather than under it.
---
--- Every reading is feature-detected and taken AT THE CURRENT EFFECTIVE SCALE, in
--- UIParent's units. `GetRight` is the direct answer and `GetLeft() + GetWidth()` the
--- derived one (and `GetTop`/`GetBottom` likewise); a frame that answers neither is not
--- measurable, and an unmeasurable host keeps the DEFAULT side rather than a guess —
--- the same rule this addon applies to every other reading it cannot take.
+-- THE LADDER (design section 2.8): right -> left -> below -> above -> overlap. The
+-- legacy AuctionFrame is 832 px against the smallest supported 1024-wide UIParent and
+-- the modern AuctionHouseFrame 800 placed at x 20, so a 380-px column fits beside the
+-- modern house at 16:9 and scale 1 and beside neither at 4:3. A band above or below
+-- hides nothing of the house; only where none of the four fits does the dock overlap,
+-- inside UIParent's right edge, toplevel and raised. Every reading is feature-detected
+-- and taken at the current effective scale in UIParent's units (`GetRight`, else
+-- `GetLeft() + GetWidth()`); an unmeasurable host keeps the DEFAULT side.
 local function scaleRatio(host)
     local hostScale = call(host, "GetEffectiveScale")
     local rootScale = call(_G.UIParent, "GetEffectiveScale")
@@ -2037,40 +1648,21 @@ end
 
 -- ── The companion mount's chrome ────────────────────────────────────────────
 --
--- The owner's second defect, in game on the Forever beta (2026-09-18): the dock "is
--- fucked" — a nav row, a title, a faint button and three status lines floating on the
--- game world beside a gilded Blizzard window, with no frame, no border, no background
--- and no title bar. `buildContent` made the companion frame as `UI.Frame(UIParent, {})`
--- and `anchorCompanion` stretched it to the host's full height, so what the player
--- saw was a transparent 380-wide column of loose text as tall as the auction house.
+-- The companion is a WINDOW (a panel template's frame, border, ground and title bar),
+-- never loose text on the game world. The chrome is a SEPARATE frame built at the first
+-- companion mount, with the content tree moved inside it, because a template on the
+-- content frame would follow it into the legacy panel and draw a second window there.
 --
--- THE CHROME IS A SEPARATE FRAME, and that is the whole reason the embedded mount is
--- untouched by this. Rule 3 says the tab bar and the surface frames are built ONCE
--- into a content tree that is then re-parented, and the difference between the two
--- mounts is a parent and an anchor. A panel template applied to the CONTENT frame
--- would follow it into the legacy panel's reserved region and draw a second window
--- inside the shipped one. So the chrome is built at the first COMPANION mount, the
--- content tree moves inside it, and the embedded mount never asks for one.
---
--- THE LADDER, in the order a client is asked. Every rung is feature-detected at call
--- time and none is chosen from the flavor (rule 1); `UI.Button`/`UI.Frame`'s
--- `templates` option walks it and `UI.NativeTemplate` says which rung answered.
---
---   DefaultPanelTemplate        the closest thing Blizzard ships to "the auction
---                               house's frame without the portrait": the same
---                               nine-slice, the same rock ground, the same title bar.
---                               `needs = SetTitle` because the title is the whole
---                               point and DefaultPanelMixin is where it comes from.
---   PortraitFrameFlatTemplate   the same family with a flat ground, and it brings its
---                               own CloseButton.
---   BasicFrameTemplateWithInset the older frame: no TitledPanelMixin, so the title is
---                               a bare `TitleText` region — hence `keys` rather than
---                               `needs`.
---   BackdropTemplate            NOT art. It is how a client that moved SetBackdrop off
---                               the frame lets `Theme.border` draw at all, so it is the
---                               `fallbackTemplate` rung: nothing was drawn, the theme
---                               still draws, and the dock keeps the flat panel it would
---                               have had.
+-- THE LADDER, each rung feature-detected (never chosen from the flavor) through the
+-- `templates` option; `UI.NativeTemplate` says which answered.
+--   DefaultPanelTemplate        the auction house's frame without the portrait (same
+--                               nine-slice, ground and title bar); `needs = SetTitle`.
+--   PortraitFrameFlatTemplate   the same family, flat, with its own CloseButton.
+--   BasicFrameTemplateWithInset the older frame: the title is a bare `TitleText`
+--                               region, hence `keys` rather than `needs`.
+--   BackdropTemplate            NOT art: how a client that moved SetBackdrop off the
+--                               frame lets `Theme.border` draw (the `fallbackTemplate`
+--                               rung; the theme still draws).
 local PANEL_TEMPLATES = {
     { name = "DefaultPanelTemplate", needs = { "SetTitle" } },
     { name = "PortraitFrameFlatTemplate", needs = { "SetTitle" } },
@@ -2091,12 +1683,9 @@ local function panelTopInset(panel)
     return UI.DOCK_TITLE_BAR + UI.DOCK_BODY_PAD
 end
 
--- The title the panel's own bar carries: THE PRODUCT, on every tab, in the words the
--- legacy panel's title and the BootyBayBroker window already use. The bar used to name
--- the selected section, which put "Cancel scan" in the title, on the selected tab and
--- at the head of the pane within 60 units of each other, and left this the one window
--- of ours that never said whose it was. The tab names the surface; each surface's own
--- heading row names what is in it.
+-- The title the panel's own bar carries: THE PRODUCT, on every tab, as the legacy
+-- panel and the window say it. The tab names the surface; each surface's heading names
+-- what is in it.
 local function chromeTitle()
     return label("AH_TAB_TITLE", "BootyBayBroker")
 end
@@ -2111,12 +1700,10 @@ paintPanelTitle = function(dock)
     return UI.SetNativeTitle(dock.panel, text)
 end
 
--- The close control, and it is the TOGGLE'S OWN CODE PATH: `Dock:Toggle()` is where
--- the player's answer about this dock is stored, so a window closed by its X stays
--- closed at the next auctioneer exactly as one closed by the tab does. A template that
--- brought its own CloseButton has it wired; one that did not gets Blizzard's standalone
--- close button; a client with neither gets the catalog's own captioned button, because
--- a panel the player cannot close from the panel is worse than an unstyled X.
+-- The close control is the TOGGLE'S OWN CODE PATH (`Dock:Toggle()` stores the player's
+-- answer), so a window closed by its X stays closed at the next auctioneer. The
+-- template's own CloseButton, else Blizzard's standalone close button, else the
+-- catalog's captioned button: a panel that cannot be closed is worse than an unstyled X.
 local function ensureClose(dock)
     local panel = dock.panel
     if panel == nil or dock.closeButton ~= nil then return dock.closeButton end
@@ -2141,10 +1728,8 @@ local function ensureClose(dock)
         and UI.NativeTemplate(dock.closeButton) ~= nil then
         pcall(dock.closeButton.SetCaption, dock.closeButton, nil)
     elseif dock.closeButton ~= nil then
-        -- AND THE WORD NEEDS A WIDTH. The template brings its own 24-px box; the
-        -- catalog's degraded button was given a height and no width, which a client
-        -- draws as a zero-wide control nobody can see or press. Sized to its caption,
-        -- as the nav tabs are.
+        -- The degraded button needs a width (sized to its caption): a height alone draws
+        -- a zero-wide control.
         local width = nil
         local caption = dock.closeButton.caption
         if caption ~= nil and type(UI.TextWidth) == "function" then
@@ -2163,17 +1748,11 @@ local function ensureClose(dock)
     return dock.closeButton
 end
 
--- Build the chrome, once, at the first companion mount.
---
--- A WINDOW, NOT A DECAL (A8-12). Both auction houses are `toplevel` frames the client
--- raises as it shows them, so a plain frame of ours beside or over one was drawn UNDER
--- it wherever the two met — the host covered the dock's item names on every overlap —
--- and a frame that never enabled the mouse let a click on its empty ground fall
--- through to whatever was beneath it. So the chrome is toplevel (the client raises it
--- when the player clicks it, exactly as it raises the house), takes the mouse over its
--- whole box, is raised on every show (`showSurface`), and is clamped to the screen as
--- the client's own last guard behind the placement arithmetic. Each call is
--- feature-detected; a client without one keeps the dock it had.
+-- Build the chrome, once, at the first companion mount. A WINDOW, NOT A DECAL: both
+-- houses are `toplevel` frames the client raises as it shows them, so the chrome is
+-- toplevel too (raised when clicked and on every show, `showSurface`), takes the mouse
+-- over its whole box so clicks never fall through, and is clamped to the screen. Each
+-- call is feature-detected.
 local function ensurePanel(dock)
     if dock.panel ~= nil then return dock.panel end
     if type(UI.Frame) ~= "function" then return nil end
@@ -2188,14 +1767,10 @@ local function ensurePanel(dock)
     call(panel, "SetToplevel", true)
     call(panel, "EnableMouse", true)
     call(panel, "SetClampedToScreen", true)
-    -- THE PLAYER CAN MOVE IT. At a narrow UI (under ~1204 units wide: a UI scale above
-    -- about 1.13 on 16:9, or any 4:3 screen) no rung of the ladder fits beside the
-    -- house and the dock overlaps its right column; with no way to move it, the player
-    -- lost that column for the visit. A drag anywhere on the dock's own ground moves it
-    -- (moving a frame is not protected on any client), and where it is dropped is kept
-    -- as an offset from the HOST's top-right corner for the rest of the session, so a
-    -- refit or the next auctioneer puts it back where the player wanted it rather than
-    -- where the ladder would. Kept in memory only: no saved variable carries it.
+    -- THE PLAYER CAN MOVE IT: at a narrow UI no rung fits beside the house and the dock
+    -- overlaps its right column. A drag on the dock's ground moves it (moving a frame is
+    -- not protected), and the drop is kept as an offset from the HOST's top-right corner
+    -- for the session, in memory only, so a refit or the next auctioneer honours it.
     if call(panel, "SetMovable", true) and type(panel.RegisterForDrag) == "function" then
         -- Called with its one argument and no trailing nils: the client rejects a nil
         -- mouse button, which `call`'s fixed arity would hand it.
@@ -2227,23 +1802,16 @@ end
 
 -- ── Geometry: how tall the dock is ──────────────────────────────────────────
 --
--- The empty column was half the defect. A companion frame stretched to the host's
--- height is 380 x 800 of nothing under four lines of text, and the player reads the
--- emptiness as a surface that failed to load. Measured content is sized to what it
--- draws and clamped to the host; a fixed workflow minimum may exceed the host rather
--- than folding one of its own panes over another.
---
--- A surface states its inner size through `contentWidth(container, mode)` and
--- `contentHeight(container, mode)`, for the mode this mount laid it out in (a surface
--- from the older contract ignores the second argument and answers its one layout).
--- `contentMinimum = true` makes those measurements hard minimums: a workflow may
--- outgrow the host it stands beside instead of overlapping its own lists and action
--- bar. Measured surfaces such as Scan stay host-clamped. The floor describes a missing
--- surface's empty state.
-local function sectionExtent(dock, id, field, floor)
+-- Measured content is sized to what it draws and clamped to the host; a fixed workflow
+-- minimum may exceed the host rather than fold its own panes. A surface states its size
+-- through `contentWidth(container, mode)` / `contentHeight(container, mode)` for this
+-- mount's mode (an older surface ignores the mode). `contentMinimum = true` makes them
+-- hard minimums; measured surfaces such as Scan stay host-clamped. The floor is a
+-- missing surface's empty state.
+local function sectionExtent(dock, id, member, floor)
     local entry = surfaceEntry(dock, id)
     local frame = dock.frames and dock.frames[id]
-    local reader = entry ~= nil and entry[field] or nil
+    local reader = entry ~= nil and entry[member] or nil
     if type(reader) == "function" and frame ~= nil then
         local ok, value = pcall(reader, frame.container or frame, mountMode(dock))
         if ok and type(value) == "number" and value > 0 then
@@ -2308,12 +1876,9 @@ local function riseToFit(host, height)
     return math.max(0, math.min(gap - bottom, screenHeight - gap - top))
 end
 
--- The screen's other resident in the corner the overlap rung uses. The minimap and
--- the launcher on its ring are controls a player keeps using while the auction house
--- is open, and a dock drawn over them takes their clicks. READ ONLY: each frame is
--- asked for its edges and nothing else, and one that is hidden or cannot be measured
--- is no obstacle. The cluster first, because where the client publishes it, it is the
--- whole of what sits there.
+-- The screen's other residents in the corner the overlap rung uses: the minimap and the
+-- launcher on its ring, which the player keeps using at the auction house. READ ONLY; a
+-- hidden or unmeasurable one is no obstacle. The cluster first, where published.
 local CORNER_FRAMES = { "MinimapCluster", "Minimap" }
 
 -- The bottom of a visible frame whose x-range meets the dock's column, or nil.
@@ -2341,13 +1906,10 @@ local function cornerBottom(dockLeft, dockRight)
     return lowest
 end
 
--- The host's own close control, which sits in its top-right corner: the modern house's
--- `CloseButton` (the portrait-frame family's parentKey) or the legacy house's
--- `AuctionFrameCloseButton` (its name plus "CloseButton"), measured where either
--- answers. A host that publishes neither is given a close row HOST_CLOSE_ROW tall
--- across its right HOST_CLOSE_ROW units — the size of Blizzard's own close art.
--- READ ONLY, like every reading of the host here. Answers the button's bottom edge
--- when its x-range meets the dock's column, and nil when it does not.
+-- The host's own close control in its top-right corner: the modern house's
+-- `CloseButton` or the legacy `AuctionFrameCloseButton`, measured where either answers;
+-- a host with neither is given a HOST_CLOSE_ROW square (Blizzard's close art). READ
+-- ONLY. Answers the button's bottom edge where its x-range meets the dock's column.
 local HOST_CLOSE_ROW = 32
 
 local function closeBottom(host, dockLeft, dockRight)
@@ -2371,20 +1933,13 @@ local function closeBottom(host, dockLeft, dockRight)
     return top - HOST_CLOSE_ROW
 end
 
--- The legacy house's ACTION ROW, at the other end of its right column. Each of its
--- three panes (Browse, Bids, Auctions) ends in a row of Blizzard's buttons — Bid,
--- Buyout, Cancel Auction — hung off that pane's own Close button, which
--- Blizzard_AuctionUI.xml anchors BOTTOMRIGHT (66, 14) of a 758 x 447 pane: a 22-tall
--- row whose top stands ACTION_ROW_RISE above the frame's bottom and which runs from
--- the pane's left to that Close button's right edge. At a 1024-wide UI the overlap
--- rung's column meets it, and Buyout and Cancel Auction have no key that stands in
--- for them the way Escape stands in for the X.
---
--- EVERY PANE COUNTS, SHOWN OR NOT: Blizzard shows one at a time and the dock does not
--- move when the player changes tab, so a row hidden now is the row under the dock a
--- click later. A Close button the client cannot measure is placed where the XML puts
--- it. READ ONLY. Answers the highest row top that meets the dock's column, and nil
--- where the host publishes none of the three (the modern house).
+-- The legacy house's ACTION ROW (Bid, Buyout, Cancel Auction), hung off each pane's
+-- Close button, which Blizzard_AuctionUI.xml anchors BOTTOMRIGHT (66, 14) of a 758 x 447
+-- pane: a 22-tall row whose top stands ACTION_ROW_RISE above the frame's bottom. At a
+-- 1024-wide UI the overlap column meets it, and no key stands in for those buttons.
+-- EVERY PANE COUNTS, SHOWN OR NOT (the dock does not move on a tab change); an
+-- unmeasurable Close button is placed where the XML puts it. READ ONLY. Answers the
+-- highest row top meeting the dock's column, or nil on the modern house.
 local ACTION_ROW_CLOSERS = { "BrowseCloseButton", "BidCloseButton", "AuctionsCloseButton" }
 local ACTION_ROW_RISE = 14 + 22
 
@@ -2408,12 +1963,9 @@ local function actionRowTop(host, dockLeft)
     return highest
 end
 
--- Does the host's bottom tab row — Blizzard's tabs (the modern `Tabs` array, or the
--- legacy house's named `<name>Tab<i>` buttons, ours included) and our toggle where it
--- follows that row — reach into the dock's column? Only then is the host's bottom edge
--- a limit on the overlap rung: a dock over the row would take the player's tab clicks.
--- A row that cannot be measured is assumed to reach, which is the rule this rung kept
--- before it measured anything.
+-- Does the host's bottom tab row (Blizzard's tabs, and our toggle following it) reach
+-- into the dock's column? Only then does the host's bottom edge limit the overlap rung.
+-- An unmeasurable row is assumed to reach.
 local function tabRowReaches(dock, host, dockLeft)
     local widest, measured = nil, false
     local function note(tab)
@@ -2442,31 +1994,18 @@ local function tabRowReaches(dock, host, dockLeft)
     return widest > dockLeft
 end
 
--- The overlap rung's top edge, as the (negative) offset below UIParent's top.
+-- The overlap rung's top edge, as the (negative) offset below UIParent's top. Clear of
+-- the corner's controls FIRST: the dock starts below the lowest of the host's close
+-- button, the minimap cluster and the launcher that meets its column, never above the
+-- host's top, as long as it ends on screen, one gap above the legacy action row where
+-- that meets its column, and within the host's height where the tab row reaches it.
+-- Where that does not fit, it keeps the older placement (level with the host's top,
+-- lowered past the minimap only where it still ends above the action row): over the X
+-- is the lesser trade, since Escape stands in for it.
 --
--- CLEAR OF THE CORNER'S CONTROLS FIRST. At a 1024-wide UI the rung's column is the
--- screen's right 380 units, which is where the host's own close button, the minimap
--- and the launcher on its ring all live; a dock drawn level with the host's top took
--- the clicks of all three. So the dock starts below the lowest of them that meets its
--- column — the host's close button, the minimap cluster, the launcher — and never
--- above the host's own top, as long as it still ends on screen, one gap above the
--- legacy house's action row where that row meets its column (a dock over it would
--- take Buyout and Cancel Auction), and, where the host's tab row reaches its column,
--- within the host's own height (a dock over that row would take the player's tab
--- clicks instead).
---
--- Where that does not fit — a surface whose hard minimum is taller than the room under
--- them, or on the legacy house at 1024 wide any surface taller than the room between
--- the minimap and the action row — the rung keeps its older placement: level with the
--- host's top, lowered past the minimap only where the dock still ends within the
--- host's height and above the action row, and raised again only as far as keeping its
--- bottom on screen demands. Over the X is the lesser trade there: Escape stands in for
--- it, and nothing stands in for Buyout.
---
--- THE READINGS, apart from the decision, so the room they leave can be published
--- (`Dock:CornerRoom`) from the one arithmetic the rung itself runs: `clear` is how far
--- below the screen's top the dock starts under the corner's controls, `floor` how far
--- down it may end. nil where the screen cannot be measured.
+-- The readings are kept apart from the decision so `Dock:CornerRoom` publishes the same
+-- arithmetic: `clear` is how far below the screen's top the dock starts, `floor` how far
+-- down it may end; nil where the screen cannot be measured.
 local function overlapReadings(dock, host, width)
     local gap = UI.DOCK_COMPANION_GAP
     local screenWidth, screenHeight = screenSize()
@@ -2514,12 +2053,10 @@ local function clampOffset(dock, host, width, height)
     return -down
 end
 
--- A column's vertical offset from the host's top. A column that must rise to keep its
--- bottom on screen rises (`riseToFit`); otherwise one whose x-range meets the minimap
--- or the launcher on its ring — the legacy house's column at 1366 wide ends inside
--- the minimap's box — starts one gap below the lowest of them, as the overlap rung
--- does, wherever its bottom still ends on screen. `left`/`right` are the column's
--- edges in UIParent's units (nil where the host could not be measured).
+-- A column's vertical offset from the host's top: a column that must rise to keep its
+-- bottom on screen rises (`riseToFit`); otherwise one meeting the minimap or the
+-- launcher starts a gap below the lowest of them where it still ends on screen.
+-- `left`/`right` are its edges in UIParent's units.
 local function columnOffset(host, left, right, height)
     local rise = riseToFit(host, height)
     if rise ~= 0 or left == nil or right == nil then return rise end
@@ -2543,9 +2080,8 @@ local function anchorCompanion(dock, host)
     -- answer for the layout it had.
     applyLayout(dock, dock.selected)
     local width = measureWidth(dock)
-    -- A measured surface is content-sized and host-clamped. A workflow carrying a
-    -- hard content minimum keeps at least the host viewport but may grow beyond it:
-    -- clipping the frame to the host would only move the overflow inside the frame.
+    -- A measured surface is content-sized and host-clamped; a hard content minimum keeps
+    -- at least the host viewport and may grow past it.
     local need, declaredHeight = measureContent(dock)
     local available = call(host, "GetHeight")
     if type(available) == "number" and available > 0 then
@@ -2605,11 +2141,8 @@ local function anchorCompanion(dock, host)
         call(frame, "SetPoint", "TOPRIGHT", host, "TOPLEFT", -gap,
             columnOffset(host, left and (left - gap - width), left and (left - gap), height))
     else
-        -- None of the four fits: overlap, inside UIParent's own right edge rather than
-        -- half off screen. The chrome is toplevel and raised on show, so it draws over
-        -- the host's right column rather than under it. A hard minimum is held at its
-        -- own measure here rather than stretched to the host's: over the house, every
-        -- row of dock the surface does not need is a row of the house hidden.
+        -- None fits: overlap, inside UIParent's right edge, toplevel and raised. A hard
+        -- minimum is held at its own measure, since every extra row hides the house.
         if hardMinimum then height = need end
         call(frame, "SetPoint", "TOPRIGHT", _G.UIParent, "TOPRIGHT", -gap,
             clampOffset(dock, host, width, height))
@@ -2620,31 +2153,13 @@ local function anchorCompanion(dock, host)
     return side
 end
 
--- The LAST of Blizzard's own bottom tabs, read only.
---
--- `AuctionsTab` is the modern auction house's own parentKey for the rightmost of its
--- three (`Blizzard_AuctionHouseFrame.xml`: BuyTab, SellTab, AuctionsTab, each
--- inheriting `AuctionHouseFrameDisplayModeTabTemplate`); `Tabs` is the generic array
--- every `parentArray="Tabs"` tab row publishes on its parent, and it is the arm a
--- client whose tab set we do not know by name answers through.
---
--- READING EITHER IS A READ. Rule 4 bans WRITING into `AuctionHouseFrame.Tabs` —
--- inserting our button there taints a table Blizzard's own auction code walks on the
--- way to the protected purchase calls. Asking that table where its last tab ENDS
--- writes nothing, and the suite's source guard still holds: no `PanelTemplates_`
--- function is named and nothing is assigned into a frame this file does not own.
---
--- Feature-detected through `frameOrNil` in BOTH arms, because a `Tabs` array whose
--- entries are not frames is an ordinary thing to meet (a harness double, another
--- addon's bookkeeping under the same field) and `SetPoint` against a non-frame
--- raises.
---
--- THE ROW IS MEASURED BEFORE THE NAME IS TRUSTED. A tab-adding auction addon leaves
--- its own tabs in `Tabs` after Blizzard's three, so `AuctionsTab` is the last of
--- Blizzard's tabs but not the last tab drawn: a toggle anchored to it lands on the
--- first foreign tab, one level above it, and takes its clicks. The rightmost SHOWN
--- tab by its measured right edge is the one a fourth tab follows; the name, then the
--- array's order, answer only where no edge can be read (a row not laid out yet).
+-- The LAST of Blizzard's own bottom tabs, read only: `AuctionsTab` (the modern house's
+-- parentKey for its third tab) or the generic `Tabs` array. READING either is a read;
+-- the taint rule bans WRITING into `AuctionHouseFrame.Tabs`. Both arms go through
+-- `frameOrNil` (SetPoint against a non-frame raises). THE ROW IS MEASURED BEFORE THE
+-- NAME IS TRUSTED: another addon's tabs follow Blizzard's in `Tabs`, so the rightmost
+-- SHOWN tab by measured edge is the one a fourth tab follows; the name, then the array's
+-- order, answer only where no edge can be read.
 local function rightmostShownTab(tabs)
     local best, bestRight = nil, nil
     for i = 1, #tabs do
@@ -2702,16 +2217,10 @@ local function lastHostTab(host)
     return nil
 end
 
--- The rhythm the host's tab row is ACTUALLY drawn at, as a reading of two of its own
--- tabs. `lastHostTab` reads which tab is last; this reads how far the one before it
--- sits from it, and both are reads — nothing is written into the host.
---
--- The answer is the x offset a fourth tab takes off the last one's RIGHT edge:
--- negative where the caps overlap (the Classic family, Blizzard's own -15), positive
--- where they do not (the modern family, which `PanelTemplates_AnchorTabs` gaps by 3).
--- A reading wider than a tab is not a rhythm — it is a row that wrapped, a hidden
--- tab, or a client whose edges are not laid out yet — and it is refused so the
--- declared fallback stands.
+-- The rhythm the host's tab row is ACTUALLY drawn at, read off two of its own tabs: the
+-- x offset a fourth tab takes off the last one's RIGHT edge (negative where the caps
+-- overlap, Blizzard's Classic -15; positive on the modern family, gapped by 3). A
+-- reading wider than a tab is refused, so the declared fallback stands.
 local function tabRowGap(host, last)
     local tabs = hostTabRow(host)
     if type(tabs) ~= "table" then return nil end
@@ -2736,19 +2245,10 @@ local function tabRowGap(host, last)
     return gap
 end
 
--- Strata and level, re-read from the HOST AND ITS ROW and re-applied on every mount
--- rather than taken once at build. UIParent's panel manager raises a window as it
--- shows it, so a level captured at the first auctioneer of a session is the level the
--- host happened to be on then — and a toggle left behind at that number is a toggle
--- under the tab row again at the next one.
---
--- THE ROW IS THE REFERENCE, NOT THE HOST. Blizzard's tabs are children of the
--- auction-house frame, so the client levels them at host + 1 — and then every tab
--- family's own `OnLoad` lifts itself four more
--- (`PanelTabButtonMixin:OnLoad`, Blizzard_SharedXML/Mainline/SharedUIPanelTemplates
--- .lua:251-254). A toggle at host + 2 is three levels under the row it stands beside.
--- One above the LAST tab is where a fourth tab belongs; the host + the declared lift
--- is the floor, for a row that answers no level of its own.
+-- Strata and level, re-read from the HOST AND ITS ROW and re-applied on every mount: the
+-- panel manager raises a window as it shows it. The ROW is the reference: Blizzard's tabs
+-- sit at host + 1 and lift themselves four more (`PanelTabButtonMixin:OnLoad`), so one
+-- above the LAST tab is where a fourth belongs; host + the declared lift is the floor.
 local function liftToggle(dock, host, last)
     local strata = call(host, "GetFrameStrata")
     if type(strata) == "string" then call(dock.toggle, "SetFrameStrata", strata) end
@@ -2763,54 +2263,22 @@ local function liftToggle(dock, host, last)
     return true
 end
 
--- The Blizzard tab our toggle WEARS, as a ladder of candidates rather than a name:
--- rule 1 says every template is feature-detected at call time and never chosen from
--- the flavor, and `UI.Button`'s `templates` option is that ladder's one door.
+-- The Blizzard tab our toggle WEARS, as a ladder (never chosen from the flavor).
+-- `PanelTabButtonTemplate` is the family the modern house's own tabs inherit
+-- (`AuctionHouseFrameTabTemplate`), so the toggle is a fourth tab in that row.
+-- `CharacterFrameTabButtonTemplate` is deliberately absent: the mainline-family clients
+-- do not load it, and where it exists its scripts run `PanelTemplates_TabResize` and
+-- `CharacterFrame:UpdateTabBounds()` from our frame, under our taint.
 --
--- `PanelTabButtonTemplate` IS THE FAMILY THIS CLIENT'S OWN AH TABS WEAR.
--- `Blizzard_AuctionHouseUI/Mainline/Blizzard_AuctionHouseTab.xml:4` declares
--- `AuctionHouseFrameTabTemplate inherits="PanelTabButtonTemplate"`, and the modern
--- auction house is the only one Forever ships — so a toggle wearing it is, pixel for
--- pixel, a fourth tab in the row it stands beside.
---
--- `CharacterFrameTabButtonTemplate` WAS THE ONE RUNG HERE AND IS GONE, for two
--- reasons either of which is enough:
---   * THIS CLIENT DOES NOT HAVE IT. Blizzard_FrameXML/Blizzard_FrameXML.toc:46-48
---     gates `CharacterFrameTemplates.xml` to `vanilla, tbc, wrath` and its Cata copy
---     to `cata, mists`. Forever's game type is `camelot`, a MAINLINE-family type, and
---     Retail's is `mainline`: neither is in either list, so `CreateFrame` raises
---     "Couldn't find inherited node" on both and the ladder fell through to the ghost
---     chip. The `CharacterFrameTabButtonTemplate` version of the AH tab lives in
---     `Blizzard_AuctionHouseUI/Classic/Blizzard_AuctionHouseTab.xml:4` — the OTHER
---     family's file.
---   * WHERE IT DOES EXIST IT IS UNSAFE. Its XML `<Scripts>`
---     (Blizzard_FrameXML/Cata/CharacterFrameTemplates.xml:52-70) run
---     `PanelTemplates_TabResize` over `$parent`-named art on a frame we deliberately
---     leave nameless, and then call `CharacterFrame:UpdateTabBounds()` — a call into
---     a Blizzard frame, from ours, under our taint, with no token in this file for
---     the suite's guard to see.
---
--- AND THE `parentArray` IS WHY THE TOGGLE HAS A HOLDER.
--- Blizzard_SharedXML/Mainline/SharedUIPanelTemplates.xml:932 puts
--- `parentArray="Tabs"` on `PanelTabButtonTemplate` itself, so the CLIENT appends the
--- button to its PARENT's `Tabs` array as it builds it, before a line of ours runs.
--- Parented to UIParent that is harmless but untidy; parented to the AUCTION HOUSE it
--- would be the exact write rule 4 forbids. So the toggle is parented to a holder
--- frame of OURS (`ensureToggleHolder`) and the array the client grows is ours — the
--- same reason the nav row inside the dock may wear the family: there the parent is a
--- tab bar of ours.
---
--- A client with neither keeps the ghost button this dock has always drawn.
+-- `PanelTabButtonTemplate` carries `parentArray="Tabs"`, so the client appends the
+-- button to its PARENT's `Tabs` as it builds it. Parented to the auction house that is
+-- exactly the forbidden write, so the toggle's parent is a holder frame of OURS
+-- (`ensureToggleHolder`). A client with neither keeps the ghost button.
 local TOGGLE_TEMPLATES = { "PanelTabButtonTemplate" }
 
--- The padding around the toggle's own caption, and it is OURS rather than Blizzard's.
--- Blizzard's resizer lays one of its tabs out at text + 20 (`TAB_SIDES_PADDING`,
--- Blizzard_SharedXML/Mainline/SharedUIPanelTemplates.lua:473, plus the parent's own
--- `tabPadding`, which the toggle's holder declares none of) — the number the nav row
--- above now uses, because those tabs stand in a row of ours. This one stands in a row
--- of THEIRS, next to three tabs whose captions are one short word each, and
--- "BootyBayBroker" at their padding reads as a word crammed between two caps. 40 is the
--- deliberate difference, not an approximation of their 20.
+-- The padding around the toggle's caption, deliberately ours (40), not Blizzard's text
+-- + 20 (`TAB_SIDES_PADDING`): beside three one-word Blizzard tabs, "BootyBayBroker" at
+-- their padding reads as crammed between the caps.
 local TOGGLE_TEXT_PADDING = 40
 -- The width a toggle keeps when its caption cannot be measured: the constant this
 -- button carried before it was sized to its own word.
@@ -2830,12 +2298,8 @@ local function fitToggle(toggle)
     return width
 end
 
--- The one-frame holder the toggle is parented to, and the whole of its job is to OWN
--- the `Tabs` array `PanelTabButtonTemplate` grows (see the ladder's note above). It
--- draws nothing: no background, no border, no size of its own worth reading — a
--- child's rect comes from its own anchor, and the toggle's anchor is the host's last
--- tab. It hangs off UIParent, which is where the toggle hung before, so the parent
--- chain a case walks is one frame longer and ends in the same place.
+-- The holder the toggle is parented to: it OWNS the `Tabs` array `PanelTabButtonTemplate`
+-- grows, and draws nothing. It hangs off UIParent.
 local function ensureToggleHolder(dock)
     if dock.toggleHolder ~= nil then return dock.toggleHolder end
     if type(UI.Frame) ~= "function" then return nil end
@@ -2848,11 +2312,9 @@ local function ensureToggleHolder(dock)
     return holder
 end
 
--- Blizzard's own selected art on the toggle, where the rung that built ships a pair:
--- the toggle IS a tab in that row and a tab that never looks selected while its
--- window is open is a control the player reads as inert. Both texture sets are on a
--- button we created, so this writes into our own frame — the same two writes
--- `UI.TabBar` already makes for the nav row, through the one published door.
+-- Blizzard's own selected art on the toggle where the rung ships a pair: a tab that never
+-- looks selected while its window is open reads as inert. Both sets are on a button we
+-- created (the same writes `UI.TabBar` makes for the nav row).
 local function paintToggleState(dock, open)
     if dock.toggle == nil or type(UI.SetNativeTabSelected) ~= "function" then
         return false
@@ -2863,30 +2325,18 @@ local function paintToggleState(dock, open)
     return UI.SetNativeTabSelected(dock.toggle, open) and true or false
 end
 
--- The tab-shaped toggle, and the whole reason the modern mount is safe: it is a
--- button of OURS, parented to a holder of OURS that hangs off UIParent, anchored
--- beside the host's tab row. It is never inserted into a Blizzard tab array and no
--- `PanelTemplates_` function is called on the host — see rule 4 and the holder above.
---
--- WHERE IT GOES, and why not the corner it used to take. `BOTTOMLEFT` -> host
--- `BOTTOMLEFT` is the exact corner Blizzard hangs its own tab row from (BuyTab at
--- x = 20, y = -28), so our button and their Buy tab were drawn in the same place,
--- ours a level below. It now follows the row: LEFT -> the last tab's RIGHT, at the gap
--- that row is ACTUALLY drawn at (`tabRowGap`, which reads the two tabs before ours;
--- +3 on the modern family, -15 where the caps overlap), which is where a fourth tab
--- would have gone. `UI.DOCK_TAB_OVERLAP` stands in only where the row will not be
--- measured. A host with no readable tab row gets the frame's own bottom-RIGHT corner
--- instead — still under the window, still nowhere near the corner the row owns.
+-- The tab-shaped toggle, the reason the modern mount is safe: a button of OURS, on a
+-- holder of OURS, never in a Blizzard tab array, with no `PanelTemplates_` call on the
+-- host. Anchored LEFT -> the last tab's RIGHT at the rhythm the row is drawn at
+-- (`tabRowGap`; UI.DOCK_TAB_OVERLAP where it cannot be measured), where a fourth tab
+-- goes; a host with no readable row gets its own bottom-RIGHT corner.
 local function ensureToggle(dock, host)
     local pad = themeSpace("md", 8)
     local drop = tabHeight()
     if dock.toggle == nil then
         if type(UI.Button) ~= "function" then return nil end
-        -- NO HOLDER, NO TOGGLE. The ladder's first rung carries `parentArray="Tabs"`,
-        -- so falling back to UIParent here would hand a Blizzard frame the very write
-        -- the holder exists to prevent. A client that cannot build a bare frame cannot
-        -- build a button either, so this costs nothing real — it states that the
-        -- parent is a precondition rather than a preference.
+        -- NO HOLDER, NO TOGGLE: falling back to UIParent would hand a Blizzard frame the
+        -- `Tabs` write the holder exists to prevent.
         local holder = ensureToggleHolder(dock)
         if holder == nil then return nil end
         local key, fallback = CAPTION.toggle[1], CAPTION.toggle[2]
@@ -2905,11 +2355,9 @@ local function ensureToggle(dock, host)
             call(dock.toggle, "SetHeight", drop)
         end
     end
-    -- THE CAPTION FOR THE ROW IT JOINS. On the legacy named row the last tab is our own
-    -- "BootyBay", so the toggle there is named for what it opens (`TEXT.toggleLegacy`)
-    -- rather than wearing the product's name a second time; on the modern row it is
-    -- the one tab of ours and keeps the name. Chosen on every mount, from the row this
-    -- mount reads.
+    -- The caption for the row it joins: on the legacy row the last tab is our own
+    -- "BootyBay", so the toggle is named for what it opens (`TEXT.toggleLegacy`); on the
+    -- modern row it keeps the product name. Chosen on every mount.
     local captionId = hostTabRow(host) ~= field(host, "Tabs") and "toggleLegacy" or "toggle"
     if dock.toggleCaption ~= captionId and type(dock.toggle.SetKey) == "function" then
         local pair = CAPTION[captionId]
@@ -2917,17 +2365,13 @@ local function ensureToggle(dock, host)
             dock.toggleCaption = captionId
         end
     end
-    -- Re-measured on every mount, not once at build: a translation installed after
-    -- the first auctioneer of the session reaches the caption through `Refresh`, and
-    -- a tab still sized to the English word would clip the German one.
+    -- Re-measured on every mount: a translation installed later reaches the caption.
     fitToggle(dock.toggle)
     call(dock.toggle, "ClearAllPoints")
     local last = lastHostTab(host)
     dock.toggleAfterTab = last ~= nil
     if last ~= nil then
-        -- MEASURED, not assumed: the two families lay their rows out differently and
-        -- the one this client drew is the one a fourth tab has to join. See
-        -- `tabRowGap` and `UI.DOCK_TAB_OVERLAP`.
+        -- MEASURED: the two families lay their rows out differently (`tabRowGap`).
         local gap = tabRowGap(host, last)
         if type(gap) ~= "number" then
             -- The legacy named row's last tab is our own (see `tabRowGap`), so an
@@ -2959,18 +2403,15 @@ end
 
 -- ── The mount ───────────────────────────────────────────────────────────────
 
--- Show or hide everything the player sees of this dock: the content tree, and the
--- chrome around it where the companion mount built one. BOTH, because `IsShown`
--- answers a frame's OWN flag rather than its effective visibility — hiding only the
--- outer frame would leave `Dock:Content():IsShown()` answering true for a dock that is
--- nowhere on the screen, which is the reading the suite and `/bbb verify` both take.
+-- Show or hide everything the player sees of this dock: the content tree AND the chrome.
+-- Both, because `IsShown` answers a frame's own flag, which the suite and `/bbb verify`
+-- read.
 local function showSurface(dock, shown)
     local method = shown and "Show" or "Hide"
     if dock.panel ~= nil and dock.mode ~= "embedded" then
         call(dock.panel, method)
-        -- RAISED ON EVERY SHOW, because the host was raised as IT showed: the client
-        -- lifts a toplevel window above everything in its strata at that moment, so a
-        -- dock shown after it and left where it was built draws under it again.
+        -- RAISED ON EVERY SHOW: the client lifts the host above everything as it shows,
+        -- so a dock left where it was built draws under it.
         if shown then call(dock.panel, "Raise") end
     end
     if dock.content ~= nil then call(dock.content, method) end
@@ -2982,32 +2423,20 @@ local function showSurface(dock, shown)
     return true
 end
 
--- The host window is gone, so the toggle goes with it. Visibility follows the PARENT
--- CHAIN and never the anchor: a toggle parented to a holder on UIParent and anchored
--- to a tab of a hidden frame keeps its own shown flag and keeps rendering at that
--- tab's last rect — a chip floating over the game world where the auction house used
--- to be, until the next auctioneer re-anchors it. `ensureToggle` shows it again at
--- the next mount.
+-- The host window is gone, so the toggle goes too: visibility follows the PARENT chain,
+-- and a toggle on a UIParent holder would keep rendering at its anchor's last rect.
+-- `ensureToggle` shows it again at the next mount.
 local function hostGone(dock)
     dock:Hide()
     if dock.toggle ~= nil then call(dock.toggle, "Hide") end
     return true
 end
 
--- ONE zero-delay refit after the FIRST companion mount, and it is a measurement
--- guard rather than a layout step.
---
--- `GetStringHeight` can answer 0 for a font string the client has never rendered, and
--- `UI.TextHeight` floors such a reading to the theme's row (Widgets.lua:449-461 says
--- so, citing the client's own `math.max(1, ...)`). Every cell in this dock is
--- measured during the mount that created it, so on the FIRST show of a session a
--- phase sentence that wraps to three lines can be budgeted one row and the line under
--- it drawn through. A frame later the same strings measure, and the scan surface's
--- refresh is the one pass that repaints, re-stacks and then refits the dock.
---
--- BOUNDED TO ONE PER DOCK, like the host retry above and for the same reason: the
--- content tree is built ONCE, so only its first paint can be unmeasured, and a timer
--- armed at every auctioneer would be an idle timer the suite is right to refuse.
+-- ONE zero-delay refit after the FIRST companion mount, a measurement guard:
+-- `GetStringHeight` can answer 0 for a never-rendered string (`UI.TextHeight` then
+-- floors it), so the first show of a session can budget a wrapping sentence one row. A
+-- frame later the strings measure, and the scan surface's refresh repaints, re-stacks
+-- and refits. Once per dock: the content tree is built once.
 local function deferFirstRefit(dock)
     if dock.refitArmed then return false end
     local timer = _G.C_Timer
@@ -3044,18 +2473,15 @@ local function mount(dock, host)
         -- the panel's reserved region is the window here and a second frame around our
         -- tree inside it would be a window inside a window.
         if dock.panel then call(dock.panel, "Hide") end
-        -- The sub-tab the player last picked, as the companion branch below keeps it:
-        -- Status only on the first visit of the session, when nothing was picked yet.
+        -- The sub-tab the player last picked; Status only on the session's first visit.
         local wanted = dock.selected or "status"
         if content.tabBar then pcall(content.tabBar.Select, content.tabBar, wanted) end
         selectTab(dock, wanted)
         call(content, "Show")
     else
         dock.mode = "companion"
-        -- THE CHROME FIRST, because everything below is measured against it: the body
-        -- the content sits in, the inset it clears and the title bar a section's own
-        -- title stands down for. A client that would build none of it leaves `panel`
-        -- nil and the dock is the bare frame it has always been — degraded, never
+        -- THE CHROME FIRST: everything below is measured against it. A client that
+        -- builds none leaves `panel` nil and the dock is the bare frame, degraded, never
         -- absent.
         local panel = ensurePanel(dock)
         local body = panel ~= nil and panelBody(panel) or _G.UIParent
@@ -3081,10 +2507,8 @@ local function mount(dock, host)
         if content.tabBar then pcall(content.tabBar.Select, content.tabBar, wanted) end
         selectTab(dock, wanted)
         paintPanelTitle(dock)
-        -- SIZED LAST, because the size is a reading of what was drawn. `selectTab` is
-        -- what builds a surface's container — until it has run, every section answers
-        -- the declared floor rather than its own measured content, and a panel sized
-        -- before it would be a panel its own content overflows on the first visit.
+        -- SIZED LAST: `selectTab` builds the surface's container, and until it runs every
+        -- section answers its floor rather than its measured content.
         anchorCompanion(dock, host)
         deferFirstRefit(dock)
         -- The player's own last answer about this dock, and the reason the stored
@@ -3106,12 +2530,8 @@ local function mount(dock, host)
     return dock.mode
 end
 
--- The hide edge. The hooked handler READS NOTHING from and WRITES NOTHING to the
--- Blizzard frame — it hides OUR frame and returns — which is the whole difference
--- between this and writing into a table Blizzard's own code reads. The shipped addon
--- already hooks Blizzard frames' scripts in three places (Bags.lua's ContainerFrame,
--- Tooltip.lua's GameTooltip, AuctionTab.lua's tab button) and none has produced a
--- taint report in the product's life.
+-- The hide edge: the hooked handler reads and writes NOTHING on the Blizzard frame; it
+-- hides OUR frame and returns.
 local function hookHost(dock, host)
     if dock.hooked == host then return true end
     local wire = host.HookScript
@@ -3150,15 +2570,10 @@ function Dock:Refit()
 end
 function Dock:Height() return self.height end
 function Dock:Width() return self.width end
--- THE TALLEST COMPANION THE OVERLAP RUNG STARTS UNDER THE CORNER'S CONTROLS (the
--- host's close button, the minimap, the launcher), as the rung itself reads them
--- (`overlapReadings`): from one gap under the lowest of them down to the floor, which
--- the legacy house's action row and a tab row reaching the column lower. A panel
--- taller than this goes back up over them. Published for a surface that holds its
--- compact height under the corner (Shopping's own room estimate took the floor as the
--- screen's bottom gap, which is exact on the modern house and not on the legacy one).
--- In UIParent's units, the whole panel's height, chrome included; nil while the dock
--- has no host or the screen cannot be measured.
+-- The tallest companion the overlap rung can start under the corner's controls, from
+-- the rung's own readings (`overlapReadings`): one gap under the lowest of them down to
+-- the floor. Published for a surface that holds its compact height under the corner. In
+-- UIParent's units, chrome included; nil without a host or a measurable screen.
 function Dock:CornerRoom(width)
     if self.host == nil then return nil end
     local w = tonumber(width) or tonumber(self.width) or UI.DOCK_COMPANION_WIDTH
@@ -3221,9 +2636,7 @@ function Dock:Show()
     local ok, host = pcall(self.spec.host)
     if not ok or host == nil then return false end
     local mounted = mount(self, host) ~= nil
-    -- A dock the player opens by hand was hidden through the show edge's own repaint,
-    -- so the scan section is brought current here — and its countdown, which only a
-    -- section on screen arms, starts now.
+    -- Opened by hand: bring the scan section current and start its countdown.
     if mounted then UI.ScanSurfaceRefresh() end
     return mounted
 end
@@ -3266,26 +2679,17 @@ function Dock:Open(deferred)
     return mount(self, host)
 end
 
--- Wire the edges. NOTHING is built here: a player who never opens the host window
--- pays for one listener and no frames.
---
--- The hide event is claimed through the fan-out ONLY where nothing already holds it.
--- `Scanner.lua` claims AUCTION_HOUSE_CLOSED with a BARE `RegisterEvent` on
--- Vanilla/TBC/Mists and WoW Forever — including on a modern-generation realm,
--- where the companion mount is the one in use — so a fan-out registration there
--- would silently replace the scanner's crawl teardown. The probe is for the
--- scanner's OWN handler by name, exactly as `OwnedAuctions.lua` already does it:
--- every addon file loads long before OnEnable wires the collectors, so its absence
--- is proof the file did not ship on this client.
+-- Wire the edges; nothing is built until a mount. The hide event is claimed through the
+-- fan-out ONLY where nothing holds it: Scanner.lua registers AUCTION_HOUSE_CLOSED with a
+-- bare RegisterEvent wherever it loads, and a fan-out registration would replace its
+-- crawl teardown. The probe asks for the scanner's own handler by name, as
+-- OwnedAuctions.lua does.
 function Dock:Init()
     if not shellEnabled() then return false end
     local spec = self.spec
-    -- A PRIVATE FRAME for the merchant and bank docks. Their show events are already
-    -- claimed by bare AceEvent registrations (Inventory.lua's BANKFRAME_OPENED handler,
-    -- which `/bbb` status and the collectors read as the registered callback), and a
-    -- fan-out registration re-asserts the AceEvent callback as the dispatcher — it
-    -- would take the event away from the file that holds it on every client where the
-    -- location sweep has not already adopted it. A frame of our own hears the event
+    -- A PRIVATE FRAME for the merchant and bank docks: their show events are held by
+    -- bare AceEvent registrations (Inventory.lua's BANKFRAME_OPENED), and a fan-out
+    -- registration would take the callback away from them. Our frame hears the event
     -- beside them and takes nothing.
     if spec.privateEvents then
         if self.eventFrame == nil then
@@ -3362,10 +2766,9 @@ end
 
 function UI.DockById(id) return docks[id] end
 
--- Every dock this session built, by id. Published for the suite and for `/bbb
--- verify`'s readout; a caller that mutates it gets its own copy of nothing useful,
--- because the table it walks is rebuilt per call.
-function UI.DockIds()
+-- Every dock this session built, by id, sorted (BBB._introspect.DockIds): the registry a
+-- walk over the mounts reads rather than a copy of the ids.
+BBB._seams.DockIds = function()
     local out = {}
     for id in pairs(docks) do out[#out + 1] = id end
     table.sort(out)
@@ -3374,15 +2777,9 @@ end
 
 -- ── The four instances ──────────────────────────────────────────────────────
 --
--- The auction house is the one this story mounts. The other three are declared with
--- the same contract so the logistics surfaces mount into it rather than growing a
--- second implementation of the pattern; their surfaces and their `Init()` belong to
--- the stories that own those files.
---
--- The taint argument in rule 4 is scoped to the auction house: `MailFrame`,
--- `MerchantFrame` and `BankFrame` carry no protected purchase path, so the reason
--- for refusing a Blizzard tab there does not apply — which is why they take the
--- ordinary companion mount and declare no embed function at all.
+-- Mail, merchant and bank share the auction house's contract. The taint rule is the
+-- auction house's alone (no protected purchase path behind MailFrame, MerchantFrame or
+-- BankFrame), so they take the ordinary companion mount and declare no embed.
 function UI.AHDock()
     return UI.Dock("auction", {
         host = HOSTS.auction,
@@ -3393,28 +2790,12 @@ function UI.AHDock()
         hideMethod = "OnAuctionDockClosed",
         hideClaimedBy = "OnAuctionHouseClosed",
         priority = UI.DOCK_PRIORITY,
-        -- THE SCAN TAB GOES FIRST, and only where the replicate lane is this client's
-        -- scan (`ahSections`: WoW Forever, and MoP Classic on the modern house). First
-        -- because it is the one section here that needs nothing from the site — the
-        -- other three are workflow surfaces with nothing to show until a plan is
-        -- resident — and `mount` selects `sections[1]` on the companion mount, so
-        -- first is also what the player is looking at when the dock opens.
-        --
-        -- Asked HERE rather than at file scope: this function is reached from
-        -- `BBB:InitAHDock`, which Core calls at OnEnable, and a list latched while
-        -- this FILE loaded would predate the client's own identity by the whole
-        -- bootstrap.
-        --
-        -- AND ASKED AGAIN AT THE BUILD, which is the half OnEnable cannot supply. This
-        -- paragraph used to say the interface number is settled by the time Core calls
-        -- in; `Constants.lua` says otherwise in so many words — a client that does not
-        -- answer `GetBuildInfo` at load leaves `BBB.INTERFACE` nil and
-        -- `GetGameVersion()` answering `classic-era` until a later ask succeeds, which
-        -- is a state that file carries a whole repair seam for. `UI.Dock` memoises by
-        -- id, so this answer is the spec's for the session; `sectionsAt` is the one
-        -- `buildContent` re-asks before it turns sections into tabs. Both spellings are
-        -- the same function, so on the five non-Forever flavors — and on a Forever
-        -- client that answered normally — the two answers are the same list.
+        -- THE SCAN TAB FIRST, only where the replicate lane is this client's scan
+        -- (`ahSections`: WoW Forever, and MoP Classic on the modern house): the one
+        -- section that needs nothing from the site, and `mount` selects `sections[1]`.
+        -- Asked here (from `BBB:InitAHDock` at OnEnable), never at file scope, and asked
+        -- AGAIN at the build through `sectionsAt`, since GetGameVersion() can still read
+        -- `classic-era` at OnEnable and UI.Dock memoises the spec.
         sections = ahSections(),
         sectionsAt = ahSections,
         statusTab = true,
@@ -3438,10 +2819,9 @@ function UI.MailDock()
     })
 end
 
--- The merchant's and the bank's docks carry the local-first overhaul's surfaces
--- (owner 2026-09-25): VendorHistory.lua's "this visit" and its warning, and
--- Warehouse.lua's move list with the one press that works through it. Both hear
--- their windows on a private frame (see `Dock:Init`).
+-- The merchant's and bank's docks carry VendorHistory.lua's "this visit" and its warning
+-- and Warehouse.lua's move list with its one press; both hear their windows on a private
+-- frame (see `Dock:Init`).
 function UI.MerchantDock()
     return UI.Dock("merchant", {
         host = HOSTS.merchant,
@@ -3483,11 +2863,9 @@ function BBB:OnAuctionDockShow()
     -- of the mount, whose first paint already asks.
     markVisit()
     local mode = dock:Open()
-    -- BRING THE SCAN SECTION CURRENT AT EVERY VISIT. Its frames are built once and the
-    -- lane's own announcement repaints them from then on, so the ONE moment they can
-    -- be stale is the second auctioneer of a session: the surface still holds the
-    -- verdict of the last visit until that visit's successor produces an event. A
-    -- no-op on every flavor but Forever, where no scan view is mounted at all.
+    -- Bring the scan section current at every visit: the second auctioneer of a session
+    -- would otherwise show the last visit's verdict. A no-op where no scan view is
+    -- mounted.
     UI.ScanSurfaceRefresh()
     return mode ~= nil
 end
@@ -3534,15 +2912,9 @@ function BBB:OnBankDockClosed()
     return hostGone(dock)
 end
 
--- Called once from Core:OnEnable, on every flavor.
---
--- ONE SIDE EFFECT IS WORTH STATING, because Collectors.lua treats listener counts as
--- a maintained fact: this file ships in every TOC and joins the
--- AUCTION_HOUSE_SHOW fan-out at priority 40 on every one of them, behind the post
--- lane. On Retail, where no scanner loads, whichever lane registers first creates
--- that list and so seeds `OnAuctionHouseModernCue` there; the cue is behaviourally
--- inert (it returns early where `IsAuctionHouseScannable` is absent, and Scanner.lua
--- does not load on that client), and the suite pins the list's order explicitly.
+-- Called once from Core:OnEnable, on every flavor. It joins the AUCTION_HOUSE_SHOW
+-- fan-out at priority 40 everywhere; on Retail the first lane to register seeds the
+-- (inert there) `OnAuctionHouseModernCue`, and the suite pins the list's order.
 function BBB:InitAHDock()
     local dock = UI.AHDock()
     if dock == nil then return false end

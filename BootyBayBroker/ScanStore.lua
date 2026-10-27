@@ -1,0 +1,1080 @@
+-- ScanStore.lua — the scan export store every scan lane writes through: the row
+-- containers and their readers, the packed writer and its digest, StoreExport and its
+-- retention (PruneExports, the Hardcore retraction), the record-writer seam
+-- (BBB.ScanRecords, ReplicateScan.lua's only route to disk) and the verdict of the sweep
+-- that just ended. Loaded ahead of ScanPrices.lua, Scanner.lua and ReplicateScan.lua.
+-- Invariant: the export is a plain Lua table the desktop parses without a VM
+-- (savedvars.rs).
+
+local _, BBB = ...
+
+-- Defence in depth, as Scanner.lua: never on Retail, and only on a positive reading
+-- (INTERFACE known), since Forever can report MAINLINE and its lane writes through here.
+if BBB.IS_RETAIL and BBB.INTERFACE then return end
+
+-- What ScanStore.lua, ScanPrices.lua and Scanner.lua share, filled in by each in load
+-- order; Scanner.lua takes it off BBB at load. Not an API: no other file names it.
+local shared = {}
+BBB._scanShared = shared
+
+local floor = math.floor
+
+-- Client row budget, from what the SavedVariables file can hold: WoW loads the account
+-- file as one PUC 5.1 chunk whose constant table holds at most 262,143 distinct literals,
+-- and past it the file fails to compile and AceDB resets every export. A flat row spends
+-- a slot per distinct number, a packed chunk one slot, so StoreExport writes packed
+-- whenever the helper reads it (docs/addon-design.md decision 19). Per-sweep caps: 40,000
+-- rows on the loading clients, 120,000 on Forever; the aggregate is four packed sweeps
+-- there and three on Forever (the desktop reads the file under one 64 MiB parse budget).
+-- defaultScanMaxRows() answers the per-sweep cap, defaultScanMaxRows(true) the aggregate.
+local defaultScanMaxRows
+do
+    local SCAN_LOADING_MAX_ROWS = 40000
+    local SCAN_FOREVER_MAX_ROWS = 120000
+    -- Whole packed sweeps the aggregate holds by default.
+    local SCAN_LOADING_AGGREGATE_SWEEPS = 4
+    local SCAN_FOREVER_AGGREGATE_SWEEPS = 3
+    defaultScanMaxRows = function(aggregate)
+        local forever = BBB:GetGameVersion() == "forever"
+        local rows = forever and SCAN_FOREVER_MAX_ROWS or SCAN_LOADING_MAX_ROWS
+        if not aggregate then return rows end
+        return rows * (forever and SCAN_FOREVER_AGGREGATE_SWEEPS or SCAN_LOADING_AGGREGATE_SWEEPS)
+    end
+end
+-- What one flat (or nested) row costs the aggregate, in packed rows (the byte ratio):
+-- four loading-client sweeps weigh one flat sweep.
+local EXPORT_FLAT_ROW_WEIGHT = 4
+-- An unresolved interface is not an Era answer: publish the defaults only for a known
+-- client; readers resolve them after identity settles. The aggregate is a weight in
+-- packed rows, so an override of 40,000 holds 10,000 flat rows.
+if BBB.INTERFACE then
+    BBB.SCAN_MAX_ROWS = BBB.SCAN_MAX_ROWS or defaultScanMaxRows()
+    BBB.SCAN_EXPORT_MAX_TOTAL_ROWS = BBB.SCAN_EXPORT_MAX_TOTAL_ROWS or defaultScanMaxRows(true)
+end
+
+-- How long a strictly larger prior export for the same key is protected from a smaller
+-- give-up fragment; age-bounded so a shrinking market still gets through.
+BBB.SCAN_KEEP_BETTER_SECONDS = BBB.SCAN_KEEP_BETTER_SECONDS or 6 * 60 * 60
+-- The same protection when only a taken frame withheld the walk: on a mass-posted realm
+-- it fires every sweep, so the full window would pin the export for hours.
+BBB.SCAN_TAKEN_FRAME_KEEP_BETTER_SECONDS = BBB.SCAN_TAKEN_FRAME_KEEP_BETTER_SECONDS
+    or 30 * 60
+-- The ingest service's partial-grant floor, mirrored: a fragment of at least this many
+-- listings earns the Classic price window, so the keep-better guard does not hold it back
+-- where a window can be earned (see StoreExport). Zero or less: none earns one.
+BBB.SCAN_PARTIAL_GRANT_MIN_ROWS = BBB.SCAN_PARTIAL_GRANT_MIN_ROWS or 500
+-- How much of SCAN_PRICE_WINDOW_SECONDS a whole-market export must have left before a
+-- window-earning fragment may replace it (see StoreExport). Overridable for tests.
+BBB.SCAN_WINDOW_RENEWAL_MARGIN_SECONDS = BBB.SCAN_WINDOW_RENEWAL_MARGIN_SECONDS or 60 * 60
+
+-- The verdict of the sweep that just ended, or nil; session-scoped and never persisted.
+-- Shape: see GetLastScanOutcome.
+local lastOutcome = nil
+-- The crawl writes and reads its verdicts through these; the record stays this file's.
+function shared.setLastOutcome(record) lastOutcome = record end
+function shared.getLastOutcome() return lastOutcome end
+
+-- Clamp timeLeft into the protocol's 1..4 band; anything unexpected maps to 1 rather than
+-- a 0 the ingest service rejects.
+local function clampTimeLeft(v)
+    v = tonumber(v) or 1
+    if v < 1 then return 1 elseif v > 4 then return 4 else return v end
+end
+
+-- Every SCAN_* tunable is read through BBB.StoredBound (unreadable falls back to the
+-- shipped default) or BBB.StoredBudget (a consumable count: unreadable is 0), since
+-- AppData.lua runs last and any addon can assign into BBB. Prefixed `scan`: the crawl's
+-- processScanWork holds a local `maxRows` (the per-turn row budget).
+local function scanMaxRows()
+    return BBB.StoredBound(BBB.SCAN_MAX_ROWS, defaultScanMaxRows())
+end
+
+-- The widest window this source honours, whatever the tunable says: it follows
+-- BBB.PriceWindowMaxSeconds() down and never exceeds seven days (the delivered horizon's
+-- clock-skew allowance does not apply to a local sweep). Scoped in a block.
+local scanPriceWindowMax
+do
+    local SCAN_PRICE_WINDOW_MAX = 7 * 24 * 60 * 60
+
+    scanPriceWindowMax = function()
+        local v = BBB.PriceWindowMaxSeconds and BBB.PriceWindowMaxSeconds()
+        if type(v) ~= "number" or v ~= v then return SCAN_PRICE_WINDOW_MAX end
+        if v > SCAN_PRICE_WINDOW_MAX then return SCAN_PRICE_WINDOW_MAX end
+        return v
+    end
+end
+
+-- ── Export-stored listeners: the screen export's own seam ──
+--
+-- (key, envelope) after each upload-store write, (nil) on withdrawal: the snapshot seam
+-- installs only when a sweep priced something.
+local exportStoredListeners = {}
+function BBB:RegisterExportStoredListener(fn)
+    if type(fn) ~= "function" then return false end
+    exportStoredListeners[#exportStoredListeners + 1] = fn
+    return true
+end
+
+-- ── The standalone store: the player's own prices, never an upload ─────────
+--
+-- `db.global.localScanPrices`: what StoreExport writes instead of the upload export on an
+-- install without the desktop app. The helper's reader (savedvars.rs parse_global_cursor)
+-- skips this key. A summary, never rows; at most LOCAL_SCAN_KEEP markets; cleared by a
+-- revocation, and kept when a helper connects until a newer sweep supersedes it.
+local LOCAL_SCAN_STORE = "localScanPrices"
+
+-- One store of db.global by name, the exports when none is named. Raw so the caller's
+-- pcall contains a `db.global` that raises (see currentEnvelope).
+local function readExports(store)
+    return BBB.db.global[store or "exports"]
+end
+
+-- ── The scan-export row store: three shapes on read, two on write ───────────
+--
+-- Listings in banked order as [itemId, quantity, unitBuyout, minBid, timeLeft], in one
+-- of three containers (savedvars.rs reads the same three):
+--   * PACKED (svSchema 3): `auctionsPacked`, chunk strings of EXPORT_PACK_ROWS rows (five
+--     decimal integers joined by `,`, rows by `;`) beside `rowCount`, `packRows` and
+--     `rowsDigest`. Written only when the helper advertises its reader: an older helper
+--     skips a packed envelope whole.
+--   * FLAT (svSchema 2): `auctionsFlat`, N*5 integers, cell k of listing i at 5*(i-1)+k.
+--   * NESTED: `auctions`, the 5-tuples an older addon wrote; read only.
+local EXPORT_ROW_STRIDE = 5
+
+-- The compact price summary (itemId -> lowest unit buyout) the login rebuild reads instead
+-- of the rows: `priceSummary` beside flat rows, `priceSummaryPacked` beside packed. The
+-- read choke applies the bounds. A sweep's own map is the summary when handed, copied
+-- (a resume keeps writing it); a replicate cut by the row cap also prices past the cap.
+local function buildPriceSummary(rows, map)
+    local best = {}
+    if type(map) == "table" then
+        for id, unit in pairs(map) do
+            if type(id) == "number" and type(unit) == "number" and id > 0 and unit > 0 then
+                best[id] = unit
+            end
+        end
+        return best
+    end
+    if type(rows) ~= "table" then return best end
+    for i = 1, #rows do
+        local row = rows[i]
+        if type(row) == "table" then
+            local id, unit = row[1], row[3]
+            if type(id) == "number" and type(unit) == "number"
+                and id > 0 and unit > 0
+            then
+                local cur = best[id]
+                if cur == nil or unit < cur then best[id] = unit end
+            end
+        end
+    end
+    return best
+end
+
+-- Flatten the nested rows into the stored flat array. A missing or non-numeric cell is
+-- written 0: a hole would desync the stride.
+local function flattenExportRows(rows)
+    local flat = {}
+    if type(rows) ~= "table" then return flat end
+    local n = 0
+    for i = 1, #rows do
+        local row = rows[i]
+        if type(row) == "table" then
+            for k = 1, EXPORT_ROW_STRIDE do
+                local cell = row[k]
+                flat[n + k] = (type(cell) == "number" and cell) or 0
+            end
+        else
+            for k = 1, EXPORT_ROW_STRIDE do flat[n + k] = 0 end
+        end
+        n = n + EXPORT_ROW_STRIDE
+    end
+    return flat
+end
+
+-- ── The packed writer ───────────────────────────────────────────────────────
+--
+-- Block-local sizes, never on BBB (AppData.lua could raise them): EXPORT_PACK_ROWS rows a
+-- chunk (it caps what one corrupt chunk costs) and EXPORT_PACK_PAIRS pairs a summary
+-- chunk. Cells are exact decimal integers: `%d` only when all five fit 32 bits (PUC 5.1's
+-- `%d` casts through a 32-bit long on Windows), else `%.0f`; never tostring (%.14g). A
+-- non-number, NaN or negative cell is 0 and a fraction is floored.
+-- `rowsDigest` (rule d1, docs/superpowers/specs/2026-09-25-scan-tamper-detection.md) is a
+-- dual-modulus fold of the chunks and identity header the helper recomputes: a tamper
+-- tripwire, not a signature. Both halves stay below 2^31, exact on PUC 5.1.
+local exportPackingOpen, newExportPacker, packExportEnvelope, packSummaryPairs
+do
+    local EXPORT_PACK_ROWS = 1000
+    local EXPORT_PACK_PAIRS = 2000
+    local format, concat, byte = string.format, table.concat, string.byte
+    local valueType = type
+    local ROW_FORMAT = "%.0f,%.0f,%.0f,%.0f,%.0f"
+    local INTEGER_ROW_FORMAT = "%d,%d,%d,%d,%d"
+    local PAIR_FORMAT = "%.0f:%.0f"
+
+    local function cell(v)
+        if valueType(v) ~= "number" or v ~= v or v <= 0 then return 0 end
+        return floor(v)
+    end
+
+    -- Fold every byte of `text` into rule d1's state, eight bytes a string.byte call.
+    local function foldBytes(h1, h2, text)
+        local length = #text
+        local i = 1
+        while i + 7 <= length do
+            local a, b, c, d, e, f, g, h = byte(text, i, i + 7)
+            h1 = (h1 * 31 + a) % 2147483647; h2 = (h2 * 131 + a) % 2147483629
+            h1 = (h1 * 31 + b) % 2147483647; h2 = (h2 * 131 + b) % 2147483629
+            h1 = (h1 * 31 + c) % 2147483647; h2 = (h2 * 131 + c) % 2147483629
+            h1 = (h1 * 31 + d) % 2147483647; h2 = (h2 * 131 + d) % 2147483629
+            h1 = (h1 * 31 + e) % 2147483647; h2 = (h2 * 131 + e) % 2147483629
+            h1 = (h1 * 31 + f) % 2147483647; h2 = (h2 * 131 + f) % 2147483629
+            h1 = (h1 * 31 + g) % 2147483647; h2 = (h2 * 131 + g) % 2147483629
+            h1 = (h1 * 31 + h) % 2147483647; h2 = (h2 * 131 + h) % 2147483629
+            i = i + 8
+        end
+        while i <= length do
+            local value = byte(text, i)
+            h1 = (h1 * 31 + value) % 2147483647
+            h2 = (h2 * 131 + value) % 2147483629
+            i = i + 1
+        end
+        return h1, h2
+    end
+
+    -- The header rule d1 folds after the chunks: strings as themselves or "", numbers
+    -- `%.0f`, `complete` as "1" or "0".
+    local function headerText(envelope)
+        local function text(v) return type(v) == "string" and v or "" end
+        local function number(v) return type(v) == "number" and format("%.0f", v) or "" end
+        return "|" .. text(envelope.region) .. "|" .. text(envelope.realm)
+            .. "|" .. text(envelope.faction) .. "|" .. text(envelope.gameVersion)
+            .. "|" .. text(envelope.scanType) .. "|" .. number(envelope.scannedAt)
+            .. "|" .. (envelope.complete and "1" or "0") .. "|" .. number(envelope.rowCount)
+    end
+
+    -- The gate: does this install's helper read the packed shape? Constant within a
+    -- session (AppData.lua is sourced at load); a build missing either half writes flat.
+    exportPackingOpen = function()
+        local packedSchema = BBB.SCAN_SV_SCHEMA_PACKED
+        if type(packedSchema) ~= "number" or type(BBB.HelperMaxSvSchema) ~= "function" then
+            return false
+        end
+        return BBB:HelperMaxSvSchema() >= packedSchema
+    end
+
+    -- A packer formats each row as banked and closes a chunk every EXPORT_PACK_ROWS rows,
+    -- folding it into rule d1 as it closes (`;` between chunks). One sweep's; `finish` is
+    -- idempotent.
+    newExportPacker = function()
+        local chunks, pending, n, count = {}, {}, 0, 0
+        local h1, h2 = 0, 0
+        local packer = {}
+        local function close()
+            local chunk = concat(pending, ";", 1, n)
+            if #chunks > 0 then
+                h1 = (h1 * 31 + 59) % 2147483647
+                h2 = (h2 * 131 + 59) % 2147483629
+            end
+            h1, h2 = foldBytes(h1, h2, chunk)
+            chunks[#chunks + 1] = chunk
+            n = 0
+        end
+        function packer:add(itemId, quantity, unitBuyout, minBid, timeLeft)
+            itemId, quantity, unitBuyout, minBid, timeLeft = cell(itemId), cell(quantity),
+                cell(unitBuyout), cell(minBid), cell(timeLeft)
+            local rowFormat = ROW_FORMAT
+            if itemId <= 2147483647 and quantity <= 2147483647 and unitBuyout <= 2147483647
+                and minBid <= 2147483647 and timeLeft <= 2147483647
+            then
+                rowFormat = INTEGER_ROW_FORMAT
+            end
+            n = n + 1
+            pending[n] = format(rowFormat, itemId, quantity, unitBuyout, minBid, timeLeft)
+            count = count + 1
+            if n == EXPORT_PACK_ROWS then close() end
+        end
+        function packer:count()
+            return count
+        end
+        function packer:finish()
+            if n > 0 then close() end
+            return chunks, count
+        end
+        -- Rule d1's state over the finished chunks; read it after `finish`.
+        function packer:digestState()
+            return h1, h2
+        end
+        -- The rowsDigest of an envelope holding these chunks; the state does not move.
+        function packer:digest(envelope)
+            local d1, d2 = foldBytes(h1, h2, headerText(envelope))
+            return format("d1:%.0f:%.0f", d1, d2)
+        end
+        return packer
+    end
+
+    -- The rows packed in one pass (the legacy lanes, or a packer that does not mirror
+    -- its rows); a non-table row is five zeros. Answers the finished packer.
+    local function packRows(rows)
+        local packer = newExportPacker()
+        if type(rows) == "table" then
+            for i = 1, #rows do
+                local row = rows[i]
+                if type(row) == "table" then
+                    packer:add(row[1], row[2], row[3], row[4], row[5])
+                else
+                    packer:add(0, 0, 0, 0, 0)
+                end
+            end
+        end
+        packer:finish()
+        return packer
+    end
+
+    -- The summary map as chunk strings of `id:unit` pairs, in any order; only integers
+    -- the grammar can spell are written.
+    local function packSummary(map)
+        local chunks, pending, n = {}, {}, 0
+        for id, unit in pairs(map) do
+            id, unit = floor(id), floor(unit)
+            if id >= 1 and unit >= 1 and id < 2 ^ 53 and unit < 2 ^ 53 then
+                n = n + 1
+                pending[n] = format(PAIR_FORMAT, id, unit)
+                if n == EXPORT_PACK_PAIRS then
+                    chunks[#chunks + 1] = concat(pending, ",", 1, n)
+                    n = 0
+                end
+            end
+        end
+        if n > 0 then chunks[#chunks + 1] = concat(pending, ",", 1, n) end
+        return chunks
+    end
+    -- Published to the standalone write, so its summary uses the grammar
+    -- rebuildScanPrices decodes.
+    packSummaryPairs = packSummary
+
+    -- Give `envelope` the packed shape: a lane's packer only when its count matches the
+    -- rows (the source of truth), else packed here. The digest is taken last, from the
+    -- packer whose chunks are stored.
+    packExportEnvelope = function(envelope, rows, stats)
+        local packer = stats and stats.packer
+        local chunks, count
+        if type(packer) == "table" and type(packer.finish) == "function"
+            and type(packer.digest) == "function"
+        then
+            chunks, count = packer:finish()
+        end
+        if type(chunks) ~= "table" or count ~= #rows then
+            packer = packRows(rows)
+            chunks, count = packer:finish()
+        end
+        envelope.svSchema = BBB.SCAN_SV_SCHEMA_PACKED
+        envelope.rowCount = count
+        envelope.packRows = EXPORT_PACK_ROWS
+        envelope.auctionsPacked = chunks
+        envelope.priceSummaryPacked =
+            packSummary(buildPriceSummary(rows, stats and stats.priceSummary))
+        envelope.rowsDigest = packer:digest(envelope)
+    end
+end
+
+-- ── The readers ─────────────────────────────────────────────────────────────
+--
+-- Count, listing i, and every listing in order, over all three shapes; total on every
+-- disk shape, since callers sit on paint, prune and login paths.
+local exportRowCount, exportRowTuple, exportRows
+do
+    local ceil, find, byte = math.ceil, string.find, string.byte
+    local SEMICOLON = byte(";")
+    -- The widest chunk a reader accepts. The writer cuts EXPORT_PACK_ROWS; this bounds
+    -- what a hand-edited `packRows` can make a positional read walk.
+    local PACK_ROWS_READ_MAX = 100000
+    -- Five decimal cells from `pos`, anchored, and the position after them.
+    local ROW_PATTERN = "^(%d+),(%d+),(%d+),(%d+),(%d+)()"
+
+    -- The packed geometry, or nil when it cannot be trusted (packRows an integer in
+    -- 1..PACK_ROWS_READ_MAX, rowCount an integer the chunks can hold).
+    local function packedGeometry(envelope)
+        local chunks, count, per = envelope.auctionsPacked, envelope.rowCount, envelope.packRows
+        if type(per) ~= "number" or per ~= floor(per) or per < 1 or per > PACK_ROWS_READ_MAX then
+            return nil
+        end
+        if type(count) ~= "number" or count ~= floor(count) or count < 0
+            or count > #chunks * per
+        then
+            return nil
+        end
+        return chunks, count, per
+    end
+
+    -- The packed row at `pos`: the position after it, then its five cells. A corrupt
+    -- row costs itself and the walk resumes at the next `;`.
+    local function packedRowAt(chunk, pos)
+        local _, _, a, b, c, d, e, after = find(chunk, ROW_PATTERN, pos)
+        if a and (after > #chunk or byte(chunk, after) == SEMICOLON) then
+            return after + 1, tonumber(a), tonumber(b), tonumber(c), tonumber(d), tonumber(e)
+        end
+        local stop = find(chunk, ";", pos, true)
+        return stop and stop + 1 or #chunk + 1
+    end
+
+    local function noRows() return nil end
+
+    -- Whole listings an envelope holds, or nil with no readable row array; O(1) on every
+    -- shape. An empty array answers 0, not nil.
+    exportRowCount = function(envelope)
+        if type(envelope) ~= "table" then return nil end
+        if type(envelope.auctionsPacked) == "table" then
+            local _, count = packedGeometry(envelope)
+            return count
+        end
+        local flat = envelope.auctionsFlat
+        if type(flat) == "table" then
+            return floor(#flat / EXPORT_ROW_STRIDE)
+        end
+        local nested = envelope.auctions
+        if type(nested) == "table" then
+            return #nested
+        end
+        return nil
+    end
+
+    -- Listing i as five cells, or nil when out of range or unreadable; a packed envelope
+    -- scans its chunk (O(packRows)). No shipped reader takes packed rows by position.
+    exportRowTuple = function(envelope, i)
+        if type(envelope) ~= "table" then return nil end
+        if type(envelope.auctionsPacked) == "table" then
+            local chunks, count, per = packedGeometry(envelope)
+            if not chunks or type(i) ~= "number" or i < 1 or i > count or i ~= floor(i) then
+                return nil
+            end
+            local chunkIndex = ceil(i / per)
+            local chunk = chunks[chunkIndex]
+            if type(chunk) ~= "string" then return nil end
+            local pos = 1
+            for _ = 2, i - (chunkIndex - 1) * per do
+                if pos > #chunk then return nil end
+                pos = packedRowAt(chunk, pos)
+            end
+            if pos > #chunk then return nil end
+            local _, a, b, c, d, e = packedRowAt(chunk, pos)
+            return a, b, c, d, e
+        end
+        local flat = envelope.auctionsFlat
+        if type(flat) == "table" then
+            local base = (i - 1) * EXPORT_ROW_STRIDE
+            if i < 1 or base + EXPORT_ROW_STRIDE > #flat then return nil end
+            return flat[base + 1], flat[base + 2], flat[base + 3], flat[base + 4], flat[base + 5]
+        end
+        local nested = envelope.auctions
+        if type(nested) == "table" then
+            local row = nested[i]
+            if type(row) ~= "table" then return nil end
+            return row[1], row[2], row[3], row[4], row[5]
+        end
+        return nil
+    end
+
+    -- An iterator over every readable listing in order, walking at most `limit`
+    -- positions; an unreadable row spends its position. No table is allocated per row.
+    exportRows = function(envelope, limit)
+        local count = exportRowCount(envelope)
+        if not count then return noRows end
+        if type(limit) == "number" and limit < count then count = limit end
+        if type(envelope.auctionsPacked) == "table" then
+            local chunks, _, per = packedGeometry(envelope)
+            local chunkIndex, chunk, pos, walked = 0, "", 1, 0
+            return function()
+                while walked < count do
+                    if pos > #chunk then
+                        chunkIndex = chunkIndex + 1
+                        if chunkIndex > #chunks then return nil end
+                        -- Chunk k begins at position (k-1) * packRows + 1 whatever the
+                        -- earlier chunks yielded, so the limit cannot reach past it.
+                        local starts = (chunkIndex - 1) * per
+                        if walked < starts then walked = starts end
+                        chunk = chunks[chunkIndex]
+                        if type(chunk) ~= "string" then chunk = "" end
+                        pos = 1
+                    else
+                        walked = walked + 1
+                        local nextPos, a, b, c, d, e = packedRowAt(chunk, pos)
+                        pos = nextPos
+                        if a then return a, b, c, d, e end
+                    end
+                end
+                return nil
+            end
+        end
+        local i = 0
+        return function()
+            while i < count do
+                i = i + 1
+                local a, b, c, d, e = exportRowTuple(envelope, i)
+                if a ~= nil then return a, b, c, d, e end
+            end
+            return nil
+        end
+    end
+end
+
+-- The envelope on disk for `key` in `store` (default the exports), or nil. Total: reading
+-- db.global can raise on a corrupt section, and tooltip paths reach this.
+local function currentEnvelope(key, store)
+    if type(key) ~= "string" or not BBB.db then return nil end
+    local ok, exports = pcall(readExports, store)
+    if not ok or type(exports) ~= "table" then return nil end
+    local envelope = exports[key]
+    if type(envelope) ~= "table" then return nil end
+    return envelope
+end
+
+-- The one outward signal: the scan state moved, so surfaces that did not start the sweep
+-- still hear it. One-directional and pcall'd: a listener's raise must never abort a
+-- sweep. Feature-detected at the call.
+local function notifyScanState()
+    if BBB.OnScanStateChanged then pcall(BBB.OnScanStateChanged, BBB) end
+end
+
+-- The verdict of the sweep that ended, never the live one's. Cleared where a new sweep or
+-- visit begins, never in abandonScan, which runs right after the close's finisher wrote
+-- it. A fresh table per call.
+function BBB:GetLastScanOutcome()
+    if not lastOutcome then return nil end
+    return {
+        complete  = lastOutcome.complete,   -- the wire label the finisher wrote
+        resumable = lastOutcome.resumable,  -- the ending asks for a cursor (a request)
+        parked    = lastOutcome.parked,     -- saveResumePoint actually WROTE a cursor
+        stored    = lastOutcome.stored,     -- StoreExport's first return
+        -- WHY this sweep ended badly: StoreExport's refusal enum verbatim
+        -- ("kept-better", "no-clock", "identity", "ruleset") or "sweep-failed" from a
+        -- swallowed error. A reader that matches must let an unknown value fall through.
+        reason    = lastOutcome.reason,
+        rows      = lastOutcome.rows,
+        -- Rows read in this visit; `rows` is the export carried, which a resume begins
+        -- already holding.
+        banked    = lastOutcome.banked,
+        -- Raw listings walked in this visit, against `rows` (what the export filter
+        -- kept): tells "never read" apart from "read, none usable".
+        seen      = lastOutcome.seen,
+        pages     = lastOutcome.pages,
+        manual    = lastOutcome.manual,
+    }
+end
+
+-- Both finishers report through here, so "captured but not stored" is never announced as
+-- complete. A stored result is announced on both triggers (automatic only with rows);
+-- every refusal stays manual-only. The formatters are feature-detected: a raise in a
+-- timer closure would cost the capture rather than the sentence.
+local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, manual)
+    if stored then
+        if not (manual or (count and count > 0)) then return end
+        -- Chat names the action the player still owes; the panel names a status.
+        local captured = BBB.ScanCaptureText and BBB:ScanCaptureText({
+            complete = complete and true or false,
+            stored = true,
+            rows = count,
+            uniqueCount = uniqueCount,
+        })
+        -- Only a capture is announced; an unmeasurable count answers nil.
+        if captured then BBB:Print(captured) end
+        return
+    end
+    if not manual then return end
+    -- A count nothing will measure with says nothing (as ScanOutcomeText).
+    local captured = BBB.ListingPhrase and BBB:ListingPhrase(count)
+    if not captured then return end
+    if reason == "kept-better" then
+        BBB:Print(BBB.FormatLabel("SCANMSG_KEPT_BETTER",
+            "Scan finished: %s captured, keeping the larger recent scan already saved.",
+            captured))
+    elseif reason == "ruleset" then
+        BBB:Print(BBB.FormatLabel("SCANMSG_RULESET",
+            "Scan finished: %s captured, but this character's WoW Forever ruleset could not be confirmed, so nothing was saved.",
+            captured))
+    elseif reason == "no-clock" then
+        BBB:Print(BBB.FormatLabel("SCANMSG_NO_CLOCK",
+            "Scan finished: %s captured, but the game published no server time to stamp them with.",
+            captured))
+    elseif BBB.IsStandalone and BBB:IsStandalone() then
+        -- A standalone install uploads nothing, so the sentence names no upload.
+        BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY_STANDALONE",
+            "Scan finished: %s captured, but this character's realm or faction could not be resolved, so nothing was saved.",
+            captured))
+    else
+        BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY",
+            "Scan finished: %s captured, but this character's realm or faction could not be resolved for upload.",
+            captured))
+    end
+end
+
+-- The scan-fresh price source (ScanPrices.lua) loads after this file and registers its
+-- half of the shared seam; these reach it at call time.
+local function adoptScanPrices(holder, stored)
+    return shared.adoptScanPrices(holder, stored)
+end
+local function notifyScanSnapshotChanged(key, envelope)
+    return shared.notifyScanSnapshotChanged(key, envelope)
+end
+local function closeScanPricesFor(key)
+    return shared.closeScanPricesFor(key)
+end
+
+-- Every envelope StoreExport wrote this session, by identity: none has reached disk yet.
+-- Weak-valued, so it keeps nothing alive.
+local sessionWrites = setmetatable({}, { __mode = "v" })
+
+-- Withdraw this session's exports under a normal WoW Forever key once the client reports
+-- Hardcore (ForeverRulesetHardcore): they banked Hardcore listings under the normal
+-- market's canonical feed. Removed, not restored (none reached disk); Hardcore keys stay.
+-- The standalone store too, so normal tooltips are not priced from Hardcore listings.
+local function retractSessionExports(self)
+    local g = self.db and self.db.global
+    local exports = type(g) == "table" and g.exports or nil
+    if type(exports) ~= "table" then exports = nil end
+    local held = type(g) == "table" and g[LOCAL_SCAN_STORE] or nil
+    if type(held) ~= "table" then held = nil end
+    if not exports and not held then return end
+    -- A saved visit record naming a withdrawn key ends as a "ruleset" visit.
+    local scanner = type(g.scanner) == "table" and g.scanner or nil
+    local lastVisit = scanner and type(scanner.lastVisit) == "table" and scanner.lastVisit
+        or nil
+    local withdrawn = false
+    for key, envelope in pairs(sessionWrites) do
+        local store = (exports and rawequal(exports[key], envelope) and exports)
+            or (held and rawequal(held[key], envelope) and held) or nil
+        if type(key) == "string" and not key:find("^HC%-") and store then
+            store[key] = nil
+            sessionWrites[key] = nil
+            closeScanPricesFor(key)
+            if lastVisit and lastVisit.key == key then lastVisit.stopReason = "ruleset" end
+            withdrawn = true
+        end
+    end
+    if withdrawn then
+        notifyScanSnapshotChanged(nil)
+        for i = 1, #exportStoredListeners do pcall(exportStoredListeners[i], nil) end
+    end
+    if withdrawn and lastOutcome and lastOutcome.stored then
+        lastOutcome.stored = false
+        lastOutcome.reason = "ruleset"
+        notifyScanState()
+    end
+end
+
+function BBB:RetractRulesetExports()
+    if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
+        return
+    end
+    retractSessionExports(self)
+end
+
+-- Evict whole scan envelopes until the retained weight fits the budget, never the
+-- just-written key. A packed row weighs 1, a flat row EXPORT_FLAT_ROW_WEIGHT. Order: the
+-- shape this session's helper reads least, then flushed before unflushed, then oldest.
+-- The last eviction is recorded (GetLastScanEviction). Stamps go through NormalizeStamp:
+-- a NaN in a table.sort comparator is no ordering and can raise.
+function BBB:PruneExports(keepKey)
+    local exports = self.db and self.db.global and self.db.global.exports
+    if type(exports) ~= "table" then return end
+
+    local candidates = {}
+    local total = 0
+    local keepWeight = 0
+    for key, envelope in pairs(exports) do
+        -- Any shape through the shared accessor; nil folds to 0.
+        local rows = exportRowCount(envelope) or 0
+        local flat = not (type(envelope) == "table" and type(envelope.auctionsPacked) == "table")
+        local weight = flat and rows * EXPORT_FLAT_ROW_WEIGHT or rows
+        total = total + weight
+        if key == keepKey then
+            keepWeight = weight
+        else
+            candidates[#candidates + 1] = {
+                key = key,
+                rows = rows,
+                weight = weight,
+                flat = flat,
+                scannedAt = BBB.NormalizeStamp(envelope, "scannedAt"),
+                unflushed = rawequal(sessionWrites[key], envelope),
+            }
+        end
+    end
+
+    -- The shipped budget when the tunable is unreadable, never 0, which would evict every
+    -- realm; never below the kept sweep's own weight.
+    local budget = math.max(BBB.StoredBound(BBB.SCAN_EXPORT_MAX_TOTAL_ROWS,
+        defaultScanMaxRows(true)), keepWeight)
+    if total <= budget then return end
+
+    local readsPacked = exportPackingOpen()
+    table.sort(candidates, function(a, b)
+        if a.flat ~= b.flat then return a.flat == readsPacked end
+        if a.unflushed ~= b.unflushed then return not a.unflushed end
+        if a.scannedAt == b.scannedAt then
+            return tostring(a.key) < tostring(b.key)
+        end
+        return a.scannedAt < b.scannedAt
+    end)
+    local last, count, evictedRows = nil, 0, 0
+    for _, candidate in ipairs(candidates) do
+        if total <= budget then break end
+        exports[candidate.key] = nil
+        total = total - candidate.weight
+        last, count, evictedRows = candidate, count + 1, evictedRows + candidate.rows
+    end
+    local scanner = last and BBB.GlobalTable and BBB:GlobalTable("scanner")
+    if type(scanner) == "table" then
+        scanner.lastEviction = {
+            key = last.key,
+            rows = last.rows,
+            scannedAt = last.scannedAt,
+            evictedAt = BBB:ServerNow(),
+            count = count,
+            totalRows = evictedRows,
+        }
+    end
+end
+
+-- The last eviction PruneExports recorded, as a fresh copy (a surface must not rewrite the
+-- only trace a lost sweep leaves), or nil.
+function BBB:GetLastScanEviction()
+    local global = self.db and self.db.global
+    if type(global) ~= "table" then return nil end
+    local scanner = global.scanner
+    local record = type(scanner) == "table" and scanner.lastEviction or nil
+    if type(record) ~= "table" then return nil end
+    return {
+        key = record.key,
+        rows = record.rows,
+        scannedAt = record.scannedAt,
+        evictedAt = record.evictedAt,
+        count = record.count,
+        totalRows = record.totalRows,
+    }
+end
+
+-- The stored reading of this realm key and whether it is the standalone summary: the
+-- newer of the two stores by rebuildScanPrices' rule, so the status line names what
+-- prices the tooltips. A table beats a scalar. Keyed by StoreExport's identity.
+local function lastScanEnvelope(self)
+    local g = self.db and self.db.global
+    if type(g) ~= "table" then return nil end
+    local region = BBB:GetUploadRegionKey()
+    if not region or not BBB:GetUploadRealmName() then return nil end
+    local key = region .. "/" .. BBB:GetRealmKey()
+    local exports, held = g.exports, g[LOCAL_SCAN_STORE]
+    local e = type(exports) == "table" and exports[key] or nil
+    local h = type(held) == "table" and held[key] or nil
+    if type(h) == "table" and (type(e) ~= "table"
+        or BBB.NormalizeStamp(h, "scannedAt") > BBB.NormalizeStamp(e, "scannedAt")) then
+        return h, true
+    end
+    if e ~= nil then return e, false end
+    return h, h ~= nil
+end
+
+-- Server epoch of the last stored scan for this realm key, or nil.
+function BBB:GetLastScanAt()
+    local e = lastScanEnvelope(self)
+    if e == nil then return nil end
+    -- A scalar off disk would raise in the unwrapped /bbb status handler: answer false,
+    -- which renders "unknown", never "never".
+    if type(e) ~= "table" then return false end
+    return e.scannedAt
+end
+
+-- How many listings the stored export for this realm key holds, or nil: GetLastScanAt's
+-- twin, off the same envelope. A count, never the array, O(1) on every shape and
+-- read-only (a paint pass reaches it).
+function BBB:GetLastScanRows()
+    local e, standalone = lastScanEnvelope(self)
+    if type(e) ~= "table" then return nil end
+    -- A standalone envelope holds only its banked count, read as every count off disk.
+    if standalone then
+        local count = e.rowCount
+        if type(count) == "number" and count >= 0 and count < 2 ^ 53
+            and count == math.floor(count) then
+            return count
+        end
+        return nil
+    end
+    -- A missing or scalar row array answers nil, an empty one 0.
+    return exportRowCount(e)
+end
+
+-- Write a protocol-shaped export keyed by data key; a re-scan replaces the prior export
+-- unless a fragment would replace a larger, still-fresh one. Returns stored, plus the
+-- refusal ("identity", "ruleset", "no-clock", "kept-better"). `stats.complete` is the
+-- wire label, `stats.walked` retention-only (never written); a proven hole clears both.
+-- `stats.takenFrameOnly` selects the shorter keep-better window. `stats.scanType` and
+-- `stats.startedAt` are the producer's own: the mechanism and the capture-window start.
+function BBB:StoreExport(rows, region, stats)
+    region = region or BBB:GetUploadRegionKey()
+    if not region then return false, "identity" end
+    -- Re-read the Forever ruleset at the write: a visit that opened under one ruleset and
+    -- settles under another must not bank under the first key (ConfirmRulesetKey).
+    if type(BBB.ConfirmRulesetKey) == "function" and not BBB:ConfirmRulesetKey(region) then
+        return false, "ruleset"
+    end
+    -- Fail closed on identity: the realm is part of the export key and an uploaded field.
+    local realm = BBB:GetUploadRealmName()
+    if not realm then return false, "identity" end
+    -- The wire enum is {Alliance, Horde}; the desktop drops a Neutral envelope, which would
+    -- only spend retention budget here.
+    local faction = BBB:GetFactionKey()
+    if faction ~= "Alliance" and faction ~= "Horde" then return false, "identity" end
+    -- A standalone install writes to the local store the helper never reads, decided at
+    -- the write: the line between an uploadable reading and one the helper never sees.
+    local standalone = BBB:IsStandalone()
+    local exports = self:GlobalTable(standalone and LOCAL_SCAN_STORE or "exports")
+    if not exports then return false, "identity" end
+    local key = region .. "/" .. BBB:GetRealmKey()
+    local now = BBB:ServerNow()
+    -- Fail closed on the clock: the desktop rejects an envelope without scannedAt, and the
+    -- write would still evict the prior export and skip the keep-better guard.
+    if not now then return false, "no-clock" end
+    local prior = exports[key]
+    local packed = exportPackingOpen()
+    -- The incumbent may be packed, flat or legacy nested; exportRowCount counts all three.
+    local priorRows = exportRowCount(prior) or 0
+    -- A packed incumbent protects nothing under a helper that cannot read it, so the
+    -- fragment that helper can upload replaces it.
+    if not packed and type(prior) == "table" and type(prior.auctionsPacked) == "table" then
+        priorRows = 0
+    end
+    -- A standalone incumbent carries only its stamped rowCount, read as a whole,
+    -- non-negative, finite number or 0.
+    if standalone then
+        local count = type(prior) == "table" and prior.rowCount or nil
+        priorRows = (type(count) == "number" and count >= 0 and count < 2 ^ 53
+            and count == math.floor(count)) and count or 0
+    end
+    -- Only fragments are held back: a sweep that walked the listing always replaces. A
+    -- caller that declares neither signal is treated as cut short.
+    local complete = stats and stats.complete or false
+    -- `complete` implies the walk (the getAll lane declares no `walked`).
+    local walked = complete or (stats and stats.walked or false)
+    -- A taken frame (inferred, and standing on a mass-posted realm) gets a shorter window;
+    -- an unreadable tunable must not switch the guard off.
+    local keepBetter = BBB.StoredBound(BBB.SCAN_KEEP_BETTER_SECONDS, 6 * 60 * 60)
+    if stats and stats.takenFrameOnly then
+        keepBetter = BBB.StoredBound(BBB.SCAN_TAKEN_FRAME_KEEP_BETTER_SECONDS, keepBetter)
+    end
+    -- The incumbent's stamp goes through NormalizeStamp, so a corrupt stamp sorts oldest.
+    -- A fragment of at least SCAN_PARTIAL_GRANT_MIN_ROWS rows earns the Classic price
+    -- window and is not held back, only where a window can be earned: never on Forever,
+    -- and only where the market lane is armed (re-asked here so the exemption cannot widen).
+    local grantFloor = BBB.StoredBound(BBB.SCAN_PARTIAL_GRANT_MIN_ROWS, 500)
+    local earnsWindow = grantFloor > 0 and #rows >= grantFloor
+        and BBB:GetGameVersion() ~= "forever"
+        and BBB:ScanCollectionAllowed(region)
+    -- Nor over a whole-market incumbent until it nears the scan-fresh window's end
+    -- (SCAN_WINDOW_RENEWAL_MARGIN_SECONDS); whole means the label or seen >= listingsTotal.
+    if earnsWindow and type(prior) == "table" then
+        local priorSeen, priorTotal = tonumber(prior.seen), tonumber(prior.listingsTotal)
+        local priorWhole = prior.complete == true
+            or (priorTotal ~= nil and priorTotal > 0 and priorSeen ~= nil
+                and priorSeen >= priorTotal)
+        if priorWhole then
+            local window = BBB.StoredBound(BBB.SCAN_PRICE_WINDOW_SECONDS, 3 * 60 * 60)
+            local ceiling = scanPriceWindowMax()
+            if window > ceiling then window = ceiling end
+            local margin = math.max(0,
+                BBB.StoredBound(BBB.SCAN_WINDOW_RENEWAL_MARGIN_SECONDS, 60 * 60))
+            earnsWindow = BBB.NormalizeStamp(prior, "scannedAt") <= now - (window - margin)
+        end
+    end
+    if not walked and not earnsWindow and priorRows > #rows and now
+        and BBB.NormalizeStamp(prior, "scannedAt") > now - keepBetter
+    then
+        -- Past the window even a fragment beats a stale export.
+        return false, "kept-better"
+    end
+    -- The standalone write: only what the scan-fresh source and status surfaces read,
+    -- bounded to LOCAL_SCAN_KEEP markets, oldest out first, never the key just written.
+    if standalone then
+        local envelope = {
+            region = region,
+            realm = realm,
+            faction = faction,
+            gameVersion = BBB:GetGameVersion(),
+            addonVersion = BBB.version,
+            scannedAt = now,
+            complete = complete,
+            rowCount = #rows,
+            priceSummaryPacked = packSummaryPairs(
+                buildPriceSummary(rows, stats and stats.priceSummary)),
+        }
+        exports[key] = envelope
+        sessionWrites[key] = envelope
+        local LOCAL_SCAN_KEEP = 4
+        local held = {}
+        for heldKey, heldEnvelope in pairs(exports) do
+            if heldKey ~= key then
+                held[#held + 1] = {
+                    key = heldKey, scannedAt = BBB.NormalizeStamp(heldEnvelope, "scannedAt"),
+                }
+            end
+        end
+        if #held >= LOCAL_SCAN_KEEP then
+            table.sort(held, function(a, b)
+                if a.scannedAt == b.scannedAt then return tostring(a.key) < tostring(b.key) end
+                return a.scannedAt < b.scannedAt
+            end)
+            for i = 1, #held - (LOCAL_SCAN_KEEP - 1) do exports[held[i].key] = nil end
+        end
+        return true
+    end
+    -- Packed when this install's helper advertised the parser, flat otherwise. The flat
+    -- envelope keeps the exact field set every helper since svSchema 2 reads.
+    local envelope = {
+        region = region,
+        realm = realm,
+        faction = faction,
+        gameVersion = BBB:GetGameVersion(),
+        addonVersion = BBB.version,
+        collectionGeneration = BBB:CollectionGeneration(),
+        -- On-disk shape version: the desktop's row parsers are exact-length. A packed
+        -- envelope is restamped BBB.SCAN_SV_SCHEMA_PACKED by packExportEnvelope.
+        svSchema = BBB.SV_SCHEMA,
+        -- The wire enum; a caller that names none writes a whole-market download.
+        scanType = stats and stats.scanType or "getAll",
+        -- Server epoch, always positive (the clock guard above).
+        scannedAt = now,
+        -- Optional capture-window start for the desktop's consent bound.
+        scanStartedAt = stats and stats.startedAt or nil,
+        -- Local-only: pages actually read and the client's advertised listing total.
+        pagesSeen = stats and stats.pagesSeen or nil,
+        listingsTotal = stats and stats.listingsTotal or nil,
+        complete = complete,
+        -- Local-only diagnostics: `stopReason` (finishPagedSweep's vocabulary), `resumable`
+        -- (a request, not proof of a cursor), `seen` (raw listings, cumulative).
+        stopReason = stats and stats.stopReason or nil,
+        resumable = stats and stats.resumable or false,
+        seen = stats and stats.seen or nil,
+        -- Flat (svSchema 2) when the gate is closed, in [itemId, quantity, unitBuyout,
+        -- minBid, timeLeft] order. Absent when packed.
+        auctionsFlat = not packed and flattenExportRows(rows) or nil,
+        -- The sweep's own map where it handed one, so the rows are walked once.
+        priceSummary = not packed and buildPriceSummary(rows, stats and stats.priceSummary)
+            or nil,
+    }
+    -- The client build that read these rows: a tamper tripwire the helper checks. Each
+    -- field is written only in the shape a real client answers, else omitted.
+    local buildRead, clientVersion, clientBuild, _, clientInterface =
+        BBB.ClientCallAll(_G.GetBuildInfo)
+    if not buildRead then clientVersion, clientBuild, clientInterface = nil, nil, nil end
+    if type(clientVersion) ~= "string" or #clientVersion > 16
+        or not clientVersion:find("^%d+%.%d+%.%d+$")
+    then
+        clientVersion = nil
+    end
+    clientBuild, clientInterface = tonumber(clientBuild), tonumber(clientInterface)
+    if not (clientBuild and clientBuild >= 1 and clientBuild <= 2147483647
+        and clientBuild == math.floor(clientBuild))
+    then
+        clientBuild = nil
+    end
+    if not (clientInterface and clientInterface >= 1 and clientInterface <= 2147483647
+        and clientInterface == math.floor(clientInterface))
+    then
+        clientInterface = nil
+    end
+    envelope.clientVersion = clientVersion
+    envelope.clientBuild = clientBuild
+    envelope.clientInterface = clientInterface
+    -- Packed from the lane's own packer when it mirrors these rows, else packed here.
+    if packed then packExportEnvelope(envelope, rows, stats) end
+    exports[key] = envelope
+    -- Not on disk until the next flush, which is what the prune's order reads.
+    sessionWrites[key] = envelope
+    -- The export supersedes any standalone summary of the same market.
+    local held = self.db.global[LOCAL_SCAN_STORE]
+    if type(held) == "table" then held[key] = nil end
+    self:PruneExports(key)
+    for i = 1, #exportStoredListeners do pcall(exportStoredListeners[i], key, envelope) end
+    return true
+end
+
+-- ── THE RECORD-WRITER SEAM (ReplicateScan.lua's only route to disk) ─────────
+--
+-- A second entry to StoreExport, not a second writer: it hands the store the producer's
+-- facts, then adopts prices and reports, as every legacy finisher does.
+BBB.ScanRecords = BBB.ScanRecords or {}
+
+-- The protocol's 1..4 time-left band: both producers must clamp identically, or a 0
+-- fails the whole upload.
+BBB.ScanRecords.timeLeftBand = clampTimeLeft
+
+-- The per-edition export ceiling, through the function the legacy lanes read.
+BBB.ScanRecords.maxRows = scanMaxRows
+
+-- Whether this session writes the export packed (StoreExport's gate).
+BBB.ScanRecords.packing = exportPackingOpen
+
+-- A packer for one visit's rows, or nil when the gate is closed; `store` takes its chunks
+-- and digest instead of packing the market again.
+function BBB.ScanRecords.newPacker()
+    if not exportPackingOpen() then return nil end
+    return newExportPacker()
+end
+
+-- Store `rows` as this market's export (not `commit`: the action contract treats a
+-- shipped `commit` as a player-confirmed act). opts: region, scanType ("getAll" |
+-- "partial"), startedAt, manual (whether a refusal reaches chat), priceMap, uniqueCount,
+-- packer (used only where its count matches `rows`), stats. Returns (stored, refusal).
+function BBB.ScanRecords.store(rows, opts)
+    opts = opts or {}
+    if type(rows) ~= "table" then return false, "identity" end
+    local manual = opts.manual and true or false
+    local stats = opts.stats or {}
+    stats.scanType = opts.scanType == "partial" and "partial" or "getAll"
+    stats.startedAt = tonumber(opts.startedAt) or nil
+    -- The visit's own map and packer stand in, so the rows are walked once.
+    if stats.priceSummary == nil then stats.priceSummary = opts.priceMap end
+    if stats.packer == nil then stats.packer = opts.packer end
+    local stored, reason = BBB:StoreExport(rows, opts.region, stats)
+    -- Adopt prices only where the write landed: a refusal leaves the snapshot describing
+    -- the incumbent.
+    adoptScanPrices({ priceMap = opts.priceMap }, stored)
+    reportStoreOutcome(stats.complete and true or false, stored, reason, #rows,
+        opts.uniqueCount, manual)
+    -- The verdict GetLastScanOutcome serves, in the shape the legacy finishers write.
+    lastOutcome = {
+        complete = stats.complete and true or false,
+        resumable = stats.resumable and true or false,
+        parked = false,
+        stored = stored and true or false,
+        reason = reason,
+        rows = #rows,
+        banked = #rows,
+        seen = tonumber(stats.seen) or #rows,
+        pages = tonumber(stats.pagesSeen) or 0,
+        manual = manual,
+    }
+    notifyScanState()
+    return stored, reason
+end
+
+-- The verdict for a visit that ended with no rows (recordEmptyOutcome's replicate twin).
+-- `reason` is a refusal before the store, e.g. "ruleset".
+function BBB.ScanRecords.settleEmpty(manual, reason)
+    lastOutcome = {
+        complete = false, resumable = false, parked = false,
+        stored = false, reason = reason, rows = 0, banked = 0, seen = 0, pages = 0,
+        manual = manual and true or false,
+    }
+    notifyScanState()
+end
+
+-- This file's half of the shared seam.
+shared.LOCAL_SCAN_STORE = LOCAL_SCAN_STORE
+shared.scanMaxRows = scanMaxRows
+shared.scanPriceWindowMax = scanPriceWindowMax
+shared.clampTimeLeft = clampTimeLeft
+shared.currentEnvelope = currentEnvelope
+shared.exportRows = exportRows
+shared.exportStoredListeners = exportStoredListeners
+shared.notifyScanState = notifyScanState
+shared.reportStoreOutcome = reportStoreOutcome

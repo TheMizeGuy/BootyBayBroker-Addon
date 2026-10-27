@@ -1,63 +1,13 @@
--- ShoppingLists.lua — the player's own shopping lists: data and API, no frames.
---
--- THE OWNER'S DECISION (2026-09-25, "Work on there own and on the website"): the
--- shopping menu works in game on lists the player builds in game, and keeps taking
--- the website's lists when task sync is on. This file is the first half — the lists
--- themselves. UI/Shopping.lua merges them with the plan's buy tasks at its row model
--- (two sources, two rows for one item, never summed), and Crafting.lua adds a
--- queue's shortfall to a list through `ShoppingLocalAddItems`. Nothing here renders,
--- searches, buys or reads a price: a list is the player's own words about what they
--- want and what they would pay.
---
--- ACCOUNT-WIDE, like TSM's: `db.global.shopping.lists`, beside the buy lane's own
--- keys in the same `shopping` table (AHBuy.lua's progress, pending and claims). It is
--- created on the first write and never through AceDB defaults, so the logout sweep
--- cannot strip it, and it is local: the helper reads no key it does not name
--- (desktop/src-tauri/src/savedvars.rs), so a list never leaves this computer this
--- release.
---
--- THE STORE, one packed string per line so a line's money is one literal (the
--- AGGREGATE BUDGET block in Collectors.lua bills it, and a table per line would have
--- cost six slots of PUC 5.1's constant table where this costs one):
---
---   lists = {
---       v = 1,                 -- the store's shape
---       nextList = <n>,        -- the next list id
---       nextLine = <n>,        -- the next line id, account-wide and never reused
---       order = { <listId>, ... },            -- the player's order
---       byId = { [<listId>] = {
---           name = "<up to 48 bytes>", at = <created>, up = <updated>,
---           lines = { "<lineId>:<itemId>:<qty>:<cap>:<basis>:<setAt>:<bought>:<rev>", ... },
---       } },
---   }
---
--- `cap` is copper (0 for "no cap yet"), `basis` is how the player set it
--- (`manual`, `market` or `buyout`: typed, or filled from that market figure and then
--- saved; `synced`: copied from a synced list's own cap, `setAt` then being when that
--- figure was read rather than when it was copied), `setAt` when (0 with no cap),
--- `bought` how many CONFIRMED purchases this line has had (the buy lane records them;
--- a display press never does), and `rev` a counter every player edit bumps, which the
--- buy lane's arm context carries so a line edited under an armed purchase stops and
--- shows the difference.
---
--- PLAYER-AUTHORED, SO NEVER EVICTED (the program spec's budget rule). Every write past
--- a cap in Constants.lua (`SHOPPING_LOCAL_*`) is REFUSED with a sentence, never
--- truncated, and SavedVarsBudget.lua's logout ladder does not touch the store.
---
--- READ DEFENSIVELY. The store comes off disk, so every read validates it: a list
--- whose id, name or line array is not what this file writes is hidden, a line that
--- does not parse is hidden, and a line id seen twice keeps its first row. Hidden is
--- not deleted — a write elsewhere in the same list leaves the unreadable string where
--- it was, so a newer build that understands it still can.
---
--- ROW KEYS are `L<listId>.<lineId>`. A plan task uid is 26 characters of `%w`, so the
--- two can never collide at the row model; `ShoppingLocalParseKey` is the one parser.
---
--- EVERY PUBLIC CALL IS TOTAL: a raise inside answers as a refusal, never out of the
--- frame script that called it. Refusals return `nil, code, sentence` — the code for
--- the caller's logic, the sentence (resolved at CALL time) for the player.
+-- ShoppingLists.lua — the player's own shopping lists: data and API, no frames, no price
+-- reads. UI/Shopping.lua merges them with the plan's buy tasks (two sources, two rows,
+-- never summed); Crafting.lua adds a queue's shortfall through `ShoppingLocalAddItems`.
+-- Account-wide at `db.global.shopping.lists`, created on first write (never through AceDB
+-- defaults) and read by no helper. Player-authored, so never evicted: a write past a
+-- `SHOPPING_LOCAL_*` cap is refused with a sentence. Every read validates the off-disk
+-- store and hides (never deletes) what it cannot parse. Every public call is total:
+-- refusals return `nil, code, sentence`. Row keys are `L<listId>.<lineId>`.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 local STORE_VERSION = 1
 local BASES = { manual = true, market = true, buyout = true, synced = true }
@@ -93,9 +43,8 @@ local function moneyMax() return cap("LOCAL_MAX_MONEY_COPPER", 50000000000) end
 
 -- ── Refusals ────────────────────────────────────────────────────────────────
 
--- Every refusal's sentence, resolved at CALL time (Locales\enUS.lua loads after this
--- file). A literal key beside its literal fallback, which is the shape the locale
--- guards read.
+-- Every refusal's sentence, resolved at call time: a literal key beside its literal
+-- fallback, the shape the locale guards read.
 local REFUSALS = {
     store_unreadable = function()
         return BBB.LocaleLabel("SHOP_LIST_REFUSE_STORE",
@@ -239,14 +188,14 @@ local function stamp()
 end
 
 -- ── The line codec ──────────────────────────────────────────────────────────
+-- One packed string per line (one PUC 5.1 constant):
+-- "<lineId>:<itemId>:<qty>:<cap>:<basis>:<setAt>:<bought>:<rev>". `basis` is manual,
+-- market, buyout or synced; `bought` counts confirmed purchases; `rev` moves on every
+-- player edit, so an armed purchase of an edited line stops.
 
--- One integer cell. `%.0f`, NEVER `%d` (issue #484), for the reason Ledger.lua's
--- `token` gives: PUC 5.1's `%d` casts through a C `long`, 32 bits on Windows builds,
--- while a cap may run to LOCAL_MAX_MONEY_COPPER (5e10) — so a max price of 214,748g
--- or more was written as -2147483648, a cell `decodeLine` refused, and the player's
--- line vanished from their list while still holding its slot. `%.0f` spells an
--- integral double exactly up to 2^53 on every build. Zero is spelled by hand, because
--- `%.0f` writes a -0 as "-0".
+-- One integer cell, `%.0f` never `%d`: PUC 5.1's `%d` casts through a 32-bit C long on
+-- Windows and a cap may reach LOCAL_MAX_MONEY_COPPER (5e10). Zero is spelled by hand,
+-- because `%.0f` writes -0 as "-0".
 local function intCell(value)
     value = tonumber(value) or 0
     if value == 0 then return "0" end
@@ -264,10 +213,8 @@ local function decodeLine(raw)
     if type(raw) ~= "string" then return nil end
     local id, itemId, qty, capCopper, basis, setAt, bought, rev = raw:match(LINE_PATTERN)
     if not id then return nil end
-    -- A NEGATIVE cap is one only an older build wrote: its `%d` wrapped a max price of
-    -- 214,748g or more on a Windows client (`intCell` says why). The figure is gone,
-    -- but the line is the player's own, so it reads back with NO max price — nothing
-    -- arms until they set one — rather than staying hidden for good.
+    -- A negative cap was written by an older `%d` encoder; the line reads back with no
+    -- max price rather than staying hidden.
     if capCopper:sub(1, 1) == "-" then capCopper = "0" end
     id, itemId = positiveInt(id), positiveInt(itemId)
     qty = positiveInt(qty, qtyMax())
@@ -516,27 +463,14 @@ function BBB:ShoppingLocalLine(key)
     return result
 end
 
---- The row key for a list and line id, and its inverse.
-function BBB:ShoppingLocalKey(listId, lineId)
-    listId, lineId = positiveInt(listId), positiveInt(lineId)
-    if not (listId and lineId) then return nil end
-    return lineKey(listId, lineId)
-end
-
-function BBB:ShoppingLocalParseKey(key)
-    return parseKey(key)
-end
-
 --- A counter every successful write bumps, for the surface's row memo. Session-only.
 function BBB:ShoppingLocalGeneration()
     return generation
 end
 
---- Whether `copper` is a max price a line can hold: a whole amount above zero and no
---- more than the store's own ceiling (ShoppingLocalCapCeiling). Answers true, or nil,
---- the refusal word and its sentence. The editor asks BEFORE it saves, so a figure
---- the store would refuse (or would read as "no max price", which is what a 0 is to a
---- write) stays in the box with the sentence under it instead of being lost.
+--- Whether `copper` is a max price a line can hold (whole, above zero, at most
+--- ShoppingLocalCapCeiling): true, or nil, the refusal word and its sentence. The editor
+--- asks before saving, so a refused figure stays in the box.
 function BBB:ShoppingLocalCheckCap(copper)
     if positiveInt(copper, moneyMax()) == nil then return refuse("cap_invalid") end
     return true
@@ -700,13 +634,10 @@ function BBB:ShoppingLocalAddItem(listId, itemId, qty, capCopper, basis)
     end)
 end
 
---- Add several items to the list named `listName`, creating it when there is none —
---- the crafting queue's "shop for what is short". `rows` is an array of
---- `{ itemId = n, qty = n, capCopper = n?, basis = s?, capSetAt = n? }` (`capSetAt`:
---- when the cap was read, for a copied figure; nil stamps now). ALL OR NOTHING: every
---- row is validated and the bounds are checked for the whole set before anything is
---- written, so a refused add leaves the list exactly as it was. Answers the list id and
---- how many rows were added.
+--- Add several items to the list named `listName`, creating it when absent (the crafting
+--- queue's "shop for what is short"). `rows`: `{ itemId, qty, capCopper?, basis?,
+--- capSetAt? }`. All or nothing: a refused add leaves the list as it was. Answers the list
+--- id and how many rows were added.
 function BBB:ShoppingLocalAddItems(listName, rows)
     return guarded(function()
         local clean = cleanName(listName)

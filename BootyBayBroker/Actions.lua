@@ -1,101 +1,30 @@
--- Actions.lua — the action-adapter registry, and the only place an economically
--- consequential call becomes reachable.
---
--- WHAT THIS FILE IS. Nine adapter modules are written against this contract by nine
--- different stories. Each of them owns the client calls of ONE family; none of them
--- owns the rule that a commit runs once, only after a live revalidation, only from
--- a player's own click, and never from a timer. That rule lives here, once, so it
--- cannot be re-decided nine times in nine spellings — and so a family that got it
--- wrong fails a registry test rather than a player's gold.
---
--- FIVE LEVELS OF FUNCTION (spec 08 §9.2). An adapter declares eight fields and the
--- five middle ones are a ladder, each with a narrower licence than the last:
---
---   describe()        capability only — kill switch, API presence, generation.
---                     Pure client reads; anything may call it, /bbb verify included.
---   dryRun(task)      everything describe may, plus frame state, plan freshness,
---                     funds and already-delivered results. Never a server request,
---                     and it answers a CLOSED CODE, never a number.
---   prepare(task)     the full live revalidation — item, variant, quantity, unit
---                     and total price, realm, listing, funds, cap, plan freshness —
---                     returning a refusal carrying the diff when any input moved.
---   arm(prepared)     configures the secure frame's attributes and opens a bounded
---                     window. OUT OF COMBAT ONLY: the client refuses an attribute
---                     write in lockdown, so an addon that armed mid-fight would be
---                     proving a mechanism it does not have.
---   commit(prepared)  the single protected call, or the action the player's own
---                     secure click performs. Reachable from a real OnClick and
---                     from nowhere else.
---
--- WHY `arm` IS A LEVEL OF ITS OWN, and not a paragraph inside `prepare`. A
--- SecureActionButtonTemplate acts on attributes written BEFORE the player's click,
--- by insecure code. So "revalidate immediately before the commit" and "the commit
--- IS the player's secure click" cannot both hold: the revalidation would always be
--- one gesture older than the write. `arm` is where that gap is made explicit and
--- bounded — a window, a one-shot token, and a disarm on anything that could move an
--- input.
---
--- FIVE LEVELS OF STATE, which are a different ladder about the same families:
---
---   declared   the family exists and no adapter has registered — the readout prints
---              the row rather than omitting it, and the reason keeps "this client
---              does not ship it" (`not_loaded`) apart from "this run never reached
---              it" (`not_registered`), which are different facts with different next
---              moves for the player.
---   probed     describe() answered available on this (flavor, generation).
---   armed      a prepared action's attributes are configured and the window is open.
---   degraded   the client refused this family's call here, so the mechanism fell
---              back to guided-manual and that fallback is persisted.
---   disabled   a kill switch is off, or the client cannot support the family.
---
--- WHAT GATES A FAMILY, AND WHAT DOES NOT (conductor ruling B.10, against spec 08
--- §9.6's original wording). No owner-recorded evidence file gates an adapter. Each
--- family self-arms from the read-only capability probe on the client it is actually
--- running on; the write semantics a read-only probe cannot settle are verified by
--- the first player-confirmed attempt, which fails VISIBLY if the assumption was
--- wrong. `BBB.ACTION_EVIDENCE` therefore reports which KIND of evidence stands
--- behind a family here and switches nothing off: a product that waited for a docs
--- commit would ship every money-moving family switched off on release day. Ruling
--- B.6's third verdict `harness_only` was written for Wrath, the flavor with no
--- client anyone here could run; its manifest was retired on 2026-09-24 (owner: China
--- only, not supported), and the verdict stays in the closed set with no flavor that
--- produces it.
---
--- CLIENT SURFACE: this file calls `InCombatLockdown` (feature-detected, pcall'd,
--- an ABSENT one read as in-combat) and nothing else. Every other client fact comes
--- through this addon's own accessors — `BBB:AuctionGeneration`, `BBB:ServerNow`,
--- `BBB:GetGameVersion`, `BBB:UnmappedInterface`, `BBB:GlobalTable` — each of which
--- already owns its own feature detection. It registers no event, creates no frame,
--- and schedules nothing: a registry that could schedule would be a second path to
--- an action nobody clicked, which is the one thing this contract exists to forbid.
+-- Actions.lua — the action-adapter registry, the only path to an economically
+-- consequential call. Each adapter file owns one family's client calls and registers
+-- six fields: family, enabled, describe (capability only), dryRun (a closed code, never
+-- a number), arm and commit. The guarantee every family shares lives here:
+--   * the family's own *Prepare revalidates, and its surface calls ArmAction then
+--     CommitAction inside the SAME player click;
+--   * an arm is refused in combat or without a clock, mints a one-shot token, and
+--     expires ACTION_ARM_WINDOW_SECONDS (30 s) later, checked at read time;
+--   * CommitAction consumes the token before the call, so one click is one action;
+--   * nothing here registers an event, creates a frame or schedules: no timer acts.
+-- It also publishes BBB.ActionKit, the scaffold the family files share.
 
 local _, BBB = ...
 
 local label = BBB.LocaleLabel
 
--- ── The closed vocabularies (spec 08 §5.1) ──────────────────────────────────
---
--- Arrays, not sets, because the readout ITERATES them: HVR-08's acceptance is that
--- every token it prints is asserted to be a member of a declared set by walking the
--- set, and a membership table alone gives nothing to walk.
+-- ── The closed vocabularies ─────────────────────────────────────────────────
+-- Arrays, not sets, so a readout can walk them to assert every token it prints.
 
--- What a family's surface can be. A family that prepares a list and commits nothing
--- is neither "unavailable" nor "available with a dry-run verdict"; `checklist` is
--- the third answer, and `read_only` is a surface with no task kind at all.
+-- What a family's surface can be: `checklist` prepares a list and commits nothing;
+-- `read_only` has no task kind at all.
 BBB.ACTION_MODES = { "full", "checklist", "read_only" }
 
--- Why a family is or is not available. `consent_off` is deliberately NOT here: lane
--- consent governs RECORDING, not acting, and a family whose availability changed
--- with a lane would make revoking the receipts lane stop the player buying.
---
--- `not_loaded` and `not_registered` are the two halves of what one code used to
--- carry. The file's own five-levels block below has always said they are different
--- facts — "this client does not ship it" against "this run never reached it" — and
--- for as long as there was one token there was one sentence, which asserted the
--- first: a Cataclysm player read "this game version does not ship that action" about
--- five families whose files every TOC ships. They also have different next moves:
--- nothing at all against opening the surface, which is the same argument the ten arm
--- refusals make for having ten sentences.
+-- Why a family is or is not available. `consent_off` is deliberately absent: lane
+-- consent governs recording, not acting. `not_loaded` (this build does not carry the
+-- family) and `not_registered` (it does, but nothing has asked it yet) are different
+-- facts with different next moves for the player.
 BBB.ACTION_REASONS = {
     "ok", "kill_switch_off", "api_absent", "generation_mismatch", "frame_closed",
     "plan_absent", "plan_stale", "unverified_client", "not_loaded", "not_registered",
@@ -109,40 +38,33 @@ BBB.ACTION_DRY_RUN_CODES = {
     "unknown",
 }
 
+-- The state ladder: declared (no adapter yet), probed (describe answered available),
+-- armed, degraded (the client refused the call; guided manual is persisted), disabled.
 BBB.ACTION_STATES = { "declared", "probed", "armed", "degraded", "disabled" }
 
--- HOW a family's commit is performed on this client (ruling B.3).
+-- HOW a family's commit is performed on this client.
 --   insecure-call    our own ConfirmButton's OnClick carries the hardware event.
---   secure-forward   a SecureActionButtonTemplate whose attributes declare the
---                    action; the CLIENT performs it and our functions are not on
---                    the stack. The widget catalog can build one, and no family
---                    declares one: none ships the attributes it would need.
---   player-executes  guided manual: this addon identifies, values, orders and
---                    tracks; the player clicks in Blizzard's own UI.
+--   secure-forward   a SecureActionButtonTemplate whose attributes declare the action;
+--                    the client performs it. No family declares one: none ships the
+--                    attributes it would need.
+--   player-executes  guided manual: the player clicks in Blizzard's own UI.
 BBB.ACTION_MECHANISMS = { "insecure-call", "secure-forward", "player-executes" }
 
--- Why an arm or a commit was refused. Registry-local and closed: these are handed
--- to a surface, which maps them to the receipt vocabulary the wire owns. Every
--- refusal is checked against this set on the way out (see `refuse`), because a
--- token a surface cannot map renders as nothing — the player is told the click did
--- not happen without being told why, which is the one failure mode "fail visibly"
--- exists to prevent.
+-- Why an arm or a commit was refused. Closed, and checked on the way out (`refuse`):
+-- a surface renders nothing for a token it cannot map.
 BBB.ACTION_ARM_REFUSALS = {
     "not_armed", "arm_superseded", "arm_expired", "in_combat", "no_clock",
     "kill_switch_off", "not_probed", "player_executes", "arm_failed",
     "commit_failed",
 }
 
--- The verify record holds one row per registered family and is a fixed-arity table
--- charged against the SavedVariables constant budget. Fourteen families today; the
--- headroom is stated so a fifteenth does not silently truncate a readout.
+-- The verify record's row bound (one fixed-arity row per family, billed against the
+-- SavedVariables constant budget), with headroom over the declared families.
 BBB.MAX_ACTION_ADAPTER_ROWS = 16
 
--- How long an arm may stand. Short enough that a player who walked away re-enters
--- the revalidation rather than committing yesterday's numbers, long enough to read
--- a diff panel and decide. Written `X or default`, the form every sibling tunable
--- uses: a test that pins a short window keeps it, and a build that loads this file
--- twice does not put a standing arm back on the shipped thirty seconds.
+-- How long an arm may stand: long enough to read a diff and decide, short enough that a
+-- player who walked away re-runs the revalidation. `X or default`, like every tunable,
+-- so a test's pinned value survives a second load.
 BBB.ACTION_ARM_WINDOW_SECONDS = BBB.ACTION_ARM_WINDOW_SECONDS or 30
 
 local function membership(list)
@@ -151,10 +73,8 @@ local function membership(list)
     return set
 end
 
--- What a `generation` cell may say. Written as keys rather than as a quoted array
--- deliberately: `test_flavor_matrix.lua`'s X7 guard flags any LINE that pairs a
--- quoted generation with a flavor token, and a vocabulary that had to be spelled
--- around a guard is a vocabulary the next author spells differently.
+-- Keys rather than a quoted array: a source guard flags any line pairing a quoted
+-- generation with a flavor token.
 local GENERATIONS = { legacy = true, modern = true, unknown = true, ["n/a"] = true }
 
 local MODES = membership(BBB.ACTION_MODES)
@@ -163,61 +83,22 @@ local DRY_RUN_CODES = membership(BBB.ACTION_DRY_RUN_CODES)
 local MECHANISMS = membership(BBB.ACTION_MECHANISMS)
 local ARM_REFUSALS = membership(BBB.ACTION_ARM_REFUSALS)
 
-local STATE_RANK = {}
-for index, level in ipairs(BBB.ACTION_STATES) do STATE_RANK[level] = index end
-
 -- ── The declared families ───────────────────────────────────────────────────
---
--- DECLARED here, REGISTERED by the adapter files. The two are separate on purpose:
--- §9.4 requires the verify readout to print a `not_loaded` row rather than omit a
--- family, which needs a set that exists before any adapter has loaded — and a
--- registry that WAS the family set would answer "no such family" on exactly the
--- client where a file failed to load.
---
--- `kinds` is the map from the wire's task kinds to families, quoted from one
--- authority (`packages/protocol`'s `WORKFLOW_TASK_KINDS`). Two rows are not the
--- identity map and both are deliberate:
---   * `cancel_scan` routes to `cancel` — the kind names the operation the site
---     compiled, the family names the client call.
---   * `vendor` routes to TWO families. Selling is a checklist wherever the client
---     reserves the container call to secure code, and buying is a real write
---     through `BuyMerchantItem`; one family would have needed one kill switch for
---     two different risks.
---
--- `evidence` names the row in `BBB.ACTION_EVIDENCE` that reports the kind of
--- evidence behind this family. Both vendor arms share the one `vendor` row, so a
--- cell cannot open for the buy arm while the sell arm stays unverified.
---
--- `mechanism` is the DEFAULT for a family that commits, taken from the protection
--- class the capability matrix gives its call: a bare protected "Yes" (the container
--- calls, the cast) cannot be reached from our own OnClick at all, so those families
--- start guided-manual. `tryMechanism` is what the "try the button" affordance
--- attempts once, with the player's consent: the plain call, for every family.
---
--- `move` STARTS ON THE PLAIN CALL by the owner's decision of 2026-09-25 (the in-game
--- local-first overhaul, F8), with UI/Widgets.lua's MECHANISM_DEFAULTS in the same
--- commit: the container pickup is "AllowedWhenUntainted" rather than protected, and a
--- warehouse that works on its own should try the button before asking for a manual
--- drag. The degrade ladder is what makes that safe: a refusal on the player's press
--- degrades the family here, the stored record holds it, and every surface builds the
--- guided row after it. The evidence cell stays unverified until the owner's in-game
--- checks (IC26, LOG-25 W2) record the answer.
---
--- `destroy` DECLARED `secure-forward` HERE, and no longer does. The capability matrix
--- documents a SecureActionButtonTemplate route for the protected container use (the
--- `item` action, `/use`), but a rung is a promise that something can build it, and
--- nothing did: DestroyAdapter.lua publishes no attributes, the logistics surface that
--- presses destroy is barred from a secure forward (test_source_guards_logistics GREP
--- 3) and was already offering the plain call in the rung's place, and the matrix's
--- §10 destroy model — which spell, which client, whether disenchant raises a
--- confirmation — is unverified in any client. So destroy tries what the surface
--- actually attempts, like every other protected family; a stored forward from the
--- earlier rung reads as no record (see `StoredActionMechanism`).
---
--- `house` marks the three families whose call IS an auction-house call. Their
--- mechanism records are scoped by the house generation as well as the flavor (a
--- refusal on the legacy house says nothing about the modern one); every other
--- family's record is scoped by the flavor alone (see `mechanismKey`).
+-- Declared here, registered by the adapter files, so the verify readout can print a
+-- `not_loaded` row for a family whose file failed to load.
+--   kinds        the wire task kinds that route here (packages/protocol
+--                WORKFLOW_TASK_KINDS). `cancel_scan` routes to `cancel`; `vendor` to
+--                two families, a selling checklist and a buying write, so each risk
+--                has its own kill switch.
+--   evidence     the BBB.ACTION_EVIDENCE row; both vendor families share one.
+--   mechanism    the default for a committing family, from its call's protection
+--                class: `destroy` (a protected container use) starts guided; `move`
+--                starts on the plain call (the pickup is AllowedWhenUntainted), the
+--                same defaults as UI/Confirm.lua's MECHANISM_DEFAULTS.
+--   tryMechanism what the "try the button" affordance attempts: the plain call. A
+--                refusal degrades the family and the stored record holds it.
+--   house        an auction-house call: its mechanism record is also scoped by the
+--                house generation (mechanismKey).
 local FAMILIES = {
     buy = { mode = "full", kinds = { "buy" }, evidence = "buy", house = true,
             mechanism = "insecure-call", tryMechanism = "insecure-call" },
@@ -249,38 +130,16 @@ BBB.ACTION_FAMILIES = FAMILIES
 -- the set-equality test names it either way.
 BBB.ACTION_NOTE_KINDS = { "acknowledge", "manual_note", "restock_note" }
 
--- The families that render and never write, named as a list. NO READOUT READS IT:
--- `/bbb tasks adapters` (Constants.lua's `PrintWorkflowAdapters`) and `/bbb verify`
--- (Verify.lua) both iterate `BBB.ACTION_FAMILIES` above, where each of these is a
--- `mode = "read_only"` row with no task kind, so that table is what gives them a row.
--- The one reader is test_action_adapter_contract's declared-surface check
--- (`no_declared_action_family_is_unreachable_from_a_task_kind`), which holds every
--- read_only family in this list and every writing family out of it, so a new surface
--- has to be declared in both places.
---
--- What a surface's row SAYS comes from the file that carries it, which registers it
--- at load through `BBB:RegisterReadOnlySurface` below: `search` from AHSearch.lua,
--- `ledger` from UI/ViewLedger.lua, `dashboard` from UI/ViewDashboard.lua and
--- `shopping` from UI/Shopping.lua. So a client whose TOC carries the file reads the
--- surface available, and one whose TOC does not keeps `not_loaded`, which is the one
--- reason reserved for a family this build does not carry.
+-- The families that render and never write. No readout reads this list (both iterate
+-- BBB.ACTION_FAMILIES); test_action_adapter_contract holds it equal to the read_only
+-- families. Each surface's file registers its row at load through
+-- RegisterReadOnlySurface, so a TOC without the file keeps `not_loaded`.
 BBB.ACTION_READ_ONLY_SURFACES = { "search", "ledger", "dashboard", "shopping" }
 
--- The idempotent entry point each LAZILY-registering adapter publishes, by family.
---
--- Registration itself stays lazy and this table does not change that: these are the
--- published "register if you have not already" doors, each of which asks the registry
--- first, performs nothing and never raises. What the table adds is that the two
--- read-only surfaces — `/bbb verify` and `/bbb probe` — can knock on all of them
--- before describing a family, so their readout reports the families this CLIENT has
--- rather than the ones whose window the player happened to open this session. Before
--- it existed only `UI/Shopping.lua` knocked, and a fresh login's verify readout called
--- buy, move, vendor_sell and destroy `not_loaded` on a client that supports all four.
---
--- Named HERE rather than in each surface, because a second copy is a second answer to
--- "which families register lazily" and the surface holding the stale copy is the one
--- that reports a shipped family as absent. `vendor_buy` and `vendor_sell` share the
--- one entry point, exactly as they share an evidence row.
+-- The idempotent "register if you have not already" door each lazily-registering
+-- adapter publishes, by family. `/bbb verify` and `/bbb probe` knock on all of them
+-- first, so they describe the families this client has rather than the ones whose
+-- window the player opened. The vendor families share one door.
 BBB.ACTION_ENSURE_METHODS = {
     buy = "AHBuyEnsureAdapter",
     craft = "CraftEnsureAdapter",
@@ -300,38 +159,22 @@ for family, declared in pairs(FAMILIES) do
     end
 end
 
--- ── Kill switches (D-H, spec 08 §9.3) ───────────────────────────────────────
---
--- Two levels and both ship ON. The master is one flip for a support conversation;
--- the per-family table is what lets one misbehaving family be switched off on a
--- live client without taking the other thirteen with it. An adapter's own
--- `enabled()` is a third, narrower vote — a family may switch itself off for a
--- reason only it can see — and all three have to agree.
+-- ── Kill switches ───────────────────────────────────────────────────────────
+-- Both ship on. The master is one flip for a support conversation; the per-family table
+-- switches one family off without the rest; an adapter's own `enabled()` is a third
+-- vote. All three must agree.
 BBB.ACTION_ADAPTERS_ENABLED = true
 
 local FAMILY_ENABLED = {}
 for family in pairs(FAMILIES) do FAMILY_ENABLED[family] = true end
 BBB.ACTION_FAMILY_ENABLED = FAMILY_ENABLED
 
--- ── The evidence table (§9.6, ruling B.6) ───────────────────────────────────
---
--- Eight WRITE families by the four TOC flavors and WoW Forever, plus `search` on the
--- two flavors where a legacy call can raise `AUCTION_HOUSE_SCRIPT_DEPRECATED` and
--- put a modal in front of the player on every auction-house visit. `gather` is a
--- checklist and sits outside with the read-only surfaces, which is C-10's
--- reconciliation: the write families are 8, never 9.
---
--- FOREVER IS A COLUMN OF ITS OWN. It rides the `_Mainline` manifest under its own
--- game type, runs its workflow lanes live (0.31.0), and is a client an owner can
--- run and record a session on — so its cells are a statement about THAT client, not
--- Retail's. Without the column every Forever family read `unverified_client` with no
--- cell that could ever say otherwise.
---
--- Every cell ships FALSE and a cell flips in the SAME commit that lands
--- `docs/verification/in-client-evidence-<flavor>-<yyyymmdd>.md` (the checklist a
--- session runs is `in-client-<flavor>-<yyyymmdd>.md`). A `false` cell does not
--- disable anything (ruling B.10) — it reports `unverified_client`, and that is a
--- sentence in a diagnostic rather than a switch.
+-- ── The evidence table ──────────────────────────────────────────────────────
+-- The eight write families by the four TOC flavors and WoW Forever (a client of its
+-- own, not Retail's), plus `search` where a legacy call can raise the deprecation
+-- modal. Every cell ships false and flips in the commit that lands its
+-- docs/verification/in-client-evidence-<flavor>-<yyyymmdd>.md. No cell gates a family:
+-- false reports `unverified_client` in a diagnostic and switches nothing off.
 local EVIDENCE_WRITE_FAMILIES = {
     "buy", "post", "cancel", "craft", "mail", "vendor", "move", "destroy",
 }
@@ -339,18 +182,10 @@ local EVIDENCE_FLAVORS = {
     "Vanilla", "TBC", "Mists", "Mainline", "Forever",
 }
 
--- Vanilla is outside the search gate for a stated reason: no build of Blizzard's
--- `Blizzard_AuctionHouseUI_Classic.toc` read so far lets the modern house load on
--- the Era game type, so Era is the one Classic client where a legacy call cannot be
--- wrong for the realm. The other two are gated WHATEVER a given build says, because
--- that line is not a constant: the 2026-09-22 exports read `## AllowLoadGameType:
--- tbc, wrath, cata, mists` on MoP 5.5.4.69934 and `cata, mists` on Era 1.15.9.69722,
--- Anniversary 2.5.6.69795 and Titan 3.80.2.69874, and the runtime API dumps show no
--- `C_AuctionHouse` member at all on Era or Anniversary while MoP 5.5.4 runs the
--- modern house. A flavor list cannot follow a line that moves between builds, so it
--- names where a deprecation modal is POSSIBLE, and `IsUsingLegacyAuctionClient`
--- (read through `BBB:AuctionGeneration`) stays the discriminator for which house a
--- realm actually runs. Retail and WoW Forever have no legacy call to deprecate.
+-- The flavors where a legacy auction call can meet AUCTION_HOUSE_SCRIPT_DEPRECATED.
+-- Era cannot load the modern house; for TBC and MoP the line moves between builds, so
+-- both are gated whatever a given build says. Which house a realm actually runs is
+-- still BBB:AuctionGeneration's answer.
 local SEARCH_GATED_FLAVORS = { "TBC", "Mists" }
 
 local EVIDENCE = {}
@@ -366,13 +201,8 @@ do
 end
 BBB.ACTION_EVIDENCE = EVIDENCE
 
--- Which KIND of evidence a flavor can ever produce: a fact about which clients
--- exist to be run, not a property of any code. Every flavor that ships a manifest
--- has a client an owner can run, so every row is `live`. The `harness` kind, and
--- ruling B.6's `harness_only` verdict it maps to, were written for Wrath, the one
--- flavor whose client nobody here could run; its manifest was retired on 2026-09-24
--- (owner: China only, not supported), so it has no row, and neither has Cataclysm,
--- whose manifest went on 2026-09-23 (#177).
+-- Which kind of evidence a flavor can produce: every shipped flavor has a client an
+-- owner can run, so every row is `live`.
 BBB.ACTION_EVIDENCE_KIND = {
     Vanilla = "live", TBC = "live",
     Mists = "live", Mainline = "live", Forever = "live",
@@ -380,23 +210,9 @@ BBB.ACTION_EVIDENCE_KIND = {
 
 BBB.ACTION_EVIDENCE_VERDICTS = { "available", "unverified_client", "harness_only" }
 
--- The client a game-version slug belongs to. An unmapped build gets NO key rather
--- than the nearest one: a Classic client the interface map cannot place would
--- otherwise inherit Era's evidence cells, which are a statement about a client
--- nobody ran it on.
---
--- WoW Forever is a PLACED build, not an unmapped one: `GetGameVersion` answers
--- `forever` for it, and it gets its own key rather than Retail's (the two share a
--- manifest, not a client). Everything scoped by this key — the evidence cells, the
--- persisted mechanism records, the mail lane's guided mode, the search shape
--- proofs — then lands under `Forever` instead of an `unplaced` bucket.
---
--- `wrath` and `cata` are deliberately NOT here. The version map still answers them
--- for majors 3 and 4, because the wire enum keeps both slugs, but no manifest ships
--- for either: Wrath's was retired on 2026-09-24 (owner: China only, not supported)
--- and no client carries a 4.x build (#177). A slug with no evidence column takes the
--- unplaced answer rather than a key nothing reads, so a 3.x or 4.x build reports
--- `unverified_client` for every gated family.
+-- The evidence column a game-version slug belongs to. An unplaced build gets no key
+-- (never Era's cells). WoW Forever is placed and has its own column; `wrath` and `cata`
+-- ship no manifest, so they take the unplaced answer.
 local FLAVOR_KEY_BY_VERSION = {
     ["classic-era"] = "Vanilla",
     tbc = "TBC",
@@ -406,11 +222,8 @@ local FLAVOR_KEY_BY_VERSION = {
 }
 
 -- ── Session state ───────────────────────────────────────────────────────────
---
--- The registry, the state rows and the standing arm are per SESSION, not saved:
--- a registry that survived a reload would answer `available` for an adapter whose
--- file this client no longer loads, and a saved arm would let yesterday's numbers
--- be committed by today's click.
+-- Per session, never saved: a saved arm would let yesterday's numbers be committed by
+-- today's click.
 local ADAPTERS = {}
 BBB.ACTION_ADAPTERS = ADAPTERS
 
@@ -421,13 +234,12 @@ local sessionMechanisms = {}
 local armSequence = 0
 
 local REQUIRED_FIELDS = {
-    "family", "enabled", "describe", "dryRun", "prepare", "arm", "commit", "observe",
+    "family", "enabled", "describe", "dryRun", "arm", "commit",
 }
 
--- The one place the identifier is CALLED, written as a call rather than passed to
--- pcall as a value — which is deliberate, because `pcall(entry.commit, prepared)`
--- would launder the call past the source guard that keeps every other file's commit
--- behind a click. One named upvalue instead of a closure per confirmation.
+-- The one place an adapter's commit is CALLED. A call rather than
+-- `pcall(entry.commit, prepared)`, which would launder it past the source guard that
+-- keeps every other file's commit behind a click.
 local function runCommit(entry, prepared)
     return entry.commit(prepared)
 end
@@ -435,10 +247,7 @@ end
 -- ── Small helpers ───────────────────────────────────────────────────────────
 
 local function refuse(code)
-    -- Every call site below passes a literal from the set, so this fallback is
-    -- unreachable today and exists for the edit that adds a refusal and forgets the
-    -- vocabulary: an unmappable token renders as nothing on the surface, which
-    -- tells the player the click did not happen and not why.
+    -- Unreachable today: guards a refusal added without its vocabulary entry.
     if not ARM_REFUSALS[code] then
         code = "commit_failed"
     end
@@ -449,9 +258,8 @@ local function callable(value)
     return type(value) == "function"
 end
 
--- A protected call into an adapter. Returns ok plus the value, never a raise: one
--- family's broken build may not take the surface down with it, and every path here
--- is reached from a click handler the client does not wrap.
+-- A protected call into an adapter: ok plus the value, never a raise, because every
+-- path here runs from a click handler the client does not wrap.
 local function guarded(fn, ...)
     if not callable(fn) then return false, nil end
     local ok, value = pcall(fn, ...)
@@ -459,24 +267,269 @@ local function guarded(fn, ...)
     return true, value
 end
 
+-- ── The adapter kit ─────────────────────────────────────────────────────────
+-- The scaffold every family file shares, published as BBB.ActionKit so a family
+-- carries only its own revalidation and client calls. Each function takes the addon
+-- object it reads through explicitly: the auction and mail lanes pass `BBB`, the
+-- logistics and craft lanes `self`.
+local Kit = {}
+BBB.ActionKit = Kit
+
 -- The clock, or nil. An arm window with no clock has no expiry, and an arm that
 -- never expires is exactly the staleness the confirmation doctrine forbids.
-local function serverNow(self)
-    if not callable(self.ServerNow) then return nil end
-    local ok, value = pcall(self.ServerNow, self)
+function Kit.serverNow(addon)
+    if not callable(addon.ServerNow) then return nil end
+    local ok, value = pcall(addon.ServerNow, addon)
     if not ok or type(value) ~= "number" then return nil end
     return value
 end
 
--- Whether attribute configuration is legal right now. An ABSENT predicate reads as
--- IN COMBAT, which is the fail-closed half: guessing "out of combat" writes
--- attributes the client refuses, in the middle of a fight, with nothing to say so.
-local function inCombat()
-    local f = _G.InCombatLockdown
-    if not callable(f) then return true end
-    local ok, value = pcall(f)
-    if not ok then return true end
+-- The one combat probe. `policy` is what a client that cannot answer (no predicate,
+-- or one that raises) reads as. "closed": in combat, where guessing otherwise runs a
+-- call or writes attributes the client refuses mid-fight. "open": out of combat,
+-- where the client's own protection enforces and the check only words a message.
+function Kit.inCombat(policy)
+    local fn = _G.InCombatLockdown
+    if not callable(fn) then return policy ~= "open" end
+    local ok, value = pcall(fn)
+    if not ok then return policy ~= "open" end
     return value and true or false
+end
+
+-- One field of a stopped confirmation's diff.
+function Kit.field(key, was, now, kind)
+    return { key = key, was = was, now = now, kind = kind or "text" }
+end
+
+-- A family's `diffFor(reason, fields)` over its own refusal-to-diff map: the diff a
+-- stopped confirmation carries, in spec 01's closed shape. `fields` is what the panel
+-- lists; a refusal with no field-level story still names its reason.
+function Kit.diffFor(map)
+    return function(reason, fields)
+        return { reason = map[reason] or "revalidation_raised", fields = fields or {} }
+    end
+end
+
+-- The plan state, or nil where it cannot be read. A plan that is not active reads as
+-- none unless `anyStatus` asks for it whatever its status.
+function Kit.planState(addon, anyStatus)
+    if not callable(addon.WorkflowPlanState) then return nil end
+    local ok, state = pcall(addon.WorkflowPlanState, addon)
+    if not ok or type(state) ~= "table" then return nil end
+    if not anyStatus and state.status ~= "active" then return nil end
+    return state
+end
+
+-- The task record itself, for its revision and its plan-side progress.
+function Kit.taskRecord(addon, uid)
+    if not callable(addon.WorkflowTasks) then return nil end
+    local ok, tasks = pcall(addon.WorkflowTasks, addon)
+    if not ok or type(tasks) ~= "table" then return nil end
+    for i = 1, #tasks do
+        local task = tasks[i]
+        if type(task) == "table" and task.taskUid == uid then return task end
+    end
+    return nil
+end
+
+-- The plan-choke word to a logistics family's own. The choke answers in the wire's
+-- `task_blocked` vocabulary and this is where the two meet: a reason naming a fact the
+-- surface has a sentence for keeps its meaning, and everything else becomes
+-- `adapter_unsupported` rather than travelling as a token nothing renders.
+local CHOKE_REFUSALS = {
+    plan_stale = "plan_stale",
+    schema_unsupported = "schema_unsupported",
+    validation_failed = "validation_failed",
+    adapter_disabled = "adapter_disabled",
+    adapter_unsupported = "adapter_unsupported",
+    wrong_realm = "wrong_realm",
+    wrong_character = "wrong_character",
+    house_closed = "house_closed",
+    in_combat = "in_combat",
+    client_refused = "client_refused",
+    wrong_generation = "adapter_unsupported",
+}
+
+-- The task's validated `action` block, through the plan choke and nowhere else.
+-- `BBB:WorkflowActionTask` is the only reachable route to one, and the block it
+-- answers is a fresh per-call copy that has already passed every eligibility gate. A
+-- block the choke routes to another family than `family` is refused. Answers the
+-- block, nil and the family it routed to.
+function Kit.actionFor(addon, taskUid, family)
+    if not callable(addon.WorkflowActionTask) then return nil, "adapter_unsupported" end
+    local ok, action, reason, routed = pcall(addon.WorkflowActionTask, addon, taskUid)
+    if not ok then return nil, "client_refused" end
+    if action == nil then
+        return nil, CHOKE_REFUSALS[reason] or "adapter_unsupported"
+    end
+    if routed ~= family then return nil, "validation_failed" end
+    return action, nil, routed
+end
+
+-- The player's own "skip always" list, through a feature-detected accessor.
+function Kit.locallyIgnored(addon, action)
+    if not callable(addon.LogisticsIgnored) then return false end
+    local ok, ignored = pcall(addon.LogisticsIgnored, addon, action.itemKey)
+    return ok and ignored == true
+end
+
+-- One receipt through the writer, never a raise.
+function Kit.receipt(addon, event, details)
+    if not callable(addon.StoreWorkflowReceipt) then return false end
+    local ok, stored = pcall(addon.StoreWorkflowReceipt, addon, event, details)
+    return ok and stored == true
+end
+
+-- A `task_blocked` row for a task of the active plan, stamped by the plan
+-- (BBB:WorkflowReceiptStamps), or false.
+function Kit.blockedReceipt(addon, uid, revision, reasonCode)
+    if Kit.planState(addon) == nil or uid == nil then return false end
+    if not callable(addon.WorkflowReceiptStamps) then return false end
+    local details = addon:WorkflowReceiptStamps(uid, revision)
+    if details == nil then return false end
+    details.reasonCode = reasonCode
+    return Kit.receipt(addon, "task_blocked", details)
+end
+
+-- A receipt's stamps for `taskUid` as the plan holds it NOW: the wire pairs uid and
+-- revision in both directions, and a row carrying a revision the plan does not have is
+-- a row the server refuses, so the revision is the plan's own and a uid it does not
+-- carry has no stamps. A nil uid stamps a plan-level row.
+function Kit.planStamps(addon, taskUid)
+    if not callable(addon.WorkflowReceiptStamps) then return nil end
+    local stamps = addon:WorkflowReceiptStamps(taskUid)
+    if stamps == nil then return nil end
+    if taskUid ~= nil and callable(addon.WorkflowTasks) then
+        local tasksOk, tasks = pcall(addon.WorkflowTasks, addon)
+        if tasksOk and type(tasks) == "table" then
+            for _, task in ipairs(tasks) do
+                if task.taskUid == taskUid then stamps.taskRevision = task.revision break end
+            end
+        end
+        if stamps.taskRevision == nil then return nil end
+    end
+    return stamps
+end
+
+-- One receipt about `taskUid`, stamped by planStamps, with `extra`'s fields merged in.
+-- A row the bags made (`local:`) is not a plan task and writes nothing. The auction
+-- lanes pass no `family`: the writer's family key dedupes family-WIDE facts, and a
+-- per-task refusal folded into it would let one task's refusal suppress the next's.
+function Kit.taskReceipt(addon, event, taskUid, extra)
+    if not callable(addon.StoreWorkflowReceipt) then return false end
+    if type(taskUid) == "string" and taskUid:sub(1, 6) == "local:" then return false end
+    local details = Kit.planStamps(addon, taskUid)
+    if not details then return false end
+    for key, value in pairs(extra or {}) do details[key] = value end
+    local ok, stored = pcall(addon.StoreWorkflowReceipt, addon, event, details)
+    return ok and stored == true
+end
+
+-- The verdict the client gave OUR call, and only ours. The refusal events are global
+-- and carry the offending addon and function name, so time alone would attribute any
+-- other addon's refusal inside the window to this call — and a latch would then make
+-- the misattribution durable.
+function Kit.refusalVerdict(addon, token)
+    if not callable(addon.WorkflowActionRefusal) then return nil end
+    local ok, verdict = pcall(addon.WorkflowActionRefusal, addon, token)
+    if not ok or type(verdict) ~= "string" then return nil end
+    if verdict == "action_blocked" or verdict == "action_forbidden" then return verdict end
+    return nil
+end
+
+-- The pending-action token one protected call is made under, or nil.
+function Kit.armCall(addon, taskUid, call)
+    if not callable(addon.ArmWorkflowAction) then return nil end
+    local ok, token = pcall(addon.ArmWorkflowAction, addon, taskUid, call)
+    if not ok then return nil end
+    return token
+end
+
+-- The registry half of a family's refusal latch: degrade the family to guided manual.
+-- Answers whether the registry recorded it. Each family keeps its own latch and the
+-- rule that lifts it.
+function Kit.degrade(addon, family, reason)
+    if not callable(addon.DegradeActionMechanism) then return false end
+    local ok, recorded = pcall(addon.DegradeActionMechanism, addon, family, reason)
+    return ok and recorded == true
+end
+
+-- What a refused commit hands its surface: nothing performed (`countField`, the
+-- family's own count, is zero), the refusal with its diff, and whether the family is
+-- latched to guided manual.
+function Kit.commitRefusal(prepared, reason, diff, countField, guided)
+    return {
+        ok = false,
+        taskUid = prepared and prepared.taskUid or nil,
+        [countField] = 0,
+        refusal = { reason = reason, diff = diff },
+        guided = guided or nil,
+    }
+end
+
+-- A family's progress store in the per-character file (`key` names the family's own),
+-- or nil when it does not exist and `create` is false.
+function Kit.progressStore(key, create)
+    local db = rawget(_G, "BootyBayBrokerCharDB")
+    if type(db) ~= "table" then
+        if not create then return nil end
+        db = {}
+        _G.BootyBayBrokerCharDB = db
+    end
+    local store = db[key]
+    if type(store) ~= "table" then
+        if not create then return nil end
+        store = {}
+        db[key] = store
+    end
+    return store
+end
+
+-- Whether a family's settle `wait` is over, decided at read time like the plan window
+-- and the arm window: the client reported, or the wait has stood long enough (`bound`
+-- seconds, StoredBound) that a client which never reports is not holding the button
+-- hostage. A clockless client has no expiry at all, the direction that cannot re-arm
+-- a button early.
+function Kit.settleDone(addon, wait, bound)
+    if wait == nil then return true end
+    if wait.reported then return true end
+    local now = Kit.serverNow(addon)
+    local ceiling = math.max(1, math.floor(BBB.StoredBound(bound, 10)))
+    if now ~= nil and wait.at ~= nil and now - wait.at >= ceiling then
+        wait.timedOut = true
+        return true
+    end
+    return false
+end
+
+-- The legend entry a money leaf's `source` index resolves to, or nil.
+function Kit.legendEntry(action, leaf)
+    if type(leaf) ~= "table" or type(leaf.source) ~= "number" then return nil end
+    local srcs = type(action) == "table" and action.srcs or nil
+    if type(srcs) ~= "table" then return nil end
+    local entry = srcs[leaf.source + 1]
+    if type(entry) ~= "table" then return nil end
+    if type(entry.name) ~= "string" or entry.name == "" then return nil end
+    if type(entry.asOf) ~= "number" then return nil end
+    return entry
+end
+
+-- Register the adapter `build()` answers for `family` unless the registry already
+-- holds one: idempotent and never raises. `registered` is the family file's own table
+-- of attempts, so a refused registration is not retried on every ask.
+function Kit.ensureFamily(addon, family, build, registered)
+    if not callable(addon.RegisterActionAdapter) then return false end
+    if callable(addon.ActionAdapter) then
+        local ok, held = pcall(addon.ActionAdapter, addon, family)
+        if ok and held ~= nil then
+            registered[family] = true
+            return true
+        end
+    end
+    if registered[family] then return false end
+    registered[family] = true
+    pcall(addon.RegisterActionAdapter, addon, build())
+    return addon:ActionAdapter(family) ~= nil
 end
 
 local function setState(family, level, reason)
@@ -485,11 +538,9 @@ end
 
 -- ── Registration ────────────────────────────────────────────────────────────
 
---- Register one family's adapter. Raises on every malformed entry, because the only
---- caller is an addon file at load: a silent rejection there would leave the family
---- reporting `not_loaded` on a client that ships the file, which reads to the owner
---- as a packaging failure rather than as a bug in the adapter. `entry` is the
---- adapter table: the eight declared fields, or seven for a family with no commit.
+--- Register one family's adapter. Raises on a malformed entry: the only caller is an
+--- adapter file at load, where a silent rejection would read as a packaging failure.
+--- `entry` holds the six declared fields, or five for a family with no commit.
 function BBB:RegisterActionAdapter(entry)
     assert(type(entry) == "table", "an adapter is a table of the declared fields")
     local family = entry.family
@@ -507,8 +558,7 @@ function BBB:RegisterActionAdapter(entry)
     assert(MODES[declared.mode],
         ("%s declares the mode %q, which is not one of the three")
             :format(family, tostring(declared.mode)))
-    -- `family` is skipped here and only here: it is what found the declared row
-    -- above, so an entry that omits it never reaches this loop at all.
+    -- `family` already found the declared row, so the loop skips it.
     for _, field in ipairs(REQUIRED_FIELDS) do
         if field == "commit" then
             if declared.mode == "full" then
@@ -535,34 +585,13 @@ function BBB:ActionAdapter(family)
     return ADAPTERS[family]
 end
 
---- Register a READ-ONLY surface's row, from the file that carries the surface. The
---- registry's one door for the `mode = "read_only"` families, and it exists so the
---- four of them answer from their own files without four copies of a seven-field
---- table nothing ever acts through.
----
---- WHY A REGISTRATION AT ALL, for a family with no task kind and no commit. Without
---- one, `DescribeAction` has nothing to ask and `absentReason` answers `not_loaded`,
---- the reason that means "this build does not carry it", about a surface every TOC
---- ships — the same wrong sentence the lazy write families printed before they
---- published their doors. A registration made at the surface file's load is the
---- signal that the file is in this build, and it is the only one: a client whose TOC
---- does not list the file never makes the call and keeps `not_loaded`.
----
---- WHAT IT CANNOT DO is reach an execution path, and every gate that keeps a read-only
---- family out of one stays where it was. The family has to be DECLARED read_only
---- (asserted here, so this door cannot register a write family), the entry carries no
---- `commit` (which `RegisterActionAdapter` refuses on a read_only family anyway),
---- `ArmAction` and `CommitAction` refuse any family whose declared mode is not
---- `full` before they call the adapter, and no wire task kind routes to a read-only
---- family. `arm` answers false all the same, so an edit that ever made it reachable
---- fails loudly instead of opening a window over a surface.
----
---- `opts` is optional: `enabled`, the surface file's own kill switch, read at CALL
---- time (the registry's master and per-family switches still vote first); and
---- `generation`, which answers the house generation the surface routes by — anything
---- outside the four generation tokens is reported as `n/a` by `DescribeAction`.
---- Raises on a family that is not read_only and on a second registration, like
---- `RegisterActionAdapter`, so a caller at file scope wraps it in a pcall.
+--- Register a READ-ONLY surface's row from the file that carries it. The registration
+--- is the signal that the file is in this build (without it `absentReason` answers
+--- `not_loaded`). It opens no execution path: the family must be declared read_only,
+--- carries no commit, ArmAction and CommitAction refuse any non-`full` family, no task
+--- kind routes to it, and its `arm` answers false anyway. `opts.enabled` is the
+--- surface's own kill switch (read at call time); `opts.generation` answers the house
+--- generation it routes by. Raises like RegisterActionAdapter.
 function BBB:RegisterReadOnlySurface(family, opts)
     local declared = FAMILIES[family]
     assert(declared and declared.mode == "read_only",
@@ -575,8 +604,7 @@ function BBB:RegisterReadOnlySurface(family, opts)
             if not callable(enabledFn) then return true end
             return enabledFn() ~= false
         end,
-        -- Capability only, like every descriptor: the surface's file is here, so it
-        -- is available, and the generation is the one its own lane routes by.
+        -- Capability only: the file is here, so the surface is available.
         describe = function()
             local generation = "n/a"
             if callable(generationFn) then
@@ -587,20 +615,13 @@ function BBB:RegisterReadOnlySurface(family, opts)
         end,
         -- A read-only surface has no task kind, so there is never a task to judge.
         dryRun = function() return "no_task" end,
-        prepare = function() return nil end,
         arm = function() return false end,
-        observe = function() return nil end,
     })
 end
 
---- Knock on every published `*EnsureAdapter` once, so a read-only readout describes
---- the families this client HAS rather than the ones whose surface the player has
---- opened. Answers how many entry points were reached, which is what a diagnostic
---- needs to say "nothing registered" honestly.
----
---- Each door is feature-detected and pcall'ed on its own: a family whose entry point
---- raised is left exactly as it was and costs its own row, never the whole readout.
---- One method may serve two families (`vendor_*`), so each is knocked on once.
+--- Knock on every published `*EnsureAdapter` once, each feature-detected and pcall'd
+--- on its own, so a read-only readout describes the families this client HAS. Answers
+--- how many doors were reached.
 function BBB:EnsureActionAdapters()
     local knocked, reached = {}, 0
     for _, method in pairs(BBB.ACTION_ENSURE_METHODS) do
@@ -615,24 +636,17 @@ function BBB:EnsureActionAdapters()
     return reached
 end
 
---- Whether this family's adapter FILE is in the running build, decided from the one
---- signal this file already has: the family's own published `*EnsureAdapter`, which
---- exists exactly where its file loaded. A family whose adapter registers at file
---- load publishes no such door, so it answers false and keeps `not_loaded` — the
---- honest reading, since for those files "loaded" and "registered" are one event.
+--- Whether this family's adapter file is in the build: its published `*EnsureAdapter`
+--- exists exactly where the file loaded. A family that registers at file load has no
+--- door, so it answers false.
 local function familyFileLoaded(self, family)
     local method = BBB.ACTION_ENSURE_METHODS[family]
     return method ~= nil and callable(self[method])
 end
 
--- Which of the two absences this is, for a declared family with no adapter in the
--- registry. THE PROBE IS THE ENTRY POINT, and stating it is the point: a family whose
--- `*EnsureAdapter` is published has a file in this build that simply has not been
--- asked yet (`not_registered` — the player opens the surface, or any read-only
--- readout knocks for them), while a family with no door visible is one this file
--- cannot distinguish from an absent file and reports as `not_loaded`. That is a
--- narrower claim than the old single token made, and it is the honest one: for a
--- family that registers at file load, "loaded" and "registered" are one event.
+-- Which absence this is for a declared family with no adapter: a published door means
+-- the file is here but not asked yet (`not_registered`); no door is indistinguishable
+-- from an absent file (`not_loaded`).
 local function absentReason(self, family)
     return familyFileLoaded(self, family) and "not_registered" or "not_loaded"
 end
@@ -645,16 +659,10 @@ function BBB:ActionFamiliesForKind(kind)
     return out
 end
 
---- Where `level` sits on the state ladder, or nil for a level outside the five.
-function BBB:ActionStateRank(level)
-    return STATE_RANK[level]
-end
-
 -- ── Kill switches ───────────────────────────────────────────────────────────
 
---- Whether every switch above `family` is on. Three votes, all of which have to
---- agree, and the adapter's own is asked LAST so a switched-off family costs no
---- client read at all.
+--- Whether every switch above `family` is on. The adapter's own vote is asked last, so
+--- a switched-off family costs no client read.
 function BBB:ActionFamilyEnabled(family)
     if not FAMILIES[family] then return false end
     if BBB.ACTION_ADAPTERS_ENABLED ~= true then return false end
@@ -680,11 +688,8 @@ function BBB:ActionFlavorKey()
     return FLAVOR_KEY_BY_VERSION[version]
 end
 
---- The verdict a family's evidence cell resolves to, for the declared `family`, the
---- TOC flavor `flavorKey` (nil for a client whose build cannot be placed) and that
---- cell's own value `cell`. Explicit arguments rather than a read of the shipped
---- table, so a caller can ask the question about a client it is not running on —
---- which is what the release notes and the flavor matrix do.
+--- The verdict a family's evidence cell resolves to, from explicit arguments so a
+--- caller can ask about a client it is not running on (`flavorKey` nil = unplaced).
 function BBB:ActionEvidenceVerdict(family, flavorKey, cell)
     local declared = FAMILIES[family]
     local row = declared and declared.evidence and EVIDENCE[declared.evidence]
@@ -695,9 +700,8 @@ function BBB:ActionEvidenceVerdict(family, flavorKey, cell)
     if row[flavorKey] == nil then return "available" end
     if cell ~= true then return "unverified_client" end
     local kind = BBB.ACTION_EVIDENCE_KIND[flavorKey]
-    -- No shipped row is `harness` since Wrath's retirement. The arm stays because
-    -- `harness_only` stays in the closed verdict set the wire and the site share,
-    -- and a verdict with no mapping would be a token nothing could ever explain.
+    -- No shipped row is `harness`; `harness_only` stays in the closed verdict set the
+    -- wire and the site share, so it keeps a mapping.
     if kind == "harness" then return "harness_only" end
     if kind == "live" then return "available" end
     return "unverified_client"
@@ -713,32 +717,15 @@ function BBB:ActionEvidence(family)
     return self:ActionEvidenceVerdict(family, flavorKey, cell)
 end
 
--- ── Mechanism records (ruling B.3) ──────────────────────────────────────────
---
--- THE ONE STORE. `UI\Widgets.lua` builds the button and this file gates the arm, so
--- a mechanism each of them remembered separately was two answers to one question:
--- an adapter's refusal degraded the registry while the surface kept building the
--- call the client had just refused, and every click then dead-ended in `ArmAction`'s
--- `player_executes`. The widget catalog reads and writes THIS table through
--- `BBB:StoredActionMechanism`, `BBB:RememberActionMechanism` and
--- `BBB:DegradeActionMechanism`; it keeps its own per-generation DEFAULT table for a
--- family nothing has been observed about yet, and that default is never more
--- permissive than the one declared here (pinned in test_ui_confirm.lua), so the
--- unobserved state cannot produce a button the arm gate will refuse.
---
--- Keyed in ONE flat string rather than nested tables, which costs one node per
--- observed row instead of a tree of them against the SavedVariables constant budget.
--- The same saved file travels between a Classic and a Retail install of one account,
--- so the scope is load-bearing, and it is scoped by what the call depends on:
---
---   * an auction-house family (`house` in the family table) by flavor, house
---     generation and family — a refusal observed on the legacy house says nothing
---     about the modern one;
---   * every other family by flavor and family ALONE. The generation can flip
---     mid-session when the deprecation latch fires, and it says nothing about a
---     craft, a mail, a merchant, a bank move or a destroy: a key carrying it
---     FORGOT a recorded refusal at the flip and re-ran the refused call. The mail
---     lane's own guided-mode record argues the same scope for the same reason.
+-- ── Mechanism records ───────────────────────────────────────────────────────
+-- THE ONE STORE: UI/Confirm.lua builds the button and this file gates the arm, so the
+-- widget catalog reads and writes these records through StoredActionMechanism,
+-- RememberActionMechanism and DegradeActionMechanism. Its own per-generation default
+-- for an unobserved family is never more permissive than the one declared here.
+-- One flat string key per row. The saved file travels between installs of one account,
+-- so an auction-house family is scoped by flavor, house generation and family; every
+-- other family by flavor and family alone (the generation can flip mid-session, and a
+-- key carrying it forgot a recorded refusal at the flip).
 local function mechanismKey(self, family)
     local flavorKey = self:ActionFlavorKey() or "unplaced"
     local declared = FAMILIES[family]
@@ -753,9 +740,8 @@ local function mechanismKey(self, family)
     return flavorKey .. "/" .. generation .. "/" .. family
 end
 
--- The persisted store, or nil where the saved variables are unreadable. A session
--- table stands in for it there, so a degradation still holds for THIS session
--- rather than being re-attempted on every click.
+-- The persisted store, or nil when SavedVariables are unreadable; sessionMechanisms
+-- then holds a degradation for this session.
 local function mechanismStore(self)
     if not callable(self.GlobalTable) then return nil end
     local ok, store = pcall(self.GlobalTable, self, "actionMechanism")
@@ -770,23 +756,16 @@ local function rememberMechanism(self, family, mechanism)
     if store then store[key] = mechanism end
 end
 
---- What has been OBSERVED about this family on this client, or nil where nothing
---- has. Separate from `ActionMechanism` because the two halves of the ladder answer
---- an unobserved family differently — this file falls back to the family's
---- protection class, the widget catalog to the matrix's per-generation row — and a
---- reader that could not tell "remembered" from "defaulted" would have to pick one
---- of those defaults for the other half.
+--- What has been OBSERVED about this family on this client, or nil. Separate from
+--- ActionMechanism because the widget catalog falls back to a different default.
 function BBB:StoredActionMechanism(family)
     local declared = FAMILIES[family]
     if not declared or declared.mechanism == nil then return nil end
     local key = mechanismKey(self, family)
     local store = mechanismStore(self)
     local remembered = (store and store[key]) or sessionMechanisms[key]
-    -- A stored forward for a family that declares no forward is not a mechanism this
-    -- build can perform: the store outlives the code that wrote it (destroy's earlier
-    -- rung wrote one) and travels between installs of one account. It reads as no
-    -- record, which is the widget catalog's own rule for the same record, so the two
-    -- halves of the ladder answer one question once.
+    -- A stored forward for a family that declares none (an older destroy record) reads
+    -- as no record, the widget catalog's rule too.
     if remembered == "secure-forward" and declared.tryMechanism ~= "secure-forward" then
         return nil
     end
@@ -805,14 +784,9 @@ function BBB:ActionMechanism(family)
     return declared.mechanism
 end
 
---- Record a mechanism the client did NOT refuse. The writer the widget catalog's
---- own upgrade half delegates to, so one clean outcome is remembered once rather
---- than in two tables that can disagree.
----
---- It refuses `player-executes` on purpose: a step DOWN the ladder also has to
---- disarm the family and say why, and that is `DegradeActionMechanism`. A writer
---- that accepted both would let a caller degrade a family silently, leaving a
---- standing arm over a call the client just refused.
+--- Record a mechanism the client did NOT refuse (the widget catalog's upgrade writes
+--- through here). Refuses `player-executes`: a degrade must also disarm and say why,
+--- which is DegradeActionMechanism.
 function BBB:RememberActionMechanism(family, mechanism)
     local declared = FAMILIES[family]
     if not declared or declared.mechanism == nil then return false end
@@ -835,35 +809,29 @@ function BBB:DegradeActionMechanism(family, reason)
     return true
 end
 
---- The player asked for the button back. Take the family up to the mechanism its
---- family table says is worth trying, persist that too — a working client should not
---- be asked again on every login — and RE-PROBE, because a degrade also parked the
---- family at the `degraded` level and `ArmAction` only arms a `probed` one. Without
---- the re-probe the affordance would restore the mechanism and the very next click
---- would still refuse `not_probed`, which is the same dead button in a new spelling.
+--- The player asked for the button back: move the family to its `tryMechanism`,
+--- persist it, and RE-PROBE, because a degrade parked it at `degraded` and ArmAction
+--- arms only a `probed` family.
 function BBB:UpgradeActionMechanism(family)
     local declared = FAMILIES[family]
     if not declared or declared.tryMechanism == nil then return false end
     rememberMechanism(self, family, declared.tryMechanism)
     degraded[family] = nil
-    -- Asks the adapter again rather than asserting `probed`: between the refusal and
-    -- this press the kill switch may have gone off or the auction house closed, and
-    -- the honest answer to "can this family act now" is the descriptor's, not ours.
+    -- Re-asked rather than asserted: the kill switch or the open window may have
+    -- changed since the refusal.
     if ADAPTERS[family] ~= nil then self:DescribeAction(family) end
     return true
 end
 
 -- ── The lifecycle ───────────────────────────────────────────────────────────
 
--- The standing arm, or nil once it has expired. Expiry is decided at READ time and
--- the expired record is KEPT: a click that arrives one second late has to be able
--- to say "your window closed" rather than "you never armed", which are different
--- things to a player watching a button.
+-- The standing arm, or nil. Expiry is decided at READ time and the expired record is
+-- kept, so a late click says "your window closed" rather than "you never armed".
 local function currentArm(self, family)
     local arm = armed[family]
     if arm == nil then return nil end
     if arm.expired then return arm end
-    local now = serverNow(self)
+    local now = Kit.serverNow(self)
     if now == nil or now >= arm.expiresAt then
         arm.expired = true
         if states[family] and states[family].level == "armed" then
@@ -873,9 +841,8 @@ local function currentArm(self, family)
     return arm
 end
 
---- This family's state row: `{ level, reason }`, or nil for an undeclared family.
---- Reading it is what expires a standing arm, so every caller inherits the same
---- read-time window check rather than each one re-implementing it.
+--- This family's state row `{ level, reason }`, or nil for an undeclared family.
+--- Reading it expires a standing arm.
 function BBB:ActionState(family)
     if not FAMILIES[family] then return nil end
     currentArm(self, family)
@@ -887,10 +854,9 @@ function BBB:ActionState(family)
     return { level = row.level, reason = row.reason }
 end
 
---- Capability only: what this family can do on this client right now. Never a
---- server request and never a number — anything, `/bbb verify` included, may call it.
---- Answers the row `{ family, available, reason, mode, generation, evidence }`, or
---- nil for a family this file does not declare.
+--- Capability only: what this family can do on this client now, never a server request
+--- or a number. Answers `{ family, available, reason, mode, generation, evidence }`, or
+--- nil for an undeclared family.
 function BBB:DescribeAction(family)
     local declared = FAMILIES[family]
     if not declared then return nil end
@@ -916,11 +882,8 @@ function BBB:DescribeAction(family)
     end
 
     local ok, answer = guarded(entry.describe)
-    -- A descriptor that raised, answered a non-table, or answered a reason outside
-    -- the closed nine is treated the same way: the registry reports a member of its
-    -- own vocabulary and FLAGS that the adapter is why. Passing the adapter's token
-    -- through would put free text into a record whose whole contract is that it
-    -- holds none.
+    -- A raise, a non-table, a reason outside the closed set or a contradicting mode is
+    -- reported as `api_absent` with describeFailed set: no free text reaches a record.
     if not ok or type(answer) ~= "table" or not REASONS[answer.reason]
         or (answer.mode ~= nil and answer.mode ~= declared.mode) then
         row.available, row.reason, row.describeFailed = false, "api_absent", true
@@ -930,9 +893,8 @@ function BBB:DescribeAction(family)
 
     row.available = answer.available == true
     row.reason = answer.reason
-    -- The generation the adapter says it routed by, and only where that is one of
-    -- the four the discriminator can answer. A free-text cell here would reach the
-    -- verify record, whose whole contract is that it holds none.
+    -- Only a generation the discriminator can answer; free text never reaches the
+    -- verify record.
     if GENERATIONS[answer.generation] then row.generation = answer.generation end
     if not row.available then
         setState(family, "disabled", row.reason)
@@ -944,9 +906,8 @@ function BBB:DescribeAction(family)
     return row
 end
 
---- The idle verdict for a task, as a closed code. Anything the adapter cannot say
---- in that vocabulary — a raise, a number, a sentence — becomes `unknown`, which is
---- in the set precisely so no other answer has to be invented.
+--- The idle verdict for a task as a closed code; anything else (a raise, a number, a
+--- sentence) becomes `unknown`.
 function BBB:DryRunAction(family, task)
     if not FAMILIES[family] then return nil end
     if not self:ActionFamilyEnabled(family) then return "unknown" end
@@ -957,23 +918,9 @@ function BBB:DryRunAction(family, task)
     return code
 end
 
---- The full live revalidation. Answers whatever the adapter answers — a prepared
---- action or a refusal carrying its diff — because only the family knows what its
---- own inputs are. The registry's job is that nothing reaches `commit` except
---- through an arm this returned value opened.
-function BBB:PrepareAction(family, task)
-    if not FAMILIES[family] then return nil end
-    if not self:ActionFamilyEnabled(family) then return nil end
-    local entry = ADAPTERS[family]
-    if entry == nil then return nil end
-    local ok, prepared = guarded(entry.prepare, task)
-    if not ok then return nil end
-    return prepared
-end
-
---- Configure the family's secure attributes and open the arm window. Answers the
---- one-shot token a commit has to present; on a refusal it answers false and a
---- reason from the closed arm-refusal set.
+--- Configure the family's attributes and open the arm window, inside the click that
+--- will commit. Answers the one-shot token CommitAction needs, or false and a member of
+--- the closed arm-refusal set.
 function BBB:ArmAction(family, prepared)
     local declared = FAMILIES[family]
     if not declared then return refuse("not_probed") end
@@ -984,41 +931,23 @@ function BBB:ArmAction(family, prepared)
 
     local state = self:ActionState(family)
 
-    -- Guided manual is not a degraded arm, it is a different mechanism: the addon
-    -- never writes attributes for a call this client performs for the player in
-    -- Blizzard's own UI, because a button that looked armed and did nothing is
-    -- worse than no button.
-    --
-    -- It is answered BEFORE the level, and `degraded` is admitted here alongside
-    -- `probed` for that answer alone. `DegradeActionMechanism` writes ONE durable
-    -- fact — the mechanism `player-executes`, persisted — and sets a session flag
-    -- beside it, so the level reads `degraded` in the session that observed the
-    -- refusal and `probed` again after a `/reload` over the same stored record.
-    -- Checking the level first made that one fact refuse with two different words,
-    -- and the word the design minted for guided manual was the one the degraded
-    -- session never said (BBB-430-121). A `disabled` family still refuses
-    -- `not_probed`: the adapter is missing, which is not the same fact as the
-    -- player performing the action.
+    -- Guided manual is a different mechanism, not a degraded arm: no attributes are
+    -- written for a call the player makes in Blizzard's UI. Checked before the level,
+    -- with `degraded` admitted, so the one persisted fact answers `player_executes`
+    -- both in the session that saw the refusal and after a /reload.
     if self:ActionMechanism(family) == "player-executes"
         and (state.level == "probed" or state.level == "degraded") then
         return refuse("player_executes")
     end
     if state.level ~= "probed" then return refuse("not_probed") end
-    if inCombat() then return refuse("in_combat") end
+    if Kit.inCombat("closed") then return refuse("in_combat") end
 
-    local now = serverNow(self)
+    local now = Kit.serverNow(self)
     if now == nil then return refuse("no_clock") end
 
-    -- BOTH halves of the answer. `guarded`'s first value says only that the call did
-    -- not raise; the second is the family's own verdict that its attributes are
-    -- configured and the window may open. A registry that read the first alone would
-    -- mint a token for an adapter that had just declined, and the click after it
-    -- would commit against a frame nothing armed. Any falsy verdict — `false`, or a
-    -- `nil` from an adapter that forgot to answer — is a refusal.
-    --
-    -- An adapter's own SECOND return value is deliberately not consumed: the
-    -- arm-refusal set is closed here precisely so a surface can always map what it
-    -- renders, and a token from a family's private vocabulary renders as nothing.
+    -- Both halves: the call did not raise AND the adapter's verdict is truthy. A false
+    -- or nil verdict mints no token. The adapter's second return is not consumed: the
+    -- refusal set stays closed so a surface can always render it.
     local ok, verdict = guarded(entry.arm, prepared)
     if not ok or not verdict then return refuse("arm_failed") end
 
@@ -1034,25 +963,9 @@ function BBB:ArmAction(family, prepared)
     return token
 end
 
---- Drop a standing arm and say why. Every input that could move a fingerprint —
---- an auction list update, a bag update, an item lock, a money change, a plan
---- refresh, entering combat — calls this, and the surface then renders the diff
---- instead of silently re-arming.
-function BBB:DisarmAction(family, reason)
-    if not FAMILIES[family] then return false end
-    if armed[family] == nil then return false end
-    armed[family] = nil
-    local state = states[family]
-    if state and (state.level == "armed" or state.level == "probed") then
-        setState(family, "probed", reason)
-    end
-    return true
-end
-
---- Perform the family's single protected call. Reachable from a real OnClick and
---- from nowhere else, and it CONSUMES the arm: one confirmation performs one
---- action, at the granularity the client enforces, however many the task asked for.
---- Answers true and the adapter's own result, or false and the refusal code.
+--- Perform the family's single protected call. Reachable only from a real OnClick, and
+--- it CONSUMES the arm: one confirmation performs one action. Answers true and the
+--- adapter's result, or false and the refusal code.
 function BBB:CommitAction(family, token)
     local declared = FAMILIES[family]
     if not declared or declared.mode ~= "full" then return refuse("not_armed") end
@@ -1078,24 +991,9 @@ function BBB:CommitAction(family, token)
     return true, result
 end
 
---- The post-action reads that say what the client actually did. Reads only, and the
---- result vocabulary belongs to the receipt lane rather than to this file, so the
---- code is passed through unvalidated and a raise answers nil.
-function BBB:ObserveAction(family, prepared)
-    if not FAMILIES[family] then return nil end
-    local entry = ADAPTERS[family]
-    if entry == nil then return nil end
-    local ok, code = guarded(entry.observe, prepared)
-    if not ok then return nil end
-    return code
-end
-
 -- ── Words for the closed reason set ─────────────────────────────────────────
---
--- One sentence per reason, declared once here and consumed by id everywhere else —
--- which is what stops five action surfaces minting five parallel keys for one
--- refusal. Each is a one-line FUNCTION rather than a value because `Locales\enUS.lua`
--- loads after this file: a label resolved at load is nil for the session.
+-- One sentence per reason, consumed by id everywhere. Functions, because
+-- Locales\enUS.lua loads after this file.
 local REASON_TEXT = {
     ok = function() return label("ACTION_REASON_OK", "ready") end,
     kill_switch_off = function()
@@ -1121,9 +1019,8 @@ local REASON_TEXT = {
         return label("ACTION_REASON_UNVERIFIED_CLIENT",
             "nobody has confirmed this action on this game version yet")
     end,
-    -- NOT "this game version does not ship that action", which was the sentence for
-    -- as long as one code carried both absences: every declared family's adapter file
-    -- is in every TOC, so there was no client and no family for which it was true.
+    -- Every declared family's adapter file is in every TOC, so this never claims the
+    -- game version lacks the action.
     not_loaded = function()
         return label("ACTION_REASON_NOT_LOADED",
             "the addon has not loaded this action")
@@ -1132,14 +1029,8 @@ local REASON_TEXT = {
         return label("ACTION_REASON_NOT_REGISTERED",
             "this action has not been set up yet on this login")
     end,
-    -- THE ONE ARM REFUSAL WITH WORDS HERE, and it is here because it is the only one
-    -- that reaches a player as a durable client FACT rather than as a moment: the
-    -- other nine (`in_combat`, `arm_expired`, …) describe a click that can simply be
-    -- made again, while `player_executes` says this client will not let the addon
-    -- make the call at all. `AHPostRowText` already falls through to this map, and
-    -- the confirmation's own failure path renders whatever it answers — so a family
-    -- that fell to guided manual says so instead of leaving a disabled button and
-    -- silence.
+    -- The one arm refusal that is a durable client fact rather than a moment, so it
+    -- also has a reason sentence (AHPostRowText falls through to this map).
     player_executes = function()
         return label("ACTION_REASON_PLAYER_EXECUTES",
             "the game will not let the addon make that call, so"
@@ -1147,9 +1038,8 @@ local REASON_TEXT = {
     end,
 }
 
---- The player-facing sentence for a reason, or nil for a token outside the closed
---- set. Nil rather than the token itself: a surface that rendered `plan_stale` is a
---- surface nobody proof-read, and one that renders nothing is a test failure.
+--- The player-facing sentence for a reason, or nil outside the closed set (a surface
+--- must never render the raw token).
 function BBB:ActionReasonText(reason)
     local entry = type(reason) == "string" and REASON_TEXT[reason] or nil
     if not entry then return nil end
@@ -1157,25 +1047,11 @@ function BBB:ActionReasonText(reason)
 end
 
 -- ── Words for the closed ARM-REFUSAL set ────────────────────────────────────
---
--- A SECOND MAP, over a different question. The reason set above answers "can this
--- family act on this client"; these ten answer "why did the click you just made not
--- happen", and the two are read at different moments by a player with different
--- options. So every sentence here names the NEXT MOVE — press it again, leave the
--- fight, wait for a clock, run `/bbb verify`, do it in Blizzard's own window —
--- rather than restating the refusal, which is what the greyed button already said.
---
--- Nine of the ten had no words anywhere (issue #431). `ArmAction` refuses
--- `not_probed` the moment a family degrades, `UI/Widgets.lua` renders nothing for a
--- code it cannot name, and the player was left with a button that greyed in
--- silence — the exact failure "unsupported actions fail VISIBLY" exists to prevent.
---
--- One-line FUNCTIONS, like the map above and for the same reason: `Locales\enUS.lua`
--- loads after this file, so a label resolved at load is nil for the session.
+-- "Why did the click you just made not happen", so each sentence names the NEXT MOVE
+-- rather than restating the refusal. Functions, like the map above.
 local REFUSAL_TEXT = {
-    -- The arm was consumed by a commit, or dropped by an input that moved. Nothing
-    -- is recoverable in place: the action restarts at the button, which re-runs the
-    -- whole revalidation.
+    -- Consumed by a commit, dropped by a degrade, or never made: the action restarts at
+    -- the button, which re-runs the whole revalidation.
     not_armed = function()
         return label("ACTION_ARM_REFUSAL_NOT_ARMED",
             "nothing is set up to confirm; press the button again to start this action.")
@@ -1186,9 +1062,7 @@ local REFUSAL_TEXT = {
         return label("ACTION_ARM_REFUSAL_ARM_SUPERSEDED",
             "another action was set up after this one; press this row's button again.")
     end,
-    -- The window is deliberately short, so a player who walked away re-enters the
-    -- revalidation instead of committing yesterday's numbers. Pressing again is the
-    -- whole fix, and it is what re-reads the numbers.
+    -- Pressing again re-reads the numbers.
     arm_expired = function()
         return label("ACTION_ARM_REFUSAL_ARM_EXPIRED",
             "this confirmation ran out of time; press the button again to re-check the numbers.")
@@ -1199,44 +1073,33 @@ local REFUSAL_TEXT = {
         return label("ACTION_ARM_REFUSAL_IN_COMBAT",
             "you are in combat; leave the fight and press the button again.")
     end,
-    -- No clock means no expiry, and an arm that never expires is the staleness the
-    -- confirmation doctrine forbids. It is a moment rather than a state: the clock
-    -- answers within seconds of a login.
+    -- No clock, no expiry; the clock answers within seconds of a login.
     no_clock = function()
         return label("ACTION_ARM_REFUSAL_NO_CLOCK",
             "the game has not given a time yet; wait a moment, then press the button again.")
     end,
-    -- A switch, not a fault, so the honest instruction is diagnostic: `/bbb verify`
-    -- is the readout that says which families are on and why the rest are not.
+    -- A switch, not a fault: `/bbb verify` says which families are on.
     kill_switch_off = function()
         return label("ACTION_ARM_REFUSAL_KILL_SWITCH_OFF",
             "this action is switched off; /bbb verify lists what is switched on.")
     end,
-    -- THE CATCH-ALL, and the reason this map exists. Every other member names its
-    -- own cause; this one covers a family whose adapter never loaded, whose probe
-    -- has not run since the window opened, or which the client refused earlier in
-    -- the session. Both of the player's moves are named, in the order they cost:
-    -- reopen the surface, then read the diagnostic.
+    -- The catch-all: an adapter that never loaded, a probe not yet run, or a family the
+    -- client refused earlier. Both moves are named, cheapest first.
     not_probed = function()
         return label("ACTION_ARM_REFUSAL_NOT_PROBED",
             "this action is not ready here; open the"
             .. " window again, and /bbb verify says why.")
     end,
-    -- BOTH SETS NAME THIS ONE, and it keeps the single sentence and single key it
-    -- already shipped in the reason map. Two spellings of one sentence is exactly
-    -- what a single resolver over the closed set exists to prevent.
+    -- One sentence and key for both sets.
     player_executes = REASON_TEXT.player_executes,
-    -- The adapter declined to configure its own frame. Nothing was written and
-    -- nothing was spent, so a second press is safe — and a family that keeps
-    -- declining is a capability question the readout answers.
+    -- Nothing was written or spent, so a second press is safe.
     arm_failed = function()
         return label("ACTION_ARM_REFUSAL_ARM_FAILED",
             "this action could not be set up; press the button"
             .. " again, and /bbb verify if it keeps failing.")
     end,
-    -- THE ONE REFUSAL THAT DOES NOT END IN "PRESS IT AGAIN". The call was made and
-    -- raised, so whether the client acted on it is unknown; inviting a second press
-    -- here is inviting a second purchase. The player is sent to look first.
+    -- The call was made and raised, so whether it acted is unknown: inviting a second
+    -- press would invite a second purchase.
     commit_failed = function()
         return label("ACTION_ARM_REFUSAL_COMMIT_FAILED",
             "the game did not answer that action; check whether"
@@ -1244,16 +1107,9 @@ local REFUSAL_TEXT = {
     end,
 }
 
---- The player-facing sentence for an arm refusal. ALWAYS words: a member of the
---- closed set answers its own, and anything else — a token from a surface's private
---- vocabulary, a nil, a value that is not a token at all — answers the generic one.
----
---- THE OPPOSITE OF `ActionReasonText`, deliberately. That map answers nil outside
---- its set because a surface that rendered `plan_stale` is a surface nobody
---- proof-read. Here the caller is a click that already failed, and nil is what it
---- had before: a caller handed nil has nothing to show. The two answers stay
---- different because the questions are, and the surface that renders both decides
---- which one it may print (`UI/Widgets.lua`'s `failureSentence`).
+--- The player-facing sentence for an arm refusal. ALWAYS words, unlike
+--- ActionReasonText: the caller is a click that already failed, so anything outside the
+--- set gets the generic sentence.
 function BBB:ActionArmRefusalText(code)
     local entry = type(code) == "string" and REFUSAL_TEXT[code] or nil
     if not entry then

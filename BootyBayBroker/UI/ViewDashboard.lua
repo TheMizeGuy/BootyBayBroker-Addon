@@ -1,55 +1,13 @@
--- UI/ViewDashboard.lua — the shell's Dashboard section: what a player sees first
--- when they open the window, redesigned for the local-first overhaul (owner
--- 2026-09-25: "the dashbaord looks like shit needs a huge quality upgrade").
---
--- THE PAGE, top to bottom, all of it driven by one range (1, 3, 7 or 30 days) and
--- one scope (every character on this game version, or one of them):
---
---   header      the kit's section band, PINNED above the scroll frame: "Dashboard",
---               the four range chips (UI.ChipGroup) and the scope field
---   KPI strip   gold now · change over the range · profit · item value
---   gold        the balance over the range: an area with its top edge, gridlines
---               at whole-gold marks, time labels and a hover readout
---   flow | top  sales up and spending down from a zero line, the range's sold,
---               spent and fees under it | the items that made the most (on an
---               account with nothing on it yet, the first steps in its place)
---   auctions | to do | prices and sync, each as tall as its content, above
---   recent      the newest sales and purchases, with the item's own icon
---   characters  every character's gold, mailbox gold, item value and when it was
---               last seen; a row's hover names each part's age
---
--- IT RENDERS ONE MODEL. Every figure comes from `BBB:DashboardModel` (Dashboard.lua),
--- the same read `/bbb dashboard` prints, so chat and window cannot disagree. This
--- file draws; it reads no store of its own.
---
--- PRICES, AND ONLY FOR WHAT THE PLAYER HOLDS (owner decision 2 of 2026-09-25). The
--- item value, the characters' item column and the largest holdings come through the
--- quote reads the model makes (`BBB:ValueItemCounts`, `BBB:ItemUnitValue`), each
--- figure beside its source and age (`BBB:PriceAgeText`). While those figures are on
--- screen one retraction is armed at the price window's end (`UI.ArmPriceRetraction`),
--- which repaints rather than blanks, and the kill switch empties them at the next
--- paint. Gold, profit, the ledger lines and the characters' balances are the player's
--- own money and read no price at all. The file names no reader below the quote tier
--- (tests/support/price_fence.lua).
---
--- FOUR PROPERTIES THE PREVIOUS PAGE EARNED AND THIS ONE KEEPS:
---
---   1. EVERY WIDGET IS BUILT ONCE. Pools are sized at build (the week of hours is 168
---      columns, the widest a chart draws) and a paint only writes into them. WoW
---      frames cannot be destroyed, so a pool that grew with the data would be a leak.
---   2. NOTHING TICKS UNLESS THE CURSOR IS OVER A CHART. The hover installs OnUpdate
---      on enter and takes it down on leave; every repaint is an event or a press.
---   3. A GAP IS NOT A ZERO. A bucket nobody observed draws nothing, and an absence
---      is a sentence, never a 0 that reads like a fact.
---   4. EVERY CLIENT CALL IS FEATURE-DETECTED AND PCALL'D, and the optional ones
---      degrade locally: no `CreateLine` draws the edge as caps on the columns, no
---      `SetColorTexture` paints through the vertex colour, no cursor arms no hover.
---
--- Handles are kept on the canvas AND mirrored on the container (non-underscore keys),
--- which is what puts every region in front of the derived frame walk the price fence
--- runs: a region reachable only through a closure is invisible to it.
+-- UI/ViewDashboard.lua — the shell's Dashboard section, driven by one range (1, 3, 7 or 30
+-- days) and one scope: the header band (pinned), the KPI strip, the gold chart, flow and
+-- top items, auctions / to do / prices and sync, recent trades, and the characters table.
+-- It draws ONE model, `BBB:DashboardModel` (the read `/bbb dashboard` prints), and reads
+-- no store of its own. Prices only for what the player holds, through the model's quote
+-- reads, each beside its source and age, with one retraction armed at the window's end.
+-- Every widget is built once (pools sized at build); nothing ticks except a chart's hover;
+-- a gap is never a zero. Handles are mirrored on the container for the price fence's walk.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
@@ -127,6 +85,10 @@ local TEXT = {
     kpiProfit = function() return label("UI_DASH_KPI_PROFIT", "Profit") end,
     kpiValue = function() return label("UI_DASH_KPI_VALUE", "Item value") end,
     noHistory = function() return label("UI_DASH_KPI_NO_HISTORY", "No history yet") end,
+    -- The change tile's short twin of goldPastHorizon, for a tile a quarter wide.
+    pastHorizon = function(days)
+        return BBB.FormatLabel("UI_DASH_KPI_PAST_HORIZON", "Balance over %d days old", days)
+    end,
     valueOff = function() return label("UI_DASH_VALUE_OFF", "Item values are off") end,
     valueClosed = function() return label("UI_DASH_VALUE_CLOSED", "No prices open right now") end,
     valueClosedScan = function()
@@ -154,6 +116,18 @@ local TEXT = {
     goldNone = function()
         return label("UI_DASH_GOLD_NONE",
             "Your gold history starts the first time your gold changes.")
+    end,
+    -- The chart's newest point, as the website's coverage note words it: how many
+    -- characters it carries or leaves out, and the horizon (Dashboard.lua goldBlock).
+    goldCarry = function(days, carried, dropped)
+        return BBB.FormatLabel("UI_DASH_GOLD_CARRY",
+            "The chart carries a character's last balance for up to %d days: %d carried, %d left out.",
+            days, carried, dropped)
+    end,
+    -- Where every bucket of the range is past that horizon: why the chart is empty.
+    goldPastHorizon = function(days)
+        return BBB.FormatLabel("UI_DASH_GOLD_PAST_HORIZON",
+            "The chart leaves out balances older than %d days.", days)
     end,
     flowTitle = function() return label("UI_DASH_FLOW_TITLE", "Sales and purchases") end,
     flowNone = function()
@@ -229,8 +203,8 @@ local TEXT = {
     colNet = function() return label("UI_LEDGER_COL_NET", "Net") end,
     -- Top items' count column where a row carries both counts ("2 / 1,005").
     colSoldBought = function() return label("UI_DASH_COL_SOLD_BOUGHT", "Sold / bought") end,
-    -- The first screen of an account with nothing on it yet (journey-7): what fills
-    -- the page, and the first steps, each in game.
+    -- The first screen of an account with nothing on it yet: what fills the page, and the
+    -- first steps, each in game.
     startTitle = function() return label("UI_DASH_START_TITLE", "Start here") end,
     startWhy = function()
         return label("UI_DASH_START_WHY", "This page fills in as you play and trade.")
@@ -384,8 +358,7 @@ local function moreText(n)
     return BBB.FormatLabel("CMD_CHAR_MORE_MANY", "… and %d more characters", n)
 end
 
--- The task list by its deadline alone: its sequence is the delivery's generation, a
--- number that means nothing to a player ("task list #42").
+-- The task list by its deadline alone (its sequence number means nothing to a player).
 local function planText(deadline)
     if deadline == nil then return label("UI_DASH_SYNC_PLAN_PLAIN", "Task list active") end
     return BBB.FormatLabel("UI_DASH_SYNC_PLAN", "Task list good until %s", deadline)
@@ -423,8 +396,8 @@ local RANGES = {
 local RANGE_BY_ID = {}
 for i = 1, #RANGES do RANGE_BY_ID[RANGES[i].id] = RANGES[i] end
 
--- A day in the player's own language (#164): each month is a locale key holding the
--- whole short date, day included, since every translation puts the day first.
+-- A day in the player's own language: each month is a locale key holding the whole short
+-- date, day included.
 local MONTH_DAY = {
     function(day) return BBB.FormatLabel("UI_DASH_DATE_JAN", "Jan %s", day) end,
     function(day) return BBB.FormatLabel("UI_DASH_DATE_FEB", "Feb %s", day) end,
@@ -444,11 +417,11 @@ local MONTH_DAY = {
 
 local view = {}
 
-local function call(object, method, a, b, c, d, e)
+local function call(object, method, ...)
     if type(object) ~= "table" then return false end
     local fn = object[method]
     if type(fn) ~= "function" then return false end
-    local ok, result = pcall(fn, object, a, b, c, d, e)
+    local ok, result = pcall(fn, object, ...)
     if not ok then return false end
     return true, result
 end
@@ -537,13 +510,9 @@ local function setValue(region, text)
     return setText(region, function() return text end)
 end
 
--- The width a label's text takes: THE WHOLE STRING, through the kit's one measure
--- (UI.TextWidth, which asks the client for the unbounded width first). A modern client
--- answers GetStringWidth with the CUT width of a region already given a width, so a
--- label sized once to a short word measured that word's room ever after and whatever
--- was sized from the reading could never grow. With `at`, the label is also widened to
--- `at` first and left there for the caller to size, which is what keeps the reading
--- whole on a client with no unbounded read.
+-- The width a label's text takes: THE WHOLE STRING, through UI.TextWidth (a modern
+-- client's GetStringWidth answers a bounded region's cut width). With `at`, the label is
+-- widened to `at` first and left there for the caller to size.
 local function textWidth(region, at)
     if at ~= nil and type(region) == "table" then
         call(region, "SetWidth", at)
@@ -584,8 +553,7 @@ local function numberSize(token)
     return 12
 end
 
--- The magnitude in table money (grouped gold, icons sized to the digits, every
--- denomination kept: owner directive 2026-08-20), or nil for an amount the one
+-- The magnitude in table money (every denomination kept), or nil for an amount the one
 -- formatter refuses.
 local function moneyString(copper, size)
     if type(copper) ~= "number" or type(BBB.FormatMoneyIcons) ~= "function" then return nil end
@@ -642,13 +610,10 @@ local function goldMark(copper)
     return gold
 end
 
--- A KPI figure, written so it fits its tile, EVERY DENOMINATION KEPT (owner decision
--- 4, the Ledger's summary rule, final review window-6): the strip steps its figures
--- down to the table's number face, then goes two across, before anything is cut
--- (`layout`'s KPI pass). Only where neither holds a figure — wider than half the
--- page at the table face, which no balance under the gold cap is — does it fall to
--- the whole gold alone, the same string cut after its gold coin (never rounded up),
--- with the exact amount on the tile's hover (fitFigure).
+-- A KPI figure, written so it fits its tile with EVERY DENOMINATION KEPT: the strip steps
+-- its figures down to the table's number face, then two across, before anything is cut.
+-- Only a figure neither holds falls to the whole gold alone (cut after its gold coin,
+-- never rounded), with the exact amount on the tile's hover (fitFigure).
 local function wholeGoldOf(text)
     if type(text) ~= "string" then return nil end
     return text:match("^(.-UI%-GoldIcon.-|t)")
@@ -863,11 +828,8 @@ function tips.gap(tooltip)
     if type(tooltip.AddLine) == "function" then pcall(tooltip.AddLine, tooltip, " ") end
 end
 
--- A label with the age of its own reading, in the one age form every surface writes
--- ("Bags · 6 h ago", Constants.lua's BBB.AgeAgoText): joined the way a meta line joins
--- two short facts, where a bracket ("Bags (6 h ago)") was a second form of the same
--- age beside the "last scanned 3 d ago" under it. A reading nobody can date (no
--- stamp, or one ahead of the clock) names no age.
+-- A label with the age of its own reading, in the one age form (BBB.AgeAgoText), joined as
+-- a meta line joins two facts ("Bags · 6 h ago"). A reading nobody can date names no age.
 function tips.aged(name, at)
     local stamp = tonumber(at)
     if stamp == nil or stamp ~= stamp or stamp <= 0 or type(BBB.AgeSinceText) ~= "function" then
@@ -880,10 +842,8 @@ end
 
 -- ── The header ──────────────────────────────────────────────────────────────
 
--- A character's name as a list shows it: " · realm" after it only where the list
--- spans more than one realm. Beside a WoW Forever first-and-last name the realm is
--- what ran a picker row and the table's name column out of room, and a realm every
--- row shares tells the player nothing.
+-- A character's name as a list shows it: " · realm" after it only where the list spans
+-- more than one realm.
 local function sharesOneRealm(chars)
     local realm = nil
     for _, c in ipairs(chars or {}) do
@@ -910,17 +870,10 @@ local function selectWindowSection(id)
     return (pcall(win.Select, win, id, true))
 end
 
--- THE HEADER IS THE KIT'S SECTION BAND, PINNED ABOVE THE SCROLL (design-4,
--- dashboard-9): it scrolled away with the page, so a player reading "Sold in range"
--- at the foot no longer saw which range or whose characters it counted. Row 1 is the
--- nav name; row 2 holds the range (UI.ChipGroup, the one segmented control every
--- range shares) and the scope field on the right.
---
--- THE SCOPE IS A FIELD THAT LOOKS LIKE ONE: UI.Dropdown's closed control (an input's
--- ground and edge, the word at its left, the disclosure mark at its right), so it no
--- longer reads as a fifth, selected range chip. Its list is this page's own, because
--- UI.Dropdown's list does not page and the roll-up keeps fifty characters, a list
--- 1,000 units tall: the press opens the paged picker below instead.
+-- THE HEADER IS THE KIT'S SECTION BAND, PINNED ABOVE THE SCROLL: row 1 the nav name, row 2
+-- the range (UI.ChipGroup) and the scope field. The scope field wears UI.Dropdown's closed
+-- control, but its list is this page's own paged picker (the roll-up keeps fifty
+-- characters, which UI.Dropdown's list does not page).
 local function buildHeader(container)
     if type(UI.SectionHeader) ~= "function" then return nil end
     local header = UI.SectionHeader(container, { titleResolver = TEXT.title })
@@ -957,10 +910,8 @@ local function buildHeader(container)
         function header.scope:Toggle() return BBB:ToggleDashboardScopePicker() end
         header:Mount("actions", header.scope, SCOPE_MIN_W)
     end
-    -- THE PICKER IS A LAYER ABOVE THE PAGE: a lighter ground than the panels it hangs
-    -- over, the hard edge, and a shadow under its lower-right edges, so the tiles it
-    -- covers read as covered page rather than as part of it (dashboard-6). Parented to
-    -- the container, never to the scroll frame, which would clip it.
+    -- The picker is a layer above the page (a lighter ground, the hard edge, a shadow),
+    -- parented to the container, never to the scroll frame, which would clip it.
     local shadow = UI.Frame(container, { strata = "DIALOG" })
     local popup = UI.Frame(container, {
         width = POPUP_MIN_W, height = SCOPE_ROWS * ROW_H + 2, bg = "bg.row",
@@ -985,13 +936,9 @@ local function buildHeader(container)
             call(popup, "HookScript", "OnHide", function() call(shadow, "Hide") end)
             popup.shadow = shadow
         end
-        -- A CLICK ANYWHERE ELSE CLOSES IT, the way the kit's dropdown list closes
-        -- (Widgets.lua ctl.dropCatcher): the field looks like a dropdown, and the list
-        -- stood open over the tiles and the chart until its own field, a pick or a
-        -- range chip was pressed. One transparent, unnamed frame across the screen,
-        -- under the picker and its shadow, shown only while the picker is open; a
-        -- press on it closes the picker and picks nothing. Every road that hides the
-        -- picker takes it down too.
+        -- A click anywhere else closes it, as the kit's dropdown does
+        -- (Widgets.lua `ctl.dropCatcher`): one transparent unnamed frame across the
+        -- screen under the picker, shown only while it is open, picking nothing.
         local root = _G.UIParent
         local catcher = type(root) == "table" and UI.Frame(root, { strata = "DIALOG" }) or nil
         if catcher ~= nil then
@@ -1132,6 +1079,10 @@ local function buildGoldCard(surface)
         card["x" .. i] = x
     end
     card.empty = newLabel(card, "body", "text.low", "LEFT", { wrap = true, maxLines = 2 })
+    -- The carry sentence folds to three lines in German at the largest text in the
+    -- narrowest window; the card grows by what it draws, up to this cap.
+    card.noteLines = 4
+    card.note = newLabel(card, "small", "text.low", "LEFT", { wrap = true, maxLines = card.noteLines })
     card.hover = UI.Frame(card, {})
     if card.hover ~= nil then
         call(card.hover, "SetAllPoints", plot)
@@ -1237,12 +1188,10 @@ local function isPlaying(key)
     return false
 end
 
--- A trade row's press: the Ledger, drilled into that item. The Ledger holds only the
--- character playing's rows, so only a row of theirs opens it (another character's
--- row names its character on its hover instead, and the press stays here). The
--- drill key is the Ledger's own (Ledger.lua `itemKeyOf`): the item's name, else its id.
--- The row is one of this page's range, so the drill reaches back over the whole range:
--- the Ledger's own range chip or search word must not hide the trade pressed.
+-- A trade row's press: the Ledger, drilled into that item (Ledger.lua `itemKeyOf`: its
+-- name, else its id) over the whole range. The Ledger holds only the playing character's
+-- rows, so only a row of theirs opens it; another character's row names its character
+-- on its hover instead.
 local function openLedgerOn(itemName, itemId)
     if not selectWindowSection("ledger") then return false end
     local key = itemName
@@ -1421,8 +1370,7 @@ local function buildTodoCard(surface)
     if card == nil then return nil end
     card.rows = {}
     for i = 1, TODO_ROWS do
-        -- Borderless (kit-1): a row of a list, not an outlined press; the hover ground
-        -- says it is one, and the glyph and count sit inside its edges.
+        -- Borderless: a row of a list, not an outlined press.
         local row = UI.Button(card, { kind = "ghost", border = false, width = 180,
             height = ROW_H,
             onClick = function(self)
@@ -1447,11 +1395,9 @@ end
 
 -- ── The first steps ─────────────────────────────────────────────────────────
 
--- An account with nothing on this page yet (journey-7): every card said when its
--- figures would appear and none said what to do first. In the Top items card's place,
--- three steps, each in game: the auction house (a sentence, since no press can take a
--- player to an auctioneer), and the two sections a player sets up before trading,
--- each with the press that opens it. It names no site and shows no price.
+-- An account with nothing on this page yet: in the Top items card's place, three steps,
+-- each in game (the auction house as a sentence, and the two sections a player sets up
+-- before trading, each with its press). No site, no price.
 local function buildStartCard(surface)
     local card = newCard(surface, TEXT.startTitle)
     if card == nil then return nil end
@@ -1483,9 +1429,8 @@ end
 local function buildCharsCard(surface)
     local card = newCard(surface, TEXT.charsTitle)
     if card == nil then return nil end
-    -- "Last seen" and not "Updated": the column is when the character was last read
-    -- (the balance it left), and an item value beside it has ages of its own, which
-    -- the row's tooltip names part by part.
+    -- "Last seen": the column is when the character was last read; an item value's parts
+    -- have ages of their own, named on the row's tooltip.
     band.build(card, { { "name", TEXT.colCharacter }, { "gold", TEXT.colGold, "RIGHT" },
         { "mail", TEXT.colMail, "RIGHT" }, { "items", TEXT.colItems, "RIGHT" },
         { "updated", TEXT.colSeen, "RIGHT" } })
@@ -1603,11 +1548,9 @@ local function timeTicks(series, n, maxLabels)
 end
 
 -- The time labels under a plot `width` wide whose `n` buckets start at `left`: each
--- centred on its bucket, pulled inside the plot at either end, and one that would
--- touch the label before it left out. Measured by its own text, not by the widget
--- box, so a short date at the left edge does not crowd out the next midnight.
--- `ticks`, where the caller has its own (a week of day bars names each bar), replaces
--- the round times. Answers how many labels were placed.
+-- centred on its bucket, pulled inside the plot at either end, and one that would touch
+-- the one before it left out, measured by its own text. `ticks` replaces the round times
+-- where the caller has its own. Answers how many labels were placed.
 local function placeTimeLabels(card, labels, series, n, left, top, width, ticks)
     for i = 1, #labels do setText(labels[i], nil) end
     if n < 1 or width <= 0 then return 0 end
@@ -1679,10 +1622,8 @@ local function quoteAge(quote)
     return nil
 end
 
--- A VALUE's source and age: its OLDEST price's sentence (the model picks it), and
--- when the prices it sums were not all read at one instant, or came from more than
--- one source, it says so — the age a total states is one no price in it is older
--- than, never its freshest item's.
+-- A VALUE's source and age: its OLDEST price's sentence (the model picks it), saying so
+-- where the prices summed were read at different instants or from more than one source.
 local function valueAgeText(block)
     if type(block) ~= "table" then return nil end
     local age = quoteAge(block.quote)
@@ -1869,7 +1810,16 @@ local function paintKpis(model)
             end
         else
             setFigure(tiles.change, nil)
-            subline.text(tiles.change, gold.state == "error" and TEXT.unreadable or TEXT.noHistory)
+            -- No drawn bucket because every balance is past the horizon (paintGold).
+            local coverage = type(gold.coverage) == "table" and gold.coverage or {}
+            local days = (tonumber(coverage.dropped) or 0) > 0 and tonumber(coverage.days) or nil
+            if gold.state == "error" then
+                subline.text(tiles.change, TEXT.unreadable)
+            elseif days ~= nil then
+                subline.text(tiles.change, function() return TEXT.pastHorizon(days) end)
+            else
+                subline.text(tiles.change, TEXT.noHistory)
+            end
         end
     end
     -- Profit: sales less purchases less fees, the ledger's own arithmetic — or, where
@@ -1890,10 +1840,9 @@ local function paintKpis(model)
             subline.text(tiles.profit, reason)
         end
     end
-    -- The item value, with its source and age (always on the tile, first, owner
-    -- decision 1) and how many held items no price reaches, or the sentence saying
-    -- why not. How many characters were not priced at this house is the tile's hover
-    -- (valueTooltip): a third clause ran the strip past three lines in German.
+    -- The item value with its source and age (always on the tile, first) and how many
+    -- held items no price reaches, or why not; characters not priced at this house are the
+    -- tile's hover (valueTooltip).
     if tiles.value then
         if items.state == "ok" and type(items.total) == "number" then
             setFigure(tiles.value, items.total, false, big)
@@ -1956,12 +1905,24 @@ local function paintGold(model)
     end
 
     view.goldEmpty = low == nil
+    -- The carry rule, stated where the newest point leans on it.
+    local coverage = type(gold.coverage) == "table" and gold.coverage or {}
+    local days = tonumber(coverage.days)
+    local held, dropped = tonumber(coverage.carried) or 0, tonumber(coverage.dropped) or 0
+    local stated = low ~= nil and days ~= nil and (held > 0 or dropped > 0)
+    setValue(card.note, stated and TEXT.goldCarry(days, held, dropped) or nil)
+    show(card.note, stated)
     show(plot, low ~= nil)
     show(card.hover, low ~= nil)
     if low == nil then
         blank()
         record.deferred = false
-        setText(card.empty, TEXT.goldNone)
+        -- Empty because every balance is past the horizon, not for want of history.
+        if days ~= nil and dropped > 0 then
+            setValue(card.empty, TEXT.goldPastHorizon(days))
+        else
+            setText(card.empty, TEXT.goldNone)
+        end
         show(card.empty, true)
         if card._pw then layoutGold(card, card._pw) end
         return
@@ -2020,13 +1981,9 @@ local function paintGold(model)
         place(plot.marks[i], card, PAD, card._plotTop + y - 7, (card._axisW or 56) - 6)
     end
 
-    -- The columns: one per bucket, spanning the plot, the last ending on its edge.
-    -- EACH RUNS FROM ONE WHOLE UNIT TO THE NEXT, its share of the width rounded at
-    -- both edges, so two neighbours meet on one line at any width: on the fractional
-    -- edges a share alone gives, each of two translucent columns covered part of the
-    -- unit between them and the pair drew a seam down the area (four of them across
-    -- a 724-unit plot). No overlap either, which would draw the area twice where two
-    -- columns meet and stripe the fill.
+    -- The columns, one per bucket, EACH FROM ONE WHOLE UNIT TO THE NEXT (its share rounded
+    -- at both edges), so neighbours meet on one line at any width with no seam and no
+    -- overlap in the translucent fill.
     local colW = width / n
     record.columnWidth = colW
     local tops = record.tops or {}
@@ -2120,9 +2077,8 @@ local function paintFlow(model)
         setText(card.feesValue, TEXT.dash)
     end
     if plot == nil then return end
-    -- THE MARKS FIRST, then the geometry, the gold chart's order: the scale column is
-    -- as wide as its wider mark ("-194,318g" was cut in a fixed 44), so the plot beside
-    -- it cannot be sized until they are written.
+    -- The marks first, then the geometry: the scale column is as wide as its wider mark,
+    -- so the plot cannot be sized until they are written.
     local drawable = reason == nil and n > 0 and (maxUp > 0 or maxDown > 0)
     setValue(card.markUp, (drawable and maxUp > 0) and flowMark(maxUp) or nil)
     setValue(card.markDown, (drawable and maxDown > 0) and flowMark(-maxDown) or nil)
@@ -2257,8 +2213,8 @@ local function paintTop(model)
     local reason = ledgerReason(ledger)
     local top = reason == nil and ledger.top or {}
     local shown = 0
-    -- Where any row was both sold and bought, the column is "Sold / bought" and every
-    -- row reads in that form ("3 / 0"), so a lone count never stands under a pair head.
+    -- Where any row was both sold and bought, the column is "Sold / bought" and every row
+    -- reads in that form ("3 / 0").
     local both = false
     for i = 1, TOP_ROWS do
         local item = top[i]
@@ -2574,6 +2530,9 @@ local function firstRun(model)
     if (tonumber(ledger.trades) or 0) > 0 or #(ledger.top or {}) > 0 then return false end
     local gold = type(model.gold) == "table" and model.gold or {}
     if type(gold.change) == "number" then return false end
+    -- A history past the carry horizon is still a history.
+    local coverage = type(gold.coverage) == "table" and gold.coverage or {}
+    if (tonumber(coverage.dropped) or 0) > 0 then return false end
     local auctions = type(model.auctions) == "table" and model.auctions or {}
     if auctions.state == "numbers" then return false end
     local status = type(model.status) == "table" and model.status or {}
@@ -2595,12 +2554,9 @@ paintStart = function(model)
     show(card, view.firstRun)
     show(view.top, not view.firstRun)
     if not view.firstRun then return end
-    -- A scan prices what the player holds only where the realm has a price source:
-    -- plain Classic Era and Hardcore scan, but their own sweep opens nothing there
-    -- (the value tile says "no prices for this realm"), so the first step is the one
-    -- every client keeps, counting the listings. The pool answer is the model's own
-    -- (Dashboard.lua asks it while it values the holdings): this view asks the price
-    -- surface nothing, and the window builds it under every section (the fence).
+    -- A scan prices what the player holds only where the realm has a price source (plain
+    -- Era and Hardcore do not), so the first step there is counting the listings. The pool
+    -- answer is the model's own: this view asks the price surface nothing.
     local items = type(model.items) == "table" and model.items or {}
     local scanPrices = flavorScans() and items.pool ~= false
     for i, spec in ipairs(START_PLAN) do
@@ -2683,12 +2639,9 @@ function lay.hasText(region)
     return ok and type(text) == "string" and text ~= ""
 end
 
--- A TABLE ROW'S HEIGHT FOLLOWS THE ROW HEIGHT SETTING (final review window-8): the
--- player's density (Theme.row: regular 20, compact 16), read at layout time, the way
--- every list in the window reads it; the density broadcast repaints the page
--- (themeListener). The Top items, Recent, To do and Characters rows take it, and a
--- row's text stands centred in it: `lay.rowText` units down for the words, one less
--- for the number face's figures.
+-- A TABLE ROW'S HEIGHT FOLLOWS THE ROW HEIGHT SETTING (Theme.row: regular 20, compact
+-- 16), read at layout time; the density broadcast repaints the page (themeListener). A
+-- row's text stands centred: `lay.rowText` down for words, one less for the number face.
 function lay.rowH()
     local t = UI.Theme
     if type(t) == "table" and type(t.row) == "function" then
@@ -2771,10 +2724,8 @@ local function layoutTop(card, width, height)
 end
 
 layoutFlow = function(card, width)
-    -- The scale column is as wide as its wider mark, measured after the marks are in
-    -- (the way the gold chart's axis is), never under 44 and never over a third of
-    -- the card. Each mark is read at that third, not at the width the last layout
-    -- gave it (textWidth).
+    -- The scale column is as wide as its wider mark, never under 44 nor over a third of
+    -- the card; each mark is read at that third (textWidth).
     local most = math.floor(width / 3)
     local markW = 0
     for _, mark in ipairs({ card.markUp, card.markDown }) do
@@ -2784,12 +2735,10 @@ layoutFlow = function(card, width)
     markW = math.min(math.max(44, math.ceil(markW) + 2), most)
     card._markW = markW
     local inner = width - 2 * PAD
-    -- THE FOOTER DECIDES THE PLOT'S HEIGHT. Three columns, each its word over its
-    -- figure, where every figure holds its third; where one does not (a seven-digit
-    -- range of sales, a long translation of the coins), three lines, each word on the
-    -- left and its figure right-aligned to the card's inner edge, and the plot gives
-    -- up the line they need. Money keeps every denomination in both (owner decision
-    -- 4): whole gold is the KPI tiles' rule alone.
+    -- THE FOOTER DECIDES THE PLOT'S HEIGHT: three columns (word over figure) where every
+    -- figure holds its third, else three lines (word left, figure right-aligned), and the
+    -- plot gives up the line they need. Money keeps every denomination in both; whole
+    -- gold is the KPI tiles' rule alone.
     local third = math.floor(inner / 3)
     local values = { card.soldValue, card.spentValue, card.feesValue }
     local words = { card.soldLabel, card.spentLabel, card.feesLabel }
@@ -2826,9 +2775,8 @@ layoutFlow = function(card, width)
 end
 
 layoutGold = function(card, width)
-    -- The axis column is as wide as its widest mark, measured after the marks are in.
-    -- Each mark is read at the card's width, not at the width the last layout gave it
-    -- (textWidth), and then given the column's, the width paintGold places it at.
+    -- The axis column is as wide as its widest mark, each read at the card's width
+    -- (textWidth), then given the column's, where paintGold places it.
     local marks = card.plot and card.plot.marks or {}
     local axisW = 0
     for i = 1, GRID_LINES do
@@ -2850,6 +2798,7 @@ layoutGold = function(card, width)
     if card.plot then place(card.plot, card, plotLeft, plotTop, plotW, GOLD_PLOT_H) end
     place(card.readout, card, width - PAD - 320, PAD + 2, 320)
     place(card.empty, card, PAD, PAD + TITLE_H + 8, width - 2 * PAD)
+    place(card.note, card, PAD, GOLD_H - PAD + 2, width - 2 * PAD)
 end
 
 -- The Recent table's Kind column never under its shortest words' room, and the item
@@ -2875,12 +2824,8 @@ end
 local function layoutRecent(card, width)
     local inner = width - 2 * PAD
     local amountW = moneyColumn() + 10
-    -- THE COLUMNS ARE AS WIDE AS WHAT THEY HOLD, the Ledger's own rule for the same
-    -- words. The Kind column was a fixed 110 (76 in one column), which cut the two
-    -- long kinds this table shares with the Ledger, "Bought from a vendor" and "Bought
-    -- at auction", and left a week of "Sold" and "Bought" forty units of nothing; the
-    -- When column kept 72 for a clock time. Kind takes its widest word, up to what
-    -- the item names can spare, and the names take everything else.
+    -- THE COLUMNS ARE AS WIDE AS WHAT THEY HOLD, the Ledger's rule: Kind takes its widest
+    -- word up to what the item names can spare, When its clock, and the names the rest.
     local whenW = lay.recentColumn(card, "when", 40, 96)
     local qtyW = lay.recentColumn(card, "qty", 40, 72)
     local kindMost = math.max(lay.KIND_MIN_W,
@@ -2888,8 +2833,7 @@ local function layoutRecent(card, width)
     local kindW = lay.recentColumn(card, "kind", lay.KIND_MIN_W, kindMost)
     local itemW = inner - whenW - kindW - qtyW - amountW - 16
     if card.open then
-        -- As wide as its caption and a little room, measured at up to half the card:
-        -- a fixed 96 cut "Kassenbuch öffnen" in the middle of a word.
+        -- As wide as its caption and a little room, measured at up to half the card.
         local most = math.floor(inner / 2)
         call(card.open.text, "SetWidth", most)
         card.open.text._pw = most
@@ -2966,10 +2910,8 @@ local function layoutLines(card, width)
             -- Never the whole line: the name keeps a width of its own even beside a
             -- long value or none (a width of 0 is no bound at all to the client).
             local cap = math.min(inner - lay.NAME_MIN_W - 4, math.max(share, inner - nameNeed - 4))
-            -- THE VALUE IS MEASURED, AND THE NAME TAKES THE REST: a fixed share left a
-            -- translated name ("Verkauft im Zeitraum", "Настольное приложение") cut at
-            -- 72 units beside a one-digit count with 150 units free. A pair that fits
-            -- gives the value exactly its own width.
+            -- The value is measured and the name takes the rest; a pair that fits gives
+            -- the value exactly its own width.
             local valueW = valueNeed > 0 and math.min(both and inner or cap, valueNeed + 2) or share
             place(line.name, card, PAD, y + 1, inner - valueW - 4)
             place(line.value, card, PAD + inner - valueW, y, valueW)
@@ -2989,8 +2931,7 @@ local function layoutLines(card, width)
 end
 
 -- The To do card for one width. Answers its content's height: the rows shown, or its
--- sentence, and the task list's foot four under them (it was pinned to the foot of a
--- box sized for five rows, 80 units under a lone row).
+-- sentence, and the task list's foot four under them.
 local function layoutTodo(card, width)
     local inner = width - 2 * PAD
     local top = PAD + TITLE_H + 8
@@ -3167,12 +3108,11 @@ function lay.scroll(top)
     end
 end
 
--- THE KPI STRIP KEEPS EVERY FIGURE WHOLE (final review window-6, the Ledger's summary
--- rule): four across at the large face where every figure fits its tile, four across
--- at the table's number face where only that fits, then two across, the large face
--- first. Each figure is measured once, whole, at the face it wears and scaled for the
--- other: its digits and its coins scale together. Answers how many stand across; the
--- whole-gold cut (fitFigure) is left for a figure none of these holds.
+-- THE KPI STRIP KEEPS EVERY FIGURE WHOLE: four across at the large face where every
+-- figure fits, four at the table's number face where only that fits, then two across,
+-- large face first. Each figure is measured once at its face and scaled for the other
+-- (digits and coins scale together). Answers how many stand across; the whole-gold cut
+-- (fitFigure) is for a figure none of these holds.
 lay.KPI_FACES = { "numLarge", "num" }
 
 -- Dress the figures in `face` and write them again at its coin size.
@@ -3282,6 +3222,17 @@ local function layout()
     if view.gold then
         -- A chart with no history is a sentence, not an empty frame of plot.
         local goldH = view.goldEmpty and (PAD + TITLE_H + 8 + 2 * LINE_H + PAD) or GOLD_H
+        -- The carry rule's line under the time labels: the card grows to hold it.
+        local note = view.gold.note
+        if not view.goldEmpty and lay.hasText(note) then
+            call(note, "SetWidth", width - 2 * PAD)
+            note._pw = width - 2 * PAD
+            local okLine, lineH = call(note, "GetLineHeight")
+            if not okLine or type(lineH) ~= "number" or lineH <= 0 then lineH = 13 end
+            -- The lines it draws, never a blank one past its cap.
+            local noteH = math.min(textHeight(note), view.gold.noteLines * lineH)
+            goldH = goldH + math.ceil(noteH) + 2
+        end
         place(view.gold, surface, 0, y, width, goldH)
         layoutGold(view.gold, width)
         y = y + goldH + GAP
@@ -3306,10 +3257,9 @@ local function layout()
     if view.start then place(view.start, surface, bx, by, half, narrow and startH or pairH) end
     y = y + (narrow and (PAIR_H + GAP + startH + GAP) or (pairH + GAP))
 
-    -- The trio, ABOVE the recent table: To do is the card a player acts on, and at
-    -- the window's default size it stood past the fold (dashboard-9). Each card is as
-    -- tall as its own content; side by side, the row takes the tallest, never under
-    -- a title and two lines.
+    -- The trio, ABOVE the recent table (To do is the card a player acts on), each as tall
+    -- as its content; side by side the row takes the tallest, never under a title and two
+    -- lines.
     local trio = { view.auctions, view.todo, view.status }
     local third = narrow and width or math.floor((width - 2 * GAP) / 3)
     local heights = {}
@@ -3396,25 +3346,12 @@ function lay.pass()
     pcall(layout)
 end
 
--- A RESIZE RE-LAYS AT ONCE, AND A DRAG ONCE A TENTH OF A SECOND.
---
--- One change of the well (the sidebar collapsing, the window restored at its stored
--- size) re-lays the page in the call that hears it. Every change used to wait out the
--- whole debounce, so a collapsed sidebar left the page six frames at its old width, a
--- 124-unit band of nothing beside it inside a scroll frame that had already grown.
---
--- A drag is a change on every frame, and a pass is some thousands of widget calls
--- (both charts redraw across the new width), so a drag is still held to one pass per
--- RESIZE_DEBOUNCE: the first changes of a burst (lay.RESIZE_LEADS of them: an open
--- followed at once by a collapse is two) re-lay as they are heard, the rest are
--- swallowed until the hold ends, and the hold's end re-lays once for all of them and
--- holds again, with no lead, while they keep arriving. Nothing re-arms itself once
--- the well is still: a hold that swallowed nothing ends there.
---
--- A page nobody is looking at, and one not painted yet, keep the one deferred pass
--- they always took: nobody sees the frames it waits, and it is never dropped (the
--- shell does not activate a section again when the whole interface comes back from
--- being hidden, so a pass skipped there would leave the page at its old size).
+-- A RESIZE RE-LAYS AT ONCE, A DRAG ONCE A TENTH OF A SECOND: the first lay.RESIZE_LEADS
+-- changes of a burst re-lay as heard, the rest are swallowed until the hold
+-- (RESIZE_DEBOUNCE) ends, which re-lays once and holds again while changes keep arriving.
+-- A still well re-arms nothing. A page not visible or not painted yet keeps its one
+-- deferred pass, never dropped (the shell does not re-activate a section when the whole
+-- interface is shown again).
 lay.RESIZE_LEADS = 2
 
 function lay.resized()
@@ -3542,10 +3479,8 @@ local function hoverFlow(index)
     view.hover = { chart = "flow", index = index }
     place(plot.cursor, plot, math.floor(x), 0, math.max(1, math.floor(w)), plot._ph or FLOW_PLOT_H)
     show(plot.cursor, true)
-    -- THE BAR IS READ IN THE TOOLTIP AT THE CURSOR, its figures named: a half-width
-    -- card has no room beside its title, and taking the title's place left two signed
-    -- figures with no word for either while the card lost its heading (dashboard-8).
-    -- A bar's spent is purchases and fees together, and says so.
+    -- The bar is read in the tooltip at the cursor, its figures named; a bar's spent is
+    -- purchases and fees together, and says so.
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.SetOwner) ~= "function" then return end
     local stamp = flowStamp(flow, index)
@@ -3681,10 +3616,9 @@ local function valueTooltip(tip)
     return true
 end
 
--- One character's row, in full: its balance and when it was read, its mailbox, and
--- its item value part by part, each part with the age of its own reading and the
--- value with its oldest price's. A character whose items are priced at another
--- auction house says so rather than carrying this house's figure.
+-- One character's row in full: balance and when read, mailbox, and item value part by
+-- part, each with its own reading's age and the value with its oldest price's. Items
+-- priced at another auction house say so.
 charTooltip = function(tip, index)
     local model = view.model
     if type(model) ~= "table" then return false end
@@ -3768,11 +3702,11 @@ local function buildSection(container, win)
     -- short window scrolls the whole page rather than painting its tail over the
     -- game world. The bar's band is reserved whether or not it shows.
     local surface = container
-    local band = type(UI.ScrollBar) == "function" and (tonumber(UI.SCROLLBAR_WIDTH) or 12) or 0
+    local barWidth = type(UI.ScrollBar) == "function" and (tonumber(UI.SCROLLBAR_WIDTH) or 12) or 0
     local scroll = UI.Frame(container, {
         kind = "ScrollFrame",
         point = { { "TOPLEFT", container, "TOPLEFT", 0, 0 },
-            { "BOTTOMRIGHT", container, "BOTTOMRIGHT", -band, 0 } },
+            { "BOTTOMRIGHT", container, "BOTTOMRIGHT", -barWidth, 0 } },
     })
     local canvas = scroll and UI.Frame(scroll, { point = { "TOPLEFT", scroll, "TOPLEFT", 0, 0 } }) or nil
     if scroll ~= nil and canvas ~= nil and type(scroll.SetScrollChild) == "function"
@@ -3783,9 +3717,9 @@ local function buildSection(container, win)
         container.scrollFrame, container.scrollCanvas = scroll, canvas
         scroll.scrollCanvas = canvas
         call(scroll, "SetClipsChildren", true)
-        if band > 0 then
+        if barWidth > 0 then
             view.scrollBar = UI.ScrollBar(container, {
-                width = band,
+                width = barWidth,
                 point = { { "TOPRIGHT", container, "TOPRIGHT", 0, 0 },
                     { "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0 } },
                 onChange = function(offset) setScrollOffset(offset) end,
@@ -4167,9 +4101,8 @@ local function fillScopePicker(popup, chars, first)
         show(row.mark, current)
     end
     call(popup, "SetHeight", used * ROW_H + 2)
-    -- AS WIDE AS ITS WIDEST ROW, never under the 180 it was built at and never past
-    -- the page: a fixed 160-unit row cut every WoW Forever first-and-last name and
-    -- its realm. Measured at the widest the page allows, so the reading is whole.
+    -- As wide as its widest row (never under 180 nor past the page), measured at the
+    -- widest the page allows.
     local most = math.max(POPUP_MIN_W, math.floor((view.canvasWidth or 676) - 8))
     local widest = 0
     for i = 1, used do
@@ -4216,29 +4149,9 @@ function BBB:PageDashboardScopePicker(first)
     return true
 end
 
-function BBB:DashboardViewFrame()
-    return view.container
-end
-
---- Scroll the page to `offset` units from its top, clamped to what it holds: the
---- wheel's and the bar's own route, published for a sibling surface and the suites.
-function BBB:ScrollDashboardTo(offset)
-    if view.container == nil then return nil end
-    return setScrollOffset(offset)
-end
-
---- The model the page last painted, for the suites and for nothing else.
-function BBB:DashboardPaintedModel()
-    return view.model
-end
-
-function BBB:DashboardPlotIds()
-    return { "gold", "flow" }
-end
-
---- What one chart's last draw did. It names no market figure: the gold chart is the
---- player's own balance and the flow chart their own sales and spending.
-function BBB:DashboardPlotState(id)
+-- What one chart's last draw did. It names no market figure: the gold chart is the
+-- player's own balance and the flow chart their own sales and spending.
+BBB._seams.DashboardPlotState = function(id)
     local record = view.plots and view.plots[id]
     if record == nil then return nil end
     local card = id == "gold" and view.gold or view.flow
@@ -4266,13 +4179,17 @@ function BBB:DashboardPlotState(id)
     }
 end
 
-function BBB:DashboardHoverState()
+-- The bucket the chart hover last read: the player's own balance or trading, never a
+-- market figure.
+BBB._seams.DashboardHoverState = function()
     local hover = view.hover
     if type(hover) ~= "table" then return {} end
     return { chart = hover.chart, index = hover.index, copper = hover.copper }
 end
 
-function BBB:DashboardViewState()
+-- The page's own bookkeeping, which no frame shows: its range and scope, how often it and
+-- the To do card repainted, the KPI face, the retraction armed, and the last layout.
+BBB._seams.DashboardViewState = function()
     local content = view.content
     return {
         range = view.range, scope = view.scope, paints = view.paints or 0,
@@ -4292,12 +4209,6 @@ function BBB:DashboardViewState()
     }
 end
 
-function BBB:DashboardRangeIds()
-    local out = {}
-    for i = 1, #RANGES do out[i] = RANGES[i].id end
-    return out
-end
-
 function BBB:DashboardRangeText(id)
     local range = type(id) == "string" and RANGE_BY_ID[id] or nil
     if range == nil then return nil end
@@ -4314,49 +4225,6 @@ function BBB:DashboardBlockIds()
     local out = {}
     for i = 1, #BLOCK_IDS do out[i] = BLOCK_IDS[i] end
     return out
-end
-
---- One block's read-out from the last paint. Counts and the player's own money; the
---- item value block names its state and never a figure.
-function BBB:DashboardBlockState(id)
-    local model = view.model or {}
-    if id == "gold" then
-        local gold = type(model.gold) == "table" and model.gold or {}
-        return { present = view.tiles ~= nil and view.tiles.gold ~= nil, now = gold.now,
-            characters = #(model.characters or {}) }
-    elseif id == "change" then
-        local gold = type(model.gold) == "table" and model.gold or {}
-        return { present = view.tiles ~= nil, change = gold.change, pct = gold.pct }
-    elseif id == "profit" then
-        local ledger = type(model.ledger) == "table" and model.ledger or {}
-        return { present = view.tiles ~= nil, net = ledger.net, sales = ledger.sales,
-            purchases = ledger.purchases, fees = ledger.fees, status = ledger.status,
-            refused = ledger.refused }
-    elseif id == "value" then
-        local items = type(model.items) == "table" and model.items or {}
-        return { present = view.tiles ~= nil, state = items.state,
-            unpriced = items.unpriced, counted = items.counted }
-    elseif id == "flow" then
-        return { present = view.flow ~= nil, bars = view.plots and view.plots.flow.points or 0 }
-    elseif id == "top" then
-        return { present = view.top ~= nil, rows = view.topShown or 0 }
-    elseif id == "recent" then
-        return { present = view.recent ~= nil, rows = view.recentShown or 0 }
-    elseif id == "auctions" then
-        local a = type(model.auctions) == "table" and model.auctions or {}
-        return { present = view.auctions ~= nil, state = a.state, captured = a.state == "numbers",
-            count = a.count, asked = a.asked, sold = a.sold, short = a.short }
-    elseif id == "todo" then
-        return { present = view.todo ~= nil, rows = view.todoShown or 0 }
-    elseif id == "sync" then
-        local status = type(model.status) == "table" and model.status or {}
-        return { present = view.status ~= nil, app = status.app ~= nil,
-            standalone = status.standalone == true, lastScanAt = status.lastScanAt }
-    elseif id == "characters" then
-        return { present = view.chars ~= nil, rows = view.charsShown or 0,
-            total = view.charsTotal == true }
-    end
-    return nil
 end
 
 -- ── The registration seam ───────────────────────────────────────────────────
@@ -4400,12 +4268,9 @@ if type(UI.RegisterSection) == "function" then
     pcall(UI.RegisterSection, SECTION_ID, entry)
 end
 
--- The `/bbb verify` row. `dashboard` is a read-only surface in the action registry's
--- family table (Actions.lua) and this section is what carries it, so its row is
--- registered here, at load: a client whose TOC lists this file reads the surface
--- available, and one that does not keeps `not_loaded`. It has no switch of its own;
--- the registry's master and per-family switches still decide. pcall'd because the
--- registry raises on a second registration.
+-- The `/bbb verify` row for the read-only `dashboard` family (Actions.lua), registered at
+-- load so a client whose TOC lists this file reads the surface available; the registry's
+-- switches still decide. pcall'd: the registry raises on a second registration.
 if type(BBB.RegisterReadOnlySurface) == "function" then
     pcall(BBB.RegisterReadOnlySurface, BBB, "dashboard")
 end

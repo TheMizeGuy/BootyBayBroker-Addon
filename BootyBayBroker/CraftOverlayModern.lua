@@ -1,56 +1,15 @@
--- CraftOverlayModern.lua — cost, sell value and profit inside the MODERN profession
--- window: the ProfessionsFrame (Blizzard_Professions) that Retail and WoW Forever
--- share, Forever through its own layout of the same frame.
---
--- The window adapter half of the Blizzard profession-window overlay (owner
--- 2026-09-26). Everything it shares with the legacy adapter — the recipe reads, the
--- money, the words, the widgets, the keepers, the load watcher and the WoW Forever
--- capture nudge (`BBB:CraftKnownNudge`) — is CraftOverlay.lua's, and this file
--- registers with it through `BBB:CraftOverlayRegister`. On every manifest and
--- unannotated: it hooks the window only where the client loaded it, so on a client
--- without it this file does nothing at all.
---
--- WHAT IT DRAWS, in the two places the window shows a recipe
--- (Blizzard_ProfessionsTemplates on the live and forever branches):
---
---   * THE RECIPE LIST. `CraftingPage.RecipeList.ScrollBox` is a pooled tree list: a
---     row frame is handed a different recipe as the list scrolls or refilters, and
---     the list announces each hand-over through its own `OnInitializedFrame`
---     callback. Each learnt recipe row gets one compact figure at its right edge —
---     the profit, or the cost for an enchant — and only where the row's own words
---     leave room for it. The figure is re-derived on every hand-over, so a recycled
---     row never shows the recipe it held before.
---   * THE SELECTED RECIPE. `CraftingPage.SchematicForm:Init(recipeInfo)` draws it;
---     a post-hook draws the detail block — profit on its title row, then cost, sells
---     for and auction-house cut, each with its source and age — in the first free
---     place inside the form: under Retail's quality panel, below the materials,
---     beside them; where the full block fits none of those (Forever's narrow form
---     under four materials), the same lines with one age there, the oldest price's;
---     then anywhere down the form's right side; and only where even that does not
---     fit, on a small shelf hung outside the window's right edge. A
---     recraft (however Blizzard's Init came to it) and Runeforging show nothing, and
---     the block reads the recipe at the level the form shows.
---
--- RETAIL AND FOREVER DIFFER, and the reads cover both without asking which is which:
--- Retail lists unlearnt recipes (nothing is drawn on one), ranks a recipe (the
--- highest learnt rank is what the row and the form show, so it is what is priced),
--- offers quality tiers (CraftRowMath costs a slot at its cheapest priced tier) and
--- optional slots (not a material the recipe needs); Forever lists learnt recipes
--- only, opens on an overview page that hides the crafting page, and fires no window
--- event on a profession click — so the list showing is when this file asks the core
--- to fill the crafting menu's recipe index (`BBB:CraftKnownNudge`).
---
--- READ-ONLY TOWARD BLIZZARD (the taint rule CraftOverlay.lua's header states): the
--- only ways in are `hooksecurefunc` on the form's own `Init`, `HookScript`, and the
--- list's and the form's own callback registries. Nothing here replaces a Blizzard
--- global or method, writes a field onto a Blizzard frame or data table, moves a
--- Blizzard region or calls a Blizzard mutator. What this file keeps about a Blizzard
--- frame it keeps HERE, in weak-keyed tables, and every region it draws is its own.
---
--- PRICES: none named here. Every figure is the core's paint over CraftQueue.lua's
--- arithmetic (tests/support/price_fence.lua keeps this file off its allowlist).
+-- CraftOverlayModern.lua — cost, sell value and profit inside the modern profession
+-- window (Blizzard_Professions' ProfessionsFrame, shared by Retail and WoW Forever).
+-- The window adapter half of the overlay; the reads, money, words, widgets and the
+-- Forever capture nudge (`BBB:CraftKnownNudge`) are CraftOverlay.lua's, reached through
+-- `BBB:CraftOverlayRegister`. Draws one compact figure per learnt row of the pooled
+-- recipe list (re-derived on every row hand-over, so a recycled row never shows its last
+-- recipe) and a detail block in the first free place on the schematic form.
+-- Read-only toward Blizzard (CraftOverlay.lua's taint rule): only `hooksecurefunc`,
+-- `HookScript` and Blizzard's own callback registries; what it keeps about a Blizzard
+-- frame lives here in weak-keyed tables. No price is read here.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 -- The Blizzard addon the window lives in (LoadOnDemand on both clients).
 local BLIZZARD_ADDON = "Blizzard_Professions"
@@ -93,10 +52,9 @@ local function part(object, key)
     return nil
 end
 
--- A region's WHOLE string width, through the kit's one measure where it is loaded
--- (UI.TextWidth reads the unbounded width first: a modern client answers
--- GetStringWidth with the width a bounded region was cut to), else the region's own
--- read. nil where neither answers a number. A read only, on Blizzard's regions too.
+-- A region's whole string width through UI.TextWidth where the kit is loaded (a modern
+-- client answers GetStringWidth with the width a bounded region was cut to), else the
+-- region's own read; nil where neither answers a number.
 local function stringWidth(region)
     if type(region) ~= "table" then return nil end
     local measure = type(BBB.UI) == "table" and BBB.UI.TextWidth or nil
@@ -132,10 +90,9 @@ local function recipeInfoOf(recipeID)
     return nil
 end
 
--- A ranked recipe (Retail) is listed once, at its first rank, and both the row and
--- the form show the HIGHEST rank the character has learnt (Blizzard's own
--- `Professions.GetHighestLearnedRecipe` walks `nextRecipeID` while it is learnt). The
--- same walk here, through the read API only, so the figure is that rank's.
+-- A ranked recipe (Retail) is listed at its first rank while the row and the form show
+-- the highest rank learnt (`Professions.GetHighestLearnedRecipe` walks `nextRecipeID`);
+-- the same walk here, through the read API, so the figure is that rank's.
 local RANK_STEPS = 8
 
 local function shownRecipeID(info)
@@ -167,10 +124,9 @@ local function nudge()
     if callable(BBB.CraftKnownNudge) then pcall(BBB.CraftKnownNudge, BBB) end
 end
 
--- The same, one frame on and only if `region` is still on screen: Forever's window
--- shows its crafting page for a moment before its overview replaces it, and a walk
--- asked for then would read no list and spend the core's once-a-second allowance the
--- profession click needs.
+-- The same, one frame on and only if `region` is still shown: Forever flashes its
+-- crafting page before the overview replaces it, and a walk then would read no list and
+-- spend the core's once-a-second allowance the profession click needs.
 local nudging = setmetatable({}, { __mode = "k" })
 
 local function nudgeWhileShown(region)
@@ -187,13 +143,9 @@ local function nudgeWhileShown(region)
 end
 
 -- ── The recipe list ─────────────────────────────────────────────────────────
---
--- The row template (ProfessionsRecipeListRecipeTemplate, identical on both clients):
--- a 20-tall button whose `Label` starts right of a 26-wide `SkillUps` button hung at
--- x = -9, with the craftable `Count` (" [3] ") right after the label, and a
--- `LockedIcon` pinned to the right edge on a disabled recipe. Its Init narrows the
--- label to what the row leaves beside the icon and the count — so a long name takes
--- the row, and then the figure does not show rather than sit over it.
+-- The row template's Init narrows `Label` to what the row leaves beside its icon and
+-- `Count`, so a long name takes the row and the figure does not show rather than sit
+-- over it.
 
 local ROW = { INSET = 4, GAP = 8, LOCK_GAP = 2, LABEL_LEFT = 21 }
 
@@ -341,10 +293,8 @@ end
 
 -- ── The selected recipe ─────────────────────────────────────────────────────
 
--- The block's own width, and the space kept around it: its host (the holder) is an
--- addon frame this file places, with PAD inside it on every side. 250 holds the
--- longest source line the translations write at a normal age (ruRU's "самая старая
--- цена: отсканировано 16 м. 0 с. назад") and still fits Forever's narrow form.
+-- The block's width and the PAD kept inside its holder on every side. 250 holds the
+-- longest translated source line at a normal age (ruRU) and still fits Forever's form.
 local BLOCK_WIDTH = 250
 local PAD = 6
 local MARGIN = 10
@@ -536,16 +486,10 @@ local function anchorHolder(held, form, x, y)
     call(held.holder, "SetPoint", "TOPLEFT", form, "TOPLEFT", x, y)
 end
 
--- Place the holder for a block `height` tall. Measured, it takes the first free
--- place in the order a reader's eye looks for it: under Retail's quality panel,
--- below the materials, beside them (the three NAMED places, each lined up with
--- something the form draws), anywhere down the form's right side; and with none
--- free, the shelf outside the window. `reach` bounds how far it may go: "named" stops
--- after the three named places and "inside" after the scan, each answering nil with
--- the holder left where it was; nil goes on to the shelf. Unmeasured (a client that
--- answers no geometry), below the materials, which is where the form keeps the most
--- room. Answers where it went: "details", "below", "beside", "right", "outside" or
--- "default".
+-- Place the holder for a block `height` tall at the first free place: under Retail's
+-- quality panel, below the materials, beside them, down the form's right side, else the
+-- shelf outside the window. `reach` "named" / "inside" stops after the three named places /
+-- the scan (answering nil); unmeasured, below the materials. Answers the place's name.
 local function placeHolder(form, held, height, reach)
     local width = BLOCK_WIDTH + 2 * PAD
     local tall = height + 2 * PAD
@@ -623,18 +567,10 @@ end
 
 local COMPACT = { compact = true }
 
--- Lay `detail` and find it a place. In order: the full block at a named place; the
--- same lines with one source line (the oldest price's, `Block:SetDetail`'s compact
--- form) at a named place — Forever's narrow form under four materials has room for
--- the lines and not for every age under them; then each form again anywhere down the
--- form's right side; else the full block on the shelf outside the window. Answers the
--- height laid, where it went, and whether it is the compact form.
---
--- THE COMPACT BLOCK IN ITS PLACE BEFORE THE FULL ONE OUT OF IT. The scan finds room
--- wherever the right side has some, level with nothing: a block two ages tall landed
--- 67 units right of the materials' edge on the four-material recipe while every other
--- recipe's block hung under them. The block's place is what a player learns, so it
--- gives up its extra age lines (the verdict keeps the oldest) before it moves.
+-- Lay `detail` and find it a place: the full block at a named place, then the compact one
+-- (only the oldest price's age) at a named place, then each down the right side, else the
+-- full block on the shelf. A block gives up age lines before it moves, since its place is
+-- what a player learns. Answers the height laid, the place, and whether it is compact.
 local function fitBlock(form, held, detail)
     local height = held.block:SetDetail(detail)
     local where = placeHolder(form, held, height, "named")
@@ -697,14 +633,9 @@ local function paintForm(form)
     end
 end
 
--- Whether the form, its Init finished, is showing a RECRAFT. Blizzard's Init decides
--- that from more than its arguments (ProfessionsRecipeSchematicFormMixin:Init, live
--- and forever branches): recraft transition data with no override
--- (Professions.TransitionToRecraft opens the recipe, and the crafting page's Init
--- selects it with a plain recipe info), and a re-Init of a transaction that is
--- already a recraft (the recipe-level dropdown, the recraft allocation path). It
--- stores the answer as the form's `isRecraft`, which this post-hook reads; where a
--- client keeps no such field, the transaction's own `IsRecraft`. Reads only.
+-- Whether the form, its Init finished, shows a recraft. Blizzard's Init decides that from
+-- more than its arguments and stores it as the form's `isRecraft`; a client without that
+-- field answers through the transaction's own `IsRecraft`.
 local function formRecrafting(form)
     local stored = form.isRecraft
     if stored ~= nil then return stored == true end
@@ -833,13 +764,9 @@ local function install(_, addonName)
 end
 
 -- ── The capture hooks alone ─────────────────────────────────────────────────
---
--- With the core's release lever off (`BBB.CRAFT_OVERLAY_ENABLED`), nothing is painted
--- and no painting hook goes in — but the crafting menu's recipe index still has to
--- fill on WoW Forever, where the list showing is its only cue. So the lever-off
--- install is the list's hand-over callback and the crafting page's OnShow, each
--- asking only for the nudge (one frame on, while the list is still on screen): no
--- hook on the form, no frame of the addon's under the window.
+-- With `BBB.CRAFT_OVERLAY_ENABLED` off nothing is painted, but on WoW Forever the list
+-- showing is the crafting menu's only cue to fill its recipe index, so the list's
+-- hand-over callback and the page's OnShow still ask for the nudge.
 
 local captureHooked = setmetatable({}, { __mode = "k" })
 

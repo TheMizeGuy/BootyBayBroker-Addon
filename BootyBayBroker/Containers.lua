@@ -1,94 +1,51 @@
--- Containers.lua — the ONE container map and the ONE item-link parser.
+-- Containers.lua — the ONE container map, the ONE item-link parser and the two slot
+-- reads (raw and contained), so no consumer re-derives which of the player's containers
+-- the addon touches or how a slot reads.
 --
--- Two jobs, one file, and both of them exist because the alternative is a second
--- divergent copy of a read that decides which of the player's containers this addon
--- touches.
+-- 1. The container map (`containerIndex`, `bagSlotCount`, `hasReagentBag`,
+--    `reagentBagIndex`, `carriedBags`, `bankContainersToScan`). The bank MODEL is read
+--    off the layout the client PUBLISHES, never the flavor alone: shared binaries
+--    export Enum.BagIndex members a flavor lacks, so the tab branch needs the tab enum
+--    AND no legacy main bank (no BANK_CONTAINER, no Enum.BagIndex.Bank). WoW Forever
+--    (BBB.IS_RETAIL false) has a tab bank by that test; Retail keeps its own arm.
+-- 2. The item-link parser. `ParseItemLink` answers which item, in which variant, is in
+--    a slot. Stack counters stay variant-blind; anything that moves, sells or destroys a
+--    specific stack needs the variant, so an unrepresentable one answers
+--    `representable = false` rather than a base key posing as exact.
+-- 3. The raw slot read (`numSlots`, `slotItem`), uncontained: Bags.lua's total, the
+--    tooltip's stack count, Inventory.lua's capture and Dashboard.lua's item walk each
+--    own their containment.
+-- 4. The contained read (`readApi`, `slotCountOf`, `readSlot`) every other bag walk
+--    goes through: the logistics adapters, the craft, mail and post lanes, the vendor
+--    history and the location capture.
 --
--- 1. THE CONTAINER MAP. `containerIndex`, `bagSlotCount`, `hasReagentBag` and
---    `bankContainersToScan` shipped as `local function` upvalues inside
---    Inventory.lua, out of reach of every other file. Every consumer this program
---    adds — per-location capture, container moves — needs the same map, so leaving
---    it there meant each of them re-deriving the bank layout. Moved here VERBATIM,
---    and Inventory.lua now calls these instead of holding its own.
+-- Load order: immediately before Inventory.lua in every TOC (pinned in test_toc.lua
+-- and test_containers.lua); Inventory.lua also resolves these at call time.
 --
---    WHICH BANK MODEL a client has is read off the layout it PUBLISHES, never off
---    the flavor alone. A tab member by itself is not enough: shared client binaries
---    export Enum.BagIndex members a flavor does not have (Enum.BagIndex.ReagentBag
---    = 5 exists on Classic, where no reagent bag does), and taking the tab branch on
---    a Classic client would scan containers 6..11, where there are real bank BAGS,
---    while silently missing the 28-slot main bank (-1). So the tab branch needs the
---    tab enum AND the absence of the legacy main bank (no BANK_CONTAINER, no
---    Enum.BagIndex.Bank) — which is also what WoW Forever publishes, a client that
---    is not Retail by any measure this addon keys on (BBB.IS_RETAIL is false at
---    interface 16001) and whose bank is nonetheless the tab bank. `BBB.IS_RETAIL`
---    survives as the other arm, so Retail's walk is exactly what it was.
---
--- 2. THE ITEM-LINK PARSER. `ParseItemLink` is the addon's single answer to "which
---    item, in which variant, is in this slot". The two shipped readers are
---    variant-BLIND (`tonumber(link:match("item:(%d+)"))` in Inventory.lua and
---    Bags.lua) and stay that way: they count stacks, and a base id is the right key
---    for counting. What needs a variant is anything that MOVES, SELLS or DESTROYS a
---    specific stack, and there a guessed variant is not a smaller answer but a
---    wrong one. So this returns `representable = false` rather than a base key
---    dressed up as an exact one, and the caller reports the key as ambiguous
---    instead of planning against it.
---
--- LOAD ORDER: in every TOC, immediately before Inventory.lua, pinned in
--- scripts/tests/verify-toc-manifests.test.mjs's LOAD_ORDER and asserted from the
--- TOCs themselves in addon/tests/test_containers.lua. The pin matters because the
--- natural way to consume an extracted helper is a file-scope capture, and a module
--- loading after its own consumer would hand that capture a nil — silently, with the
--- bank capture stopping while `includesBank` kept claiming coverage. Inventory.lua
--- resolves these at CALL time so neither guard stands alone.
---
--- 3. THE PRICE SURFACES' SLOT READ. `numSlots` and `slotItem` at the foot of the
---    file are the container shim Bags.lua carried as a file-local copy, hoisted
---    (owner 2026-09-25) because the item tooltip now reads a slot too, for the stack
---    it is showing, and the two in-game price surfaces reading bag slots through two
---    copies is the drift this file exists to prevent.
---
--- CLIENT SURFACE: apart from those two reads, this file calls no client API at all.
--- It reads client GLOBALS (NUM_BAG_SLOTS, NUM_BANKBAGSLOTS, NUM_REAGENTBAG_SLOTS,
--- BANK_CONTAINER, Enum.BagIndex, Constants.InventoryConstants) and parses strings, so there is
--- nothing here to feature-detect or pcall; the ceilings below, the TYPE test every
--- namespace read takes before its first index, and the containment around the bank
--- walk are what make a poisoned global a refused read rather than a frozen client.
--- Two of those three were added after this sentence claimed all three: `Enum` and
--- `Constants` were tested for truthiness and then indexed, which raises on any
--- non-indexable value a co-resident addon leaves there, and the raise escaped into
--- Inventory.lua's unprotected C_Timer callback. `type(ns) == "table"` before the
--- first index is the rule the rest of this addon already applies (Locations.lua's
--- containerNumSlots, MoveAdapter.lua's containerApi), and it applies here too.
+-- Apart from the slot reads, no client API is called: client GLOBALS are read and
+-- strings parsed. The ceilings below, a `type(ns) == "table"` test before every
+-- namespace's first index, and the containment around the bank walk make a poisoned
+-- global a refused read rather than a frozen client.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 local Containers = {}
 BBB.Containers = Containers
 
--- Ceilings on what the CLIENT is allowed to claim about its own container layout.
--- Bags.lua hardened this same pair of walks first and states the hazard: NUM_BAG_SLOTS,
--- NUM_REAGENTBAG_SLOTS, NUM_BANKBAGSLOTS, BANK_CONTAINER and every Enum.BagIndex
--- member are ordinary globals any addon in the chain can assign, `for i = 1, 1e9` is a
--- frozen client rather than a slow loop, and a non-index handed to C_Container RAISES.
--- The raise costs MORE than it looks: the walks below are reached only from handlers
--- that swallow it (Inventory's OnBagUpdate timer and OnBankOpened safecall), so a
--- single poisoned global takes the whole inventory lane down for the rest of the
--- session while /bbb characters keeps rendering the last stored snapshot — and the
--- bank half cannot be re-read without another physical bank visit. Each bound sits
--- several times clear of any shipping client's real limit (four equipped bags, seven
--- bank bags, six character bank tabs), so a future patch widens INTO the headroom
--- rather than through the guard.
+-- Ceilings on what the CLIENT may claim about its container layout. Every layout
+-- global is assignable by any addon, `for i = 1, 1e9` freezes the client, and a
+-- non-index raises in C_Container from handlers that swallow it (Inventory's bag timer
+-- and bank safecall), taking the inventory lane down for the session. Each bound sits
+-- well clear of any shipping client's real limit, so a patch widens into headroom.
 local MAX_BAG_SLOTS = 20
--- The widest container id any supported client publishes is retail's account-bank tab
--- 16; the floor is the Classic main bank, BANK_CONTAINER = -1. The keyring (-2) and
--- the reagent bank (-3) sit below it and are excluded by the callers' own lists, so
--- -1 is a floor rather than the bottom of a range.
+-- The widest id any supported client publishes is Retail's account-bank tab 16; the
+-- floor is the Classic main bank (-1). The keyring (-2) and reagent bank (-3) are
+-- excluded by the callers' own lists.
 local MIN_CONTAINER_INDEX = -1
 local MAX_CONTAINER_INDEX = 32
 
--- A container id this file is willing to put in a walk list, or nil. Callers state
--- their own fallback, because "unknown layout" and "unknown single container" are
--- different answers here (see bankContainersToScan).
+-- A container id this file will put in a walk list, or nil; callers state their own
+-- fallback ("unknown layout" and "unknown container" differ).
 local function containerIndex(v)
     local n = tonumber(v)
     if not n or n ~= n or n ~= math.floor(n) then return nil end
@@ -96,30 +53,48 @@ local function containerIndex(v)
     return n
 end
 
--- A slot COUNT this file is willing to iterate to, or nil. `n ~= n` rejects NaN and
--- the ceiling rejects the infinities — neither clause covers both, and an unbounded
--- `for` limit is the freeze this whole block exists to prevent.
+-- A slot COUNT this file will iterate to, or nil (`n ~= n` rejects NaN, the ceiling the
+-- infinities).
 local function bagSlotCount(v)
     local n = tonumber(v)
     if not n or n ~= n or n < 0 or n > MAX_BAG_SLOTS then return nil end
     return math.floor(n)
 end
 
--- Does this client have a reagent bag? A count, not an index, so it needs no ceiling:
--- it is read as a yes/no and never iterated. Moved here with the bank walk rather
--- than left behind, because the legacy branch's bank-bag START is
--- `NUM_BAG_SLOTS + reagentOffset + 1` — a second copy of this predicate is a second
--- chance for the carried-bag range and the bank range to disagree about where one
--- ends and the other begins, which is an overlap nothing downstream could detect.
+-- Does this client have a reagent bag? Read as a yes/no, never iterated. Kept beside
+-- the bank walk because the legacy bank-bag start depends on it: a second copy could
+-- make the carried-bag and bank ranges overlap.
 local function hasReagentBag()
     local n = tonumber(_G.NUM_REAGENTBAG_SLOTS)
     return (n and n == n and n > 0) and true or false
 end
 
--- The last container of the CharacterBankTab_1..N run the enum publishes, or nil
--- where it names the base alone: one member states where the tabs START, not how
--- many there are, and that client keeps the historical six-tab default below. The
--- walk is bounded by the container ceiling, so a poisoned enum costs one short loop.
+-- The reagent bag's container on a client that has one, else nil: the id the enum
+-- publishes, or the slot after the last equipped bag where it publishes none this file
+-- can use. The enum is type-tested at both depths, as in bankWalk.
+local function reagentBagIndex()
+    if not hasReagentBag() then return nil end
+    local enum = _G.Enum
+    local bagIndex = type(enum) == "table" and enum.BagIndex or nil
+    local published = type(bagIndex) == "table" and containerIndex(bagIndex.ReagentBag) or nil
+    return published or ((bagSlotCount(_G.NUM_BAG_SLOTS) or 4) + 1)
+end
+
+-- The carried containers: backpack (0), the equipped bag slots and the reagent bag
+-- where the client has one. Never the keyring, a bank container or a Warband tab, and
+-- never a fixed 0-to-5 range: container 5 is the reagent bag on Retail and Forever but
+-- the first bank bag on the legacy layout.
+local function carriedBags()
+    local bags = { 0 }
+    local count = bagSlotCount(_G.NUM_BAG_SLOTS) or 4
+    for i = 1, count do bags[#bags + 1] = i end
+    local reagent = reagentBagIndex()
+    if reagent ~= nil then bags[#bags + 1] = reagent end
+    return bags
+end
+
+-- The last container of the CharacterBankTab_1..N run the enum publishes, or nil where
+-- it names the base alone. Bounded by the container ceiling.
 local function contiguousTabLast(bagIndex, first)
     local n = 1
     while n <= MAX_CONTAINER_INDEX - MIN_CONTAINER_INDEX do
@@ -130,61 +105,35 @@ local function contiguousTabLast(bagIndex, first)
     return containerIndex(first + n - 1)
 end
 
--- Bank containers. A TAB bank (Retail 11.2+, and WoW Forever) exposes character-bank
--- TABS from CharacterBankTab_1 and we scan exactly that range — never the
--- Warband/account tabs. Everywhere else the legacy model applies: main bank (-1) +
--- purchased bank bags, derived so the start index is correct whether or not a
--- reagent bag shifts the numbering.
+-- Bank containers. A TAB bank (Retail 11.2+, WoW Forever) scans exactly the character
+-- tabs from CharacterBankTab_1, never the Warband tabs. Otherwise the legacy model: main
+-- bank (-1) plus purchased bank bags, starting after any reagent bag.
 local function bankWalk()
     local banks = {}
-    -- THE TYPE, not the truthiness. `Enum` is an ordinary global any addon in the
-    -- chain can assign, and `_G.Enum and Enum.BagIndex` reaches the index for every
-    -- truthy value — a function, a number, a boolean — where it raises.
+    -- The TYPE, not truthiness: indexing a truthy non-table raises.
     local enum = _G.Enum
     local bagIndex = type(enum) == "table" and enum.BagIndex or nil
-    -- The tab member is necessary and not sufficient (the file header): a client
-    -- that still publishes the LEGACY main bank — BANK_CONTAINER, or a `Bank` member
-    -- in the same enum — is a bag-bank client whatever tab members its enum carries,
-    -- and 6..11 there are real bank BAGS. Retail is admitted on the enum alone, as it
-    -- always was. `bagIndex` takes the type test one level down: a client (or an
-    -- addon) that publishes Enum with a non-table BagIndex is the same hazard one
-    -- rung deeper.
+    -- The tab member is necessary, not sufficient (see the header); Retail is admitted
+    -- on the enum alone. `bagIndex` is type-tested one level down for the same reason.
     local tabBank = type(bagIndex) == "table" and bagIndex.CharacterBankTab_1 ~= nil
         and (BBB.IS_RETAIL or (_G.BANK_CONTAINER == nil and bagIndex.Bank == nil))
     if tabBank then
-        -- Every id below goes through containerIndex before it reaches the `for`
-        -- bounds. A tab base the client did not publish as an index is an unknown
-        -- bank layout, and the rule this function already applies to the legacy
-        -- branch holds here too: capture NO bank rather than the wrong containers.
+        -- An unaddressable tab base is an unknown layout: capture NO bank rather than
+        -- the wrong containers.
         local first = containerIndex(bagIndex.CharacterBankTab_1)
         if not first then return banks end
-        -- Read the SPAN from what the client publishes for it. Six is only Retail's
-        -- ceiling — Blizzard added CharacterBankTab_1..6 in 11.2.0, and WoW Forever
-        -- publishes NINE (CharacterBankTab_1..9 at 6..14) — and the legacy branch
-        -- below already derives its own span from NUM_BANKBAGSLOTS, so hardcoding the
-        -- number here had one function answering the same question two opposite ways.
-        -- In order: Constants.InventoryConstants.NumCharacterBankSlots, which counts
-        -- TABS despite the name (warcraft.wiki.gg/wiki/BagID maps the whole 6-11 range
-        -- to it on Retail; Forever's Camelot/BankFrame.lua offsets its Warband tabs by
-        -- the same constant); then the contiguous CharacterBankTab_N run in the enum
-        -- itself; then CharacterBankTab_6 and the historical six-tab default. Each
-        -- can only ever widen correctly, and the AccountBankTab_1 clamp below still
-        -- narrows it.
-        -- Type-tested at BOTH depths, like the enum above: `Constants` is an
-        -- ordinary global and `InventoryConstants` is an ordinary field of it, so a
-        -- non-indexable value at either level raises on the read below.
+        -- The SPAN comes from what the client publishes (Retail has six tabs, Forever
+        -- nine), in order: Constants.InventoryConstants.NumCharacterBankSlots (counts
+        -- TABS despite the name), the contiguous CharacterBankTab_N run, then
+        -- CharacterBankTab_6 and the six-tab default. The AccountBankTab_1 clamp
+        -- narrows any of them. Type-tested at both depths.
         local constants = _G.Constants
         local inventoryConstants =
             type(constants) == "table" and constants.InventoryConstants or nil
         local count = type(inventoryConstants) == "table"
             and tonumber(inventoryConstants.NumCharacterBankSlots) or nil
-        -- Every arm, the DEFAULT included. `first` is bounded to the ceiling and
-        -- nothing else is: a base at the top of the addressable range makes
-        -- `first + 5` an id past it, so the arm that exists for the client that
-        -- publishes no span would be the one arm the stated guarantee did not hold
-        -- for. A span that cannot be bounded is the same fact as a base that cannot:
-        -- an unknown bank layout, which captures NO bank rather than the wrong
-        -- containers.
+        -- Every arm bounded, the default included (a base near the ceiling would push
+        -- `first + 5` past it); an unbounded span captures NO bank.
         local last = (count and count > 0 and containerIndex(first + count - 1))
             or contiguousTabLast(bagIndex, first)
             or containerIndex(bagIndex.CharacterBankTab_6)
@@ -195,27 +144,17 @@ local function bankWalk()
         for i = first, last do banks[#banks + 1] = i end
         return banks
     end
-    -- Legacy model. Both constants are real on every Classic flavor; on retail
-    -- 12.0.7 BOTH have been REMOVED, so guessing defaults there is not a safe
-    -- fallback but a data leak: `-1` is the KEYRING on that client rather than the
-    -- bank, and NUM_BAG_SLOTS + 1 .. + 7 runs straight into
-    -- Enum.BagIndex.AccountBankTab_1 = 12 — the Warband stock this addon commits
-    -- never to scan. An unknown bank layout must capture NO bank rather
-    -- than the wrong containers; Inventory's scanBankIntoCache reads that as
-    -- "unreadable" and leaves the last-known snapshot alone.
+    -- Legacy model. On Retail 12.0.7 both constants are gone, and guessing would read
+    -- the keyring (-1 there) and run into the Warband tabs. An unknown layout captures
+    -- NO bank; Inventory reads that as unreadable and keeps the last snapshot.
     local bankContainer = containerIndex(_G.BANK_CONTAINER)
     local numBankBags = bagSlotCount(_G.NUM_BANKBAGSLOTS)
     if not bankContainer or not numBankBags then return banks end
     banks[#banks + 1] = bankContainer
     local numBagSlots = bagSlotCount(_G.NUM_BAG_SLOTS) or 4
     local reagentOffset = hasReagentBag() and 1 or 0
-    -- BOTH ends through containerIndex before either reaches a `for` bound. Each
-    -- input is inside its own ceiling and their SUM is not — twenty carried slots, a
-    -- reagent bag and twenty bank bags derive the range 22..41, well past the widest
-    -- container any supported client publishes. A range this file cannot bound is an
-    -- unknown BAG layout rather than an unknown bank, so the main bank — validated
-    -- on its own above — stands and the bag range drops, which is the same "capture
-    -- no container you cannot address" rule one step finer.
+    -- Both ends bounded: each input is within its ceiling, their SUM need not be. An
+    -- unboundable bag range drops the bags; the separately validated main bank stands.
     local start = containerIndex(numBagSlots + reagentOffset + 1)
     local last = start and containerIndex(start + numBankBags - 1)
     if not start or not last then return banks end
@@ -223,16 +162,9 @@ local function bankWalk()
     return banks
 end
 
--- CONTAINED, and the containment is what makes the header's totality claim true
--- rather than aspirational. This is the file's one walk over client globals, and its
--- four consumers on every flavor read it from paths that swallow a raise —
--- Inventory's OnBagUpdate timer and its OnBankOpened safecall, per-location capture,
--- container moves — so an unguarded read inside it costs the caller rather than the
--- read, and takes the whole inventory lane down for the session. The empty list is
--- not a new vocabulary: it is the SAME answer the walk already gives an unaddressable
--- tab base and an unbounded bank-bag count, and every consumer already reads it as
--- "unknown layout, leave the last-known snapshot alone". The type tests above are the
--- guard; this is the floor under a future read that forgets one.
+-- CONTAINED: every consumer reads this from a path that swallows a raise, which would
+-- cost the inventory lane for the session. The empty list is the walk's existing
+-- "unknown layout" answer. The type tests above are the guard; this is the floor.
 local function bankContainersToScan()
     local ok, banks = pcall(bankWalk)
     if not ok or type(banks) ~= "table" then return {} end
@@ -240,40 +172,24 @@ local function bankContainersToScan()
 end
 
 -- ── The item link parser ────────────────────────────────────────────────────
---
--- The key grammar this parser answers to is the website's own item key,
--- `^i:[1-9][0-9]{0,6}(:[1-9][0-9]{0,4})?$` — a decimal item id of at most seven
--- digits and an optional variant of at most five, neither with a leading zero. The
--- addon banks the two numbers and the helper composes the string, so the bounds
--- below are the grammar restated as integers rather than a second spelling of it.
+-- The bounds restate the website's item key grammar, `^i:[1-9][0-9]{0,6}(:[1-9][0-9]{0,4})?$`,
+-- as integers: a seven-digit id and an optional five-digit variant. The helper
+-- composes the string.
 local MAX_ITEM_ID = 9999999
 local MAX_ITEM_VARIANT = 99999
 
--- Field positions inside an `item:` payload, counting the item id as field 1
--- (warcraft.wiki.gg/wiki/ItemLink). Both generations use the same colon-separated
--- shape; what differs is WHICH component carries the variant:
---
+-- Field positions in an `item:` payload, the id as field 1 (warcraft.wiki.gg ItemLink):
 --   1   itemID
---   7   suffixID     — the Classic carrier. Positive is a random SUFFIX ("of the
---                      Whale"), which the grammar can hold; negative is a random
---                      PROPERTY id, which it cannot.
---   13  numBonusIDs  — the Retail carrier, a COUNT followed by that many bonus ids.
---                      The grammar has no bonus component at all, so any non-zero
---                      count means no variant of that item is representable.
---
--- Read UNCONDITIONALLY, both of them, on every client: the parser branches on the
--- LINK and never on the flavor, so a Classic link handed to a Retail client (a link
--- pasted into chat, a fixture, a future shared binary) reads the same way here as it
--- does there. Tagged [H] in the capability matrix — the grammar is documented rather
--- than observed in a live client — which is why every component this file cannot
--- read fails toward "no variant, not representable" rather than toward a guess.
+--   7   suffixID     — the Classic carrier: positive a random SUFFIX (representable),
+--                      negative a random PROPERTY id (not).
+--   13  numBonusIDs  — the Retail carrier: any non-zero count is unrepresentable.
+-- Both are read on every client: the parser branches on the LINK, never the flavor.
+-- The grammar is documented, not observed live, so every unreadable component fails
+-- toward "not representable".
 local ITEM_ID_FIELD, SUFFIX_FIELD, BONUS_COUNT_FIELD = 1, 7, 13
 
--- The three fields above, or nil for a field the payload does not reach. Bounded by
--- BONUS_COUNT_FIELD rather than by the payload: a Retail link carries bonus ids,
--- modifiers and relic blocks past field 13 and none of them are read here, so the
--- walk stops as soon as it has what it came for and allocates a substring only for
--- the fields it keeps.
+-- The three fields above, or nil for a field the payload does not reach. Stops at
+-- field 13 and allocates only the fields it keeps.
 local function itemLinkFields(payload)
     local id, suffix, bonusCount
     local pos, index = 1, 0
@@ -296,11 +212,9 @@ local function itemLinkFields(payload)
     return id, suffix, bonusCount
 end
 
--- Three answers, deliberately, because a link component has three states and
--- collapsing two of them is what turns an unreadable variant into a silent base
--- key: nil = the component is absent or EMPTY (the client writes an empty string
--- for a zero, so `item:2589::::::::80:::::` has seven of them), false = present and
--- unreadable, and otherwise the integer itself.
+-- Three answers, because collapsing two turns an unreadable variant into a silent base
+-- key: nil = absent or EMPTY (the client writes "" for a zero), false = present and
+-- unreadable, else the integer.
 local function linkNumber(field)
     if field == nil or field == "" then return nil end
     local n = tonumber(field)
@@ -321,11 +235,9 @@ end
 --                 list, and for any component this file could not read.
 local function ParseItemLink(link)
     if type(link) ~= "string" then return nil, nil, false end
-    -- Stop at the hyperlink's own delimiters rather than at the first non-digit:
-    -- a pattern that scanned `[%-%d:]` would silently TRUNCATE `…:0:0:abc:0` into a
-    -- shorter, well-formed payload and report the unreadable link as a clean base
-    -- key. Matches a bare payload ("item:2589:…") and a full hyperlink alike,
-    -- because the first `item:` in a hyperlink sits inside its `|Hitem:` tag.
+    -- Stop at the hyperlink's delimiters, not the first non-digit: `[%-%d:]` would
+    -- truncate `…:0:0:abc:0` into a clean-looking payload. Matches a bare payload and a
+    -- full hyperlink alike.
     local payload = link:match("item:([^|%[%]]*)")
     if not payload then return nil, nil, false end
 
@@ -333,9 +245,8 @@ local function ParseItemLink(link)
     local id = linkNumber(idField)
     if not id or id < 1 or id > MAX_ITEM_ID then return nil, nil, false end
 
-    -- Bonus ids first: on a link that carries both, the bonus list is the component
-    -- the grammar cannot express, so the suffix answer would be beside the point.
-    -- A count this file cannot read, and a negative one, are both "not zero".
+    -- Bonus ids first: the grammar cannot express them, whatever the suffix says. An
+    -- unreadable or negative count is "not zero".
     local bonusCount = linkNumber(bonusField)
     if bonusCount == false or (bonusCount and bonusCount ~= 0) then return id, nil, false end
 
@@ -346,23 +257,11 @@ local function ParseItemLink(link)
     return id, suffix, true
 end
 
--- ── The slot read (Bags.lua's total, Tooltip.lua's stack count) ─────────────
---
--- Prefer `C_Container.*`, fall back to the pre-10.0 positional globals. Every
--- supported client documents C_Container (Era 1.15, TBC Anniversary, MoP 5.5.4, WoW
--- Forever and Retail all ship `ContainerDocumentation.lua` with a non-nilable
--- `isBound` in the ContainerItemInfo struct), so the positional arm is for a client
--- older than any this addon targets, and is kept because Bags.lua kept it.
---
--- RESOLVED AT CALL TIME and TYPE-TESTED before the first index, the rule this file
--- states for every namespace it reads: a co-resident addon can leave anything under
--- `C_Container`, and a truthiness test would index it.
---
--- RAW AND UNCONTAINED, both on purpose. The values come back unscrubbed so each
--- caller applies its own shape rule (Bags.lua's `stackOf`, Tooltip.lua's count
--- bounds); and a raise from the client propagates, because each caller already owns
--- the containment it wants — the bag walk refuses the whole total inside
--- BagValueText's pcall, the tooltip pcalls its one read.
+-- ── The raw slot read (Bags.lua, Tooltip.lua, Inventory.lua) ────────────────
+-- C_Container first, the pre-10.0 positional globals as the fallback, resolved at call
+-- time and type-tested. RAW AND UNCONTAINED on purpose: each caller applies its own
+-- shape rule and owns its containment (BagValueText's pcall, the tooltip's pcall,
+-- Inventory's handlers).
 function Containers.numSlots(bag)
     local C = _G.C_Container
     if type(C) == "table" and type(C.GetContainerNumSlots) == "function" then
@@ -373,14 +272,9 @@ function Containers.numSlots(bag)
 end
 
 -- What one slot holds: itemID, stackCount and isBound, or nil for an empty slot.
---
--- `isBound` IS ANSWERED AS THE CLIENT GAVE IT, nil included, because its readers
--- need OPPOSITE failure directions and the choice is theirs. Inventory.lua's upload
--- count fails an unknown toward BOUND (so it can only under-report what is
--- auctionable) and keeps its own read for that reason; the bag line's unpriced count
--- fails it toward COUNTING (a slot that cannot say it is bound is counted, as it
--- always was). A legacy client old enough to need the positional arm may predate the
--- eleventh return, which is where the nil comes from.
+-- `isBound` is returned as the client gave it, nil included, because readers fail it
+-- in opposite directions (Inventory.lua's upload count toward bound, the bag line's
+-- unpriced count toward counting).
 function Containers.slotItem(bag, slot)
     local C = _G.C_Container
     if type(C) == "table" and type(C.GetContainerItemInfo) == "function" then
@@ -398,15 +292,113 @@ function Containers.slotItem(bag, slot)
     return itemID, count, isBound
 end
 
+-- ── The contained read ──────────────────────────────────────────────────────
+-- The client's read pair, chosen by callability and never by the flavor: C_Container's
+-- struct form first, the pre-10.0 positional globals second, nil where the client
+-- publishes neither pair whole. Resolved per call, because a client (or a test) can
+-- replace the namespace. Reads only: the call that moves, sells or consumes a stack is
+-- resolved by the caller that makes it, from `modern`.
+function Containers.readApi()
+    local ns = _G.C_Container
+    if type(ns) == "table" and type(ns.GetContainerNumSlots) == "function"
+        and type(ns.GetContainerItemInfo) == "function" then
+        return { slots = ns.GetContainerNumSlots, info = ns.GetContainerItemInfo, modern = true }
+    end
+    local slots, info = _G.GetContainerNumSlots, _G.GetContainerItemInfo
+    if type(slots) == "function" and type(info) == "function" then
+        return { slots = slots, info = info, modern = false }
+    end
+    return nil
+end
+
+-- How many slots `bag` has: 0 for a read that raised and for any answer that is not a
+-- count in [0, ceiling] (NaN and the infinities included, which a `for` limit would
+-- turn into a skipped bag or a frozen client). `ceiling` is the caller's own scan
+-- bound; nil bounds the count by finiteness alone.
+function Containers.slotCountOf(api, bag, ceiling)
+    local ok, n = pcall(api.slots, bag)
+    if not ok then return 0 end
+    n = tonumber(n)
+    if not n or n ~= n or n < 0 or n >= math.huge then return 0 end
+    if ceiling ~= nil and n > ceiling then return 0 end
+    return math.floor(n)
+end
+
+-- A link a caller may parse and keep, or nil: a value the client marks secret is one
+-- tainted code cannot compare, and an empty string names nothing.
+local function plainLink(value)
+    local isSecret = rawget(_G, "issecretvalue")
+    if type(isSecret) == "function" then
+        local ok, flagged = pcall(isSecret, value)
+        if not ok or flagged then return nil end
+    end
+    if type(value) ~= "string" or value == "" then return nil end
+    return value
+end
+
+-- One slot, both generations normalized into one record; nil for an empty slot (the
+-- only way a free one is recognised) and for a read that raised.
+--   count     the stack, a whole number >= 0
+--   locked    whether the client holds the slot mid-move
+--   link      the client's link, or nil
+--   key       `i:<id>[:<variant>]` from ParseItemLink, nil unless the variant is
+--             representable: what moves, sells or destroys a stack needs the variant
+--   readable  whether `key` was derived
+--   linkId    the link's own base id, nil where the link names none
+--   variant   the representable variant, nil for none
+--   itemId    the link's id, else the client's own itemID (an uncached link, a pet cage)
+--   quality   the client's quality, as a number or nil
+--   bound, noValue  as the client gave them, nil included: what an unknown means is
+--             the caller's to say (the post lane excludes only a positive `true`)
+-- With `into`, that table is filled and answered instead of a new one, so a walk that
+-- keeps no record passes one table for every slot: each read overwrites the last.
+function Containers.readSlot(api, bag, slot, into)
+    local count, locked, link, clientId, quality, bound, noValue
+    if api.modern then
+        local ok, info = pcall(api.info, bag, slot)
+        if not ok or type(info) ~= "table" then return nil end
+        count, locked, link, clientId = info.stackCount, info.isLocked, info.hyperlink, info.itemID
+        quality, bound, noValue = info.quality, info.isBound, info.hasNoValue
+    else
+        -- texture, itemCount, locked, quality, readable, lootable, itemLink, isFiltered,
+        -- noValue, itemID, isBound: read positionally or not at all.
+        local ok, texture, itemCount, isLocked, q, _, _, hyperlink, _, nv, id, isBound =
+            pcall(api.info, bag, slot)
+        if not ok or texture == nil then return nil end
+        count, locked, link, clientId = itemCount, isLocked, hyperlink, id
+        quality, bound, noValue = q, isBound, nv
+    end
+    link = plainLink(link)
+    local linkId, variant, representable = ParseItemLink(link)
+    local key = nil
+    if linkId ~= nil and representable then
+        key = variant and ("i:" .. linkId .. ":" .. variant) or ("i:" .. linkId)
+    end
+    local record = into or {}
+    record.bag = bag
+    record.slot = slot
+    record.count = math.max(0, math.floor(tonumber(count) or 0))
+    record.locked = locked and true or false
+    record.link = link
+    record.key = key
+    record.readable = key ~= nil
+    record.linkId = linkId
+    record.variant = variant
+    record.itemId = linkId or tonumber(clientId)
+    record.quality = tonumber(quality)
+    record.bound = bound
+    record.noValue = noValue
+    return record
+end
+
 Containers.containerIndex = containerIndex
 Containers.bagSlotCount = bagSlotCount
 Containers.hasReagentBag = hasReagentBag
+Containers.reagentBagIndex = reagentBagIndex
+Containers.carriedBags = carriedBags
 Containers.bankContainersToScan = bankContainersToScan
 Containers.ParseItemLink = ParseItemLink
--- Published for the consumers that state their own fallback against the same
--- bounds, so a second module cannot pick a different ceiling for the same walk.
+-- MoveAdapter.lua and Locations.lua bound their own container walks by this ceiling;
+-- Tooltip.lua reads both bounds for its stack-row bag index.
 Containers.MIN_CONTAINER_INDEX = MIN_CONTAINER_INDEX
 Containers.MAX_CONTAINER_INDEX = MAX_CONTAINER_INDEX
-Containers.MAX_BAG_SLOTS = MAX_BAG_SLOTS
-Containers.MAX_ITEM_ID = MAX_ITEM_ID
-Containers.MAX_ITEM_VARIANT = MAX_ITEM_VARIANT

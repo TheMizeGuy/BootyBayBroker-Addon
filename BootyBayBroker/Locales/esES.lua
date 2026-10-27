@@ -10,12 +10,8 @@
 -- changing a value here. addon/tests/test_locale_translations.lua holds this file to
 -- that one: every key translated and none added, and per value the same format
 -- sequence, escapes, slash commands, brand names and leading whitespace.
---
--- The five `-- ── overhaul: … ──` markers near the end are the one comment among the
--- values: the in-game overhaul's Wave 1 lanes (2026-09-25) each add their keys inside
--- their own block, the same block the key has in enUS.lua.
 
-local ADDON_NAME, BBB = ...
+local _, BBB = ...
 
 -- BBB.ClientCall answers nil for a GetLocale that is missing, replaced or raising,
 -- and nil is not "esES": such a client keeps English rather than raising here.
@@ -445,6 +441,7 @@ L["CMD_OWNED_COUNT_UNREADABLE"] = "No se ha podido leer el recuento de la lista 
 L["CMD_NAMES_LOCALE_CAP"] = "Ya hay nombres de objetos indexados en %d idiomas, el máximo que lee la aplicación de escritorio. No se están registrando los nombres en %s."
 L["CMD_AH_MODERN_CUE"] = ". /bbb status muestra lo que aún se recopila aquí."
 L["CMD_FAULT_REPORT"] = " — por favor, infórmalo en bootybaybroker.com."
+L["CMD_FAULT_UNNAMED"] = "Un fallo sin nombre"
 L["CMD_FAULT_APPDATA"] = "No se ha podido leer AppData %s (solo se avisa una vez): %s"
 L["CMD_FAULT_OWNER_READ"] = "Ha fallado la lectura de la lista de tus subastas (solo se avisa una vez): %s"
 L["CMD_FAULT_LISTENER"] = "el receptor de %s %s ha fallado: %s"
@@ -515,16 +512,9 @@ L["UI_REASON_STEPPER_AT_MIN"] = "No puede bajar más."
 L["UI_REASON_STEPPER_AT_MAX"] = "No puede subir más."
 L["UI_SEARCH_PLACEHOLDER"] = "Busca o haz Mayús+clic en un enlace de objeto"
 L["UI_SEARCH_PLACEHOLDER_SHORT"] = "Buscar"
-L["UI_FILTER_ALL"] = "Todo"
-L["UI_FILTER_KIND"] = "Tipo"
-L["UI_FILTER_WHO"] = "Quién"
-L["UI_FILTER_RANGE_7D"] = "7 días"
-L["UI_FILTER_RANGE_30D"] = "30 días"
-L["UI_FILTER_RANGE_ALL"] = "Todo"
 L["UI_STATE_TIMED_OUT"] = "Ha tardado demasiado en responder, así que el addon ha dejado de esperar."
 L["UI_STATE_TIMED_OUT_TITLE"] = "Sin respuesta a tiempo"
 L["UI_STATE_TIMED_OUT_NEXT"] = "Ciérralo y vuelve a abrirlo para intentarlo de nuevo."
-L["UI_CHART_COMPRESSION"] = "%s (%d puntos por píxel)"
 L["UI_STATUS_READY"] = "Listo"
 L["UI_STATUS_QUEUED"] = "En cola"
 L["UI_STATUS_WAITING"] = "En espera"
@@ -551,7 +541,6 @@ L["UI_CONFIRM_STALE"] = "actualiza la lista y vuelve a pulsar."
 L["UI_CONFIRM_NO_REVALIDATE"] = "esta acción no puede volver a comprobarse, así que no se ofrece."
 L["UI_CONFIRM_NO_MECHANISM"] = "esta acción no indica cómo se confirmaría, así que no se ofrece."
 L["UI_CONFIRM_NO_PERFORM"] = "esta acción no indica ninguna llamada que hacer, así que no se ofrece."
-L["UI_CONFIRM_NO_SECURE"] = "esta acción no indica ningún botón seguro al que pasar tu clic, así que no se ofrece."
 L["UI_CONFIRM_NO_GUIDED"] = "esta acción no tiene instrucciones que darte, así que no se ofrece."
 L["UI_CONFIRM_TRY_BUTTON"] = "Usar el botón del addon"
 L["UI_CONFIRM_TRY_ENABLE"] = "Activar %s"
@@ -559,8 +548,6 @@ L["UI_CONFIRM_TRY_WARNING"] = "Puede que el juego responda con un mensaje de acc
 L["UI_CONFIRM_TASK_HELD"] = "otra copia de esta lista ya tiene esa tarea preparada."
 L["UI_CONFIRM_UNKNOWN_LATCH"] = "El juego no ha dicho si eso se ha realizado. Revisa tus bolsas y tu correo antes de volver a intentarlo."
 L["UI_CONFIRM_DISARMED"] = "algo ha cambiado, así que esto se ha anulado."
-L["UI_CONFIRM_ARM_EXPIRED"] = "esta acción ha esperado demasiado y se ha anulado."
-L["UI_CONFIRM_ARM_COMBAT"] = "el juego no deja preparar esto mientras estés en combate."
 L["UI_DIFF_TITLE"] = "Algo ha cambiado"
 L["UI_DIFF_REVIEW"] = "Revisar las cifras nuevas"
 L["UI_DIFF_NEXT_LISTING"] = "Mostrar la siguiente subasta"
@@ -871,7 +858,6 @@ L["AHC_NOT_READY_THROTTLED"] = "la casa de subastas limita las consultas; espera
 L["AHC_NOT_READY_GENERATION"] = "este addon no reconoce la casa de subastas de este cliente"
 L["AHC_NOT_READY_DISABLED"] = "las acciones de la casa de subastas están desactivadas"
 L["AHC_NOT_READY_UNSUPPORTED"] = "este cliente no admite acciones de la casa de subastas"
-L["AHC_WAITING_FOREIGN"] = "esperando: hay una búsqueda tuya o de otro addon en curso"
 L["AH_SEARCH_ITEM_INFO_UNAVAILABLE"] = "el juego aún no ha cargado este objeto; vuelve a intentarlo en un momento"
 L["AH_SEARCH_ITEM_KEY_AMBIGUOUS"] = "la búsqueda no distingue las variantes de este objeto; usa la ventana de la casa de subastas"
 L["AH_SEARCH_SHAPE_UNVERIFIED"] = "la casa de subastas ha respondido de una forma que este addon no conocía; usa la búsqueda de la propia casa de subastas"
@@ -922,7 +908,6 @@ L["AH_POST_OUTCOME_UNKNOWN"] = "no se ha podido confirmar la subasta; revisa tus
 L["AH_POST_DIFF_SHORTFALL"] = "subastar %d en lugar de %d"
 L["AH_POST_DIFF_PRICE_MOVED"] = "el precio ha pasado a %s por unidad"
 L["AH_POST_DIFF_CAP_REDUCED"] = "tu tope de subasta permite %d más"
-L["AH_POST_SEARCHES_LEFT"] = "quedan %d búsquedas en esta visita"
 L["AH_POST_ROW_WRONG_REALM"] = "esta subasta pertenece a otro reino y facción"
 L["AH_POST_ROW_SCHEMA_UNSUPPORTED"] = "esta lista de tareas es más reciente que este addon; actualízalo"
 L["AH_POST_ROW_REVALIDATION_DIFF"] = "algo ha cambiado; revisa la diferencia antes de subastar"
@@ -936,12 +921,6 @@ L["AHCANCEL_OWNED_UNREADABLE"] = "no se ha podido leer tu lista de subastas; no 
 L["AHCANCEL_NO_ITEMS"] = "ninguna de tus subastas está en la lista de objetos de esta tarea"
 L["AHCANCEL_BUDGET_SPENT"] = "se han agotado las búsquedas de esta visita; cierra y vuelve a abrir la casa de subastas para escanear el resto"
 L["AHCANCEL_VISIT_QUERY"] = "aún esperando a que la casa de subastas envíe tus subastas"
-L["AHCANCEL_VERDICT_PROPOSE"] = "te han rebajado"
-L["AHCANCEL_VERDICT_TOP"] = "la más barata"
-L["AHCANCEL_VERDICT_THRESHOLD"] = "te han rebajado por menos de tu umbral"
-L["AHCANCEL_VERDICT_ABOVE_MIN"] = "en tu precio mínimo o por encima"
-L["AHCANCEL_VERDICT_NOT_EXPIRING"] = "aún no caduca"
-L["AHCANCEL_VERDICT_UNAVAILABLE"] = "no se ha podido comprobar esta subasta"
 L["AHCANCEL_RESCAN_REQUIRED"] = "tus subastas han cambiado de posición al cancelar esa; vuelve a escanear para ver el resto"
 L["AH_CANCEL_BLOCK_ADAPTER_DISABLED"] = "la cancelación está desactivada"
 L["AH_CANCEL_BLOCK_ADAPTER_UNSUPPORTED"] = "el juego no deja a un addon cancelar subastas; cancélala en la propia ventana de la casa de subastas"
@@ -1613,7 +1592,7 @@ L["UI_DASH_SYNC_PLAN_PLAIN"] = "Lista de tareas activa"
 L["DESTROY_VALUE_UNKNOWN"] = "desconocido"
 L["DESTROY_CONFIRM_VALUE"] = "valor de este montón: %s; beneficio previsto: %s"
 L["DESTROY_PROGRESS"] = "%d de %d destruidos"
-L["DESTROY_COMBINE_STACKS"] = "junta tus montones: %d de los %d necesarios para una tanda"
+L["DESTROY_COMBINE_STACKS"] = "tu montón más grande tiene %d de los %d necesarios para una tanda; junta antes tus montones."
 L["DESTROY_GUIDED_PLAIN"] = "hazlo tú mismo desde tus bolsas; esta lista comprobará que se ha hecho."
 L["DESTROY_GUIDED_SLOT"] = "lanza tú %s y elige la bolsa %d, ranura %d; esta lista comprobará que se ha hecho."
 L["DESTROY_CAST_FIRST"] = "lanza primero %s"
@@ -1633,7 +1612,7 @@ L["DESTROY_REFUSAL_NO_PENDING_CAST"] = "lanza primero el hechizo; no se ha tocad
 L["DESTROY_REFUSAL_SPELL_UNKNOWN"] = "este personaje no ha aprendido ese hechizo."
 L["DESTROY_REFUSAL_ITEM_ABSENT"] = "ese objeto no está donde lo esperaba esta destrucción."
 L["DESTROY_REFUSAL_VARIANT_MISMATCH"] = "esa ranura ya no contiene el objeto que indicaba esta destrucción."
-L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "ese montón es demasiado pequeño para una tanda; júntalo antes con otros."
+L["DESTROY_REFUSAL_MIN_STACK_SHORT"] = "no hay suficientes unidades de este objeto para una tanda."
 L["DESTROY_REFUSAL_LOCALLY_IGNORED"] = "has pedido a este addon que omita este objeto."
 L["DESTROY_REFUSAL_NEGATIVE_MARGIN"] = "tu lista de tareas prevé que eso pierda dinero; no se ofrecerá."
 L["DESTROY_REFUSAL_DESTROY_IN_FLIGHT"] = "la última aún no ha terminado; espera a que tus bolsas se estabilicen."
@@ -1702,9 +1681,6 @@ L["UI_MONEY_INPUT_INVALID"] = "Esta casilla no puede leer esa cantidad. Escríbe
 L["UI_ITEM_DROP_PLACEHOLDER"] = "Haz Mayús+clic o arrastra un objeto aquí"
 L["SV_DROPPED_CACHE"] = "1 caché de menú"
 L["SV_DROPPED_CACHES"] = "%d cachés de menú"
-
-
--- ── overhaul: shopping ──
 L["SHOP_BUY_LINE_DONE"] = "Todo lo de esta línea está comprado. Aumenta la cantidad o pulsa Reiniciar comprado."
 L["SHOP_BUY_LINE_REMOVED"] = "ese objeto ya no está en tu lista, así que no se ha comprado nada"
 L["SHOP_BUY_LINE_CHANGED"] = "has cambiado esta línea; revisa los nuevos datos y vuelve a pulsar"
@@ -1775,9 +1751,6 @@ L["SHOP_FUNDS_SHORT_TITLE"] = "Oro insuficiente"
 L["SHOP_CAP_TOTAL_LABEL"] = "Máximo total"
 L["SHOP_OVER_CEILING"] = "ningún anuncio cabe en los %s que fijaste para toda la compra"
 L["SHOP_OVER_CEILING_SAMPLE"] = "ningún anuncio revisado hasta ahora cabe en los %s que fijaste para toda la compra"
-
-
--- ── overhaul: auctioning ──
 L["AUC_PANE_POST_BAGS"] = "Subastar desde tus bolsas"
 L["AUC_STATE_BAGS_EMPTY"] = "Nada en tus bolsas se puede subastar. Lleva algo para vender y aparecerá aquí."
 L["AUC_STATE_CHOOSE"] = "elige un objeto para tasarlo y subastarlo, o tásalos todos."
@@ -1852,9 +1825,6 @@ L["AUC_SETTINGS_NOTE"] = "Cómo se subastan tus objetos: la rebaja, los límites
 L["AUC_SKIP_FIGURES"] = "oferta más baja %s · tu precio mínimo %s"
 L["AUC_SKIP_FIGURES_AGED"] = "oferta más baja %s · %s · tu precio mínimo %s"
 L["AUC_STATE_BELOW_FLOOR"] = "Las ofertas están por debajo de tu precio mínimo. Úsalo o escribe un precio para subastarlo igualmente."
-
-
--- ── overhaul: crafting ──
 L["CRAFT_TAB_RECIPES"] = "Recetas"
 L["CRAFT_COL_PROFIT"] = "Beneficio"
 L["CRAFT_COL_COST"] = "Coste"
@@ -1951,9 +1921,6 @@ L["CRAFT_OVERLAY_NO_PRICES_OFF"] = "Los precios están desactivados en el addon.
 L["CRAFT_OVERLAY_NO_PRICES_NO_POOL"] = "Este reino no tiene precios de mercado."
 L["CRAFT_OVERLAY_NO_PRICES_NO_SCAN"] = "Aún no hay precios de mercado."
 L["CRAFT_OVERLAY_CHEAPEST_TIER"] = "El coste usa la calidad más barata de cada material."
-
-
--- ── overhaul: logistics ──
 L["VENDOR_ITEM_FALLBACK"] = "Objeto %d"
 L["VENDOR_WARN_SOLD"] = "Has vendido %s por %s; en la casa de subastas vale %s ahora. Recupéralo en la pestaña Recomprar del mercader."
 L["VENDOR_WARN_BEFORE"] = "%s: un mercader paga %s y la casa de subastas %s ahora. Mejor véndelo allí."
@@ -2114,9 +2081,6 @@ L["LOGISTICS_WAREHOUSE_READY"] = "%d movimientos listos. Pulsa Mover todo."
 L["LOGISTICS_WAREHOUSE_RUNNING"] = "Mover todo está recorriendo esta lista. Detener la termina tras la pila en curso."
 L["LOGISTICS_NOTE_COVERED_ONE"] = "%d movimiento de la lista de tareas queda en manos de tu propia regla para ese objeto."
 L["LOGISTICS_NOTE_COVERED_MANY"] = "%d movimientos de la lista de tareas quedan en manos de tus propias reglas para esos objetos."
-
-
--- ── overhaul: dashboard ──
 L["UI_DASH_SCOPE_ALL"] = "Todos los personajes"
 L["UI_DASH_GOLD"] = "Oro"
 L["UI_DASH_KPI_CHANGE"] = "Cambio"
@@ -2128,6 +2092,7 @@ L["UI_DASH_KPI_SINCE"] = "%s desde %s"
 L["UI_DASH_KPI_SINCE_PLAIN"] = "desde %s"
 L["UI_DASH_DECIMAL_MARK"] = ","
 L["UI_DASH_KPI_NO_HISTORY"] = "Aún sin historial"
+L["UI_DASH_KPI_PAST_HORIZON"] = "Saldo de hace más de %d días"
 L["UI_DASH_KPI_TRADES"] = "%d vendidos · %d comprados"
 L["UI_DASH_KPI_UNPRICED"] = "%d sin precio"
 L["UI_DASH_KPI_MAIL"] = "incl. %s en el correo"
@@ -2142,6 +2107,8 @@ L["UI_DASH_PART_BANK"] = "Banco"
 L["UI_DASH_PART_AUCTIONS"] = "Subastas"
 L["UI_DASH_PART_MAIL"] = "Buzón"
 L["UI_DASH_GOLD_NONE"] = "Tu historial de oro empieza la primera vez que cambie tu oro."
+L["UI_DASH_GOLD_CARRY"] = "El gráfico arrastra el último saldo de un personaje hasta %d días: %d arrastrados, %d excluidos."
+L["UI_DASH_GOLD_PAST_HORIZON"] = "El gráfico excluye los saldos de hace más de %d días."
 L["UI_DASH_FLOW_TITLE"] = "Ventas y compras"
 L["UI_DASH_FLOW_NONE"] = "No hay ventas ni compras en este periodo."
 L["UI_DASH_SOLD"] = "Vendido"

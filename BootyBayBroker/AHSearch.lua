@@ -1,122 +1,58 @@
--- AHSearch.lua — the two targeted per-item search adapters, behind the runtime
--- generation discriminator.
---
--- ONE FILE FOR TWO GENERATIONS, deliberately. `BBB:AuctionGeneration()` decides
--- which lane runs, and the dispatch has exactly one home so a later reader cannot
--- find a second answer. Nothing here asks which FLAVOR this is: the legacy globals
--- stay exported on a client running the modern auction house, so symbol presence
--- answers "does this build export it" and never "is that system live here".
---
--- NEVER A SCAN. Every result this file produces is bounded to ONE task's item, is
--- never banked in the scan store, never exported, never uploaded and never a
--- collector refresh signal (SHARED CONTEXT invariant 6). That is the whole reason
--- this file loads on all five clients while `Scanner.lua` loads on four, and
--- `addon/tests/test_ah_search.lua`'s zero-scan-store / zero-upload assertions are
--- the enforcing artifact `CLAUDE.md`'s `classic-only-scan-path` carve-out
--- names.
---
--- ── WHAT THIS FILE IS ACTUALLY GUARDING ─────────────────────────────────────
---
--- The client calls are small. The hazard is a SENTENCE: a surface that says
--- "nothing at or below your cap right now" from an arbitrary 200-row subset of a
--- 135,780-listing realm (the measurement above `Scanner.lua`'s `sprintRows`,
--- Nightslayer-US 2026-08-18) has made
--- a false statement on a money surface, and the player acts on it. So four separate
--- gates stand between a read and that sentence, and each of them fails to the
--- WEAKER claim rather than to the stronger one:
---
---   1. THE SORT TOOK. The legacy list is served in whatever order the server last
---      sorted it, so 200 unsorted rows are an arbitrary subset. The pin is the one
---      this repo already ships (`Scanner.lua`'s `pinListSort`), and "it took" is
---      CONFIRMED cheaply in-client — unit price non-decreasing across the rows we
---      read — never assumed.
---   2. THE WHOLE LISTING WAS READ. Legacy keys on `rowsRead == numTotal`; the
---      modern lane has no total at all and keys on `HasFull*SearchResults`. Absent
---      or false, the surface says "checked the first N listings" with NO total.
---   3. `numTotal` IS BELIEVABLE. Its own scope is `[H]` — the capability matrix
---      asks outright whether it is the realm-wide count or the query's — so an
---      absent, non-integral or smaller-than-`rowsRead` value fails to "checked N
---      listings" and never to "N of M".
---   4. THE QUERY SHAPE IS PROVEN ON THIS INSTALL. This addon has issued legacy
---      `QueryAuctionItems` only where its own crawl ships. Everywhere else the
---      argument positions are `[D?]`, so a zero-row first response REFUSES with
---      `search_shape_unverified` — at `numTotal > 0` and at `numTotal == 0` alike,
---      because a wrong argument position that answers zero is exactly the case the
---      gate's own boundary condition used to let through.
---
--- ── AND ONE REFUSAL THAT IS NOT ABOUT COVERAGE ──────────────────────────────
---
--- An item this client's auction search cannot tell apart from its variants is
--- refused BEFORE a query goes out, on both lanes. `GetAuctionItemInfo` has no
--- suffix return at all — its eighteen values are name, texture, count, quality,
--- canUse, level, levelColHeader, minBid, minIncrement, buyoutPrice, bidAmount,
--- highBidder, bidderFullName, owner, ownerFullName, saleStatus, itemId, hasAllInfo
--- — and every random-property suffix of an item shares one base id while every
--- caged battle pet is item 82800 with the species in the link
--- (`test_scanner.lua`'s `the_name_index_never_records_an_auction_rows_display_name`).
--- The modern house keys equippables by item level
--- and pets by species, which is why the item-key family exists at all. Buying a
--- different item than the one the player confirmed is worse than refusing, so this
--- refuses: `item_key_ambiguous`, generation-independent — for a suffix in the task's
--- key and for any variant its block names beside the key (`AHSearchVariantNamed`).
---
--- EVERY CLIENT CALL IS FEATURE-DETECTED AND CONTAINED. This file runs from a click
--- handler the client does not wrap and from inside the coordinator's own protected
--- span, so a raise here reaches Blizzard's frame dispatch. Reads go through
--- `BBB.ClientCall` (Constants.lua) or a local pcall; an absent API is an answer,
--- never an error.
+-- AHSearch.lua — the two targeted per-item search adapters (legacy QueryAuctionItems,
+-- modern C_AuctionHouse search), dispatched by BBB:AuctionGeneration() in one place;
+-- nothing here asks which flavor this is.
+-- Never a scan: every result is bounded to one task's item and never banked in the scan
+-- store, exported, uploaded or a refresh signal (test_ah_search.lua's zero-store and
+-- zero-upload assertions enforce it), which is why this file loads on every client.
+-- The hazard is a false sentence on a money surface ("nothing at or below your cap"), so
+-- four gates each fail to the weaker claim: (1) the sort took, confirmed in-client; (2)
+-- the whole listing was read (legacy rowsRead == numTotal, modern HasFull*SearchResults);
+-- (3) numTotal is believable; (4) the query shape is proven on this install, else a
+-- zero-row answer refuses `search_shape_unverified`. An item the search cannot tell from
+-- its variants (random suffixes, caged pets) refuses `item_key_ambiguous` before any
+-- query. Every client call is feature-detected and contained.
 local _, BBB = ...
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 --
--- Every one is `X or default` so a test can pin it and so a build that loads this
--- file twice keeps the first value (Constants.lua's stored-number rule).
+-- Each `X or default` (Constants.lua's stored-number rule).
 
--- The kill switch (D-H), read at CALL time, granting nothing: with it off every
--- request refuses `adapter_disabled` and the surfaces say so.
+-- The kill switch, read at call time: with it off every request refuses
+-- `adapter_disabled`.
 BBB.AH_SEARCH_ENABLED = BBB.AH_SEARCH_ENABLED ~= false
 
--- warcraft.wiki.gg/wiki/API_QueryAuctionItems: "the search string is limited to 63
--- bytes; a longer one might disconnect the player". BYTES, not characters — which
--- is why the localized fixtures exist at all: an ordinary ruRU or koKR item name
--- crosses this bound well before it crosses 63 characters.
+-- The client's search-text bound, in bytes (a longer one can disconnect the player): a
+-- localized name crosses it well before 63 characters.
 BBB.AH_SEARCH_TEXT_MAX_BYTES = BBB.AH_SEARCH_TEXT_MAX_BYTES or 63
 
--- How many pages ONE request walks (about 200 legacy rows), and the hard ceiling on
--- everything a single task may walk in one auction-house visit however many times
--- the player presses "check more". Past the ceiling the surface says the listing is
--- larger than guided buying will walk and offers the auction house's own search.
+-- How many pages one request walks (about 200 legacy rows), and the ceiling on what one
+-- task may walk per auction-house visit; past it the surface says the listing is larger
+-- than guided buying will walk and offers the auction house's own search.
 BBB.AHC_MAX_PAGES = BBB.AHC_MAX_PAGES or 4
 BBB.AHC_MAX_TOTAL_PAGES = BBB.AHC_MAX_TOTAL_PAGES or 20
 
--- How long an unresolved item name or item key is waited on before the request
--- refuses. Unknown -> wait -> refuse, NEVER guess: a name we invent queries for the
--- wrong thing and a commodity status we guess sends the wrong purchase API.
+-- How long an unresolved item name or key is waited on before the request refuses:
+-- never guess, since a guessed commodity status sends the wrong purchase API.
 BBB.AHC_ITEM_INFO_WAIT = BBB.AHC_ITEM_INFO_WAIT or 3
 
--- The modern read cap per request, and how many `RequestMore*` calls one request
--- may spend. Each one is charged against the coordinator's rolling window, because
--- the throttled-message system counts them exactly as it counts a search.
+-- The modern read cap per request, and how many RequestMore* calls it may spend (each is
+-- charged to the coordinator's window, like a search).
 BBB.AH_SEARCH_MAX_ROWS = BBB.AH_SEARCH_MAX_ROWS or 200
 BBB.AH_SEARCH_MAX_REQUEST_MORE = BBB.AH_SEARCH_MAX_REQUEST_MORE or 2
 
--- The exact-integer bound every product formed here is guarded against. WoW's Lua
--- is doubles: `ECONOMY_PRICE_MAX_COPPER` is 10^12 and `ECONOMY_MAX_TASK_QTY` is
--- 10^6, so their product is 10^18 against 2^53 — three orders past the range in
--- which integer arithmetic is exact. Operational values sit far below it (the
--- Classic gold cap is 2^31-1, stacks are at most 200), so this is a guard rather
--- than a limit, and crossing it REFUSES rather than silently comparing wrongly.
+-- The exact-integer bound every product formed here is checked against: Lua numbers are
+-- doubles, and the price and quantity ceilings multiply past 2^53. Crossing it refuses
+-- rather than comparing wrongly.
 BBB.MAX_EXACT_PRODUCT = BBB.MAX_EXACT_PRODUCT or 2 ^ 53
 
--- The item ids one id cannot address. A caged battle pet is auctioned as "Pet Cage"
--- and the species lives in the link, so this one id is thousands of different
--- animals with thousands of different prices.
+-- Item ids one id cannot address: a caged battle pet is "Pet Cage" with the species in
+-- its link.
 BBB.AH_SEARCH_VARIANT_ITEM_IDS = BBB.AH_SEARCH_VARIANT_ITEM_IDS or { [82800] = true }
 
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 --
--- A reason outside these sets is a sentence no surface has. Published as ARRAYS
--- because the surfaces and the diagnostics iterate them.
+-- A reason outside these sets is a sentence no surface has; arrays, since surfaces
+-- iterate them.
 
 local REFUSALS = {
     -- The client has not cached the item's name or key yet, and would not inside
@@ -141,10 +77,8 @@ BBB.AH_SEARCH_REFUSALS = REFUSALS
 local REFUSAL_SET = {}
 for _, reason in ipairs(REFUSALS) do REFUSAL_SET[reason] = true end
 
--- The coordinator's own readiness and cancellation words, which travel through this
--- file VERBATIM rather than being flattened into one of ours. `BBB:AHReadyText`
--- already has a sentence for each, and one home for "you are in combat" is what
--- stops the shopping surface minting a second way to say it.
+-- The coordinator's readiness and cancellation words travel through verbatim, so
+-- BBB:AHReadyText stays their one sentence.
 local function coordinatorReason(self, reason)
     if type(reason) ~= "string" then return nil end
     for _, list in ipairs({ BBB.AHC_READY_REASONS, BBB.AHC_CANCEL_REASONS }) do
@@ -155,31 +89,26 @@ local function coordinatorReason(self, reason)
     return nil
 end
 
--- What a surface is told when a request could not be issued: our own word where we
--- have one, the coordinator's where it does, and `adapter_disabled` only for a
--- refusal neither vocabulary spells.
+-- What a surface is told when a request could not be issued: our word, else the
+-- coordinator's, else `adapter_disabled`.
 local function refusalFor(self, reason)
     if REFUSAL_SET[reason] then return reason end
     return coordinatorReason(self, reason) or "adapter_disabled"
 end
 
--- The coordinator's words for a search that LOST ITS SLOT: a newer search took it
--- (this file's one-at-a-time rule and the coordinator's band preemption both say
--- `task_changed`), the plan it served was replaced, or its surface went away.
+-- The coordinator's words for a search that lost its slot (a newer search, a replaced
+-- plan, a hidden surface).
 local PREEMPTED = { task_changed = true, plan_replaced = true, surface_hidden = true }
 
---- Whether a refusal word says the search was pre-empted rather than answered or
---- refused. Nothing about the market, the item or the client is known from one: the
---- caller that lost the slot waits to be asked again, and starts no search of its own
---- from inside the callback, because that search would take the slot straight back
---- from the one that just took it.
+--- Whether a refusal word says the search was pre-empted. Nothing is known from one; the
+--- caller waits to be asked again and starts no search from inside the callback, which
+--- would take the slot straight back.
 function BBB:AHSearchPreempted(reason)
     return PREEMPTED[reason] == true
 end
 
--- Why a task with rows was skipped anyway, and the distinction is the whole of
--- gate 2: `over_cap_only` is said of a WHOLE listing and `over_cap_in_sample` of a
--- subset. Reporting the first from the second is the false statement again.
+-- Why a task with rows was skipped anyway: `over_cap_only` is said of a whole listing,
+-- `over_cap_in_sample` of a subset (gate 2).
 BBB.AH_SEARCH_SKIP_REASONS = { "over_cap_only", "over_cap_in_sample" }
 
 -- ── Small helpers ───────────────────────────────────────────────────────────
@@ -204,9 +133,8 @@ local function positiveInt(value)
     return number
 end
 
--- The frame clock, feature-detected in the order `Scanner.lua` uses it. A client
--- with neither answers 0, which makes every elapsed measurement zero — fail-OPEN on
--- pacing, so a clock we cannot read can never hold a player's button shut.
+-- The frame clock, in Scanner.lua's order; with neither, 0, so an unreadable clock never
+-- holds a player's button shut.
 local function nowSeconds()
     local ok, value = guarded(_G.GetTimePreciseSec)
     if ok and type(value) == "number" then return value end
@@ -215,12 +143,8 @@ local function nowSeconds()
     return 0
 end
 
--- The longest prefix of `text` that is at most `maxBytes` bytes AND ends on a
--- codepoint boundary. The cut walks back off any continuation byte (0x80-0xBF).
---
--- A split sequence is not a cosmetic defect: the client matches bytes, a mangled
--- tail matches NOTHING, and the revalidation that follows then reports "listing
--- gone" for a listing sitting on the page in front of the player.
+-- The longest prefix of `text` within `maxBytes` that ends on a codepoint boundary: a
+-- split sequence matches nothing, and the revalidation would report a live listing gone.
 local function utf8SafePrefix(text, maxBytes)
     if type(text) ~= "string" or #text <= maxBytes then return text end
     local cut = maxBytes
@@ -232,14 +156,9 @@ local function utf8SafePrefix(text, maxBytes)
     return text:sub(1, cut)
 end
 
--- The query text for an item name, and the ONE implementation of that rule here:
--- a UTF-8-complete prefix inside the client's byte budget, with `exactMatch` true
--- only when the WHOLE name fits — an exact match on a truncated name matches
--- nothing at all.
---
--- `name` is the client's own localized item name; the answer is
--- `{ text, bytes, exactMatch, truncated }`, or nil where there is no name to
--- query on.
+-- The query text for an item name: a UTF-8-complete prefix inside the client's byte
+-- budget, `exactMatch` only when the whole name fits (an exact match on a cut name
+-- matches nothing). Answers `{ text, bytes, exactMatch, truncated }`, or nil.
 function BBB:AHSearchQueryText(name)
     if type(name) ~= "string" or name == "" then return nil end
     local cap = math.max(1, math.floor(tonumber(BBB.AH_SEARCH_TEXT_MAX_BYTES) or 63))
@@ -255,10 +174,8 @@ end
 
 -- ── Item identity ───────────────────────────────────────────────────────────
 
--- Whichever spelling of the item-info read this client publishes. `Names.lua`'s
--- probe, restated: the bare global is a CVar-gated deprecation alias on current
--- builds and Blizzard's own TOC says the shim retires, so the namespaced form is
--- asked for first.
+-- Whichever spelling of the item-info read this client publishes, namespaced first (the
+-- bare global is a deprecation alias on current builds).
 local function itemInfoFn()
     local ns = _G.C_Item
     if type(ns) == "table" and callable(ns.GetItemInfo) then return ns.GetItemInfo end
@@ -278,13 +195,9 @@ function BBB:AHSearchItemName(itemId)
     return name
 end
 
--- Ask the client to load an item's data through the ONE loader that exists for it:
--- `C_Item.RequestLoadItemDataByID`. Feature-detected, and an absent one means "no way
--- to ask" rather than an error — the wait below still expires and the request still
--- refuses honestly, which is why there is no second arm here. The bare
--- `GetItemInfo` read `AHSearchItemName` already takes has the same cache-priming side
--- effect on the clients that lack the namespace, so nothing is left unrequested; it
--- is simply not a request this function makes, and the caller is told so by `false`.
+-- Ask the client to load an item's data through C_Item.RequestLoadItemDataByID, if it
+-- exists; without it the wait still expires and the request refuses honestly, and false
+-- tells the caller nothing was requested.
 local function requestItemData(itemId)
     local ns = _G.C_Item
     if type(ns) == "table" and callable(ns.RequestLoadItemDataByID) then
@@ -294,15 +207,10 @@ local function requestItemData(itemId)
     return false
 end
 
--- Whether a task's own `variant` block names a variant of its item. Every field the
--- wire admits there names one — a random suffix, an item level, a pet species, a
--- bonus list (Bridge.lua's WORKFLOW_VARIANT_SPEC) — and this lane addresses an item
--- by its id alone on both houses, so any of them is a variant it cannot tell apart.
--- A zero or an empty list is the wire's "none"; a value this reader cannot read is
--- a name it cannot address, so it counts as one.
---
--- Published because the buy lane's check 4a asks the same question of the same
--- block: one rule is what keeps the two lanes from disagreeing about it.
+-- Whether a task's own `variant` block names a variant of its item (a suffix, an item
+-- level, a pet species, a bonus list): this lane addresses an item by id alone. A zero or
+-- an empty list is "none"; an unreadable value counts as a variant. Shared with the buy
+-- lane's check, so the two agree.
 function BBB:AHSearchVariantNamed(variant)
     if variant == nil then return false end
     if type(variant) ~= "table" then return true end
@@ -316,18 +224,10 @@ function BBB:AHSearchVariantNamed(variant)
     return false
 end
 
--- Whether this task's item can be addressed unambiguously by an auction search at
--- all, asked BEFORE any query on both generations.
---
--- Generation-independent on purpose. §9.3's legacy step 5 walked the whole
--- mechanism and found none: the row read carries no suffix, the base name is
--- shared by every variant by construction, and `exactMatch` on the base name
--- misses every suffixed row while `false` returns them undifferentiated. The
--- modern house keys the same items by item level and by battle-pet species. So one
--- rule, one word, both lanes.
---
--- Reads the `request` and answers whether the item can be addressed, with the
--- refusal word where it cannot.
+-- Whether this task's item can be addressed unambiguously by an auction search at all,
+-- asked before any query on both generations: the legacy row read carries no suffix and
+-- the base name is shared, and the modern house keys these items by item level and pet
+-- species. Answers whether it can, with the refusal word where it cannot.
 function BBB:AHSearchIdentityRefusal(request)
     if type(request) ~= "table" then return false, "client_error" end
     local itemId = tonumber(request.itemId)
@@ -338,9 +238,7 @@ function BBB:AHSearchIdentityRefusal(request)
     -- row: refusing on it would refuse the whole list.
     local suffix = tonumber(request.suffixId)
     if suffix and suffix ~= 0 then return false, "item_key_ambiguous" end
-    -- The block's own `variant` beside an unsuffixed key names one variant as surely
-    -- as a suffixed key does. Worst where the name is too long for an exact match:
-    -- the walk then ranks every variant under the one id together.
+    -- A `variant` beside an unsuffixed key names a variant as surely as a suffixed key.
     if BBB:AHSearchVariantNamed(request.variant) then
         return false, "item_key_ambiguous"
     end
@@ -351,20 +249,13 @@ function BBB:AHSearchIdentityRefusal(request)
     return true, nil
 end
 
--- ── The shape proof (§9.3 steps 9 and 9a) ───────────────────────────────────
+-- ── The shape proof ─────────────────────────────────────────────────────────
 --
--- DERIVED FIRST, RECORDED SECOND, and the derivation is the interesting half: the
--- legacy query shape is proven on an install whose own crawl ships there, because
--- that crawl has been issuing `QueryAuctionItems` with these argument positions
--- against this client build for a year. `BBB.IsAuctionHouseScannable` is published
--- by `Scanner.lua` and by nothing else, so its presence answers "does this install
--- carry the crawl" without asking which flavor this is — the same rule
--- `Constants.lua`'s discriminator ladder follows one rung up.
---
--- Everywhere else the proof has to be EARNED: one search in this install returning
--- at least one row matching the id it asked for, recorded once per
--- (flavor, generation) in `db.global.shopping.shapeProven`. Until then every
--- zero-row response refuses rather than reporting an empty market.
+-- The legacy query shape is proven where this install carries the crawl
+-- (BBB.IsAuctionHouseScannable, published by Scanner.lua alone), which has been issuing
+-- these argument positions on this client. Elsewhere it is earned: one search returning
+-- a row for the id it asked, recorded per (flavor, generation) in
+-- db.global.shopping.shapeProven. Until then a zero-row response refuses.
 local function shapeKey(self, generation)
     local flavorKey = "unplaced"
     local ok, value = guarded(self.ActionFlavorKey, self)
@@ -384,10 +275,8 @@ end
 -- Whether a definitive "sold out" may be spoken on this flavor and the
 -- `generation` named.
 function BBB:AHSearchShapeProven(generation)
-    -- SCOPED TO THE GENERATION THE CRAWL ACTUALLY RUNS ON. The derivation is "our own
-    -- sweep has been issuing these argument positions here", which says nothing at
-    -- all about the other auction house — and a realm that has rolled over answers
-    -- false from the same predicate, which is the right answer twice over.
+    -- Scoped to the generation the crawl runs on: its record says nothing about the other
+    -- auction house.
     if generation == "legacy" then
         local ok, scannable = guarded(self.IsAuctionHouseScannable, self)
         if ok and scannable == true then return true end
@@ -408,14 +297,11 @@ function BBB:AHSearchRecordShapeProof(generation)
     return true
 end
 
--- ── The account's own listings (§9.3 step 10a) ──────────────────────────────
+-- ── The account's own listings ──────────────────────────────────────────────
 --
--- READ LOCALLY AND NEVER GATED ON THE CHARACTERS LANE'S CONSENT: this is a display
--- and ranking decision about rows already on the player's screen, not a capture.
--- On legacy, `PlaceAuctionBid` against your own auction is refused by the client
--- with no documented success or failure event, so an own row that reached the buy
--- path would close its observation window at `unknown` — a money-adjacent record
--- for an action that never started.
+-- Read locally and never gated on the characters lane's consent: a display decision
+-- about rows already on screen. Legacy PlaceAuctionBid on your own auction is refused
+-- with no event, so an own row must never reach the buy path.
 local function ownNames(self)
     local names = {}
     local player = BBB:GetPlayerName()
@@ -454,27 +340,11 @@ end
 
 -- ── Ranking (both generations) ──────────────────────────────────────────────
 --
--- COMPARED IN TOTAL SPACE WITH NO DIVISION, so rounding can never admit a row above
--- the cap and two rows with the same unit price at different stack sizes cannot
--- come to disagree about which is cheaper. `a.buyout * b.count < b.buyout * a.count`
--- is exact while both products stay inside the double's integer range, which is
--- what `MAX_EXACT_PRODUCT` is for.
---
--- The order is total, not merely sufficient: `table.sort` is unstable, so a
--- comparator that called two distinct rows equal would return a different list for a
--- different input order — and the whole point of a ranked buy list is that the same
--- market ranks the same way every time. The last tie-break is therefore an
--- INTRINSIC row property (`auctionId`, else the page coordinates), never the input
--- index.
---
--- TWO DOMAINS, ONE NUMBER, so the fallback is NAMESPACED BELOW ZERO. Auction ids and
--- page coordinates are unrelated spaces, and the modern read is where they meet: a
--- row whose `auctionID` did not read answers nil there while its neighbours on the
--- same page read fine, so a row at page 0 index 5 and a row whose id IS 5 used to
--- produce the same key and the comparator called them equal. Real ids are
--- non-negative; the offset puts every synthetic key underneath all of them while
--- keeping page order inside the synthetic domain, so the order stays total AND the
--- pages still rank in the order they were read.
+-- Compared in total space with no division (`a.buyout * b.count < b.buyout * a.count`,
+-- exact under MAX_EXACT_PRODUCT), so rounding never admits a row above the cap. The order
+-- is total, since table.sort is unstable: the last tie-break is an intrinsic row property
+-- (auctionId, else page coordinates). The coordinate fallback is offset below zero so it
+-- can never collide with a real auction id.
 local SYNTHETIC_ORDER_BASE = -1e12
 
 local function orderKey(entry, index)
@@ -493,25 +363,13 @@ local function productSafe(a, b)
     return left <= ceiling / right
 end
 
--- Rank the eligible rows of one search and separate the ones above the cap.
---
--- Over-cap rows are RETAINED AND MARKED rather than dropped: they are attributable
--- to the current validated task and bounded to the current auction-house response,
--- so section 4.2 permits them, and they are what makes a cap legible instead of
--- mysterious.
---
--- `rows` is the read rows, own rows included, and `opts` is `{ capCopper, qty,
--- maxTotalCopper }`, `qty` the quantity still wanted. The answer is the eligible rows
--- ranked cheapest first, the over-cap rows beside them, and — where a product could
--- not be formed exactly — the refusal word instead of both.
---
--- `maxTotalCopper` is a plan's ceiling on the WHOLE purchase, which the buy lane
--- refuses past (AHBuy.lua check 8). A stack whose buyout breaks it is over the cap
--- however cheap each unit is, so it ranks with the over-cap rows, marked
--- `overCeiling`, rather than being armed for a press that must refuse it. A commodity
--- row is a price tier, not a purchase: what the purchase pays is the FILL, the wanted
--- units swept across the tiers at or under the cap cheapest first (AHBuy.lua's
--- `solveCommodityFill`), so the ceiling holds against that fill instead.
+-- Rank one search's eligible rows and separate those above the cap; over-cap rows are
+-- kept and marked (attributable to the current task, they make a cap legible). `opts` is
+-- `{ capCopper, qty, maxTotalCopper }`. Answers the ranked eligible rows, the over-cap
+-- rows, and a refusal word where a product could not be formed exactly.
+-- `maxTotalCopper` is a plan's whole-purchase ceiling (AHBuy.lua check 8): a stack whose
+-- buyout breaks it ranks over the cap, marked `overCeiling`. For commodities the ceiling
+-- holds against the fill (AHBuy.lua solveCommodityFill), not one tier.
 function BBB:AHSearchRank(rows, opts)
     opts = opts or {}
     local cap = tonumber(opts.capCopper)
@@ -522,9 +380,8 @@ function BBB:AHSearchRank(rows, opts)
         local count = tonumber(entry.count) or 0
         local buyout = tonumber(entry.buyoutCopper)
         if entry.own or entry.bidOnly or not buyout or buyout <= 0 or count <= 0 then
-            -- Not rankable: own rows are never armed, bid-only rows are not what
-            -- guided buying buys, and a row we could not read is dropped rather
-            -- than defaulted.
+            -- Not rankable: own rows, bid-only rows, and unreadable rows (dropped, never
+            -- defaulted).
             entry.eligible = false
         else
             if cap and not productSafe(cap, count) then return nil, nil, "client_error" end
@@ -542,11 +399,8 @@ function BBB:AHSearchRank(rows, opts)
             end
         end
     end
-    -- ONE CHECK FOR EVERY CROSS-PRODUCT THE COMPARATOR WILL FORM. The largest
-    -- buyout against the largest count bounds all of them, so the guard costs a
-    -- linear pass rather than the quadratic one a per-pair check would — which on a
-    -- five-hundred-row turn is a quarter of a million multiplications inside a
-    -- click handler.
+    -- One check bounds every cross-product the comparator forms (the largest buyout
+    -- against the largest count), linear rather than quadratic.
     local maxBuyout, maxCount = 0, 0
     for _, entry in ipairs(eligible) do
         if entry.buyoutCopper > maxBuyout then maxBuyout = entry.buyoutCopper end
@@ -578,12 +432,8 @@ function BBB:AHSearchRank(rows, opts)
         end
         return a.order < b.order
     end)
-    -- THE COMMODITY FILL AGAINST THE CEILING. Over the tiers read, the fill is the
-    -- least the lane's own can cost: the lane sweeps these tiers and any the read did
-    -- not reach, cheapest first, for the same units. A fill past the ceiling is one
-    -- no press can pay, so every tier ranks over the cap with it, marked, and nothing
-    -- arms. A tier's buyout is its unit times its quantity exactly (the reader forms
-    -- it that way), so the division is exact.
+    -- The commodity fill against the ceiling: a fill past it is one no press can pay, so
+    -- every tier ranks over the cap, marked, and nothing arms.
     if ceiling ~= nil then
         local left = wanted > 0 and wanted or math.huge
         local fill, tiers = 0, {}
@@ -623,12 +473,10 @@ end
 
 -- ── Sentences ───────────────────────────────────────────────────────────────
 --
--- Resolved at CALL time, one home each, because the shopping, auctioning and
--- cancel surfaces all explain the same outcomes and three homes is how a player
--- comes to believe two of them are different states.
+-- Resolved at call time, one home each, shared by every surface that explains an
+-- outcome.
 
--- The player-facing sentence for a refusal. `reason` is a member of
--- `BBB.AH_SEARCH_REFUSALS`.
+-- The sentence for a refusal (a member of BBB.AH_SEARCH_REFUSALS).
 function BBB:AHSearchRefusalText(reason)
     if reason == "item_info_unavailable" then
         return BBB.LocaleLabel("AH_SEARCH_ITEM_INFO_UNAVAILABLE",
@@ -681,13 +529,9 @@ function BBB:AHSearchCoverageText(result)
     return BBB.FormatLabel("AH_SEARCH_CHECKED_SOME", "checked the first %d listings", read)
 end
 
--- The outcome sentence for a search that found no row at or below the cap, or nil
--- where this result may not make that claim at all.
---
--- The bid-only count TRAVELS WITH IT because "nothing at or below your cap" is a
--- partial truth while the item is demonstrably on the auction house — a common
--- case on Classic realms, where a seller posting bid-only is posting to a market
--- guided buying does not buy in. Reads the `result` a search answered with.
+-- The sentence for a search that found no row at or below the cap, or nil where the
+-- result may not make that claim. The bid-only count travels with it: the item is on the
+-- house, posted where guided buying does not buy.
 function BBB:AHSearchOutcomeText(result)
     if type(result) ~= "table" then return nil end
     if not result.soldOut then return nil end
@@ -708,10 +552,7 @@ end
 
 -- ── Session state ───────────────────────────────────────────────────────────
 --
--- Per session, never saved beyond the shape proof above. One search at a time, which
--- mirrors the coordinator's own single-slot model: there is one query slot on the
--- legacy client and one in-flight request in the coordinator, so a second concurrent
--- search here would have nothing to run on.
+-- Per session. One search at a time, like the coordinator's single slot.
 local active = nil           -- the search in flight, or nil
 local lastResult = nil       -- what the last completed search produced
 local pageLedger = {}        -- pages spent per task identity THIS VISIT
@@ -721,20 +562,13 @@ local infoFrame = nil        -- the item-info wait's own frame
 local infoWaiters = {}       -- itemId -> the search waiting on it
 local infoArmed = false
 
--- The coordinator's view of the visit, read rather than heard. A published
--- predicate is a POLL, so the teardown happens where the value is consumed — the
--- shape `Bridge.currentBucket` already uses for an expiring bucket, and the reason
--- this file needs no event registration of its own for the visit at all.
+-- The coordinator's view of the visit, read rather than heard: the teardown happens where
+-- the value is consumed, so no event registration is needed.
 local function settleVisit(self)
     local ok, state = guarded(self.AHCoordinatorState, self)
     if not ok or type(state) ~= "table" then return end
-    -- THE EPOCH IS THE SIGNAL, and it is the only one available on every flavor: the
-    -- coordinator bumps it on every `AUCTION_HOUSE_SHOW`, on the end of a visit it
-    -- can see, and on a generation change. It cannot see the CLOSE on the three
-    -- flavors where `Scanner.lua` owns that event (a surface registering it there
-    -- would silently replace the crawl teardown), so an allowance is renewed at the
-    -- next visit rather than at the end of the last one — which is the same moment
-    -- from the player's side and needs no second registration to observe.
+    -- The coordinator's epoch is the signal on every flavor (bumped on every show, every
+    -- close it sees, and a generation change), so an allowance renews at the next visit.
     local epoch = tonumber(state.epoch) or 0
     local spent = tonumber(state.visitSearches) or 0
     if epoch ~= visitEpochSeen or spent < visitSpendSeen
@@ -745,10 +579,8 @@ local function settleVisit(self)
     visitSpendSeen = spent
 end
 
--- Whose page allowance a request spends: the one a caller names (`pageIdentity`),
--- else its task's, else its item's. A caller that searches MANY items under one task
--- names each item's own, because under the task's one allowance every item past the
--- ceiling read nothing at all — the cancel sweep's twenty-first page onward.
+-- Whose page allowance a request spends: the one a caller names (`pageIdentity`), else
+-- its task's, else its item's. A caller searching many items names each one's own.
 local function taskIdentity(request)
     if type(request.pageIdentity) == "string" and request.pageIdentity ~= "" then
         return request.pageIdentity
@@ -769,15 +601,8 @@ end
 
 -- ── The item-info wait ──────────────────────────────────────────────────────
 --
--- ARMED ONLY WHILE A SEARCH IS WAITING, which is the coordinator's own rule for its
--- completion events and holds here for the same reason: no callback outlives its
--- request, and the cheapest way to keep that rule is to leave nothing registered in
--- between. The frame is built on the FIRST wait rather than at load, so a session
--- that never searches gains no frame at all.
---
--- THE EVENT IS AN ACCELERATOR; THE DEADLINE IS THE GUARANTEE. A client that
--- publishes neither event still refuses honestly when the wait expires, which is
--- why the registrations are individually protected and their failure is not one.
+-- Registered only while a search waits, on a frame built at the first wait. The event is
+-- an accelerator; the deadline is the guarantee, so each registration is protected.
 local INFO_EVENTS = { "GET_ITEM_INFO_RECEIVED", "ITEM_KEY_ITEM_INFO_RECEIVED" }
 
 local resolveInfoWait
@@ -842,17 +667,9 @@ end
 
 -- ── Result assembly, shared by both lanes ───────────────────────────────────
 
--- Did the sort actually take? A cheap in-client check rather than a promise, taken
--- over the evidence that could DISPROVE it: every priced row read from the frame, in
--- the order read — ours and every same-named neighbour's alike, since the pinned sort
--- orders the whole list the query answered — its unit price never falling, compared
--- in total space so a 20-stack at the same unit price as a single is not a fall.
---
--- A CHECK THAT COMPARED NOTHING CONFIRMS NOTHING. Judged on our item's rows alone, a
--- single row "confirmed" the sort and a partial walk then spoke for the whole market.
--- So the reads fold each priced row in as they go (no row table is kept for it), every
--- comparison is counted, and a walk that read one priced row cannot tell: it reports
--- what it read rather than a market it never saw.
+-- Did the sort take? Checked over every priced row read, in order, its unit price never
+-- falling (compared in total space). A check that compared nothing confirms nothing: a
+-- walk with one priced row reports what it read, not the market.
 local function resetSortEvidence(search)
     search.sortLastBuyout, search.sortLastCount = nil, nil
     search.sortCompared, search.sortBroken = 0, false
@@ -881,31 +698,18 @@ local function completeSearch(self, search)
     local rows = search.rows
     local matched = search.matched
 
-    -- TWO REFUSALS FOR ONE OBSERVATION, and the ORDER between them is a decision
-    -- rather than an accident. Both can be true at once on an install that has never
-    -- proven its query shape AND had to cut the item's name, and the more specific
-    -- cause goes first: a name we could not send whole explains an empty answer
-    -- without impugning the client's query shape at all, while "the auction house
-    -- answered in a way this addon has not seen before" sends a player whose real
-    -- problem is a 74-byte name to the wrong remedy.
-    --
-    -- The long-name arm needs the walk UNEXHAUSTED (§9.3 step 11): a cut name whose
-    -- whole result set fit inside the window has told us about the market instead.
+    -- Two refusals for one observation, the specific first: a name cut to fit, with the
+    -- walk unexhausted, explains an empty answer without impugning the query shape.
     if matched == 0 and search.truncated and not search.exhausted then
         return finish(self, search, false, nil, "name_too_long_for_search")
     end
-    -- The shape gate, asked BEFORE anything is said about the market. Zero matching
-    -- rows from an install whose query shape has never been proven is a statement
-    -- about our query, not about the auction house — at `numTotal > 0` and at
-    -- `numTotal == 0` alike.
+    -- The shape gate, before anything is said about the market.
     if matched == 0 and not search.shapeProven then
         return finish(self, search, false, nil, "search_shape_unverified")
     end
     if matched > 0 then self:AHSearchRecordShapeProof(search.generation) end
 
-    -- Every matching row is the player's own. Refused rather than reported empty:
-    -- the item IS on the auction house, and a surface saying otherwise is wrong in
-    -- the direction that costs the player a sale.
+    -- Every matching row is the player's own: refused rather than reported empty.
     if matched > 0 and search.ownCount == matched then
         return finish(self, search, false, nil, "own_auction_only")
     end
@@ -927,18 +731,11 @@ local function completeSearch(self, search)
     else
         whole = totalTrusted and search.rowsRead >= numTotal
     end
-    -- WHEN MAY A SUBSET SPEAK FOR THE MARKET? Only when the rows it read are the
-    -- CHEAPEST rows and it found some of our item among them: with the sort pinned
-    -- and confirmed to have taken, everything past the window is dearer than
-    -- everything inside it, so "nothing at or below your cap" is true of the whole
-    -- listing even though we read part of it. A sample that matched NOTHING proves
-    -- nothing at all — our item may simply sit past the window — which is §9.3
-    -- step 8's second clause and the reason `matched > 0` is in this condition.
-    --
-    -- A PLAN'S CEILING BREAKS THAT ORDER. The sort ranks by what each unit costs, the
-    -- ceiling rules a stack out by what the whole stack costs, so a smaller stack past
-    -- the window — dearer each, cheaper in all — can still fit both. A sample holding
-    -- a row the ceiling alone ruled out says nothing of the rows it did not read.
+    -- A subset speaks for the market only when it read the cheapest rows (the sort pinned
+    -- and confirmed) and found some of our item among them; a sample that matched nothing
+    -- proves nothing. A plan's ceiling breaks that order (a smaller stack past the window
+    -- can fit the ceiling), so a sample holding a row the ceiling ruled out says nothing
+    -- of the rows it did not read.
     local ceilingRuledOut = false
     for _, entry in ipairs(overCap) do
         if entry.overCeiling then
@@ -991,12 +788,9 @@ end
 
 -- ── The legacy lane ─────────────────────────────────────────────────────────
 
--- The sort pin, and it is the call this repo ALREADY ships
--- (`Scanner.lua`'s `pinListSort`): `SortAuctionSetSort` sets the criteria the NEXT query
--- carries, which is exactly what a targeted search needs, while
--- `SortAuctionApplySort` re-sorts the frame the player is reading and is forbidden
--- there for that reason. Honours the owner knob `BBB.SCAN_PIN_SORT` and is
--- contained through `BBB.ClientCall`, so an absent global is an answer.
+-- The sort pin, Scanner.lua's pinListSort call: SortAuctionSetSort sets the criteria the
+-- next query carries (never SortAuctionApplySort, which re-sorts the player's view).
+-- Honours BBB.SCAN_PIN_SORT; contained through BBB.ClientCall.
 local SORT_PIN_ARGS = { "list", "unitprice", false }
 
 local function pinSort(self)
@@ -1007,10 +801,8 @@ local function pinSort(self)
     return ok and true or false
 end
 
--- The item id a legacy row is really for. Position 17 first; the link's item string
--- as the fallback. A caged pet's link is `|Hbattlepet:` and parses to NIL here,
--- which is the right answer: that row is not the item we asked for and the id it
--- shares with thousands of others has already refused above.
+-- The item id a legacy row is for: return 17, else the link's item string. A caged pet's
+-- battlepet link parses to nil, which is right: that id has already refused.
 local function legacyRowItemId(index)
     local ok, values = pcall(function()
         return { _G.GetAuctionItemInfo("list", index) }
@@ -1073,21 +865,16 @@ local function readLegacyPage(self, search)
             end
             search.rows[#search.rows + 1] = entry
         end
-        -- THE WORK BUDGET IS ENFORCED HERE AND NOWHERE ELSE. The coordinator
-        -- publishes the number and measures what the read cost, because only the
-        -- code walking the rows can stop between two of them. A read that stopped
-        -- early is RECORDED, so nothing downstream reports a partial page as the
-        -- market.
+        -- The work budget is enforced here, where the rows are walked; a read that stopped
+        -- early is recorded.
         if budgetMs > 0 and (nowSeconds() - startedAt) * 1000 >= budgetMs
             and index < numBatch then
             search.budgetStopped = true
             break
         end
     end
-    -- `rowsRead` is the number of rows read FROM THE FRAME, not the number surviving
-    -- the client-side id filter. Under the other reading `rowsRead == numTotal` is
-    -- unreachable for any name matching more than one item, and the sold-out
-    -- sentence could never render at all.
+    -- Rows read from the frame, not rows surviving the id filter, or `rowsRead ==
+    -- numTotal` could never hold for a shared name.
     search.rowsRead = search.rowsRead + read
     return search.rows
 end
@@ -1105,9 +892,7 @@ local function issueLegacyPage(self, search)
         name = search.queryText,
         exactMatch = search.exactMatch,
         page = search.page,
-        -- The adapter owns the paging retry, so the coordinator's own one-shot
-        -- deferral is declined here rather than firing beside it: two re-arms for
-        -- one page is two queries for one page.
+        -- The adapter owns the paging retry, so the coordinator's deferral is declined.
         __deferredOnce = true,
         issue = function(request)
             search.sortPinned = pinSort(self) or search.sortPinned
@@ -1148,9 +933,8 @@ local function issueLegacyPage(self, search)
     local id, reason, retryAfter = self:AHRequest(spec)
     if id then return true end
     if reason == "throttled" and retryAfter and retryAfter > 0 and not search.retried then
-        -- ONE re-attempt, at the moment the pacing gate is due to reopen. A second
-        -- refusal is reported rather than re-armed: a self-re-arming retry against a
-        -- window another addon keeps refreshing is starvation wearing a retry's hat.
+        -- One re-attempt when the pacing gate reopens; a second refusal is reported, not
+        -- re-armed.
         local timer = _G.C_Timer
         if type(timer) == "table" and callable(timer.After) then
             search.retried = true
@@ -1170,21 +954,17 @@ local function issueLegacyPage(self, search)
     return false
 end
 
--- The legacy targeted search. One item, up to `AHC_MAX_PAGES` pages, every row
--- filtered client-side by item id even under `exactMatch` — an exact match is a
--- NAME match, and suffix variants share a name by construction.
---
--- The `request` is `{ itemId, suffixId?, variant?, capCopper?, maxTotalCopper?, qty?,
--- band?, family?, taskUid?, onDone? }`. Answers whether a search started, and the refusal word
--- where none did.
+-- The legacy targeted search: one item, up to AHC_MAX_PAGES pages, every row filtered by
+-- item id even under exactMatch (a name match, shared by suffix variants). `request` is
+-- `{ itemId, suffixId?, variant?, capCopper?, maxTotalCopper?, qty?, band?, family?,
+-- taskUid?, onDone? }`. Answers whether a search started, else the refusal word.
 function BBB:AHSearchLegacy(request)
     local search = request.__search
     if not search then return false, "client_error" end
     local name = self:AHSearchItemName(search.itemId)
     if not name then
-        -- Uncached is the NORMAL case for a shopping list, which is by construction
-        -- items the player does not hold. Ask, wait, and refuse honestly if the
-        -- client still cannot answer.
+        -- Uncached is normal for a shopping list (items not held): ask, wait, and refuse
+        -- honestly if the client still cannot answer.
         return self:AHSearchAwaitItemInfo(search, function()
             return self:AHSearchLegacy(request)
         end)
@@ -1206,28 +986,14 @@ local function modernNamespace()
     return ns
 end
 
--- The three-way item-key ladder, and the three arms are three different client
--- facts rather than two nils wearing one coat:
---
---   (a) the info ANSWERS — `GetItemKeyInfo` is documented on every modern branch
---       and its struct carries both halves this lane needs: whether an id-only key
---       addresses the item (`isEquipment`, `isPet`, a battle-pet link: refuse), and
---       which result lane answers for it (`isCommodity`, non-nilable). A struct
---       that does not state `isCommodity` is a shape this reader cannot vouch for;
---   (b) the info is NIL WHILE THE FUNCTION EXISTS — not absent, merely uncached:
---       wait for the client to say it arrived, then refuse `item_info_unavailable`;
---   (c) the function is ABSENT — refuse for an item whose own class says it is
---       equipment, proceed for everything else, and let the results event the
---       client answers on name the lane (see readModernRows).
---
--- NOT `GetItemCommodityStatus`. That call takes an `ItemLocation` — a bag or
--- equipment slot — on every branch, and an item a shopping list names is by
--- construction one the player does not hold: handed an item key, the client raises
--- (the Forever beta did, PR #449's BBB-449-10), and every modern search died as
--- "this client has not loaded this item yet".
---
--- Answers the verdict, the refusal word where there is one, and the key info where
--- the client gave it.
+-- The item-key ladder, three client facts:
+--   (a) GetItemKeyInfo answers: refuse an id-only key that cannot address the item
+--       (equipment, pets), and take the result lane from `isCommodity`;
+--   (b) it exists but answers nil (uncached): wait, then refuse `item_info_unavailable`;
+--   (c) it is absent: refuse equipment by item class, else proceed, and let the results
+--       event name the lane (see readModernRows).
+-- Never GetItemCommodityStatus: it takes an ItemLocation (a slot the player holds), and
+-- raises on an item key. Answers the verdict, the refusal word, and the key info.
 local function itemKeyVerdict(self, ns, key, itemId)
     if not callable(ns.GetItemKeyInfo) then
         local fn = itemInfoFn()
@@ -1261,13 +1027,9 @@ local function itemKeyVerdict(self, ns, key, itemId)
     return "proceed", nil, info
 end
 
--- The time-left band, 1..4, in the ONE scale the legacy client, the owned-list
--- reader and the shopping column all use (Short, Medium, Long, Very Long). The
--- modern `Enum.AuctionHouseTimeLeftBand` is 0-based, so an item row's band is
--- shifted; a commodity row states `timeLeftSeconds` and no band at all, so it is
--- placed by the client's own band edges where `GetTimeLeftBandInfo` answers and by
--- the bands' published edges otherwise (under 30 min, 30 min – 2 h, 2 – 12 h, over
--- 12 h). A row that states neither states no band, and gets none.
+-- The time-left band, 1..4, in the one scale every reader uses. Modern item rows shift
+-- the 0-based enum; commodity rows state seconds, placed by the client's band edges where
+-- GetTimeLeftBandInfo answers, else these. A row stating neither gets no band.
 local BAND_EDGES_SECONDS = { 30 * 60, 2 * 60 * 60, 12 * 60 * 60 }
 
 local function bandFromEnum(value)
@@ -1294,33 +1056,19 @@ local function bandFromSeconds(ns, value)
     return #BAND_EDGES_SECONDS + 1
 end
 
--- The two results events that name the COMMODITY lane. The client routes a search to
--- the lane its own item data says, so where no key-info function could say it first
--- (arm (c)), the event that answered is the client's classification — not a guess.
+-- The results events that name the commodity lane: where no key info could say it first
+-- (arm c), the answering event is the client's own classification.
 local COMMODITY_RESULT_EVENTS = {
     COMMODITY_SEARCH_RESULTS_UPDATED = true,
     COMMODITY_SEARCH_RESULTS_ADDED = true,
 }
 
--- A COMMODITY row is a price TIER that pools every seller's units, and
--- `containsOwnerItem` (or an owner the name walk knows) says only that SOME of them
--- are this account's. Dropped whole as "own", a tier the player shares with a
--- competitor hid that competitor: the post lane priced off the next tier up, above
--- them, and the cancel scan called a listing they undercut "top listed". So the split
--- is the client's own count: `numOwnerItems`, a documented field of every commodity
--- result, is this character's units, and the rest of the tier competes at the tier's
--- price. This answers how many of them there are, or nil where the tier stays ours:
--- all of it is, or the client does not count our units. A tier with no count keeps
--- the old drop, because there is nothing to split it by and the one thing it is
--- known to hold is our own stock.
---
--- `owners[]` does not decide the split. Its shape on a commodity tier is unverified in
--- game (an empty list, or one naming only `player`, is as likely as a full one), and
--- reading a short list as "owner unknown" blocked the post row and the cancel verdict
--- for the ordinary state of a commodity seller. It is read for ONE thing, and that
--- only ever keeps a tier ours: a list naming every owner the tier counts
--- (`totalNumberOfOwners`), each of them this account, is an alt's units and not a
--- competitor's. The client lists this character as `player`.
+-- A commodity row is a price tier pooling every seller's units, and `containsOwnerItem`
+-- says only that some are ours. The split is the client's own count (`numOwnerItems`, this
+-- character's units); the rest competes at the tier's price. Answers how many compete, or
+-- nil where the tier stays ours (all of it, or no count to split by). `owners[]` decides
+-- only one thing, keeping a tier ours: a list naming every owner the tier counts, each of
+-- them this account (an alt's units). The client lists this character as `player`.
 local function sharedTierRest(names, info, quantity)
     local mine = tonumber(info.numOwnerItems)
     if mine == nil or mine ~= mine or mine < 0 or mine ~= math.floor(mine)
@@ -1353,15 +1101,13 @@ local function readModernRows(self, search, request)
     if stateOk and type(state) == "table" then
         budgetMs = math.max(0, tonumber(state.workBudgetMs) or 2)
     end
-    -- IDEMPOTENT BY CONSTRUCTION. The `_ADDED` twin of each results event announces
-    -- an append (the page a `RequestMore*` asked for), but the reader still re-reads
-    -- the FULL set and never appends deltas: two events for one page then produce
-    -- one list rather than a doubled one.
+    -- Idempotent: an `_ADDED` event re-reads the full set rather than appending, so two
+    -- events for one page give one list.
     search.rows = {}
     search.matched, search.ownCount, search.bidOnlyCount, search.droppedRows = 0, 0, 0, 0
     resetSortEvidence(search)
     local names = search.ownNames
-    local count = 0
+    local count
     if search.commodity then
         local ok, n = guarded(ns.GetNumCommoditySearchResults, search.itemId)
         count = ok and (tonumber(n) or 0) or 0
@@ -1379,9 +1125,8 @@ local function readModernRows(self, search, request)
             ok, info = guarded(ns.GetItemSearchResultInfo, search.itemKey, index)
         end
         read = read + 1
-        -- FIELD NAMES ARE PATCH-VOLATILE, so each one is presence- and type-checked
-        -- and a row that cannot be read is DROPPED, never defaulted: a defaulted
-        -- zero buyout is a free auction on a money surface.
+        -- Field names are patch-volatile: each is checked, and an unreadable row is
+        -- dropped, never defaulted (a zero buyout would read as free).
         if not ok or type(info) ~= "table" then
             search.droppedRows = search.droppedRows + 1
         else
@@ -1394,11 +1139,8 @@ local function readModernRows(self, search, request)
                 end
             else
                 buyout = tonumber(info.buyoutAmount)
-                -- `buyoutAmount` is documented Nilable: an auction posted bid-only
-                -- has none. That is a LISTING, and the bid-only rider on the sold-out
-                -- sentence exists for it — but only a row that states a bid is one,
-                -- because a row missing both figures is a shape this reader cannot
-                -- vouch for and stays dropped.
+                -- `buyoutAmount` is nilable (a bid-only posting): only a row stating a bid
+                -- is a listing; one missing both stays dropped.
                 if buyout == nil
                     and (tonumber(info.minBid) ~= nil or tonumber(info.bidAmount) ~= nil) then
                     buyout = 0
@@ -1437,17 +1179,12 @@ local function readModernRows(self, search, request)
                 if entry.own and search.commodity then
                     local rest = sharedTierRest(names, info, quantity)
                     if rest ~= nil then
-                        -- The competing units alone, at the tier's own unit price:
-                        -- `buyout` was formed as unit times the whole quantity above,
-                        -- so a smaller count stays exact.
+                        -- The competing units alone, at the tier's unit price (exact).
                         entry.own = false
                         entry.count = rest
                         entry.buyoutCopper = tonumber(info.unitPrice) * rest
-                        -- The CLIENT flagged the tier ours yet counted none of it as
-                        -- ours: those two readings disagree, so the split is unknown
-                        -- and the tier is the row whose owner went unread, which
-                        -- neither lane acts on alone. A tier made ours only by the
-                        -- owners[] walk (an alt on the roster) is a consistent reading.
+                        -- Flagged ours yet none counted ours: the readings disagree, so the
+                        -- owner is unread and neither lane acts on the tier alone.
                         if rest == quantity and info.containsOwnerItem == true then
                             entry.hasAllInfo = false
                         end
@@ -1478,9 +1215,7 @@ local function readModernRows(self, search, request)
         local ok, full = guarded(ns.HasFullItemSearchResults, search.itemKey)
         whole = ok and full == true
     end
-    -- The predicate's ABSENCE is the weaker answer, not the stronger one: with no
-    -- whole-listing predicate the surface says "checked the first N listings" and
-    -- never claims the market is empty.
+    -- No whole-listing predicate is the weaker answer: "checked the first N listings".
     search.hasFullResults = whole and true or false
     return search.rows
 end
@@ -1522,9 +1257,8 @@ local function issueModernSearch(self, search)
             spendPage(search.identity)
             if search.matched > 0 then search.shapeProven = true end
             if search.matched == 0 then
-                -- A zero-row completion arriving right behind somebody else's
-                -- results event is the false-sold-out case, and the coordinator is
-                -- the only thing that saw the non-matching event.
+                -- A zero-row completion right behind a stranger's event is the
+                -- false-sold-out case; only the coordinator saw that event.
                 local trustOk, trustworthy = guarded(self.AHZeroRowsTrustworthy, self)
                 if trustOk and trustworthy == false then
                     return finish(self, search, false, nil, "search_shape_unverified")
@@ -1545,14 +1279,9 @@ local function issueModernSearch(self, search)
     local id, reason, retryAfter = self:AHRequest(spec)
     if id then return true end
     if reason == "throttled" and retryAfter and retryAfter > 0 then
-        -- THE CLIENT'S OWN GATE IS A WAIT, NOT A REFUSAL (owner report, WoW Forever,
-        -- 2026-09-25). `IsThrottledMessageSystemReady()` is shut for the round trip of
-        -- every throttled message anybody sends — Blizzard's own browse, the owned
-        -- read, the replicate, our previous page — so a search that meets it is
-        -- PARKED on the coordinator and goes out the moment the gate reopens, however
-        -- long that takes. A one-shot retry a second later was a coin toss against a
-        -- round trip, and the losing side ended the shopping run. The park spends no
-        -- retry: it ends on the gate's own edge, the end of the visit, or a cancel.
+        -- The client's own gate is a wait, not a refusal: IsThrottledMessageSystemReady()
+        -- is shut for every throttled message's round trip, so the search parks on the
+        -- coordinator and goes out when the gate reopens, the visit ends, or it is cancelled.
         local gateOk, gateShut = guarded(self.AHGateWaiting, self)
         if gateOk and gateShut == true then
             local parkOk, parked = guarded(self.AHAwaitGate, self, function(reopened, why)
@@ -1583,13 +1312,10 @@ local function issueModernSearch(self, search)
     return false
 end
 
--- The modern targeted search. The item key is built, its ambiguity is DETECTED
--- rather than guessed, the commodity status decides which result lane answers, and
--- the sort enum's absence refuses rather than sending an empty `sorts` — a query
--- with the wrong sorts "returns nothing and the failure is silent", which is
--- indistinguishable from an empty market and would render the sold-out sentence on
--- a malformed query. Takes the same `request` the legacy lane takes, and answers
--- whether a search started, with the refusal word where none did.
+-- The modern targeted search: the item key is built, its ambiguity detected, the
+-- commodity status picks the result lane, and a missing sort enum refuses (wrong sorts
+-- return nothing silently, which would read as sold out). Same `request` and answers as
+-- the legacy lane.
 function BBB:AHSearchModern(request)
     local search = request.__search
     if not search then return false, "client_error" end
@@ -1612,11 +1338,8 @@ function BBB:AHSearchModern(request)
     end
     if verdict == "wait" then
         return self:AHSearchAwaitItemInfo(search, function()
-            -- The retry re-asks the ladder; a key that is still nil after the wait
-            -- is `item_info_unavailable`, which is step 2's own discipline applied
-            -- to the key and to the commodity status it carries. NEVER GUESS the
-            -- status: a wrong guess sends the wrong read API and, worse, the wrong
-            -- purchase API.
+            -- The retry re-asks the ladder; a key still nil is `item_info_unavailable`.
+            -- Never guess the commodity status.
             local retryVerdict, retryReason = itemKeyVerdict(self, ns, search.itemKey, search.itemId)
             if retryVerdict == "refuse" then
                 finish(self, search, false, nil, retryReason)
@@ -1630,9 +1353,7 @@ function BBB:AHSearchModern(request)
         end)
     end
 
-    -- Which result lane answers: the key info's own `isCommodity` where the client
-    -- gave one. Arm (c) leaves it unset, and the results event the client routes
-    -- the answer to decides it at read time.
+    -- The result lane: the key info's `isCommodity`, else decided at read time (arm c).
     if search.commodity == nil and type(keyInfo) == "table" then
         search.commodity = keyInfo.isCommodity == true
     end
@@ -1644,19 +1365,15 @@ function BBB:AHSearchModern(request)
         return false, "search_shape_unverified"
     end
     search.sorts = { { sortOrder = order.Price, reverseSort = false } }
-    -- The client itself splits the player's own listings out under
-    -- `separateOwnerItems = true`, which is the modern half of step 10a;
-    -- `containsOwnerItem` is the per-row check behind it.
+    -- `separateOwnerItems = true` splits the player's own listings out on the client.
     search.sortPinned = true
     return issueModernSearch(self, search)
 end
 
 -- ── The wait, shared by both lanes ──────────────────────────────────────────
 
--- Wait for the client to say an item's data arrived, then re-enter `retry`.
--- Bounded by `AHC_ITEM_INFO_WAIT`, after which the request refuses
--- `item_info_unavailable` — an honest refusal beats a query for a name we invented.
--- `search` is the in-flight search and `retry` the function to re-enter with.
+-- Wait for the client to say an item's data arrived, then re-enter `retry`; past
+-- AHC_ITEM_INFO_WAIT the request refuses `item_info_unavailable`.
 function BBB:AHSearchAwaitItemInfo(search, retry)
     if search.waited then
         finish(self, search, false, nil, "item_info_unavailable")
@@ -1664,10 +1381,8 @@ function BBB:AHSearchAwaitItemInfo(search, retry)
     end
     search.waited = true
     search.retry = retry
-    -- What the deadline below judges: THIS wait, cleared the moment the item's info
-    -- arrives (resolveInfoWait). "Has the search finished" is a different question —
-    -- a walk whose info arrived can still be waiting on the pacer when the three
-    -- seconds run out, and ending it then reported info that did arrive as missing.
+    -- What the deadline judges: this wait, cleared when the info arrives, not whether the
+    -- search has finished (it may still wait on the pacer).
     search.awaitingInfo = true
     infoWaiters[search.itemId] = search
     armInfoEvents(self)
@@ -1690,14 +1405,11 @@ end
 resolveInfoWait = function(self, _event, itemId)
     local id = tonumber(itemId)
     local search = id and infoWaiters[id] or nil
-    -- Both events name the item they answer (`GET_ITEM_INFO_RECEIVED(itemID,
-    -- success)`, `ITEM_KEY_ITEM_INFO_RECEIVED(itemID)`), so one naming another item
-    -- is somebody else's data — a bag slot, a chat link — and ends no wait here.
+    -- Both events name their item, so one naming another item ends no wait here.
     if id ~= nil and not search then return end
     if not search then
-        -- An event that names no item at all cannot say whose data arrived, so a
-        -- single outstanding waiter claims it. More than one and the deadline
-        -- decides, which is the honest answer rather than a guess.
+        -- An event naming no item is claimed by a single outstanding waiter; with more,
+        -- the deadline decides.
         local only, count = nil, 0
         for _, waiter in pairs(infoWaiters) do
             only = waiter
@@ -1716,56 +1428,36 @@ end
 
 -- ── The entry point ─────────────────────────────────────────────────────────
 
--- Run one targeted per-item search for a task, on whichever generation this client
--- is actually running.
---
--- Returns as soon as the request is ISSUED; the result arrives through
--- `request.onDone(ok, result, reason)`, which is also where a refusal is reported.
--- A modern client whose results are already cached answers inside the client call
--- itself, so `onDone` may have fired before this returns — which is why the caller
--- reads the outcome from the callback rather than from the return.
---
--- Takes the lane's own `request` shape, and answers whether a search started plus
--- the refusal where none did — a member of `BBB.AH_SEARCH_REFUSALS`, or a
--- coordinator readiness reason.
+-- Run one targeted search for a task on whichever generation this client runs. Returns
+-- once issued; the result arrives through `request.onDone(ok, result, reason)`, which a
+-- cached modern answer may call before this returns. Answers whether a search started,
+-- plus the refusal (BBB.AH_SEARCH_REFUSALS or a coordinator reason) where none did.
 function BBB:AHSearch(request)
     if type(request) ~= "table" then return false, "client_error" end
     settleVisit(self)
-    -- EVERY refusal drops the last result, including the ones taken before a client
-    -- call: a surface reading `AHSearchResult()` after one would otherwise render
-    -- the previous task's live listing values against a search that did not happen.
+    -- Every refusal drops the last result, so no surface renders it against a search that
+    -- did not happen.
     local function refuse(reason)
         lastResult = nil
         if callable(request.onDone) then pcall(request.onDone, false, nil, reason) end
         return false, reason
     end
     if BBB.AH_SEARCH_ENABLED ~= true then return refuse("adapter_disabled") end
-    -- ES-SHOP-14's rider on the adapter contract: the CROSS-CUTTING search budget
-    -- gates every targeted search, ahead of the client call and ahead of the
-    -- item-info wait. `throttled` covers both facts it answers — a contribution
-    -- sweep holding the one query slot, and a visit whose sixty searches are spent
-    -- — and neither arms a timer: reopening the auction house is what restores it.
-    -- An absent accessor fails OPEN, because this is an arbitration gate rather
-    -- than a safety one and the coordinator's own pacing still stands behind it.
+    -- The cross-cutting search budget gates every targeted search, ahead of the client
+    -- call and the item-info wait; reopening the auction house restores it. An absent
+    -- accessor fails open (the coordinator's pacing still stands behind it).
     local budgetOk, budgetAllowed, budgetReason = pcall(self.WorkflowSearchAllowed, self)
     if budgetOk and budgetAllowed == false then return refuse(budgetReason or "throttled") end
     local ok, reason = self:AHSearchIdentityRefusal(request)
     if not ok then return refuse(reason) end
-    -- One search at a time, which mirrors the one query slot and the coordinator's
-    -- one in-flight request. A second is not queued behind the first: the newest
-    -- task is the one being answered, the first is TOLD it lost the slot, and the
-    -- coordinator's own in-flight request goes with it — otherwise the new search
-    -- asks for a slot our own previous one is still holding and is refused by us.
+    -- One search at a time: the newest task is answered, the previous one is told it lost
+    -- the slot, and its coordinator request goes too.
     if active and not active.done then
         finish(self, active, false, nil, "task_changed")
         pcall(self.AHCancel, self, nil, "task_changed")
     end
-    -- THE CHEAP GATE FIRST, and it is not merely an optimisation: without it a
-    -- search at a closed auction house, in combat, or on a client that exports no
-    -- auction API at all would first park a three-second item-info wait and only
-    -- then discover it could never have been issued. The PACING refusal is
-    -- deliberately excluded — that one is a delay rather than an answer, and the
-    -- coordinator's own one-shot deferral is what handles it.
+    -- The cheap gate first, so a search that could never be issued does not park an
+    -- item-info wait. The pacing refusal is excluded: a delay the coordinator defers.
     local ready, readyReason = self:AHReady(request.family)
     if not ready and readyReason ~= "throttled" then
         return refuse(refusalFor(self, readyReason))
@@ -1818,30 +1510,20 @@ function BBB:AHSearch(request)
     return false, "adapter_disabled"
 end
 
--- Ask for the next page of the SAME result identity — the "check more" affordance,
--- bounded at `AHC_MAX_TOTAL_PAGES` per task per auction-house visit. Past the
--- ceiling this answers false and the surface says the listing is larger than guided
--- buying will walk. `request` is the same shape `AHSearch` takes.
-function BBB:AHSearchMore(request)
-    if type(request) ~= "table" then return false, "client_error" end
-    settleVisit(self)
-    local identity = taskIdentity(request)
-    local ceiling = math.max(1, math.floor(tonumber(BBB.AHC_MAX_TOTAL_PAGES) or 20))
-    if pagesSpent(identity) >= ceiling then return false, "over_page_ceiling" end
-    local resumed = {}
-    for key, value in pairs(request) do resumed[key] = value end
-    resumed.__search = nil
-    resumed.band = request.band or "P0b"
-    resumed.page = pagesSpent(identity)
-    return self:AHSearch(resumed)
-end
-
---- What the last completed search produced, or nil. Any refusal clears it, and so
---- does the end of the visit — a player who searched an item and then walked away
---- from the auctioneer must not be left with live listing values on screen.
-function BBB:AHSearchResult()
-    settleVisit(self)
-    return lastResult
+-- A copy of what the last completed search produced, or nil; any refusal and the end of
+-- the visit clear it, so no live listing values outlive the visit. A copy, because the
+-- surface draws from the same table.
+BBB._seams.AHSearchResult = function()
+    local seen = {}
+    local function copy(value)
+        if type(value) ~= "table" then return value end
+        if seen[value] ~= nil then return seen[value] end
+        local out = {}
+        seen[value] = out
+        for key, inner in pairs(value) do out[key] = copy(inner) end
+        return out
+    end
+    return copy(lastResult)
 end
 
 --- A read-only view of the adapter's state, for `/bbb verify` and the harness.
@@ -1864,13 +1546,9 @@ end
 
 -- ── The `/bbb verify` row ───────────────────────────────────────────────────
 --
--- `search` is a read-only surface in the registry's family table (Actions.lua), and
--- this file is what carries it, so this file registers its row — at load, because for
--- a surface "the file loaded" is the whole fact the row reports. Without it the row
--- read `not_loaded` on every client, the reason reserved for a build that does not
--- carry the surface. The row's switch is this file's own kill switch, and its
--- generation is the verdict `BBB:AHSearch` routes by (the coordinator's view, then
--- the ladder). pcall'd because the registry raises on a second registration.
+-- This file carries the read-only `search` surface (Actions.lua), so it registers the
+-- row at load; its switch is this file's kill switch and its generation the one AHSearch
+-- routes by. pcall'd: the registry raises on a second registration.
 if callable(BBB.RegisterReadOnlySurface) then
     pcall(BBB.RegisterReadOnlySurface, BBB, "search", {
         enabled = function() return BBB.AH_SEARCH_ENABLED == true end,
