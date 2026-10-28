@@ -196,7 +196,8 @@ local STATE_TEXT = {
             "These posting tasks belong to another character or realm.")
     end,
     adapter_disabled = function()
-        return label("AUC_STATE_ADAPTER_DISABLED", "posting is switched off.")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("post"))
+            or label("AUC_STATE_ADAPTER_DISABLED", "posting is switched off.")
     end,
     adapter_unsupported = function()
         return label("AUC_STATE_ADAPTER_UNSUPPORTED",
@@ -664,9 +665,9 @@ local shownHeld = nil
 
 -- THE VISIT, LATCHED HERE: neither published predicate is right on every client
 -- (`BBB:AHVisitOpen()` falls through to a Blizzard frame that can report shown before
--- any visit; the coordinator's `auctionHouseOpen` never turns false where Scanner.lua
--- owns AUCTION_HOUSE_CLOSED). So this file takes BOTH edges on its own frame, as
--- UI/Shopping.lua takes its close edge, and both panes read the one latch.
+-- any visit; `BBB:IsAuctionHouseOpen()` answers nil all session wherever the scanner is
+-- not wired). So this file takes BOTH edges on its own frame, as UI/Shopping.lua takes
+-- its close edge, and both panes read the one latch.
 local visitOpen = false
 
 -- The item ids the two lists are showing right now, so an item-info event for an
@@ -4846,10 +4847,11 @@ end
 
 -- ── The events this surface listens to ──────────────────────────────────────
 --
--- OUR OWN FRAME, never the AceEvent registry (Scanner.lua owns AUCTION_HOUSE_CLOSED
--- through the fan-out), each registration its own pcall (RegisterEvent raises on an
--- event the client lacks). The search-result events are here because the lane prices
--- on them; every one repaints on the NEXT frame, after the lanes' own handlers.
+-- OUR OWN FRAME, never the AceEvent registry (a bare AUCTION_HOUSE_CLOSED there would
+-- take the event from the fan-out the scanner's close rides), each registration its own
+-- pcall (RegisterEvent raises on an event the client lacks). The search-result events
+-- are here because the lane prices on them; every one repaints on the NEXT frame, after
+-- the lanes' own handlers.
 --
 -- TWO SETS: the visit's edges and the bags are held from load (the latch must see the
 -- open edge; pane 2 lists the bags at any time, so a bag change marks the lane dirty,

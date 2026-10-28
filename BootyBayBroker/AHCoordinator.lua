@@ -202,8 +202,8 @@ end
 -- ── Readiness (§9.2A2) ──────────────────────────────────────────────────────
 
 -- Whether an auction house is open: the scanner's three-state read where it ships and was
--- wired (it owns AUCTION_HOUSE_CLOSED there), else our own view. The scanner's nil ("not
--- yet seen") falls through rather than reading as closed.
+-- wired, else our own view. The scanner's nil ("not yet seen") falls through rather than
+-- reading as closed.
 local function auctionHouseOpen(self)
     local ok, state = guarded(self.IsAuctionHouseOpen, self)
     if ok and state ~= nil then return state and true or false end
@@ -725,9 +725,9 @@ function BBB:AHCancel(id, reason)
     return true
 end
 
--- The end of a visit, read rather than heard: where Scanner.lua owns
--- AUCTION_HOUSE_CLOSED this file reads BBB:IsAuctionHouseOpen(), so the teardown happens
--- where the snapshot is consumed (as Bridge.currentBucket expires at read time).
+-- The end of a visit, read rather than heard: where Scanner.lua ships this file reads
+-- BBB:IsAuctionHouseOpen(), so the teardown happens where the snapshot is consumed (as
+-- Bridge.currentBucket expires at read time).
 local function settleVisit(self)
     if snapshot == nil and active == nil then return end
     if auctionHouseOpen(self) then return end
@@ -996,8 +996,8 @@ function BBB:OnAHCoordinatorShow()
     refreshGeneration(self)
 end
 
---- The visit ended. Through the fan-out only where nothing else owns the event (Scanner.lua
---- takes it elsewhere); there it arrives on this file's private frame instead.
+--- The visit ended. Through the fan-out only where no scanner ships; elsewhere it arrives
+--- on this file's private frame instead.
 function BBB:OnAHCoordinatorClosed()
     visitOpen = false
     epoch = epoch + 1
@@ -1039,9 +1039,9 @@ local RESPONSE_EVENTS = {
     { event = "COMMODITY_SEARCH_RESULTS_ADDED", method = "OnAHCoordinatorCommodityResults" },
 }
 
--- The end of a visit on this file's own frame, only where the fan-out cannot carry it:
--- the scanner is wired only under market consent, so elsewhere its read answers nil all
--- session. A private frame replaces no AceEvent binding.
+-- The end of a visit on this file's own frame wherever Scanner.lua ships: the scanner is
+-- wired only under market consent, so elsewhere its read answers nil all session. A
+-- private frame replaces no AceEvent binding.
 local CLOSE_EVENT = "AUCTION_HOUSE_CLOSED"
 
 local FRAME_EVENTS = {}
@@ -1116,8 +1116,8 @@ function BBB:InitAHCoordinator()
     -- cue.
     pcall(self.AddEventListener, self, "AUCTION_HOUSE_SHOW", "OnAHCoordinatorShow", 25)
 
-    -- The close through the fan-out only where nothing else owns it (Retail); elsewhere
-    -- the scanner's read answers first, and this file's frame hears the close when the
+    -- The close through the fan-out only where no scanner ships (Retail); elsewhere the
+    -- scanner's read answers first, and this file's frame hears the close when the
     -- scanner was never wired.
     if not self.OnAuctionHouseClosed then
         pcall(self.AddEventListener, self, CLOSE_EVENT, "OnAHCoordinatorClosed")

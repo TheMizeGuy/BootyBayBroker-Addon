@@ -558,6 +558,9 @@ L["AH_TAB_APP_VERSION"] = "desktop app v%s"
 -- game version slug ("tbc", "mists", "retail"), never the word "Classic", so a pasted bug
 -- report names the client.
 L["CMD_STATUS_IDENTITY"] = "v%s · %s · realm %s"
+-- The action families the website switched off for this addon release, by their /bbb
+-- tasks adapters names, so a pasted status names exactly what stopped.
+L["CMD_STATUS_RELEASE_OFF"] = "switched off for this addon release: %s"
 -- That middle field on a client the version map cannot place (an interface major with no
 -- row): the slug stays classic-era there, so the reading rides with it and an unmapped
 -- client does not read as a genuine Era one. "interface" is the client's own word for
@@ -1541,6 +1544,10 @@ L["UI_LIST_CLEAR_SEARCH"] = "Clear search"
 -- which auction house a realm runs, not theirs.
 L["ACTION_REASON_OK"] = "ready"
 L["ACTION_REASON_KILL_SWITCH_OFF"] = "this action is switched off"
+-- The website's switch (BBB:ActionFamilyReleaseOffText): every surface it stands down
+-- says this in place of its own switched-off line, so the player knows no setting of
+-- theirs did it.
+L["ACTION_REASON_RELEASE_OFF"] = "this action is switched off for this addon release."
 L["ACTION_REASON_API_ABSENT"] = "the game does not offer that action"
 L["ACTION_REASON_GENERATION_MISMATCH"] = "this realm's auction house is not the one this action speaks to"
 L["ACTION_REASON_FRAME_CLOSED"] = "open the window this action needs"

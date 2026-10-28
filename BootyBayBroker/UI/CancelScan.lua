@@ -2561,11 +2561,12 @@ end
 
 -- ── The events this surface listens to ──────────────────────────────────────
 --
--- OUR OWN FRAME, never the AceEvent registry (Scanner.lua owns AUCTION_HOUSE_CLOSED), each
--- registration its own pcall. The search-result events because the sweep resolves on
--- them, AUCTION_CANCELED because the observation window closes on it; every one repaints
--- on the NEXT frame. Two sets, as UI/Auctioning.lua: the visit's edges from load, the
--- rest only while a visit is open and a mount exists.
+-- OUR OWN FRAME, never the AceEvent registry (a bare AUCTION_HOUSE_CLOSED there would take
+-- the event from the fan-out the scanner's close rides), each registration its own
+-- pcall. The search-result events because the sweep resolves on them, AUCTION_CANCELED
+-- because the observation window closes on it; every one repaints on the NEXT frame. Two
+-- sets, as UI/Auctioning.lua: the visit's edges from load, the rest only while a visit is
+-- open and a mount exists.
 local LIFECYCLE_EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED" }
 local DATA_EVENTS = {
     "AUCTION_OWNED_LIST_UPDATE", "OWNED_AUCTIONS_UPDATED",

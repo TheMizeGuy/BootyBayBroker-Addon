@@ -1164,8 +1164,8 @@ local BUILTIN = { scan = SCAN_SURFACE }
 --   spec.showMethod     string                    the BBB method the fan-out calls
 --   spec.hideEvent      string|nil                optional; see the hide edge below
 --   spec.hideMethod     string|nil
---   spec.hideClaimedBy  string|nil                a BBB method whose presence proves
---                                                 another file already holds it
+--   spec.hideClaimedBy  string|nil                a BBB method whose presence leaves
+--                                                 the hide event to another file
 --   spec.embed          function(host) -> frame|nil   a reserved region, or nil
 --   spec.priority       number
 --   spec.sections       list                      the surface ids this dock carries
@@ -2679,11 +2679,10 @@ function Dock:Open(deferred)
     return mount(self, host)
 end
 
--- Wire the edges; nothing is built until a mount. The hide event is claimed through the
--- fan-out ONLY where nothing holds it: Scanner.lua registers AUCTION_HOUSE_CLOSED with a
--- bare RegisterEvent wherever it loads, and a fan-out registration would replace its
--- crawl teardown. The probe asks for the scanner's own handler by name, as
--- OwnedAuctions.lua does.
+-- Wire the edges; nothing is built until a mount. The hide event is taken through the
+-- fan-out ONLY where `hideClaimedBy` names no loaded handler: wherever Scanner.lua loads,
+-- the auction dock leaves AUCTION_HOUSE_CLOSED to it and hides on the host's OnHide hook.
+-- The probe asks for the scanner's own handler by name, as OwnedAuctions.lua does.
 function Dock:Init()
     if not shellEnabled() then return false end
     local spec = self.spec

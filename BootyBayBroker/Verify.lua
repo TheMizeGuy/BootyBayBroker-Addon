@@ -603,7 +603,13 @@ function BBB:PrintWorkflowAdapters()
     for _, family in ipairs(names) do
         local registered = type(BBB.ACTION_ADAPTERS) == "table"
             and BBB.ACTION_ADAPTERS[family] ~= nil
-        local on = master and not (type(enabled) == "table" and enabled[family] == false)
+        local releaseOff = false
+        if type(self.ActionFamilyReleaseOff) == "function" then
+            local ok, off = pcall(self.ActionFamilyReleaseOff, self, family)
+            releaseOff = ok and off == true
+        end
+        local on = master and not releaseOff
+            and not (type(enabled) == "table" and enabled[family] == false)
         local state
         if not registered then
             state = BBB.LocaleLabel("CMD_TASKS_ADAPTER_UNSUPPORTED", "not offered here")

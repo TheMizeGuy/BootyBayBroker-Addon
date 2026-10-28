@@ -1554,7 +1554,9 @@ function BBB:InitScanner()
     shared.rebuildScanPricesAtEnable()
     -- AUCTION_HOUSE_SHOW is fanned out via Collectors (OwnedAuctions listens too).
     self:AddEventListener("AUCTION_HOUSE_SHOW", "OnAuctionHouseShow")
-    self:RegisterEvent("AUCTION_HOUSE_CLOSED", "OnAuctionHouseClosed")
+    -- The close too (the Tasks view listens), at -10: ahead of every other listener,
+    -- which then reads the settled sweep and IsAuctionHouseOpen() == false.
+    self:AddEventListener("AUCTION_HOUSE_CLOSED", "OnAuctionHouseClosed", -10)
     -- Our own frame for AUCTION_ITEM_LIST_UPDATE, not AceEvent's shared one: an addon that
     -- unregisters the event during its own scan then affects us alone, detectably
     -- ("listing-contended"). We never re-register on a timer.
@@ -1706,8 +1708,9 @@ function BBB:GetScanProgress()
 end
 
 -- Whether an auction house is open: nil until either event, then true or false.
--- Published because this file owns AUCTION_HOUSE_CLOSED (AceEvent binds one handler per
--- event). Callers feature-detect: not every TOC loads this file.
+-- Published so a surface reads the visit without wiring either event itself; nil all
+-- session where the scanner is not wired. Callers feature-detect: not every TOC loads
+-- this file.
 function BBB:IsAuctionHouseOpen()
     return visitState.ahOpen
 end
@@ -1853,8 +1856,9 @@ function BBB:OnAuctionHouseClosed()
     visitState.ahOpen = false
     -- The reading describes the house that just closed, and the next one is read anew.
     visitState.houseKind = nil
-    -- The replicate lane's visit record closes here too, since this handler owns
-    -- AUCTION_HOUSE_CLOSED. Contained, so a diagnostic cannot cost the settle.
+    -- The replicate lane's visit record closes here too: the lane hears
+    -- AUCTION_HOUSE_CLOSED only through this handler. Contained, so a diagnostic cannot
+    -- cost the settle.
     if type(self.OnReplicateAuctionHouseClosed) == "function" then
         pcall(self.OnReplicateAuctionHouseClosed, self)
     end

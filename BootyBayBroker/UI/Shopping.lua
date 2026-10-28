@@ -1185,6 +1185,10 @@ function own.blockText(block)
     if key == "SHOP_BUY_CAP_REFUSED" then return TEXT.capRefusedBlock end
     if key == "SHOP_BUY_CAP_MISSING" then return TEXT.noCapYet end
     if key == "SHOP_BUY_LINE_DONE" then return TEXT.lineDone end
+    -- A shared reason id, raised for the line it is drawn on alone.
+    if key == "RELEASE_OFF" then
+        return function() return UI.OpenOnCapital(UI.ReasonText(key) or "") end
+    end
     -- A plan row's block (`own.planBlock`): the lane's own sentence, by its key.
     return function() return label(key, block[2]) end
 end
@@ -1930,6 +1934,12 @@ local CHOKE_WORD = {
 -- the search adapter's own, the coordinator's readiness words, then the buy lane's.
 -- nil for a word none of them names (a search that lost its slot to a newer one).
 local function searchRefusalText(why, cause)
+    -- With buy switched off for this addon release, the choke refused the task, and
+    -- the search's own switch did not.
+    if why == "adapter_disabled" then
+        local said = ask("ActionFamilyReleaseOffText", "buy")
+        if type(said) == "string" then return said end
+    end
     local text = ask("AHSearchRefusalText", why)
     if type(text) == "string" and text ~= "" then return text end
     text = ask("AHReadyText", why)
@@ -2065,7 +2075,8 @@ end
 -- 3. ONE PAUSE FOR THE WHOLE RUN: `BBB:AHBeginListRun()` gives it a token, and the
 --    coordinator spends one `PauseScanForPlayerAction` per token.
 -- 4. IT ENDS WITH THE VISIT, on AUCTION_HOUSE_CLOSED registered on this file's OWN frame
---    (`BBB:IsAuctionHouseOpen()` never turns false where Scanner.lua owns the event).
+--    (`BBB:IsAuctionHouseOpen()` answers nil all session wherever the scanner is not
+--    wired).
 
 -- The cache's bound is the wire's `limits.maxTasksPerPlan`, as a ceiling: the cache is
 -- bounded even with no plan resident.
@@ -2717,6 +2728,8 @@ local function statusToken(task)
         if state == "active" then return "searched" end
         return "selected"
     end
+    -- Buying switched off for this addon release: no row waits on anything it can do.
+    if ask("ActionFamilyReleaseOff", "buy") == true then return "blocked" end
     if BBB:ShoppingIsSkipped(task.taskUid) then return "skipped" end
     local status = BBB:ShoppingRunStatus(task.taskUid)
     if COLS.badge[status] ~= nil then return status end
@@ -4420,6 +4433,12 @@ local function paintView(view)
         block = own.planBlock(task, action)
         if block ~= nil then call(detail.search, "SetReason", block[1], block[2]) end
     end
+    -- The website's switch for this addon release outranks every reason above: no press
+    -- here can buy, so the pane says so before a search is spent.
+    if ask("ActionFamilyReleaseOff", "buy") == true then
+        block = { "RELEASE_OFF" }
+        call(detail.search, "SetReason", "RELEASE_OFF")
+    end
     -- Search this item holds the secondary slot until a row is armed. Then Buy next's
     -- own numbers (the item, and what it will pay) need row 1: beside a secondary the
     -- context line fell under its minimum and dropped every figure, so Search moves
@@ -4795,8 +4814,7 @@ local function ensureListener()
             notice = nil
             searchingUid = nil
             -- THE RUN'S REAL END-OF-VISIT EDGE: this registration is OURS (rule 4),
-            -- and it is what ends the run on the flavors where `Scanner.lua` owns the
-            -- event.
+            -- and it is what ends the run on every flavor.
             if run ~= nil and run.running == true then
                 run.running = false
                 run.stopped = "ah_closed"

@@ -1822,7 +1822,8 @@ local function paintKpis(model)
             end
         end
     end
-    -- Profit: sales less purchases less fees, the ledger's own arithmetic — or, where
+    -- Profit: sales less purchases less fees (gold mailed away is neither), the ledger's
+    -- own figures — or, where
     -- no ledger is recorded here, the sentence saying why, never a 0 that reads as
     -- "nothing sold".
     if tiles.profit then

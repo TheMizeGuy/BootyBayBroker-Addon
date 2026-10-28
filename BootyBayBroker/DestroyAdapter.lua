@@ -1420,8 +1420,8 @@ end
 
 local REFUSAL_TEXT = {
     adapter_disabled = function()
-        return label("DESTROY_REFUSAL_ADAPTER_DISABLED",
-            "destroying is switched off in the addon.")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("destroy"))
+            or label("DESTROY_REFUSAL_ADAPTER_DISABLED", "destroying is switched off in the addon.")
     end,
     adapter_unsupported = function()
         return label("DESTROY_REFUSAL_ADAPTER_UNSUPPORTED",

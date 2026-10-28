@@ -764,8 +764,8 @@ function BBB:AHBuyRefusalText(reason, detail)
         return BBB.LocaleLabel("AH_BUY_NOT_AVAILABLE_HERE",
             "this task belongs to another realm or another character")
     elseif reason == "adapter_disabled" then
-        return BBB.LocaleLabel("AH_BUY_DISABLED",
-            "guided buying is turned off")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("buy"))
+            or BBB.LocaleLabel("AH_BUY_DISABLED", "guided buying is turned off")
     elseif reason == "adapter_unsupported" or reason == "unsupported_client" then
         -- A bid is a mode no lane here places, which is not "buying is not supported":
         -- the same task at buyout would be.

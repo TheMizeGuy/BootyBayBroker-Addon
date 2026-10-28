@@ -1488,8 +1488,8 @@ end
 -- states. `reason` is one of this lane's own refusal words.
 function BBB:AHCancelRefusalText(reason)
     if reason == "adapter_disabled" then
-        return BBB.LocaleLabel("AHCANCEL_DISABLED",
-            "cancel scanning is switched off")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("cancel"))
+            or BBB.LocaleLabel("AHCANCEL_DISABLED", "cancel scanning is switched off")
     elseif reason == "adapter_unsupported" then
         return BBB.LocaleLabel("AHCANCEL_UNSUPPORTED",
             "this version of WoW cannot cancel auctions from an addon;"
@@ -1647,8 +1647,8 @@ function BBB:InitAHCancel()
     -- choice is recorded (`AHCancelScanState().visitSource`, `/bbb probe`) rather than
     -- left to be inferred.
     if callable(self.IsAuctionHouseOpen) then
-        -- `Scanner.lua` ships here and owns AUCTION_HOUSE_CLOSED on every Classic
-        -- flavor. Taking the event would silently replace the crawl teardown.
+        -- `Scanner.lua` ships here and its three-state read answers the question, so
+        -- the lane takes no close event of its own.
         visitSource = "scanner"
     elseif callable(self.OnOwnedAuctionsClosed) then
         -- `OwnedAuctions.lua` ships and, on the modern branch, holds the close
@@ -1721,8 +1721,8 @@ BBB.AH_CANCEL_OUTCOMES = { "confirmed", "failed", "unknown" }
 -- whole session.
 local BLOCK_TEXT = {
     adapter_disabled = function()
-        return BBB.LocaleLabel("AH_CANCEL_BLOCK_ADAPTER_DISABLED",
-            "cancelling is switched off")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("cancel"))
+            or BBB.LocaleLabel("AH_CANCEL_BLOCK_ADAPTER_DISABLED", "cancelling is switched off")
     end,
     adapter_unsupported = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_ADAPTER_UNSUPPORTED",

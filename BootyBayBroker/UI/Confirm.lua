@@ -2396,19 +2396,25 @@ local function frameNow()
     return value
 end
 
--- Is this family's kill switch off? D-H's registry is not on every build — it lands
--- with the action adapters — so BOTH shapes are read: a bare `false`, and a
--- descriptor whose own `enabled()` answers false. An ABSENT registry is not "off":
--- a build without adapters has no action surfaces to switch off.
+-- Is this family's kill switch off? Answers the reason id the press greys with, or
+-- false. The website's switch for this addon release is read first, so the press names
+-- it. D-H's registry is not on every build — it lands with the action adapters — so
+-- BOTH shapes are read: a bare `false`, and a descriptor whose own `enabled()` answers
+-- false. An ABSENT registry is not "off": a build without adapters has no action
+-- surfaces to switch off.
 local function adapterOff(family)
+    if family ~= nil and type(BBB.ActionFamilyReleaseOff) == "function" then
+        local ok, off = pcall(BBB.ActionFamilyReleaseOff, BBB, family)
+        if ok and off == true then return "RELEASE_OFF" end
+    end
     local adapters = BBB.ACTION_ADAPTERS
     if type(adapters) ~= "table" or family == nil then return false end
     local entry = adapters[family]
-    if entry == false then return true end
+    if entry == false then return "ADAPTER_OFF" end
     if type(entry) ~= "table" or type(entry.enabled) ~= "function" then return false end
     local ok, value = pcall(entry.enabled)
     if not ok then return false end
-    return value == false
+    return value == false and "ADAPTER_OFF"
 end
 
 -- The newest protection refusal the shipped listener recorded, or nil, read through
@@ -3029,8 +3035,9 @@ local function onConfirmClick(button)
     if type(ctx) ~= "table" then return false end
 
     -- 1. The family's kill switch. No call, and the button says which state it is in.
-    if adapterOff(st.family) then
-        button:Disarm("ADAPTER_OFF")
+    local off = adapterOff(st.family)
+    if off then
+        button:Disarm(off)
         return false
     end
 

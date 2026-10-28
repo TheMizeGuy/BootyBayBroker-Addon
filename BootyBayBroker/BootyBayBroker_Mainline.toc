@@ -1,8 +1,8 @@
-## Interface: 120100, 120105, 16001
+## Interface: 120100, 120105, 16001, 16002, 16100
 ## Title: BootyBayBroker
 ## Notes: Auction House companion. Supported realms get tooltip prices in game. On WoW Forever, prices come from player scans made with this addon and the desktop helper.
 ## Author: mize
-## Version: 0.40.0
+## Version: 0.41.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_02
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -15,7 +15,8 @@
 # (`camelot`). No `_Camelot.toc` ships, so Forever resolves `_Mainline` here (a present
 # `_Camelot.toc` would be preferred and cached for the process; docs/game-versions.md).
 # `## Interface:` lists both products' builds, any value matching; 120105 is Retail
-# 12.1.5, declared ahead of its go-live (owner 2026-09-23). Only the `[AllowLoadGameType]`
+# 12.1.5, declared ahead of its go-live (owner 2026-09-23); 16002 and 16100 are Forever
+# 1.60.2 and 1.61.0, declared ahead of the launch build. Only the `[AllowLoadGameType]`
 # lines part the two clients: `mainline` is the family token covering both.
 # Load order is pinned by addon/tests/test_toc.lua. addon/Bindings.xml is
 # auto-discovered from the folder root:

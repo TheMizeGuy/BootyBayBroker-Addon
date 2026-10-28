@@ -193,7 +193,8 @@ BBB.MAIL_SEND_MODES = { "adapter", "guided_manual" }
 -- session.
 local REASON_TEXT = {
     adapter_disabled = function()
-        return label("MAIL_SEND_BLOCK_ADAPTER_DISABLED", "sending mail is switched off")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("mail"))
+            or label("MAIL_SEND_BLOCK_ADAPTER_DISABLED", "sending mail is switched off")
     end,
     adapter_unsupported = function()
         return label("MAIL_SEND_BLOCK_ADAPTER_UNSUPPORTED",
@@ -2263,8 +2264,8 @@ BBB.MAIL_COLLECT_OUTCOMES = { "requested", "taken", "partial", "failed", "unknow
 -- `Locales\enUS.lua` loads after this file.
 local COLLECT_TEXT = {
     adapter_disabled = function()
-        return label("MAIL_COLLECT_BLOCK_ADAPTER_DISABLED",
-            "collecting mail is switched off")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("mail"))
+            or label("MAIL_COLLECT_BLOCK_ADAPTER_DISABLED", "collecting mail is switched off")
     end,
     adapter_unsupported = function()
         return label("MAIL_COLLECT_BLOCK_ADAPTER_UNSUPPORTED",
@@ -2637,13 +2638,19 @@ end
 
 -- ── The switches, the capability and the frame ──────────────────────────────
 
--- The switches over the collection lane: the registry's master, the family's own and the
--- logistics domain's master (spec 07 §9.8). Only an explicit false switches one off.
+-- The switches over the collection lane: the registry's master, the family's own, the
+-- logistics domain's master (spec 07 §9.8) and the website's switch for this addon
+-- release, which stops COD payments with the rest. Only an explicit false switches one
+-- of the first three off.
 local function collectDisabled()
     if BBB.ACTION_ADAPTERS_ENABLED == false then return true end
     local families = BBB.ACTION_FAMILY_ENABLED
     if type(families) == "table" and families.mail == false then return true end
     if BBB.LOGISTICS_ENABLED == false then return true end
+    if callable(BBB.ActionFamilyReleaseOff) then
+        local ok, off = pcall(BBB.ActionFamilyReleaseOff, BBB, "mail")
+        if ok and off == true then return true end
+    end
     return false
 end
 
@@ -3423,6 +3430,8 @@ function BBB:MailCollectState()
         evidenceFull = capacity,
         outcome = collectLast and collectLast.outcome or nil,
         lastRefusal = collectRefusal and collectRefusal.reason or nil,
+        -- A switch stands the lane down: every arm and take refuses `adapter_disabled`.
+        switchedOff = collectDisabled(),
         maxRows = math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ROWS) or 100),
         maxAttachments = math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ATTACHMENTS) or 16),
     }

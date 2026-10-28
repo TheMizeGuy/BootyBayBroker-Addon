@@ -1566,9 +1566,13 @@ local REFUSAL_TEXT = {
         return label("VENDOR_REFUSAL_WRONG_CHARACTER",
             "that row belongs to another character.")
     end,
-    adapter_disabled = function()
-        return label("VENDOR_REFUSAL_ADAPTER_DISABLED",
-            "vendoring is switched off.")
+    -- `family` is the arm that refused: the release's sentence only for the arm the
+    -- website switched off, never for its sibling.
+    adapter_disabled = function(family)
+        local released = family ~= nil and BBB.ActionFamilyReleaseOffText
+            and BBB:ActionFamilyReleaseOffText(family)
+        return released
+            or label("VENDOR_REFUSAL_ADAPTER_DISABLED", "vendoring is switched off.")
     end,
     adapter_unsupported = function()
         return label("VENDOR_REFUSAL_ADAPTER_UNSUPPORTED",
@@ -1651,11 +1655,13 @@ local REFUSAL_TEXT = {
 
 --- The player-facing sentence for a refusal, or nil for a token outside the closed
 --- set. Nil rather than the token itself: a row reading `qty_short` is a typo
---- shipped to a player, and one reading nothing is a typo caught in a test.
-function BBB:VendorRefusalText(reason)
+--- shipped to a player, and one reading nothing is a typo caught in a test. The
+--- second argument is the refusal's diff, which no vendor sentence reads; `family`
+--- is the vendor arm that refused.
+function BBB:VendorRefusalText(reason, _, family)
     local entry = type(reason) == "string" and REFUSAL_TEXT[reason] or nil
     if not entry then return nil end
-    return entry()
+    return entry(family)
 end
 
 --- What to tell a player whose client refused the purchase, and one working the sell

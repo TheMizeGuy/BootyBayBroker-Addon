@@ -132,10 +132,16 @@ local BLOCKED_TEXT = {
 --- The rendered sentence for a `task_blocked` code, or nil for one this build has
 --- no sentence for. nil rather than the code itself, for the reason
 --- `UI.ColumnLabel` gives: a row reading "wrong_generatoin" is a typo shipped to a
---- player, and one reading nothing is a typo caught in a test.
-function BBB:LogisticsBlockedText(code)
+--- player, and one reading nothing is a typo caught in a test. `family`, where the
+--- caller knows it, lets a switched-off row name the website's switch.
+function BBB:LogisticsBlockedText(code, family)
     local entry = type(code) == "string" and BLOCKED_TEXT[code] or nil
     if not entry then return nil end
+    if code == "adapter_disabled" and family ~= nil
+        and type(self.ActionFamilyReleaseOffText) == "function" then
+        local ok, said = pcall(self.ActionFamilyReleaseOffText, self, family)
+        if ok and type(said) == "string" then return said end
+    end
     return entry()
 end
 
@@ -987,6 +993,10 @@ function BBB:LogisticsStateText(sectionId, state, detail, total)
             "%d of %d rows cannot be started right now.",
             tonumber(detail) or 0, tonumber(total) or 0)
     end
+    if state == "adapter-off" then
+        local said = S.releaseOffText(self, sectionId)
+        if said ~= nil then return said end
+    end
     if state == "in-flight" then
         local progress = type(detail) == "table" and detail.progress or nil
         local done = type(progress) == "table" and progress.qty or 0
@@ -1000,6 +1010,17 @@ function BBB:LogisticsStateText(sectionId, state, detail, total)
     end
     local entry = STATE_TEXT[state]
     return entry and entry(self) or nil
+end
+
+-- The website's sentence for a section one of whose families it switched off for this
+-- addon release, as a line of its own, or nil.
+function S.releaseOffText(self, sectionId)
+    if type(self.ActionFamilyReleaseOffText) ~= "function" then return nil end
+    for _, family in ipairs(SECTION_FAMILIES[sectionId] or {}) do
+        local ok, said = pcall(self.ActionFamilyReleaseOffText, self, family, true)
+        if ok and type(said) == "string" then return said end
+    end
+    return nil
 end
 
 -- The Mail section's banner over its four replacing states: the inbox pane below works
@@ -2733,6 +2754,17 @@ function S.paintCollect(self, pane, reading)
     if prepared == nil and refusal ~= nil then
         refusalText = ask(self, "MailCollectRefusalText", refusal)
     end
+    -- A switched-off lane greys every press that would arm or take with the switch's
+    -- own reason rather than answering a click with nothing. In the window the
+    -- section's banner already says it; the mailbox dock has only this pane to say it.
+    local offReason = nil
+    if capable and type(state) == "table" and state.switchedOff == true then
+        offReason = ask(self, "ActionFamilyReleaseOff", "mail") == true and "RELEASE_OFF"
+            or "ADAPTER_OFF"
+        if pane.docked then
+            refusalText = refusalText or ask(self, "MailCollectRefusalText", "adapter_disabled")
+        end
+    end
 
     if pane.banner then
         local text
@@ -2759,14 +2791,18 @@ function S.paintCollect(self, pane, reading)
     -- The three arming controls follow the lane's own capability, and each says why
     -- when it is closed rather than greying in silence.
     if pane.armAll then
-        if capable and #rows > 0 then
+        if offReason ~= nil then
+            pane.armAll:SetReason(offReason)
+        elseif capable and #rows > 0 then
             pane.armAll:SetReason(nil)
         else
             pane.armAll:SetReason("LOGISTICS_COLLECT_EMPTY", "Your mailbox is empty.")
         end
     end
     if pane.armOne then
-        if capable and pane.focus ~= nil then
+        if offReason ~= nil then
+            pane.armOne:SetReason(offReason)
+        elseif capable and pane.focus ~= nil then
             pane.armOne:SetReason(nil)
         else
             pane.armOne:SetReason("LOGISTICS_COLLECT_PICK_ROW",
@@ -2811,6 +2847,8 @@ function S.paintCollect(self, pane, reading)
                 end
                 call(pane.chargeRow, "Show")
             end
+        elseif offReason ~= nil then
+            pane.confirm:SetReason(offReason)
         else
             -- The banner above already carries the lane's own refusal sentence where
             -- there was one; the control says only that there is nothing to confirm,
@@ -3158,12 +3196,12 @@ local REFUSAL_TEXT_METHOD = {
 
 local function refusalSentence(self, family, word, diff)
     if type(word) ~= "string" then return nil end
-    local text = ask(self, REFUSAL_TEXT_METHOD[family] or "", word, diff)
+    local text = ask(self, REFUSAL_TEXT_METHOD[family] or "", word, diff, family)
     if type(text) == "string" and text ~= "" then return text end
     -- The registry's closed arm-refusal words (the mail arm answers in them).
     text = ask(self, "ActionArmRefusalText", word)
     if type(text) == "string" and text ~= "" then return text end
-    return ask(self, "LogisticsBlockedText", word)
+    return ask(self, "LogisticsBlockedText", word, family)
 end
 
 -- The guided instruction each family's state line carries on guided manual. A vendor
@@ -3873,7 +3911,7 @@ local function paintBar(self, view, row, sequence)
         bar:SetContext(contextFor(self, view, row, nil, family))
         local kind = S.stoppedKind(row.reason, REFUSAL_KIND[row.reason] or "disarmed")
         standDown(view, primary, kind, function()
-            return self:LogisticsBlockedText(row.reason)
+            return self:LogisticsBlockedText(row.reason, family)
         end, S.stoppedTitle(view.sectionId, row.reason))
         return
     end
@@ -4456,7 +4494,7 @@ function BBB:RefreshLogisticsSection(sectionId)
             -- Under Move all the bar speaks for the whole list, so a selected row the list
             -- cannot move says why here: its badge names the reason, this line the sentence.
             if row ~= nil and row.blocked and not S.waiting[row.reason] and runMode() then
-                local why = self:LogisticsBlockedText(row.reason)
+                local why = self:LogisticsBlockedText(row.reason, familyOf(sectionId, row))
                 note = why and BBB.FormatLabel("LOGISTICS_NOTE_BLOCKED",
                     "This move cannot be made: %s", why) or nil
             end

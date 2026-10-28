@@ -829,6 +829,36 @@ function BBB:HelperScreenReceivedThrough(key)
     return nil
 end
 
+-- Called under pcall: AppData.lua is addon code, so the list may be any value at all.
+-- The walk is bounded because every surface asks on every paint; the desktop app
+-- writes at most the nine family names.
+local function listsFamily(listed, family)
+    local visited = 0
+    for _, name in pairs(listed) do
+        visited = visited + 1
+        if visited > 64 then return false end
+        if name == family then return true end
+    end
+    return false
+end
+
+--- Whether the website switched action family `family` off for this addon release
+--- (`APP_INFO.actionFamiliesDisabled`, an array of family names the desktop app writes
+--- only when it is non-empty). Read at call time from the accepted policy, so a live
+--- slot's list takes effect without a /reload. Only a readable listing counts: an
+--- absent or empty list, a value that is not a table and an entry that is not a string
+--- switch nothing off. Outside the semantic tuple: it takes presses away and opens
+--- nothing, so a re-render that adds or drops it at an equal sequence is the same
+--- policy. Allocates nothing, because the surfaces ask it on every paint.
+function BBB:HelperActionFamilyDisabled(family)
+    if type(family) ~= "string" then return false end
+    local p = policy(self)
+    local listed = p and p.actionFamiliesDisabled
+    if type(listed) ~= "table" then return false end
+    local ok, hit = pcall(listsFamily, listed, family)
+    return ok and hit == true
+end
+
 -- The wire contract is a positive SAFE integer, and a hand-edited AppData.lua can carry
 -- 1.5 or 1e999, which would 422 every upload envelope it is copied onto. STORE AND
 -- COMPARE AS A NUMBER, NEVER AS TEXT: the 48-bit generation needs 15 digits, and Lua's
@@ -1309,8 +1339,8 @@ end
 -- Re-run the post-login steps for kinds that arrived after PLAYER_LOGIN (a list; nil
 -- takes what LoadData recorded since the last resettle):
 --   APP_INFO      — the deferred policy queue, ApplyCollectionPolicy (so a revocation
---                   in a live slot reaches the game at once), the realm registry and
---                   the collector wiring (both idempotent);
+--                   in a live slot reaches the game at once), the realm registry, the
+--                   collector wiring (both idempotent) and the open section's repaint;
 --   WORKFLOW_PLAN — the deferred plan queue, the receipts sweep and the Tasks repaint;
 --   PRICES        — SettlePrices, then the surfaces' notification.
 -- Each step under its own pcall. Answers the kinds it ran.
@@ -1344,8 +1374,9 @@ function BBB:LiveResettle(kinds)
         run("SettlePrices")
         run("NotifyPriceSourcesChanged")
         ran[#ran + 1] = "PRICES"
-    elseif want.WORKFLOW_PLAN then
-        -- A task list feeds the local-first menus too, so the open section repaints.
+    elseif want.WORKFLOW_PLAN or want.APP_INFO then
+        -- A task list feeds the local-first menus too, and a policy can switch an
+        -- action family off for this addon release, so the open section repaints.
         local shell = self.UI
         if type(shell) == "table" and type(shell.RepaintOpenSection) == "function" then
             pcall(shell.RepaintOpenSection)

@@ -58,9 +58,9 @@ local function auctionFrame()
     return af
 end
 
--- Is the auction house still shown? The only end-of-visit signal this file may use:
--- Scanner.lua owns AUCTION_HOUSE_CLOSED (AceEvent binds one handler per event), and a
--- registration here would replace the crawl's teardown. Unknown counts as open.
+-- Is the auction house still shown? This file's own end-of-visit read, beside the
+-- scanner's `IsAuctionHouseOpen`: it registers no AUCTION_HOUSE_CLOSED of its own.
+-- Unknown counts as open.
 local function auctionHouseShown()
     local af = auctionFrame()
     if not (af and af.IsShown) then return true end

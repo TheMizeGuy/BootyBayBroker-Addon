@@ -162,12 +162,20 @@ end
 -- ── Kill switches ───────────────────────────────────────────────────────────
 -- Both ship on. The master is one flip for a support conversation; the per-family table
 -- switches one family off without the rest; an adapter's own `enabled()` is a third
--- vote. All three must agree.
+-- vote; the fourth is the website's, which switches a family off for this addon
+-- release without shipping another (ActionFamilyReleaseOff). All four must agree.
 BBB.ACTION_ADAPTERS_ENABLED = true
 
 local FAMILY_ENABLED = {}
 for family in pairs(FAMILIES) do FAMILY_ENABLED[family] = true end
 BBB.ACTION_FAMILY_ENABLED = FAMILY_ENABLED
+
+-- The names the addon manifest's `disabledActionFamilies` may carry: the families
+-- that move money or items. Any other name in the list switches nothing off.
+BBB.ACTION_RELEASE_SWITCH_FAMILIES = {
+    "buy", "post", "cancel", "craft", "mail", "vendor_sell", "move", "destroy", "vendor_buy",
+}
+local RELEASE_SWITCHABLE = membership(BBB.ACTION_RELEASE_SWITCH_FAMILIES)
 
 -- ── The evidence table ──────────────────────────────────────────────────────
 -- The eight write families by the four TOC flavors and WoW Forever (a client of its
@@ -661,12 +669,52 @@ end
 
 -- ── Kill switches ───────────────────────────────────────────────────────────
 
+local function releaseOff(self, family)
+    if not RELEASE_SWITCHABLE[family] then return false end
+    if not callable(self.HelperActionFamilyDisabled) then return false end
+    local ok, off = pcall(self.HelperActionFamilyDisabled, self, family)
+    return ok and off == true
+end
+
+--- Whether the website has switched `family` off for this addon release: the desktop
+--- app carries the manifest's `disabledActionFamilies` into APP_INFO, and the newest
+--- accepted APP_INFO decides, a live slot's included. Only ever takes a press away.
+function BBB:ActionFamilyReleaseOff(family)
+    return releaseOff(self, family)
+end
+
+--- The families switched off for this addon release, sorted, as a fresh array.
+function BBB:ActionFamiliesReleaseOff()
+    local out = {}
+    for _, family in ipairs(BBB.ACTION_RELEASE_SWITCH_FAMILIES) do
+        if releaseOff(self, family) then out[#out + 1] = family end
+    end
+    table.sort(out)
+    return out
+end
+
+--- The sentence a surface says in place of its own switched-off line when `family` is
+--- switched off for this addon release, or nil when it is not. `standalone` raises it
+--- to open on a capital, for a line that draws it on its own.
+function BBB:ActionFamilyReleaseOffText(family, standalone)
+    if not releaseOff(self, family) then return nil end
+    local text = label("ACTION_REASON_RELEASE_OFF",
+        "this action is switched off for this addon release.")
+    local shell = BBB.UI
+    if standalone and type(shell) == "table" and callable(shell.OpenOnCapital) then
+        local ok, raised = pcall(shell.OpenOnCapital, text)
+        if ok and type(raised) == "string" then text = raised end
+    end
+    return text
+end
+
 --- Whether every switch above `family` is on. The adapter's own vote is asked last, so
 --- a switched-off family costs no client read.
 function BBB:ActionFamilyEnabled(family)
     if not FAMILIES[family] then return false end
     if BBB.ACTION_ADAPTERS_ENABLED ~= true then return false end
     if FAMILY_ENABLED[family] ~= true then return false end
+    if releaseOff(self, family) then return false end
     local entry = ADAPTERS[family]
     if entry == nil then return true end
     local ok, value = guarded(entry.enabled)

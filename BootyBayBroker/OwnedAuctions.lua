@@ -152,8 +152,8 @@ local function useLegacyOwnedApi()
 end
 
 -- Blizzard's own auction frame per generation: the owner-list getters answer only while
--- it is up, so the frame is the readability signal (Scanner owns AUCTION_HOUSE_CLOSED, and
--- AceEvent binds one handler per event).
+-- it is up, so the frame is the readability signal (this file hears AUCTION_HOUSE_CLOSED
+-- only where no scanner ships; see InitOwnedAuctions).
 local AUCTION_FRAMES = { "AuctionHouseFrame", "AuctionFrame" }
 
 -- true = open, false = closed, nil = no recognised frame ("cannot tell", never "closed").
@@ -281,8 +281,8 @@ function BBB:InitOwnedAuctions()
     elseif auctionHouseMember("QueryOwnedAuctions") then
         self._ownedApi = "modern"
         self:RegisterEvent("OWNED_AUCTIONS_UPDATED", "OnOwnedAuctionsModernUpdate")
-        -- Without the scanner (Retail) the AUCTION_HOUSE_CLOSED slot is free, so the window
-        -- closes deterministically; probed by the scanner's handler, not the flavor.
+        -- Without the scanner (Retail) the window closes on AUCTION_HOUSE_CLOSED itself,
+        -- deterministically; probed by the scanner's handler, not the flavor.
         if not self.OnAuctionHouseClosed then
             self:AddEventListener("AUCTION_HOUSE_CLOSED", "OnOwnedAuctionsClosed")
         end
@@ -296,7 +296,7 @@ function BBB:InitOwnedAuctions()
     end
 end
 
--- Retail only, and only where nothing else claims the event — see InitOwnedAuctions.
+-- Retail only, where no scanner ships — see InitOwnedAuctions.
 function BBB:OnOwnedAuctionsClosed()
     resetCoalescer()
 end

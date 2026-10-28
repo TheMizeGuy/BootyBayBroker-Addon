@@ -2068,7 +2068,8 @@ end
 
 -- `/bbb status`, split by SUBJECT into rows that each fit the chat frame (one long
 -- line wraps into an unreadable wall):
---   1. identity, the two strings a bug report needs;
+--   1. identity, the two strings a bug report needs, then the action families the
+--      website switched off for this addon release while any are;
 --   2. collection, the verdict then what has been captured;
 --   3. the last auction-house visit;
 --   4. the saved data (the safety net's reading, its last drops, retention);
@@ -2092,6 +2093,16 @@ function slash.statusReport(self)
     -- addon table can redirect it.
     report({ BBB.FormatLabel("CMD_STATUS_IDENTITY", "v%s · %s · realm %s",
         BBB.version, self:GameVersionToken(), self:GetDataKey()) })
+
+    -- The action families the website switched off for this addon release, by name,
+    -- only while any are: what a support conversation asks first when a press greys.
+    if type(self.ActionFamiliesReleaseOff) == "function" then
+        local okOff, off = pcall(self.ActionFamiliesReleaseOff, self)
+        if okOff and type(off) == "table" and #off > 0 then
+            report({ BBB.FormatLabel("CMD_STATUS_RELEASE_OFF",
+                "switched off for this addon release: %s", table.concat(off, ", ")) })
+        end
+    end
 
     -- Asked once for the whole report: the top rung of the scan lane's precedence,
     -- shared by the collection verdict's mirror and the scan row. pcall'd; an

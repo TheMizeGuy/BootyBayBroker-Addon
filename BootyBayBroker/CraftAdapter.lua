@@ -137,7 +137,7 @@ function BBB:CraftRefusalText(code)
     local entry = REFUSAL_TEXT[code]
     if entry then return entry() end
     if type(self.LogisticsBlockedText) == "function" then
-        local ok, text = pcall(self.LogisticsBlockedText, self, code)
+        local ok, text = pcall(self.LogisticsBlockedText, self, code, FAMILY)
         if ok and type(text) == "string" and text ~= "" then return text end
     end
     return nil

@@ -1922,7 +1922,8 @@ local REFUSAL_TEXT = {
             "that move belongs to another character.")
     end,
     adapter_disabled = function()
-        return label("MOVE_REFUSAL_ADAPTER_DISABLED", "moving is switched off.")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("move"))
+            or label("MOVE_REFUSAL_ADAPTER_DISABLED", "moving is switched off.")
     end,
     adapter_unsupported = function()
         return label("MOVE_REFUSAL_ADAPTER_UNSUPPORTED",

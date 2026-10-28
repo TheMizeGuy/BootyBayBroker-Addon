@@ -238,6 +238,11 @@ local REASON_TEXTS = {
     ADAPTER_OFF = function()
         return label("UI_REASON_ADAPTER_OFF", "this action is switched off in the addon.")
     end,
+    -- The website's switch for this addon release (BBB:ActionFamilyReleaseOff).
+    RELEASE_OFF = function()
+        return label("ACTION_REASON_RELEASE_OFF",
+            "this action is switched off for this addon release.")
+    end,
     ADAPTER_UNBUILT = function()
         return label("UI_REASON_ADAPTER_UNBUILT",
             "this version of WoW does not offer what that action needs.")

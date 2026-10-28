@@ -61,7 +61,8 @@ local PET_CAGE_ITEM_ID = 82800
 -- session.
 local REASON_TEXT = {
     adapter_disabled = function()
-        return label("AH_POST_BLOCK_ADAPTER_DISABLED", "posting is switched off")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("post"))
+            or label("AH_POST_BLOCK_ADAPTER_DISABLED", "posting is switched off")
     end,
     adapter_unsupported = function()
         return label("AH_POST_BLOCK_ADAPTER_UNSUPPORTED",

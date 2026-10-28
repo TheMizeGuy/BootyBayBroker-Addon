@@ -1905,8 +1905,9 @@ end
 
 -- ── The summary: ONE arithmetic, two consumers ──────────────────────────────
 --
--- The Ledger section and the Dashboard render the same money from the same rows through
--- this one arithmetic. `classes` ("has this client ever recorded a purchase") ignores the
+-- The Ledger section and the Dashboard read the same rows through this one arithmetic;
+-- gold mailed away sits in the Net alone, with no tile of its own and outside the
+-- Dashboard's Spent and Profit. `classes` ("has this client ever recorded a purchase") ignores the
 -- filter: it is a claim about the client, not about a range.
 
 -- The daily net series' window, in days; file-local like every surface-bounding cap.
@@ -1930,8 +1931,9 @@ local function hasFlag(flags, bit)
 end
 
 --- One row's own money, from the four stored cells and its kind, in two groups:
----   summary contributions, which may net and go negative: `sale`, `purchase`, and `cost`
----   (what the house charged, net of any deposit it gave back);
+---   summary contributions, which may net and go negative: `sale`, `purchase`, `cost`
+---   (what the house charged, net of any deposit it gave back) and `mailed` (gold the
+---   player mailed away, which leaves them and buys nothing);
 ---   the row's own columns, non-negative: `gross`, `fee` (never a refund) and `net` (a
 ---   magnitude; the Type column names the direction, since FormatMoney refuses negatives).
 --- A post's and a cancel's gross is the listing's asking total, which nobody paid, so they
@@ -1944,7 +1946,7 @@ local function rowMoney(record)
     local fee = summableCopper(record.feeCopper)
     local deposit = summableCopper(record.depositCopper)
     local attached = summableCopper(record.attachedCopper)
-    local sale, purchase, cost = 0, 0, 0
+    local sale, purchase, cost, mailed = 0, 0, 0, 0
     local shown, feeShown, netShown = gross, 0, 0
     if kind == "sale_invoice_observed" then
         if hasFlag(record.flags, LEDGER_FLAG_BUYER) then
@@ -1983,10 +1985,11 @@ local function rowMoney(record)
         feeShown = fee
         netShown = deposit
     elseif kind == "mail_sent_observed" then
-        -- Money the player attached to a mail has left them, whoever gets it. The
-        -- COD figure is what a recipient owes and is nobody's money yet, so the
-        -- headline figure here is the attachment.
-        purchase = attached
+        -- Money the player attached to a mail has left them, whoever gets it, and
+        -- bought nothing, even where it settles a COD. The COD figure is what a
+        -- recipient owes and is nobody's money yet, so the headline figure here is
+        -- the attachment.
+        mailed = attached
         shown = attached
         netShown = attached
     else
@@ -1995,7 +1998,7 @@ local function rowMoney(record)
         shown = 0
     end
     if netShown < 0 then netShown = 0 end
-    return sale, purchase, cost, shown, feeShown, netShown
+    return sale, purchase, cost, mailed, shown, feeShown, netShown
 end
 
 --- What a row is filed under in the per-item rollup: the name where the store has
@@ -2010,10 +2013,10 @@ local function itemKeyOf(record)
 end
 
 --- The classified record both surfaces consume: the store's own identity cells plus
---- the six money figures and the buyer bit resolved once, so no consumer transcribes
+--- the seven money figures and the buyer bit resolved once, so no consumer transcribes
 --- a flag constant this file keeps deliberately file-local.
 local function summaryRow(record)
-    local sale, purchase, cost, gross, fee, net = rowMoney(record)
+    local sale, purchase, cost, mailed, gross, fee, net = rowMoney(record)
     return {
         ordinal = record.ordinal,
         at = tonumber(record.at) or 0,
@@ -2027,8 +2030,8 @@ local function summaryRow(record)
         itemKey = itemKeyOf(record),
         qty = tonumber(record.qty),
         gross = gross, fee = fee, net = net,
-        sale = sale, purchase = purchase, cost = cost,
-        signedNet = sale - purchase - cost,
+        sale = sale, purchase = purchase, cost = cost, mailed = mailed,
+        signedNet = sale - purchase - cost - mailed,
     }
 end
 
@@ -2091,7 +2094,7 @@ function BBB:LedgerSummary(filter)
 
     local out = {
         rows = {}, storedRows = 0,
-        sales = 0, purchases = 0, fees = 0, net = 0,
+        sales = 0, purchases = 0, fees = 0, mailed = 0, net = 0,
         classes = {}, items = {}, itemsByKey = {}, characters = {},
     }
     -- Every row this file holds, eras in order (standalone history, the previous era, this
@@ -2125,6 +2128,7 @@ function BBB:LedgerSummary(filter)
             if row.sale > 0 then out.classes.sales = true end
             if row.purchase > 0 then out.classes.purchases = true end
             if row.fee > 0 then out.classes.fees = true end
+            if row.mailed > 0 then out.classes.mailed = true end
             if (kind == nil or row.kind == kind)
                 and (character == nil or row.character == character)
                 and (since == nil or row.at >= since) then
@@ -2134,6 +2138,7 @@ function BBB:LedgerSummary(filter)
                 -- The summary's fee is net of any deposit returned, so a post and its
                 -- cancel leave only what the cancel cost.
                 out.fees = out.fees + row.cost
+                out.mailed = out.mailed + row.mailed
                 if newestAt == nil or row.at > newestAt then newestAt = row.at end
                 local key = row.itemKey
                 if key ~= nil then
@@ -2171,7 +2176,7 @@ function BBB:LedgerSummary(filter)
             end
         end
     end
-    out.net = out.sales - out.purchases - out.fees
+    out.net = out.sales - out.purchases - out.fees - out.mailed
 
     for i = 1, #itemOrder do
         local item = itemOrder[i]

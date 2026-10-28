@@ -979,8 +979,8 @@ function BBB:CraftStateText(state, detail, total, why)
     elseif state == "no-tasks" then
         return label("CRAFT_STATE_NO_TASKS", "Your task list has no crafts.")
     elseif state == "adapter-off" then
-        return label("CRAFT_STATE_ADAPTER_OFF",
-            "Crafting is switched off in the addon.")
+        return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("craft", true))
+            or label("CRAFT_STATE_ADAPTER_OFF", "Crafting is switched off in the addon.")
     elseif state == "not-verified" then
         return label("CRAFT_STATE_NOT_VERIFIED",
             "Crafting is not confirmed on this version of WoW yet.")

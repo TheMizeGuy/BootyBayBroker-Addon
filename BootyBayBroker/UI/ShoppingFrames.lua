@@ -2719,6 +2719,9 @@ local function paintRunStrip(view)
     setShown(view.header and view.header.run, offered and compact)
     setShown(strip, offered)
     view.runTrack = state.running or (tonumber(state.total) or 0) > 0
+    -- A run started while buy is switched off for this addon release could only refuse,
+    -- so the press greys with the switch's reason; a running list keeps its Stop.
+    local releaseOff = not state.running and ask("ActionFamilyReleaseOff", "buy") == true
     for _, toggle in ipairs({ strip.toggle, view.header and view.header.run or false }) do
         if toggle and type(toggle.SetKey) == "function" then
             if state.running then
@@ -2727,6 +2730,7 @@ local function paintRunStrip(view)
                 toggle:SetKey("SHOP_RUN_START", "Run the list")
             end
         end
+        call(toggle, "SetReason", releaseOff and "RELEASE_OFF" or nil)
     end
     if strip.bar ~= nil and type(strip.bar.SetProgress) == "function" then
         strip.bar:SetProgress(state.searched, state.total)

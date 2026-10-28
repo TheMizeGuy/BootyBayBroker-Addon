@@ -1295,7 +1295,7 @@ local function paintSummary()
     if band == nil then return false end
     local figures = view.figures or {}
     local seen = view.classesSeen or {}
-    local anySeen = seen.sales or seen.purchases or seen.fees
+    local anySeen = seen.sales or seen.purchases or seen.fees or seen.mailed
     local stored = (view.storedRows or 0) > 0
     local counts = classCounts(view.rangeRows or {})
     local size = faceSize(view.tileFace or "numLarge")
@@ -1304,7 +1304,8 @@ local function paintSummary()
         local cell = band.cells[key]
         if cell ~= nil then
             local copper = figures[key]
-            -- Net is recorded once any of the three classes it is made of is.
+            -- Net is recorded once any class it is made of is, gold mailed away
+            -- included, which has no tile of its own.
             local unrecorded = not view.unreadable
                 and ((key == "net" and not anySeen) or (key ~= "net" and not seen[key]))
             cell.unrecorded = unrecorded

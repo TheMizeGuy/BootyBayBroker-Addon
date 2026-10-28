@@ -967,7 +967,7 @@ end
 
 -- The auction house closed, so this lane's visit record is dated (/bbb status reads an
 -- undated record as a visit in progress). Called by Scanner.lua's OnAuctionHouseClosed,
--- which owns the event. Only the lane's own latest record, and only once.
+-- this lane's one route to the event. Only the lane's own latest record, and only once.
 function BBB:OnReplicateAuctionHouseClosed()
     if not replicateLaneSupported() then return end
     -- A read still in progress finishes first, while the answer is still readable.

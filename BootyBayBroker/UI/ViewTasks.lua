@@ -237,6 +237,18 @@ local function whyNeutralText()
     return label("UI_TASKS_WHY_NEUTRAL", "At a neutral auction house")
 end
 
+-- The website's sentence for a switched-off row whose own family it switched off for
+-- this addon release, or nil: "in the addon" would not be true of it. The row carries
+-- its family from the read (`refusedFamily`), since a row's cell asks on every bind.
+local function releaseOffText(row)
+    if row == nil or row.reason ~= "adapter_disabled" or row.family == nil then return nil end
+    local said = BBB.ActionFamilyReleaseOffText
+    if type(said) ~= "function" then return nil end
+    local ok, text = pcall(said, BBB, row.family)
+    if ok and type(text) == "string" then return text end
+    return nil
+end
+
 local function whyOtherText() return label("UI_TASKS_WHY_OTHER", "Cannot run here") end
 
 -- The five row states: the shared status id the row's badge wears (UI.STATUS_IDS, so
@@ -277,6 +289,8 @@ local STATES = {
                 local ok, text = pcall(BBB.WorkflowNeutralHouseText, BBB)
                 if ok and type(text) == "string" then return text end
             end
+            local released = releaseOffText(row)
+            if released ~= nil then return released end
             local fn = BBB.LogisticsBlockedText
             if type(fn) == "function" then
                 local ok, text = pcall(fn, BBB, row.reason)
@@ -322,6 +336,9 @@ local function detailText(row)
         return openText(row.kind) or whyOtherText()
     elseif state == "blocked" then
         if row.cause == "neutral_house" then return whyNeutralText() end
+        if releaseOffText(row) ~= nil then
+            return label("CRAFT_STATUS_SWITCHED_OFF", "Switched off")
+        end
         local resolver = WHY_TEXT[row.reason or ""]
         if resolver ~= nil then return resolver() end
         return whyOtherText()
@@ -378,6 +395,20 @@ end
 -- reason says where its answer is, for the sentence that goes with it. A refusal's
 -- fourth answer (the neutral house's) rides along as its cause. `shut` is the read's
 -- own memo of the move endpoints (`legShut`).
+-- The family a task switched off at the choke belongs to, which the refusal does not
+-- name: a vendor task's own direction picks one of its two arms.
+local function refusedFamily(task)
+    if task.kind == "vendor" then
+        local identity = ask("WorkflowTaskIdentity", task.taskUid)
+        local direction = type(identity) == "table" and identity.direction or nil
+        if direction == "sell" then return "vendor_sell" end
+        if direction == "buy" then return "vendor_buy" end
+        return nil
+    end
+    local families = ask("ActionFamiliesForKind", task.kind)
+    return type(families) == "table" and families[1] or nil
+end
+
 local function verdict(task, shut)
     if isNote(task.kind) then
         local yes, delivered = acknowledged(task)
@@ -603,6 +634,7 @@ local function readRows()
                 title = task.title, assigned = task.assignedCharacter,
                 section = SECTION_OF_KIND[task.kind], state = state, reason = reason,
                 cause = cause,
+                family = reason == "adapter_disabled" and refusedFamily(task) or nil,
             }
         end
     end
