@@ -149,15 +149,32 @@ end
 -- Session-local, not SavedVariables (a tick is about the plan on screen, replaced every
 -- sync), and keyed by the plan sequence, so a replaced plan sweeps it by construction. A
 -- move row ticks under its `moveUid` where it has one, else its taskUid.
-local ticks = { sequence = nil, rows = {}, selected = {} }
+local ticks = { sequence = nil, rows = {}, selected = {}, skipped = {} }
 
 local function tickRows(sequence)
     if ticks.sequence ~= sequence then
         ticks.sequence = sequence
         ticks.rows = {}
         ticks.selected = {}
+        ticks.skipped = {}
     end
     return ticks.rows
+end
+
+--- Whether the player skipped the task-list row `key` under the plan currently resident:
+--- that task alone, never its item. Swept with the ticks.
+function BBB:LogisticsTaskSkipped(key, sequence)
+    if type(key) ~= "string" then return false end
+    tickRows(sequence)
+    return ticks.skipped[key] == true
+end
+
+--- Skip the task-list row `key`, or stop skipping it. Returns the value now held.
+function BBB:SetLogisticsTaskSkipped(key, on, sequence)
+    if type(key) ~= "string" then return false end
+    tickRows(sequence)
+    ticks.skipped[key] = on and true or nil
+    return ticks.skipped[key] == true
 end
 
 --- Whether `key` is ticked under the plan currently resident. Answers false for a
@@ -640,6 +657,29 @@ local function familyEvidence(self, family)
     return verdict
 end
 
+-- The refusal word for a task the game will not let any press make, read off the
+-- validated block when the list paints, or nil: a mail carrying gold or a charge (the
+-- send lane never attaches either), a destroy whose spell no button can cast. A word,
+-- never the money it was read from.
+local function handOnlyWord(self, family, action)
+    if family == "mail" then
+        for _, key in ipairs({ "attachMoneyCopper", "codCopper" }) do
+            local leaf = action[key]
+            if type(leaf) == "table" and (tonumber(leaf.copper) or 0) > 0 then
+                return "money_unsupported"
+            end
+        end
+    elseif family == "destroy" then
+        local spellId = tonumber(action.spellId)
+        if spellId == nil then return "mechanic_unavailable" end
+        if type(self.DestroyMechanic) == "function" then
+            local ok, mechanic = pcall(self.DestroyMechanic, self, spellId)
+            if ok and mechanic == nil then return "mechanic_unavailable" end
+        end
+    end
+    return nil
+end
+
 --- One row record for the section's list: identity, quantity and state, with NO
 --- money key. Tier (i) of section 4 row 4 is a property of this table's SHAPE —
 --- a queued row cannot render a figure it was never handed.
@@ -667,6 +707,7 @@ local function rowRecord(self, task)
         local ok, identity = pcall(self.WorkflowTaskIdentity, self, task.taskUid)
         if ok and type(identity) == "table" then action = identity end
     end
+    if not row.blocked then row.handOnly = handOnlyWord(self, family, action) end
     if action ~= nil then
         -- Identity and quantity only. `itemKey`, `qty`, the endpoints, the
         -- recipient, the method: all of them are what the row IS, and none of
@@ -864,7 +905,7 @@ function BBB:LogisticsState(sectionId, rows)
 
     -- In flight beats blocked: a row the player started is what they most need reported.
     -- Interrupted counts even at zero done; the wire's flag says so, not the quantities.
-    local blocked, closed = 0, 0
+    local blocked, closed, fight = 0, 0, 0
     for i = 1, #rows do
         local row = rows[i]
         local progress = row.progress
@@ -876,6 +917,7 @@ function BBB:LogisticsState(sectionId, rows)
         if row.blocked then
             blocked = blocked + 1
             if row.reason == "house_closed" then closed = closed + 1 end
+            if row.reason == "in_combat" then fight = fight + 1 end
         end
     end
     -- A section whose rows are all waiting on one window names the WINDOW, not
@@ -885,7 +927,8 @@ function BBB:LogisticsState(sectionId, rows)
     -- A row waiting on a shut window is not a fault (it reads "Waiting" in the list),
     -- so it is not counted as one: the banner's count and the sidebar's warn badge
     -- are the rows something actually refused.
-    local refused = blocked - closed
+    -- A fight is a wait as well: the bar says it, and no row is a fault for it.
+    local refused = blocked - closed - fight
     if refused > 0 then return "blocked", refused, #rows end
     return "ready"
 end
@@ -990,7 +1033,7 @@ function BBB:LogisticsStateText(sectionId, state, detail, total)
     end
     if state == "blocked" then
         return BBB.FormatLabel("LOGISTICS_STATE_BLOCKED",
-            "%d of %d rows cannot be started right now.",
+            "%d of %d cannot start right now.",
             tonumber(detail) or 0, tonumber(total) or 0)
     end
     if state == "adapter-off" then
@@ -1210,6 +1253,9 @@ local ROW_STATE = {
         word = ROW_WORD.working },
     stopped = { tone = "warn", key = "LOGISTICS_ROW_STOPPED", fallback = "Stopped",
         word = ROW_WORD.stopped },
+    -- A task the player makes by hand: neither ready for a press nor a fault.
+    handOnly = { tone = "info", key = "UI_ACTION_TITLE_GUIDED", fallback = "Your move",
+        word = function() return label("UI_ACTION_TITLE_GUIDED", "Your move") end },
 }
 
 -- The reason after a waiting or blocked row's word (a lower-case fragment). One resolver
@@ -1330,6 +1376,16 @@ local BAR_TEXT = {
     doneRow = function()
         return label("LOGISTICS_DONE_THIS_SESSION", "you finished this one; pick the next row.")
     end,
+    -- Mark as done ticks the row for this session alone, so the sentence says it returns.
+    markedDone = function()
+        return label("LOGISTICS_MARKED_DONE",
+            "you marked this task done; it is offered again after a reload or the next task list.")
+    end,
+    skippedTitle = function() return label("UI_STATUS_SKIPPED", "Skipped") end,
+    skippedTask = function()
+        return label("LOGISTICS_SKIPPED_TASK",
+            "you skipped this task; it is offered again after a reload or the next task list.")
+    end,
 }
 
 -- Each adapter's session-latch lift, taken when the player takes the try press: restoring
@@ -1425,6 +1481,27 @@ local MONEY_FIELDS = {
 
 local legendEntry = BBB.ActionKit.legendEntry
 
+-- The legend names a task list's own figure goes by: the protocol's compiled constant and
+-- the site's hand-set price. On a task, "your price" read as a price the player set here.
+local TASK_SET_SOURCES = { literal = true, manual = true }
+
+--- A task figure's attribution: "set by your task list · <age>" for a figure the task list
+--- itself set, else the shared "<source> · <age>" (`SourceAttributionText`). Answers the
+--- text and whether the name was a built-in; nil for a name that cannot be said.
+function BBB:TaskSourceText(name, asOf)
+    -- The shared map answers first: a source it cannot name renders nothing here either.
+    if type(self.SourceAttributionText) ~= "function" then return nil end
+    local text, builtIn = self:SourceAttributionText(name, asOf)
+    if type(text) ~= "string" or text == "" then return nil end
+    if type(name) == "string" and TASK_SET_SOURCES[name:lower()] then
+        local age = (type(self.AgeSinceText) == "function" and self:AgeSinceText(asOf))
+            or label("STATUS_AGE_UNKNOWN", "unknown")
+        return BBB.FormatLabel("UI_SOURCE_AGE", "%s · %s",
+            label("AUC_PLAN_TERMS", "set by your task list"), age), true
+    end
+    return text, builtIn
+end
+
 --- One money row for the detail panel: the copper figure and the sentence naming
 --- where it came from and how old that is. nil where the leaf carries an absence
 --- code or its legend entry does not resolve — the task blocks and the panel
@@ -1439,8 +1516,7 @@ function BBB:LogisticsMoneyLine(action, key)
     -- Through the shared source map and age formatter (`SourceAttributionText`): a built-in
     -- source in the player's words, a custom one drawn sanitized. A source that cannot be
     -- named renders nothing, as an unresolved legend entry does.
-    if type(self.SourceAttributionText) ~= "function" then return nil end
-    local ok, text, builtIn = pcall(self.SourceAttributionText, self, entry.name, entry.asOf)
+    local ok, text, builtIn = pcall(self.TaskSourceText, self, entry.name, entry.asOf)
     if not ok or type(text) ~= "string" or text == "" then return nil end
     return leaf.copper, text, builtIn
 end
@@ -2213,6 +2289,18 @@ local function clearDetail(view)
     call(panel, "Hide")
 end
 
+-- Whether a destroy's margin is value out less value in, the one case where it names
+-- no source of its own: the wire does not promise that difference.
+function S.marginWorkedOut(action)
+    local function copperOf(key)
+        local leaf = action[key]
+        return type(leaf) == "table" and type(leaf.copper) == "number" and leaf.copper or nil
+    end
+    local input, output = copperOf("inputValueCopper"), copperOf("outputValueCopper")
+    local margin = copperOf("marginCopper")
+    return input ~= nil and output ~= nil and margin == output - input
+end
+
 --- Paint the detail panel for the selected row. Reads the row's OWN action block
 --- through the choke — a second call, deliberately: the block is a fresh per-call
 --- copy and the surface holds no route back into the resident plan.
@@ -2228,13 +2316,17 @@ local function paintDetail(self, view, row)
     local slot = 0
     for i = 1, #fields do
         local copper, source = self:LogisticsMoneyLine(action, fields[i].key)
-        if copper ~= nil and slot < #panel.rows then
+        -- A mail with nothing attached and no charge has no money line to show.
+        if copper ~= nil and slot < #panel.rows and (row.kind ~= "mail" or copper > 0) then
             slot = slot + 1
             local target = panel.rows[slot]
             local text = FIELD_TEXT[fields[i].label]
             if target.name and text then target.name:SetUntrusted(text()) end
             if target.value then target.value:SetCopper(copper) end
-            if target.source then target.source:SetUntrusted(source) end
+            -- A margin that is the two figures above it subtracted names no source of
+            -- its own.
+            local workedOut = fields[i].key == "marginCopper" and S.marginWorkedOut(action)
+            if target.source then target.source:SetUntrusted((not workedOut) and source or nil) end
             for _, key in ipairs(DETAIL_PARTS) do call(target[key], "Show") end
         end
     end
@@ -2313,8 +2405,10 @@ local function buildChargeRow(pane, parent)
     })
     local left = pane.charge ~= nil and { "LEFT", pane.charge, "RIGHT", 8, 0 }
         or { "LEFT", row, "LEFT", CHARGE_LABEL_WIDTH + 4 + chargeWidth() + 8, 0 }
+    -- Two lines where the window is too narrow for one: the row grows to hold them
+    -- (`pane.chargeSpec`), so the sentence that this press pays is never cut.
     pane.pays = UI.TextBlock(row, {
-        maxLines = 1, font = "small", color = "text.mid",
+        maxLines = 2, font = "small", color = "text.mid",
         point = { left, { "RIGHT", row, "RIGHT", 0, 0 } },
     })
     call(row, "Hide")
@@ -2331,7 +2425,18 @@ local function clearCollectCharge(pane)
         -- The dock's sentence is a stack child of its own: hidden, it takes no room.
         if pane.docked then call(pane.pays, "Hide") end
     end
+    if pane.chargeSpec then pane.chargeSpec.height = 18 end
     if pane.chargeRow then call(pane.chargeRow, "Hide") end
+end
+
+-- The pane's leaving edge: the charge goes, and so does the payment the press was shown
+-- for, so the same mail and charge shown again wait to be read again. Not in
+-- `clearCollectCharge`, which every paint runs: a repaint is not a new showing.
+function S.leaveCollect(pane)
+    pane.focus = nil
+    pane.payKey, pane.payShownAt = nil, nil
+    clearCollectCharge(pane)
+    S.collectCaption(BBB, pane, nil)
 end
 
 -- The pane's result line: a state glyph and the sentence the last press earned, on its
@@ -2367,13 +2472,15 @@ local function renderCollectResult(self, pane, answer)
     return true
 end
 
--- The dock pane's collect foot in the dock's 356 units: the three queue presses flow left
--- to right, measured in the language and text size on screen, and Collect next stands
--- right of the last line or takes its own. Answers whether the foot's height moved.
+-- An inbox pane's collect foot: the three queue presses flow left to right, measured in
+-- the language and text size on screen, and the collect press stands at the right, on its
+-- own line where it does not fit (in the dock, always: under the presses that only queue;
+-- in the window, a payment press's caption can outgrow the line). Answers whether the
+-- foot's height moved.
 S.COLLECT_FOOT_GAP = 4
 function S.layoutCollectFoot(pane)
     local row = pane.row
-    if row == nil or not pane.docked then return false end
+    if row == nil then return false end
     local width = tonumber((call(row, "GetWidth"))) or 0
     if width <= 0 then width = UI.DOCK_COMPACT_CONTENT_WIDTH or 356 end
     local gap, step = S.COLLECT_FOOT_GAP, COLLECT_ROW + S.COLLECT_FOOT_GAP
@@ -2385,10 +2492,10 @@ function S.layoutCollectFoot(pane)
         call(press, "SetPoint", "TOPLEFT", row, "TOPLEFT", x, -line * step)
         x = x + w + gap
     end
-    -- Never on the queue presses' first line: the press that takes a mail reads as
-    -- the end of the foot, under the presses that only queue.
+    -- In the dock never on the queue presses' first line: the press that takes a mail
+    -- reads as the end of the foot, under the presses that only queue.
     local confirmWidth = tonumber((call(pane.confirm, "GetWidth"))) or 0
-    if line == 0 or x + confirmWidth > width then line = line + 1 end
+    if (line == 0 and pane.docked) or x + confirmWidth > width then line = line + 1 end
     call(pane.confirm, "ClearAllPoints")
     call(pane.confirm, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, -line * step)
     local height = (line + 1) * COLLECT_ROW + line * gap
@@ -2560,7 +2667,8 @@ local function buildCollect(self, parent, opts)
         pane.stack:Add(pane.result, { height = 16 })
         pane.stack:Add(pane.list, { fill = true,
             min = docked and (22 + 2 * 20) or INBOX_LIST_MIN })
-        pane.stack:Add(pane.chargeRow, { height = 18 })
+        pane.chargeSpec = { height = 18 }
+        pane.stack:Add(pane.chargeRow, pane.chargeSpec)
         if docked and pane.pays then pane.stack:Add(pane.pays, { measure = true }) end
         -- The foot's height is its own to state (`S.layoutCollectFoot`): the stack
         -- reads this table again on every reflow.
@@ -2586,8 +2694,10 @@ local function buildCollect(self, parent, opts)
                 local height = 0
                 if part == frame.heading then height = 18
                 elseif part == frame.result then height = 16
-                elseif part == frame.chargeRow then height = 18
-                elseif part == frame.row then height = COLLECT_ROW
+                elseif part == frame.chargeRow then
+                    height = frame.chargeSpec and frame.chargeSpec.height or 18
+                elseif part == frame.row then
+                    height = frame.footSpec and frame.footSpec.height or COLLECT_ROW
                 elseif type(part.ContentHeight) == "function" then height = part:ContentHeight()
                 end
                 if height > 0 then
@@ -2653,6 +2763,37 @@ function S.chargeWords(pane, confirm)
         end
     end
     return COLLECT_TEXT.charge()
+end
+
+-- The client's frame clock, or nil where it will not say.
+function S.frameNow()
+    local fn = _G.GetTime
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn)
+    if not ok or type(value) ~= "number" then return nil end
+    return value
+end
+
+-- The collect press's caption: "Collect next" over a free mail, and over a mail with a
+-- charge the payment it makes ("Pay 1g 25s and collect"), as wide as its words.
+function S.collectCaption(self, pane, cod)
+    local press = pane.confirm
+    if press == nil then return end
+    if cod == nil then
+        if pane.payCaption then
+            pane.payCaption = nil
+            press:SetKey("LOGISTICS_COLLECT_NEXT", "Collect next")
+            call(press, "SetWidth", UI.ACTION_BAR_PRIMARY_WIDTH or 150)
+        end
+        return
+    end
+    pane.payCaption = true
+    press:SetWords(function()
+        local ok, money = pcall(self.FormatMoneyIcons, self, cod)
+        return BBB.FormatLabel("LOGISTICS_COLLECT_PAY_NEXT", "Pay %s and collect",
+            ok and money or "")
+    end)
+    call(press, "SetWidth", math.max(UI.ACTION_BAR_PRIMARY_WIDTH or 150, press:FitWidth()))
 end
 
 -- ONE reading of the collection lane, shared by every pane a repaint paints: the
@@ -2822,18 +2963,33 @@ function S.paintCollect(self, pane, reading)
     -- so a previous mail's figure never stands under a new one.
     clearCollectCharge(pane)
     if pane.confirm then
+        local confirm = type(prepared) == "table" and prepared.confirm or nil
+        local cod = type(confirm) == "table" and tonumber(confirm.codCopper) or nil
+        if cod ~= nil and cod <= 0 then cod = nil end
+        -- A press that pays acts only once it has stood on screen as a payment for THIS
+        -- mail and charge (UI.CONFIRM_SETTLE_SECONDS); no timer acts in its place.
+        local mailId = type(prepared) == "table" and type(prepared.entry) == "table"
+            and prepared.entry.id or nil
+        local payKey = cod ~= nil and (tostring(mailId) .. ":" .. cod) or nil
+        if payKey ~= pane.payKey then
+            pane.payKey, pane.payShownAt = payKey, payKey and S.frameNow() or nil
+        end
         if type(prepared) == "table"
             and ask(self, "MailCollectBindCommit", pane.confirm, {
                 prepared = prepared,
+                held = function()
+                    local shown, now = pane.payShownAt, S.frameNow()
+                    return shown ~= nil and now ~= nil
+                        and (now - shown) < (UI.CONFIRM_SETTLE_SECONDS or 0.4)
+                end,
                 onResult = function(answer)
                     renderCollectResult(self, pane, answer)
                     pane.repaint()
                 end,
             }) == true then
             pane.confirm:SetReason(nil)
-            local confirm = prepared.confirm
-            local cod = type(confirm) == "table" and tonumber(confirm.codCopper) or nil
-            if cod ~= nil and cod > 0 then
+            S.collectCaption(self, pane, cod)
+            if cod ~= nil then
                 if pane.chargeLabel then
                     pane.chargeLabel:SetUntrusted(S.chargeWords(pane, confirm))
                 end
@@ -2846,10 +3002,15 @@ function S.paintCollect(self, pane, reading)
                     call(pane.pays, "Show")
                 end
                 call(pane.chargeRow, "Show")
+                -- Room for the sentence's second line, which a narrow window needs; its
+                -- wrap is not known until the row is laid out.
+                if not pane.docked and pane.chargeSpec then pane.chargeSpec.height = 30 end
             end
         elseif offReason ~= nil then
+            S.collectCaption(self, pane, nil)
             pane.confirm:SetReason(offReason)
         else
+            S.collectCaption(self, pane, nil)
             -- The banner above already carries the lane's own refusal sentence where
             -- there was one; the control says only that there is nothing to confirm,
             -- which is a fact about the control rather than about the mailbox.
@@ -2872,7 +3033,7 @@ function S.paintCollect(self, pane, reading)
         end
         setCollectResult(pane, tone, because)
     end
-    if pane.docked then S.layoutCollectFoot(pane) end
+    S.layoutCollectFoot(pane)
     return true
 end
 
@@ -2972,8 +3133,8 @@ function S.buildMailDock(self, container)
     -- with it. A figure left standing in a dock nobody can see is a figure this
     -- surface still holds.
     call(container, "SetScript", "OnHide", function()
-        pane.focus, pane.awaitingTake = nil, nil
-        clearCollectCharge(pane)
+        pane.awaitingTake = nil
+        S.leaveCollect(pane)
         setCollectResult(pane, nil, nil)
     end)
     S.refreshMailDock(self)
@@ -3119,25 +3280,32 @@ end
 -- Move all run is moving reads "In progress" and a selected row the bar's prepare refused
 -- reads "Blocked"; no row is prepared for its badge.
 local function rowStateOf(self, row, sequence, view)
-    local item = soleItem(row)
-    local skipped = false
-    if type(row.itemKeys) == "table" then
-        for i = 1, #row.itemKeys do
-            if self:LogisticsIgnored(row.itemKeys[i]) then skipped = true break end
+    -- The item skip list and the task skip are about task-list rows: a rule the player
+    -- wrote moves its item whatever a task list row was skipped for.
+    if row.origin ~= "local" then
+        local item = soleItem(row)
+        local skipped = self:LogisticsTaskSkipped(row.key, sequence)
+        if not skipped and type(row.itemKeys) == "table" then
+            for i = 1, #row.itemKeys do
+                if self:LogisticsIgnored(row.itemKeys[i]) then skipped = true break end
+            end
+        elseif not skipped and item ~= nil then
+            skipped = self:LogisticsIgnored(item)
         end
-    elseif item ~= nil then
-        skipped = self:LogisticsIgnored(item)
+        if skipped then return "skipped" end
     end
-    if skipped then return "skipped" end
     if self:LogisticsTicked(row.key, sequence) then return "done" end
     if view ~= nil and view.runKey ~= nil and row.key == view.runKey then return "working" end
     if row.blocked then
         if S.waiting[row.reason] then
             return "waiting", view and S.waitReason[view.sectionId] or nil
         end
+        if row.reason == "in_combat" then return "waiting", "in_combat" end
         return "blocked", S.rowReason[row.reason] and row.reason or nil
     end
+    if row.handOnly ~= nil then return "handOnly" end
     local refused = view and view.refused and view.refused[row.key] or nil
+    if refused == "in_combat" then return "waiting", "in_combat" end
     if refused ~= nil then
         return "blocked", S.rowReason[refused] and refused or nil
     end
@@ -3156,7 +3324,9 @@ function S.refusedRows(rows)
     local refused = 0
     for i = 1, #(rows or {}) do
         local row = rows[i]
-        if row.blocked and not S.waiting[row.reason] then refused = refused + 1 end
+        if row.blocked and not S.waiting[row.reason] and row.reason ~= "in_combat" then
+            refused = refused + 1
+        end
     end
     return refused
 end
@@ -3608,6 +3778,36 @@ local function remember(view, taskUid, kind, sentenceFn)
     if view.bar ~= nil then view.bar:SetState(kind, { becauseResolver = sentenceFn }) end
 end
 
+-- "Mark as done" over a task no press can make (`handOnlyWord`): the player's own press
+-- that closes it for this session, as Vendor's "Mark as sold" records a sale. It makes
+-- nothing and writes no receipt; it ticks the row so the list moves on.
+function S.mountMarkDone(self, view, row, sequence)
+    local bar = view.bar
+    if view.markDone == nil then
+        view.markDone = UI.Button(bar.slots.primary, {
+            kind = "primary", width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
+            key = "LOGISTICS_MARK_DONE", fallback = "Mark as done",
+            onClick = function()
+                local key = view.markDoneKey
+                if key == nil then return end
+                self:SetLogisticsTick(key, true, view.markDoneSequence)
+                view.advanceFrom = key
+                remember(view, view.markDoneUid, "done", BAR_TEXT.markedDone)
+                refreshSection(self, view.sectionId)
+            end,
+        })
+    end
+    if view.markDone == nil then return nil end
+    view.markDoneKey, view.markDoneUid = row.key, row.taskUid
+    view.markDoneSequence = sequence
+    if bar:Primary() ~= view.markDone then
+        if view.primary ~= nil then call(view.primary, "Disarm") end
+        bar:SetPrimary(view.markDone)
+    end
+    view.primary, view.mechanism = view.markDone, "checklist"
+    return view.markDone
+end
+
 -- What the confirm press said, and what the surface adds to it. The widget has
 -- already titled the state; this puts the family's own sentence under that title.
 local function onOutcome(self, view, family, ctx, result, code)
@@ -3771,14 +3971,24 @@ local function fitPress(press)
     return press
 end
 
--- The "skip always" press and its undo, on the bar's far left.
+-- A task-list row's skips, on the bar's far left: "Skip this task" for that task alone,
+-- then the item-wide skip, whose caption names its reach; a skip in force offers only
+-- its undo. A rule the player wrote has neither.
 local function skipPresses(self, view, row)
+    if row.origin == "local" then return {} end
     local item = soleItem(row)
-    if item == nil then return {} end
-    if self:LogisticsIgnored(item) then
-        return { fitPress(view.unskip) }
+    local presses = {}
+    if self:LogisticsTaskSkipped(row.key, self:LogisticsPlanSequence()) then
+        presses[1] = fitPress(view.unskipTask)
+    elseif item ~= nil and self:LogisticsIgnored(item) then
+        presses[1] = fitPress(view.unskip)
+    else
+        -- A row the player makes by hand closes itself through Mark as done, so it takes
+        -- no task skip beside that press.
+        if row.handOnly == nil or row.blocked then presses[1] = fitPress(view.skipTask) end
+        if item ~= nil then presses[#presses + 1] = fitPress(view.skip) end
     end
-    return { fitPress(view.skip) }
+    return presses
 end
 
 -- What the bar's one prepare said about the selected row, kept for its badge, so a refusal
@@ -3901,8 +4111,36 @@ local function paintBar(self, view, row, sequence)
         if said ~= nil and said.taskUid == rowIdent(row) then
             standDown(view, primary, said.kind, said.because)
         else
-            standDown(view, primary, "done", BAR_TEXT.doneRow)
+            -- A row no press can make is ticked by Mark as done alone.
+            standDown(view, primary, "done",
+                row.handOnly ~= nil and BAR_TEXT.markedDone or BAR_TEXT.doneRow)
         end
+        return
+    end
+
+    -- A task the player skipped is offered no press until they stop skipping it.
+    if row.origin ~= "local" and self:LogisticsTaskSkipped(row.key, sequence) then
+        dropHandoff()
+        bar:SetContext(contextFor(self, view, row, nil, family))
+        standDown(view, primary, "disarmed", BAR_TEXT.skippedTask, BAR_TEXT.skippedTitle)
+        return
+    end
+
+    -- A task no press can make: the player's move, said with the game's reason, and
+    -- "Mark as done" to close it once they have made it.
+    if row.handOnly ~= nil and not row.blocked then
+        dropHandoff()
+        bar:SetContext(contextFor(self, view, row, nil, family))
+        local press = S.mountMarkDone(self, view, row, sequence)
+        -- A fight greys it, says so and hands it back, as every press on this bar.
+        if S.fightingNow() then
+            call(press, "SetReason", "IN_COMBAT")
+            bar:SetState("combat", {})
+            return
+        end
+        call(press, "SetReason", nil)
+        local sentence = refusalSentence(self, family, row.handOnly)
+        bar:SetState("guided", { becauseResolver = function() return sentence end })
         return
     end
 
@@ -5118,9 +5356,35 @@ local function buildSection(self, sectionId, container, win)
     view.bar = container.bar
     if view.bar ~= nil then
         local slots = view.bar.slots
+        -- A skip lets go of a review standing over the row it skips: the repaint leaves
+        -- a standing review alone, and the click's re-check never reads a task skip, so
+        -- that review's next click would act on the task just skipped.
+        local function dropReview()
+            if primaryPhase(view.primary) == "review" then call(view.primary, "Disarm") end
+        end
+        -- The task skip touches that task alone: the item stays on every other list.
+        local function pressTaskSkip(on)
+            local row = view.provider and view.armedKey
+                and view.provider:RowFor(view.armedKey) or nil
+            if type(row) == "table" and row.origin ~= "local" then
+                self:SetLogisticsTaskSkipped(row.key, on, self:LogisticsPlanSequence())
+                if on then dropReview() end
+            end
+            self:RefreshLogisticsSection(sectionId)
+        end
+        view.skipTask = UI.Button(slots.tertiary, {
+            kind = "ghost", width = PRESS_WIDTH.skip,
+            key = "LOGISTICS_SKIP_TASK", fallback = "Skip this task",
+            onClick = function() pressTaskSkip(true) end,
+        })
+        view.unskipTask = UI.Button(slots.tertiary, {
+            kind = "ghost", width = PRESS_WIDTH.undo,
+            key = "LOGISTICS_SKIP_TASK_UNDO", fallback = "Stop skipping this task",
+            onClick = function() pressTaskSkip(false) end,
+        })
         view.skip = UI.Button(slots.tertiary, {
             kind = "ghost", width = PRESS_WIDTH.skip,
-            key = "LOGISTICS_SKIP_ALWAYS", fallback = "Skip this item always",
+            key = "LOGISTICS_SKIP_ALWAYS", fallback = "Skip this item in every task",
             onClick = function()
                 local row = view.provider and view.armedKey
                     and view.provider:RowFor(view.armedKey) or nil
@@ -5133,6 +5397,7 @@ local function buildSection(self, sectionId, container, win)
                     local ok, why = self:SetLogisticsIgnored(item, true)
                     local sentence = (not ok) and self:LogisticsIgnoredRefusalText(why) or nil
                     if sentence ~= nil then ask(self, "Print", sentence) end
+                    if ok then dropReview() end
                 end
                 self:RefreshLogisticsSection(sectionId)
             end,
@@ -5148,9 +5413,20 @@ local function buildSection(self, sectionId, container, win)
                 self:RefreshLogisticsSection(sectionId)
             end,
         })
+        if view.skip ~= nil then
+            UI.AttachTooltip(view.skip, {
+                captionFn = function() return call(view.skip, "GetText") end,
+                bodyFn = function()
+                    return label("LOGISTICS_SKIP_ALWAYS_TIP",
+                        "Every task list row with this item is skipped on this market until you stop it. Your own Warehouse rules still move it.")
+                end,
+            })
+        end
         container.skip, container.unskip = view.skip, view.unskip
-        call(view.skip, "Hide")
-        call(view.unskip, "Hide")
+        container.skipTask, container.unskipTask = view.skipTask, view.unskipTask
+        for _, press in ipairs({ view.skip, view.unskip, view.skipTask, view.unskipTask }) do
+            call(press, "Hide")
+        end
         if sectionId == "mail" then
             container.sendRetry = UI.Button(slots.secondary, {
                 kind = "secondary", width = 160, fit = true, minWidth = 120,
@@ -5253,10 +5529,7 @@ for i = 1, #SECTIONS do
         -- The inbox pane's own leaving edge, and the charge goes with it: a COD
         -- figure standing over a section the player walked away from is a figure
         -- this surface is still rendering.
-        if view ~= nil and view.collect ~= nil then
-            view.collect.focus = nil
-            clearCollectCharge(view.collect)
-        end
+        if view ~= nil and view.collect ~= nil then S.leaveCollect(view.collect) end
         return true
     end
     entry.badge = function()
@@ -5276,7 +5549,7 @@ for i = 1, #SECTIONS do
         return nil
     end
     -- The nav row's hover over a warn badge: the banner's own sentence, with the
-    -- counts the badge shows ("1 of 3 rows cannot be started right now."). An ok badge
+    -- counts the badge shows ("1 of 3 cannot start right now."). An ok badge
     -- keeps the shell's "Ready: 2".
     entry.badgeText = function()
         local state, blocked, _, total = S.badgeReading(BBB, sectionId)

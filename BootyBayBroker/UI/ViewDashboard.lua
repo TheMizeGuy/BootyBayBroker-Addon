@@ -82,17 +82,19 @@ local TEXT = {
     scopeAll = function() return label("UI_DASH_SCOPE_ALL", "All characters") end,
     kpiGold = function() return label("UI_DASH_GOLD", "Gold") end,
     kpiChange = function() return label("UI_DASH_KPI_CHANGE", "Change") end,
-    kpiProfit = function() return label("UI_DASH_KPI_PROFIT", "Profit") end,
+    kpiProfit = function() return label("UI_DASH_KPI_PROFIT", "Net") end,
     kpiValue = function() return label("UI_DASH_KPI_VALUE", "Item value") end,
     noHistory = function() return label("UI_DASH_KPI_NO_HISTORY", "No history yet") end,
     -- The change tile's short twin of goldPastHorizon, for a tile a quarter wide.
     pastHorizon = function(days)
         return BBB.FormatLabel("UI_DASH_KPI_PAST_HORIZON", "Balance over %d days old", days)
     end,
-    valueOff = function() return label("UI_DASH_VALUE_OFF", "Item values are off") end,
-    valueClosed = function() return label("UI_DASH_VALUE_CLOSED", "No prices open right now") end,
+    valueOff = function()
+        return label("UI_DASH_VALUE_OFF", "Prices are switched off in the addon")
+    end,
+    valueClosed = function() return label("UI_DASH_VALUE_CLOSED", "No prices right now") end,
     valueClosedScan = function()
-        return label("UI_DASH_VALUE_CLOSED_SCAN", "No prices open: scan the auction house")
+        return label("UI_DASH_VALUE_CLOSED_SCAN", "No prices right now: scan the auction house")
     end,
     valueEmpty = function() return label("UI_DASH_VALUE_EMPTY", "Nothing counted yet") end,
     valueNoPool = function() return label("UI_DASH_VALUE_NO_POOL", "No prices for this realm") end,
@@ -133,12 +135,12 @@ local TEXT = {
     flowNone = function()
         return label("UI_DASH_FLOW_NONE", "No sales or purchases in this range.")
     end,
-    sold = function() return label("UI_DASH_SOLD", "Sold") end,
-    spent = function() return label("UI_DASH_SPENT", "Spent") end,
-    fees = function() return label("UI_DASH_FEES", "Fees") end,
-    -- A bar's spent figure is purchases and the house's cut together (Dashboard.lua
-    -- ledgerBlock), so its hover says so rather than borrowing the footer's "Spent".
-    spentFees = function() return label("UI_DASH_SPENT_FEES", "Spent incl. fees") end,
+    sold = function() return label("UI_DASH_SOLD", "Sales") end,
+    spent = function() return label("UI_DASH_SPENT", "Purchases") end,
+    fees = function() return label("UI_DASH_FEES", "Fees and deposits") end,
+    -- A bar's money out is purchases and the house's cut together (Dashboard.lua
+    -- ledgerBlock), so its hover says so rather than borrowing the footer's "Purchases".
+    spentFees = function() return label("UI_DASH_SPENT_FEES", "Purchases and fees") end,
     topTitle = function() return label("UI_DASH_TOP_TITLE", "Top items") end,
     topNone = function()
         return label("UI_DASH_TOP_NONE", "The items you sell and buy are ranked here.")
@@ -153,6 +155,11 @@ local TEXT = {
             "A sale is booked when you open your mailbox; a purchase when you buy.")
     end,
     openLedger = function() return label("UI_DASH_OPEN_LEDGER", "Open ledger") end,
+    -- The same press while the page shows more than the character playing: the Ledger
+    -- is that character's record alone.
+    openLedgerPlaying = function()
+        return label("UI_DASH_OPEN_LEDGER_PLAYING", "Open this character's ledger")
+    end,
     auctionsTitle = function() return label("UI_DASH_AUCTIONS_TITLE", "Your auctions") end,
     listed = function() return label("UI_DASH_AUC_LISTED", "Listed") end,
     asked = function() return label("UI_DASH_AUCTIONS_ASKED", "Total buyout") end,
@@ -177,14 +184,15 @@ local TEXT = {
     prices = function() return label("UI_DASH_STATUS_PRICES", "Price data") end,
     lastScan = function() return label("UI_DASH_STATUS_SCAN", "Your own scan") end,
     app = function() return label("UI_DASH_STATUS_APP", "Desktop app") end,
-    noneOpen = function() return label("UI_DASH_STATUS_NONE_OPEN", "None open") end,
-    off = function() return label("UI_DASH_STATUS_OFF", "Off") end,
+    noneOpen = function() return label("UI_DASH_STATUS_NONE_OPEN", "None right now") end,
+    off = function() return label("UI_DASH_STATUS_OFF", "Switched off") end,
     notConnected = function() return label("UI_DASH_STATUS_NO_APP", "Not connected") end,
     -- Beside the "Desktop app" line name, on an install no desktop app has ever
     -- written: the addon runs on its own there, which "not connected" made sound
     -- like a fault.
     standalone = function() return label("UI_DASH_STATUS_STANDALONE", "Not in use") end,
-    connected = function() return label("UI_DASH_STATUS_APP_ON", "Connected") end,
+    -- The app has written this install; nothing says it is running now.
+    connected = function() return label("UI_DASH_STATUS_APP_ON", "Set up") end,
     taskExpired = function()
         return label("UI_DASH_STATUS_TASKS_EXPIRED", "Task list expired")
     end,
@@ -199,7 +207,6 @@ local TEXT = {
     colItem = function() return UI.ColumnLabel("ITEM") end,
     colKind = function() return UI.ColumnLabel("KIND") end,
     colQty = function() return UI.ColumnLabel("QTY") end,
-    colAmount = function() return UI.ColumnLabel("AMOUNT") end,
     colNet = function() return label("UI_LEDGER_COL_NET", "Net") end,
     -- Top items' count column where a row carries both counts ("2 / 1,005").
     colSoldBought = function() return label("UI_DASH_COL_SOLD_BOUGHT", "Sold / bought") end,
@@ -349,7 +356,7 @@ local function mixedText(age)
 end
 
 local function scopeMoreText(n)
-    return BBB.FormatLabel("UI_DASH_SCOPE_MORE", "… %d more", n)
+    return BBB.FormatLabel("UI_DASH_SCOPE_MORE", "Show %d more", n)
 end
 
 -- The roster's tail, in `/bbb characters`'s own words (Collectors.lua).
@@ -1310,7 +1317,7 @@ local function buildRecentCard(surface)
     end
     band.build(card, { { "when", TEXT.colWhen }, { "item", TEXT.colItem },
         { "kind", TEXT.colKind }, { "qty", TEXT.colQty, "RIGHT" },
-        { "amount", TEXT.colAmount, "RIGHT" } })
+        { "amount", TEXT.colNet, "RIGHT" } })
     card.headWhen, card.headItem, card.headKind = card.heads.when, card.heads.item, card.heads.kind
     card.headQty, card.headAmount = card.heads.qty, card.heads.amount
     card.rows = {}
@@ -2268,6 +2275,10 @@ local function paintRecent(model)
     local reason = ledgerReason(ledger)
     local rows = reason == nil and ledger.recent or {}
     local shown = 0
+    if card.open ~= nil then
+        setText(card.open.text, (model.scope ~= "all" and isPlaying(model.scope))
+            and TEXT.openLedger or TEXT.openLedgerPlaying)
+    end
     for i = 1, RECENT_ROWS do
         local row = card.rows[i]
         local entry = rows[i]

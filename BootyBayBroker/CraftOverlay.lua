@@ -96,18 +96,18 @@ end
 local COIN = "|TInterface\\MoneyFrame\\UI-%sIcon:0:0:2:0|t"
 local MAX_COPPER = 2 ^ 52
 
--- One amount as one denomination, rounded, for a row cell with room for a figure and not
--- a sentence: 12g 49s 99c is "12g", 99s 60c is "1g". The detail block has the exact amount.
+-- One amount as its largest denomination, cut toward zero, for a row cell with room for a
+-- figure and not a sentence: 12g 54s 35c is "12g", 99s 60c is "99s", so the row reads as the
+-- start of the exact amount the selected recipe's block shows, never more than it.
 local function compactMoney(copper)
     local n = tonumber(copper)
     if n == nil or n ~= n or n < 0 or n >= MAX_COPPER then return nil end
     n = math.floor(n)
     local units, denomination
     if n >= 10000 then
-        units, denomination = math.floor((n + 5000) / 10000), "Gold"
+        units, denomination = math.floor(n / 10000), "Gold"
     elseif n >= 100 then
-        units, denomination = math.floor((n + 50) / 100), "Silver"
-        if units >= 100 then units, denomination = 1, "Gold" end
+        units, denomination = math.floor(n / 100), "Silver"
     else
         units, denomination = n, "Copper"
     end

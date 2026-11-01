@@ -321,6 +321,7 @@ local RULESET_RETRACTIONS = {
     "RetractRulesetRealms",               -- Bridge.lua
     "RetractRulesetExports",              -- ScanStore.lua
     "RetractRulesetCharacter",            -- Collectors.lua
+    "RetractRulesetDashboard",            -- Dashboard.lua
     "ReleaseRulesetLedgerBinding",        -- Ledger.lua
     "ReleaseRulesetProfessionsIdentity",  -- Professions.lua
 }
@@ -827,11 +828,11 @@ function BBB:ScanSharePercent(progress)
     local total = shareCount(progress.total)
     -- An empty auction house is nothing to measure.
     if not total or total <= 0 then return nil end
-    -- Where SCAN_MAX_ROWS binds (40,000; 120,000 on Forever) the share is of THIS
+    -- Where SCAN_MAX_ROWS binds (40,000; 200,000 on Forever) the share is of THIS
     -- SWEEP'S SLICE, and the numerator is retained rows (`progress.rows`) over the
     -- retained cap: `seen` counts raw listings, which the export filter thins, so raw
     -- over the cap read 100% half way. Smaller realms stay raw over raw.
-    local defaultCap = BBB:GetGameVersion() == "forever" and 120000 or 40000
+    local defaultCap = BBB:GetGameVersion() == "forever" and 200000 or 40000
     local cap = shareCount(BBB.StoredBound(BBB.SCAN_MAX_ROWS, defaultCap))
     local capped = cap and cap > 0 and cap < total
     if capped then total = cap end
@@ -1397,8 +1398,8 @@ local function closedSubcommandText(self, ctx)
     if scanCommand then
         if BBB.IS_RETAIL then
             return BBB.LocaleLabel("CMD_CLOSED_RETAIL",
-                "Auction scanning is Classic-only. Retail's prices come from"
-                .. " Blizzard's own game data API.")
+                "Auction scanning is Classic-only. Retail prices are delivered by the"
+                .. " desktop app from hourly regional auction data.")
         end
         if not self.StartScan then
             return BBB.LocaleLabel("CMD_CLOSED_NO_SCANNER",

@@ -124,7 +124,8 @@ local REFUSAL_TEXT = {
                 .. " allow another.")
         end
         return label("CRAFT_UNSUPPORTED_CLIENT",
-            "this version of WoW has no crafting call the addon can make.")
+            "this version of WoW has no crafting call the addon can make; craft it in the"
+            .. " profession window.")
     end,
 }
 
@@ -2365,7 +2366,8 @@ function BBB:CraftSlashCommand(arg)
     end
     if write == "none" or write == "craft" then
         self:Print(label("CRAFT_UNSUPPORTED_CLIENT",
-            "this version of WoW has no crafting call the addon can make."))
+            "this version of WoW has no crafting call the addon can make; craft it in the"
+            .. " profession window."))
     end
 
     -- The whole queue the section lists — the player's own rows and the plan's — where

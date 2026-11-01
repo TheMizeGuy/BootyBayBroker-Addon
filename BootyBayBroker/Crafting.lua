@@ -109,7 +109,7 @@ local STATUS_TEXT = {
             return label("CRAFT_STATUS_SWITCHED_OFF", "Switched off")
         end,
         adapter_unsupported = function()
-            return label("CRAFT_STATUS_UNCONFIRMED", "Not confirmed")
+            return label("CRAFT_STATUS_BY_HAND", "Craft by hand")
         end,
         latched = function() return label("CRAFT_STATUS_REFUSED", "Game refused") end,
         client_refused = function() return label("CRAFT_STATUS_REFUSED", "Game refused") end,
@@ -477,11 +477,14 @@ function BBB:CraftMoneyLine(action, key)
     if type(leaf.copper) ~= "number" then return nil end
     local entry = legendEntry(action, leaf)
     if entry == nil then return nil end
-    -- The source in the player's words through `BBB:SourceAttributionText` ("literal"
-    -- reads "your price", "dbmarket" "market value"); a custom name is drawn sanitized.
+    -- The source in the player's words through `BBB:TaskSourceText` (a figure the task
+    -- list set reads "set by your task list", "dbmarket" "market value"); a custom name
+    -- is drawn sanitized.
     local source
-    if callable(self.SourceAttributionText) then
-        local ok, text = pcall(self.SourceAttributionText, self, entry.name, entry.asOf)
+    local reader = callable(self.TaskSourceText) and self.TaskSourceText
+        or self.SourceAttributionText
+    if callable(reader) then
+        local ok, text = pcall(reader, self, entry.name, entry.asOf)
         if ok and type(text) == "string" then source = text end
     end
     if source == nil then return nil end
@@ -497,6 +500,25 @@ function view.cutLabel(self, action)
     local bps = tonumber(action.cutRateBps)
     if bps == nil then return base end
     return self:CraftCutRateLabel(bps)
+end
+
+--- Whether the cut or the profit leaf is the figures above it worked out, the one case
+--- where its line names no source of its own: the cut the revenue at `cutRateBps`
+--- (half-up, spec 05 § 6.4), the profit the revenue less the cut and the cost. The
+--- wire does not promise either.
+function view.workedOut(action, key)
+    local function copperOf(leafKey)
+        local leaf = action[leafKey]
+        return type(leaf) == "table" and type(leaf.copper) == "number" and leaf.copper or nil
+    end
+    local revenue, cut = copperOf("unitRevenueCopper"), copperOf("ahCutCopper")
+    if revenue == nil or cut == nil then return false end
+    if key == "ahCutCopper" then
+        local bps = tonumber(action.cutRateBps)
+        return bps ~= nil and cut == math.floor(revenue * bps / 10000 + 0.5)
+    end
+    local cost = copperOf("unitCostCopper")
+    return key == "marginCopper" and cost ~= nil and copperOf(key) == revenue - cut - cost
 end
 
 -- The Recipes tab's profession chooser (its functions are with the layout, below).
@@ -562,7 +584,9 @@ end
 -- market profit for the player's own rows, blank on a plan task's (whose margin is the
 -- pane's, beside its legend). Age shares Profit's priority and sits before it, so a
 -- narrowing window drops the two together: a figure never stands without its source and
--- age. Queued counts the crafts still queued (the Recipes tab's Make is what bags make).
+-- age. Queued counts the crafts still queued (the Recipes tab's Make is what bags make);
+-- Mats for all, the materials the bags hold for every one of them (the Status cell
+-- counts the crafts the bags cover).
 local COLUMNS = {
     { key = "recipe", titleId = "RECIPE", flex = true, min = 140, cell = "text",
         sortable = true },
@@ -571,8 +595,8 @@ local COLUMNS = {
         cell = "text", priority = 4, color = "text.mid" },
     { key = "make", titleKey = "CRAFT_COL_QUEUED", titleFallback = "Queued", width = 56,
         cell = "num", justify = "RIGHT", priority = 3 },
-    { key = "mats", titleId = "HAVE_MATS", width = 92, cell = "text", justify = "RIGHT",
-        priority = 2 },
+    { key = "mats", titleKey = "CRAFT_COL_MATS_ALL", titleFallback = "Mats for all",
+        width = 92, cell = "text", justify = "RIGHT", priority = 2 },
     { key = "profit", titleKey = "CRAFT_COL_PROFIT", titleFallback = "Profit",
         cell = "money", priority = 4 },
     -- A badge, led so its caption does not run on from "Have mats". 122 is its floor:
@@ -1664,7 +1688,11 @@ local function paintPane(self, row)
             if target.value then
                 target.value:SetCopper(negative and -copper or copper)
             end
-            if target.source then target.source:SetUntrusted(source) end
+            -- A cut or a profit worked out from the figures above it names no source of
+            -- its own.
+            if target.source then
+                target.source:SetUntrusted(view.workedOut(action, field.key) and "" or source)
+            end
             setShown(target.line, true)
         end
     end
@@ -3354,6 +3382,15 @@ local function makeBomProvider()
                 end
             end
         end
+    end
+
+    -- Where the shortfall column gave way to the figures and the age that dates them (the
+    -- age never leaves the profit it dates), the row's hover says what is short.
+    function provider:hoverLines(id, _, write)
+        local list = view.bomList
+        if list == nil or call(list, "ColumnShown", "short") ~= false then return end
+        local text = self.cache:Get(id, "short")
+        if type(text) == "string" and text ~= "" then write:Text(UI.OpenOnCapital(text)) end
     end
 
     -- Money sorts by its copper, a count by its number.

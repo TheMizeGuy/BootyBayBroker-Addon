@@ -1047,6 +1047,26 @@ local function cachedParse(cache, key, packed, parse)
     return parsed
 end
 
+-- Withdraw this character's roll-up and item snapshot under the NORMAL WoW Forever key
+-- once the client positively reports Hardcore, as Collectors.lua RetractRulesetCharacter
+-- withdraws its record: kept, they would count this character's gold and items in the
+-- normal economy on every other character's page. For Core's ResetRulesetIdentity.
+function BBB:RetractRulesetDashboard()
+    if type(self.ForeverRulesetHardcore) ~= "function" or not self:ForeverRulesetHardcore() then
+        return
+    end
+    local region = self:GetUploadRegionKey()
+    local base = type(region) == "string" and region:match("^HC%-(%u%u)$") or nil
+    if not base then return end
+    local key = self:GetCharacterKey(base)
+    if not key then return end
+    for _, name in ipairs({ "rollup", "items" }) do
+        local map = storeMap(name, false)
+        if map ~= nil then map[key] = nil end
+    end
+    rollupCache[key], itemsCache[key] = nil, nil
+end
+
 -- Every character this computer knows in the running economy (same game version and
 -- region token, `economyOf`): gold never moves between economies. A client that cannot
 -- name its own character reads no other.

@@ -1101,6 +1101,22 @@ function BBB:CraftNoFiguresCause()
     return "scan"
 end
 
+--- The short sentence for a surface whose figures are absent for a reason no scan fixes
+--- (`CraftNoFiguresCause`): the addon's own switch, a realm with no market prices, a
+--- client priced only by what arrives. nil where a scan can price it, which the surface
+--- says in its own words.
+function BBB:NoFiguresReasonText(cause)
+    if cause == nil then cause = self:CraftNoFiguresCause() end
+    if cause == "off" then
+        return label("CRAFT_OVERLAY_NO_PRICES_OFF", "Prices are switched off in the addon.")
+    elseif cause == "no_pool" then
+        return label("CRAFT_OVERLAY_NO_PRICES_NO_POOL", "This realm has no market prices.")
+    elseif cause == "no_scan" then
+        return label("CRAFT_OVERLAY_NO_PRICES_NO_SCAN", "No market prices yet.")
+    end
+    return nil
+end
+
 --- Whether a paint's figures may be shown at all: some source answered, and none that
 --- answered earlier has closed since.
 function BBB:CraftQuotesUsable(memo)

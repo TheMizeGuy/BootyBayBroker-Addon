@@ -955,7 +955,8 @@ local function revalidate(self, request, previous)
     local action, reason = resolveAction(self, request)
     -- Input 5: the plan (or the rule) still answers this move.
     if action == nil then return refuse(reason, diffFor(reason)) end
-    if locallyIgnored(self, action) then
+    -- The skip list is about task list rows: a rule the player wrote still moves its item.
+    if type(request.localKey) ~= "string" and locallyIgnored(self, action) then
         return refuse("locally_ignored", diffFor("locally_ignored"))
     end
 

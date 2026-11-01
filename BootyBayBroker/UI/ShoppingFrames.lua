@@ -388,6 +388,10 @@ local function buildBand(detail)
     if band == nil then return nil end
     detail.bandFrame = band
     detail:Add(band, { measure = true })
+    detail.bandTitle = UI.Label(band, { font = "small", color = "text.mid" })
+    call(detail.bandTitle, "SetPoint", "TOPLEFT", band, "TOPLEFT", 0, 0)
+    call(detail.bandTitle, "SetPoint", "TOPRIGHT", band, "TOPRIGHT", 0, 0)
+    band.title = detail.bandTitle
     detail.bandHead = {}
     detail.band = {}
     -- ALL SEVEN built, whatever the player has chosen: WoW frames cannot be destroyed,
@@ -881,7 +885,9 @@ local function buildDetail(view, root)
 
     -- The list the task came from: website-authored, so one truncated line with its
     -- whole self on the hover (spec 2026-09-22 section 2.5).
-    detail.listName = UI.TextBlock(detail, { maxLines = 1, font = "small",
+    -- Two lines: a synced task's title, the website's own words for it, runs longer
+    -- than a list's name.
+    detail.listName = UI.TextBlock(detail, { maxLines = 2, font = "small",
         color = "text.mid" })
     detail:Add(detail.listName, { measure = true })
 
@@ -1953,6 +1959,8 @@ end
 -- Every band region CLEARED and hidden (rule 2): the columns the player turned off,
 -- the rows the pane has no room for, and the whole band outside state (c).
 local function clearBand(detail)
+    clearLabel(detail.bandTitle)
+    call(detail.bandTitle, "Hide")
     for _, token in ipairs(UI.SHOPPING_COLUMNS) do
         clearLabel(detail.bandHead[token])
         call(detail.bandHead[token], "Hide")
@@ -1985,19 +1993,24 @@ local function fillBand(detail)
     local capCopper = detail._capCopper
     local gap = themeSpace("sm", 4)
     local x = 0
+    local top = detail._bandTitleHeight or 0
+    if top > 0 and type(detail.bandTitle) == "table" then
+        setResolver(detail.bandTitle, own.bandTitle)
+        call(detail.bandTitle, "Show")
+    end
     for _, token in ipairs(detail._bandColumns or {}) do
         local width = columnWidth(token)
         local head = detail.bandHead[token]
         if head ~= nil then
             setResolver(head, COLS.text[token])
-            pin(head, "TOPLEFT", frame, "TOPLEFT", x, -2)
+            pin(head, "TOPLEFT", frame, "TOPLEFT", x, -(top + 2))
             call(head, "Show")
         end
         for index = 1, math.min(rows, #band) do
             local cell = detail.band[index] and detail.band[index][token] or nil
             if cell ~= nil then
                 pin(cell, "TOPLEFT", frame, "TOPLEFT", x,
-                    -(LAYOUT.BAND_HEAD_HEIGHT + (index - 1) * LAYOUT.BAND_ROW_HEIGHT + 3))
+                    -(top + LAYOUT.BAND_HEAD_HEIGHT + (index - 1) * LAYOUT.BAND_ROW_HEIGHT + 3))
                 paintCell(cell, token, band[index], capCopper)
                 call(cell, "Show")
             end

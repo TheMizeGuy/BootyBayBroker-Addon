@@ -644,13 +644,27 @@ function BBB:AHPostDeposit(context)
     return deposit
 end
 
--- Whether the player can cover `deposit x stacks`. An unreadable purse is not a
--- refusal: the client's own check is then the only gate and the row says so.
+-- Whether the player can cover `deposit x stacks`, and the purse read. An unreadable
+-- purse is not a refusal: the client's own check is then the only gate and the row
+-- says so.
 local function fundsShort(deposit, stacks)
     if deposit == nil then return false end
     local ok, money = guarded(_G.GetMoney)
     if not ok or type(money) ~= "number" then return false end
-    return money < deposit * stacks
+    return money < deposit * stacks, money
+end
+
+-- The funds refusal's figures: the deposit and the purse it was read against, and the
+-- sentence that names both in coins (the generic one where either will not format).
+local function fundsRefusal(deposit, have)
+    local extra = { needed = deposit, have = have }
+    local okNeed, need = pcall(BBB.FormatMoneyIcons, BBB, deposit)
+    local okHave, held = pcall(BBB.FormatMoneyIcons, BBB, have)
+    if okNeed and okHave and type(need) == "string" and type(held) == "string" then
+        extra.sentence = BBB.FormatLabel("AH_POST_BLOCK_INSUFFICIENT_FUNDS_NAMED",
+            "this auction's deposit is %s and you have %s", need, held)
+    end
+    return extra
 end
 
 -- ── The search answer, classified ───────────────────────────────────────────
@@ -809,7 +823,8 @@ function BBB:AHPostPrepare(request)
         })
         prepared.depositCopper = deposit
         prepared.depositState = deposit and "known" or (depositReason or "unknown")
-        if fundsShort(deposit, 1) then return refuse("insufficient_funds") end
+        local short, purse = fundsShort(deposit, 1)
+        if short then return refuse("insufficient_funds", fundsRefusal(deposit, purse)) end
     else
         -- The legacy deposit is read AFTER staging: its quantity scope is [H] and
         -- its answer is the deposit for the stack that is actually in the slot.
@@ -1154,7 +1169,8 @@ local function commit(prepared)
         })
         prepared.depositCopper = deposit
         prepared.depositState = deposit and "known" or (depositReason or "unknown")
-        if fundsShort(deposit, 1) then
+        local short, purse = fundsShort(deposit, 1)
+        if short then
             -- The third place a refusal can leave the bags changed: on the split branch
             -- the stack is already split, and `CancelSell` hands the portion back as a
             -- stack of its own. So the refusal names the split and makes the same ONE
@@ -1182,12 +1198,14 @@ local function commit(prepared)
                 end
             end
             guarded(_G.ClearCursor)
-            return commitRefusal(prepared, "insufficient_funds", {
-                stagedSplit = splitStranded,
-                sentence = splitStranded
-                    and withSplitNote(BBB:AHPostRefusalText("insufficient_funds")) or nil,
-                remerge = remerge,
-            })
+            local extra = fundsRefusal(deposit, purse)
+            extra.stagedSplit = splitStranded
+            extra.remerge = remerge
+            if splitStranded then
+                extra.sentence = withSplitNote(extra.sentence
+                    or BBB:AHPostRefusalText("insufficient_funds"))
+            end
+            return commitRefusal(prepared, "insufficient_funds", extra)
         end
 
         -- Step 7. THE call. `warningAcknowledged` is passed FALSE: it is a
@@ -2051,6 +2069,8 @@ local function rowModel(row)
         neutralHouse = row.neutralHouse,
         splitStranded = row.splitStranded,
         sentence = row.sentence,
+        -- A deposit refusal's two figures, which its sentence names.
+        funds = row.funds and { needed = row.funds.needed, have = row.funds.have } or nil,
         qty = row.qty,
         stackSize = row.stackSize,
         numStacks = row.numStacks,
@@ -2201,6 +2221,7 @@ setState = function(self, row, state, reason)
     row.reason = reason
     row.splitStranded = nil
     row.skipFigures = nil
+    row.funds = nil
     if state == "blocked" or state == "done" then
         row.sentence = self:AHPostRowText(reason, row)
     elseif state == "deferred" then
@@ -5356,6 +5377,12 @@ function BBB:AHPostConfirm(taskUid, opts)
         end
         local reason = refusal and refusal.reason or "validation_failed"
         setState(self, row, "blocked", reason)
+        -- A refusal that names its figures (the deposit and the purse) says them on the
+        -- row until its state next moves.
+        if refusal and refusal.needed ~= nil and type(refusal.sentence) == "string" then
+            row.sentence = refusal.sentence
+            row.funds = { needed = refusal.needed, have = refusal.have }
+        end
         receipt(self, "task_blocked", taskUid, { reasonCode = reason })
         return false, reason, refusal
     end
@@ -5490,6 +5517,11 @@ function BBB:AHPostConfirm(taskUid, opts)
         -- (AUC-D10 step 8) until its state next moves: the surface's detail line
         -- words a row from its reason code, which cannot carry this.
         row.splitStranded = result.refusal.stagedSplit == true or nil
+        if result.refusal.needed ~= nil and not row.splitStranded
+            and type(result.refusal.sentence) == "string" then
+            row.sentence = result.refusal.sentence
+            row.funds = { needed = result.refusal.needed, have = result.refusal.have }
+        end
         return false, reason, result.refusal
     end
 

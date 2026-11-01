@@ -220,8 +220,9 @@ end
 
 -- ── One name per price source ───────────────────────────────────────────────
 -- A task list names each figure's source by a legend entry's `name`: "literal"
--- (typed into the rule), a built-in token ("market", "minbuyout", or TSM's "db"
--- spellings) or the player's own custom source, which passes through as typed.
+-- (typed into the rule), a built-in token ("market", "minbuyout", or the "db"
+-- spellings other price tools use) or the player's own custom source, which passes
+-- through as typed.
 -- Each key is a literal beside its fallback for the locale scanner; lower case,
 -- because every reader splices the word into "<name> · <age>".
 local SOURCE_WORDS = {
@@ -589,7 +590,7 @@ function BBB:GameVersionToken(plain)
     return BBB.FormatLabel("GAME_VERSION_UNMAPPED", "%s (interface %s)", slug, iface)
 end
 
--- ── Region / realm / faction keying (mirror TSM convention) ─────────────────
+-- ── Region / realm / faction keying ─────────────────────────────────────────
 -- region: uppercase code, optionally prefixed for special modes (HC-/SoD-).
 -- realm (Classic): "<Realm>-<Faction>" because Classic AHs are faction-split.
 -- Live clients, Retail and Classic, answer the base ids 1..5; the 41-45 and 81-85

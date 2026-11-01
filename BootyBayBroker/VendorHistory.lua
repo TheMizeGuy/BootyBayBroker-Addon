@@ -1344,8 +1344,9 @@ local TEXT = {
         return label("VENDOR_HISTORY_OFF", "The vendor history is switched off in the addon.")
     end,
     closed = function()
-        return label("VENDOR_VALUES_CLOSED",
-            "No auction prices are open right now, so the Auction now column is empty.")
+        return BBB:VendorNoFiguresText()
+            or label("VENDOR_VALUES_CLOSED",
+                "No market prices here yet. Scan the auction house to see what these would fetch.")
     end,
     boughtBack = function() return label("VENDOR_BOUGHT_BACK", "Bought back") end,
     bound = function() return label("VENDOR_BOUND", "Bound") end,
@@ -1375,10 +1376,19 @@ local TEXT = {
             "Nothing in your bags is worth five times its vendor price on the auction house right now.")
     end,
     dockNoPrices = function()
-        return label("VENDOR_DOCK_NO_PRICES",
-            "No auction prices are open right now, so nothing can be checked before you sell.")
+        return BBB:VendorNoFiguresText()
+            or label("VENDOR_DOCK_NO_PRICES",
+                "No market prices here yet. Scan the auction house to check these before you sell.")
     end,
 }
+
+--- Why no auction figure shows, where a scan cannot fix it (`BBB:NoFiguresReasonText`),
+--- else nil: the surface then names the scan.
+function BBB:VendorNoFiguresText()
+    if type(self.NoFiguresReasonText) ~= "function" then return nil end
+    local ok, text = pcall(self.NoFiguresReasonText, self)
+    return ok and type(text) == "string" and text or nil
+end
 
 --- One of this file's words for the host: "tabHistory", "tabPlan".
 function BBB:VendorHistoryText(id)
@@ -2094,9 +2104,21 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         pane:PlaceTotals()
         local ticking = paintSource()
         -- The foot.
+        -- What the character keeps, and how much of it this range leaves out: the
+        -- header counts the range, the totals the sales that stand in it.
         local summary = owner:VendorHistorySummary()
-        local kept = BBB.FormatLabel("VENDOR_KEPT", "%d of %d sales kept on this character.",
-            summary.held, summary.capacity)
+        local held = tonumber(summary.held) or 0
+        local older = math.max(0, held - #rows)
+        local kept
+        if older > 0 then
+            kept = BBB.FormatLabel("VENDOR_KEPT_OLDER",
+                "%d sales kept on this character, %d of them older than this range.",
+                held, older)
+        elseif held == 1 then
+            kept = label("VENDOR_KEPT_ONE", "1 sale kept on this character.")
+        else
+            kept = BBB.FormatLabel("VENDOR_KEPT", "%d sales kept on this character.", held)
+        end
         local full = nil
         if summary.refused == 1 then
             full = label("VENDOR_REFUSED_ONE",

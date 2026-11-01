@@ -1,4 +1,4 @@
--- Bridge.lua — the desktop-app <-> addon data bridge (TSM AppData/LoadData pattern) and
+-- Bridge.lua — the desktop-app <-> addon data bridge (AppData/LoadData pattern) and
 -- the price arbitration. The WORKFLOW_PLAN family it receives is WorkflowPlan.lua's.
 -- In: the desktop writes AppData.lua (and its live-slot copies) as BBB:LoadData calls:
 -- APP_INFO (consent policy and generation, every sync) and one PRICES chunk per realm

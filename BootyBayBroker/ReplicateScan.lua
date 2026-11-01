@@ -190,19 +190,23 @@ end
 --   5 usable         11 bidAmount      17 itemID
 --   6 level          12 highBidder     18 hasAllInfo
 -- Five are used, each held to a bounded integer before division. Answers `row, resolved,
--- itemID`: `resolved` is false when the client has the auction but not the item (queued
--- for a bounded retry). The caller resolves `info` and `timeLeftAt` once per pass.
+-- itemID, unnamed`: `resolved` is false when the client has the auction but not the item
+-- (queued for a bounded retry), and `unnamed` when it gave no item id (none, NaN, or zero
+-- or below, the client's "no item"), so the listing could be any item's (keepWholeItems);
+-- an id past the protocol's range still names an item no export carries. The caller
+-- resolves `info` and `timeLeftAt` once per pass.
 local function extractRow(index, info, timeLeftAt)
-    if not info then return nil, false, nil end
+    if not info then return nil, false, nil, true end
     local ok, _, _, count, _, _, _, _, minBid, _, buyoutPrice, _, _, _, _, _, _,
         itemID, hasAllInfo = pcall(info, index)
-    if not ok then return nil, false, nil end
+    if not ok then return nil, false, nil, true end
+    local unnamed = type(itemID) ~= "number" or itemID ~= itemID or itemID <= 0
     -- hasAllInfo false: the item is not cached, and the row is not trustworthy until it
     -- is. Queued, not guessed.
     itemID = boundedInteger(itemID, 1, INT4_MAX)
-    if hasAllInfo == false then return nil, false, itemID end
+    if hasAllInfo == false then return nil, false, itemID, unnamed end
     count = boundedInteger(count, 1, INT4_MAX)
-    if not itemID then return nil, false, nil end
+    if not itemID then return nil, false, nil, unnamed end
     if not count then return nil, false, itemID end
     buyoutPrice = boundedInteger(buyoutPrice, 0, JS_SAFE_INTEGER_MAX)
     minBid = boundedInteger(minBid, 0, JS_SAFE_INTEGER_MAX)
@@ -229,10 +233,9 @@ local function extractRow(index, info, timeLeftAt)
     }, true, itemID
 end
 
--- Bank one extracted row, keeping the unique count and the price map in the same pass.
--- The price is noted first, even for a row the cap refuses: the replicate is in the
--- client's order, so the capped rows are a prefix, and a prefix minimum is no item's
--- cheapest buyout.
+-- Bank one extracted row, keeping the per-item count and the price map in the same pass.
+-- The price is noted first, even for a row the export will not carry: the replicate is
+-- in the client's order, so any slice's minimum is no item's cheapest buyout.
 local function bankRow(row)
     local itemID, unit = row[1], row[3]
     -- Only a positive unit price is a price (a bid-only row prices nothing).
@@ -241,24 +244,32 @@ local function bankRow(row)
         if held == nil or unit < held then visit.priceMap[itemID] = unit end
     end
     local rows = visit.rows
-    -- The ceiling is applied here, the one site every banked row passes (the retry banks
-    -- rows queued before the cap was reached), and nothing downstream re-applies it.
-    -- visit.rowCap is always set by beginVisit, so a nil raises rather than banking.
+    -- The ceiling is noticed here, the one site every banked row passes (the retry banks
+    -- rows queued before the cap was reached), before the append, so a market that
+    -- exactly fills the cap stays whole. Where the export is whole items (keepWholeItems)
+    -- rows past it are still held for the choice, up to visit.holdCap; elsewhere holdCap
+    -- is the cap and the export is the prefix. visit.rowCap is always set by beginVisit,
+    -- so a nil raises rather than banking.
     if #rows >= visit.rowCap then
-        -- A refused row truncates the visit; this flag is the only record, and it settles
-        -- the visit incomplete, since the server serves whatever a scan calls complete.
         visit.truncated = true
-        return
+        -- Past the hold an item can no longer be exported whole.
+        if #rows >= visit.holdCap then
+            visit.partialItems[itemID] = true
+            return
+        end
+    elseif visit.packer then
+        -- Packed as banked when the helper reads packed, so an export of these rows takes
+        -- finished chunks; any other export is packed when it is chosen.
+        visit.packer:add(row[1], row[2], row[3], row[4], row[5])
     end
     rows[#rows + 1] = row
-    -- Packed as banked when the helper reads packed, so the store takes finished chunks;
-    -- after the cap check, so the packer holds exactly the stored rows.
-    local packer = visit.packer
-    if packer then packer:add(row[1], row[2], row[3], row[4], row[5]) end
-    if not visit.seenIds[itemID] then
-        visit.seenIds[itemID] = true
+    local count = visit.itemRows[itemID]
+    if not count then
+        visit.itemOrder[#visit.itemOrder + 1] = itemID
         visit.uniqueCount = visit.uniqueCount + 1
+        count = 0
     end
+    visit.itemRows[itemID] = count + 1
 end
 
 -- ── Settling ────────────────────────────────────────────────────────────────
@@ -291,11 +302,66 @@ local function maxRows()
     return BBB.ScanRecords.maxRows()
 end
 
+-- An incomplete visit's export where the sweep is the edition's feed (WoW Forever),
+-- chosen in place: only items whose every listing the visit holds, since the site
+-- publishes each item a large incomplete sweep carries from the rows it carries and
+-- keeps its last price for an item the sweep left out. Items are taken in the order the
+-- visit first held them while the total stays within the cap, and one that would
+-- overflow it is skipped while the walk goes on; an item with a listing refused, never
+-- answered or past the hold is left out. A listing never read, or one whose item the
+-- client never named, could belong to any item, so such a visit keeps nothing. Compacts
+-- `current.rows` in banked order and recounts its items; answers whether any row went,
+-- and whether the visit vouched (read every listing, each named), so the choice was made
+-- from the whole market.
+local function keepWholeItems(current)
+    local partial = current.partialItems
+    local vouched = not (current.readCursor and current.readCursor <= current.readLast)
+    for i = 1, #current.refusedItems do partial[current.refusedItems[i]] = true end
+    for i = 1, #current.pending do
+        local entry = current.pending[i]
+        if not entry.done then
+            if entry.itemID then
+                partial[entry.itemID] = true
+            elseif entry.unnamed then
+                vouched = false
+            end
+        end
+    end
+    local admitted, total, unique = {}, 0, 0
+    if vouched then
+        local order, counts, cap = current.itemOrder, current.itemRows, current.rowCap
+        for i = 1, #order do
+            local itemID = order[i]
+            local count = counts[itemID]
+            if not partial[itemID] and total + count <= cap then
+                admitted[itemID] = true
+                total = total + count
+                unique = unique + 1
+            end
+        end
+    end
+    local rows, kept = current.rows, 0
+    local held = #rows
+    for i = 1, held do
+        local row = rows[i]
+        if admitted[row[1]] then
+            kept = kept + 1
+            rows[kept] = row
+        end
+    end
+    for i = held, kept + 1, -1 do rows[i] = nil end
+    current.uniqueCount = unique
+    return kept ~= held, vouched
+end
+
 -- End the visit. `complete` says the lane holds the whole advertised market; `stopReason`
 -- names the settling site:
 --   "replicate-complete"    every advertised row was read
---   "replicate-row-cap"     the export ceiling refused rows, so the export is a prefix,
---                           settled incomplete (the server serves what claims complete)
+--   "replicate-row-cap"     the market holds more rows than the export ceiling, settled
+--                           incomplete: on WoW Forever the export is the whole items that
+--                           fit (keepWholeItems), which the site publishes, keeping its
+--                           last price for the rest; elsewhere it is the prefix the cap
+--                           admits, a quarantined observation
 --   "replicate-unresolved"  the retry bound was spent with rows still unreadable
 --   "replicate-timeout"     the server said nothing inside ANSWER_DEADLINE_SECONDS
 --   "throttle-dropped"      the same deadline, after a dropped throttled message was
@@ -313,6 +379,10 @@ local function settle(stopReason, complete)
     -- leave a visit to settle twice.
     visit = nil
     generation = generation + 1
+    -- Whichever site settles an incomplete visit on the feed edition, its export is whole
+    -- items within the cap.
+    local chosen, vouched = false, false
+    if not complete and current.wholeItems then chosen, vouched = keepWholeItems(current) end
     local rows = current.rows
     local record = current.record
     if record then
@@ -336,7 +406,15 @@ local function settle(stopReason, complete)
         return
     end
     if #rows == 0 then
-        BBB.ScanRecords.settleEmpty(current.manual)
+        -- Rows were held but no item could be kept whole: the verdict counts what was read,
+        -- and a player who asked hears why nothing was saved.
+        if chosen and current.manual then
+            BBB:Print(BBB.LocaleLabel("SCANMSG_NO_WHOLE_ITEM",
+                "Scan finished: no item could be saved with all of its listings, so the"
+                .. " last saved scan stands."))
+        end
+        BBB.ScanRecords.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
+            current.listingsSeen)
         return
     end
     -- The gate is asked again at the write: the line between a consented observation and
@@ -356,11 +434,16 @@ local function settle(stopReason, complete)
         -- Empty, not the map, when an edge left the tail past the cap unread: the map
         -- would then be a slice's minimum, and an empty summary reads as "priced nothing".
         priceMap = current.tailUnread and {} or current.priceMap,
-        -- The rows already packed as they banked, so the store packs nothing again.
-        packer = current.packer,
+        -- The rows already packed as they banked, so the store packs nothing again; rows
+        -- keepWholeItems chose from are packed by the store.
+        packer = not chosen and current.packer or nil,
         uniqueCount = current.uniqueCount,
         stats = {
             complete = complete and true or false,
+            -- Whole items chosen from every listing are a walk of the listing for the
+            -- keep-better guard, however few rows they come to this visit; a visit that
+            -- could not vouch kept no row and never reaches the store.
+            walked = vouched,
             -- One answer is one page, as the download lane reports its frame.
             pagesSeen = 1,
             listingsTotal = current.listingsSeen,
@@ -383,7 +466,7 @@ local function settleRead()
     if visit.truncated then
         -- A capped visit prices the whole market or nothing: a row past the cap still
         -- unresolved may be an item's cheapest, so publishing the rest would overstate it.
-        -- The rows the cap admits are stored all the same.
+        -- The export is stored all the same (on WoW Forever, keepWholeItems chooses it).
         if visit.tailPendingCount > 0 then visit.tailUnread = true end
         settle("replicate-row-cap", false)
         return
@@ -470,12 +553,14 @@ end
 -- whole queue per event made a cold cache quadratic. Entries live in `visit.pending` (read
 -- order, for the backstop pass) and `visit.pendingByItem[itemID]` (for the load edge);
 -- whichever path banks one marks it `done`. A row with no item id is re-read by the
--- backstop pass alone.
-local function queuePending(index, itemID, tail)
-    local entry = { index = index, itemID = itemID, tail = tail or nil }
+-- backstop pass alone; `unnamed` is extractRow's.
+local function queuePending(index, itemID, tail, unnamed)
+    local entry = { index = index, itemID = itemID, tail = tail or nil,
+        unnamed = unnamed or nil }
     visit.pending[#visit.pending + 1] = entry
     visit.pendingCount = visit.pendingCount + 1
-    -- A row read past the cap is owed only its price, so it is counted apart.
+    -- A row read past the cap is owed its price and its item's wholeness, never a place
+    -- the file lost, so it is counted apart.
     if tail then visit.tailPendingCount = visit.tailPendingCount + 1 end
     if itemID then
         local bucket = visit.pendingByItem[itemID]
@@ -586,8 +671,9 @@ finishOrWait = function(final)
     end
     if final or visit.passes >= RESOLVE_MAX_PASSES or resolveDeadlineReached() then
         -- The bound is spent: record the rows never resolved. A row past the cap the
-        -- client never answered withholds the visit's prices (settleRead) but is not a
-        -- row the file lost, so only rows under the cap are reported.
+        -- client never answered withholds the visit's prices (settleRead), and on WoW
+        -- Forever its item (keepWholeItems), but is not a row the file lost, so only rows
+        -- under the cap are reported.
         local tail = visit.tailPendingCount
         if tail > 0 then visit.tailUnread = true end
         if outstanding - tail == 0 then
@@ -609,8 +695,9 @@ end
 -- turn runs in the event itself; the rest follow a frame apart. Answers true once the read
 -- is over, false when the turn's budget ran out.
 -- An unbounded read (completeReadNow, or a refused timer) reads up to the cap and then at
--- most a quarter of the cap more, for prices only; a market past that leaves its tail
--- unread, and the visit then publishes no price (`tailUnread`).
+-- most a quarter of the cap more; a market past that leaves its tail unread, and the
+-- visit then publishes no price (`tailUnread`) and, on WoW Forever, exports no item
+-- (keepWholeItems).
 local function readRows()
     local info = houseCall("GetReplicateItemInfo")
     local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
@@ -625,9 +712,9 @@ local function readRows()
     local processed = 0
     -- Replicate indexes are zero-based; `readLast` is count - 1.
     while visit.readCursor <= visit.readLast do
-        -- Past the cap a listing cannot reach the file, so the visit is truncated; the
-        -- read goes on for prices alone (a capped prefix's minimum is no item's
-        -- cheapest), and an uncached row is still queued because its price is owed.
+        -- Past the cap the visit is truncated; the read goes on for prices (a slice's
+        -- minimum is no item's cheapest) and for the whole items the export may still
+        -- take, and an uncached row is still queued because its price is owed.
         local pastCap = #visit.rows >= visit.rowCap
         if pastCap then visit.truncated = true end
         if unbounded then
@@ -650,11 +737,11 @@ local function readRows()
         local index = visit.readCursor
         visit.readCursor = index + 1
         processed = processed + 1
-        local row, resolved, itemID = extractRow(index, info, timeLeftAt)
+        local row, resolved, itemID, unnamed = extractRow(index, info, timeLeftAt)
         if row then
             bankRow(row)
         elseif not resolved then
-            queuePending(index, itemID, pastCap)
+            queuePending(index, itemID, pastCap, unnamed)
         end
     end
     return true
@@ -866,6 +953,13 @@ local function beginVisit(manual)
         return nil
     end
     generation = generation + 1
+    -- Read once per visit and shared by every bank site, so the read and the retry cannot
+    -- cap one export at two ceilings.
+    local rowCap = maxRows()
+    -- Where the sweep is the edition's price feed, an incomplete export is whole items
+    -- (keepWholeItems); elsewhere it is a quarantined observation that keeps the prefix
+    -- and still earns the delivery window.
+    local wholeItems = BBB.ScanRecords.sweepIsFeed()
     visit = {
         generation = generation,
         region = region,
@@ -874,10 +968,11 @@ local function beginVisit(manual)
         requested = false,
         waitingForThrottle = false,
         read = false,
-        -- Read once per visit and shared by every bank site, so the read and the retry
-        -- cannot cap one export at two ceilings.
-        rowCap = maxRows(),
-        -- Raised by either cap site, read by settleRead.
+        rowCap = rowCap,
+        wholeItems = wholeItems,
+        -- How many rows a truncated visit holds for the whole-item choice (bankRow).
+        holdCap = wholeItems and rowCap * 2 or rowCap,
+        -- Raised by either cap site, read by settleRead and settle.
         truncated = false,
         -- Raised by readRows when an unbounded read left the tail unread: prices are a slice.
         tailUnread = false,
@@ -886,7 +981,7 @@ local function beginVisit(manual)
         pending = {},
         pendingByItem = {},
         pendingCount = 0,
-        -- How many of `pendingCount` were read past the cap, owed only their price.
+        -- How many of `pendingCount` were read past the cap (queuePending).
         tailPendingCount = 0,
         -- Items the client refused to load, in order (refuseItem).
         refusedItems = {},
@@ -895,7 +990,11 @@ local function beginVisit(manual)
         -- The seam's packer when the helper reads the packed export, else nil; constant
         -- within a session.
         packer = BBB.ScanRecords.newPacker(),
-        seenIds = {},
+        -- Held rows per item, the items in the order first held, and the items with a
+        -- listing the export cannot carry: what keepWholeItems chooses from.
+        itemRows = {},
+        itemOrder = {},
+        partialItems = {},
         uniqueCount = 0,
         listingsSeen = 0,
         unresolved = 0,

@@ -241,7 +241,7 @@ local REASON_TEXTS = {
     -- The website's switch for this addon release (BBB:ActionFamilyReleaseOff).
     RELEASE_OFF = function()
         return label("ACTION_REASON_RELEASE_OFF",
-            "this action is switched off for this addon release.")
+            "this is paused in this version of the addon; do it in the game's own window meanwhile.")
     end,
     ADAPTER_UNBUILT = function()
         return label("UI_REASON_ADAPTER_UNBUILT",

@@ -704,8 +704,10 @@ local TEXT = {
             "Drag or shift-click an item into the box, then choose what the rule does.")
     end,
     valuesClosed = function()
+        local reason = ask(BBB, "NoFiguresReasonText")
+        if type(reason) == "string" then return reason end
         return label("WAREHOUSE_VALUES_CLOSED",
-            "No auction prices are open right now, so no values are shown.")
+            "No market prices here yet. Scan the auction house to see what these would fetch.")
     end,
     bankShut = function()
         return label("WAREHOUSE_BANK_SHUT", "Bank counts show while your bank is open.")
@@ -1303,6 +1305,14 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             editorPanel.heading:SetResolver(function() return heading end)
         end
         call(editor.new, (state.editing or state.item) and "Show" or "Hide")
+        -- No item, no rule to add: the press greys and its hover says the one step.
+        if editor.save and callable(editor.save.SetReason) then
+            if f.item == nil then
+                editor.save:SetReason("WAREHOUSE_ADD_NEEDS_ITEM", "Put an item in the box first.")
+            else
+                editor.save:SetReason(nil)
+            end
+        end
         local counted = POLICY_COUNTED[f.pol] and true or false
         call(editor.count, counted and "Show" or "Hide")
         call(editor.countLabel, counted and "Show" or "Hide")
@@ -1581,8 +1591,10 @@ local function stepsFrom(self, rows)
         local usable = type(row) == "table" and not row.blocked
             and type(row.itemKey) == "string" and (tonumber(row.qty) or 0) > 0
             and (type(row.localKey) == "string" or type(row.taskUid) == "string")
-        if usable and ask(self, "LogisticsIgnored", row.itemKey) then usable = false end
-        if usable and row.origin ~= "local" and ask(self, "LogisticsTicked", row.key, sequence) then
+        -- A skip is about task list rows: a rule the player wrote still moves its item.
+        if usable and row.origin ~= "local" and (ask(self, "LogisticsIgnored", row.itemKey)
+            or ask(self, "LogisticsTaskSkipped", row.key, sequence)
+            or ask(self, "LogisticsTicked", row.key, sequence)) then
             usable = false
         end
         local qty, stacks = nil, row.stacks or 1
@@ -2010,6 +2022,13 @@ function BBB.WarehouseRunPress(owner, bar, opts)
                 return
             end
             if because == nil then
+                -- Moves switched off for this addon release are not "nothing" either:
+                -- the bar says the switch, in the rows' own blocked register.
+                local off = ask(owner, "ActionFamilyReleaseOffText", "move")
+                if type(off) == "string" then
+                    bar:SetState("blocked", { becauseResolver = function() return off end })
+                    return
+                end
                 -- Moves waiting on a shut bank are not "nothing".
                 if waitsOnBank() then
                     if type(paintOpts) == "table" and paintOpts.bannerSaysBank then

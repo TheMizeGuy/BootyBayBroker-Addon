@@ -84,7 +84,8 @@ end
 -- ── Snapshot listeners: the lanes that act when the scan-fresh snapshot moves ──
 --
 -- Lanes that need the envelope (the peer share, the screen export) get (key, envelope)
--- on install and (nil) on withdrawal, each pcall'd, after Bags.lua's OnScanSnapshotChanged.
+-- on install and (nil) on withdrawal, each pcall'd, after Bags.lua's OnScanSnapshotChanged;
+-- then the open section repaints, as Bridge.lua's NotifyPriceSourcesChanged does.
 local snapshotListeners = {}
 function BBB:RegisterScanSnapshotListener(fn)
     if type(fn) ~= "function" then return false end
@@ -94,6 +95,10 @@ end
 local function notifyScanSnapshotChanged(key, envelope)
     if BBB.OnScanSnapshotChanged then pcall(BBB.OnScanSnapshotChanged, BBB) end
     for i = 1, #snapshotListeners do pcall(snapshotListeners[i], key, envelope) end
+    local shell = BBB.UI
+    if type(shell) == "table" and type(shell.RepaintOpenSection) == "function" then
+        pcall(shell.RepaintOpenSection)
+    end
 end
 
 -- Forget the key and pool memos, which read the Forever ruleset (Core's

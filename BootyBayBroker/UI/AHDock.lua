@@ -354,7 +354,7 @@ local SCAN_TEXT = {
     end,
     -- The press beside that sentence, and its hover: `BBB:RequestSync`, the legacy
     -- panel's own Sync now, which reloads the interface from the player's own click.
-    save = function() return label("UI_DOCK_SCAN_SAVE", "Save now") end,
+    save = function() return label("UI_DOCK_SCAN_SAVE", "Reload to save") end,
     saveTip = function()
         return label("UI_DOCK_SCAN_SAVE_TIP",
             "Reloads your interface to save this scan now.")
@@ -389,6 +389,17 @@ local SCAN_TEXT = {
         return label("UI_DOCK_SCAN_WAIT_REASON",
             "The auction house allows one whole-market scan every 15 minutes.")
     end,
+    -- The shut lane's two sentences a Reload fixes, by `scanLaneShut`'s rung.
+    setup = function()
+        return label("UI_DOCK_SCAN_POLICY_UNWRITTEN",
+            "The desktop app has not set up this install yet. Open it, let it sync, then"
+                .. " press Reload.")
+    end,
+    off = function()
+        return label("UI_DOCK_SCAN_SHARING_OFF",
+            "Scanning is paused. Open the BootyBayBroker desktop app, follow its prompts,"
+                .. " then press Reload.")
+    end,
 }
 
 local SCAN_PAIR = {
@@ -397,7 +408,8 @@ local SCAN_PAIR = {
         .. " at once. Leave the window open until it finishes." },
     waitReason = { "UI_DOCK_SCAN_WAIT_REASON",
         "The auction house allows one whole-market scan every 15 minutes." },
-    save = { "UI_DOCK_SCAN_SAVE", "Save now" },
+    save = { "UI_DOCK_SCAN_SAVE", "Reload to save" },
+    reload = { "UI_STATE_RELOAD", "Reload" },
     saveTip = { "UI_DOCK_SCAN_SAVE_TIP", "Reloads your interface to save this scan now." },
 }
 
@@ -442,15 +454,17 @@ local function scanLaneShut()
         -- Which closed state, as Core's `ScanStatusText` asks it: an AppData.lua with no
         -- policy closes the lane while the app is signed in, so "sign in" would be wrong
         -- advice. Only a helper-written install reaches it (standalone is open above).
+        -- The dock's own words, which name the Reload press beside them; /bbb status
+        -- keeps the chat sentences with their file name and slash command.
         if ask("CollectionPolicyUnwritten") == true then
-            return "STATUS_POLICY_UNWRITTEN",
-                "The desktop app has not written its settings to this install yet (an addon manager"
-                    .. " may have replaced AppData.lua); /reload after the desktop app's next sync",
+            return "UI_DOCK_SCAN_POLICY_UNWRITTEN",
+                "The desktop app has not set up this install yet. Open it, let it sync, then"
+                    .. " press Reload.",
                 "setup"
         end
-        return "STATUS_SCAN_SHARING_OFF",
-            "Auction scans are not collected; open the BootyBayBroker"
-                .. " desktop app and follow its prompts, then /reload",
+        return "UI_DOCK_SCAN_SHARING_OFF",
+            "Scanning is paused. Open the BootyBayBroker desktop app, follow its prompts,"
+                .. " then press Reload.",
             "off"
     end
     return nil
@@ -560,7 +574,9 @@ local function scanVerdict()
     local shutKey, shutFallback, shutRung = scanLaneShut()
     if shutKey then
         local tone = shutRung == "unavailable" and "muted" or "warn"
-        return label(shutKey, shutFallback), tone, SCAN_STATE[shutRung] or SCAN_STATE.off
+        local said = SCAN_TEXT[shutRung]
+        return said and said() or label(shutKey, shutFallback), tone,
+            SCAN_STATE[shutRung] or SCAN_STATE.off
     end
     local live = ask("ReplicateScanState")
     if type(live) == "table" then
@@ -614,7 +630,7 @@ local function scanVerdict()
             "warn", SCAN_STATE.partial
     elseif reason == "replicate-row-cap" then
         -- A different partial: the client answered every listing and the addon's own
-        -- export ceiling refused the rest (40,000 rows off Forever, 120,000 on it). Said
+        -- export ceiling refused the rest (40,000 rows off Forever, 200,000 on it). Said
         -- plainly under the "incomplete" title, never read as a whole scan.
         return label("UI_DOCK_SCAN_CAPPED",
             "Stopped at this addon's listing limit. The auction house holds more than"
@@ -733,10 +749,9 @@ local function stackScan(container, place)
                 call(cell, "ClearAllPoints")
                 if row.foot then
                     call(cell, "SetPoint", "TOPRIGHT", container, "TOPRIGHT", 0, -y)
-                    local save = container.scanSave
-                    if save ~= nil then
-                        call(save, "ClearAllPoints")
-                        call(save, "SetPoint", "TOPRIGHT", cell, "TOPLEFT",
+                    for _, press in ipairs({ container.scanSave, container.scanReload }) do
+                        call(press, "ClearAllPoints")
+                        call(press, "SetPoint", "TOPRIGHT", cell, "TOPLEFT",
                             -themeSpace("sm", 4), 0)
                     end
                 else
@@ -815,7 +830,7 @@ local function paintScan(view)
     -- a shut lane, then a visit already in flight, then a neutral house, then the
     -- allowance window. Each later reading is only asked where every earlier one let a
     -- scan through, so the button and the lines cannot answer two different gates.
-    local shutKey, shutFallback = scanLaneShut()
+    local shutKey, shutFallback, shutRung = scanLaneShut()
     local liveState = shutKey == nil and ask("ReplicateScanState") or nil
     local live = type(liveState) == "table"
     local neutral = shutKey == nil and not live and neutralHouse()
@@ -859,6 +874,19 @@ local function paintScan(view)
             end
         end
         call(view.save, captured and "Show" or "Hide")
+    end
+    -- THE RELOAD PRESS the shut lane's sentence names, where the desktop app is the fix
+    -- and a reload then reads what it wrote; greyed in a fight as Save now is.
+    if view.reload ~= nil then
+        local reloadable = shutRung == "setup" or shutRung == "off"
+        if type(view.reload.Refresh) == "function" then pcall(view.reload.Refresh, view.reload) end
+        if reloadable and inCombat() then
+            pcall(view.reload.SetReason, view.reload, "AH_TAB_SYNC_TIP_COMBAT",
+                "Not while you're in combat. Try again after the fight.")
+        else
+            pcall(view.reload.SetReason, view.reload, nil)
+        end
+        call(view.reload, reloadable and "Show" or "Hide")
     end
     local button = view.button
     if type(button) == "table" and type(button.Refresh) == "function" then
@@ -1122,6 +1150,22 @@ local SCAN_SURFACE = {
         })
         if view.save then call(view.save, "Hide") end
 
+        -- RELOAD, beside a shut lane whose sentence names it: the same reload, from the
+        -- player's own click, refused in a fight.
+        view.reload = UI.Button(container, {
+            kind = "secondary", fit = true,
+            key = SCAN_PAIR.reload[1], fallback = SCAN_PAIR.reload[2],
+            point = anchorTop,
+            onClick = function()
+                if inCombat() then
+                    pcall(repaintScan, view)
+                    return
+                end
+                if type(BBB.RequestSync) == "function" then pcall(BBB.RequestSync, BBB) end
+            end,
+        })
+        if view.reload then call(view.reload, "Hide") end
+
         -- The handles go on the CONTAINER too: every price fence is a frame walk over
         -- non-underscore handles, and a button's caption is its own text, so a button
         -- reachable only through this file's table would be text no fence sees.
@@ -1135,6 +1179,7 @@ local SCAN_SURFACE = {
         container.scanHint = view.hint
         container.scanNow = view.button
         container.scanSave = view.save
+        container.scanReload = view.reload
 
         scanViews[#scanViews + 1] = view
         installScanHook()

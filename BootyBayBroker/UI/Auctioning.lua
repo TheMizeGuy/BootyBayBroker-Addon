@@ -138,7 +138,7 @@ end
 
 -- Pane 1's fold press: it unfolds the player's own listings over a bag row being
 -- edited in the dock's column, and folds them again (relayout).
-function TEXT.myShow() return label("AUC_MY_SHOW", "Show") end
+function TEXT.myShow() return label("AUC_MY_SHOW", "Show listings") end
 function TEXT.myHide() return label("AUC_MY_HIDE", "Hide") end
 
 function TEXT.nothingPosted()
@@ -281,6 +281,8 @@ local OWN_STATUS_BADGE = {
     undercut = { "warn", function() return label("AUC_OWNED_UNDERCUT", "Undercut") end },
     lowest = { "ok", function() return label("AUC_OWNED_LOWEST", "Lowest") end },
     expiring = { "warn", function() return label("AUC_OWNED_EXPIRING", "Expiring") end },
+    -- The cancel scan's own word and tone for the same reading (UI/CancelScan.lua).
+    near = { "muted", function() return label("AUC_VERDICT_CLOSE", "Near lowest") end },
     unknown = { "muted", function() return label("AUC_OWNED_UNKNOWN", "Unchecked") end },
     sold = { "ok", function() return label("AUC_OWNED_SOLD", "Sold") end },
 }
@@ -407,7 +409,16 @@ local CAPTION = {
 
 -- The counters. ICU-style format keys, never concatenated: a translator needs the
 -- whole sentence to reorder it.
-local function postedText(posted, undercut)
+-- An undercut count is only ever a count of listings a check has read: with none read
+-- the head says how many are unchecked instead, and beside it while some still are.
+local function postedText(posted, undercut, unchecked)
+    if unchecked > 0 and unchecked >= posted then
+        return BBB.FormatLabel("AUC_STATUS_POSTED_UNCHECKED", "%d posted · %d unchecked",
+            posted, unchecked)
+    elseif unchecked > 0 then
+        return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT_UNCHECKED",
+            "%d posted · %d undercut · %d unchecked", posted, undercut, unchecked)
+    end
     return BBB.FormatLabel("AUC_STATUS_POSTED_UNDERCUT", "%d posted · %d undercut",
         posted, undercut)
 end
@@ -748,15 +759,17 @@ local function scanVerdicts()
     return out
 end
 
---- The status word one of the player's own listings carries: `undercut` and `lowest`
---- from the current cancel-scan run alone, `expiring` from the listing's own time-left
---- band, `unknown` for one nothing evaluated. A `propose` reads "undercut" only under
---- the `undercut` rule; under `expiring` it reads "expiring", and under `below_min` or
---- `all` the listing keeps its own time-left word.
+--- The status word one of the player's own listings carries, and whether a check this
+--- visit compared it with the market (the head's unchecked count). `undercut`, `lowest`
+--- and `near` come from the current cancel-scan run's `undercut` rule alone, the one rule
+--- that reads the market; `expiring` from the `expiring` rule's proposal or the
+--- listing's own time-left band; `unknown` for one nothing compared. A listing only
+--- `all`, `below_min` or `expiring` read keeps its own time-left word and is unchecked:
+--- those rules never look at the market, so they say nothing about an undercut.
 local function ownStatus(row, verdicts)
     -- A sale the client has not mailed yet: money on its way, never a listing to
     -- check, undercut or let expire.
-    if tonumber(row.saleStatus) == 1 then return "sold" end
+    if tonumber(row.saleStatus) == 1 then return "sold", true end
     local scanned = verdicts[row.index]
     -- The verdict is joined by what the listing IS: the one at this index while it is
     -- still that listing, else the one reached for a listing alike in all four figures
@@ -768,13 +781,17 @@ local function ownStatus(row, verdicts)
             tostring(row.unitCopper), tostring(row.timeLeftBand) }, ":")] or nil
     end
     local verdict = scanned and scanned.verdict or nil
+    -- `top_listed` and `within_threshold` are the `undercut` rule's alone.
+    local checked = verdict == "top_listed" or verdict == "within_threshold"
+        or (verdict == "propose" and scanned.ruleKind == "undercut")
     if verdict == "propose" then
-        if scanned.ruleKind == "undercut" then return "undercut" end
-        if scanned.ruleKind == "expiring" then return "expiring" end
+        if scanned.ruleKind == "undercut" then return "undercut", true end
+        if scanned.ruleKind == "expiring" then return "expiring", false end
     end
-    if verdict == "top_listed" then return "lowest" end
-    if (tonumber(row.timeLeftBand) or 99) <= 1 then return "expiring" end
-    return "unknown"
+    if verdict == "top_listed" then return "lowest", true end
+    if (tonumber(row.timeLeftBand) or 99) <= 1 then return "expiring", checked end
+    if verdict == "within_threshold" then return "near", true end
+    return "unknown", false
 end
 
 -- The player's own listings, as a table of fresh row models over the live owned
@@ -785,6 +802,7 @@ function BBB:MyAuctionRowModels()
     local verdicts = scanVerdicts()
     local out = {}
     for index, row in ipairs(snapshot.rows) do
+        local status, checked = ownStatus(row, verdicts)
         out[index] = {
             index = row.index,
             itemId = row.itemId,
@@ -793,7 +811,10 @@ function BBB:MyAuctionRowModels()
             -- The player's own per-unit price. Their own money, which CONTEXT §2
             -- item 4 carves out by name — and the one money figure pane 1 renders.
             ownUnitCopper = row.unitCopper,
-            status = ownStatus(row, verdicts),
+            status = status,
+            -- Whether a check this visit compared the listing with the market (the
+            -- head's unchecked count).
+            checked = checked == true,
         }
     end
     return out
@@ -1720,12 +1741,17 @@ function queueProvider:figures(model)
         return nil, nil
     end
     local live = type(model.live) == "table" and model.live or nil
+    local unit, total
     if live ~= nil and live.unitCopper ~= nil then
-        return live.unitCopper, live.totalCopper
+        unit, total = live.unitCopper, live.totalCopper
+    elseif type(model.estimate) == "table" then
+        unit, total = model.estimate.unitCopper, model.estimate.totalCopper
     end
-    local estimate = type(model.estimate) == "table" and model.estimate or nil
-    if estimate ~= nil then return estimate.unitCopper, estimate.totalCopper end
-    return nil, nil
+    -- The Total column stands beside the row's Qty ("20 (x2)"): it is every unit that
+    -- quantity lists at the unit, where the lane's total is one press's (the bar's).
+    local units = (tonumber(model.stackSize) or 0) * (tonumber(model.numStacks) or 1)
+    if unit ~= nil and units > 0 then total = unit * units end
+    return unit, total
 end
 
 -- The sentence a row's state stands for: the ROW's own `state` and `reason`, never the
@@ -1824,8 +1850,12 @@ local function sublineParts(lead, model, stackSize, numStacks, hours, have)
     elseif stackSize > 0 then
         shape = BBB.FormatLabel("AUC_SUB_STACKS_ONE", "stack of %d", stackSize)
     end
+    -- A task row's share of the bags, beside the bag row that holds the rest: "in bags"
+    -- on both read as two counts of one bag.
     local parts = { lead,
-        have ~= nil and BBB.FormatLabel("AUC_SUB_HAVE", "%d in bags", have) or nil,
+        have ~= nil and (model.source == "plan"
+            and BBB.FormatLabel("AUC_SUB_HAVE_TASK", "%d for this task", have)
+            or BBB.FormatLabel("AUC_SUB_HAVE", "%d in bags", have)) or nil,
         shape,
         hours ~= nil and surface.listingHours(hours) or nil }
     local function upTo(last)
@@ -2070,7 +2100,7 @@ local function buildMyPane(view, host)
     -- The fold press, at the head's right, shown only where the pane folds (relayout).
     pane.toggle = UI.Button(pane, {
         kind = "ghost", width = 80, height = themeRow("header", 22),
-        key = "AUC_MY_SHOW", fallback = "Show",
+        key = "AUC_MY_SHOW", fallback = "Show listings",
         point = { "RIGHT", pane, "TOPRIGHT", 0, -rowHeight / 2 },
         onClick = function() BBB:AuctioningToggleMyAuctions() end,
     })
@@ -3149,6 +3179,11 @@ local function postOutcome(pressRef)
         local bar = barOf(press)
         if warning ~= nil and bar ~= nil then
             pcall(bar.SetState, bar, "guided", { becauseResolver = warningLine(warning) })
+        elseif result == "failed" and code == "throttled" and bar ~= nil then
+            -- A house still busy with a listing is a wait, never a stand-down.
+            pcall(bar.SetState, bar, "pending", { becauseResolver = function()
+                return ask("AHPostRowText", "throttled")
+            end })
         end
         scheduleRefresh()
     end
@@ -3411,7 +3446,7 @@ local function paintMyToggle(pane, foldable, folded)
         return
     end
     if folded then
-        call(toggle, "SetKey", "AUC_MY_SHOW", "Show")
+        call(toggle, "SetKey", "AUC_MY_SHOW", "Show listings")
     else
         call(toggle, "SetKey", "AUC_MY_HIDE", "Hide")
     end
@@ -3799,12 +3834,15 @@ local function paintMyPane(view)
     call(pane.list, "Show")
     -- What is posted is what is still listed: a sold row is in the list until its
     -- money is mailed, and counting it said "2 posted" over one listing.
-    local undercut, posted = 0, 0
+    local undercut, posted, unchecked = 0, 0, 0
     for _, model in ipairs(rows) do
         if model.status == "undercut" then undercut = undercut + 1 end
-        if model.status ~= "sold" then posted = posted + 1 end
+        if model.status ~= "sold" then
+            posted = posted + 1
+            if not model.checked then unchecked = unchecked + 1 end
+        end
     end
-    setResolver(pane.counts, function() return postedText(posted, undercut) end)
+    setResolver(pane.counts, function() return postedText(posted, undercut, unchecked) end)
     return true
 end
 

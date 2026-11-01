@@ -24,16 +24,17 @@ local floor = math.floor
 -- and past it the file fails to compile and AceDB resets every export. A flat row spends
 -- a slot per distinct number, a packed chunk one slot, so StoreExport writes packed
 -- whenever the helper reads it (docs/addon-design.md decision 19). Per-sweep caps: 40,000
--- rows on the loading clients, 120,000 on Forever; the aggregate is four packed sweeps
--- there and three on Forever (the desktop reads the file under one 64 MiB parse budget).
+-- rows on the loading clients, and on Forever the protocol's per-scan maximum
+-- (`Scan.auctions`), never more; the aggregate is four packed sweeps there and two on
+-- Forever (the desktop reads the file under one 64 MiB parse budget).
 -- defaultScanMaxRows() answers the per-sweep cap, defaultScanMaxRows(true) the aggregate.
 local defaultScanMaxRows
 do
     local SCAN_LOADING_MAX_ROWS = 40000
-    local SCAN_FOREVER_MAX_ROWS = 120000
+    local SCAN_FOREVER_MAX_ROWS = 200000
     -- Whole packed sweeps the aggregate holds by default.
     local SCAN_LOADING_AGGREGATE_SWEEPS = 4
-    local SCAN_FOREVER_AGGREGATE_SWEEPS = 3
+    local SCAN_FOREVER_AGGREGATE_SWEEPS = 2
     defaultScanMaxRows = function(aggregate)
         local forever = BBB:GetGameVersion() == "forever"
         local rows = forever and SCAN_FOREVER_MAX_ROWS or SCAN_LOADING_MAX_ROWS
@@ -547,8 +548,9 @@ function BBB:GetLastScanOutcome()
         parked    = lastOutcome.parked,     -- saveResumePoint actually WROTE a cursor
         stored    = lastOutcome.stored,     -- StoreExport's first return
         -- WHY this sweep ended badly: StoreExport's refusal enum verbatim
-        -- ("kept-better", "no-clock", "identity", "ruleset") or "sweep-failed" from a
-        -- swallowed error. A reader that matches must let an unknown value fall through.
+        -- ("kept-better", "no-clock", "identity", "ruleset"), "sweep-failed" from a
+        -- swallowed error, or "no-whole-item" (settleEmpty). A reader that matches must
+        -- let an unknown value fall through.
         reason    = lastOutcome.reason,
         rows      = lastOutcome.rows,
         -- Rows read in this visit; `rows` is the export carried, which a resume begins
@@ -853,7 +855,9 @@ function BBB:StoreExport(rows, region, stats)
     -- Only fragments are held back: a sweep that walked the listing always replaces. A
     -- caller that declares neither signal is treated as cut short.
     local complete = stats and stats.complete or false
-    -- `complete` implies the walk (the getAll lane declares no `walked`).
+    -- `complete` implies the walk (the legacy getAll lane declares no `walked`). The
+    -- replicate lane declares it for a WoW Forever export of whole items chosen from
+    -- every listing, whose size moves with the items that fit, never a Classic prefix.
     local walked = complete or (stats and stats.walked or false)
     -- A taken frame (inferred, and standing on a mass-posted realm) gets a shorter window;
     -- an unreadable tunable must not switch the guard off.
@@ -1013,6 +1017,14 @@ BBB.ScanRecords.maxRows = scanMaxRows
 -- Whether this session writes the export packed (StoreExport's gate).
 BBB.ScanRecords.packing = exportPackingOpen
 
+-- Whether this edition's companion sweep is its price feed: WoW Forever, where the site
+-- publishes a large incomplete sweep item by item. Elsewhere a sweep is a quarantined
+-- observation. An unreadable version is not Forever.
+function BBB.ScanRecords.sweepIsFeed()
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    return ok and version == "forever"
+end
+
 -- A packer for one visit's rows, or nil when the gate is closed; `store` takes its chunks
 -- and digest instead of packing the market again.
 function BBB.ScanRecords.newPacker()
@@ -1058,12 +1070,14 @@ function BBB.ScanRecords.store(rows, opts)
 end
 
 -- The verdict for a visit that ended with no rows (recordEmptyOutcome's replicate twin).
--- `reason` is a refusal before the store, e.g. "ruleset".
-function BBB.ScanRecords.settleEmpty(manual, reason)
+-- `reason` is a refusal before the store ("ruleset") or "no-whole-item" (rows were read
+-- and no item could be kept whole); `seen` the listings the visit read, which tells a
+-- read that kept nothing apart from one that read nothing.
+function BBB.ScanRecords.settleEmpty(manual, reason, seen)
     lastOutcome = {
         complete = false, resumable = false, parked = false,
-        stored = false, reason = reason, rows = 0, banked = 0, seen = 0, pages = 0,
-        manual = manual and true or false,
+        stored = false, reason = reason, rows = 0, banked = 0, seen = tonumber(seen) or 0,
+        pages = 0, manual = manual and true or false,
     }
     notifyScanState()
 end

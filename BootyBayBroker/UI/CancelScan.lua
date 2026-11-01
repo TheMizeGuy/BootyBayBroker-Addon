@@ -248,7 +248,7 @@ local COLUMN_TEXT = {
 }
 
 -- The verdict column's words, each { tone, word }: the lane's verdict as one short word
--- under its glyph (its whole sentence is a clause a narrow cell would cut). The two
+-- under its glyph (its whole sentence is a clause a narrow cell would cut). The three
 -- verdicts pane 1 of the auctioning section shows use the same keys. Short on purpose:
 -- the column is as wide as its widest word.
 local VERDICT_BADGE = {
@@ -496,6 +496,8 @@ local stallBooked = nil
 -- THE VISIT, LATCHED HERE, for the reason UI/Auctioning.lua gives: neither published
 -- predicate is right on every client, so this file takes both edges on its own frame.
 local visitOpen = false
+-- A fight, from PLAYER_REGEN_DISABLED, which fires before the lockdown answers true.
+local fighting = false
 
 -- The item ids the list shows right now, refilled in place.
 local displayedItems = {}
@@ -896,6 +898,15 @@ function provider:bind(row, index)
         local badge = VERDICT_BADGE[token] or VERDICT_BADGE.unavailable
         cells.verdict:SetState(badge[1], badge[2])
     end
+end
+
+-- A proposal past the two listings the lane licenses reads its verdict with no lowest
+-- beside it: its hover says how to read that figure.
+function provider:hoverLines(_, index, write)
+    local model = self.rows[index]
+    if type(model) ~= "table" or model.lowestCopper ~= nil then return end
+    if model.verdict ~= "propose" or model.moved then return end
+    write:Text(label("AUC_CANCEL_PICK_FOR_LOWEST", "Pick this listing to read its lowest price."))
 end
 
 local function refill()
@@ -1474,6 +1485,17 @@ local function buildView(container, host)
     if head ~= nil then
         view.headTitleFn = function() return view.headText.title or "" end
         view.headMetaFn = function() return view.headText.meta or "" end
+        -- The counts' hover, over the line that carries them: what "searches left"
+        -- counts. A frame of its own, since a text region takes no pointer.
+        view.metaHover = UI.Frame(head, {})
+        if view.metaHover ~= nil then
+            call(view.metaHover, "EnableMouse", true)
+            UI.AttachTooltip(view.metaHover, { bodyFn = function()
+                return label("AUC_CANCEL_BUDGET_TIP",
+                    "The addon looks up at most this many items on each visit to the auction house. Reopening the auction house starts a new count.")
+            end })
+            call(view.metaHover, "Hide")
+        end
     end
 
     -- The section is one PANE: its list, reached from the container through the one
@@ -1487,6 +1509,7 @@ local function buildView(container, host)
     -- be recorded under whichever it met first.
     pane.title = head and head.title or nil
     pane.progress = head and head.meta or nil
+    pane.countsHover = view.metaHover
 
     -- An EMPTY model is the stated choice the list's contract asks for: the section's
     -- own state view stands in for the rows (`pane.state`), with the states' own
@@ -1725,6 +1748,20 @@ local function paintHead(view, title, meta)
     -- The handle the harness reads the progress from follows the line that carries it.
     if type(view.pane) == "table" then
         view.pane.progress = under and head.hint or head.meta
+    end
+    -- The counts' hover follows them, while they say how many searches are left.
+    local hover = view.metaHover
+    if hover ~= nil then
+        local _, _, remaining = ask("WorkflowSearchBudget")
+        local line = under and head.hint or head.meta
+        call(hover, "ClearAllPoints")
+        if type(remaining) == "number" and meta ~= "" and line ~= nil then
+            call(hover, "SetPoint", "TOPLEFT", line, "TOPLEFT", 0, 0)
+            call(hover, "SetPoint", "BOTTOMRIGHT", line, "BOTTOMRIGHT", 0, 0)
+            call(hover, "Show")
+        else
+            call(hover, "Hide")
+        end
     end
     return true
 end
@@ -2376,6 +2413,18 @@ local function paintView(view)
     if now ~= "review" and bar.diffPanel ~= nil and bar.diffPanel:Diff() ~= nil then
         bar:ClearDiff()
     end
+    -- A guided bar in a fight says the fight, and its try press steps off: no press of
+    -- ours, nor the one that would make one, belongs to a fight.
+    if primary == press and call(press, "Mechanism") == "player-executes" then
+        if fighting or BBB.ActionKit.inCombat("open") then
+            call(press.tryMechanism, "Hide")
+            bar:SetState("combat", {})
+        else
+            call(press.tryMechanism, "Show")
+            -- The guided row says its instruction again once the fight is over.
+            if call(bar, "State") == "combat" then call(press, "RenderGuided") end
+        end
+    end
 
     -- The head and the detail measure against the width the stack lays them out at, so
     -- they are fitted after a first reflow and the stack re-flows if either moved.
@@ -2567,7 +2616,8 @@ end
 -- because the observation window closes on it; every one repaints on the NEXT frame. Two
 -- sets, as UI/Auctioning.lua: the visit's edges from load, the rest only while a visit is
 -- open and a mount exists.
-local LIFECYCLE_EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED" }
+local LIFECYCLE_EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED",
+    "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }
 local DATA_EVENTS = {
     "AUCTION_OWNED_LIST_UPDATE", "OWNED_AUCTIONS_UPDATED",
     "GET_ITEM_INFO_RECEIVED",
@@ -2625,6 +2675,10 @@ local function ensureListener()
         elseif event == "GET_ITEM_INFO_RECEIVED" then
             local id = tonumber(first)
             if id == nil or not displayedItems[id] then return end
+        elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+            -- The fight's own edge, ahead of the lockdown: the guided bar says it.
+            fighting = event == "PLAYER_REGEN_DISABLED"
+            if not visitOpen then return end
         end
         scheduleRefresh()
     end)

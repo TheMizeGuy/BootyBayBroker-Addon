@@ -175,11 +175,11 @@ local COLUMN_TEXT = {
     who = TEXT.colWhoText,
 }
 
--- The Gross head's hover: why a post's and a cancel's Gross reads low.
+-- The Gross head's hover: why a post's and a cancel's Gross is a dash.
 function TEXT.grossTipText()
     return label("UI_LEDGER_GROSS_TIP",
-        "The money a row moved. A post or a cancel shows its listing price in grey:"
-        .. " nobody paid it.")
+        "The money a row moved. A post or a cancel moved none, so its listing price is on"
+        .. " the row's hover.")
 end
 
 -- A row's own lines on its hover (the provider's `hoverLines`): what the auction house
@@ -190,6 +190,7 @@ function TEXT.hoverDepositText() return label("UI_LEDGER_HOVER_DEPOSIT", "Deposi
 function TEXT.hoverDepositBackText()
     return label("UI_LEDGER_HOVER_DEPOSIT_BACK", "Deposit returned")
 end
+function TEXT.hoverListedText() return label("UI_LEDGER_HOVER_LISTED", "Listed at") end
 
 -- THE COLUMNS. MONEY columns state no width, so they take UI.MoneyColumnWidth() (the
 -- measured worst case). DATE, TYPE, QTY and CHARACTER are re-measured by
@@ -284,9 +285,9 @@ function TEXT.filterTipText()
 end
 
 local ITEM_FIELD_TEXT = {
-    moved = function() return label("UI_LEDGER_ITEM_MOVED", "Units in and out") end,
-    grossIn = function() return label("UI_LEDGER_ITEM_GROSS_IN", "Gross in") end,
-    grossOut = function() return label("UI_LEDGER_ITEM_GROSS_OUT", "Gross out") end,
+    moved = function() return label("UI_LEDGER_ITEM_MOVED", "Bought and sold") end,
+    grossIn = function() return label("UI_LEDGER_ITEM_GROSS_IN", "Sales") end,
+    grossOut = function() return label("UI_LEDGER_ITEM_GROSS_OUT", "Purchases") end,
     net = function() return label("UI_LEDGER_ITEM_NET", "Net") end,
     average = function()
         return label("UI_LEDGER_ITEM_AVERAGE", "Your own average sale price")
@@ -296,7 +297,7 @@ local ITEM_FIELD_TEXT = {
 local ITEM_FIELD_ORDER = { "moved", "grossIn", "grossOut", "net", "average" }
 
 function TEXT.movedText(inQty, outQty)
-    return BBB.FormatLabel("UI_LEDGER_ITEM_MOVED_VALUE", "%d in, %d out", inQty, outQty)
+    return BBB.FormatLabel("UI_LEDGER_ITEM_MOVED_VALUE", "%d bought, %d sold", inQty, outQty)
 end
 
 function TEXT.noSalesText()
@@ -831,11 +832,14 @@ local function makeProvider()
             if cell ~= nil then
                 if key == "net" then
                     writeMoney(cell, record.signedNet, nil, true)
+                elseif record.listing and (key == "gross" or key == "unit") then
+                    -- A post or a cancel moved none of its listing price: a dash here,
+                    -- the price on the row's hover.
+                    writeText(cell, "—")
+                    tint(cell, "text.low")
                 elseif MONEY_COLUMNS[key] then
                     cell:SetCopper(record[key])
-                    if key == "gross" or key == "unit" then
-                        tint(cell, record.listing and "text.low" or "text.hi")
-                    end
+                    if key == "gross" or key == "unit" then tint(cell, "text.hi") end
                 elseif COLUMNS[c].cell == "num" then
                     cell:SetNumber(cache:Get(id, key))
                 else
@@ -852,6 +856,7 @@ local function makeProvider()
         local row = provider.rows[i]
         if key == "when" then return row.at end
         if key == "net" then return row.signedNet end
+        if row.listing and (key == "gross" or key == "unit") then return 0 end
         return row[key]
     end
 
@@ -934,8 +939,9 @@ local function makeProvider()
     -- THE ROW'S OWN LINES ON ITS HOVER (UI/List.lua `hoverLines`): what no column holds,
     -- or a column the width dropped held (a sale's cut and returned deposit, a post's
     -- deposit, a cancel's refund and fee), closed by the row's Net so the lines add up.
-    -- Never a post's or a cancel's listing figures (nobody paid them), never a figure the
-    -- client did not report. Built on the hover, never on a scroll.
+    -- A post's or a cancel's listing total only as the price it was listed at (nobody
+    -- paid it), never a figure the client did not report. Built on the hover, never on
+    -- a scroll.
     function provider:hoverLines(id, _, write)
         local record = self.rows[id]
         if record == nil then return end
@@ -957,7 +963,10 @@ local function makeProvider()
             return true
         end
         local gross, fee, said = record.gross or 0, record.fee or 0, false
-        if not record.listing then
+        if record.listing then
+            -- The asking total its Gross cell leaves out, said as an asking price.
+            if gross > 0 then money(TEXT.hoverListedText, gross) end
+        else
             if dropped("unit") then money(TEXT.colUnitText, record.unit) end
             if dropped("gross") and gross > 0 then money(TEXT.colGrossText, gross) end
         end
@@ -1320,7 +1329,13 @@ local function paintSummary()
                     clear(cell.sub)
                 end
             elseif type(copper) == "number" then
-                writeMoney(cell.value, copper, size, key == "net")
+                -- Fees net of refunds can come out ahead: that figure is money in, signed
+                -- as the Dashboard signs it, while a cost stays the bare figure.
+                if key == "fees" and copper < 0 then
+                    writeMoney(cell.value, -copper, size, true)
+                else
+                    writeMoney(cell.value, copper, size, key == "net")
+                end
                 local sub = SUB_TEXT[key]
                 if sub ~= nil then
                     put(cell.sub, "SetUntrusted", sub(counts[key] or 0))
@@ -3018,19 +3033,27 @@ entry.build = function(container, win)
     return buildSection(container, win)
 end
 
-local function pinState(variant)
+local function pinState(variant, model)
     local win = view.window
     if win == nil or type(win.SetSectionState) ~= "function" then return false end
-    local ok, pinned = pcall(win.SetSectionState, win, SECTION_ID, variant)
+    local ok, pinned = pcall(win.SetSectionState, win, SECTION_ID, variant, model)
     return ok and pinned or false
 end
 
+function TEXT.laneOffTitle()
+    return label("UI_LEDGER_LANE_OFF_TITLE", "Recording switched off")
+end
+
+-- The kill switch's own words: the shell's unsupported sentence says the feature is not
+-- on this version of WoW, which a remote switch on a client that has it is not.
+local LANE_OFF_MODEL = { titleResolver = TEXT.laneOffTitle, becauseResolver = TEXT.laneOffText }
+
 entry.activate = function()
     -- The lane's kill switch severs capture, storage and — because there is nothing
-    -- to read — the view. `unsupported` rather than `empty`: the feature is not in
+    -- to read — the view. `unsupported` rather than `empty`: the feature is off in
     -- this addon, which is a different sentence from "you have not traded yet".
     if not ledgerEnabled() then
-        pinState("unsupported")
+        pinState("unsupported", LANE_OFF_MODEL)
         return false
     end
     -- A client whose widget catalog refused to build the list. An empty pane here

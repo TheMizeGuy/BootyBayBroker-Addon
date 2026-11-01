@@ -699,7 +699,7 @@ end
 function BBB:ActionFamilyReleaseOffText(family, standalone)
     if not releaseOff(self, family) then return nil end
     local text = label("ACTION_REASON_RELEASE_OFF",
-        "this action is switched off for this addon release.")
+        "this is paused in this version of the addon; do it in the game's own window meanwhile.")
     local shell = BBB.UI
     if standalone and type(shell) == "table" and callable(shell.OpenOnCapital) then
         local ok, raised = pcall(shell.OpenOnCapital, text)

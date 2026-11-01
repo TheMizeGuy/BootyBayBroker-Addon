@@ -181,7 +181,7 @@ local TEXT = {
     -- The press on the same row: it puts that separate window back beside the house
     -- after the player dragged it somewhere else.
     dockReset = function()
-        return label("UI_SETTINGS_DOCK_RESET", "Reset window position")
+        return label("UI_SETTINGS_DOCK_RESET", "Put the auction house panel back")
     end,
     help = function() return label("UI_SETTINGS_HELP", "Help") end,
     diagnostics = function()
@@ -792,6 +792,14 @@ end
 
 local RELOAD_ACTION = { captionResolver = TEXT.reload, onClick = reloadFromClick }
 
+local function reloadNext()
+    return label("UI_STATE_ERROR_NEXT_STANDALONE", "Reload to read it again.")
+end
+
+-- The sections whose reads are all this install's own: a sync would bring them nothing,
+-- so their error state's next step is the reload alone, standalone or not.
+local LOCAL_READS = { dashboard = true, ledger = true, shopping = true, settings = true }
+
 -- `empty` HAS NO SHARED NEXT STEP: no menu sends the player to the site to build
 -- something; a section with an in-game next step passes its own.
 local STATE_TEXT = {
@@ -819,10 +827,7 @@ local STATE_TEXT = {
             local fn = BBB.IsStandalone
             if type(fn) == "function" then
                 local ok, standalone = pcall(fn, BBB)
-                if ok and standalone == true then
-                    return label("UI_STATE_ERROR_NEXT_STANDALONE",
-                        "Reload to read it again.")
-                end
+                if ok and standalone == true then return reloadNext() end
             end
             return label("UI_STATE_ERROR_NEXT", "Sync with the desktop app, then reload.")
         end,
@@ -1092,6 +1097,8 @@ function UI.StateModel(variant, sectionId)
         -- The nav row's own word for the feature, rather than a thirteenth key
         -- saying the same thing in a second place.
         model.titleResolver = NAV_BY_ID[sectionId].text
+    elseif variant == "error" and LOCAL_READS[sectionId] then
+        model.nextResolver = reloadNext
     end
     return model
 end
@@ -1543,6 +1550,13 @@ end
 function UI.RefreshSectionBadge(id)
     if window == nil then return nil end
     return refreshBadge(window, id)
+end
+
+-- Every section's badge, for a change that moves several at once: the task list expiring
+-- feeds the Tasks count and each family section's own.
+function UI.RefreshSectionBadges()
+    if window == nil then return false end
+    return window:RefreshBadges()
 end
 
 -- ── The chrome ──────────────────────────────────────────────────────────────

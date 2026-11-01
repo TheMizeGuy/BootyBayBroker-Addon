@@ -218,7 +218,7 @@ local REASON_TEXT = {
     end,
     money_unsupported = function()
         return label("MAIL_SEND_BLOCK_MONEY_UNSUPPORTED",
-            "the addon never sends gold or takes payment on delivery; send this one from the mailbox yourself")
+            "the addon does not attach gold or set a cash-on-delivery charge on mail it sends; send this one from the mailbox yourself")
     end,
     attachments_over_cap = function()
         return label("MAIL_SEND_BLOCK_ATTACHMENTS_OVER_CAP",
@@ -3382,12 +3382,17 @@ end
 
 --- Bind a confirm control to this lane's commit: the surface owns the button's look and
 --- arming, this file what its press does. `context.onResult`, when present, is handed
---- the press's answer, refusal and all.
+--- the press's answer, refusal and all. `context.held`, when it answers true, holds the
+--- click: it does nothing, so a press the player has not yet read pays no charge.
 function BBB:MailCollectBindCommit(button, context)
     ensureRegistered(self)
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
     if type(context) ~= "table" or type(context.prepared) ~= "table" then return false end
     button:SetScript("OnClick", function()
+        if callable(context.held) then
+            local ok, held = pcall(context.held)
+            if not ok or held ~= false and held ~= nil then return nil end
+        end
         local answer = BBB:MailCollectCommit(context.prepared)
         if callable(context.onResult) then pcall(context.onResult, answer) end
         return answer

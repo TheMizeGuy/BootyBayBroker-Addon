@@ -1123,8 +1123,8 @@ end
 -- ── The plan's own deadline ─────────────────────────────────────────────────
 --
 -- ONE timer at the resident plan's `expiresAt`, never a poll: it repaints a section on
--- screen, marks a hidden one dirty, and refreshes the nav badge. Armed wherever the rows
--- are read, once per plan.
+-- screen, marks a hidden one dirty, and refreshes every nav badge, since each family
+-- section counted the list's rows too. Armed wherever the rows are read, once per plan.
 local expiry = { armedFor = nil }
 
 local function armExpiry()
@@ -1149,11 +1149,11 @@ local function armExpiry()
         expiry.armedFor = nil
         if view.container ~= nil and call(view.container, "IsVisible") == true then
             BBB:TasksViewRefresh()
-            return
+        else
+            view.dirty = true
         end
-        view.dirty = true
-        if type(UI.RefreshSectionBadge) == "function" then
-            pcall(UI.RefreshSectionBadge, SECTION_ID)
+        if type(UI.RefreshSectionBadges) == "function" then
+            pcall(UI.RefreshSectionBadges)
         end
     end)
     if not ok then expiry.armedFor = nil end

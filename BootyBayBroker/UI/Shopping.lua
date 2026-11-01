@@ -126,6 +126,7 @@ local LAYOUT = {
     SECOND_LINE = 18,
     FOLDED_HEIGHT = 36,
     PRESS_HEIGHT = 24,
+    BAND_TITLE_HEIGHT = 16,
     BAND_HEAD_HEIGHT = 18,
     BAND_ROW_HEIGHT = 20,
     STATE_HEIGHT = 72,
@@ -219,7 +220,7 @@ local COLS, DIFF, ACK = {}, {}, {}
 
 -- "In the list", not "on the left": the compact mount stacks the list ABOVE the pane.
 function TEXT.pick()
-    return label("SHOP_PICK_A_TASK", "Pick a task in the list to buy it.")
+    return label("SHOP_PICK_A_TASK", "Pick an item in the list to buy it.")
 end
 
 -- The same, over the player's own list, whose rows are items rather than tasks.
@@ -370,7 +371,7 @@ function TEXT.copyNothing()
 end
 
 function TEXT.onList(name)
-    return BBB.FormatLabel("SHOP_LINE_ON_LIST", "On your list %s", name)
+    return BBB.FormatLabel("SHOP_LINE_ON_LIST", "On your list: %s", name)
 end
 
 -- The other lists the same item is on, on a line of their own under the list's name
@@ -549,9 +550,8 @@ COLS.status = {
     -- The row states a run does not write: the selected row's own, a skip, and a line
     -- bought in full.
     waiting = function() return label("SHOP_STATUS_WAITING", "Waiting") end,
-    selected = function() return label("SHOP_STATUS_SELECTED", "Selected") end,
     searched = function() return label("SHOP_STATUS_SEARCHED", "Searched") end,
-    unconfirmed = function() return label("SHOP_STATUS_UNCONFIRMED", "Unconfirmed") end,
+    unconfirmed = function() return label("SHOP_STATUS_UNCONFIRMED", "Not confirmed") end,
     skipped = function() return label("SHOP_STATUS_SKIPPED", "Skipped") end,
     bought = function() return label("SHOP_STATUS_BOUGHT", "Bought") end,
 }
@@ -569,9 +569,8 @@ COLS.badge = {
     partial_sample = { "info", "SHOP_STATUS_PARTIAL", "Partial" },
     blocked = { "warn", "SHOP_STATUS_BLOCKED", "Blocked" },
     needs_cap = { "warn", "SHOP_STATUS_NO_CAP", "No max price" },
-    selected = { "info", "SHOP_STATUS_SELECTED", "Selected" },
     searched = { "info", "SHOP_STATUS_SEARCHED", "Searched" },
-    unconfirmed = { "warn", "SHOP_STATUS_UNCONFIRMED", "Unconfirmed" },
+    unconfirmed = { "warn", "SHOP_STATUS_UNCONFIRMED", "Not confirmed" },
     skipped = { "muted", "SHOP_STATUS_SKIPPED", "Skipped" },
     bought = { "ok", "SHOP_STATUS_BOUGHT", "Bought" },
 }
@@ -913,8 +912,13 @@ local function itemIdFor(uid)
     end
     local action = BBB:ShoppingAction(uid)
     if type(action) ~= "table" then
-        memo.itemIds[uid] = { epoch = visitEpoch }
-        return nil
+        -- With the house shut the choke hands out no block, but the task's identity
+        -- half names its item all the same (WorkflowPlan.lua `WorkflowTaskIdentity`:
+        -- arms nothing, carries no money), so a synced row reads as the item an own
+        -- row reads as.
+        local itemId = itemIdOf(ask("WorkflowTaskIdentity", uid))
+        memo.itemIds[uid] = itemId or { epoch = visitEpoch }
+        return itemId
     end
     local itemId = itemIdOf(action)
     memo.itemIds[uid] = itemId or false
@@ -2702,7 +2706,7 @@ local LIST_COLUMNS = {
     { key = "cap", cell = "money", titleKey = "SHOP_COL_MAX_PRICE",
       titleFallback = "Max price", dropOrder = 1, sortable = false, justify = "RIGHT" },
     -- Set off from the right-justified figure before it: at the list's shared gap
-    -- alone "12 of 40" and "Selected" read as one phrase.
+    -- alone "12 of 40" and "Waiting" read as one phrase.
     { key = "status", cell = "badge", titleId = "STATUS", dropOrder = 3,
       width = UI.SHOPPING_LIST_STATUS_WIDTH, minWidth = UI.SHOPPING_LIST_STATUS_KEEP,
       maxWidth = UI.SHOPPING_LIST_STATUS_MAX_WIDTH,
@@ -2713,8 +2717,9 @@ local LIST_COLUMNS = {
 function TEXT.syncedMark() return label("SHOP_ROW_SYNCED", "Synced") end
 
 -- The closed status vocabulary the left list renders, and it carries NO money value
--- at any rung. The SELECTED task renders its own live render state; every other row
--- renders the run cache's own closed token. Answers the word's id (COLS.badge).
+-- at any rung. The SELECTED task renders its own live render state once searched or
+-- unconfirmed; before that, like every other row, the run cache's own closed token (the
+-- selection mark says it is selected). Answers the word's id (COLS.badge).
 local function statusToken(task)
     -- A row bought in full says so on every row, selected or not — a line of the
     -- player's own, or a synced task: nothing more will be searched or bought for it.
@@ -2726,7 +2731,6 @@ local function statusToken(task)
         local state = BBB:ShoppingRenderState()
         if state == "unconfirmed" then return "unconfirmed" end
         if state == "active" then return "searched" end
-        return "selected"
     end
     -- Buying switched off for this addon release: no row waits on anything it can do.
     if ask("ActionFamilyReleaseOff", "buy") == true then return "blocked" end
@@ -3619,8 +3623,10 @@ end
 
 local function setBandRows(detail, rows)
     detail._bandRows = rows
-    detail.bandFrame._shopHeight = rows > 0 and (LAYOUT.BAND_HEAD_HEIGHT + rows * LAYOUT.BAND_ROW_HEIGHT)
-        or 0
+    local title = (rows > 0 and own.bandTitle() ~= nil) and LAYOUT.BAND_TITLE_HEIGHT or 0
+    detail._bandTitleHeight = title
+    detail.bandFrame._shopHeight = rows > 0
+        and (title + LAYOUT.BAND_HEAD_HEIGHT + rows * LAYOUT.BAND_ROW_HEIGHT) or 0
 end
 
 -- A listing row's unit price, FLOORED, and stated: a stack's unit price is a
@@ -3906,9 +3912,13 @@ local function paintIdentity(detail, task, action, itemId)
     -- The list name is website-authored text off disk — or the player's own — so it
     -- takes the untrusted path, the boundary every file-borne string crosses before
     -- it reaches a FontString.
+    -- A synced task says it in the website's own words for it, which its row no longer
+    -- carries now that the row names the item.
     local listText
     if isLocal(task) then
         listText = TEXT.onList(task.listName)
+    elseif type(task.title) == "string" and task.title ~= "" then
+        listText = task.title
     elseif type(action) == "table" and type(action.listName) == "string" then
         listText = action.listName
     end
@@ -4016,6 +4026,19 @@ function own.bandEntries()
         or tonumber(quote.estimateCopper) or tonumber(quote.agreedCopper)
     if quantity == nil or quantity <= 0 or total == nil then return band end
     return { { count = quantity, buyoutCopper = total, commodity = true, purchase = true } }
+end
+
+-- The band's caption: what its rows are and when the house was read, the figures Buy
+-- next commits from. Nil over a standing purchase, which the quote line names.
+function own.bandTitle()
+    local first = own.bandEntries()[1]
+    if first == nil or first.purchase then return nil end
+    local at, now = snapshot and tonumber(snapshot.at), frameNow()
+    if at == nil or now == nil then return nil end
+    local age = BBB.AgeAgoText(math.max(0, now - at))
+    if type(age) ~= "string" then return nil end
+    return BBB.FormatLabel("SHOP_BAND_TITLE",
+        "Listings at or under your max price · read %s", age)
 end
 
 -- The bar's presses, swapped only when they change: `SetPrimary` re-attaches the
