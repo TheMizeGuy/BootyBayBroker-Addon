@@ -6,11 +6,68 @@ local _, BBB = ...
 
 BBB.GOLD_DEBOUNCE = BBB.GOLD_DEBOUNCE or 10 -- seconds
 
+-- ── The balance this client can vouch for ───────────────────────────────────
+--
+-- Shared by both halves below. A zero READING is not a zero BALANCE: at login GetMoney
+-- can answer 0 before the server delivers the balance (that 0 once overwrote a real
+-- one), and as the world is torn down it can answer 0 again with no money event. A
+-- character only reaches 0 through a money change, so a zero is a balance only where
+-- the latest PLAYER_MONEY itself read it. A reader running as the world is left that
+-- cannot vouch for its own read takes the last vouched one, with that read's stamp.
+
+-- Per character, claimed like the halves' own state: the last vouched reading, and
+-- `zero` for the latest PLAYER_MONEY having read 0.
+local held = { owner = nil, copper = nil, at = nil, zero = false }
+
+local function claimHeldFor(key)
+    if not key or key == held.owner then return end
+    held = { owner = key, copper = nil, at = nil, zero = false }
+end
+
+-- GetMoney in the wire's Copper shape, or nil. A failed read is NOT a zero balance, and
+-- NaN, infinities, fractions, negatives and values of 2^53 or more are refused too: the
+-- wire's Copper is a non-negative safe integer and the helper drops a record that breaks
+-- it. Carried copper only: warband bank gold is account-scoped and would inflate every
+-- alt by the same amount.
+local function readCopper()
+    local copper = tonumber(BBB.ClientCall(_G.GetMoney))
+    if not copper or copper ~= copper or copper < 0 or copper >= math.huge
+            or copper >= 2 ^ 53 or copper ~= math.floor(copper) then return nil end
+    return copper
+end
+
+-- The vouched balance and when it was read, or nil. `teardown` is a reader running as
+-- the world is left (the roll-up, the leaving sample, the logout flush).
+local function vouchedGold(teardown)
+    claimHeldFor(BBB:GetCharacterKey())
+    local copper = readCopper()
+    if copper ~= nil and (copper ~= 0 or held.zero) then
+        held.copper, held.at = copper, BBB:ServerNow()
+        return copper, held.at
+    end
+    if teardown then return held.copper, held.at end
+    return nil
+end
+
+-- Every gold event either half hears.
+local function noteGoldEvent(event)
+    claimHeldFor(BBB:GetCharacterKey())
+    if event == "PLAYER_MONEY" then
+        local copper = readCopper()
+        held.zero = copper == 0
+        if copper ~= nil then held.copper, held.at = copper, BBB:ServerNow() end
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        vouchedGold(false)
+    end
+end
+
+-- ── The consented roster row ────────────────────────────────────────────────
+
 -- Character-scoped RAM state, claimed per character like Inventory's: a `pending` flag
 -- surviving a character switch would no-op the next character's first PLAYER_MONEY and
 -- break the rule that the logout flush rescues only a pending capture.
 local function freshState(owner)
-    return { owner = owner, pending = false, moneyEventSeen = false }
+    return { owner = owner, pending = false }
 end
 
 local state = freshState(nil)
@@ -35,15 +92,13 @@ end
 -- Logout flush: rescue ONLY a pending capture; otherwise the stored gold is current.
 function BBB:FlushGoldOnLogout()
     claimStateFor(self:GetCharacterKey())
-    if state.pending then self:CaptureGold() end
+    if state.pending then self:CaptureGold(true) end
 end
 
 function BBB:OnGoldEvent(event)
     claimStateFor(self:GetCharacterKey())
-    -- PLAYER_MONEY is the server saying the money CHANGED, the one signal that makes a
-    -- later zero reading trustworthy; PLAYER_ENTERING_WORLD vouches for nothing. Recorded
-    -- before the debounce dedupe so a burst whose first event armed the timer still counts.
-    if event == "PLAYER_MONEY" then state.moneyEventSeen = true end
+    -- Before the debounce dedupe, so every event of a burst refreshes the held reading.
+    noteGoldEvent(event)
     if state.pending then return end
     state.pending = true
     -- Cleared on the table this timer was ARMED for: claimStateFor replaces `state`, and
@@ -65,22 +120,11 @@ function BBB:OnGoldEvent(event)
     end
 end
 
-function BBB:CaptureGold()
-    -- A failed read is NOT a zero balance: keep the last known good value. Refused before
-    -- the upsert, so an unreadable client does not re-date the record. The shape, not
-    -- just presence: NaN, infinities, fractions, negatives and values of 2^53 or more are
-    -- refused too, since the wire's Copper is a non-negative safe integer and the helper
-    -- drops a record that breaks it. Carried copper only: warband bank gold is
-    -- account-scoped and would inflate every alt by the same amount.
-    local copper = tonumber(BBB.ClientCall(_G.GetMoney))
-    if not copper or copper ~= copper or copper < 0 or copper >= math.huge
-            or copper >= 2 ^ 53 or copper ~= math.floor(copper) then return end
-    -- A zero READING is not a zero BALANCE until a PLAYER_MONEY this session has vouched
-    -- for it: at login GetMoney can answer 0 before the server delivers the balance, and
-    -- that 0 once overwrote a real balance. A character can only reach 0 through a money
-    -- change. Claimed first: a vouch belongs to the character it fired for.
-    claimStateFor(self:GetCharacterKey())
-    if copper == 0 and not state.moneyEventSeen then return end
+-- `teardown`: the logout flush, which files the balance read before the world was left.
+function BBB:CaptureGold(teardown)
+    -- Refused before the upsert, so an unreadable client does not re-date the record.
+    local copper, at = vouchedGold(teardown)
+    if copper == nil then return end
     -- Gold is the one field allowed under the local-only tier.
     local entry = self:EnsureCharacterEntry(true)
     if not entry then return end
@@ -88,7 +132,7 @@ function BBB:CaptureGold()
     -- When this balance was read: capturedAt is re-stamped by every lane. Crosses as
     -- `gold.observedAt` (protocol.rs GoldCapture), so changing its meaning is a wire
     -- change, service first. nil, not 0 or a stale stamp, on a clockless client.
-    entry.goldAt = self:ServerNow()
+    entry.goldAt = at
     -- The gold history's bucket, on one feature-detected line: this runs in a bare timer
     -- closure, where a raise would reach WoW's error handler. It passes the record's own
     -- stamp, so the graph and the roster cannot disagree about one reading.
@@ -102,28 +146,23 @@ end
 -- frame and debounce and writes ONLY the series; where both halves run they file the
 -- same bucket with the same closing balance. Same zero-trust gates as CaptureGold.
 
-local localState = { owner = nil, pending = false, vouched = false }
+local localState = { owner = nil, pending = false }
 
 local function claimLocalFor(key)
     if not key or key == localState.owner then return end
-    localState = { owner = key, pending = false, vouched = false }
+    localState = { owner = key, pending = false }
 end
 
--- The balance this client can vouch for now, or nil (unreadable, out of shape, or an
--- unvouched zero).
-function BBB:LocalGoldNow()
-    local copper = tonumber(BBB.ClientCall(_G.GetMoney))
-    if not copper or copper ~= copper or copper < 0 or copper >= math.huge
-            or copper >= 2 ^ 53 or copper ~= math.floor(copper) then return nil end
-    claimLocalFor(self:GetCharacterKey())
-    if copper == 0 and not localState.vouched then return nil end
-    return copper
+-- The balance this client can vouch for now and when it was read, or nil (unreadable,
+-- out of shape, or an unvouched zero). `teardown` as CaptureGold's.
+function BBB:LocalGoldNow(teardown)
+    return vouchedGold(teardown)
 end
 
 -- File one reading into this character's history, with the mailbox gold this client last
 -- read; a sum that misses mails is passed as truncated, so the cell flags it.
-function BBB:SampleLocalGold()
-    local copper = self:LocalGoldNow()
+function BBB:SampleLocalGold(teardown)
+    local copper, at = self:LocalGoldNow(teardown)
     if copper == nil then return nil end
     local mail, truncated = nil, nil
     if type(self.DashboardMailGold) == "function" then
@@ -131,7 +170,7 @@ function BBB:SampleLocalGold()
         if ok then mail, truncated = sum, partial end
     end
     local filed = nil
-    if self.RecordGoldSample then filed = self:RecordGoldSample(copper, self:ServerNow(), mail, truncated) end
+    if self.RecordGoldSample then filed = self:RecordGoldSample(copper, at, mail, truncated) end
     return filed
 end
 
@@ -149,15 +188,15 @@ end
 
 local function onLocalGoldEvent(event)
     claimLocalFor(BBB:GetCharacterKey())
-    -- The vouch is recorded either way: the Dashboard's live balance reads it.
-    if event == "PLAYER_MONEY" then localState.vouched = true end
+    -- Recorded either way: the Dashboard's live balance reads the same vouch.
+    noteGoldEvent(event)
     if event == "PLAYER_LEAVING_WORLD" then
         -- File a pending reading now: its timer never fires across the teardown. Ahead of
         -- the consented stand-down, because a reading armed while this half ran is still
         -- this half's to file even if consent opened since.
         if localState.pending then
             localState.pending = false
-            BBB:SampleLocalGold()
+            BBB:SampleLocalGold(true)
         end
         return
     end

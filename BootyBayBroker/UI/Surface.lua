@@ -106,25 +106,32 @@ local function byDisplayOrder(a, b)
 end
 
 -- Plan replacement, watched rather than heard: nothing publishes a "plan replaced"
--- edge. Each watch keeps its own last sighting of the resident plan's sequence and
--- answers whether the sequence moved since, with the sighting it replaced.
+-- edge. Each watch keeps its own last sighting of the resident plan and answers whether
+-- it moved since, with the sequence it replaced and whether the sequence itself moved.
+-- A sighting is the sequence, the plan's status AND its account generation: a plan that
+-- expires stays resident under its sequence while the choke answers no task of it, and
+-- another sign-in's list can land under the same sequence number.
 local function planWatch()
-    local seen = nil
+    local seenKey, seenSequence = nil, nil
     return function()
         local state = ask("WorkflowPlanState")
-        local sequence = type(state) == "table" and state.planSequence or nil
-        if sequence == seen then return false end
-        local previous = seen
-        seen = sequence
-        return true, previous
+        local sequence, status, generation = nil, nil, nil
+        if type(state) == "table" then
+            sequence, status, generation = state.planSequence, state.status, state.accountGeneration
+        end
+        local key = tostring(status) .. ":" .. tostring(sequence) .. ":" .. tostring(generation)
+        if key == seenKey then return false end
+        local previous = seenSequence
+        seenKey, seenSequence = key, sequence
+        return true, previous, sequence ~= previous
     end
 end
 
 -- One kind's plan tasks, memoized per PLAN rather than per call: `BBB:WorkflowTasks()`
 -- hands out a fresh deep copy per call, so the list is read once per plan and dropped
--- when the plan sequence moves. Answers the read (every task of the kind, then the
--- ones in scope in display order) and the note a surface takes of the sequence on
--- every refresh, true when it moved.
+-- when the plan moves (planWatch). Answers the read (every task of the kind, then the
+-- ones in scope in display order) and the note a surface takes of the plan on every
+-- refresh, true when it moved.
 local function planTasks(kind)
     local all, scoped = nil, nil
     local moved = planWatch()

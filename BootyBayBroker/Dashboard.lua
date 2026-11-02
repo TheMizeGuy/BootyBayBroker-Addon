@@ -767,19 +767,27 @@ end
 local LEDGER_CODE = { unreadable = "x", off = "o", unrecorded = "u" }
 local CODE_LEDGER = { x = "unreadable", o = "off", u = "unrecorded" }
 
--- This character's gold series on one scale, as absolute index -> value.
+-- This character's gold series on one scale, as absolute index -> value, and index ->
+-- true where the reading is the purse alone (GoldSeries' mail-unknown flag) and false
+-- where it counts the whole mailbox.
 local function ownSeries(key, scale)
     local series = answer("GoldSeries", key, scale)
     if type(series) ~= "table" or type(series.values) ~= "table" then return nil end
     local first = tonumber(series.firstBucket)
     if first == nil then return nil end
     local gap = gapValue()
-    local cells = {}
+    local bit = tonumber(BBB.GOLD_FLAG_MAIL_UNKNOWN) or 1
+    local flags = type(series.flags) == "table" and series.flags or {}
+    local cells, alone = {}, {}
     for i = 1, #series.values do
         local v = tonumber(series.values[i])
-        if v ~= nil and v ~= gap and v >= 0 then cells[first + i - 1] = v end
+        if v ~= nil and v ~= gap and v >= 0 then
+            cells[first + i - 1] = v
+            local flag = tonumber(flags[i]) or 0
+            alone[first + i - 1] = math.floor(flag / bit) % 2 == 1
+        end
     end
-    return cells
+    return cells, alone
 end
 
 -- The mailbox gold this character is known to hold: this file's own reading, else
@@ -808,6 +816,14 @@ function BBB:DashboardMailGold()
     return knownMailGold(key)
 end
 
+-- The mailbox gold a balance may count: only a whole read. Gold plus part of the mail
+-- is a wrong balance, which the gold history never files (GoldSeries.lua).
+local function countedMail(key)
+    local copper, partial = knownMailGold(key)
+    if partial then return nil end
+    return copper
+end
+
 local function packCells(cells, first, last)
     local out = {}
     for index = first, last do
@@ -818,7 +834,7 @@ local function packCells(cells, first, last)
             out[#out + 1] = (c.g and enc(c.g) or "") .. ","
                 .. ((c.s or 0) ~= 0 and enc(c.s) or "") .. ","
                 .. ((c.b or 0) ~= 0 and enc(c.b) or "") .. ","
-                .. ((c.f or 0) ~= 0 and enc(c.f) or "")
+                .. ((c.f or 0) ~= 0 and enc(c.f) or "") .. (c.m and ",1" or "")
         end
     end
     return table.concat(out, ";")
@@ -833,10 +849,11 @@ local function cellAt(cells, index)
     return c
 end
 
--- The live balance of the character playing, through Gold.lua's own vouched read.
-local function liveGold()
-    local copper = answer("LocalGoldNow")
-    return copperOf(copper)
+-- The live balance of the character playing and when it was read, through Gold.lua's
+-- own vouched read; `teardown` as Gold.lua's LocalGoldNow.
+local function liveGold(teardown)
+    local copper, at = answer("LocalGoldNow", teardown)
+    return copperOf(copper), stampOf(at)
 end
 
 local function textField(value)
@@ -845,8 +862,10 @@ local function textField(value)
 end
 
 -- One roll-up as its packed string: `r.hours` / `r.days` map a bucket index to
--- `{ g, s, b, f }` (close gold, sold, bought, fees) ending at `r.lastHour` / `r.lastDay`;
--- `r.rows` are ledger rows newest first. nil when the buckets alone overfill the cap.
+-- `{ g, s, b, f, m }` (close gold, sold, bought, fees, and `m` where that gold is the
+-- purse alone) ending at `r.lastHour` / `r.lastDay`; `r.alone` says the same of
+-- `r.gold`, and its presence that every cell's `m` was stated; `r.rows` are ledger rows
+-- newest first. nil when the buckets alone overfill the cap.
 local function packRollupFields(r)
     local fields = {
         ROLLUP_VERSION, r.gv or "", enc(r.at or 0), r.gold and enc(r.gold) or "",
@@ -858,6 +877,7 @@ local function packRollupFields(r)
     local head = table.concat(fields, "|")
     local tail = "|" .. textField(r.name) .. "|" .. textField(r.realm)
         .. "|" .. (LEDGER_CODE[r.ledger] or "")
+        .. (r.alone == true and "|u" or r.alone == false and "|w" or "")
     -- THE ROWS FILL WHAT IS LEFT, newest first, and say when they stopped short: the
     -- buckets above are complete by construction, the rows are the part of a busy
     -- character's month the cap can cut, and a reader summing them has to know.
@@ -892,22 +912,32 @@ local function packRollupFields(r)
 end
 
 -- This character's roll-up, from its own stores.
-local function packRollup(key, now)
+local function packRollup(key, now, teardown)
     local hourLast = math.floor(now / HOUR)
     local hourFirst = hourLast - ROLLUP_HOURS + 1
     local dayLast = localDay(now)
     local dayFirst = dayLast - ROLLUP_DAYS + 1
     local hours, days = {}, {}
-    local hourly = ownSeries(key, "hour") or {}
+    local hourly, hourAlone = ownSeries(key, "hour")
+    hourly, hourAlone = hourly or {}, hourAlone or {}
     for index, value in pairs(hourly) do
-        if index >= hourFirst and index <= hourLast then cellAt(hours, index).g = value end
+        if index >= hourFirst and index <= hourLast then
+            local c = cellAt(hours, index)
+            c.g, c.m = value, hourAlone[index] or nil
+        end
     end
-    local daily = ownSeries(key, "day") or {}
+    local daily, dayAlone = ownSeries(key, "day")
+    daily, dayAlone = daily or {}, dayAlone or {}
     for index, value in pairs(daily) do
-        if index >= dayFirst and index <= dayLast then cellAt(days, index).g = value end
+        if index >= dayFirst and index <= dayLast then
+            local c = cellAt(days, index)
+            c.g, c.m = value, dayAlone[index] or nil
+        end
     end
-    local mail = knownMailGold(key)
-    local gold, goldAt = liveGold(), now
+    local mail = countedMail(key)
+    local gold, goldAt = liveGold(teardown)
+    goldAt = goldAt or now
+    local alone = nil
     if gold == nil then
         -- The newest recorded balance, where the live read cannot vouch for one.
         local newest = nil
@@ -915,11 +945,15 @@ local function packRollup(key, now)
             if newest == nil or index > newest then newest = index end
         end
         if newest ~= nil then
-            gold, goldAt, mail = hourly[newest], newest * HOUR, nil
+            gold, goldAt, mail, alone = hourly[newest], newest * HOUR, nil, hourAlone[newest]
         end
-    elseif next(hourly) ~= nil or next(daily) ~= nil then
-        cellAt(hours, hourLast).g = gold + (mail or 0)
-        cellAt(days, dayLast).g = gold + (mail or 0)
+    else
+        alone = mail == nil
+        if next(hourly) ~= nil or next(daily) ~= nil then
+            local hour, day = cellAt(hours, hourLast), cellAt(days, dayLast)
+            hour.g, hour.m = gold + (mail or 0), alone or nil
+            day.g, day.m = hour.g, hour.m
+        end
     end
 
     local rows = {}
@@ -951,7 +985,7 @@ local function packRollup(key, now)
     local name = answer("GetPlayerName") or select(1, keyParts(key))
     local realm = answer("GetDisplayRealmName") or select(2, keyParts(key))
     return packRollupFields({
-        gv = gameVersion(), at = now, gold = gold, mail = mail, goldAt = goldAt,
+        gv = gameVersion(), at = now, gold = gold, mail = mail, goldAt = goldAt, alone = alone,
         lastHour = hourLast, lastDay = dayLast, hours = hours, days = days, rows = rows,
         name = name, realm = realm, ledger = notRecording,
     })
@@ -966,7 +1000,7 @@ local function parseCells(text, last)
         if cell ~= ",,," then
             local f = split(cell, ",")
             local c = { g = copperOf(dec(f[1])), s = dec(f[2]) or 0, b = dec(f[3]) or 0,
-                f = dec(f[4]) or 0 }
+                f = dec(f[4]) or 0, m = f[5] == "1" or nil }
             out[first + i - 1] = c
         end
     end
@@ -986,6 +1020,8 @@ local function parseRollup(packed)
         -- Absent on a summary packed before the field existed: that one recorded.
         ledger = CODE_LEDGER[f[15] or ""],
     }
+    -- Absent on a summary packed before the field existed: its cells state no basis.
+    if f[16] == "u" then out.alone = true elseif f[16] == "w" then out.alone = false end
     out.hours = parseCells(f[9], out.lastHour)
     out.days = parseCells(f[10], out.lastDay)
     out.rows = {}
@@ -1014,12 +1050,12 @@ local function rollupStamp(packed)
 end
 
 --- Pack this character's roll-up and item snapshot into the account file now.
---- Answers true when the roll-up was written.
-function BBB:DashboardRefreshRollup()
+--- `teardown` when the world is being left. Answers true when the roll-up was written.
+function BBB:DashboardRefreshRollup(teardown)
     local key = currentKey()
     local now = serverNow()
     if key == nil or now == nil then return false end
-    local ok, packed = pcall(packRollup, key, now)
+    local ok, packed = pcall(packRollup, key, now, teardown)
     local wrote = false
     if ok and type(packed) == "string" then
         local map = storeMap("rollup", true)
@@ -1161,57 +1197,69 @@ end
 
 -- ── Gold ────────────────────────────────────────────────────────────────────
 
--- One character's readings on one scale as absolute index -> balance.
+-- One character's readings on one scale as absolute index -> balance, and index -> true
+-- where that balance is the purse alone (false where it counts the whole mailbox); the
+-- second is nil for a summary packed before it stated either.
 local function characterCells(c, scale)
     if c.current then
-        local own = ownSeries(c.key, scale) or {}
-        return own
+        local own, alone = ownSeries(c.key, scale)
+        return own or {}, alone
     end
-    local out = {}
+    local out, alone = {}, nil
     local parsed = c.rollup
     if parsed ~= nil then
+        if parsed.alone ~= nil then alone = {} end
         local source = scale == "hour" and parsed.hours or parsed.days
         for index, cell in pairs(source) do
-            if cell.g ~= nil then out[index] = cell.g end
+            if cell.g ~= nil then
+                out[index] = cell.g
+                if alone then alone[index] = cell.m == true end
+            end
         end
     end
-    return out
+    return out, alone
 end
 
--- A character's newest recorded balance and roughly when: the newest hour, else the
--- newest day (dated at its start). nil where it has recorded none.
+-- A character's newest recorded balance, roughly when, and whether it is the purse
+-- alone: the newest hour, else the newest day (dated at its start). nil where it has
+-- recorded none.
 local function newestReading(c)
     for _, scale in ipairs({ "hour", "day" }) do
-        local cells = characterCells(c, scale)
+        local cells, alone = characterCells(c, scale)
         local newest = nil
         for index in pairs(cells) do
             if newest == nil or index > newest then newest = index end
         end
         if newest ~= nil then
-            return cells[newest], newest * (scale == "hour" and HOUR or DAY)
+            return cells[newest], newest * (scale == "hour" and HOUR or DAY),
+                alone and alone[newest]
         end
     end
-    return nil, nil
+    return nil, nil, nil
 end
 
 -- What one character holds now, and since when: the live read for the character
--- playing; otherwise the newer of its own summary and the consented roster row.
+-- playing; otherwise the newer of its own summary and the consented roster row. The
+-- fourth answer is whether that balance is the purse alone, nil where unstated.
 characterGold = function(c)
     if c.current then
         local gold = liveGold()
-        local mail = knownMailGold(c.key)
-        if gold ~= nil then return gold, mail, serverNow() end
+        local mail = countedMail(c.key)
+        if gold ~= nil then return gold, mail, serverNow(), mail == nil end
     end
-    local gold, mail, at = nil, nil, nil
+    local gold, mail, at, alone = nil, nil, nil, nil
     if c.rollup ~= nil and c.rollup.gold ~= nil then
         gold, mail, at = c.rollup.gold, c.rollup.mail, c.rollup.goldAt or c.rollup.at
+        alone = c.rollup.alone
     end
     local entry = c.roster
     if type(entry) == "table" then
         local rosterGold = copperOf(entry.gold)
         local rosterAt = stampOf(entry.goldAt) or stampOf(entry.capturedAt)
         if rosterGold ~= nil and (gold == nil or (rosterAt or 0) > (at or 0)) then
-            gold, mail, at = rosterGold, copperOf(entry.mailGold), rosterAt
+            gold, at = rosterGold, rosterAt
+            mail = entry.mailGoldTruncated ~= true and copperOf(entry.mailGold) or nil
+            alone = mail == nil
         end
     end
     if gold == nil then
@@ -1219,10 +1267,10 @@ characterGold = function(c)
         -- live read has not vouched yet; an alt whose summary carries readings and no
         -- closing balance): its own newest recorded one, which already counts the
         -- mailbox the recorder counted.
-        gold, at = newestReading(c)
+        gold, at, alone = newestReading(c)
         mail = nil
     end
-    return gold, mail, at
+    return gold, mail, at, alone
 end
 
 local RANGE_FALLBACK = {
@@ -1292,38 +1340,43 @@ end
 -- One character's readings across the range: `lane[i]` its balance in bucket i, carried
 -- forward from the newest reading before the window (nil before its first); `observed[i]`
 -- where bucket i holds a reading of its own; `marks[i]` when the newest reading at or
--- before bucket i was filed.
+-- before bucket i was filed; `alone[i]` whether that reading is the purse alone.
 local function readingLane(c, range)
-    local cells = characterCells(c, range.scale)
-    local seed, seedIndex, seedMark = nil, nil, nil
+    local cells, cellsAlone = characterCells(c, range.scale)
+    local seed, seedIndex, seedMark, seedAlone = nil, nil, nil, nil
     for index, value in pairs(cells) do
         if index < range.first and (seedIndex == nil or index > seedIndex) then
             seed, seedIndex = value, index
         end
     end
-    if seedIndex ~= nil then seedMark = cellMark(range.scale, seedIndex) end
+    if seedIndex ~= nil then
+        seedMark, seedAlone = cellMark(range.scale, seedIndex), cellsAlone and cellsAlone[seedIndex]
+    end
     if seed == nil and range.scale == "hour" then
-        local days = characterCells(c, "day")
+        local days, daysAlone = characterCells(c, "day")
         local firstDay = localDay(range.first * HOUR)
         for index, value in pairs(days) do
             if index < firstDay and (seedIndex == nil or index > seedIndex) then
                 seed, seedIndex = value, index
             end
         end
-        if seedIndex ~= nil then seedMark = cellMark("day", seedIndex) end
+        if seedIndex ~= nil then
+            seedMark, seedAlone = cellMark("day", seedIndex), daysAlone and daysAlone[seedIndex]
+        end
     end
-    local lane, observed, marks = {}, {}, {}
-    local running, mark = seed, seedMark
+    local lane, observed, marks, alone = {}, {}, {}, {}
+    local running, mark, basis = seed, seedMark, seedAlone
     for i = 1, range.buckets do
         local index = range.first + i - 1
         local reading = cells[index]
         if reading ~= nil then
             running, mark = reading, cellMark(range.scale, index)
+            basis = cellsAlone and cellsAlone[index]
             observed[i] = true
         end
-        lane[i], marks[i] = running, mark
+        lane[i], marks[i], alone[i] = running, mark, basis
     end
-    return lane, observed, marks
+    return lane, observed, marks, alone
 end
 
 -- A state a bucket's total counts the character in.
@@ -1349,8 +1402,8 @@ local function goldBlock(range, chars)
     local lanes = {}
     local now, mailNow, nowAt, historyFrom = 0, 0, nil, nil
     for _, c in ipairs(chars) do
-        local gold, mail, at = characterGold(c)
-        local lane, observed, marks = readingLane(c, range)
+        local gold, mail, at, balanceAlone = characterGold(c)
+        local lane, observed, marks, alone = readingLane(c, range)
         local first = nil
         for i = 1, n do
             if lane[i] ~= nil then
@@ -1366,9 +1419,11 @@ local function goldBlock(range, chars)
             if first ~= nil and (historyFrom == nil or first < historyFrom) then
                 historyFrom = first
             end
-            local earliest = first ~= nil and lane[first] or balance
-            for i = 1, (first or (n + 1)) - 1 do lane[i] = earliest end
-            lane[n] = balance
+            if gold == nil then balanceAlone = alone[n] end
+            local earliest, earliestAlone = balance, balanceAlone
+            if first ~= nil then earliest, earliestAlone = lane[first], alone[first] end
+            for i = 1, (first or (n + 1)) - 1 do lane[i], alone[i] = earliest, earliestAlone end
+            lane[n], alone[n] = balance, balanceAlone
             -- The character playing is READ in its last bucket, not carried into it.
             if c.current and gold ~= nil then observed[n] = true end
             -- The balance is a reading too: read in its own bucket, and standing from it
@@ -1377,7 +1432,9 @@ local function goldBlock(range, chars)
                 local own = { at = at }
                 local k = bucketOf(range, at) - range.first + 1
                 for i = math.max(1, k), n do
-                    if newerMark(own, marks[i]) then marks[i], lane[i] = own, balance end
+                    if newerMark(own, marks[i]) then
+                        marks[i], lane[i], alone[i] = own, balance, balanceAlone
+                    end
                 end
                 if k >= 1 and k <= n then observed[k] = true end
             end
@@ -1394,7 +1451,7 @@ local function goldBlock(range, chars)
                     state[i] = "carried"
                 end
             end
-            lanes[#lanes + 1] = { lane = lane, state = state, name = c.name or c.key }
+            lanes[#lanes + 1] = { lane = lane, state = state, alone = alone, name = c.name or c.key }
         end
     end
     for i = 1, n do
@@ -1466,7 +1523,9 @@ local function goldBlock(range, chars)
     end
     -- THE CHANGE IS WHAT MOVED: each character counted in the chart's last drawn bucket,
     -- from the first drawn bucket it is counted in, so a character coming into view or
-    -- leaving it past the horizon is neither a gain nor a loss.
+    -- leaving it past the horizon is neither a gain nor a loss. Summed step by step, and
+    -- only between readings of one mail basis: a step from the purse alone to the purse
+    -- and its whole mailbox is the mailbox coming into view, not money made.
     local from, to = nil, nil
     for i = historyFrom or (n + 1), n do
         if values[i] ~= gap then
@@ -1481,7 +1540,16 @@ local function goldBlock(range, chars)
                 local since = from
                 while not COUNTED[l.state[since]] do since = since + 1 end
                 start = start + l.lane[since]
-                moved = moved + l.lane[to] - l.lane[since]
+                local prev = since
+                for i = since + 1, to do
+                    if COUNTED[l.state[i]] then
+                        local a, b = l.alone[prev], l.alone[i]
+                        if a == nil or b == nil or a == b then
+                            moved = moved + l.lane[i] - l.lane[prev]
+                        end
+                        prev = i
+                    end
+                end
             end
         end
         block.start = start
@@ -2339,7 +2407,9 @@ end
 -- SavedVariables serialize after the character leaves the world, and this fires before
 -- PLAYER_LOGOUT on every path; not on PLAYER_LOGOUT itself, where SavedVarsBudget.lua's
 -- net measures the account file and a later write would be a literal it never saw.
-handlers.PLAYER_LEAVING_WORLD = function() BBB:DashboardRefreshRollup() end
+-- GetMoney can answer 0 during the teardown with no money event, so this is a teardown
+-- read: Gold.lua answers an unvouched one with the last balance it vouched for.
+handlers.PLAYER_LEAVING_WORLD = function() BBB:DashboardRefreshRollup(true) end
 
 handlers.BAG_UPDATE_DELAYED = function()
     if ownReadsNeeded() then later("bags", BAG_DEBOUNCE, refreshBags) end

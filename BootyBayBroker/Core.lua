@@ -2231,8 +2231,16 @@ function slash.statusReport(self)
     -- The game version by its product name (plus the raw interface only for a build
     -- the map cannot place), and the data key through `self` so a scoped copy of the
     -- addon table can redirect it.
-    report({ BBB.FormatLabel("CMD_STATUS_IDENTITY", "v%s · %s · realm %s",
-        BBB.version, slash.gameVersionName(self), self:GetDataKey()) })
+    -- An update the running client loaded under its old manifest (Constants.lua) rides
+    -- this row, so no reader of the row count or the last row moves.
+    local identity = { BBB.FormatLabel("CMD_STATUS_IDENTITY", "v%s · %s · realm %s",
+        BBB.version, slash.gameVersionName(self), self:GetDataKey()) }
+    local awaiting = BBB.UpdateAwaitingRestart and BBB.UpdateAwaitingRestart()
+    if awaiting then
+        identity[2] = BBB.FormatLabel("CMD_STATUS_UPDATE_RESTART",
+            "Restart the game to finish the update to v%s", awaiting)
+    end
+    report(identity)
 
     -- The action families the website switched off for this addon release, by name,
     -- only while any are: what a support conversation asks first when a press greys.
@@ -2609,6 +2617,11 @@ function slash.statusReport(self)
     end
     -- The price row, above the scan row.
     report(prices)
+    -- The bag value line's row (Bags.lua), only when it is on and has nowhere to show.
+    if self.BagLineNoticeText then
+        local okBags, bagsLine = pcall(self.BagLineNoticeText, self)
+        if okBags and type(bagsLine) == "string" then report({ bagsLine }) end
+    end
     -- The screen export's row, only when switched off or a scan was sent.
     if self.ScreenExportStatusText then
         local okScreen, screenLine = pcall(self.ScreenExportStatusText, self, true)

@@ -2381,6 +2381,10 @@ end
 -- (ActionKit.refusalVerdict, under ActionKit.armCall), so a bystander addon refused
 -- inside our window cannot latch our adapter.
 
+-- The open observation window (below), declared here because the commit writes the
+-- cost it re-reads onto it.
+local attempt = nil
+
 local function commitResult(prepared, refusalRecord, extra)
     local row = { taskUid = prepared and prepared.taskUid or nil,
         ok = refusalRecord == nil }
@@ -2458,6 +2462,11 @@ local function commit(prepared)
     if callable(ns.GetCancelCost) then
         local ok, quoted = pcall(ns.GetCancelCost, prepared.auctionId)
         if ok then cost = countOf(quoted) end
+    end
+    -- Onto the open attempt BEFORE the call: the client can announce the cancel inside
+    -- it, and a window that settled there would book no cost at all.
+    if type(attempt) == "table" and not attempt.done and attempt.taskUid == prepared.taskUid then
+        attempt.cancelCostCopper = cost
     end
     local call = "C_AuctionHouse.CancelAuction"
     local token = ActionKit.armCall(BBB, prepared.taskUid, call)
@@ -2561,7 +2570,6 @@ local receipt = ActionKit.taskReceipt
 
 -- ── The observation window ──────────────────────────────────────────────────
 
-local attempt = nil
 local lastOutcome = nil
 local settleAttempt
 
@@ -2905,10 +2913,6 @@ function BBB:AHCancelConfirm(taskUid, opts)
             settleAttempt(self)
         end
         return false, reason, outcome.refusal
-    end
-
-    if stillOpen() and type(outcome) == "table" then
-        attempt.cancelCostCopper = outcome.cancelCostCopper
     end
 
     -- The queue stays: only the listing this press cancelled leaves it (by its auction id

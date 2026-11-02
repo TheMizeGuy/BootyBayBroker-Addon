@@ -18,12 +18,15 @@ local _, BBB = ...
 
 -- ── Bounds ──────────────────────────────────────────────────────────────────
 
--- Re-read passes for rows the client had not cached, beyond the first: past a bounded
--- wait such rows are a hole in the snapshot.
-local RESOLVE_MAX_PASSES = 3
+-- The resolve retry settles after this many passes in a row that resolved nothing: a
+-- client still loading items keeps it going, and one that stopped answering ends it.
+-- Rows still unresolved then are a hole in the snapshot.
+local RESOLVE_IDLE_PASSES = 3
 
--- The wall clock the retry may spend, whichever bound arrives first.
-local RESOLVE_MAX_SECONDS = 10
+-- The ceiling on a retry that is still resolving rows, from the read's end: long enough
+-- for a cold client to load a large house at a slow load rate, since a shorter one keeps
+-- only the items loaded by then. A logout settles it sooner (OnReplicatePlayerLogout).
+local RESOLVE_MAX_SECONDS = 60
 
 -- One second between passes: ITEM_DATA_LOAD_RESULT usually resolves first, and the timer
 -- is the backstop for a client that never answers.
@@ -66,6 +69,11 @@ local generation = 0
 
 -- The private event frame (see the header), created once and reused.
 local eventFrame = nil
+
+-- Whether this lane heard AUCTION_HOUSE_SHOW with no close since: the lane's own reading,
+-- beside Scanner.lua's IsAuctionHouseOpen, so a visit can tell it was sent away from an
+-- auctioneer (houseSeenNow).
+local houseOpen = false
 
 -- ── Reading the client without trusting it ──────────────────────────────────
 
@@ -146,6 +154,26 @@ end
 local function noteVisit(field, value)
     local record = visit and visit.record
     if record then record[field] = value end
+end
+
+-- Whether an auction house is known open, by either reading. A manual scan sent before
+-- the session's first opening asks no auctioneer (the manual guard refuses only on a seen
+-- close), so its visit opens no record and keeps the last real visit's until the house
+-- is seen (noteHouseSeen).
+local function houseSeenNow()
+    if houseOpen then return true end
+    local f = BBB.IsAuctionHouseOpen
+    if type(f) ~= "function" then return false end
+    local ok, open = pcall(f, BBB)
+    return ok and open == true
+end
+
+-- The visit in flight met the auction house (its opening, or an answer): its record
+-- opens now.
+local function noteHouseSeen()
+    if not visit or visit.houseSeen then return end
+    visit.houseSeen = true
+    visit.record = beginVisitRecord()
 end
 
 -- The scanner section, which holds the account-wide lastReplicateAt (the last answered
@@ -372,8 +400,10 @@ end
 --   "ruleset"               the WoW Forever ruleset reading moved under the visit
 -- A visit with no rows writes no export (the one on disk stands) but still leaves a
 -- verdict, so a surface never shows its pre-scan sentence over a visit the player watched.
+-- Answers the reason the visit ended on, which a refusal may have put in place of
+-- `stopReason`, so a caller never needs the record (an unseen visit has none).
 local function settle(stopReason, complete)
-    if not visit then return end
+    if not visit then return nil end
     local current = visit
     -- The handle is nil'd before anything that can raise, so a raise in the store cannot
     -- leave a visit to settle twice.
@@ -403,7 +433,7 @@ local function settle(stopReason, complete)
     if not region then
         if record then record.stopReason = "ruleset" end
         BBB.ScanRecords.settleEmpty(current.manual, "ruleset")
-        return
+        return "ruleset"
     end
     if #rows == 0 then
         -- Rows were held but no item could be kept whole: the verdict counts what was read,
@@ -415,14 +445,14 @@ local function settle(stopReason, complete)
         end
         BBB.ScanRecords.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
             current.listingsSeen)
-        return
+        return stopReason
     end
     -- The gate is asked again at the write: the line between a consented observation and
     -- an unconsented one does not rest on a check made a minute earlier.
     if not BBB:ScanSweepAllowed(region) then
         if record then record.stopReason = "no-consent" end
         BBB.ScanRecords.settleEmpty(current.manual)
-        return
+        return "no-consent"
     end
     local _, refused = BBB.ScanRecords.store(rows, {
         region = region,
@@ -454,7 +484,11 @@ local function settle(stopReason, complete)
         },
     })
     -- The store's own ruleset refusal is this visit's ending too.
-    if refused == "ruleset" and record then record.stopReason = "ruleset" end
+    if refused == "ruleset" then
+        if record then record.stopReason = "ruleset" end
+        return "ruleset"
+    end
+    return stopReason
 end
 
 -- End a visit whose queue has emptied: every advertised listing was read and banked or
@@ -494,14 +528,29 @@ end
 
 -- Give up on a visit the server never answered. `announce` is the timer's: `/bbb scan`
 -- over a stale visit gets a fresh scan instead of a post-mortem. Only a manual visit
--- prints. Nothing reaches disk: without a list update there are no rows.
+-- prints, and it names the ending the settle decided: a retry cannot save a market the
+-- ruleset re-keyed away, and a request no auctioneer heard needs the house opened.
+-- Nothing reaches disk: without a list update there are no rows.
 local function settleAnswerTimeout(announce)
     if not visit then return end
-    local manual = visit.manual
+    local manual, seen = visit.manual, visit.houseSeen
     -- A drop reported while our request was outstanding is the likeliest cause, so the
     -- verdict names it; the deadline still decided.
-    settle(visit.dropSeen and "throttle-dropped" or "replicate-timeout", false)
-    if announce and manual then
+    local ended = settle(visit.dropSeen and "throttle-dropped" or "replicate-timeout", false)
+    if not (announce and manual) then return end
+    if ended == "ruleset" then
+        -- The store's refusal sentence (ScanStore.lua reportStoreOutcome), so a ruleset
+        -- ending reads the same whichever site found it.
+        local captured = type(BBB.ListingPhrase) == "function" and BBB:ListingPhrase(0)
+        if captured then
+            BBB:Print(BBB.FormatLabel("SCANMSG_RULESET",
+                "Scan finished: %s captured, but this character's WoW Forever ruleset"
+                    .. " could not be confirmed, so nothing was saved.", captured))
+        end
+    elseif not seen then
+        BBB:Print(BBB.LocaleLabel("SCANMSG_NEEDS_AUCTION_HOUSE",
+            "Open the auction house first. A scan reads the auctioneer's listing."))
+    else
         BBB:Print(BBB.LocaleLabel("SCANMSG_ANSWER_TIMEOUT",
             "The auction house sent no listing within two minutes, so the"
             .. " scan was cancelled. Try again in a few minutes."))
@@ -549,11 +598,29 @@ end
 
 -- ── The bounded resolve retry ───────────────────────────────────────────────
 
+-- C_Item.RequestLoadItemDataByID, looked up once per visit, or false. Namespaced and
+-- contained: a non-table C_Item would raise on the index before the pcall. It has only
+-- ever lived in the namespace.
+local function itemLoader()
+    local loader = visit.itemLoader
+    if loader == nil then
+        loader = false
+        local ns = rawget(_G, "C_Item")
+        if type(ns) == "table" then
+            local read, f = pcall(function() return ns.RequestLoadItemDataByID end)
+            if read and type(f) == "function" then loader = f end
+        end
+        visit.itemLoader = loader
+    end
+    return loader
+end
+
 -- The queue is indexed by item, because the load edge names one item and re-reading the
 -- whole queue per event made a cold cache quadratic. Entries live in `visit.pending` (read
 -- order, for the backstop pass) and `visit.pendingByItem[itemID]` (for the load edge);
 -- whichever path banks one marks it `done`. A row with no item id is re-read by the
--- backstop pass alone; `unnamed` is extractRow's.
+-- backstop pass alone; `unnamed` is extractRow's. An item is asked for when its first
+-- row is queued, so its load overlaps the rest of the read.
 local function queuePending(index, itemID, tail, unnamed)
     local entry = { index = index, itemID = itemID, tail = tail or nil,
         unnamed = unnamed or nil }
@@ -569,6 +636,11 @@ local function queuePending(index, itemID, tail, unnamed)
             visit.pendingByItem[itemID] = bucket
         end
         bucket[#bucket + 1] = entry
+        if not visit.wanted[itemID] then
+            visit.wanted[itemID] = true
+            local loader = itemLoader()
+            if loader then pcall(loader, itemID) end
+        end
     end
 end
 
@@ -597,9 +669,25 @@ local function retryList(list)
     return remaining
 end
 
--- The backstop pass over every entry still queued; answers how many remain.
+-- The backstop pass over every entry still queued; answers how many remain. An item's
+-- rows wait on one load, so the first the client still cannot answer stands for the rest
+-- of its item this pass: a pass costs a read per waiting item, not per waiting row, and
+-- the retry may run many passes.
 local function sweepPending()
-    visit.pending = retryList(visit.pending)
+    local info = houseCall("GetReplicateItemInfo")
+    local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
+    local list, remaining, waiting = visit.pending, {}, {}
+    for i = 1, #list do
+        local entry = list[i]
+        local itemID = entry.itemID
+        if not (itemID and waiting[itemID]) then
+            if not retryEntry(entry, info, timeLeftAt) and itemID then
+                waiting[itemID] = true
+            end
+        end
+        if not entry.done then remaining[#remaining + 1] = entry end
+    end
+    visit.pending = remaining
     return visit.pendingCount
 end
 
@@ -643,13 +731,22 @@ end
 
 local finishOrWait
 
--- One backstop pass, RESOLVE_TICK_SECONDS after the last; generation-guarded.
+-- One backstop pass, RESOLVE_TICK_SECONDS after the last; generation-guarded. A pass made
+-- progress when the queue shrank since the last one, by its own re-read or by the load
+-- edge in between, which is where most rows resolve.
 local function armResolveTick(forGeneration)
     local armed = BBB.ClientAfter and BBB.ClientAfter(RESOLVE_TICK_SECONDS, function()
         if not visit or visit.generation ~= forGeneration then return end
         visit.passes = visit.passes + 1
         sweepPending()
+        local progressed = visit.pendingCount < visit.pendingAtPass
+        visit.idlePasses = progressed and 0 or visit.idlePasses + 1
+        visit.pendingAtPass = visit.pendingCount
         finishOrWait()
+        -- The count a surface draws moved; a settle reports itself.
+        if progressed and visit and visit.generation == forGeneration then
+            notifyScanState()
+        end
     end)
     if armed then return true end
     -- The client would not take the timer: settle on what is banked rather than wait for
@@ -659,8 +756,9 @@ local function armResolveTick(forGeneration)
     return false
 end
 
--- Settle, or wait for one more pass: the one place the two bounds are applied. `final` is
--- the session ending (OnReplicatePlayerLogout), which counts as the bound spent.
+-- Settle, or wait for one more pass: the one place the bounds are applied, the idle run
+-- and the ceiling. `final` is the session ending (OnReplicatePlayerLogout), which counts
+-- as the bound spent.
 finishOrWait = function(final)
     if not visit then return end
     local outstanding = visit.pendingCount
@@ -669,7 +767,7 @@ finishOrWait = function(final)
         settleRead()
         return
     end
-    if final or visit.passes >= RESOLVE_MAX_PASSES or resolveDeadlineReached() then
+    if final or visit.idlePasses >= RESOLVE_IDLE_PASSES or resolveDeadlineReached() then
         -- The bound is spent: record the rows never resolved. A row past the cap the
         -- client never answered withholds the visit's prices (settleRead), and on WoW
         -- Forever its item (keepWholeItems), but is not a row the file lost, so only rows
@@ -747,32 +845,19 @@ local function readRows()
     return true
 end
 
--- The read is over: ask for the items the client did not hold, report, and settle or hand
--- the queue to the bounded resolve retry.
+-- The read is over: report, and settle or hand the queue to the bounded resolve retry.
+-- The items the client did not hold were asked for as the read queued them.
 local function finishRead()
-    -- Ask for each missing item once per distinct id, with the id the read already
-    -- destructured.
-    if visit.pendingCount > 0 then
-        -- Namespaced and contained: a non-table C_Item would raise on the index before
-        -- the pcall. RequestLoadItemDataByID has only ever lived in the namespace.
-        local loader = nil
-        local ns = rawget(_G, "C_Item")
-        if type(ns) == "table" then
-            local read, f = pcall(function() return ns.RequestLoadItemDataByID end)
-            if read and type(f) == "function" then loader = f end
-        end
-        for i = 1, #visit.pending do
-            local itemID = visit.pending[i].itemID
-            if itemID and not visit.wanted[itemID] then
-                visit.wanted[itemID] = true
-                if loader then pcall(loader, itemID) end
-            end
-        end
+    local early = visit.refusedDuringRead
+    if early then
+        for i = 1, #early do refuseItem(early[i]) end
     end
-    -- Reported before the settle, once: the counters are final, and if the retry takes
-    -- over this is the only moment a surface hears what the read found.
+    -- Reported before the settle, once: the read's counters are final, and the retry
+    -- reports again only when a pass finds the queue shorter.
     notifyScanState()
     visit.resolveStartedAt = BBB:ServerNow()
+    visit.idlePasses = 0
+    visit.pendingAtPass = visit.pendingCount
     finishOrWait()
 end
 
@@ -1000,8 +1085,11 @@ local function beginVisit(manual)
         unresolved = 0,
         passes = 0,
         resolveStartedAt = nil,
+        -- Whether the visit met an auction house (houseSeenNow, noteHouseSeen); its
+        -- record opens only then.
+        houseSeen = houseSeenNow(),
     }
-    visit.record = beginVisitRecord()
+    if visit.houseSeen then visit.record = beginVisitRecord() end
     return visit
 end
 
@@ -1011,6 +1099,10 @@ end
 -- generation bump stands every earlier timer down.
 function BBB:OnReplicateAuctionHouseShow()
     if not replicateLaneSupported() then return end
+    -- Before every gate: a manual visit sent before this opening stands when autoscan is
+    -- off or nothing new may be asked, and from here it is at an auctioneer.
+    houseOpen = true
+    noteHouseSeen()
     -- The autoscan switch, read here because Scanner.lua's reader sits behind the
     -- legacy-client stand-down. Through ProfileTable: unreadable is not consent. The
     -- manual StartReplicateScan stays ungated.
@@ -1069,6 +1161,7 @@ end
 -- this lane's one route to the event. Only the lane's own latest record, and only once.
 function BBB:OnReplicateAuctionHouseClosed()
     if not replicateLaneSupported() then return end
+    houseOpen = false
     -- A read still in progress finishes first, while the answer is still readable.
     completeReadNow()
     local scanner = scannerSection()
@@ -1095,6 +1188,9 @@ end
 function BBB:OnReplicateListUpdate()
     if not visit or visit.read then return end
     visit.read = true
+    -- An answer is the auction house heard from, so a banked market gets its own record;
+    -- opened before the read, which notes its count there.
+    noteHouseSeen()
     -- The allowance is spent the moment the server answers, so the window is stamped here.
     local scanner = scannerSection()
     if scanner then scanner.lastReplicateAt = BBB:ServerNow() end
@@ -1102,7 +1198,8 @@ function BBB:OnReplicateListUpdate()
 end
 
 -- A row's item finished loading: re-read only the rows waiting on that item, and settle
--- once the queue empties.
+-- once the queue empties after the read. Items are asked for during the read, so an edge
+-- can empty the queue before the read ends; the read's last turn settles that one.
 function BBB:OnReplicateItemDataLoaded(_, itemID, success)
     if not visit or visit.pendingCount == 0 then return end
     itemID = tonumber(itemID)
@@ -1110,11 +1207,19 @@ function BBB:OnReplicateItemDataLoaded(_, itemID, success)
     if not itemID or not visit.wanted[itemID] then return end
     -- `success` false only; a client that sends no second value has not refused.
     if success == false then
-        refuseItem(itemID)
+        if visit.readFinished then
+            refuseItem(itemID)
+        else
+            -- Refused at the read's end (finishRead), so the item's rows the read has
+            -- yet to meet leave the queue with it.
+            local early = visit.refusedDuringRead or {}
+            visit.refusedDuringRead = early
+            early[#early + 1] = itemID
+        end
     else
         sweepItem(itemID)
     end
-    if visit.pendingCount == 0 then
+    if visit.pendingCount == 0 and visit.readFinished then
         visit.unresolved = 0
         settleRead()
     end

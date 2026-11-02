@@ -688,13 +688,17 @@ local function resolveInvoiceIdentities(self, pass)
     -- The lowest existing pre-image this mail may hold, walking ordinals up to the first
     -- never used: identities are minted ascending, which holds only while nothing forgets
     -- a lower ordinal and keeps a higher one (Ledger.lua drops a family only as a whole).
+    local shownBefore = state.invoiceVisible
     local function firstHoldable(candidate, bucket, needPrevious)
         for occurrence = 1, MAX_INVOICE_OCCURRENCE do
             local preImage = preImageOf(candidate, bucket, occurrence)
             local used = seen(preImage)
             if not used and not retired(preImage) then return nil end
+            local lastHolder = shownBefore and shownBefore[preImage]
             if used and not held[preImage] and not retired(preImage)
-                and (not needPrevious or previous[preImage]) then
+                and (not needPrevious or previous[preImage])
+                and not (needPrevious and not candidate.claimed and lastHolder
+                    and lastHolder.claimed) then
                 return preImage, occurrence
             end
         end
@@ -702,23 +706,27 @@ local function resolveInvoiceIdentities(self, pass)
     end
 
     local candidates = pass.candidates
-    for _, candidate in ipairs(candidates) do
-        local preImage = firstHoldable(candidate, candidate.bucket, false)
-        if preImage then
-            candidate.holds = preImage
-            candidate.holdsBucket = candidate.bucket
-            held[preImage] = true
-        end
-    end
-    for _, candidate in ipairs(candidates) do
-        if not candidate.holds then
-            for _, bucket in ipairs({ candidate.bucket - 1, candidate.bucket + 1 }) do
-                local preImage = firstHoldable(candidate, bucket, previous ~= nil)
+    for _, claimedTurn in ipairs({ false, true }) do
+        for _, candidate in ipairs(candidates) do
+            if candidate.claimed == claimedTurn then
+                local preImage = firstHoldable(candidate, candidate.bucket, false)
                 if preImage then
                     candidate.holds = preImage
-                    candidate.holdsBucket = bucket
+                    candidate.holdsBucket = candidate.bucket
                     held[preImage] = true
-                    break
+                end
+            end
+        end
+        for _, candidate in ipairs(candidates) do
+            if candidate.claimed == claimedTurn and not candidate.holds then
+                for _, bucket in ipairs({ candidate.bucket - 1, candidate.bucket + 1 }) do
+                    local preImage = firstHoldable(candidate, bucket, previous ~= nil)
+                    if preImage then
+                        candidate.holds = preImage
+                        candidate.holdsBucket = bucket
+                        held[preImage] = true
+                        break
+                    end
                 end
             end
         end
@@ -757,7 +765,8 @@ local function resolveInvoiceIdentities(self, pass)
     local visible = {}
     for _, candidate in ipairs(candidates) do
         if candidate.holds then
-            visible[candidate.holds] = { tuple = candidate.suffix, bucket = candidate.holdsBucket }
+            visible[candidate.holds] = { tuple = candidate.suffix, bucket = candidate.holdsBucket,
+                claimed = candidate.claimed }
         end
     end
     return held, visible

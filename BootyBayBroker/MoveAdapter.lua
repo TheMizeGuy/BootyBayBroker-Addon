@@ -487,16 +487,17 @@ local function writeProgress(self, uid, revision, landed, pending)
     local store = progressStore(true)
     if store == nil then return end
     store[uid] = { revision = revision, qty = landed, pending = pending }
+    -- Pruned only against a plan that answered: an expired plan or an unusable clock
+    -- answers nil, and the same tasks can be resident again before the site has read
+    -- this settle's receipts.
+    if not callable(self.WorkflowTasks) then return end
+    local ok, tasks = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" then return end
     local live = {}
-    if callable(self.WorkflowTasks) then
-        local ok, tasks = pcall(self.WorkflowTasks, self)
-        if ok and type(tasks) == "table" then
-            for i = 1, #tasks do
-                local task = tasks[i]
-                if type(task) == "table" and type(task.taskUid) == "string" then
-                    live[task.taskUid] = true
-                end
-            end
+    for i = 1, #tasks do
+        local task = tasks[i]
+        if type(task) == "table" and type(task.taskUid) == "string" then
+            live[task.taskUid] = true
         end
     end
     for key in pairs(store) do

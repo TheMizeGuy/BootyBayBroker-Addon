@@ -172,6 +172,7 @@ local scanIsManual = false
 --   restarts, pagesSeen, listingsTotal (the last readable total), totalMoved,
 --   preFrame / frameChecks (the correlation snapshot and its re-reads),
 --   frameTaken / forced (proven holes: they veto both the wire label and retention),
+--   pageDigests (what each banked page held, for pageRepeatsABankedPage),
 --   midPageChecks (interruptions of the page under extraction; its own budget),
 --   resumed, resumes, resumedPagesSeen / resumedRows / resumedSeen (baselines from the
 --     checkpoint), stitched (pages read either side of a resume gap).
@@ -209,11 +210,18 @@ local scannerHookInstalled = false
 --                      arms the yield its first query honours
 --   autoStartTurnOwed  the pending start's half of the owed-turn rule (crawl.turnOwed is
 --                      the paged half); cleared in selfQuery and by a player deferral
+--   downloadIssued     a getAll of ours went out this visit, so a whole-market frame may
+--                      be our own late answer; reset where `downloadSpent` is, but not by
+--                      /bbb scan, since that answer can still land
+--   foreignDownload    somebody else's whole-market download is the frame's this visit,
+--                      so the automatic crawl does not run; cleared only at the close,
+--                      since another addon's AUCTION_HOUSE_SHOW handler can ask for one
+--                      before ours runs
 local visitState = {
     ahOpen = nil, houseKind = nil, yields = 0, yieldEpisodeStart = nil,
     downloadSpent = false, rowsRead = 0, sprintDone = false, sprintStartedAt = nil,
     sprintParkedAt = nil, autoStartPending = false, autoStartYieldUntil = 0,
-    autoStartTurnOwed = false,
+    autoStartTurnOwed = false, downloadIssued = false, foreignDownload = false,
 }
 -- Whether this refusal episode already told the player the throttle refused us; reset
 -- when a query goes out or the gate is found open. Session-scoped, like the allowance.
@@ -1016,6 +1024,8 @@ local function saveResumePoint(crawl, startedAt)
         -- sweep could evict a larger export on a walk known to have a gap.
         frameTaken = crawl.frameTaken and true or false,
         forced = crawl.forced and true or false,
+        -- And what the banked pages held, so a resumed crawl still recognises a repeat.
+        pageDigests = crawl.pageDigests,
         restarts = crawl.restarts or 0,
         -- The original capture-window start, the consent lower bound for the whole
         -- crawl; nil only without a server clock.
@@ -1083,6 +1093,7 @@ local function restoreResumePoint(crawl)
     -- a fragment into an eviction; a restart clears them.
     crawl.frameTaken = point.frameTaken and true or false
     crawl.forced = point.forced and true or false
+    crawl.pageDigests = type(point.pageDigests) == "table" and point.pageDigests or nil
     crawl.restarts = tonumber(point.restarts) or 0
     -- Carried so a later park re-saves the incremented count and the chain stays bounded.
     crawl.resumes = (tonumber(point.resumes) or 0) + 1
@@ -1180,6 +1191,51 @@ do
         if batch <= 0 then return nil end
         return table.concat({ tostring(batch), tostring(total),
             rowIdentity(1), rowIdentity(batch) }, "#")
+    end
+end
+
+-- Does this page's work repeat a page the crawl already banked? Then the frame it read
+-- was another query's answer (one the hook never saw) or the listing shifted by a whole
+-- page; either way its rows are already in the export. A page that does not repeat is
+-- recorded as banked. Pages are compared by what they emitted, order-blind, so only a
+-- run of identical listings filling two whole pages reads as a repeat it is not, the same
+-- trade the frame correlation makes. Scoped in a block for the main chunk's local ceiling.
+local pageRepeatsABankedPage
+do
+    -- A prime below 2^26, so a square stays below 2^52 and every step is exact in a double.
+    local DIGEST_MOD = 67108859
+
+    -- Non-linear, or the page sums would read only each column's total.
+    local function mix(h, v)
+        h = (h + (tonumber(v) or 0)) % DIGEST_MOD
+        return (h * h + 40503) % DIGEST_MOD
+    end
+
+    local function pageDigest(work)
+        local a, b = 0, 0
+        for i = 1, #work.rows do
+            local row = work.rows[i]
+            -- The immutable cells: itemId, quantity, unit buyout, minimum bid.
+            local h = mix(mix(mix(mix(17, row[1]), row[2]), row[3]), row[4])
+            a = (a + h) % DIGEST_MOD
+            b = (b + mix(h, 31)) % DIGEST_MOD
+        end
+        return table.concat({ tostring(work.pageRowCount or 0), tostring(#work.rows),
+            tostring(a), tostring(b) }, ":")
+    end
+
+    pageRepeatsABankedPage = function(crawl, work)
+        -- A page that emitted nothing has nothing to bank twice.
+        if #work.rows == 0 then return false end
+        local digest = pageDigest(work)
+        local banked = crawl.pageDigests
+        if not banked then
+            banked = {}
+            crawl.pageDigests = banked
+        end
+        if banked[digest] then return true end
+        banked[digest] = true
+        return false
     end
 end
 
@@ -1538,12 +1594,12 @@ function BBB:InitScanner()
     if not scannerHookInstalled and _G.hooksecurefunc
         and type(_G.QueryAuctionItems) == "function" then
         -- pcall'd, or a raise reaches the caller's QueryAuctionItems frame. Every filter is
-        -- forwarded (queryIsFiltered); page, getAll and exactMatch are not.
+        -- forwarded (queryIsFiltered), and getAll; page and exactMatch are not.
         hooksecurefunc("QueryAuctionItems", function(
             queryName, minLevel, maxLevel, _page, isUsable, qualityIndex,
-            _getAll, _exactMatch, filterData)
+            getAll, _exactMatch, filterData)
             pcall(BBB.OnForeignAuctionQuery, BBB,
-                queryName, minLevel, maxLevel, isUsable, qualityIndex, filterData)
+                queryName, minLevel, maxLevel, isUsable, qualityIndex, filterData, getAll)
         end)
         scannerHookInstalled = true
     end
@@ -1752,8 +1808,10 @@ function BBB:OnAuctionHouseShow()
     -- A new visit gets a fresh step-aside budget and no open episode.
     visitState.yields = 0
     visitState.yieldEpisodeStart = nil
-    -- And a fresh download bid (visitState.downloadSpent).
+    -- And a fresh download bid (visitState.downloadSpent). Not `foreignDownload`, which
+    -- only the close clears.
     visitState.downloadSpent = false
+    visitState.downloadIssued = false
     -- And a fresh sprint allowance, rows and wall clock together, or a second visit
     -- inherits the first's elapsed window.
     visitState.rowsRead = 0
@@ -1779,7 +1837,8 @@ function BBB:OnAuctionHouseShow()
     beginVisitRecord()
     -- Automatic capture: begin a scan on open, silently.
     self:StartScan(false)
-    if not sweep.running then
+    -- No retry over another addon's download: it holds the frame for the visit.
+    if not sweep.running and not visitState.foreignDownload then
         -- The throttle was busy at the open: retry at the raw interval, cancelled by the
         -- close's generation bump; pending, so a foreign query arms the yield it honours.
         visitState.autoStartPending = true
@@ -1873,6 +1932,9 @@ function BBB:OnAuctionHouseClosed()
     -- Restated where the visit ends, so the per-visit counters reset together.
     visitState.yieldEpisodeStart = nil
     visitState.downloadSpent = false
+    visitState.downloadIssued = false
+    -- Whoever was reading a whole-market download stopped when the house closed.
+    visitState.foreignDownload = false
     -- And both halves of the sprint allowance.
     visitState.rowsRead = 0
     visitState.sprintDone = false
@@ -1897,13 +1959,16 @@ end
 -- or another BBB module (`bySelf`), and the player wins the slot. The hook cannot know
 -- the origin, so "another search is running" is the strongest claim a surface may make.
 -- It invalidates any in-flight scan, or a filtered browse would upload as a market.
+-- A getAll is no page: its reader walks the whole frame for as long as the market takes,
+-- which no step-aside window bounds, so it ends the automatic crawl for the visit.
 function BBB:OnForeignAuctionQuery(queryName, minLevel, maxLevel, isUsable,
-        qualityIndex, filterData)
+        qualityIndex, filterData, getAll)
     if selfQueryInFlight then return end -- our own query, not the player's
     -- Whatever lands in the frame next is that query's. Above the depth check: `bySelf`
     -- skips only the yield apparatus; frame invalidation is origin-independent, or a
     -- coordinator's filtered page would enter this sweep's accounting.
     framePage = nil -- their query owns the frame now; ours is no longer in it
+    if getAll then visitState.foreignDownload = true end
     -- A query another BBB module issued (AHCoordinator): it must not spend the player's
     -- step-aside budget, anchor an episode or open a window.
     local bySelf = (tonumber(BBB.AH_SELF_QUERY_DEPTH) or 0) > 0
@@ -1920,6 +1985,17 @@ function BBB:OnForeignAuctionQuery(queryName, minLevel, maxLevel, isUsable,
         scanYieldStats[bucket] = (scanYieldStats[bucket] or 0) + 1
     end
     if not sweep.running then
+        if getAll and visitState.autoStartPending then
+            -- The start's first page query would land on the download: cancel the retry
+            -- (the bump retires its timer) rather than defer it.
+            scanGeneration = scanGeneration + 1
+            visitState.autoStartPending = false
+            visitState.autoStartYieldUntil = 0
+            visitState.autoStartTurnOwed = false
+            noteVisit("stopReason", "listing-contended")
+            notifyScanState()
+            return
+        end
         -- No scan yet, but a pending automatic-start retry: arm the user yield it honours.
         -- No generation bump, which would cancel the retry.
         if visitState.autoStartPending and not bySelf then
@@ -1952,6 +2028,13 @@ function BBB:OnForeignAuctionQuery(queryName, minLevel, maxLevel, isUsable,
     sweep.readinessResume = nil
     -- A readiness chain armed under the old generation is dead; retire its guard.
     sweep.readinessRecheckScheduled = false
+    if getAll and sweep.crawl then
+        -- Settled resumable, with its cursor parked, before any query of ours can replace
+        -- the download (a download of ours this crawl was parked on is dead too).
+        abandonDownloadWait(sweep.crawl, "invalidated")
+        finishPagedSweep("listing-contended")
+        return
+    end
     -- One step-aside budget per visit: only an interruption of active work costs a unit
     -- (the window, not `parked`, tells), and SCAN_MAX_YIELD_DEFERRAL bounds one episode
     -- (parkDeadline). Both rules are about the player: an addon-origin query skips them
@@ -2099,6 +2182,12 @@ function BBB:StartScan(manual)
                 "This is a neutral auction house, a market of its own that this"
                     .. " addon does not scan. Use your faction's auction house."))
         end
+        return
+    end
+    -- Another addon's whole-market download is the frame's this visit: the automatic
+    -- crawl never queries over it. /bbb scan is the player's own call.
+    if not isManual and visitState.foreignDownload then
+        noteVisit("stopReason", "listing-contended")
         return
     end
     if isManual then
@@ -2440,6 +2529,7 @@ local function bidWholeMarketDownload(crawl)
         sweep.bidBatch, sweep.bidTotal = nil, nil
         return false
     end
+    visitState.downloadIssued = true
     -- The download's own budgets, zeroed rather than inherited from the crawl.
     sweep.readinessEvents = 0
     sweep.refusedFrames = 0
@@ -2466,11 +2556,42 @@ local function bidWholeMarketDownload(crawl)
     return true
 end
 
+-- The page under extraction was interrupted: drop its work and ask for it again, within
+-- the page's interruption budget (frameRechecks(), each half of the round trip measuring
+-- a different failure), reset only for a page new to the crawl. At the bound the sweep
+-- settles resumable: this is client noise.
+local function rereadInterruptedPage(crawl)
+    crawl.midPageChecks = (crawl.midPageChecks or 0) + 1
+    scanGeneration = scanGeneration + 1
+    sweep.work = nil
+    if crawl.midPageChecks >= frameRechecks() then
+        finishPagedSweep("frame-taken")
+        return
+    end
+    -- Pages walked, not rows exported, decide restart vs resume (as in
+    -- OnForeignAuctionQuery).
+    crawl.restartRequested = (crawl.pagesSeen or 0) == 0
+    -- Nothing is ours until that re-query goes out.
+    crawl.parked = true
+    releasePageRecheck(crawl)
+    schedulePagedTick(scanGeneration, 0)
+end
+
 local function finishScan(work)
     if not sweep.running or work.generation ~= scanGeneration then return end
     if work.paged then
         local crawl = sweep.crawl
         if not crawl then return end
+        -- A page is banked only from the frame it was begun on: one that moved while it was
+        -- read (checkPageEdge, or a batch of another size), with no list-update to say so,
+        -- holds another query's rows. Not the total, which this frame re-reads as drift.
+        local frameBatch, freshTotal = auctionItemCounts("list")
+        frameBatch = tonumber(frameBatch)
+        if work.frameMoved or (frameBatch and frameBatch ~= work.numBatch) then
+            framePage = nil
+            rereadInterruptedPage(crawl)
+            return
+        end
         -- Accumulate this page's rows under the aggregate row cap; the unique count is kept
         -- over banked rows so the cap truncates both alike.
         local rowCap = scanMaxRows()
@@ -2481,6 +2602,12 @@ local function finishScan(work)
         -- client did hand over this batch. A repeat run that reaches the total still ends
         -- `listing-end` with no cursor (a checkpoint cannot express a hole).
         local retract = work.retractOnRepeat
+        -- The same for a page whose rows repeat an earlier banked page, which the frame
+        -- correlation cannot see; the page it stood in for is a hole (frameTaken).
+        if not retract and pageRepeatsABankedPage(crawl, work) then
+            retract = true
+            crawl.frameTaken = true
+        end
         if not retract then
             for i = 1, #work.rows do
                 if banked >= rowCap then break end
@@ -2517,9 +2644,8 @@ local function finishScan(work)
         if work.force then crawl.forced = true end
         sweep.work = nil
         local reachedCap = banked >= rowCap
-        -- Read the total fresh (the frame still holds this page), so a listing that grew
-        -- keeps advancing rather than truncating the export.
-        local _, freshTotal = auctionItemCounts("list")
+        -- The total read fresh above (the frame still holds this page), so a listing that
+        -- grew keeps advancing rather than truncating the export.
         recordListingTotal(crawl, freshTotal)
         -- Read it back off the crawl, where recordListingTotal keeps the last readable
         -- value. `> 0` because "seen >= total" is vacuously true for 0.
@@ -2553,6 +2679,16 @@ local function finishScan(work)
         end
         return
     end
+    -- A download whose frame no longer reads as the walk began on was replaced mid-walk
+    -- with no list-update to say so: what it read is kept, but it is not the whole market.
+    -- Asked here, with the frame still live, never in the close's settle.
+    local frameBatch, frameTotal = auctionItemCounts("list")
+    frameBatch, frameTotal = tonumber(frameBatch), tonumber(frameTotal)
+    if (frameBatch and frameBatch ~= work.numBatch)
+        or (frameTotal and work.listingsTotal and frameTotal ~= work.listingsTotal)
+    then
+        work.complete = false
+    end
     finishGetAllScan(work)
 end
 
@@ -2570,7 +2706,8 @@ local PAGED_STOP_RESUMABLE = {
     ["empty-page"] = true,
     ["page-unanswered"] = true,
     ["response-timeout"] = false,
-    -- Silence with our own frame unregistered for the event.
+    -- Another addon holds the listing: silence with our own frame unregistered for the
+    -- event, or its whole-market download in the frame.
     ["listing-contended"] = true,
     ["ah-closed"] = true,
     ["logout"] = false,
@@ -2899,6 +3036,27 @@ end
 -- turn overrun the budget by N-1 rows of work.
 local CLOCK_EVERY_ROWS = 2
 
+-- A page's first and last rows are read twice, by the probe and by the extract pass, at
+-- no extra cost: a different immutable cell between the two reads means the frame was
+-- replaced with no list-update to say so, and finishScan reads the page again.
+local function checkPageEdge(work, i, itemId, count, minBid, buyout)
+    local edges = work.edges
+    if not edges then
+        edges = {}
+        work.edges = edges
+    end
+    if work.phase == "probe" then
+        edges[i] = { itemId, count, minBid, buyout }
+        return
+    end
+    local seen = edges[i]
+    if seen and (seen[1] ~= itemId or seen[2] ~= count or seen[3] ~= minBid
+        or seen[4] ~= buyout)
+    then
+        work.frameMoved = true
+    end
+end
+
 -- Work is spread over timer turns, bounded by a row ceiling and (on a live client) a
 -- debugprofilestop budget, both scaled by the pace tier and governor (paceWorkBudget).
 processScanWork = function(generation)
@@ -2926,7 +3084,15 @@ processScanWork = function(generation)
                 work.phase = "extract"
                 work.index = 1
             else
-                local hasAllInfo = select(18, GetAuctionItemInfo("list", work.index))
+                local hasAllInfo
+                if work.paged and (work.index == 1 or work.index == work.numBatch) then
+                    local _, _, count, _, _, _, _, minBid, _, buyout, _, _, _, _, _, _,
+                        itemId, allInfo = GetAuctionItemInfo("list", work.index)
+                    checkPageEdge(work, work.index, itemId, count, minBid, buyout)
+                    hasAllInfo = allInfo
+                else
+                    hasAllInfo = select(18, GetAuctionItemInfo("list", work.index))
+                end
                 processed = processed + 1
                 work.index = work.index + 1
                 if hasAllInfo == false and not work.force then
@@ -2955,6 +3121,9 @@ processScanWork = function(generation)
             processed = processed + 1
             local _, _, count, _, _, _, _, minBid, _, buyoutPrice, _, _, _, _, _, _,
                 infoItemId, hasAllInfo = GetAuctionItemInfo("list", i)
+            if work.paged and (i == 1 or i == work.numBatch) then
+                checkPageEdge(work, i, infoItemId, count, minBid, buyoutPrice)
+            end
             if hasAllInfo == false then
                 -- A cold row on an otherwise-ready page; noteColdRow decides whether a
                 -- bounded retry is worth arming (the cold phase itself never records).
@@ -3134,6 +3303,7 @@ pagedTick = function(generation, edgeToken)
         crawl.uniqueIds = nil
         crawl.uniqueCount = 0
         crawl.priceMap = nil
+        crawl.pageDigests = nil
         crawl.pagesSeen = 0
         crawl.listingsTotal = nil
         crawl.totalMoved = false
@@ -3217,6 +3387,17 @@ pagedTick = function(generation, edgeToken)
         if stillSprinting then armSprintReadyEdge(crawl, generation, issuedToken) end
         schedulePagedTick(generation,
             stillSprinting and 0.25 or math.max(intervalSeconds(), 0.25), issuedToken)
+        return
+    end
+    -- A frame wider than any page this crawl has read is a whole-market download the hook
+    -- never saw (OnForeignAuctionQuery ends the crawl for one it does), and a page query
+    -- now would replace it under its reader. Unless this visit asked for one itself: the
+    -- frame may then be our own late answer, which nobody is reading.
+    if not visitState.downloadIssued
+        and frameIsWiderThanAPage(crawl, (auctionItemCounts("list")))
+    then
+        visitState.foreignDownload = true
+        finishPagedSweep("listing-contended")
         return
     end
     -- Sample the pace governor here, past every early return (a tick that issues no
@@ -3675,25 +3856,7 @@ function BBB:OnPagedListUpdate()
     crawl.responsePending = false
     if sweep.work then
         -- A list-update mid-traversal: re-read the current page and keep the banked ones.
-        -- midPageChecks bounds the re-reads on its own frameRechecks() budget (each half of
-        -- the round trip measures a different failure), reset only for a page new to the
-        -- crawl. At the bound the sweep settles resumable: this is client noise.
-        crawl.midPageChecks = (crawl.midPageChecks or 0) + 1
-        if crawl.midPageChecks >= frameRechecks() then
-            scanGeneration = scanGeneration + 1
-            sweep.work = nil
-            finishPagedSweep("frame-taken")
-            return
-        end
-        scanGeneration = scanGeneration + 1
-        sweep.work = nil
-        -- Pages walked, not rows exported, decide restart vs resume (as in
-        -- OnForeignAuctionQuery).
-        crawl.restartRequested = (crawl.pagesSeen or 0) == 0
-        -- Nothing is ours until that re-query goes out.
-        crawl.parked = true
-        releasePageRecheck(crawl)
-        schedulePagedTick(scanGeneration, 0)
+        rereadInterruptedPage(crawl)
         return
     end
     crawl.pageEvents = (crawl.pageEvents or 0) + 1

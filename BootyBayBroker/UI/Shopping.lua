@@ -2246,9 +2246,11 @@ end
 
 local function notePlanSequence()
     local movedLocal = own.noteGeneration()
-    local moved, previous = planMoved()
+    local moved, previous, sequenceMoved = planMoved()
     if not moved then return movedLocal end
-    if previous ~= nil then
+    -- The same plan running out takes only its rows: the run passes a task it no longer
+    -- finds, and the player's own lines keep their words.
+    if previous ~= nil and sequenceMoved then
         dropRunCache()
         if run ~= nil then run.running = false end
     end
@@ -4831,6 +4833,10 @@ local function paintView(view)
             bar:SetState(kind, { becauseResolver = function()
                 return TEXT.quoteBlocked(reason, reasonDetail)
             end })
+        elseif type(quote) == "table" and quote.taskUid == task.taskUid
+            and quote.armed == true and phase == "armed" and bar:State() == "pending" then
+            -- The wait above, over: the press it described is armed now.
+            bar:SetState("ready")
         end
         -- LAST, because a standing stop or notice outranks the lines above: the press
         -- they describe cannot fire until it is cleared.

@@ -1250,8 +1250,6 @@ local BUILTIN = { scan = SCAN_SURFACE }
 --   spec.showMethod     string                    the BBB method the fan-out calls
 --   spec.hideEvent      string|nil                optional; see the hide edge below
 --   spec.hideMethod     string|nil
---   spec.hideClaimedBy  string|nil                a BBB method whose presence leaves
---                                                 the hide event to another file
 --   spec.embed          function(host) -> frame|nil   a reserved region, or nil
 --   spec.priority       number
 --   spec.sections       list                      the surface ids this dock carries
@@ -2616,8 +2614,8 @@ local function mount(dock, host)
     return dock.mode
 end
 
--- The hide edge: the hooked handler reads and writes NOTHING on the Blizzard frame; it
--- hides OUR frame and returns.
+-- The host's own hide, the edge beside the hide event (`Dock:Init`): the hooked handler
+-- reads and writes NOTHING on the Blizzard frame; it hides OUR frame and returns.
 local function hookHost(dock, host)
     if dock.hooked == host then return true end
     local wire = host.HookScript
@@ -2738,6 +2736,33 @@ function Dock:Toggle()
     return self:Hide()
 end
 
+-- Whether the host is on the player's screen. A replacement window keeps Blizzard's
+-- loaded and never shows it, so a frame that exists proves nothing. A client that
+-- answers neither reading keeps its dock.
+local function hostOnScreen(host)
+    for _, method in ipairs({ "IsVisible", "IsShown" }) do
+        local read = field(host, method)
+        if type(read) == "function" then
+            local ok, shown = pcall(read, host)
+            if ok then return shown and true or false end
+        end
+    end
+    return true
+end
+
+-- A host still off screen a frame after the show edge takes the dock down and hands
+-- the lists back. Checked a frame later, not refused at the edge: the client may show
+-- its window after this handler runs.
+local function armHostCheck(dock)
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
+    return (pcall(timer.After, 0, function()
+        local ok, host = pcall(dock.spec.host)
+        if ok and host ~= nil and hostOnScreen(host) then return end
+        pcall(hostGone, dock)
+    end))
+end
+
 -- The show edge, with the single bounded retry (rule 5). `deferred` marks the retry
 -- so an absent host cannot arm an unbounded chain.
 function Dock:Open(deferred)
@@ -2762,13 +2787,15 @@ function Dock:Open(deferred)
         return nil
     end
     hookHost(self, host)
-    return mount(self, host)
+    local mode = mount(self, host)
+    if mode ~= nil and not hostOnScreen(host) then armHostCheck(self) end
+    return mode
 end
 
--- Wire the edges; nothing is built until a mount. The hide event is taken through the
--- fan-out ONLY where `hideClaimedBy` names no loaded handler: wherever Scanner.lua loads,
--- the auction dock leaves AUCTION_HOUSE_CLOSED to it and hides on the host's OnHide hook.
--- The probe asks for the scanner's own handler by name, as OwnedAuctions.lua does.
+-- Wire the edges; nothing is built until a mount. The hide event is heard on every
+-- flavor beside the host's OnHide hook, and `hostGone` is idempotent: the hook alone
+-- misses a host that never showed, or one whose OnHide another addon replaced, which
+-- drops every hook on it.
 function Dock:Init()
     if not shellEnabled() then return false end
     local spec = self.spec
@@ -2805,11 +2832,7 @@ function Dock:Init()
     local wired = pcall(BBB.AddEventListener, BBB, spec.showEvent, spec.showMethod,
         spec.priority)
     if spec.hideEvent ~= nil and spec.hideMethod ~= nil then
-        local claimed = spec.hideClaimedBy ~= nil and BBB[spec.hideClaimedBy] ~= nil
-        if not claimed then
-            pcall(BBB.AddEventListener, BBB, spec.hideEvent, spec.hideMethod,
-                spec.priority)
-        end
+        pcall(BBB.AddEventListener, BBB, spec.hideEvent, spec.hideMethod, spec.priority)
     end
     self.wired = wired and true or false
     return self.wired
@@ -2831,8 +2854,6 @@ function UI.Dock(id, spec)
             showMethod = spec.showMethod,
             hideEvent = type(spec.hideEvent) == "string" and spec.hideEvent or nil,
             hideMethod = type(spec.hideMethod) == "string" and spec.hideMethod or nil,
-            hideClaimedBy = type(spec.hideClaimedBy) == "string" and spec.hideClaimedBy
-                or nil,
             priority = tonumber(spec.priority) or UI.DOCK_PRIORITY,
             sections = type(spec.sections) == "table" and spec.sections or {},
             sectionsAt = type(spec.sectionsAt) == "function" and spec.sectionsAt or nil,
@@ -2873,7 +2894,6 @@ function UI.AHDock()
         showMethod = "OnAuctionDockShow",
         hideEvent = "AUCTION_HOUSE_CLOSED",
         hideMethod = "OnAuctionDockClosed",
-        hideClaimedBy = "OnAuctionHouseClosed",
         priority = UI.DOCK_PRIORITY,
         -- THE SCAN TAB FIRST, only where the replicate lane is this client's scan
         -- (`ahSections`: WoW Forever, and MoP Classic on the modern house): the one

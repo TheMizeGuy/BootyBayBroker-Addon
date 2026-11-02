@@ -601,6 +601,13 @@ L["CMD_STATUS_IDENTITY"] = "v%s · %s · realm %s"
 -- The action families the website switched off for this addon release, by their /bbb
 -- tasks adapters names, so a pasted status names exactly what stopped.
 L["CMD_STATUS_RELEASE_OFF"] = "switched off for this addon release: %s"
+-- The game reads an addon's file list only when it starts, so an update installed while
+-- it ran is half loaded until a restart; a /reload does not finish it. UPDATE_RESTART_NEEDED
+-- is the chat line said once per load (%s is the installed version, "0.44.0");
+-- CMD_STATUS_UPDATE_RESTART is the same fact appended to the identity line above, where
+-- "v%s" is that version.
+L["CMD_STATUS_UPDATE_RESTART"] = "Restart the game to finish the update to v%s"
+L["UPDATE_RESTART_NEEDED"] = "Updated to %s while World of Warcraft was running. Restart the game to finish the update; /reload is not enough."
 -- That middle field on a client the version map cannot place (an interface major with no
 -- row): the slug stays classic-era there, so the reading rides with it and an unmapped
 -- client does not read as a genuine Era one. "interface" is the client's own word for
@@ -963,6 +970,12 @@ L["CMD_TOOLTIP_OFF"] = "Tooltip price line off."
 -- something the addon never drew.
 L["CMD_BAGS_ON"] = "Bag value line on."
 L["CMD_BAGS_OFF"] = "Bag value line off."
+-- Printed after CMD_BAGS_ON when the player's bag addon opens a window of its own and
+-- keeps the game's bag window off the screen, so the line (which sits only in the game's
+-- window) is never drawn; BBB:BagLineNoticeText answers it for other surfaces. A whole
+-- sentence that names no addon.
+L["CMD_BAGS_NO_WINDOW"] = "Your bag addon replaces the game's bag window, so the bag value line"
+    .. " has nowhere to show."
 
 -- /bbb tasks, the task list (WorkflowPlan.lua owns the phrasing, so every surface states a
 -- plan's state the same way). Every no-content arm names what the player can do next, and
@@ -2999,6 +3012,9 @@ L["CRAFT_PRESS_CRAFT"] = "Craft"
 L["CRAFT_BLOCKED_THROTTLED"] =
     "wait for the last craft to finish, then press again; if this keeps showing, reload."
 L["CRAFT_BLOCKED_HOUSE_CLOSED"] = "open the profession window this craft needs."
+-- The window shows a linked, guild or crafting-order book: another player's recipes.
+L["CRAFT_BLOCKED_FOREIGN_BOOK"] =
+    "this is another player's recipe book; open your own profession window."
 L["CRAFT_BLOCKED_CLIENT_REFUSED"] = "the game refused that craft call; nothing was made."
 L["CRAFT_BLOCKED_CAST_FAILED"] =
     "the game stopped that craft, so nothing was made; its own message says why."

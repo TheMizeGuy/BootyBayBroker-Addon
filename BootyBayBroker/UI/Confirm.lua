@@ -14,7 +14,18 @@ local UI = BBB.UI
 -- The auction bar key's entry point (Bindings.xml BBB_PRESS_AUCTION_BAR), published on
 -- every load, the kit's absence included: the client loads the XML whatever this file
 -- reached. Answers whether a press was handed the key; false where none was.
+--
+-- A global is reachable from a /run macro or another addon too, and a call the client
+-- refuses there is booked as its verdict on the whole family. The binding's body runs
+-- only under a key the player bound to it, so while the client says none is bound this
+-- call is not the key's and presses nothing. A client that cannot answer leaves the key
+-- working.
 function _G.BBB_PressAuctionBar()
+    local bound = rawget(_G, "GetBindingKey")
+    if type(bound) == "function" then
+        local read, key = pcall(bound, "BBB_PRESS_AUCTION_BAR")
+        if read and (type(key) ~= "string" or key == "") then return false end
+    end
     local press = UI.PressAuctionBar
     if type(press) ~= "function" then return false end
     local ok, pressed = pcall(press)
@@ -3853,6 +3864,13 @@ function UI.ConfirmButton(parent, opts)
         st.ctx, st.phase = nil, "idle"
         st.reviewDiff = nil
         clearDiff(st)
+        -- The context opened the stages: a press left past the first with none would read
+        -- the completing caption over a click with nothing to complete.
+        if st.stageIndex ~= 1 then
+            st.stageIndex = 1
+            st.captionId = opts.caption
+            restoreCaption(self, st)
+        end
         local held = st.hold ~= nil
         st.hold = nil
         if reasonKey == "IN_COMBAT" then

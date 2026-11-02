@@ -1171,10 +1171,74 @@ refresh = function(force)
     if walked then armRetraction(frame) end
 end
 
--- Redraw on demand, for /bbb bags (Core.lua). A trigger, not an accessor: every path runs
--- BagValueText, so it cannot produce a figure the gates refused.
+-- ── A bag addon in place of Blizzard's window ───────────────────────────────
+--
+-- A bag addon opens a window of its own and keeps Blizzard's off the screen (never lets it
+-- show, or holds it under a hidden parent), so the line has no window to sit in and the
+-- player is told why. `bagWindowReplaced` is nil until read, true when the client was
+-- asked to open the bags and no Blizzard bag window came up on screen, false once one is
+-- seen there. Never a reading: a toggle that just CLOSED Blizzard's window (an OnHide
+-- since the last reading, `bagWindowHid`), or an open the client refused.
+local bagWindowReplaced = nil
+local bagWindowHid = false
+
+-- IsShown is the frame's own flag; a window under a hidden parent answers it and is on
+-- nobody's screen.
+local function isVisible(frame)
+    if type(frame) ~= "table" then return false end
+    if type(frame.IsVisible) ~= "function" then return isShown(frame) end
+    local ok, visible = pcall(frame.IsVisible, frame)
+    return ok and visible and true or false
+end
+
+-- Could the client open a bag window now? A hidden interface opens none, nor does an
+-- open game menu or Retail's own gate when it refuses; anything unreadable answers no.
+local function bagsOpenable()
+    if not isVisible(rawget(_G, "UIParent")) then return false end
+    local menuOpen = rawget(_G, "IsOptionFrameOpen")
+    if type(menuOpen) == "function" then
+        local ok, open = pcall(menuOpen)
+        if not ok or open then return false end
+    end
+    local gate = rawget(_G, "ContainerFrame_AllowedToOpenBags")
+    if type(gate) == "function" then
+        local ok, allowed = pcall(gate)
+        if not ok or not allowed then return false end
+    end
+    return true
+end
+
+-- One reading. `asked`: the client was just asked to open the bags.
+local function readBagWindow(asked)
+    local anchor = bagAnchor()
+    if anchor and isVisible(anchor) then
+        bagWindowReplaced = false
+    elseif (anchor or (asked and not bagWindowHid)) and bagsOpenable() then
+        bagWindowReplaced = true
+    end
+    if asked then bagWindowHid = false end
+end
+
+--- The sentence for /bbb bags and /bbb status while the line is switched on and a bag
+--- addon keeps Blizzard's bag window off the screen, or nil (also while unread).
+function BBB:BagLineNoticeText()
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
+    local readable, enabled = pcall(bagLineEnabled, self)
+    if not (readable and enabled) then return nil end
+    pcall(readBagWindow, false)
+    if bagWindowReplaced ~= true then return nil end
+    return BBB.LocaleLabel("CMD_BAGS_NO_WINDOW",
+        "Your bag addon replaces the game's bag window, so the bag value line has nowhere"
+        .. " to show.")
+end
+
+-- Redraw on demand, for /bbb bags (Core.lua), and say so when the line it switched on has
+-- no window to draw in. A trigger, not an accessor: every path runs BagValueText, so it
+-- cannot produce a figure the gates refused.
 function BBB:RefreshBagValue()
     if refresh then refresh(true) end
+    local notice = BBB.BagLineNoticeText(self)
+    if notice and type(self.Print) == "function" then self:Print(notice) end
 end
 
 -- The player's own sweep changed (Scanner.lua: the scan-fresh snapshot adopted, withdrawn
@@ -1266,9 +1330,28 @@ local function hookAnchor(frame)
     if type(_G.hooksecurefunc) == "function" then hookLayout(frame, landed) end
 end
 
+-- Blizzard's bag-open functions, each followed by a reading (readBagWindow), keyed like
+-- the layout passes. Feature-detected one by one: a bag addon may have replaced any of
+-- them, and a post-hook on its replacement still follows the press.
+local BAG_OPENERS = { "OpenAllBags", "ToggleAllBags", "OpenBackpack", "ToggleBackpack" }
+
+local function afterBagsAsked()
+    pcall(readBagWindow, true)
+end
+
+local function hookBagOpeners()
+    if type(_G.hooksecurefunc) ~= "function" then return end
+    for _, name in ipairs(BAG_OPENERS) do
+        if not hookedGlobals[name] and type(_G[name]) == "function" then
+            hookedGlobals[name] = pcall(_G.hooksecurefunc, name, afterBagsAsked) or nil
+        end
+    end
+end
+
 local function hookBagFrames()
     for _, frame in ipairs(anchorCandidates()) do hookAnchor(frame) end
     hookLayoutGlobals()
+    hookBagOpeners()
 end
 
 -- The bag window opened. The frame is built here, not at InitBags, so a client that never
@@ -1277,11 +1360,13 @@ onBagFrameShown = function()
     -- A second chance at the wiring, one idempotent sweep: a frame missing at InitBags would
     -- otherwise stay unhooked for the session.
     hookBagFrames()
+    pcall(readBagWindow, false)
     ensureLine()
     refresh()
 end
 
 onBagFrameHidden = function()
+    bagWindowHid = true
     -- Not ensureLine: a hide draws nothing. It still refreshes, since the line may move to
     -- a lower-indexed sibling still on screen.
     if line then refresh() end

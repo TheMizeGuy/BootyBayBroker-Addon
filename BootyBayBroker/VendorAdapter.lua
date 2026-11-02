@@ -398,16 +398,17 @@ local function recordDone(self, arm, uid, revision, qty)
     local store = progressStore(true, arm)
     if store == nil then return total end
     store[uid] = { revision = revision, qty = total }
+    -- Pruned only against a plan that answered: an expired plan or an unusable clock
+    -- answers nil, and the same tasks can be resident again before the site has read
+    -- this settle's receipts.
+    if not callable(self.WorkflowTasks) then return total end
+    local ok, tasks = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" then return total end
     local live = {}
-    if callable(self.WorkflowTasks) then
-        local ok, tasks = pcall(self.WorkflowTasks, self)
-        if ok and type(tasks) == "table" then
-            for i = 1, #tasks do
-                local task = tasks[i]
-                if type(task) == "table" and type(task.taskUid) == "string" then
-                    live[task.taskUid] = true
-                end
-            end
+    for i = 1, #tasks do
+        local task = tasks[i]
+        if type(task) == "table" and type(task.taskUid) == "string" then
+            live[task.taskUid] = true
         end
     end
     for key in pairs(store) do
@@ -477,17 +478,38 @@ end
 -- ── The purchase's observation window ───────────────────────────────────────
 --
 -- A purchase publishes no per-call result and a same-frame bag diff reads pre-purchase
--- state, so the window stands until the client reports a bag change or times out, and
--- until then the answer is `unknown`, never `failed`. Armed only while a purchase is
--- outstanding, on a private unnamed frame: AceEvent binds one callback per (addon,
--- event), so a fan-out registration would replace Bags.lua's. The handler sets a flag
--- and performs nothing; the next purchase is the player's.
+-- state, so the window stands until a bag sweep shows the bought item's count moved or
+-- the window times out, and until then the answer is `unknown`, never `failed`. Armed
+-- only while a purchase is outstanding, on a private unnamed frame: AceEvent binds one
+-- callback per (addon, event), so a fan-out registration would replace Bags.lua's. The
+-- handler reads the bags, sets a flag and performs nothing; the next purchase is the
+-- player's.
 local pending = nil
 local settleFrame = nil
 local settleArmed = false
 
+-- A loot or another stack moving closes a sweep too, so a sweep is this purchase's
+-- report only once the bought item's count has left the reading the observation diffs
+-- against: one heard before the lot landed would read the purchase as nothing bought.
+-- A purchase whose bags cannot be read closes on the sweep.
+local function onSettleEvent()
+    if pending == nil or pending.reported then return end
+    local api = BBB.Containers.readApi()
+    local now = api ~= nil and carriedCount(api, BBB.Containers.carriedBags(), pending.itemKey)
+        or nil
+    if now == nil or type(pending.before) ~= "number" or now ~= pending.before then
+        pending.reported = true
+    end
+end
+
 local function armSettle(self, prepared)
-    pending = { taskUid = prepared.taskUid, at = nil, reported = false }
+    pending = {
+        taskUid = prepared.taskUid,
+        at = nil,
+        reported = false,
+        itemKey = prepared.itemKey,
+        before = type(prepared.before) == "table" and prepared.before.carried or nil,
+    }
     if callable(self.ServerNow) then
         local ok, now = pcall(self.ServerNow, self)
         if ok and type(now) == "number" then pending.at = now end
@@ -497,9 +519,7 @@ local function armSettle(self, prepared)
         local ok, frame = pcall(_G.CreateFrame, "Frame")
         if not ok or type(frame) ~= "table" then return end
         if not callable(frame.RegisterEvent) or not callable(frame.SetScript) then return end
-        frame:SetScript("OnEvent", function()
-            if pending ~= nil then pending.reported = true end
-        end)
+        frame:SetScript("OnEvent", onSettleEvent)
         settleFrame = frame
     end
     if settleArmed then return end

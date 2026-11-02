@@ -2891,12 +2891,16 @@ end
 
 -- A mount off screen lets go of the task its press held (so the visible mount can arm
 -- it), takes its values off the tree, drops any stop it showed, and waits for its OnShow.
+-- A stop past stage one hands the client its purchase back first, as a reselect does
+-- (abandonReviews): disarmed, no press could finish or decline it.
 local function releaseHidden(view)
     view.dirty = true
     local detail = view.detail
     if type(detail) ~= "table" then return end
     for _, button in ipairs({ detail.buy, detail.buyCommodity }) do
         if call(button, "Phase") == "review" then
+            local stage = call(button, "Stage")
+            if type(stage) == "number" and stage > 1 then ask("AHBuyCancelPurchase") end
             call(button, "Disarm")
         else
             releaseBuy(button)

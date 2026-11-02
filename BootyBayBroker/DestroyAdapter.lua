@@ -396,9 +396,10 @@ local function progressStore(create)
 end
 
 -- What counts against a task: this character's own record under the task's
--- revision, or the plan's own count where that is larger.
-local function destroyedSoFar(uid, record)
-    local revision = type(record) == "table" and record.revision or nil
+-- revision, or the plan's own count where that is larger. `revision`, where given, is
+-- the one a press was made under, which a plan read since may no longer answer.
+local function destroyedSoFar(uid, record, revision)
+    if revision == nil then revision = type(record) == "table" and record.revision or nil end
     local done = 0
     local store = progressStore(false)
     local entry = store and store[uid] or nil
@@ -411,23 +412,25 @@ local function destroyedSoFar(uid, record)
     return done
 end
 
--- Book `qty` more against a task and answer its new running total.
-local function recordDestroyed(self, uid, qty)
+-- Book `qty` more against a task under `revision` and answer its new running total.
+local function recordDestroyed(self, uid, revision, qty)
     local record = taskRecord(self, uid)
-    local total = destroyedSoFar(uid, record) + qty
+    if revision == nil and type(record) == "table" then revision = record.revision end
+    local total = destroyedSoFar(uid, record, revision) + qty
     local store = progressStore(true)
     if store == nil then return total end
-    store[uid] = { revision = type(record) == "table" and record.revision or nil, qty = total }
+    store[uid] = { revision = revision, qty = total }
+    -- Pruned only against a plan that answered: an expired plan or an unusable clock
+    -- answers nil, and the same tasks can be resident again before the site has read
+    -- this settle's receipts.
+    if not callable(self.WorkflowTasks) then return total end
+    local ok, tasks = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" then return total end
     local live = {}
-    if callable(self.WorkflowTasks) then
-        local ok, tasks = pcall(self.WorkflowTasks, self)
-        if ok and type(tasks) == "table" then
-            for i = 1, #tasks do
-                local task = tasks[i]
-                if type(task) == "table" and type(task.taskUid) == "string" then
-                    live[task.taskUid] = true
-                end
-            end
+    for i = 1, #tasks do
+        local task = tasks[i]
+        if type(task) == "table" and type(task.taskUid) == "string" then
+            live[task.taskUid] = true
         end
     end
     for key in pairs(store) do
@@ -1385,25 +1388,30 @@ function BBB:DestroySettleOutcome(prepared)
         return outcome, detail
     end
     local destroyed = math.max(0, math.floor((detail and detail.destroyed) or 0))
-    -- Whether the task had been done before this cast, so a completion is recorded
-    -- ONCE, on the cast that reached its quantity.
-    local before = self:DestroyProgress(prepared.taskUid)
-    if outcome == "confirmed" then recordDestroyed(self, prepared.taskUid, destroyed) end
-    local progress = self:DestroyProgress(prepared.taskUid)
+    -- The running total before and after this cast, under the revision and quantity of
+    -- the record the press was made under: the plan may have expired since, and an
+    -- expired plan answers neither. Both, so a completion is recorded ONCE, on the cast
+    -- that reached the quantity.
+    local revision = prepared.taskRevision
+    local before = destroyedSoFar(prepared.taskUid, taskRecord(self, prepared.taskUid),
+        revision)
+    local total = before
+    if outcome == "confirmed" then
+        total = recordDestroyed(self, prepared.taskUid, revision, destroyed)
+    end
+    local wanted = boundedInt(prepared.qty, 0, 1000000) or 0
     local details = {
         planSequence = prepared.planSequence,
         deviceRef = prepared.deviceRef,
         taskUid = prepared.taskUid,
         taskRevision = prepared.taskRevision,
-        payload = { result = outcome, progress = { qty = progress and progress.qty or 0 } },
+        payload = { result = outcome, progress = { qty = total } },
     }
     if outcome == "failed" then details.reasonCode = "interrupted" end
     receipt(self, "action_result_observed", details)
     -- A task completes when every cast it asked for is done, not when one is: the
     -- quantity bounds the work and the confirmation bounds the permission.
-    if outcome == "confirmed" and progress ~= nil
-        and progress.requestedQty > 0 and progress.qty >= progress.requestedQty
-        and (before == nil or before.qty < progress.requestedQty) then
+    if outcome == "confirmed" and wanted > 0 and total >= wanted and before < wanted then
         receipt(self, "task_completed", {
             planSequence = prepared.planSequence,
             deviceRef = prepared.deviceRef,

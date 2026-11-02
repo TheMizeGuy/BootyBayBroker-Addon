@@ -8,7 +8,13 @@ local ADDON_NAME, BBB = ...
 BBB.ADDON_NAME = ADDON_NAME
 
 local GetAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or _G.GetAddOnMetadata
-BBB.version = (GetAddOnMetadata and GetAddOnMetadata(ADDON_NAME, "Version")) or "dev"
+-- The manifest's `## Version:`, as the client parsed it: once per process.
+local manifestVersion = GetAddOnMetadata and GetAddOnMetadata(ADDON_NAME, "Version")
+BBB.version = manifestVersion or "dev"
+
+-- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
+-- this line as text and hold it equal to every TOC's `## Version:`.
+BBB.PACKAGE_VERSION = "0.44.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -875,6 +881,34 @@ local function clientAfter(delay, fn)
 end
 
 BBB.ClientAfter = clientAfter
+
+-- ── An update the running client has not fully loaded ───────────────────────
+-- The client parses a TOC once per process, so files an update swapped in while the
+-- game ran load after a /reload under the OLD manifest: the entries the new release
+-- added never load, and the metadata still answers the old `## Version:`. Only a
+-- restart repairs that. No reading (a raw checkout, no metadata API) is no mismatch.
+local awaitingRestart = type(manifestVersion) == "string" and manifestVersion ~= ""
+    and manifestVersion ~= BBB.PACKAGE_VERSION and BBB.PACKAGE_VERSION or nil
+
+-- The release waiting on that restart, or nil; `/bbb status` names it.
+function BBB.UpdateAwaitingRestart()
+    return awaitingRestart
+end
+
+-- Said once per load, from a timer so the locale tables and AceConsole's Print (both
+-- later in the TOC) are there; a file that failed to load does not stop it.
+if awaitingRestart then
+    clientAfter(0, function()
+        local text = BBB.FormatLabel("UPDATE_RESTART_NEEDED", "Updated to %s while "
+            .. "World of Warcraft was running. Restart the game to finish the update; "
+            .. "/reload is not enough.", awaitingRestart)
+        if type(BBB.Print) == "function" then
+            pcall(BBB.Print, BBB, text)
+        else
+            print("BootyBayBroker: " .. text)
+        end
+    end)
+end
 
 -- The faction as evidence: what UnitFactionGroup said, or nil (the upload half of the
 -- display/upload pair the other identity axes have). "Neutral" is a real faction where

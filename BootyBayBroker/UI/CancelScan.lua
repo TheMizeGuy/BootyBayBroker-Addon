@@ -529,7 +529,34 @@ local ROW_BEARING_STATES = { ready = true, partial_scan = true }
 --
 -- The scope filter is the one the choke's gate 4 asks before AHCancel sweeps, so the
 -- section shows exactly the rows it sweeps.
-local cancelTasks, notePlanSequence = Surface.planTasks("cancel_scan")
+local planCancelTasks, notePlanSequence = Surface.planTasks("cancel_scan")
+
+-- `list` without the tasks past their own validUntil, read at call time (the memo above
+-- lives as long as the plan): the choke's gate 1 refuses such a task whatever its list's
+-- window, an unanswering clock included, and the first task in scope is the one the scan
+-- press starts, so a stale one would hold the press off the player's own listings.
+local function liveTasks(list)
+    local now, out = nil, nil
+    for index, task in ipairs(list) do
+        local stale = false
+        if task.validUntil ~= nil then
+            if now == nil then now = ask("ServerNow") or false end
+            stale = type(now) ~= "number" or now ~= now or now >= task.validUntil
+        end
+        if stale and out == nil then
+            out = {}
+            for kept = 1, index - 1 do out[kept] = list[kept] end
+        elseif not stale and out ~= nil then
+            out[#out + 1] = task
+        end
+    end
+    return out or list
+end
+
+local function cancelTasks()
+    local all, scoped = planCancelTasks()
+    return liveTasks(all), liveTasks(scoped)
+end
 
 --- The cancel-scan tasks this character may work, in the plan's own display order.
 function BBB:CancelScanTasks()
@@ -539,19 +566,23 @@ function BBB:CancelScanTasks()
     return out
 end
 
--- The task the surface works: the sweep's own if one is running, else the first
--- task in scope. One task at a time by construction — the wire bounds a plan at
+-- The task a scan press starts: the first task in scope, else the lane's own over the
+-- player's own listings. One task at a time by construction — the wire bounds a plan at
 -- four cancel-scan tasks and a sweep holds the one query slot.
+local function startTaskUid()
+    local first = BBB:CancelScanTasks()[1]
+    if first then return first.taskUid end
+    return type(BBB.AH_CANCEL_LOCAL_UID) == "string" and BBB.AH_CANCEL_LOCAL_UID or nil
+end
+
+-- The task the surface works: the last sweep's own, whose rows the queue holds, else the
+-- one a scan press would start.
 local function currentTaskUid()
     local state = ask("AHCancelScanState")
     if type(state) == "table" and type(state.taskUid) == "string" then
         return state.taskUid
     end
-    local tasks = BBB:CancelScanTasks()
-    local first = tasks[1]
-    if first then return first.taskUid end
-    -- No plan task in scope: the lane's own, over the player's own listings.
-    return type(BBB.AH_CANCEL_LOCAL_UID) == "string" and BBB.AH_CANCEL_LOCAL_UID or nil
+    return startTaskUid()
 end
 
 -- How many of the player's own listings the owned read holds (a sold row is money in
@@ -712,7 +743,9 @@ end
 -- started, or the lane's refusal word. A RESCAN IS THE RE-READ AN UNKNOWN WAITS FOR (a
 -- cancelled listing is not on the owned list), so the unknown latch is released here.
 function BBB:CancelScanRescan()
-    local uid = currentTaskUid()
+    -- Not the last sweep's task: a list that ran out or was replaced since no longer
+    -- offers it, and the choke would refuse every press over it until a /reload.
+    local uid = startTaskUid()
     if uid == nil then
         BBB:CancelScanRefresh()
         return false, "plan_stale"
@@ -1299,7 +1332,7 @@ local REFUSAL_RESOLVERS = { "AHCancelRefusalText", "AHReadyText", "ActionReasonT
 local function refusedAtThisHouse(lane)
     if lane.running == true then return false end
     if ask("IsNeutralAuctionHouse") ~= true then return false end
-    local uid = currentTaskUid()
+    local uid = startTaskUid()
     if type(uid) ~= "string" or uid == BBB.AH_CANCEL_LOCAL_UID then return false end
     local choke = BBB.WorkflowActionTask
     if type(choke) ~= "function" then return false end

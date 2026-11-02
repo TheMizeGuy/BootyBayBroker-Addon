@@ -159,13 +159,18 @@ end
 -- ── The stops that have a sentence of their own ─────────────────────────────
 -- The receipt keeps the wire word, but the sentence follows the condition that raised it
 -- where a generic word hides what the player acts on: 0 (a search or collapsed category
--- narrowed the client's list), 7 (an enchant), 8 (a quality or optional slot this lane
--- cannot fill) and 9 (names the short material).
+-- narrowed the client's list), 5 (another player's book is open), 7 (an enchant), 8 (a
+-- quality or optional slot this lane cannot fill) and 9 (names the short material).
 local STOP_TEXT = {
     [0] = function()
         return label("CRAFT_BLOCKED_ROW_NOT_LISTED",
             "the profession window is not listing this recipe; clear its search or open"
                 .. " its category.")
+    end,
+    [5] = function(diff)
+        if diff.field ~= "foreign" then return nil end
+        return label("CRAFT_BLOCKED_FOREIGN_BOOK",
+            "this is another player's recipe book; open your own profession window.")
     end,
     -- The menu's own stand-down sentence for an enchant (Crafting.lua's `enchant`), so
     -- the row before a press and the stop a press would meet say one thing.
@@ -812,16 +817,16 @@ local function recordProgress(self, taskUid, revision, crafts)
     if store == nil then return crafts end
     local qty = craftsDone(self, taskUid, revision) + crafts
     store[taskUid] = { revision = revision, qty = qty }
+    -- Pruned only against a plan that answered: an expired plan or an unusable clock
+    -- answers no list, and the same tasks resident again must still read as done.
+    if not callable(self.WorkflowTasks) then return qty end
+    local ok, tasks = pcall(self.WorkflowTasks, self)
+    if not ok or type(tasks) ~= "table" then return qty end
     local live = {}
-    if callable(self.WorkflowTasks) then
-        local ok, tasks = pcall(self.WorkflowTasks, self)
-        if ok and type(tasks) == "table" then
-            for index = 1, #tasks do
-                local row = tasks[index]
-                if type(row) == "table" and type(row.taskUid) == "string" then
-                    live[row.taskUid] = true
-                end
-            end
+    for index = 1, #tasks do
+        local row = tasks[index]
+        if type(row) == "table" and type(row.taskUid) == "string" then
+            live[row.taskUid] = true
         end
     end
     for uid in pairs(store) do
@@ -1090,6 +1095,14 @@ local function revalidate(self, request)
         return stop("house_closed",
             { condition = 5, field = "profession", was = wanted, now = openChild or open })
     end
+    -- A linked, guild or crafting-order book opens in the same window under the same
+    -- profession name, and its list resolves the recipe: only the player's own is pressed.
+    if callable(self.CraftForeignRead) then
+        local ok, read = pcall(self.CraftForeignRead, self)
+        if ok and type(read) == "string" then
+            return stop("house_closed", { condition = 5, field = "foreign", now = read })
+        end
+    end
 
     local writeFamily = self:CraftWriteFamily()
     if writeFamily == nil or writeFamily == "craft" then
@@ -1289,10 +1302,12 @@ local function asLocal(request)
 end
 
 -- ── The observation window (spec 05 §9.6 step 6) ────────────────────────────
--- Primary: the three spellcast events for unit "player"; secondary: each generation's
--- list events. The bag diff sizes the lot (`observedOutput`) as evidence, floored at 0
--- and capped at what the casts could yield. It books no reagent list.
+-- Primary: the three spellcast outcomes for unit "player", and the start that names our
+-- cast's GUID; secondary: each generation's list events. The bag diff sizes the lot
+-- (`observedOutput`) as evidence, floored at 0 and capped at what the casts could yield.
+-- It books no reagent list.
 local OBSERVE_EVENTS = {
+    "UNIT_SPELLCAST_START",
     "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_FAILED",
     "UPDATE_TRADESKILL_CAST_STOPPED", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_UPDATE",
     "UPDATE_TRADESKILL_RECAST", "BAG_UPDATE", "BAG_UPDATE_DELAYED",
@@ -1301,6 +1316,7 @@ local OBSERVE_EVENTS = {
 -- The events whose payload names a unit, and so the ones a frame can be asked to
 -- deliver for the player alone.
 local PLAYER_UNIT_EVENTS = {
+    UNIT_SPELLCAST_START = true,
     UNIT_SPELLCAST_SUCCEEDED = true, UNIT_SPELLCAST_INTERRUPTED = true,
     UNIT_SPELLCAST_FAILED = true,
 }
@@ -1451,6 +1467,17 @@ local function castIsOurs(unit, spellId)
     return reported == pending.spellId
 end
 
+-- Whether a FAILED or INTERRUPTED ends our cast. Once our cast has started, a stop under
+-- another GUID is a second attempt the client refused while ours runs (the window's own
+-- Create, a macro), not our cast ending; before any start, it is our call failing to
+-- begin. A GUID that cannot be compared counts, as `castIsOurs` counts a spell id.
+local function stopIsOurs(unit, guid, spellId)
+    if not castIsOurs(unit, spellId) then return false end
+    local started = pending.castGUID
+    if started == nil or guid == nil or secret(guid) then return true end
+    return guid == started
+end
+
 -- Whether the last cast's product has landed, so the batch may settle on its completion.
 -- A one-cast batch takes any bag change in the window; a batch waits until the bags settled
 -- once per cast or the named product is there in full (an earlier cast's change would book
@@ -1511,10 +1538,23 @@ local function onObserveEvent(_, event, a1, a2, a3)
         return
     end
     if pending == nil then return end
+    if event == "UNIT_SPELLCAST_START" then
+        -- Only a start of the recipe's own spell names our cast; each cast of a batch
+        -- starts under its own GUID, so the latest is the one running.
+        if castIsOurs(a1, a3) and pending.spellId ~= nil
+            and readableNumber(a3) == pending.spellId
+            and type(a2) == "string" and not secret(a2) then
+            pending.castGUID = a2
+        end
+        return
+    end
     if event == "UNIT_SPELLCAST_SUCCEEDED" then
         if not castIsOurs(a1, a3) then return end
         pending.sawSignal = true
         pending.completed = pending.completed + 1
+        -- The cast that ran is over: the next cast of the batch names itself with its
+        -- own START, and a stop before that is our next call failing to begin.
+        pending.castGUID = nil
         rememberPlanCast(a2)
         -- A batch whose last lot already landed settles HERE, which is the order a
         -- client that reports the cast late takes; one whose bags have not moved
@@ -1527,14 +1567,14 @@ local function onObserveEvent(_, event, a1, a2, a3)
         return
     end
     if event == "UNIT_SPELLCAST_FAILED" then
-        if not castIsOurs(a1, a3) then return end
+        if not stopIsOurs(a1, a2, a3) then return end
         pending.sawSignal = true
         pending.failed = true
         BBB:CraftSettle()
         return
     end
     if event == "UNIT_SPELLCAST_INTERRUPTED" then
-        if not castIsOurs(a1, a3) then return end
+        if not stopIsOurs(a1, a2, a3) then return end
         pending.sawSignal = true
         pending.interrupted = true
         BBB:CraftSettle()

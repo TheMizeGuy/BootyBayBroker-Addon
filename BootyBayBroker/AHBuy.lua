@@ -43,7 +43,7 @@ BBB.AH_BUY_INVOICE_MATCH_WINDOW = BBB.AH_BUY_INVOICE_MATCH_WINDOW or 48 * 60 * 6
 BBB.AH_BUY_CLAIM_RETENTION = BBB.AH_BUY_CLAIM_RETENTION or 31 * 24 * 60 * 60
 
 -- How far apart two readings of ONE buyer invoice's expiry may fall and still be the
--- same mail (`isConsumed`). `daysLeft` is coarse, so a re-read drifts a little; a
+-- same mail (`markAnswers`). `daysLeft` is coarse, so a re-read drifts a little; a
 -- separate purchase's invoice was sent at another time. Two of Mail.lua's 300-second
 -- identity buckets: its own match adopts one bucket either side for the same drift.
 BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE = BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE or 10 * 60
@@ -2492,6 +2492,7 @@ local function armQuoteWatch(self)
                     noteRowsRead(BBB, first)
                 elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
                     retryRecheck(BBB)
+                    announcePurchase(BBB)
                 elseif event == "COMMODITY_PRICE_UNAVAILABLE" then
                     -- The listings behind the quote are gone. There is no figure to
                     -- confirm at, so the purchase ends rather than standing armed
@@ -2500,9 +2501,10 @@ local function armQuoteWatch(self)
                 elseif event == "AUCTION_HOUSE_CLOSED" then
                     cancelPurchase(BBB, "ah_closed")
                 end
-                -- The ready event arms nothing: the arm is evaluated at READ time,
-                -- so the next question the surface asks sees it. It only lets a
-                -- recheck that was waiting for the gate go out.
+                -- The ready event arms nothing: the arm is evaluated at READ time. It
+                -- lets a recheck that was waiting for the gate go out, and asks the
+                -- surface that question again, since nothing else repaints a pane
+                -- still saying the game is catching up.
             end)
         end)
         quoteFrame = frame
@@ -3077,18 +3079,25 @@ local invoiceFaults = 0
 local invoiceApi = "unread"
 local invoiceFrame = nil
 
+-- The inbox read the claim is answering for (`currentRead`): this file's sweep and
+-- Mail.lua's pass walk the same inbox on one MAIL_INBOX_UPDATE, and each mail of it gets
+-- one answer whichever walk asks.
+local inboxRead = {}
+
 -- ── The claims this lane owns (`db.global.shopping.claims`) ──────────────────
 --
 -- Two bounded arrays, both pruned by `AH_BUY_CLAIM_RETENTION` and capped at
 -- `AH_BUY_PENDING_MAX`, oldest first:
 --
 --   consumed — the buyer invoices already turned into a booking, as `{ digest,
---              expiry, realmFaction, character, at }`. The digest is of the mail's own
---              `(sender, subject, itemName, count, bid)` — matrix section 6.4's rule,
---              never a `messageIndex`, because taking or deleting a mail renumbers
---              every later one — so no mail text reaches the account-wide saved file;
---              `expiry` is the mail's own expiry instant, and the character and market
---              are whose mailbox it was read in (`isConsumed` says why all three).
+--              expiry, realmFaction, character, at, boughtAt }`. The digest is of the
+--              mail's own `(sender, subject, itemName, count, bid)` — matrix section
+--              6.4's rule, never a `messageIndex`, because taking or deleting a mail
+--              renumbers every later one — so no mail text reaches the account-wide saved
+--              file; `expiry` is the mail's own expiry instant, and the character and
+--              market are whose mailbox it was read in (`markAnswers` says why all
+--              three). `boughtAt`, when the booking or attempt it came from was made,
+--              picks its own invoice from twins it answers (`assignTwins`).
 --   booked   — purchases this lane booked when their own window confirmed them, as
 --              `{ itemName, count, buyoutCopper, realmFaction, character, at }`: the
 --              invoice for each is still to come, and it is already booked.
@@ -3196,45 +3205,61 @@ local function sentSinceAttempt(at, expiry)
     return expiry - lifetime >= at - tolerance
 end
 
--- Is this mail one this lane already turned into a booking? The same mail, not the same
--- five cells: a mark matches only when the digest of the five cells agrees, the expiry
--- agrees within `AH_BUY_INVOICE_EXPIRY_TOLERANCE` (a separate purchase was sent at
--- another time), and it was read in this character's mailbox at this market. A field
--- either side cannot state matches. A mark with no expiry is dated by when it was
--- written (`sentForBooking`). Two identical purchases whose invoices expire within the
--- tolerance of each other remain one mark, and the second stays with its attempt.
-local function isConsumed(self, mail)
-    local consumed = claimTables(self)
-    if not consumed then return false end
-    local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
-    for _, row in ipairs(consumed) do
-        if type(row) == "table" and row.digest == mail.digest
-            and (row.realmFaction == nil or mail.realmKey == nil
-                or row.realmFaction == mail.realmKey)
-            and (row.character == nil or mail.character == nil
-                or row.character == mail.character) then
-            local held = tonumber(row.expiry)
-            if held == nil then
-                if sentForBooking(row.at, mail.expiry) then return true end
-            elseif mail.expiry == nil or math.abs(held - mail.expiry) <= tolerance then
-                return true
-            end
-        end
+-- Could this mark be this mail's? The same mail, not the same five cells: the digest of
+-- the five cells agrees, the expiry agrees within `AH_BUY_INVOICE_EXPIRY_TOLERANCE` (a
+-- separate purchase was sent at another time), and it was read in this character's
+-- mailbox at this market. A field either side cannot state matches. A mark with no
+-- expiry is dated by when it was written (`sentForBooking`).
+local function markAnswers(row, mail, tolerance)
+    if type(row) ~= "table" or row.digest ~= mail.digest then return false end
+    if row.realmFaction ~= nil and mail.realmKey ~= nil
+        and row.realmFaction ~= mail.realmKey then
+        return false
     end
-    return false
+    if row.character ~= nil and mail.character ~= nil and row.character ~= mail.character then
+        return false
+    end
+    local held = tonumber(row.expiry)
+    if held == nil then return sentForBooking(row.at, mail.expiry) end
+    return mail.expiry == nil or math.abs(held - mail.expiry) <= tolerance
 end
 
-local function markConsumed(self, mail, now)
+-- The mark this lane turned this mail into a booking with, or nil: of the marks that
+-- answer it and that no other mail of this inbox read took (`used`), the one whose expiry
+-- is nearest. One mark is one booking, so it answers ONE mail per read: two purchases whose
+-- identical invoices expire inside the tolerance of each other are two mails, and the
+-- second is left to its own booking, its own attempt or the mail lane. Taken into `used`
+-- unless `peek`.
+local function consumedMark(self, mail, used, peek)
     local consumed = claimTables(self)
-    if not consumed then return end
-    consumed[#consumed + 1] = {
+    if not consumed then return nil end
+    local tolerance = math.max(0, BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
+    local best, bestGap
+    for _, row in ipairs(consumed) do
+        if not used[row] and markAnswers(row, mail, tolerance) then
+            local held = tonumber(row.expiry)
+            local gap = (held and mail.expiry) and math.abs(held - mail.expiry) or math.huge
+            if best == nil or gap < bestGap then best, bestGap = row, gap end
+        end
+    end
+    if best and not peek then used[best] = true end
+    return best
+end
+
+local function markConsumed(self, mail, now, boughtAt)
+    local consumed = claimTables(self)
+    if not consumed then return nil end
+    local row = {
         digest = mail.digest,
         expiry = mail.expiry,
         realmFaction = mail.realmKey,
         character = mail.character,
         at = now,
+        boughtAt = tonumber(boughtAt),
     }
+    consumed[#consumed + 1] = row
     pruneClaims(consumed, now)
+    return row
 end
 
 -- A purchase this lane booked when its own window confirmed it, remembered so the
@@ -3250,40 +3275,48 @@ rememberBooked = function(self, row, now)
     pruneClaims(booked, now)
 end
 
--- The oldest booked purchase this invoice belongs to, taken off the list — or false.
--- Scoped like the pending match: an alt's mailbox, or the other faction's market,
--- never answers for this one; and dated by the mail's own expiry (`sentForBooking`).
-local function takeBooked(self, itemName, count, paid, now, realmKey, character, expiry)
+-- How far from when a mail expiring at `expiry` was sent the booked purchase or outstanding
+-- attempt `held` was made, or nil when that mail cannot be its invoice: the same item,
+-- count and amount paid, in the mailbox and market it was made from (an alt's mailbox, or
+-- the other faction's market, never answers for it), sent no later than the match window
+-- after it (`sentForBooking`) and no earlier than `notBefore` allows.
+local function invoiceGap(held, cells, expiry, notBefore)
+    if type(held) ~= "table" or held.itemName ~= cells.itemName
+        or tonumber(held.count) ~= cells.count
+        or tonumber(held.buyoutCopper) ~= cells.paid
+        or not pendingIsHere(held, cells.realmKey, cells.who)
+        or not sentForBooking(held.at, expiry) or not notBefore(held.at, expiry) then
+        return nil
+    end
+    local at = tonumber(held.at)
+    if at == nil or expiry == nil then return math.huge end
+    return math.abs(expiry - BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
+        - at)
+end
+
+-- The booked purchase this invoice belongs to, taken off the list (left on it under
+-- `peek`), or false: of the rows it could be the invoice of, the one bought nearest to
+-- when it was sent, so two identical purchases a day apart each keep their own invoice.
+local function takeBooked(self, cells, expiry, peek)
     local _, booked = claimTables(self)
     if not booked then return false end
-    pruneClaims(booked, now)
-    -- Of the rows this mail could be the invoice of, the one bought nearest to when the
-    -- mail was sent: two identical purchases a day apart each keep their own invoice.
-    local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
-    local sent = expiry and (expiry - lifetime) or nil
+    pruneClaims(booked, cells.now)
     local best, bestGap
     for index, held in ipairs(booked) do
-        if held.itemName == itemName
-            and tonumber(held.count) == count
-            and tonumber(held.buyoutCopper) == paid
-            and pendingIsHere(held, realmKey, character)
-            and sentForBooking(held.at, expiry)
-            and sentAfterBooking(held.at, expiry)
-        then
-            local at = tonumber(held.at)
-            local gap = (sent and at) and math.abs(sent - at) or math.huge
-            if best == nil or gap < bestGap then best, bestGap = index, gap end
-        end
+        local gap = invoiceGap(held, cells, expiry, sentAfterBooking)
+        if gap and (best == nil or gap < bestGap) then best, bestGap = index, gap end
     end
     if best == nil then return false end
-    table.remove(booked, best)
-    return true
+    local held = booked[best]
+    if not peek then table.remove(booked, best) end
+    return held
 end
 
 -- One mail's identity, or nil where a component is missing (a key that dropped one would
 -- collide with every mail missing it). Two mails identical in all five components share
--- one key and are told apart only by expiry (`isConsumed`): an occurrence ordinal would
--- shift as the first is collected, the direction that credits a purchase twice. The money
+-- one key and are told apart by expiry (`markAnswers`) and, inside one inbox read, by
+-- place (`assignTwins`): a stored occurrence ordinal would shift as the first is
+-- collected, the direction that credits a purchase twice. The money
 -- component is `bid`, the cell the match compares; on the legacy house a claimed
 -- invoice's `bid` equals its `buyout`, so marks saved earlier digest the same.
 local function invoiceKey(sender, subject, itemName, count, paid)
@@ -3330,21 +3363,17 @@ local function ledgerHoldsMail(self, itemName, count, paid, expiry)
     return ok and held == true
 end
 
--- The outstanding attempt this invoice belongs to, or nil: of the attempts it could be
--- the invoice of, the one made nearest to when the mail was sent, the oldest on a tie.
--- Sent no later than the window after the attempt (`sentForBooking`) and no earlier
--- than the attempt less the mark's tolerance (`sentSinceAttempt`); inside that tolerance
--- the ledger decides (`ledgerHoldsMail`). Rows past the window are dropped on the way
--- (§9.8), and a row with no `itemName` never matches.
-local function matchPending(self, itemName, count, paid, now, realmKey, character, expiry)
+-- The outstanding attempts an invoice may confirm, with every row past the match window
+-- dropped on the way (§9.8); nil without a store or a clock.
+local function livePending(self, now)
     local rows = pendingRowsIfAny(self)
-    if type(rows) ~= "table" then return nil, nil end
+    if type(rows) ~= "table" then return nil end
     -- FAIL CLOSED ON AN UNKNOWN CLOCK. A match with no clock could not tell a
     -- purchase made ten minutes ago from one made last month, and both lanes would
     -- refuse the evidence anyway (`WorkflowReceipts` mints no row without a clock
     -- and the ledger gate answers `no_server_clock`) — so consuming the attempt
     -- would retire it in exchange for nothing at all.
-    if not now then return nil, nil end
+    if not now then return nil end
     local window = math.max(0, tonumber(BBB.AH_BUY_INVOICE_MATCH_WINDOW) or 48 * 60 * 60)
     for index = #rows, 1, -1 do
         local held = rows[index]
@@ -3353,29 +3382,29 @@ local function matchPending(self, itemName, count, paid, now, realmKey, characte
             table.remove(rows, index)
         end
     end
-    local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
-    local sent = expiry and (expiry - lifetime) or nil
+    return rows
+end
+
+-- The outstanding attempt this invoice belongs to, or nil: of the attempts it could be
+-- the invoice of (`invoiceGap`, no earlier than the attempt less the mark's tolerance,
+-- `sentSinceAttempt`), the one made nearest to when the mail was sent, the oldest on a
+-- tie. Inside that tolerance the ledger decides (`ledgerHoldsMail`), except under `peek`,
+-- which only asks whether an attempt could be this mail's. A row with no `itemName`
+-- never matches.
+local function matchPending(self, cells, expiry, peek)
+    local rows = livePending(self, cells.now)
+    if not rows then return nil, nil end
     local best, bestGap
     for index = 1, #rows do
-        local held = rows[index]
-        if held.itemName == itemName
-            and tonumber(held.count) == count
-            and tonumber(held.buyoutCopper) == paid
-            -- The same scope state (d) reads (`pendingIsHere`): an alt's mailbox,
-            -- or the other faction's market, never confirms this attempt.
-            and pendingIsHere(held, realmKey, character)
-            and sentForBooking(held.at, expiry)
-            and sentSinceAttempt(held.at, expiry)
-        then
-            local at = tonumber(held.at)
-            local gap = (sent and at) and math.abs(sent - at) or math.huge
-            if best == nil or gap < bestGap then best, bestGap = index, gap end
-        end
+        local gap = invoiceGap(rows[index], cells, expiry, sentSinceAttempt)
+        if gap and (best == nil or gap < bestGap) then best, bestGap = index, gap end
     end
     if best == nil then return nil, nil end
     -- Asked only once a row matched, so an inbox of mails no attempt could own costs
     -- the ledger's store nothing.
-    if ledgerHoldsMail(self, itemName, count, paid, expiry) then return nil, nil end
+    if not peek and ledgerHoldsMail(self, cells.itemName, cells.count, cells.paid, expiry) then
+        return nil, nil
+    end
     return rows[best], best
 end
 
@@ -3426,6 +3455,257 @@ local function confirmFromInvoice(self, held, index, count, paid)
     end
 end
 
+-- The inbox read a question belongs to, started afresh when the frame or the inbox size
+-- moves (or the inbox's contents, `claimInvoice`): both walks of one MAIL_INBOX_UPDATE
+-- share it, and a later read answers again from the claims as they stand.
+local function freshRead(key)
+    return { key = key, used = {}, assigned = {}, cursor = {} }
+end
+
+local function currentRead()
+    local frame = BBB.ClientCall(_G.GetTime)
+    local ok, size = BBB.ClientCallAll(_G.GetInboxNumItems)
+    local key = tostring(frame) .. INVOICE_KEY_SEPARATOR .. tostring(ok and size or nil)
+    if inboxRead.key ~= key then inboxRead = freshRead(key) end
+    return inboxRead
+end
+
+-- The open inbox as one read sees it: each buyer invoice in walk order, under the ceiling
+-- both walks use, with its mark digest, its header's own `daysLeft` reading (which picks
+-- out the mail a question is about), the expiry that reading names, and the cells Mail.lua
+-- keys an identity on beyond the digest's (`claimsLast`). Nil where the inbox does not
+-- answer.
+local function inboxCensus(now)
+    local ok, rawNum = BBB.ClientCallAll(_G.GetInboxNumItems)
+    local n = ok and tonumber(rawNum) or nil
+    if not n or n ~= n or n < 1 then return nil end
+    local walk = math.min(math.floor(n),
+        math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 100)))
+    local census = {}
+    for i = 1, walk do
+        local headerOk, _, _, sender, subject, _, _, daysLeft =
+            BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
+        local invoice = headerOk and callable(BBB.ReadInboxInvoice)
+            and BBB.ReadInboxInvoice(i) or nil
+        if type(invoice) == "table" and invoice.invoiceType == "buyer" then
+            local count, paid = tonumber(invoice.count), tonumber(invoice.bid)
+            local key = count and paid
+                and invoiceKey(sender, subject, invoice.itemName, count, paid)
+            if key then
+                local S = INVOICE_KEY_SEPARATOR
+                census[#census + 1] = { index = i, digest = digestOf(key),
+                    reading = tonumber(daysLeft), expiry = invoiceExpiry(now, daysLeft),
+                    mailCells = tostring(invoice.buyout) .. S .. tostring(invoice.deposit)
+                        .. S .. tostring(invoice.consignment) }
+            end
+        end
+    end
+    return census
+end
+
+-- Which census entry a question is about: the sweep names its index; the mail lane's
+-- question carries its reading, and twins with one reading are taken in inbox order from
+-- where the last such question left off, a walk that starts again starting from the first.
+local function locateMail(read, digest, reading, index)
+    if index then
+        for _, entry in ipairs(read.census) do
+            if entry.index == index and entry.digest == digest then return entry end
+        end
+        return nil
+    end
+    if reading == nil or reading ~= reading then return nil end
+    local cursors = read.cursor[digest] or {}
+    read.cursor[digest] = cursors
+    local after, first = cursors[reading] or 0, nil
+    for _, entry in ipairs(read.census) do
+        if entry.digest == digest and entry.reading == reading then
+            first = first or entry
+            if entry.index > after then
+                cursors[reading] = entry.index
+                return entry
+            end
+        end
+    end
+    if first then cursors[reading] = first.index end
+    return first
+end
+
+-- One mail's claim: a mark that answers it, else a purchase this lane booked when its
+-- window confirmed it, else an outstanding attempt it confirms, booked NOW. A mark it
+-- takes or writes goes into `used`, spent for the rest of the read.
+local function claimMail(self, used, cells, expiry)
+    local mail = { digest = cells.digest, expiry = expiry, realmKey = cells.realmKey,
+        character = cells.who }
+    if consumedMark(self, mail, used) then return true end
+    local booking = takeBooked(self, cells, expiry)
+    if booking then
+        local row = markConsumed(self, mail, cells.now, booking.at)
+        if row then used[row] = true end
+        return true
+    end
+    local held, index = matchPending(self, cells, expiry)
+    if held then
+        local row = markConsumed(self, mail, cells.now, held.at)
+        if row then used[row] = true end
+        invoiceMatches = invoiceMatches + 1
+        confirmFromInvoice(self, held, index, cells.count, cells.paid)
+        return true
+    end
+    return false
+end
+
+-- Give each claim (`options`: `{ entry, row, gap, order }`) to the twin nearest it,
+-- closest pair first: a twin answers one claim and a claim one twin. On a tie the later
+-- twin, then the claim made first. `take` books the pair.
+local function bindNearest(read, options, take)
+    table.sort(options, function(a, b)
+        if a.gap ~= b.gap then return a.gap < b.gap end
+        if a.entry.index ~= b.entry.index then return a.entry.index > b.entry.index end
+        return a.order < b.order
+    end)
+    local taken = {}
+    for _, option in ipairs(options) do
+        if read.assigned[option.entry.index] == nil and not taken[option.row] then
+            taken[option.row] = true
+            read.assigned[option.entry.index] = true
+            take(option)
+        end
+    end
+    return taken
+end
+
+-- Twins Mail.lua cannot tell apart (the same identity cells in one of its 300-second
+-- buckets) are interchangeable to it, and it lets a claimed invoice hold an identity it
+-- finds: a claimed mail walked ahead of an unclaimed twin would take the identity the twin
+-- was booked under, and the twin would mint, and book, another. So among such twins the
+-- claims go to the last in walk order.
+local function claimsLast(read, twins)
+    local groups, keys = {}, {}
+    for _, entry in ipairs(twins) do
+        if entry.expiry then
+            local key = entry.mailCells .. INVOICE_KEY_SEPARATOR
+                .. tostring(math.floor(entry.expiry / 300))
+            if not groups[key] then
+                groups[key] = {}
+                keys[#keys + 1] = key
+            end
+            groups[key][#groups[key] + 1] = entry
+        end
+    end
+    for _, key in ipairs(keys) do
+        local group, claimed = groups[key], 0
+        for _, entry in ipairs(group) do
+            if read.assigned[entry.index] then claimed = claimed + 1 end
+        end
+        for position, entry in ipairs(group) do
+            read.assigned[entry.index] = position > #group - claimed
+        end
+    end
+end
+
+-- Answer every twin in the census (the mails with this digest) at once. Each claim goes to
+-- the twin nearest it (`bindNearest`): a booking or an attempt, and a mark written for
+-- one (`boughtAt`), to the mail sent nearest to when that purchase was made; an older
+-- mark to the mail whose expiry is nearest its own. So an older identical purchase the
+-- mail lane already booked never keeps a later one's claim, even one it took while that
+-- purchase's own invoice was still on its way. Marks first, then bookings, then the
+-- attempts left, which the ledger still vets.
+local function assignTwins(self, read, cells)
+    local twins = {}
+    for _, entry in ipairs(read.census) do
+        if entry.digest == cells.digest and read.assigned[entry.index] == nil then
+            twins[#twins + 1] = entry
+        end
+    end
+    local function mailOf(entry)
+        return { digest = cells.digest, expiry = entry.expiry, realmKey = cells.realmKey,
+            character = cells.who }
+    end
+    local function markTaken(option)
+        local row = markConsumed(self, mailOf(option.entry), cells.now, option.row.at)
+        if row then read.used[row] = true end
+    end
+    local consumed, booked = claimTables(self)
+    if consumed then
+        local tolerance = math.max(0,
+            BBB.StoredBound(BBB.AH_BUY_INVOICE_EXPIRY_TOLERANCE, 600))
+        local lifetime = BBB.StoredBound(BBB.AH_BUY_INVOICE_LIFETIME, 30 * 24 * 60 * 60)
+        local options = {}
+        for _, entry in ipairs(twins) do
+            local mail = mailOf(entry)
+            for order, row in ipairs(consumed) do
+                if not read.used[row] and markAnswers(row, mail, tolerance) then
+                    local held = tonumber(row.expiry)
+                    local bought = tonumber(row.boughtAt)
+                    local gap = math.huge
+                    if bought and entry.expiry then
+                        gap = math.abs(entry.expiry - lifetime - bought)
+                    elseif held and entry.expiry then
+                        gap = math.abs(held - entry.expiry)
+                    end
+                    options[#options + 1] = { entry = entry, row = row, order = order,
+                        gap = gap }
+                end
+            end
+        end
+        bindNearest(read, options, function(option) read.used[option.row] = true end)
+
+        pruneClaims(booked, cells.now)
+        options = {}
+        for _, entry in ipairs(twins) do
+            if read.assigned[entry.index] == nil then
+                for order, held in ipairs(booked) do
+                    local gap = invoiceGap(held, cells, entry.expiry, sentAfterBooking)
+                    if gap then
+                        options[#options + 1] = { entry = entry, row = held, order = order,
+                            gap = gap }
+                    end
+                end
+            end
+        end
+        local taken = bindNearest(read, options, markTaken)
+        for index = #booked, 1, -1 do
+            if taken[booked[index]] then table.remove(booked, index) end
+        end
+    end
+
+    local rows = livePending(self, cells.now)
+    if rows then
+        local options = {}
+        for _, entry in ipairs(twins) do
+            if read.assigned[entry.index] == nil then
+                local open
+                for order, held in ipairs(rows) do
+                    local gap = invoiceGap(held, cells, entry.expiry, sentSinceAttempt)
+                    if gap and open == nil then
+                        open = not ledgerHoldsMail(self, cells.itemName, cells.count,
+                            cells.paid, entry.expiry)
+                    end
+                    if gap and open then
+                        options[#options + 1] = { entry = entry, row = held, order = order,
+                            gap = gap }
+                    end
+                end
+            end
+        end
+        bindNearest(read, options, function(option)
+            markTaken(option)
+            invoiceMatches = invoiceMatches + 1
+            for index, held in ipairs(rows) do
+                if held == option.row then
+                    confirmFromInvoice(self, held, index, cells.count, cells.paid)
+                    break
+                end
+            end
+        end)
+    end
+
+    for _, entry in ipairs(twins) do
+        if read.assigned[entry.index] == nil then read.assigned[entry.index] = false end
+    end
+    claimsLast(read, twins)
+end
+
 -- Does this lane own this buyer invoice? The ONE answer both readers of an invoice
 -- share — this lane's own sweep and the mail lane's question — so whichever of them
 -- reads it first, the purchase is booked once:
@@ -3435,10 +3715,14 @@ end
 --      and books nothing more;
 --   3. one that confirms an attempt still outstanding is ours, and is booked NOW.
 --
--- Anything else is not ours. Answers exactly true or false. `daysLeft` is the mail
--- header's own, which dates the mail (`isConsumed` says why that matters).
+-- Anything else is not ours. Each mark, booking and attempt answers ONE mail of an inbox
+-- read, the twin nearest it (`assignTwins`). A mail the open inbox does not
+-- show has no read to be counted in, so it is answered on its own by every mark that
+-- could be its: the direction that never books a purchase twice. Answers exactly true or
+-- false. `daysLeft` is the mail header's own, which dates the mail (`markAnswers` says
+-- why that matters); `index` is where the sweep read it.
 local function claimInvoice(self, invoiceType, sender, subject, itemName, count, paid,
-                            daysLeft)
+                            daysLeft, index)
     if invoiceType ~= "buyer" then return false end
     count, paid = tonumber(count), tonumber(paid)
     if not count or not paid then return false end
@@ -3454,23 +3738,36 @@ local function claimInvoice(self, invoiceType, sender, subject, itemName, count,
 
     -- The mail as the mark knows it: what it says, when it expires, and whose
     -- mailbox it is in.
-    local mail = { digest = digestOf(key), expiry = invoiceExpiry(now, daysLeft),
-        realmKey = realmKey, character = who }
-    if isConsumed(self, mail) then return true end
+    local cells = { digest = digestOf(key), itemName = itemName, count = count, paid = paid,
+        now = now, realmKey = realmKey, who = who }
+    local expiry = invoiceExpiry(now, daysLeft)
+    local mail = { digest = cells.digest, expiry = expiry, realmKey = realmKey,
+        character = who }
+    -- Nothing could own it: answered without a second look at the inbox.
+    if not consumedMark(self, mail, {}, true)
+        and not takeBooked(self, cells, expiry, true)
+        and not matchPending(self, cells, expiry, true)
+    then
+        return false
+    end
 
-    if takeBooked(self, itemName, count, paid, now, realmKey, who, mail.expiry) then
-        markConsumed(self, mail, now)
-        return true
+    local read = currentRead()
+    if read.census == nil then read.census = inboxCensus(now) or false end
+    local reading = tonumber(daysLeft)
+    local entry = read.census and locateMail(read, cells.digest, reading, index)
+    if not entry and read.census then
+        -- The inbox changed inside one frame: a census that now shows the mail starts a
+        -- read of its own.
+        local fresh = freshRead(read.key)
+        fresh.census = inboxCensus(now) or false
+        entry = fresh.census and locateMail(fresh, cells.digest, reading, index)
+        if entry then inboxRead, read = fresh, fresh end
     end
-    local held, index = matchPending(self, itemName, count, paid, now, realmKey, who,
-        mail.expiry)
-    if held then
-        markConsumed(self, mail, now)
-        invoiceMatches = invoiceMatches + 1
-        confirmFromInvoice(self, held, index, count, paid)
-        return true
+    if entry then
+        if read.assigned[entry.index] == nil then assignTwins(self, read, cells) end
+        return read.assigned[entry.index] == true
     end
-    return false
+    return claimMail(self, {}, cells, expiry)
 end
 
 --- Whether the guided-buying lane owns this BUYER invoice — booked it already, or
@@ -3517,7 +3814,7 @@ local function sweepInvoices(self)
         -- and books nowhere. The claim is the same one the mail lane asks.
         if headerOk and invoiceType == "buyer" then
             claimInvoice(self, invoiceType, sender, subject, itemName, count, paid,
-                daysLeft)
+                daysLeft, i)
         end
     end
 end

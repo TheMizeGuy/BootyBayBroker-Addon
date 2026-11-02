@@ -182,9 +182,12 @@ end
 -- interrupted), and it is not an escalation boundary: WoW runs the OUTER AppData.lua as
 -- ordinary addon code first. Returns the value, or nil and a reason for the
 -- once-per-type fault report.
+-- The compile runs under pcall too: PUC 5.1 reports a compiler limit (too many
+-- constants, memory) through the error handler in force before loadstring returns nil,
+-- and a hover runs under the client's global one.
 local function loadDataChunk(chunk)
     local env = setmetatable({}, {})
-    local fn, err
+    local compiled, fn, err
     if loadstring then                       -- Lua 5.1 / LuaJIT (the WoW client)
         -- No setfenv, no execution: an unsandboxed chunk would get the real _G.
         if not setfenv then return nil, "this client cannot sandbox the chunk" end
@@ -194,11 +197,12 @@ local function loadDataChunk(chunk)
         if type(chunk) == "string" and chunk:byte(1) == 27 then
             return nil, "this chunk is precompiled, not source"
         end
-        fn, err = loadstring(chunk, "BBB-AppData")
-        if fn then setfenv(fn, env) end
+        compiled, fn, err = pcall(loadstring, chunk, "BBB-AppData")
+        if compiled and fn then setfenv(fn, env) end
     else                                     -- Lua 5.2+
-        fn, err = load(chunk, "BBB-AppData", "t", env)
+        compiled, fn, err = pcall(load, chunk, "BBB-AppData", "t", env)
     end
+    if not compiled then return nil, fn or "chunk did not compile" end
     if not fn then return nil, err or "chunk did not compile" end
     local ok, result = pcall(fn)
     if ok then return result end
@@ -566,7 +570,7 @@ end
 
 -- The WORKFLOW_PLAN family is WorkflowPlan.lua, loaded next. The two files share one
 -- table, which that file takes off BBB at load: the three validators it reads from here,
--- and the ingest the live receive below hands plan chunks to.
+-- and the ingest and withdrawal the live receive below calls.
 local planBridge = {
     appInfoStore = appInfoStore,
     validExpiry = validExpiry,
@@ -577,10 +581,11 @@ BBB._planBridge = planBridge
 -- ── The live receive ────────────────────────────────────────────────────────
 -- A live slot (LiveSlots.lua) is a copy of AppData.lua loaded AFTER login. While a slot
 -- runs (BeginLiveReceive .. EndLiveReceive) its chunks are HELD, then applied together:
--- the policy first through the same sequence floor, and the slot's task list and
--- prices only if that policy was accepted. A stale slot or a placeholder lands nothing,
--- and its refusal is the slot's: /bbb status and the receipts lane keep describing the
--- policy and plan in force. `arrivals` names what landed since the last LiveResettle.
+-- the policy first through the same sequence floor, and the slot's task list (or its
+-- absence) and prices only if that policy was accepted. A stale slot or a placeholder
+-- lands nothing, and its refusal is the slot's: /bbb status and the receipts lane keep
+-- describing the policy and plan in force. `arrivals` names what landed since the last
+-- LiveResettle.
 local live = { arrivals = {}, receive = nil }
 
 local function applyData(self, dataType, key, chunk)
@@ -716,11 +721,13 @@ function BBB:EndLiveReceive(discard)
     for _, payload in ipairs(held.WORKFLOW_PLAN) do
         if planBridge.applyWorkflowPlan(self, payload) then planAccepted = true end
     end
-    if planAccepted then
-        kinds[#kinds + 1] = "WORKFLOW_PLAN"
-    else
-        planBridge.restorePlanFault(held.priorPlanFault)
-    end
+    -- A slot is a whole render, and the desktop app withdraws a task list (a revoked
+    -- entitlement, another account) only by leaving its line out: no line, no plan, as
+    -- at a login over the same file. A line the slot could not read withdraws nothing.
+    local planWithdrawn = #held.WORKFLOW_PLAN == 0 and not held.unreadable.WORKFLOW_PLAN
+        and planBridge.withdrawWorkflowPlan()
+    if not planAccepted then planBridge.restorePlanFault(held.priorPlanFault) end
+    if planAccepted or planWithdrawn then kinds[#kinds + 1] = "WORKFLOW_PLAN" end
     local anyPrices = false
     for key, chunk in pairs(held.prices) do
         pendingPrices[key] = chunk

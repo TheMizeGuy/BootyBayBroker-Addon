@@ -9,8 +9,8 @@
 local ADDON_NAME, BBB = ...
 
 -- The one table Bridge.lua shares with this file, taken off BBB at load so no other addon
--- finds it: Bridge's three validators in, the ingest its live receive calls out (below
--- ResolveWorkflowPlans).
+-- finds it: Bridge's three validators in, the ingest and withdrawal its live receive
+-- calls out (below ResolveWorkflowPlans).
 local planBridge = BBB._planBridge
 BBB._planBridge = nil
 local appInfoStore = planBridge.appInfoStore
@@ -167,6 +167,15 @@ local workflowActionBlocks = {}
 -- table on every acceptance so a verdict never outlives its plan. The block handed out
 -- is copied fresh per call.
 local workflowActionVerdicts = {}
+
+-- The one place the resident plan changes: an acceptance installs a plan and its action
+-- blocks, a withdrawal installs none. The verdicts are rebuilt, never merged: a verdict
+-- belongs to the plan it was reached on.
+local function installWorkflowPlan(plan, actionBlocks)
+    acceptedWorkflowPlan = plan
+    workflowActionBlocks = actionBlocks
+    workflowActionVerdicts = {}
+end
 
 -- The one acceptance seam: a single callback (WorkflowReceipts.lua installs it)
 -- invoked at the one point a chunk is accepted and handed nothing; the collector reads
@@ -943,7 +952,7 @@ local function applyWorkflowPlan(self, payload)
     -- Accepted. `expiresAt` and `generatedAt` are carried verbatim and checked at read
     -- time: an already-expired chunk still accepts (the floor advances) and never
     -- renders.
-    acceptedWorkflowPlan = {
+    installWorkflowPlan({
         schemaVersion = payload.schemaVersion,
         accountGeneration = generation,
         deviceRef = deviceRef,
@@ -986,10 +995,7 @@ local function applyWorkflowPlan(self, payload)
                 isV3 and limits.maxTargetedSearchesPerVisit or nil,
             maxCancelScanItems = isV3 and limits.maxCancelScanItems or nil,
         },
-    }
-    workflowActionBlocks = actionBlocks
-    -- Rebuilt, never merged: a verdict belongs to the plan it was reached on.
-    workflowActionVerdicts = {}
+    }, actionBlocks)
     -- The fault surface reads "refused since the last acceptance", so an
     -- acceptance clears it.
     workflowPlanFault = nil
@@ -1025,25 +1031,45 @@ function BBB:ResolveWorkflowPlans()
 end
 
 -- What Bridge.lua's live receive reaches at call time: the length guard, the refusal
--- recorder, the ingest, and the fault slot a refused live slot puts back.
+-- recorder, the ingest, the fault slot a refused live slot puts back, and the withdrawal.
 planBridge.MAX_WORKFLOW_PLAN_CHUNK_CHARS = MAX_WORKFLOW_PLAN_CHUNK_CHARS
 planBridge.recordWorkflowPlanFault = recordWorkflowPlanFault
 planBridge.applyWorkflowPlan = applyWorkflowPlan
 planBridge.planFault = function() return workflowPlanFault end
 planBridge.restorePlanFault = function(fault) workflowPlanFault = fault end
 
+-- A live slot with no task list: the state a login over the same file starts in. The
+-- persisted floor stays, so an older chunk cannot come back. Answers whether a plan was
+-- resident.
+planBridge.withdrawWorkflowPlan = function()
+    local withdrawn = acceptedWorkflowPlan ~= nil
+    installWorkflowPlan(nil, {})
+    return withdrawn
+end
+
 -- ── WORKFLOW_PLAN read surface — the plan family's OWN choke point ───────────
+
+-- The accepted plan while the account generation in force is the one it was accepted
+-- under; another account's plan, or one no generation can attribute, is no plan.
+local function residentWorkflowPlan(self)
+    local plan = acceptedWorkflowPlan
+    if type(plan) ~= "table" then return nil end
+    if plan.accountGeneration ~= self:CollectionGeneration() then return nil end
+    return plan
+end
+
 -- THE ONE read-eligibility and expiry gate for the plan family: every surface that
 -- renders task content reaches the accepted plan through currentWorkflowPlan
 -- (test_workflow_plan enumerates them). Not currentBucket, and not gated by
 -- HasPricePool: plans render on plain Era and Hardcore too. FAIL CLOSED like
--- windowIsOpen, restated rather than inherited: the stamp passes validExpiry, the clock
--- is checked for positivity and NaN in the choke itself, then `now < expiresAt`. An
--- expired plan stays resident and unreadable: the state accessor still names it, so
--- `/bbb tasks` can explain the expiry and the receipts collector can record it.
+-- windowIsOpen, restated rather than inherited: the plan is this account's
+-- (residentWorkflowPlan), the stamp passes validExpiry, the clock is checked for
+-- positivity and NaN in the choke itself, then `now < expiresAt`. An expired plan stays
+-- resident and unreadable: the state accessor still names it, so `/bbb tasks` can
+-- explain the expiry and the receipts collector can record it.
 local function currentWorkflowPlan(self)
-    local plan = acceptedWorkflowPlan
-    if type(plan) ~= "table" then return nil end
+    local plan = residentWorkflowPlan(self)
+    if not plan then return nil end
     if not validExpiry(plan.expiresAt) then return nil end
     local now = self:ServerNow()
     if type(now) ~= "number" or now ~= now or now <= 0 then return nil end
@@ -1052,15 +1078,16 @@ local function currentWorkflowPlan(self)
 end
 
 -- The choke's verdict as a word, for surfaces that explain rather than render:
---   "none"      — no plan was ever accepted (a revocation arrives as absence);
+--   "none"      — no plan is resident: none was accepted, a live slot withdrew it (a
+--                 revocation arrives as absence), or it is another account's;
 --   "active"    — the choke passes;
 --   "expired"   — the stamp is invalid, or a positive clock proves the window closed
 --                 (the span of the wire's plan_rejected(expired));
 --   "clockless" — no usable clock, so the plan cannot be dated; distinct from expired
 --                 so a clock hiccup never becomes a wire rejection.
 local function workflowPlanStatus(self)
-    local plan = acceptedWorkflowPlan
-    if type(plan) ~= "table" then return "none" end
+    local plan = residentWorkflowPlan(self)
+    if not plan then return "none" end
     if not validExpiry(plan.expiresAt) then return "expired" end
     local now = self:ServerNow()
     if type(now) ~= "number" or now ~= now or now <= 0 then return "clockless" end
@@ -1080,8 +1107,9 @@ end
 -- The bridge's plan state, for the receipts collector and `/bbb tasks`: a FRESH table
 -- of metadata and verdicts, never task content.
 --   status               — workflowPlanStatus's word
---   planSequence         — the accepted plan's sequence (nil for legacy unsequenced),
---                          whatever the status, so an expiry row can be keyed by it
+--   planSequence         — the resident plan's sequence (nil for legacy unsequenced, and
+--                          with no resident plan), whatever its status, so an expiry row
+--                          can be keyed by it
 --   deviceRef / accountGeneration / expiresAt / generatedAt — the plan's stamps
 --   taskCount, undisplayableTasks — displayable rows, and the rest
 --   blockedTasks         — of the rest, tasks this build understood and refused to arm
@@ -1096,8 +1124,9 @@ end
 --                          plan_rejected vocabulary; never set by mere expiry.
 function BBB:WorkflowPlanState()
     local state = { status = workflowPlanStatus(self) }
-    local plan = acceptedWorkflowPlan
-    if type(plan) == "table" then
+    -- "none" covers another account's plan, whose stamps are never handed out.
+    local plan = state.status ~= "none" and acceptedWorkflowPlan or nil
+    if plan then
         state.planSequence = plan.planSequence
         state.schemaVersion = plan.schemaVersion
         state.deviceRef = plan.deviceRef
@@ -1956,7 +1985,8 @@ end
 -- passes, plus the adapter family; or nil and the `task_blocked` reason. Gate 1 runs
 -- first (no task without a plan); combat and the generation latch still precede every
 -- adapter, scope and shape question.
---   1  no readable plan (absent, expired, clockless)      plan_stale
+--   1  no readable plan (absent, another account's,       plan_stale
+--      expired, clockless)
 --      or the task past its own `validUntil`
 --   0  a secure-attribute family in combat lockdown       in_combat
 --   0b an auction family with no settled generation       wrong_generation
