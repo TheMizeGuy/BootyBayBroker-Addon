@@ -685,12 +685,12 @@ function BBB:PrintWorkflowQueues()
         local capacity = tonumber(ledger.localCapacity) or tonumber(ledger.capacity) or 0
         local days = tonumber(ledger.retainDays) or 0
         self:Print(rows == 1
-            and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_ONE",
-                "%d row of %d kept on this computer; a row is dropped after %d days, never"
-                .. " to make room.", rows, capacity, days)
-            or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_MANY",
-                "%d rows of %d kept on this computer; a row is dropped after %d days, never"
-                .. " to make room.", rows, capacity, days))
+            and BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_ONE",
+                "%d row of %d kept on this computer. Rows older than %d days are removed; a"
+                .. " full ledger never removes rows to make room.", rows, capacity, days)
+            or BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_MANY",
+                "%d rows of %d kept on this computer. Rows older than %d days are removed; a"
+                .. " full ledger never removes rows to make room.", rows, capacity, days))
         local refused = tonumber(ledger.localRefused) or 0
         if refused > 0 then
             self:Print(refused == 1

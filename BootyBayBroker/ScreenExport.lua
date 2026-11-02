@@ -723,6 +723,27 @@ function BBB:ScreenExportStatusText(forStatus)
     if BBB.SCREEN_EXPORT_ENABLED ~= true or not toggleOn() then
         return BBB.LocaleLabel("SCREEN_OFF", "screen export: off")
     end
+    -- The rest of exportOpen, for the player who typed the command: "on" alone would
+    -- promise a strip that never draws. The status row keeps its own rungs.
+    if not forStatus then
+        local okAlone, alone = pcall(self.IsStandalone, self)
+        if okAlone and alone == true then
+            return BBB.LocaleLabel("SCREEN_STANDALONE",
+                "screen export: not used, since this install runs without the desktop app")
+        end
+        -- A version or region with no scan lane (plain Era) never has a scan to send.
+        local okLane, lane = pcall(self.IsScanUploadSupported, self)
+        if okLane and lane ~= true then
+            return BBB.LocaleLabel("SCREEN_NO_SCAN_LANE",
+                "screen export: not used, since auction scan sharing is not available for"
+                .. " this game version or region")
+        end
+        if not helperReads() then
+            return BBB.LocaleLabel("SCREEN_NOT_READ",
+                "screen export: on, but the desktop app is not reading the game window; turn"
+                .. " on Read scans from the game window in its Settings")
+        end
+    end
     local sent = globalRead("screenSent")
     local lastKey, lastAt
     if type(sent) == "table" then

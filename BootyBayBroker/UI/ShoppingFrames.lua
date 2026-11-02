@@ -69,7 +69,7 @@ end
 local CAPTION = {
     SEARCH = function() return label("SHOP_SEARCH", "Search this item") end,
     TRY_AGAIN = function()
-        return label("AH_BUY_TRY_AGAIN", "I checked my bags and mail — try again")
+        return label("AH_BUY_TRY_AGAIN", "Checked bags and mail: try again")
     end,
     RUN_START = function() return label("SHOP_RUN_START", "Run the list") end,
     RUN_STOP = function() return label("SHOP_RUN_STOP", "Stop") end,
@@ -77,7 +77,7 @@ local CAPTION = {
         return label("SHOP_REDUCE_REMAINING", "Reduce remaining to what I have")
     end,
     ALREADY_STOCKED = function()
-        return label("SHOP_ALREADY_STOCKED", "I already have these")
+        return label("SHOP_ALREADY_STOCKED", "I have enough")
     end,
     ACK_OVER_DELIVERY = function()
         return label("SHOP_ACK_OVER_DELIVERY", "Buy the whole stack anyway")
@@ -89,8 +89,8 @@ local CAPTION = {
     NEW_LIST = function() return label("SHOP_LIST_NEW", "New list") end,
     RENAME = function() return label("SHOP_LIST_RENAME", "Rename") end,
     DELETE = function() return label("SHOP_LIST_DELETE", "Delete") end,
-    MOVE_UP = function() return label("SHOP_LIST_MOVE_UP", "Move up") end,
-    MOVE_DOWN = function() return label("SHOP_LIST_MOVE_DOWN", "Move down") end,
+    MOVE_UP = function() return label("SHOP_LIST_MOVE_UP", "Move list up") end,
+    MOVE_DOWN = function() return label("SHOP_LIST_MOVE_DOWN", "Move list down") end,
     SAVE = function() return label("SHOP_LIST_SAVE", "Save") end,
     CANCEL = function() return label("SHOP_LIST_CANCEL", "Cancel") end,
     COPY = function() return label("SHOP_LIST_COPY", "Copy to my lists") end,
@@ -98,6 +98,12 @@ local CAPTION = {
     USE_BUYOUT = function() return label("SHOP_USE_BUYOUT", "Use min buyout") end,
     RESET_BOUGHT = function() return label("SHOP_RESET_BOUGHT", "Reset bought") end,
     REMOVE_LINE = function() return label("SHOP_REMOVE_LINE", "Remove from list") end,
+    RUN_AT_HOUSE = function()
+        return label("SHOP_RUN_AT_HOUSE", "Open the auction house to run the list.")
+    end,
+    COMBAT = function()
+        return label("SHOP_COMBAT_BECAUSE", "Buy next comes back when the fight ends.")
+    end,
 }
 
 local function columnWidth(token)
@@ -666,13 +672,13 @@ function own.buildHeader(view, root)
     fitPress(header.deleteConfirm, 60, 140)
     header.moveUp = UI.Button(header, {
         kind = "ghost", width = 80, height = own.HEADER_ROW,
-        key = "SHOP_LIST_MOVE_UP", fallback = "Move up",
+        key = "SHOP_LIST_MOVE_UP", fallback = "Move list up",
         onClick = function() BBB:ShoppingMoveList(own.contextListId(), -1) end,
     })
     fitPress(header.moveUp, 60, 140)
     header.moveDown = UI.Button(header, {
         kind = "ghost", width = 90, height = own.HEADER_ROW,
-        key = "SHOP_LIST_MOVE_DOWN", fallback = "Move down",
+        key = "SHOP_LIST_MOVE_DOWN", fallback = "Move list down",
         onClick = function() BBB:ShoppingMoveList(own.contextListId(), 1) end,
     })
     fitPress(header.moveDown, 60, 140)
@@ -962,7 +968,7 @@ local function buildDetail(view, root)
     fitPress(stockRow.reduce, 120, 260)
     stockRow.alreadyStocked = UI.Button(stockRow, {
         kind = "ghost", width = 160, height = LAYOUT.PRESS_HEIGHT,
-        key = "SHOP_ALREADY_STOCKED", fallback = "I already have these",
+        key = "SHOP_ALREADY_STOCKED", fallback = "I have enough",
         onClick = function() BBB:ShoppingAlreadyStocked() end,
     })
     fitPress(stockRow.alreadyStocked, 100, 220)
@@ -978,7 +984,7 @@ local function buildDetail(view, root)
     tryRow.tryAgain = UI.Button(tryRow, {
         kind = "secondary", width = 260, height = LAYOUT.PRESS_HEIGHT,
         -- AHBuy.lua's own key, resolved a second time rather than re-minted.
-        key = "AH_BUY_TRY_AGAIN", fallback = "I checked my bags and mail — try again",
+        key = "AH_BUY_TRY_AGAIN", fallback = "Checked bags and mail: try again",
         onClick = function() BBB:ShoppingAcknowledge() end,
     })
     fitPress(tryRow.tryAgain, 160, 356)
@@ -1001,6 +1007,14 @@ local function buildDetail(view, root)
     -- line the bar grows after the paint (combat, a stale reading) re-lays the pane and
     -- refits the dock, never from inside this file's own paint.
     detail.bar = UI.ActionBar(detail, { family = "buy", contextYields = true,
+        -- The combat line names the press that comes back, as Auctioning's does; not over
+        -- a guided row, where no Buy next comes back, so the kit's own line stands.
+        combatSentence = function()
+            local bar = detail.bar
+            local primary = type(bar) == "table" and bar:Primary() or nil
+            if call(primary, "Mechanism") == "player-executes" then return UI.CombatText() end
+            return CAPTION.COMBAT()
+        end,
         onHeightChanged = function()
             if own.inPaint or own.layoutView == nil then return end
             pcall(own.layoutView, view)
@@ -1066,8 +1080,17 @@ local function buildDetail(view, root)
     })
     fitPress(detail.searchAgain, 110, UI.ACTION_BAR_TERTIARY_MAX or 200)
 
+    -- The way out of a risen quote held at Complete purchase: the purchase the client
+    -- holds is handed back and the press returns to the reading (nothing is bought).
+    detail.dontBuy = UI.Button(tertiarySlot, {
+        kind = "ghost", width = 90,
+        key = "SHOP_DONT_BUY", fallback = "Don't buy",
+        onClick = function() BBB:ShoppingDeclineQuote() end,
+    })
+    fitPress(detail.dontBuy, 70, UI.ACTION_BAR_TERTIARY_MAX or 200)
+
     for _, press in ipairs({ detail.search, detail.loadPage, detail.ack, detail.skip,
-        detail.searchAgain }) do
+        detail.searchAgain, detail.dontBuy }) do
         call(press, "Hide")
     end
 
@@ -1076,7 +1099,7 @@ local function buildDetail(view, root)
     detail._shopRegions = { detail.state, detail.item, detail.listName, alsoRow, identity,
         capRow, detail.bandFrame, detail.outcome, stockRow, tryRow, detail.quoteLine,
         detail.search, detail.loadPage, detail.ack, detail.skip, stockRow.reduce,
-        stockRow.alreadyStocked, tryRow.tryAgain, detail.searchAgain }
+        stockRow.alreadyStocked, tryRow.tryAgain, detail.searchAgain, detail.dontBuy }
     for _, region in ipairs(editorRegions) do
         detail._shopRegions[#detail._shopRegions + 1] = region
     end
@@ -1241,12 +1264,13 @@ function own.newListPress(view)
 end
 
 -- The list's empty view as this paint shows it: centred in the section, and offering
--- New list while the player has no list of their own. Set before the list repaints,
--- which is when it reads the model.
+-- New list while the player has no list of their own (the header hides its own then,
+-- own.emptyOffersNewList). Set before the list repaints, which is when it reads the
+-- model.
 function own.prepareEmpty(view)
     local model = view.emptyModel
     if model == nil then return end
-    model.action = (#own.lists() == 0 and own.editing == nil) and view.newListAction or nil
+    model.action = own.emptyOffersNewList() and view.newListAction or nil
 end
 
 local function buildView(container, host)
@@ -1686,11 +1710,12 @@ function own.layoutHeader(view, width, squeeze, toggle)
     local gap = themeSpace("md", 8)
     local small = themeSpace("sm", 4)
     local y = 0
-    -- The picker takes what the New list press leaves.
-    local newWidth = frameWidth(header.newList, 90)
+    -- The picker takes what the New list press leaves (all of the row while the empty
+    -- list offers that press itself).
+    local newWidth = shownFlag(header.newList) and (frameWidth(header.newList, 90) + gap) or 0
     pin(header.newList, "TOPRIGHT", header, "TOPRIGHT", 0, 0)
     pin(header.picker, "TOPLEFT", header, "TOPLEFT", 0, 0)
-    call(header.picker, "SetWidth", math.max(80, width - newWidth - gap))
+    call(header.picker, "SetWidth", math.max(80, width - newWidth))
     y = y + row + small
     if shownFlag(header.drop) then
         pin(header.drop, "TOPLEFT", header, "TOPLEFT", 0, -y)
@@ -1762,9 +1787,16 @@ function own.layoutHeader(view, width, squeeze, toggle)
     header._shopHeight = height
     return height
 end
--- The list's height for `rows` rows under its header.
-local function listHeightFor(rows)
-    return themeRow("header", 22) + rows * UI.SHOPPING_LIST_ROW_HEIGHT
+-- The list's height for `rows` rows under its header, at `pitch` (listPitch).
+local function listHeightFor(rows, pitch)
+    return themeRow("header", 22) + rows * (pitch or UI.SHOPPING_LIST_ROW_HEIGHT)
+end
+
+-- The row height the list draws: it follows the player's density (compact rows are 16).
+local function listPitch(view)
+    local list = type(view) == "table" and view.list or nil
+    return (type(list) == "table" and tonumber(list._rowHeight))
+        or themeRow(nil, UI.SHOPPING_LIST_ROW_HEIGHT)
 end
 
 -- The run strip's two shapes. Wide: two rows level with the action bar's (the press
@@ -2292,11 +2324,14 @@ layoutView = function(view)
 
     if compact then
         -- The list takes what the detail leaves of the height the dock holds for the
-        -- visit. Where the list would fall under three rows the band gives up rows
-        -- first, then the list name; the list never falls under one.
+        -- visit. Where the list would fall under its floor (every row of a list of three
+        -- or fewer, three of a longer one) the band gives up rows first, then the add
+        -- box, the list name, the editor's prose and Use presses, and only then the
+        -- list's own press row; the list never falls under one row, nor shows part of one.
         own.fitIdle(detail, nil)
         local stripSpace = stripHeight > 0 and (stripHeight + small) or 0
-        local listMin = listHeightFor(3)
+        local pitch = listPitch(view)
+        local listMin = listHeightFor(math.max(1, math.min(3, #provider.rows)), pitch)
         local function listRoom(need)
             return height - top - headerSpace - need - stripSpace - small
         end
@@ -2313,27 +2348,47 @@ layoutView = function(view)
             setBandRows(detail, rows)
             need = measureDetail(detail)
         end
-        -- Then the header gives way, one rung at a time.
         local squeeze = 0
-        while squeeze < 2 and listRoom(need) < listMin do
-            squeeze = squeeze + 1
-            headerHeight = own.layoutHeader(view, listWidth, squeeze, toggle)
+        local function squeezeHeader(rung)
+            if squeeze >= rung or listRoom(need) >= listMin then return end
+            local squeezed = own.layoutHeader(view, listWidth, rung, toggle)
+            if squeezed >= headerHeight then
+                -- Nothing gained (the run press keeps the row the list's presses share):
+                -- the header goes back to the rung it was on.
+                own.layoutHeader(view, listWidth, 0, toggle)
+                if squeeze > 0 then own.layoutHeader(view, listWidth, squeeze, toggle) end
+                return
+            end
+            squeeze = rung
+            headerHeight = squeezed
             headerSpace = headerHeight > 0 and (headerHeight + small) or 0
             place(view.header, root, 0, -top, listWidth, math.max(1, headerHeight))
         end
+        squeezeHeader(1)
         if listRoom(need) < listMin and own.hideListLines(detail) then
             need = measureDetail(detail)
         end
-        -- Last, a local line's editor gives up its extras rather than push the bar out
-        -- of the pane (own.squeezeEditor's rungs). A taller pane brings them back on the
-        -- next paint; the list keeps its one row.
+        -- A local line's editor gives up its extras (own.squeezeEditor's rungs) before
+        -- the list loses a row it shows, the prose and the Use presses before the list's
+        -- own press row, the ages' own lines and the market lines only where the list
+        -- would fall under one row. A taller pane brings them back on the next paint.
         local rung = 0
-        while listRoom(need) < listHeightFor(1) and own.squeezeEditor(detail, rung + 1,
-            detailWidth) do
-            rung = rung + 1
-            need = measureDetail(detail)
+        local function squeezeEditor(last, floor)
+            while rung < last and listRoom(need) < floor
+                and own.squeezeEditor(detail, rung + 1, detailWidth) do
+                rung = rung + 1
+                need = measureDetail(detail)
+            end
         end
-        local listHeight = math.max(listRoom(need), listHeightFor(1))
+        squeezeEditor(3, listMin)
+        squeezeHeader(2)
+        squeezeEditor(5, listHeightFor(1, pitch))
+        local listHeight = math.max(listRoom(need), listHeightFor(1, pitch))
+        -- Whole rows only where the list holds more than it has room for.
+        local fits = math.floor((listHeight - listHeightFor(0)) / pitch)
+        if fits < #provider.rows then
+            listHeight = listHeightFor(math.max(1, fits), pitch)
+        end
         local listTop = top + headerSpace
         -- A list that shrank under the selection scrolls it back into view on this
         -- repaint (mirrorSelection), however the selection was made.
@@ -2491,6 +2546,25 @@ end
 
 -- The picker's popup: as many entries as the room the list gives up holds, from the
 -- offset the wheel or the scroll bar set, the list showing marked.
+-- A picker row's list name and count; a name too long for `room` gives up its middle
+-- ("Raid consumables…guild 3 (1 item)"): the count is never the part cut, and the end
+-- that tells two similar lists apart stays.
+function own.fitPickEntry(word, name, count, room)
+    word:SetUntrusted(TEXT.pickEntry(name, count))
+    if type(name) ~= "string" or room <= 0 or textWidth(word) <= room then return end
+    -- Whole characters, never half of a multi-byte one.
+    local chars = {}
+    for char in name:gmatch("[%z\1-\127\194-\244][\128-\191]*") do chars[#chars + 1] = char end
+    local tail = math.min(8, math.floor(#chars / 3))
+    local head = #chars - tail
+    while head > 1 and textWidth(word) > room do
+        head = head - 1
+        local first = table.concat(chars, "", 1, head):gsub("%s+$", "")
+        local last = table.concat(chars, "", #chars - tail + 1, #chars):gsub("^%s+", "")
+        word:SetUntrusted(TEXT.pickEntry(first .. "…" .. last, count))
+    end
+end
+
 function own.paintPicker(view)
     local header = view.header
     local popup = header and header.popup
@@ -2535,7 +2609,8 @@ function own.paintPicker(view)
         if row ~= nil and choice ~= nil then
             row._choice = choice.id
             row.word:SetResolver(nil)
-            row.word:SetUntrusted(TEXT.pickEntry(choice.label, choice.count))
+            own.fitPickEntry(row.word, choice.label, choice.count,
+                rowWidth - 2 * LAYOUT.PRESS_PADDING)
             local current = choice.id == own.filter
             setShown(row.accent, current)
             setShown(row.fill, current)
@@ -2639,6 +2714,9 @@ local function stopSentence(current)
         and not ceilingStop then
         return nil
     end
+    -- A quote that moved under the held purchase: the difference row beside the bar
+    -- carries both figures, so the sentence says what the press does with it.
+    if reason == "quote_changed" then return TEXT.quoteMoved end
     local text = ask("AHBuyRefusalText", reason, detail)
     if type(text) ~= "string" or text == "" then return nil end
     return function() return text end
@@ -2732,9 +2810,16 @@ local function paintRunStrip(view)
     setShown(view.header and view.header.run, offered and compact)
     setShown(strip, offered)
     view.runTrack = state.running or (tonumber(state.total) or 0) > 0
-    -- A run started while buy is switched off for this addon release could only refuse,
-    -- so the press greys with the switch's reason; a running list keeps its Stop.
+    -- A run started while buy is switched off for this addon release, or away from the
+    -- auction house, could only refuse, so the press greys with the reason; a running
+    -- list keeps its Stop.
     local releaseOff = not state.running and ask("ActionFamilyReleaseOff", "buy") == true
+    local away = false
+    if not state.running and not releaseOff then
+        -- Unpaced: a paint searches nothing, so it must not arm a wait on the client's gate.
+        local _, why = ask("AHReady", "buy", true)
+        away = why == "ah_closed"
+    end
     for _, toggle in ipairs({ strip.toggle, view.header and view.header.run or false }) do
         if toggle and type(toggle.SetKey) == "function" then
             if state.running then
@@ -2743,7 +2828,15 @@ local function paintRunStrip(view)
                 toggle:SetKey("SHOP_RUN_START", "Run the list")
             end
         end
-        call(toggle, "SetReason", releaseOff and "RELEASE_OFF" or nil)
+        if releaseOff then
+            call(toggle, "SetReason", "SHOP_RELEASE_OFF", "Buying from lists is paused for now;"
+                .. " buy in the auction house's own window meanwhile.")
+        elseif away then
+            call(toggle, "SetReason", "SHOP_RUN_AT_HOUSE",
+                "Open the auction house to run the list.")
+        else
+            call(toggle, "SetReason", nil)
+        end
     end
     if strip.bar ~= nil and type(strip.bar.SetProgress) == "function" then
         strip.bar:SetProgress(state.searched, state.total)
@@ -2758,7 +2851,13 @@ local function paintRunStrip(view)
         return true
     end
     if state.total == 0 then
-        clearBlock(strip.progress)
+        -- The greyed press's reason on the surface, not on its hover alone: with nothing
+        -- selected no bar says the house is shut.
+        if away and offered then
+            strip.progress:SetResolver(CAPTION.RUN_AT_HOUSE)
+        else
+            clearBlock(strip.progress)
+        end
         clearLabel(strip.pace)
         call(strip.pace, "Hide")
         return true

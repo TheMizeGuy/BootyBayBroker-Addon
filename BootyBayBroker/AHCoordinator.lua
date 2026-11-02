@@ -262,13 +262,13 @@ function BBB:AHReadyText(reason)
             "the auction house is throttling; waiting for a turn")
     elseif reason == "generation_unknown" then
         return BBB.LocaleLabel("AHC_NOT_READY_GENERATION",
-            "this client's auction house is one this addon cannot identify")
+            "this addon does not recognise this auction house")
     elseif reason == "adapter_disabled" then
         return BBB.LocaleLabel("AHC_NOT_READY_DISABLED",
             "auction-house actions are switched off")
     elseif reason == "unsupported_client" then
         return BBB.LocaleLabel("AHC_NOT_READY_UNSUPPORTED",
-            "this client does not support auction-house actions")
+            "this version of WoW does not let an addon act at the auction house")
     end
     return nil
 end

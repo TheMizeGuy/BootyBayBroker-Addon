@@ -1138,13 +1138,13 @@ function BBB:PrintWorkflowTasks()
         -- A standalone install (Bridge.lua `IsStandalone`) waits on no delivery, so its
         -- sentence says where the player's own lists are instead.
         if self:IsStandalone() then
-            self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE",
-                "No task list is on this device. The desktop app delivers them;"
+            self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE_HERE",
+                "No task list is on this computer. The desktop app delivers them;"
                 .. " your own lists are in Shopping, Auctioning and Crafting."))
             return
         end
-        self:Print(BBB.LocaleLabel("CMD_TASKS_NONE",
-            "No task list is on this device. /reload"
+        self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_HERE",
+            "No task list is on this computer. /reload"
             .. " after the desktop app delivers one."))
         return
     end
@@ -1972,7 +1972,9 @@ end
 --   6b `durationCode` resolves against no client source   client_refused
 -- Gate 4's neutral-house half answers a fourth value, `nil, "wrong_realm", nil,
 -- "neutral_house"`, so a surface can say the house is neutral
--- (WorkflowNeutralHouseText) rather than that the task belongs elsewhere.
+-- (WorkflowNeutralHouseText) rather than that the task belongs elsewhere. Gate 3's
+-- `adapter_unsupported` answers the capability probe's own word (BBB.ACTION_REASONS) as
+-- its fourth value.
 function BBB:WorkflowActionTask(taskUid)
     if type(taskUid) ~= "string" then return refuseAction("validation_failed") end
 
@@ -2033,7 +2035,8 @@ function BBB:WorkflowActionTask(taskUid)
     if not enabledOk or enabled ~= true then return refuseAction("adapter_disabled") end
 
     -- Gate 3: the capability probe. A registry reason the wire has a word for keeps it;
-    -- everything else is `adapter_unsupported`.
+    -- everything else is `adapter_unsupported`, with the probe's own word as the fourth
+    -- answer, so a surface can tell a refusal latched this session from an absent API.
     if type(self.DescribeAction) ~= "function" then
         return refuseAction("adapter_unsupported")
     end
@@ -2049,7 +2052,7 @@ function BBB:WorkflowActionTask(taskUid)
             return refuseAction("plan_stale")
         end
         if reason == "kill_switch_off" then return refuseAction("adapter_disabled") end
-        return refuseAction("adapter_unsupported")
+        return nil, "adapter_unsupported", nil, type(reason) == "string" and reason or nil
     end
 
     -- Gate 4: the task's scope (MatchesWorkflowScope, all four kinds, a task compiled

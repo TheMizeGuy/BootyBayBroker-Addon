@@ -947,7 +947,7 @@ local function beginVisit(manual)
         if manual then
             BBB:Print(BBB.FormatLabel("SCANMSG_REPLICATE_WAIT",
                 "The auction house allows one whole-market scan every"
-                    .. " 15 minutes. The next is available in %d min.",
+                    .. " 15 min. The next is available in %d min.",
                 math.max(1, math.ceil(wait / 60))))
         end
         return nil

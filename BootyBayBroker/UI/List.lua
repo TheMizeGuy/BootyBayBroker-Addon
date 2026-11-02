@@ -483,10 +483,23 @@ local function cutText(region)
     return nil
 end
 
-local function showCutText(list, row, tip)
+-- The row takes the tooltip, its head (in the tooltip's gold) first.
+local function openCutText(row, tip, head)
+    pcall(tip.SetOwner, tip, row, "ANCHOR_RIGHT")
+    if head ~= nil then
+        local r, g, b = themeColor("tip.head")
+        pcall(tip.AddLine, tip, head, r or 1, g or 1, b or 1)
+    end
+    return true
+end
+
+-- `head` (the provider's `hoverHead`, or nil) leads the first line written, and a column
+-- in `headKeys` is not said again: the head carries its whole words. A head-key column
+-- that was cut opens the tooltip with the head alone.
+local function showCutText(list, row, tip, head, headKeys)
     local columns, cells = list._columns, row.cells
     if columns == nil or cells == nil or type(tip.AddLine) ~= "function" then return false end
-    local shown = false
+    local shown, headCut = false, false
     for i = 1, #columns do
         local column = columns[i]
         local cell = column.shown ~= false and cells[column.key] or nil
@@ -500,14 +513,16 @@ local function showCutText(list, row, tip)
             region = cell.text
         end
         local text = cutText(region)
-        if text ~= nil then
-            if not shown then pcall(tip.SetOwner, tip, row, "ANCHOR_RIGHT") end
+        if text ~= nil and head ~= nil and headKeys ~= nil and headKeys[column.key] then
+            headCut = true
+        elseif text ~= nil then
+            if not shown then shown = openCutText(row, tip, head) end
             -- The tooltip's body register (tip.body), the words the row cut short.
             local r, g, b = themeColor("tip.body")
             pcall(tip.AddLine, tip, text, r or 1, g or 1, b or 1, true)
-            shown = true
         end
     end
+    if headCut and not shown then shown = openCutText(row, tip, head) end
     if shown and type(tip.Show) == "function" then pcall(tip.Show, tip) end
     return shown
 end
@@ -526,6 +541,12 @@ end
 --                                    indented one step
 --   end
 --
+-- An item-less row's provider may also answer `hoverHead(id, index)`: one line in the
+-- tooltip's gold that leads every hover the row shows, so every row's tooltip is titled
+-- the same way. The columns named in `provider.hoverHeadKeys` are not repeated as
+-- cut-short text, and one of them cut short shows the head alone. A row with nothing
+-- else to say shows no tooltip.
+--
 -- The item tooltip's own registers (Tooltip.lua), after the item's tooltip where the row
 -- has an item, else after the cut-short text. The strings are the PROVIDER's, written as
 -- given (off-disk ones through its sanitizer first); the list reads no price, and `write`
@@ -538,11 +559,17 @@ local function hoverColor(token)
 end
 
 -- The tooltip takes the row as its owner the first time a line is written to one the row
--- has not opened yet.
+-- has not opened yet, and the row's head (`_head`, still unwritten) goes first.
 local function hoverOpen(write)
     if not write._opened then
         write._opened = true
         pcall(write._tip.SetOwner, write._tip, write._row, "ANCHOR_RIGHT")
+    end
+    local head = write._head
+    if head ~= nil then
+        write._head = nil
+        local r, g, b = hoverColor("tip.head")
+        pcall(write._tip.AddLine, write._tip, head, r, g, b)
     end
     write._wrote = true
 end
@@ -584,9 +611,9 @@ function hoverWriter:Age(text)
 end
 
 -- Ask the row's provider for its lines. `opened` says the tooltip is already the
--- row's (its item's tooltip, or its cut-short text). Answers whether any line was
--- written.
-local function showHoverLines(list, row, tip, opened)
+-- row's (its item's tooltip, or its cut-short text); `head` is a head not written yet,
+-- which leads the provider's first line. Answers whether any line was written.
+local function showHoverLines(list, row, tip, opened, head)
     local provider = list._provider
     if provider == nil or type(provider.hoverLines) ~= "function" then return false end
     if row._id == nil or type(tip.AddLine) ~= "function" then return false end
@@ -595,13 +622,24 @@ local function showHoverLines(list, row, tip, opened)
         write = setmetatable({}, hoverWriter)
         list._hoverWrite = write
     end
-    write._tip, write._row = tip, row
+    write._tip, write._row, write._head = tip, row, head
     write._opened, write._wrote = opened and true or false, false
     pcall(provider.hoverLines, provider, row._id, row._index, write)
     local wrote = write._wrote
-    write._tip, write._row = nil, nil
+    write._tip, write._row, write._head = nil, nil, nil
     if wrote and type(tip.Show) == "function" then pcall(tip.Show, tip) end
     return wrote
+end
+
+-- The provider's head for an item-less row (`hoverHead`), or nil.
+local function rowHead(list, row)
+    local provider = list._provider
+    if provider == nil or type(provider.hoverHead) ~= "function" or row._id == nil then
+        return nil
+    end
+    local ok, text = pcall(provider.hoverHead, provider, row._id, row._index)
+    if ok and type(text) == "string" and text ~= "" then return text end
+    return nil
 end
 
 -- ── Forward declarations ────────────────────────────────────────────────────
@@ -630,6 +668,12 @@ local function paintLowCells(list, row)
     local raised = (row._hovered or row._selectedPaint) and true or false
     if row._lowRaised == raised then return end
     row._lowRaised = raised
+    -- The subline is low-toned too (ensureSubline builds it so), and carries a row's
+    -- source and age.
+    if row.subline ~= nil then
+        local r, g, b, a = themeColor(raised and "text.mid" or "text.low")
+        if r ~= nil then call(row.subline, "SetTextColor", r, g, b, a) end
+    end
     local columns = list._columns
     if columns == nil then return end
     for i = 1, #columns do
@@ -865,6 +909,11 @@ local function ensureSubline(list, row)
         row.subline = row._sublineSpare
             or UI.Label(row, { font = "small", color = "text.low", justify = "LEFT" })
         row._sublineSpare = nil
+        -- Handed out under the row's current paint: the latch may already be raised.
+        if row.subline ~= nil then
+            local r, g, b, a = themeColor(row._lowRaised and "text.mid" or "text.low")
+            if r ~= nil then call(row.subline, "SetTextColor", r, g, b, a) end
+        end
     end
     positionSubline(list, row)
     return row.subline
@@ -1844,9 +1893,11 @@ local function captionText(column)
     return nil
 end
 
-local function sampleText(sample)
+-- A function sample is handed the column's own measure (`measure(text) -> width`), so it
+-- can answer the widest of its candidates in the face the cell draws in.
+local function sampleText(sample, face)
     if type(sample) == "function" then
-        local ok, text = pcall(sample)
+        local ok, text = pcall(sample, function(candidate) return textWidthIn(face, candidate) end)
         if ok and type(text) == "string" then return text end
         return nil
     end
@@ -1855,8 +1906,9 @@ local function sampleText(sample)
 end
 
 local function measureSample(column, iconSize)
-    local text = sampleText(column.sample)
-    local need = textWidthIn(MEASURE_FACE[column.cell] or "body", text)
+    local face = MEASURE_FACE[column.cell] or "body"
+    local text = sampleText(column.sample, face)
+    local need = textWidthIn(face, text)
     if column.cell == "item" and need > 0 then need = need + (iconSize or 16) + 4 end
     if column.cell == "badge" and need > 0 then
         need = need + (tonumber(UI.BADGE_GLYPH_SLOT) or 12) + themeSpace("xs", 2)
@@ -1946,7 +1998,8 @@ end
 --              a fixed column with one GROWS toward it once every flex column is full,
 --              and a sampled column is never measured wider.
 --   sample     the widest value the column holds (a string, or a function answering
---              one): the column is MEASURED from it and from its own caption. A
+--              one, handed the column's `measure(text) -> width` to choose it with):
+--              the column is MEASURED from it and from its own caption. A
 --              money column's sample only ever widens it past the money measurement.
 --   dropOrder  n: when the width runs out this column drops n-th (1 first), before
 --              any column that only states a `priority`.
@@ -2462,9 +2515,13 @@ function UI.List(parent, opts)
             -- NO ITEM TO SHOW: the row carries the whole text of every cell the
             -- client cut short instead — a task's title standing in for an item the
             -- client cannot name yet, a website-authored name in a narrow column.
-            -- Then the provider's own lines for the row, where it has any.
-            local cut = showCutText(list, row, tip)
-            local lines = showHoverLines(list, row, tip, cut)
+            -- Then the provider's own lines for the row, where it has any, under the
+            -- provider's head for the row.
+            local head = rowHead(list, row)
+            local headKeys = list._provider and list._provider.hoverHeadKeys
+            if type(headKeys) ~= "table" then headKeys = nil end
+            local cut = showCutText(list, row, tip, head, headKeys)
+            local lines = showHoverLines(list, row, tip, cut, (not cut) and head or nil)
             row._tooltipShown = (cut or lines) or nil
             return
         end

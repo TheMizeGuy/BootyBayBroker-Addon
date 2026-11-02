@@ -1528,8 +1528,10 @@ function BBB:AHPostOutcomeText(outcome)
         return label("AH_POST_OUTCOME_FAILED",
             "the game refused the post; nothing was listed")
     elseif outcome == "unknown" then
+        -- "Price all items" is the re-read an unknown waits for (BBB:AuctioningBuild).
         return label("AH_POST_OUTCOME_UNKNOWN",
-            "the post could not be confirmed; check your auctions")
+            "the post could not be confirmed; check My auctions, then press Price all items"
+            .. " to carry on")
     end
     return nil
 end
@@ -1539,6 +1541,15 @@ end
 function BBB:AHPostDiffText(diff)
     if type(diff) ~= "table" then return nil end
     if diff.kind == "shortfall" then
+        -- On the item paths every press lists one stack, so "post 8 instead of 24" read
+        -- as a press cut to a third: the sentence says what the bags hold of what is left
+        -- and what this press lists. A commodity lists all it can in one call, which
+        -- the short form says exactly.
+        if diff.commodity ~= true and tonumber(diff.have) ~= nil then
+            return BBB.FormatLabel("AUC_DIFF_SHORT_BAGS",
+                "your bags hold %d of the %d left to post; this press lists %d",
+                tonumber(diff.have), diff.was or 0, diff.now or 0)
+        end
         return BBB.FormatLabel("AH_POST_DIFF_SHORTFALL",
             "post %d instead of %d", diff.now or 0, diff.was or 0)
     elseif diff.kind == "price_moved" then
@@ -1572,7 +1583,7 @@ local ROW_TEXT = {
     end,
     schema_unsupported = function()
         return label("AH_POST_ROW_SCHEMA_UNSUPPORTED",
-            "this task list is newer than this addon; update it")
+            "this task list is newer than this addon; update the addon")
     end,
     revalidation_diff = function()
         return label("AH_POST_ROW_REVALIDATION_DIFF",
@@ -1583,8 +1594,8 @@ local ROW_TEXT = {
             "the auction house is busy; try again in a moment")
     end,
     cap_exceeded = function()
-        return label("AH_POST_ROW_CAP_EXCEEDED",
-            "your posting cap for this item is already full")
+        return label("AH_POST_ROW_TASK_LIMIT",
+            "this task's posting limit for this item is already reached")
     end,
     -- A task-list row that has listed all its task asked for this visit (done).
     task_listed = function()
@@ -2060,7 +2071,7 @@ local function rowModel(row)
     local model = {
         taskUid = row.taskUid,
         taskRevision = row.taskRevision,
-        itemId = row.itemId,
+        itemId = row.itemId or row.displayItemId,
         itemName = row.itemName,
         variant = row.variant,
         title = row.title,
@@ -2069,6 +2080,9 @@ local function rowModel(row)
         neutralHouse = row.neutralHouse,
         splitStranded = row.splitStranded,
         sentence = row.sentence,
+        -- A needs-price wait whose reading could not be taken, not one nothing prices.
+        unread = row.unread,
+        searchReason = row.searchReason,
         -- A deposit refusal's two figures, which its sentence names.
         funds = row.funds and { needed = row.funds.needed, have = row.funds.have } or nil,
         qty = row.qty,
@@ -2219,9 +2233,11 @@ setState = function(self, row, state, reason)
     end
     row.state = state
     row.reason = reason
+    row.unread = nil
     row.splitStranded = nil
     row.skipFigures = nil
     row.funds = nil
+    row.searchReason = nil
     if state == "blocked" or state == "done" then
         row.sentence = self:AHPostRowText(reason, row)
     elseif state == "deferred" then
@@ -2338,6 +2354,14 @@ local function multisellListing()
     if multisellTail ~= nil then return true end
     return attempt ~= nil and not attempt.done and not attempt.awaiting
         and (tonumber(attempt.listings) or 1) > 1
+end
+
+--- The item of the post the client is still listing as a multisell, or nil: what a
+--- press refused meanwhile (`throttled`) is waiting on.
+function BBB:AHPostListingItem()
+    if not multisellListing() then return nil end
+    if multisellTail ~= nil then return multisellTail.itemId end
+    return attempt and attempt.itemId or nil
 end
 
 local function heldByOwnPosts(row)
@@ -2512,7 +2536,8 @@ local DEFAULT_REFUSAL_TEXT = {
     end,
     unreadable = function()
         return label("AUC_DEFAULT_REFUSED_UNREADABLE",
-            "Your auctioning settings could not be read. Nothing was changed.")
+            "Your auctioning settings could not be read. Nothing was changed. Type"
+                .. " /reload, then try again.")
     end,
 }
 
@@ -2771,19 +2796,35 @@ local function bagGroups(self)
     return groups, order
 end
 
--- What the plan's rows still mean to post, per item identity: each row's stack times
--- its stack count, less what it has already posted this visit. Only a row that
--- carries an action block holds anything — a task the choke refused will not post here.
+-- What a plan row still means to post and the identity it draws on: a row with an
+-- action block, its stack times its stack count, and a preview away from the house (the
+-- block is withheld until it opens), its task's quantity under the item it names; each
+-- less what its task has already listed at this revision (`posted`, or a preview's
+-- `listedPrior`). nil for a row that holds nothing — a task the choke refused will not
+-- post here.
+local function planWant(row)
+    local key, want
+    if row.action and row.itemId then
+        key = identityKey(row.itemId, row.variant)
+        want = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
+    elseif row.displayItemId and (row.preview or row.reason == "house_closed") then
+        key = identityKey(row.displayItemId, nil)
+        want = positiveInt(row.qty) or 0
+    else
+        return nil
+    end
+    want = want - (tonumber(row.posted) or tonumber(row.listedPrior) or 0)
+    return key, want > 0 and want or 0
+end
+
+-- What the plan's rows still mean to post, per item identity (planWant), so a plan row
+-- and the bag row of the same item never both name the same units.
 local function planHolds()
     local holds = {}
     for _, row in ipairs(queue) do
-        if not isLocalUid(row.taskUid) and row.action and row.itemId then
-            local want = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
-                - (tonumber(row.posted) or 0)
-            if want > 0 then
-                local key = identityKey(row.itemId, row.variant)
-                holds[key] = (holds[key] or 0) + want
-            end
+        if not isLocalUid(row.taskUid) then
+            local key, want = planWant(row)
+            if key ~= nil and want > 0 then holds[key] = (holds[key] or 0) + want end
         end
     end
     return holds
@@ -3080,6 +3121,20 @@ estimateFor = function(self, row)
         local remembered = self:AHPostRememberedTerms(row.itemId, row.variant)
         out.at = remembered and remembered.at or nil
     end
+    -- A price the player typed posts as typed, under every rule (localBlock); what it
+    -- stands under by those rules is said, never applied: the min price the item's value
+    -- would set, and the vendor price where the rules keep a post above it.
+    if action.fixed then
+        local defaults = self:AuctioningDefaults()
+        local under = {}
+        local reference = localReference(quote, rememberedPrice(self, row))
+        local minimum = reference and math.floor(reference * defaults.floorPercent / 100) or nil
+        if minimum ~= nil and minimum >= 1 and unit < minimum then under.minCopper = minimum end
+        local facts = defaults.vendorFloor and itemFacts(row.itemId) or nil
+        local vendor = facts and positiveInt(facts.sellPrice) or nil
+        if vendor ~= nil and unit < vendor then under.vendorCopper = vendor end
+        if next(under) ~= nil then out.under = under end
+    end
     return out
 end
 
@@ -3139,13 +3194,12 @@ local function syncLocalRows(self)
     -- hold rather than both naming the whole count.
     local left = {}
     for _, row in ipairs(plan) do
-        row.bagShare = nil
-        if row.action and row.itemId then
-            local key = identityKey(row.itemId, row.variant)
+        row.bagShare, row.bagTotal = nil, nil
+        local key, want = planWant(row)
+        if key ~= nil then
             if left[key] == nil then left[key] = groups[key] and groups[key].total or 0 end
-            local want = (positiveInt(row.stackSize) or 0) * (positiveInt(row.numStacks) or 1)
-                - (tonumber(row.posted) or 0)
-            if want < 0 then want = 0 end
+            -- What the bags hold of the item, which the share is said against (display).
+            row.bagTotal = groups[key] and groups[key].total or nil
             local share = math.min(want, left[key])
             left[key] = left[key] - share
             row.bagShare = share
@@ -3366,6 +3420,8 @@ local function priceRow(self, row, ok, result, reason)
         local said = callable(self.AHSearchRefusalText) and self:AHSearchRefusalText(reason)
             or nil
         if type(said) == "string" then row.sentence = said end
+        -- The search's own word, for a surface that words the way past it for posting.
+        row.searchReason = type(reason) == "string" and reason or nil
         return
     end
 
@@ -3428,6 +3484,8 @@ applySnapshot = function(self, row, snap, fromSearch)
             setState(self, row, "deferred", "needs_price")
             if unread then
                 row.sentence = unreadText()
+                -- Which of the two waits this is, for a surface that words them apart.
+                row.unread = true
             else
                 -- Nothing to measure a price against: the listing's own figure is
                 -- OFFERED, and the row posts only what the player takes or types.
@@ -3747,6 +3805,19 @@ end
 -- answer says the mint was incomplete, so the next read with the house open mints it.
 -- A lazily minted row that will post waits `not_priced`; a build's rows take their
 -- state from its own gates and searches, as they always did.
+-- The item a task names, off its identity half (no money in it, answered whatever the
+-- task's window or family switch says), for a row the choke handed no block. DISPLAY
+-- ONLY, as `row.displayItemId`: `row.itemId` sizes bags, searches and remembers terms,
+-- and a row with no block does none of those.
+local function displayIdentity(self, row, taskUid)
+    if not callable(self.WorkflowTaskIdentity) then return end
+    local ok, identity = pcall(self.WorkflowTaskIdentity, self, taskUid)
+    if not ok or type(identity) ~= "table" then return end
+    local itemId = parseItemKey(identity.itemKey)
+    if itemId ~= nil then row.displayItemId = itemId end
+    if row.qty == nil then row.qty = positiveInt(tonumber(identity.qty)) end
+end
+
 local function mintPlanRows(self, keep, lazy)
     local rows, complete = {}, true
     if not callable(self.WorkflowTasks) then return rows, complete end
@@ -3756,7 +3827,7 @@ local function mintPlanRows(self, keep, lazy)
     for _, task in ipairs(tasks) do
         if task.kind == "post" then
             local kept = keep and keep[task.taskUid] or nil
-            if kept ~= nil and kept.taskRevision == task.revision then
+            if kept ~= nil and kept.taskRevision == task.revision and not kept.preview then
                 rows[#rows + 1] = kept
             else
                 local row = {
@@ -3780,7 +3851,20 @@ local function mintPlanRows(self, keep, lazy)
                         and not scopeMatches(self, task.scopeValue))
                 if lazy and not block and blocked == "house_closed" then
                     complete = false
-                    row = nil
+                    if kept ~= nil and kept.preview and kept.taskRevision == task.revision then
+                        row = kept
+                    else
+                        -- Away from the house the task is SHOWN, as a preview: named
+                        -- from its identity, with its own quantity, and with no price, no
+                        -- press and no search (it carries no block). It holds the bag
+                        -- units its task has not yet listed at this revision, never
+                        -- `posted`, which would read a part-listed task as done. The next
+                        -- read with the house open mints it for real.
+                        row.preview = true
+                        displayIdentity(self, row, task.taskUid)
+                        row.listedPrior = listedSoFar(self, task.taskUid, task.revision)
+                        setState(self, row, "blocked", "house_closed")
+                    end
                 elseif lazy and elsewhere then
                     -- Another realm's or another character's task is not about these
                     -- bags: between builds it is left out rather than listed blocked
@@ -3788,6 +3872,10 @@ local function mintPlanRows(self, keep, lazy)
                     -- blocked with its own word, for the player who asked.
                     row = nil
                 elseif not block then
+                    -- Refused (posting switched off, a neutral house): still named, so
+                    -- the player can tell which task waits.
+                    displayIdentity(self, row, task.taskUid)
+                    row.listedPrior = listedSoFar(self, task.taskUid, task.revision)
                     setState(self, row, "blocked", blocked or "validation_failed")
                 elseif task.scopeKind == "realm_faction" and marketKey ~= nil
                     and not scopeMatches(self, task.scopeValue) then
@@ -5012,8 +5100,13 @@ end
 
 -- Where the difference is recorded so the surface can render it and the next click
 -- can accept it. Never a substitution: the reduced post is its own button.
-local function stopWithDiff(self, row, kind, was, now)
+local function stopWithDiff(self, row, kind, was, now, extra)
     row.diff = { kind = kind, was = was, now = now }
+    -- What the sentence names beside the two figures (a shortfall's bag count and lane);
+    -- never part of what an acceptance must match (`accepts`).
+    if type(extra) == "table" then
+        for key, value in pairs(extra) do row.diff[key] = value end
+    end
     receipt(self, "task_blocked", row.taskUid, { reasonCode = "revalidation_diff" })
     return false, "revalidation_diff", row.diff
 end
@@ -5232,7 +5325,8 @@ function steps.checkBags(self, row, opts, press)
         -- the bags: bags that moved under a standing difference are a new difference,
         -- drawn and confirmed on its own press.
         if not accepts(row, opts, "shortfall", wanted, reduced) then
-            return stopWithDiff(self, row, "shortfall", wanted, reduced)
+            return stopWithDiff(self, row, "shortfall", wanted, reduced,
+                { have = available, commodity = commodity == true })
         end
         stackSize = reduced
         -- ONE stack of the reduced figure on BOTH lanes, so prepare's

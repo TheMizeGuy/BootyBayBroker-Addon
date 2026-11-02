@@ -212,6 +212,25 @@ local function rowEntry(frame, elementData)
     return entry
 end
 
+-- A row whose figure had no room says it on its own hover: hooked once, post-hook only.
+local hovered = setmetatable({}, { __mode = "k" })
+
+local function hoverRow(frame, model)
+    if not callable(BBB.CraftOverlayRowHover) then return end
+    pcall(BBB.CraftOverlayRowHover, BBB, frame, model)
+    if model == nil or hovered[frame] or type(frame) ~= "table"
+        or not callable(frame.HookScript) then
+        return
+    end
+    hovered[frame] = true
+    pcall(frame.HookScript, frame, "OnEnter", function(self)
+        if callable(BBB.CraftOverlayRowEnter) then pcall(BBB.CraftOverlayRowEnter, BBB, self) end
+    end)
+    pcall(frame.HookScript, frame, "OnLeave", function(self)
+        if callable(BBB.CraftOverlayRowLeave) then pcall(BBB.CraftOverlayRowLeave, BBB, self) end
+    end)
+end
+
 -- Two phases, as the core asks: every row's money first, then every row's words.
 local function drawRows(paint, entries)
     for _, entry in ipairs(entries) do
@@ -220,15 +239,18 @@ local function drawRows(paint, entries)
     for _, entry in ipairs(entries) do
         local model = entry.math and paint:Cell(entry.math) or nil
         local cell = rowCell(entry.frame, model ~= nil)
+        local dropped = nil
         if cell then
             if model then
                 placeCell(cell, entry.frame)
-                -- The core sizes the cell's own frame to the figure it shows.
-                cell:SetFigure(model, rowRoom(entry.frame))
+                -- The core sizes the cell's own frame to the figure it shows; one with no
+                -- room beside the row's words goes on the row's hover instead.
+                if not cell:SetFigure(model, rowRoom(entry.frame)) then dropped = model end
             else
                 cell:Clear()
             end
         end
+        hoverRow(entry.frame, dropped)
     end
 end
 

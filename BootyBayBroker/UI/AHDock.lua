@@ -372,7 +372,7 @@ local SCAN_TEXT = {
         local wait = replicateWait()
         if wait == nil then return nil end
         return BBB.FormatLabel("SCANMSG_REPLICATE_WAIT", "The auction house allows one whole-market scan every"
-            .. " 15 minutes. The next is available in %d min.",
+            .. " 15 min. The next is available in %d min.",
             waitMinutes(wait))
     end,
     -- The FINITE window a scan earns off Forever, in the legacy panel's own words
@@ -397,8 +397,7 @@ local SCAN_TEXT = {
     end,
     off = function()
         return label("UI_DOCK_SCAN_SHARING_OFF",
-            "Scanning is paused. Open the BootyBayBroker desktop app, follow its prompts,"
-                .. " then press Reload.")
+            "Open the BootyBayBroker desktop app, follow its prompts, then press Reload.")
     end,
 }
 
@@ -463,8 +462,7 @@ local function scanLaneShut()
                 "setup"
         end
         return "UI_DOCK_SCAN_SHARING_OFF",
-            "Scanning is paused. Open the BootyBayBroker desktop app, follow its prompts,"
-                .. " then press Reload.",
+            "Open the BootyBayBroker desktop app, follow its prompts, then press Reload.",
             "off"
     end
     return nil
@@ -563,6 +561,25 @@ local function inCombat()
     return BBB.ActionKit.inCombat("open")
 end
 
+-- Is the player's own display switch for `section` on (/bbb tooltip, /bbb bags)? False
+-- for every way the preference cannot be read, as Tooltip.lua and Bags.lua read it.
+local function priceLineShown(section)
+    local preference = ask("ProfileTable", section)
+    return type(preference) == "table" and preference.enabled and true or false
+end
+
+-- Did the sweep that just settled become what this realm's tooltips and bag line read?
+-- The store took it (a refusal keeps the older export), and the scan-fresh source is
+-- open on it; never with in-game prices switched off, and never while the player has
+-- the tooltip or the bag line switched off, which the sentence names.
+local function scanPricesHere()
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
+    local outcome = ask("GetLastScanOutcome")
+    if type(outcome) ~= "table" or outcome.stored ~= true then return false end
+    if not (priceLineShown("tooltip") and priceLineShown("bags")) then return false end
+    return ask("ScanPriceSourceOpen") == true
+end
+
 -- The state line: the lane's own sentence for what this house is doing (or last did),
 -- the glyph's tone, and the title (nil sentence where the title says it all or another
 -- row carries it). A LADDER of resolver calls, never a table of pairs, which
@@ -595,8 +612,10 @@ local function scanVerdict()
             return label("UI_DOCK_SCAN_WAITING",
                 "The auction house has not allowed a scan yet."), "warn", SCAN_STATE.waiting
         end
-        return label("UI_DOCK_SCAN_ASKED", "Waiting for the auction house to answer."),
-            "info", SCAN_STATE.running
+        -- The request is out and nothing has come back: the bound the lane gives up at
+        -- (ReplicateScan.lua's answer deadline), so a long silence reads as expected.
+        return label("UI_DOCK_SCAN_ASKED_BOUND", "Waiting for the auction house to"
+            .. " answer. It can take up to two minutes."), "info", SCAN_STATE.running
     end
     -- AHEAD OF THE LAST VERDICT: that verdict belongs to another house the player
     -- visited, and the question at a neutral auctioneer is why nothing runs HERE.
@@ -604,7 +623,15 @@ local function scanVerdict()
     local last = ask("ReplicateLastVisit")
     local reason = verdictIsThisVisits(last) and last.stopReason or nil
     if reason == "replicate-complete" then
-        -- The title is the whole verdict; the saved line under it carries the count.
+        -- The saved line under the title carries the count. Where the store took the
+        -- sweep, it is what the tooltips and the bag line read now, and the line says
+        -- so; a sweep the store refused (a larger recent one kept) leaves them on the
+        -- older one, and the title stands alone.
+        if scanPricesHere() then
+            return label("UI_DOCK_SCAN_PRICED",
+                "Your item tooltips and bags now use this scan's prices."), "ok",
+                SCAN_STATE.done
+        end
         return nil, "ok", SCAN_STATE.done
     elseif reason == "replicate-refused" then
         return label("UI_DOCK_SCAN_REFUSED",
@@ -834,6 +861,9 @@ local function paintScan(view)
     local liveState = shutKey == nil and ask("ReplicateScanState") or nil
     local live = type(liveState) == "table"
     local neutral = shutKey == nil and not live and neutralHouse()
+    -- The last scan banked is the faction house's, and a neutral house is never
+    -- scanned: under its verdict the line could only promise a scan that cannot come.
+    showCell(view.last, scanLastText, not neutral)
     local wait = nil
     if shutKey == nil and not live and not neutral then wait = replicateWait() end
     showCell(view.wait, SCAN_TEXT.wait, wait ~= nil)
@@ -860,7 +890,18 @@ local function paintScan(view)
     -- not written out yet (`scanCaptured`): before the first scan, with the lane shut
     -- or at a neutral house there is nothing a reload would keep.
     local captured = shutKey == nil and not live and not neutral and scanCaptured()
-    showCell(view.hint, SCAN_TEXT.hint, captured and true or false)
+    -- In a fight the reload press greys (below): its line says so, and when it comes
+    -- back, where the save sentence stands, as Cancel scan's and Auctioning's do. Only
+    -- in that sentence's place, and no longer than it: the dock does not refit in a
+    -- fight, so a line it did not already hold would push the presses past its foot.
+    -- With the lane shut the greyed Reload's own reason says the fight.
+    if inCombat() and captured then
+        showCell(view.hint, function()
+            return label("UI_DOCK_SCAN_COMBAT", "In combat: reload once the fight ends.")
+        end, true)
+    else
+        showCell(view.hint, SCAN_TEXT.hint, captured and true or false)
+    end
     if view.save ~= nil then
         if type(view.save.Refresh) == "function" then pcall(view.save.Refresh, view.save) end
         -- GREYED IN COMBAT with the refusal's own words (RequestSync declines in

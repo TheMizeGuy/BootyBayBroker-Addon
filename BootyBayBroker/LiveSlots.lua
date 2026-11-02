@@ -270,7 +270,8 @@ local function untilText(now, at)
     return unit("hour", hours) .. " " .. unit("minute", rest)
 end
 
--- The `/bbb status` slot line, or nil where no slot is offered.
+-- The `/bbb status` slot line, or nil where no slot is offered. A slot loads only on a
+-- trigger, so the row names the two that load one rather than promising a time alone.
 function BBB:LiveStatusText()
     local live = self:LiveSlotState()
     if live == nil then return nil end
@@ -284,13 +285,26 @@ function BBB:LiveStatusText()
     end
     local now = serverNow(self)
     if not now or not live.nextAt then return nil end
-    local nextText = untilText(now, live.nextAt)
+    local left = live.count - live.used
+    local due = live.nextAt <= now
     if live.lastSlot then
         local age = self:AgeSinceText(live.loadedAt)
             or BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown")
-        return BBB.FormatLabel("LIVE_STATUS", "live updates: slot %d of %d, loaded %s, next in %s",
-            live.lastSlot, live.count, age, nextText)
+        if due then
+            return BBB.FormatLabel("LIVE_STATUS_DUE", "live updates: last loaded %s, %d left"
+                .. " this session; the next loads when you open the auction house or the"
+                .. " BootyBayBroker window (/bbb)", age, left)
+        end
+        return BBB.FormatLabel("LIVE_STATUS", "live updates: last loaded %s, %d left this"
+            .. " session; the next in %s with the auction house or the BootyBayBroker window"
+            .. " (/bbb) open", age, left, untilText(now, live.nextAt))
     end
-    return BBB.FormatLabel("LIVE_STATUS_WAITING", "live updates: none loaded yet, next in %s",
-        nextText)
+    if due then
+        return BBB.FormatLabel("LIVE_STATUS_WAITING_DUE", "live updates: none loaded yet, %d"
+            .. " left this session; the first loads when you open the auction house or the"
+            .. " BootyBayBroker window (/bbb)", left)
+    end
+    return BBB.FormatLabel("LIVE_STATUS_WAITING", "live updates: none loaded yet, %d left this"
+        .. " session; the first in %s with the auction house or the BootyBayBroker window"
+        .. " (/bbb) open", left, untilText(now, live.nextAt))
 end

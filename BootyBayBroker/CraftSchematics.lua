@@ -431,7 +431,8 @@ end
 -- A slot is pinned when its allowed set is exactly one item id; anything else makes the
 -- recipe several costs, and the flag stops a compiler emitting an executable task for it.
 -- A quality slot enters the material list as its first tier with the rest as
--- `alternatives`; an optional or finishing slot (`required == false`) stays out.
+-- `alternatives`; an optional or finishing slot (`required == false`) stays out, and
+-- `optionalSlot` says one was left out of the cost.
 local function readModernSchematic(row, schematic)
     row.reagents = {}
     if type(schematic) ~= "table" then
@@ -456,6 +457,7 @@ local function readModernSchematic(row, schematic)
         if type(allowed) ~= "table" or #allowed ~= 1 then row.hasUnpinnedSlot = true end
         if type(slot) == "table" and slot.required == false then
             row.hasUnpinnedSlot = true
+            row.optionalSlot = true
         else
             local first = type(allowed) == "table" and allowed[1] or nil
             local itemId = type(first) == "table" and readItemId(first.itemID) or nil
@@ -815,7 +817,8 @@ end
 -- ── One recipe, read where the player is looking ────────────────────────────
 -- CraftOverlay.lua's readers: one recipe by its window's address, read-only. The record:
 -- family, ref, name, recipeID, key, learned, produces ("item" | "target" | "unknown" |
--- "none"), outputItemId, outputQty, reagents (required slots only), readable, altVerb.
+-- "none"), outputItemId, outputQty, reagents (required slots only), optionalSlot (an
+-- optional or finishing slot was left out), readable, altVerb.
 -- No recipe answers nil and "header", "unreadable", "not_enchanting" or "no_family".
 
 local function copyAlternatives(list)
@@ -836,6 +839,7 @@ local function recordFrom(row, ref)
         key = row.key, learned = row.learned == true, produces = row.produces,
         outputItemId = row.resultItemId, outputQty = row.resultQty,
         qtyUnknown = row.qtyUnknown == true,
+        optionalSlot = row.optionalSlot == true,
         reagents = reagents,
         readable = not (row.reagentsUnreadable or row.tooManyReagents),
         altVerb = row.altVerb,

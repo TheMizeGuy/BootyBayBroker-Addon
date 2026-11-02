@@ -84,11 +84,32 @@ local TONES = {
     cost = { 0.9, 0.9, 0.9 },
     value = { 1.0, 1.0, 1.0 },
     muted = { 0.62, 0.62, 0.62 },
+    source = { 0.73, 0.71, 0.66 },
 }
 
-local function paintTone(text, tone)
+-- The verdict's hues and the source line's follow the addon's palette at paint time, so
+-- the colour vision setting reaches the profession window as it reaches the crafting menu;
+-- the literals above stand where the palette is not loaded. The source line takes the
+-- window's text.mid rather than the game's disabled grey, which reads under 4.5:1.
+local PALETTE = {
+    profit = { "state", "ok" }, loss = { "state", "danger" }, source = { "token", "text.mid" },
+}
+
+local function toneRGB(tone)
     local color = TONES[tone] or TONES.value
-    call(text, "SetTextColor", color[1], color[2], color[3])
+    local r, g, b = color[1], color[2], color[3]
+    local from = PALETTE[tone]
+    if from ~= nil and callable(BBB.PaletteRGB) then
+        local ok, pr, pg, pb = pcall(BBB.PaletteRGB, from[1], from[2], r, g, b)
+        if ok and type(pr) == "number" and type(pg) == "number" and type(pb) == "number" then
+            r, g, b = pr, pg, pb
+        end
+    end
+    return r, g, b
+end
+
+local function paintTone(text, tone)
+    call(text, "SetTextColor", toneRGB(tone))
 end
 
 -- ── Words ───────────────────────────────────────────────────────────────────
@@ -131,9 +152,15 @@ end
 --- show (`BBB:CraftNoFiguresCause`): the addon's own switch, a realm with no market
 --- prices at all, a client priced only by what arrives, or one a scan can price.
 function BBB:CraftOverlayNoFiguresText(cause)
-    if cause == nil and callable(self.CraftNoFiguresCause) then
-        local ok, word = pcall(self.CraftNoFiguresCause, self)
+    if cause == nil and callable(self.CraftNoFiguresLapsedCause) then
+        local ok, word = pcall(self.CraftNoFiguresLapsedCause, self)
         if ok then cause = word end
+    end
+    if cause == "lapsed" then
+        return label("CRAFT_OVERLAY_NO_PRICES_LAPSED", "Your in-game prices have ended.")
+    elseif cause == "lapsed_scan" then
+        return label("CRAFT_NO_PRICES_LAPSED_SCAN",
+            "Your in-game prices have ended. Scan the auction house again to bring them back.")
     end
     if cause == "off" then
         return label("CRAFT_OVERLAY_NO_PRICES_OFF", "Prices are switched off in the addon.")
@@ -141,6 +168,9 @@ function BBB:CraftOverlayNoFiguresText(cause)
         return label("CRAFT_OVERLAY_NO_PRICES_NO_POOL", "This realm has no market prices.")
     elseif cause == "no_scan" then
         return label("CRAFT_OVERLAY_NO_PRICES_NO_SCAN", "No market prices yet.")
+    elseif cause == "app_only" then
+        return label("CRAFT_NO_PRICES_APP_ONLY",
+            "Retail prices arrive only through the desktop app.")
     end
     return label("CRAFT_NO_PRICES",
         "No market prices here yet. Scan the auction house to see costs and profit.")
@@ -258,10 +288,12 @@ function Paint:Ticks() return self.ticking == true end
 --- Whether this paint handed out a figure to be drawn.
 function Paint:Drew() return self.drew == true end
 
---- A recipe row's compact figure `{ text, tone, copper }` (tone "profit", "loss" or
---- "cost"), or nil. Cost only for a recipe with nothing to sell; nothing where the profit
---- is unknown, since a cost there would read as one. No source or age: the row cell is the
---- one carve-out, and the selected recipe's block names them.
+--- A recipe row's compact figure `{ text, tone, copper, source }` (tone "profit", "loss"
+--- or "cost"), or nil. Cost only for a recipe with nothing to sell; nothing where the
+--- profit is unknown, since a cost there would read as one. The cell draws `text` with no
+--- source or age (the row cell is the one carve-out; the selected recipe's block names
+--- them); `source` is the oldest price behind it, in the block's words, for the row's own
+--- hover, which is a tooltip and names it (`CraftOverlayRowEnter`).
 function Paint:Cell(result)
     if type(result) ~= "table" or not self:Usable() then return nil end
     local copper, tone
@@ -286,8 +318,14 @@ function Paint:Cell(result)
     else
         text = BBB.FormatLabel("CRAFT_OVERLAY_CELL_COST", "cost %s", money)
     end
+    local source
+    if tone == "cost" then
+        source = oldestWords({ parts = result.parts })
+    else
+        source = oldestWords(result)
+    end
     self.drew = true
-    return { text = text, tone = tone, copper = copper }
+    return { text = text, tone = tone, copper = copper, source = source }
 end
 
 -- `age` is the source and age the line's `source` words carry, without "oldest
@@ -354,7 +392,7 @@ function Paint:Detail(record, result)
             stamp)
     end
 
-    local costLabel = label("CRAFT_FIGURE_COST", "Cost to make")
+    local costLabel = label("CRAFT_FIGURE_COST", "Cost per craft")
     if type(result.cost) == "number" then
         local source, age, stamp = oldestWords({ parts = result.parts })
         lines[#lines + 1] = figureLine("cost", costLabel, result.cost, source, nil, age, stamp)
@@ -386,6 +424,11 @@ function Paint:Detail(record, result)
     if costsTiers(record, result) then
         lines[#lines + 1] = noteLine(label("CRAFT_OVERLAY_CHEAPEST_TIER",
             "Cost uses the cheapest quality of each material."))
+    end
+    -- An optional or finishing slot is never costed: a reagent slotted there costs more.
+    if record.optionalSlot == true and type(result.cost) == "number" then
+        lines[#lines + 1] = noteLine(label("CRAFT_OVERLAY_OPTIONAL_UNCOSTED",
+            "Cost leaves out optional materials."))
     end
     if record.readable == false then
         lines[#lines + 1] = noteLine(label("CRAFT_OVERLAY_MATS_UNREADABLE",
@@ -467,6 +510,7 @@ end
 --- `drew` a figure, and the 1 s tick when one of them is `ticking` too. Answers
 --- whether anything is armed.
 function BBB:CraftOverlayArm(owner, repaint, drew, ticking)
+    if drew and callable(self.CraftNoteFiguresShown) then self:CraftNoteFiguresShown() end
     if type(owner) ~= "table" then return false end
     local armed = false
     if drew and callable(repaint) then
@@ -600,6 +644,52 @@ function BBB:CraftOverlayRowCell(host, opts)
     return cell
 end
 
+-- ── A dropped row figure, on the row's own hover ────────────────────────────
+-- A figure with no room beside a long name (a translated client's, mostly) is not drawn
+-- over the game's words; the row's hover says it instead. Each adapter hooks its own rows
+-- once and hands their hover here; the figure is kept in a weak table.
+
+local hoverFigures = setmetatable({}, { __mode = "k" })
+
+local function gameTooltip()
+    local tip = rawget(_G, "GameTooltip")
+    return type(tip) == "table" and tip or nil
+end
+
+--- A game row's hover began: add the figure it had no room for, where it has one, and
+--- under it the source and age behind it. A figure with no source words is not shown:
+--- off the row cell, every figure names them.
+function BBB:CraftOverlayRowEnter(frame)
+    local model = type(frame) == "table" and hoverFigures[frame] or nil
+    local tip = gameTooltip()
+    if type(model) ~= "table" or tip == nil then return end
+    if type(model.source) ~= "string" or model.source == "" then return end
+    local okOwned, owned = call(tip, "IsOwned", frame)
+    if not (okOwned and owned) then call(tip, "SetOwner", frame, "ANCHOR_RIGHT") end
+    local lr, lg, lb = toneRGB("muted")
+    local rr, rg, rb = toneRGB(model.tone)
+    call(tip, "AddDoubleLine", label("CRAFT_OVERLAY_TITLE", "BootyBayBroker"), model.text,
+        lr, lg, lb, rr, rg, rb)
+    call(tip, "AddLine", model.source, lr, lg, lb, true)
+    call(tip, "Show")
+end
+
+--- A game row's hover ended: take down a tooltip the figure opened.
+function BBB:CraftOverlayRowLeave(frame)
+    if type(frame) ~= "table" or hoverFigures[frame] == nil then return end
+    local tip = gameTooltip()
+    local okOwned, owned = call(tip, "IsOwned", frame)
+    if okOwned and owned then call(tip, "Hide") end
+end
+
+--- Say `model` (a `paint:Cell` answer the row had no room for) on the game row `frame`'s
+--- own hover (`CraftOverlayRowEnter`), or nothing for nil.
+function BBB:CraftOverlayRowHover(frame, model)
+    if type(frame) ~= "table" then return false end
+    hoverFigures[frame] = type(model) == "table" and model or nil
+    return true
+end
+
 -- The detail block ───────────────────────────────────────────────────────────
 
 local BLOCK = {
@@ -665,8 +755,9 @@ local function put(text, frame, x, y, width)
 end
 
 -- Lay one figure line at `y` (negative, from the top): label left, money right, the source
--- under the label unless `bare`. `row` is the headline form, laid beside the title.
--- Answers the height it took.
+-- under the label unless `bare`. `row` is the headline form, laid beside the title; with
+-- `row.aged`, the label carries the line's age where both fit, and no source line follows.
+-- Answers the height it took, and whether the age rode in the label.
 local function layFigure(block, slot, line, y, bare, row)
     local width = block.width
     local left = row and row.left or 0
@@ -681,12 +772,23 @@ local function layFigure(block, slot, line, y, bare, row)
     -- it: a translated label is the long one.
     local labelWidth = width - left - valueWidth - BLOCK.GAP
     if labelWidth < 1 then labelWidth = 1 end
-    call(slot.label, "SetText", line.label or "")
+    local aged = false
+    if row and row.aged and type(line.age) == "string" and line.age ~= "" then
+        call(slot.label, "SetText", BBB.FormatLabel("CRAFT_OVERLAY_HEADLINE_AGED", "%s · %s",
+            line.label or "", line.age))
+        aged = stringWidth(slot.label) <= labelWidth
+    end
+    if aged then
+        bare = true
+    else
+        call(slot.label, "SetText", line.label or "")
+    end
     put(slot.label, block.frame, left, y - drop, labelWidth)
     local lineHeight = row and row.height or BLOCK.LINE
     local height = lineHeight
     if not bare and type(line.source) == "string" and line.source ~= "" then
         call(slot.source, "SetText", line.source)
+        paintTone(slot.source, "source")
         put(slot.source, block.frame, BLOCK.INDENT, y - lineHeight, width - BLOCK.INDENT)
         -- As tall as it folds to, and never under the one line it always had.
         local sourceHeight = textHeight(slot.source, BLOCK.SOURCE)
@@ -697,7 +799,7 @@ local function layFigure(block, slot, line, y, bare, row)
         call(slot.source, "Hide")
     end
     call(slot.note, "Hide")
-    return height
+    return height, aged
 end
 
 local function layNote(block, slot, line, y)
@@ -744,9 +846,12 @@ function Block:SetDetail(detail, opts)
             height = layNote(self, slot, line, y)
         elseif index == 1 and headline then
             y = 0
+            -- `ageInHeadline` (the legacy pane, whose fold can cut the line under the
+            -- verdict): the verdict names its age on its own row where both fit.
             height = layFigure(self, slot, line, y, false, {
                 left = math.ceil(stringWidth(self.title)) + BLOCK.GAP,
-                drop = BLOCK.TITLE - BLOCK.LINE, height = BLOCK.TITLE })
+                drop = BLOCK.TITLE - BLOCK.LINE, height = BLOCK.TITLE,
+                aged = self.ageInHeadline == true })
         else
             height = layFigure(self, slot, line, y, (compact and sourced) or repeated)
         end
@@ -779,7 +884,7 @@ function Block:Height() return self.height or 0 end
 
 --- The selected recipe's block: an addon frame parented to `host` with a title and a
 --- pool of figure lines, one per host. `opts`: width, anchor, point, relativePoint, x, y,
---- fonts. Methods: Place, SetDetail, Height, Clear.
+--- fonts, ageInHeadline. Methods: Place, SetDetail, Height, Clear.
 function BBB:CraftOverlayDetailBlock(host, opts)
     if type(host) ~= "table" then return nil end
     local held = blocks[host]
@@ -800,7 +905,8 @@ function BBB:CraftOverlayDetailBlock(host, opts)
     call(title, "SetJustifyH", "LEFT")
     call(title, "SetWordWrap", false)
     local block = setmetatable({ frame = frame, title = title, host = host, width = width,
-        fonts = fonts, slots = {}, height = 0 }, Block)
+        fonts = fonts, slots = {}, height = 0, ageInHeadline = opts.ageInHeadline == true },
+        Block)
     block:Place(opts.anchor or host, opts.point or "TOPLEFT",
         opts.relativePoint or "BOTTOMLEFT", opts.x or 0, opts.y or 0)
     block:Clear()

@@ -194,103 +194,105 @@ BBB.MAIL_SEND_MODES = { "adapter", "guided_manual" }
 local REASON_TEXT = {
     adapter_disabled = function()
         return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("mail"))
-            or label("MAIL_SEND_BLOCK_ADAPTER_DISABLED", "sending mail is switched off")
+            or label("MAIL_SEND_BLOCK_ADAPTER_DISABLED", "sending mail is switched off.")
     end,
     adapter_unsupported = function()
         return label("MAIL_SEND_BLOCK_ADAPTER_UNSUPPORTED",
-            "the game does not let this addon send mail")
+            "the game does not let this addon send mail.")
     end,
     mailbox_closed = function()
-        return label("MAIL_SEND_BLOCK_MAILBOX_CLOSED", "open a mailbox first")
+        return label("MAIL_SEND_BLOCK_MAILBOX_CLOSED", "open a mailbox first.")
     end,
     in_combat = function()
-        return label("MAIL_SEND_BLOCK_IN_COMBAT", "not while you are in combat")
+        return label("MAIL_SEND_BLOCK_IN_COMBAT", "not while you are in combat.")
     end,
     validation_failed = function()
-        return label("MAIL_SEND_BLOCK_VALIDATION_FAILED", "this task is not sendable")
+        return label("MAIL_SEND_BLOCK_VALIDATION_FAILED", "this task is not sendable.")
     end,
     plan_stale = function()
-        return label("MAIL_SEND_BLOCK_PLAN_STALE", "your task list is out of date; reload once the desktop app has fetched a new one")
+        return label("MAIL_SEND_BLOCK_PLAN_OUT_OF_DATE",
+            "your task list is out of date; once the desktop app fetches a new one, it can"
+            .. " show by itself, and a reload loads it at once.")
     end,
     wrong_character = function()
         return label("MAIL_SEND_BLOCK_WRONG_CHARACTER",
-            "this mail was selected for another character")
+            "this mail was selected for another character.")
     end,
     money_unsupported = function()
         return label("MAIL_SEND_BLOCK_MONEY_UNSUPPORTED",
-            "the addon does not attach gold or set a cash-on-delivery charge on mail it sends; send this one from the mailbox yourself")
+            "the addon does not attach gold or set a cash-on-delivery charge on mail it sends; send this one from the mailbox yourself.")
     end,
     attachments_over_cap = function()
         return label("MAIL_SEND_BLOCK_ATTACHMENTS_OVER_CAP",
-            "this mail needs more attachment slots than the mailbox has")
+            "this mail needs more attachment slots than the mailbox has.")
     end,
     item_ignored = function()
         return label("MAIL_SEND_BLOCK_ITEM_IGNORED",
-            "you asked to skip an item in this mail always; nothing will be sent")
+            "you asked to skip an item in this mail always; nothing will be sent.")
     end,
     recipient_incompatible = function()
         return label("MAIL_SEND_BLOCK_RECIPIENT_INCOMPATIBLE",
-            "you cannot mail that character from here")
+            "you cannot mail that character from here.")
     end,
     recipient_unverified = function()
         return label("MAIL_SEND_BLOCK_RECIPIENT_UNVERIFIED",
-            "this addon has never seen that character; allow the name with /bbb logistics allow <name>")
+            "this addon has never seen that character; allow the name with /bbb logistics allow <name>.")
     end,
     cod_not_clearable = function()
         return label("MAIL_SEND_BLOCK_COD_NOT_CLEARABLE",
-            "the game would not clear the mail's payment fields")
+            "the game would not clear the mail's payment fields.")
     end,
     item_absent = function()
-        return label("MAIL_SEND_BLOCK_ITEM_ABSENT", "that item is not in your bags")
+        return label("MAIL_SEND_BLOCK_ITEM_ABSENT", "that item is not in your bags.")
     end,
     qty_short = function()
-        return label("MAIL_SEND_BLOCK_QTY_SHORT", "your bags hold fewer than this mail needs")
+        return label("MAIL_SEND_BLOCK_QTY_SHORT", "your bags hold fewer than this mail needs.")
     end,
     stack_unsplit = function()
         return label("MAIL_SEND_BLOCK_STACK_UNSPLIT",
-            "split a stack to that exact amount and try again")
+            "split a stack to that exact amount and try again.")
     end,
     variant_mismatch = function()
         return label("MAIL_SEND_BLOCK_VARIANT_MISMATCH",
-            "the stack in that slot is a different version of the item")
+            "the stack in that slot is a different version of the item.")
     end,
     variant_unresolved = function()
         return label("MAIL_SEND_BLOCK_VARIANT_UNRESOLVED",
-            "the game has not said yet which version of that item this is")
+            "the game has not said yet which version of that item this is.")
     end,
     cursor_stuck = function()
         return label("MAIL_SEND_BLOCK_CURSOR_STUCK",
-            "your cursor was holding something; nothing was attached")
+            "your cursor was holding something; nothing was attached.")
     end,
     staging_refused = function()
         return label("MAIL_SEND_BLOCK_STAGING_REFUSED",
-            "the game will not let the addon attach items; drag them in yourself")
+            "the game will not let the addon attach items; drag them in yourself.")
     end,
     staging_mismatch = function()
         return label("MAIL_SEND_BLOCK_STAGING_MISMATCH",
-            "the mail is holding something else; nothing was sent")
+            "the mail is holding something else; nothing was sent.")
     end,
     send_in_flight = function()
         return label("MAIL_SEND_BLOCK_SEND_IN_FLIGHT",
-            "a mail is already on its way; wait for it to finish")
+            "a mail is already on its way; wait for it to finish.")
     end,
     revalidation_diff = function()
         return label("MAIL_SEND_BLOCK_REVALIDATION_DIFF",
-            "this mail changed since you read it; nothing was sent")
+            "this mail changed since you read it; nothing was sent.")
     end,
     send_failed = function()
-        return label("MAIL_SEND_BLOCK_SEND_FAILED", "the game refused this mail")
+        return label("MAIL_SEND_BLOCK_SEND_FAILED", "the game refused this mail.")
     end,
     client_refused = function()
-        return label("MAIL_SEND_BLOCK_CLIENT_REFUSED", "the game refused this mail")
+        return label("MAIL_SEND_BLOCK_CLIENT_REFUSED", "the game refused this mail.")
     end,
     action_blocked = function()
         return label("MAIL_SEND_BLOCK_ACTION_BLOCKED",
-            "the game blocked this action; it may not be allowed here")
+            "the game blocked this action; it may not be allowed here.")
     end,
     action_forbidden = function()
         return label("MAIL_SEND_BLOCK_ACTION_FORBIDDEN",
-            "the game refused this action for this addon")
+            "the game refused this action for this addon.")
     end,
 }
 
@@ -2238,8 +2240,8 @@ BBB.MAIL_COLLECT_REFUSALS = {
     "adapter_disabled", "adapter_unsupported", "mailbox_closed", "in_combat",
     -- The row, as this build resolves it.
     "validation_failed", "no_such_mail", "not_armed", "revalidation_diff",
-    -- The one money row.
-    "evidence_full",
+    -- The one money row, and a charge the player's gold does not cover.
+    "evidence_full", "cod_unaffordable",
     -- The take itself.
     "take_in_flight", "inventory_full", "client_refused", "action_blocked",
     "action_forbidden",
@@ -2265,54 +2267,59 @@ BBB.MAIL_COLLECT_OUTCOMES = { "requested", "taken", "partial", "failed", "unknow
 local COLLECT_TEXT = {
     adapter_disabled = function()
         return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("mail"))
-            or label("MAIL_COLLECT_BLOCK_ADAPTER_DISABLED", "collecting mail is switched off")
+            or label("MAIL_COLLECT_BLOCK_ADAPTER_DISABLED", "collecting mail is switched off.")
     end,
     adapter_unsupported = function()
         return label("MAIL_COLLECT_BLOCK_ADAPTER_UNSUPPORTED",
-            "the game cannot empty a mailbox through the addon")
+            "the game cannot empty a mailbox through the addon.")
     end,
     mailbox_closed = function()
-        return label("MAIL_COLLECT_BLOCK_MAILBOX_CLOSED", "open a mailbox first")
+        return label("MAIL_COLLECT_BLOCK_MAILBOX_CLOSED", "open a mailbox first.")
     end,
     in_combat = function()
-        return label("MAIL_COLLECT_BLOCK_IN_COMBAT", "not while you are in combat")
+        return label("MAIL_COLLECT_BLOCK_IN_COMBAT", "not while you are in combat.")
     end,
     validation_failed = function()
-        return label("MAIL_COLLECT_BLOCK_VALIDATION_FAILED", "this row is not collectable")
+        return label("MAIL_COLLECT_BLOCK_VALIDATION_FAILED", "this row is not collectable.")
     end,
     no_such_mail = function()
         return label("MAIL_COLLECT_BLOCK_NO_SUCH_MAIL",
-            "that mail is no longer in your inbox")
+            "that mail is no longer in your inbox.")
     end,
     not_armed = function()
-        return label("MAIL_COLLECT_BLOCK_NOT_ARMED", "pick that mail first")
+        return label("MAIL_COLLECT_BLOCK_NOT_ARMED", "pick that mail first.")
     end,
     revalidation_diff = function()
         return label("MAIL_COLLECT_BLOCK_REVALIDATION_DIFF",
-            "this mail changed since you read it; nothing was taken")
+            "this mail changed since you read it; nothing was taken.")
     end,
     evidence_full = function()
         return label("MAIL_COLLECT_BLOCK_EVIDENCE_FULL",
-            "your device is holding all the records it can; sync before paying")
+            "there is no room to record this; /reload or log out, then try again once the"
+                .. " desktop app has synced.")
+    end,
+    cod_unaffordable = function()
+        return label("MAIL_COLLECT_BLOCK_COD_UNAFFORDABLE",
+            "you have less gold than this charge; nothing was paid.")
     end,
     take_in_flight = function()
         return label("MAIL_COLLECT_BLOCK_TAKE_IN_FLIGHT",
-            "a mail is already being collected; wait for it to finish")
+            "a mail is already being collected; wait for it to finish.")
     end,
     inventory_full = function()
         return label("MAIL_COLLECT_BLOCK_INVENTORY_FULL",
-            "your bags are full; make room and try again")
+            "your bags are full; make room and try again.")
     end,
     client_refused = function()
-        return label("MAIL_COLLECT_BLOCK_CLIENT_REFUSED", "the game refused this mail")
+        return label("MAIL_COLLECT_BLOCK_CLIENT_REFUSED", "the game refused this mail.")
     end,
     action_blocked = function()
         return label("MAIL_COLLECT_BLOCK_ACTION_BLOCKED",
-            "the game blocked this action; it may not be allowed here")
+            "the game blocked this action; it may not be allowed here.")
     end,
     action_forbidden = function()
         return label("MAIL_COLLECT_BLOCK_ACTION_FORBIDDEN",
-            "the game refused this action for the addon")
+            "the game refused this action for the addon.")
     end,
 }
 
@@ -3013,6 +3020,16 @@ local function entryFor(row)
     }
 end
 
+-- Whether the player's gold, as the client reads it now, falls short of a charge: the
+-- server would refuse the take with nothing the pane could name. A client that cannot
+-- read the gold offers the press, as before.
+local function cannotPay(charge)
+    charge = tonumber(charge) or 0
+    if charge <= 0 or not callable(_G.GetMoney) then return false end
+    local ok, gold = pcall(_G.GetMoney)
+    return ok and type(gold) == "number" and gold < charge
+end
+
 -- The one money row's own gate. A payment on delivery is a purchase, and the rule
 -- that binds every family making one is that a device whose evidence queue is at its
 -- cap with nothing droppable is losing the record of what the player spent — so the
@@ -3152,6 +3169,7 @@ function BBB:MailCollectPrepare(id)
     end
     if emptied(found) then return nil, "validation_failed" end
     if found.cod and evidenceFull(self) then return nil, "evidence_full" end
+    if found.cod and cannotPay(found.codCopper) then return nil, "cod_unaffordable" end
     return {
         entry = entry,
         confirm = {
@@ -3284,6 +3302,9 @@ local function collectCommit(self, prepared)
     if stop then return collectResult(entry, stop) end
     if live.cod and evidenceFull(self) then
         return collectResult(entry, collectRefuse("evidence_full"))
+    end
+    if live.cod and cannotPay(live.codCopper) then
+        return collectResult(entry, collectRefuse("cod_unaffordable"))
     end
     -- A mail with something to hand over needs somewhere to put it: the same count
     -- Blizzard's own Open All stops on.

@@ -699,7 +699,7 @@ end
 function BBB:ActionFamilyReleaseOffText(family, standalone)
     if not releaseOff(self, family) then return nil end
     local text = label("ACTION_REASON_RELEASE_OFF",
-        "this is paused in this version of the addon; do it in the game's own window meanwhile.")
+        "this is paused for now; do it in the game's own window meanwhile.")
     local shell = BBB.UI
     if standalone and type(shell) == "table" and callable(shell.OpenOnCapital) then
         local ok, raised = pcall(shell.OpenOnCapital, text)
@@ -1061,7 +1061,9 @@ local REASON_TEXT = {
         return label("ACTION_REASON_PLAN_ABSENT", "no task list is loaded")
     end,
     plan_stale = function()
-        return label("ACTION_REASON_PLAN_STALE", "your task list is out of date; reload once the desktop app has fetched a new one")
+        return label("ACTION_REASON_PLAN_STALE", "your task list is out of date; once the"
+            .. " desktop app fetches a new one, it can show by itself, and a reload loads it"
+            .. " at once")
     end,
     unverified_client = function()
         return label("ACTION_REASON_UNVERIFIED_CLIENT",

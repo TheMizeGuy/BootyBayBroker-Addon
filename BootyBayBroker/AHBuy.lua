@@ -588,6 +588,14 @@ local function pendingTable(self)
     return store.pending
 end
 
+-- The same rows for a read, or nil where none were ever written: a paint asking which
+-- state a task is in leaves the saved store as it found it.
+local function pendingRowsIfAny(self)
+    local store = shoppingStore(self)
+    if not store or type(store.pending) ~= "table" then return nil end
+    return store.pending
+end
+
 local function progressKey(taskUid, revision)
     return tostring(taskUid) .. "@" .. tostring(revision)
 end
@@ -765,7 +773,7 @@ function BBB:AHBuyRefusalText(reason, detail)
             "this task belongs to another realm or another character")
     elseif reason == "adapter_disabled" then
         return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("buy"))
-            or BBB.LocaleLabel("AH_BUY_DISABLED", "guided buying is turned off")
+            or BBB.LocaleLabel("AH_BUY_SWITCHED_OFF", "guided buying is switched off")
     elseif reason == "adapter_unsupported" or reason == "unsupported_client" then
         -- A bid is a mode no lane here places, which is not "buying is not supported":
         -- the same task at buyout would be.
@@ -915,7 +923,8 @@ function BBB:AHBuyRefusalText(reason, detail)
             "there is no purchase waiting to be confirmed")
     elseif reason == "receipt_queue_full" then
         return BBB.LocaleLabel("AH_BUY_RECEIPT_QUEUE_FULL",
-            "your purchase log is full; /reload before buying more")
+            "there is no room to record this until the desktop app syncs; /reload, then"
+                .. " try again")
     elseif reason == "awaiting_client_confirmation" then
         return BBB.LocaleLabel("AH_BUY_AWAITING_CONFIRMATION",
             "the last purchase is still being confirmed; press again in a moment")
@@ -938,7 +947,8 @@ function BBB:AHBuyOutcomeText(outcome)
             "the game refused the action; it is not supported here")
     elseif outcome == "unknown" then
         return BBB.LocaleLabel("AH_BUY_UNCONFIRMED",
-            "the purchase could not be confirmed; check your bags and mail")
+            "the purchase could not be confirmed; if it went through, it waits in your"
+            .. " mail: check it before trying again")
     end
     return nil
 end
@@ -2988,7 +2998,7 @@ end
 --- character's at this market: the ones that hold a task in state (d).
 function BBB:AHBuyPending(opts)
     local out = {}
-    local rows = pendingTable(self)
+    local rows = pendingRowsIfAny(self)
     if type(rows) ~= "table" then return out end
     local here = type(opts) == "table" and opts.here == true
     local market = type(opts) == "table" and opts.market == true
@@ -3027,12 +3037,12 @@ function BBB:AHBuyRenderState(taskUid, opts)
     return "selected"
 end
 
--- The player's "I checked my bags and mail — try again" press: retires one outstanding
+-- State (d)'s press, after the player checked bags and mail: retires one outstanding
 -- attempt and returns the task to state (c), the only way out of state (d) besides the
 -- invoice match. Takes the attempt's key; answers whether one was retired.
 function BBB:AHBuyAcknowledgeUnconfirmed(attemptKey)
     if type(attemptKey) ~= "string" then return false end
-    local rows = pendingTable(self)
+    local rows = pendingRowsIfAny(self)
     if type(rows) ~= "table" then return false end
     for index = #rows, 1, -1 do
         local held = rows[index]
@@ -3327,7 +3337,7 @@ end
 -- the ledger decides (`ledgerHoldsMail`). Rows past the window are dropped on the way
 -- (§9.8), and a row with no `itemName` never matches.
 local function matchPending(self, itemName, count, paid, now, realmKey, character, expiry)
-    local rows = pendingTable(self)
+    local rows = pendingRowsIfAny(self)
     if type(rows) ~= "table" then return nil, nil end
     -- FAIL CLOSED ON AN UNKNOWN CLOCK. A match with no clock could not tell a
     -- purchase made ten minutes ago from one made last month, and both lanes would
@@ -3374,7 +3384,7 @@ end
 -- `client_event` (the invoice is the client stating the purchase happened), and the row
 -- carries the attempt's item id, since the invoice returns none.
 local function confirmFromInvoice(self, held, index, count, paid)
-    local rows = pendingTable(self)
+    local rows = pendingRowsIfAny(self)
     if type(rows) == "table" and rows[index] == held then table.remove(rows, index) end
 
     -- A LOCAL attempt credits the player's own line and writes no task-lane receipt;
@@ -3478,7 +3488,7 @@ end
 
 -- The bounded walk, run once per vouched inbox update.
 local function sweepInvoices(self)
-    local rows = pendingTable(self)
+    local rows = pendingRowsIfAny(self)
     -- THE ARM. No outstanding attempt, no inbox read — the purpose limitation
     -- section 9.5a states, and the reason an ordinary mailbox visit costs a player
     -- who never uses guided buying exactly nothing.

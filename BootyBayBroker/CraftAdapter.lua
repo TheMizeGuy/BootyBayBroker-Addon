@@ -61,6 +61,10 @@ BBB.CRAFT_STOP_CONDITIONS = {
 -- What one local request may carry, so a caller cannot smuggle a plan through it.
 local MAX_LOCAL_REAGENTS = 12
 
+-- Whether a guided row on the crafting pane shows its Enable press now; declared with the
+-- press records further down this file.
+local tryOffered
+
 -- ── The refusal sentences this family owns ──────────────────────────────────
 -- Only the words the shared logistics set has no sentence for, plus the shared words whose
 -- shipped sentence is another lane's fact (`throttled`, `house_closed`, `client_refused`,
@@ -114,14 +118,22 @@ local REFUSAL_TEXT = {
             "the game stopped that craft, so nothing was made; its own message says why.")
     end,
     -- TWO causes, and a player can act on one of them: a session the game already
-    -- refused a craft call in (the latch below, lifted by `/bbb craft reset`), and a
+    -- refused a craft call in (the latch below, lifted by the guided row's Enable press or
+    -- `/bbb craft reset`), and a
     -- version of WoW with no craft call this addon makes. Asked through the published
-    -- reader at call time: the latch is declared further down this file.
+    -- reader at call time: the latch is declared further down this file. Enable is named
+    -- only where it shows: the game's refusal holds it hidden for the rest of the session,
+    -- and the reset alone leaves the press the player's own move.
     adapter_unsupported = function()
         if BBB:CraftLatched() then
-            return label("CRAFT_BLOCKED_LATCHED",
-                "the game refused a craft call this session; type /bbb craft reset to"
-                .. " allow another.")
+            if tryOffered ~= nil and tryOffered() then
+                return label("CRAFT_BLOCKED_LATCHED",
+                    "the game refused a craft call this session; press Enable on the bar to"
+                        .. " try once more, or type /bbb craft reset.")
+            end
+            return label("CRAFT_BLOCKED_LATCHED_RELOAD",
+                "the game refused a craft call this session; craft it in the profession"
+                    .. " window, or reload to let the addon try again.")
         end
         return label("CRAFT_UNSUPPORTED_CLIENT",
             "this version of WoW has no crafting call the addon can make; craft it in the"
@@ -155,17 +167,18 @@ local STOP_TEXT = {
             "the profession window is not listing this recipe; clear its search or open"
                 .. " its category.")
     end,
-    -- The menu's own stand-down sentence (Crafting.lua's `elsewhere`), so the row
-    -- before a press and the stop a press would meet say one thing.
+    -- The menu's own stand-down sentence for an enchant (Crafting.lua's `enchant`), so
+    -- the row before a press and the stop a press would meet say one thing.
     [7] = function(diff)
         if diff.field ~= "requires_target" then return nil end
-        return label("CRAFT_MADE_ELSEWHERE",
-            "this recipe is made in the game's own window; this list cannot craft it.")
+        return label("CRAFT_BLOCKED_ENCHANT_TARGET",
+            "an enchant goes on an item you choose: cast it from the profession window,"
+                .. " then click the item.")
     end,
     [8] = function()
         return label("CRAFT_BLOCKED_UNPINNED_SLOT",
             "this recipe has a material choice (a quality or an optional material); craft"
-                .. " it in the game's profession window.")
+                .. " it in the profession window.")
     end,
     [9] = function(diff)
         local itemId = tonumber(tostring(diff.field or ""):match("^i:(%d+)"))
@@ -175,8 +188,8 @@ local STOP_TEXT = {
             if ok and type(text) == "string" and text ~= "" then name = text end
         end
         -- An item the client has not named yet leaves the generic sentence standing:
-        -- "you carry 1 loading..." names nothing.
-        if name == label("CRAFT_ITEM_PENDING", "loading...") then name = nil end
+        -- "you carry 1 loading…" names nothing.
+        if name == label("CRAFT_ITEM_PENDING", "loading…") then name = nil end
         if name == nil or tonumber(diff.was) == nil or tonumber(diff.now) == nil then
             return nil
         end
@@ -828,10 +841,10 @@ function BBB:CraftLatched()
     return latched, latchReason
 end
 
--- Clear the latch. `/bbb craft reset` and the disabled pane's own affordance, and
--- nothing else: the latch exists because the next call would be refused too, so it
--- takes a player's decision to spend another one. Answers whether a latch was
--- standing, and the word it had been set by.
+-- Clear the latch. `/bbb craft reset` and the guided row's Enable press (the try press,
+-- `buildPress`), and nothing else: the latch exists because the next call would be
+-- refused too, so it takes a player's decision to spend another one. Answers whether a
+-- latch was standing, and the word it had been set by.
 function BBB:CraftClearLatch()
     local was = latchReason
     local standing = latched
@@ -1964,6 +1977,22 @@ local function localRecord(lane)
     return record
 end
 
+-- Asked of the press itself: the widget decides when its Enable press is offered, and
+-- with no crafting pane built (`/bbb craft` with the window shell off) there is none.
+tryOffered = function()
+    local function shows(record)
+        local try = type(record.button) == "table" and record.button.tryMechanism or nil
+        if type(try) ~= "table" or not callable(try.IsShown) then return false end
+        local ok, shown = pcall(try.IsShown, try)
+        return ok and shown == true
+    end
+    if shows(confirm) then return true end
+    for _, record in pairs(localConfirms) do
+        if shows(record) then return true end
+    end
+    return false
+end
+
 local function setReasonText(record, text)
     local region = record.reason
     if region == nil or not callable(region.SetUntrusted) then return false end
@@ -2117,7 +2146,13 @@ local function buildPress(record, panel, spec)
         end,
         perform = function() return performFor(record) end,
         outcome = outcomeFor(record),
-        onMechanismChanged = function() remountConfirm(record) end,
+        -- Heard twice over: the Enable press moving the family UP (the player's decision
+        -- to spend another call, which lifts the session latch as `/bbb craft reset`
+        -- does), and a client refusal moving it back DOWN, which does not.
+        onMechanismChanged = function(_, moved)
+            if moved ~= nil and moved ~= "player-executes" then BBB:CraftClearLatch() end
+            remountConfirm(record)
+        end,
     })
     if not ok or button == nil then return nil end
     return button
@@ -2318,6 +2353,52 @@ BBB.CRAFT_SLASH_WORDS = {
     reset = true,
 }
 
+-- The ladder's lines for which window recipes are read from and crafts are made through,
+-- and for the family's registry state, in the player's words rather than the registry's
+-- tokens. No window answers no line: the lines after it say what to do.
+local LADDER_FAMILY = {
+    read = {
+        modern = function()
+            return label("CMD_CRAFT_READS_MODERN", "Recipes are read from the Professions window.")
+        end,
+        legacy = function()
+            return label("CMD_CRAFT_READS_LEGACY", "Recipes are read from the trade skill window.")
+        end,
+        craft = function()
+            return label("CMD_CRAFT_READS_CRAFT", "Recipes are read from the enchanting window.")
+        end,
+    },
+    write = {
+        modern = function()
+            return label("CMD_CRAFT_WRITES_MODERN",
+                "Crafts are made through the Professions window.")
+        end,
+        legacy = function()
+            return label("CMD_CRAFT_WRITES_LEGACY",
+                "Crafts are made through the trade skill window.")
+        end,
+        craft = function()
+            return label("CMD_CRAFT_WRITES_CRAFT", "Crafts are made through the enchanting window.")
+        end,
+    },
+}
+
+-- `state` is the registry's `{ level, reason }` row. Only the switch reads as switched
+-- off: a shut window, the session latch and a client with no craft call are each said by
+-- their own line, so they answer nil here.
+local function ladderStateWord(state)
+    local level = type(state) == "table" and state.level or "declared"
+    if level == "disabled" then
+        if state.reason ~= "kill_switch_off" then return nil end
+        return label("CMD_CRAFT_STATE_OFF", "Crafting from your list is switched off.")
+    elseif level == "degraded" then
+        return label("CMD_CRAFT_STATE_GUIDED",
+            "The addon's craft press is off for this session; craft in the profession"
+                .. " window.")
+    end
+    return label("CMD_CRAFT_STATE_ON", "Crafting from your list is on.")
+end
+
 -- The read-only status ladder, and the latch reset. Prints; performs nothing.
 -- `arg` is the whitespace-stripped remainder of the command.
 function BBB:CraftSlashCommand(arg)
@@ -2332,7 +2413,7 @@ function BBB:CraftSlashCommand(arg)
                 .. " this session."))
         else
             self:Print(label("CMD_CRAFT_LATCH_NONE",
-                "The craft family is not latched."))
+                "Nothing to reset: the game has not refused a craft this session."))
         end
         return true
     end
@@ -2357,8 +2438,10 @@ function BBB:CraftSlashCommand(arg)
         if okRead and type(family) == "string" then read = family end
     end
     local write = self:CraftWriteFamily() or "none"
-    self:Print(BBB.FormatLabel("CMD_CRAFT_FAMILIES",
-        "crafting: read %s · write %s", read, write))
+    local line = LADDER_FAMILY.read[read]
+    if line ~= nil then self:Print(line()) end
+    line = LADDER_FAMILY.write[write]
+    if line ~= nil then self:Print(line()) end
 
     local open = openProfession()
     if open == nil then
@@ -2378,26 +2461,36 @@ function BBB:CraftSlashCommand(arg)
         if ok and type(all) == "table" then rows = all end
     end
     if rows == nil and callable(self.CraftQueueRows) then rows = self:CraftQueueRows() end
-    local ready = 0
-    for index = 1, (rows and #rows or 0) do
-        if rows[index].status == "ready" then ready = ready + 1 end
-    end
-    if callable(self.CraftFooterText) then
-        self:Print(self:CraftFooterText(rows and #rows or 0, ready))
+    if callable(self.CraftFooterText) and callable(self.CraftQueueCounts) then
+        self:Print(self:CraftFooterText(self:CraftQueueCounts(rows)))
     end
 
-    local state = "declared"
+    -- Described first: the registry's row is whatever the last description left, and a
+    -- switch thrown since then would still read as on.
+    if callable(self.DescribeAction) then pcall(self.DescribeAction, self, FAMILY) end
+    local state = nil
     if callable(self.ActionState) then
         local okState, answer = pcall(self.ActionState, self, FAMILY)
-        if okState and type(answer) == "table" then state = answer.level end
+        if okState and type(answer) == "table" then state = answer end
     end
-    self:Print(BBB.FormatLabel("CMD_CRAFT_ADAPTER", "adapter: %s", tostring(state)))
-    -- The latch in the refusal's own words, with the command that lifts it, rather
-    -- than the refusal word the choke recorded.
+    local stateLine = ladderStateWord(state)
+    if stateLine ~= nil then self:Print(stateLine) end
+    -- No in-game check is recorded for this version yet. It gates nothing, so it is said
+    -- here rather than over the window's armed press.
+    if callable(self.ActionEvidence) then
+        local okVerdict, verdict = pcall(self.ActionEvidence, self, FAMILY)
+        if okVerdict and verdict == "unverified_client" then
+            self:Print(label("CRAFT_STATE_NOT_VERIFIED",
+                "Crafting is not confirmed on this version of WoW yet."))
+        end
+    end
+    -- The latch in the refusal's own words, with what the player can do, rather than the
+    -- refusal word the choke recorded. This ladder prints only where the shell did not
+    -- open, so there is no bar and no Enable press to name.
     if latched then
-        self:Print(label("CRAFT_BLOCKED_LATCHED",
-            "the game refused a craft call this session; type /bbb craft reset to"
-            .. " allow another."))
+        self:Print(label("CRAFT_BLOCKED_LATCHED_RELOAD",
+            "the game refused a craft call this session; craft it in the profession"
+                .. " window, or reload to let the addon try again."))
     end
     return true
 end

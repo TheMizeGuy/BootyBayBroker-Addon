@@ -1067,6 +1067,9 @@ function BBB:RetractRulesetDashboard()
     rollupCache[key], itemsCache[key] = nil, nil
 end
 
+-- Defined with the gold below.
+local characterGold
+
 -- Every character this computer knows in the running economy (same game version and
 -- region token, `economyOf`): gold never moves between economies. A client that cannot
 -- name its own character reads no other.
@@ -1128,13 +1131,13 @@ local function collectCharacters()
         if c ~= nil and key ~= me then c.items = cachedParse(itemsCache, key, packed, parseItems) end
     end
     -- The character playing first, then the richest: a long roster's table and picker
-    -- show the characters that carry the account before the ones that do not.
-    local function worth(c)
-        local held = c.rollup and c.rollup.gold or nil
-        if held == nil and type(c.roster) == "table" then held = copperOf(c.roster.gold) end
-        return held or 0
+    -- show the characters that carry the account before the ones that do not, ordered
+    -- by the balance they show (the newer of the summary and the roster row).
+    for _, c in ipairs(list) do
+        local ok, gold = pcall(characterGold, c)
+        c.shown = ok and gold or nil
+        c.worth = type(c.shown) == "number" and c.shown or 0
     end
-    for _, c in ipairs(list) do c.worth = worth(c) end
     table.sort(list, function(a, b)
         if a.current ~= b.current then return a.current end
         if a.worth ~= b.worth then return a.worth > b.worth end
@@ -1143,13 +1146,15 @@ local function collectCharacters()
     return list, byKey
 end
 
---- The characters on this game version, the one playing first: `{ key, name, realm,
---- current }` each, for the scope picker.
+--- The characters on this game version, the one playing first and then the richest:
+--- `{ key, name, realm, current, gold }` each, for the scope picker, `gold` the balance
+--- the Characters table shows (nil where none is known).
 function BBB:DashboardCharacters()
     local list = collectCharacters()
     local out = {}
     for i, c in ipairs(list) do
-        out[i] = { key = c.key, name = c.name, realm = c.realm, current = c.current }
+        out[i] = { key = c.key, name = c.name, realm = c.realm, current = c.current,
+            gold = c.shown }
     end
     return out
 end
@@ -1191,7 +1196,7 @@ end
 
 -- What one character holds now, and since when: the live read for the character
 -- playing; otherwise the newer of its own summary and the consented roster row.
-local function characterGold(c)
+characterGold = function(c)
     if c.current then
         local gold = liveGold()
         local mail = knownMailGold(c.key)
@@ -1389,7 +1394,7 @@ local function goldBlock(range, chars)
                     state[i] = "carried"
                 end
             end
-            lanes[#lanes + 1] = { lane = lane, state = state }
+            lanes[#lanes + 1] = { lane = lane, state = state, name = c.name or c.key }
         end
     end
     for i = 1, n do
@@ -1409,18 +1414,56 @@ local function goldBlock(range, chars)
             if counted then values[i] = sum end
         end
     end
+    -- WHO JOINS OR LEAVES THE TOTAL, by name, where a character is counted in a bucket and
+    -- not in the one before (a first reading, or one after a gap past the horizon) or the
+    -- reverse: the chart steps there though no money moved, and its hover says whose step.
+    local events = {}
+    for i = (historyFrom or n) + 1, n do
+        for _, l in ipairs(lanes) do
+            local was, is = COUNTED[l.state[i - 1]] == true, COUNTED[l.state[i]] == true
+            if was ~= is then
+                local event = events[i] or { joins = {}, leaves = {} }
+                events[i] = event
+                local names = is and event.joins or event.leaves
+                names[#names + 1] = l.name
+            end
+        end
+    end
+    -- Whose balance the headline counts and the newest bucket does not: one past the
+    -- horizon, or one known with no date to stand in any bucket.
+    local leftOut = {}
+    if historyFrom ~= nil then
+        for _, l in ipairs(lanes) do
+            if not COUNTED[l.state[n]] then leftOut[#leftOut + 1] = l.name end
+        end
+    end
     local block = {
-        series = { values = values, carried = carried, counts = counts, firstBucket = range.first,
-            lastBucket = range.last, seconds = range.seconds, labelUtc = range.labelUtc },
+        series = { values = values, carried = carried, counts = counts, events = events,
+            firstBucket = range.first, lastBucket = range.last, seconds = range.seconds,
+            labelUtc = range.labelUtc },
         characters = #lanes,
-        -- How the chart's newest bucket stands, the site's `coverage`.
+        -- How the chart's newest bucket stands, the site's `coverage`, and who it leaves out.
         coverage = { days = days, contributing = counts.contributing[n],
-            carried = counts.carried[n], dropped = counts.dropped[n] },
+            carried = counts.carried[n], dropped = counts.dropped[n], leftOut = leftOut },
     }
     if #lanes > 0 then block.now = now end
     -- The part of "gold now" waiting in mailboxes, so the headline can say so.
     if mailNow > 0 then block.mail = mailNow end
     block.nowAt = nowAt
+    -- A HISTORY THAT BEGAN IN THE RANGE AND HAS NOT MOVED: one character's balance, the
+    -- same in every bucket since. There is no line to draw and no change to state yet.
+    local unmoved = #lanes == 1 and historyFrom ~= nil and historyFrom > 1 and next(events) == nil
+    local first = nil
+    for i = historyFrom or (n + 1), n do
+        if unmoved and values[i] ~= gap then
+            first = first or values[i]
+            if values[i] ~= first then unmoved = false end
+        end
+    end
+    if unmoved and first ~= nil then
+        block.unmoved = true
+        return block
+    end
     -- THE CHANGE IS WHAT MOVED: each character counted in the chart's last drawn bucket,
     -- from the first drawn bucket it is counted in, so a character coming into view or
     -- leaving it past the horizon is neither a gain nor a loss.
@@ -1983,6 +2026,23 @@ local function itemsBlock(chars)
             held.basis = basis
         end
     end
+    -- WHICH ITEMS THE VALUE LEAVES OUT, by the count's own rule (BBB:ValueItemCounts): an
+    -- item no price reaches, unless every stack of it is one no house would list.
+    local unpricedRows, bindMemo = {}, {}
+    for _, held in ipairs(merged) do
+        if unit[held.itemId] == nil
+            and answer("SlotNeverListable", nil, nil, held.itemId, held.isBound, bindMemo) ~= true then
+            unpricedRows[#unpricedRows + 1] = held
+        end
+    end
+    table.sort(unpricedRows, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        return a.itemId < b.itemId
+    end)
+    block.unpricedTop = {}
+    for i = 1, math.min(#unpricedRows, 5) do
+        block.unpricedTop[i] = { itemId = unpricedRows[i].itemId, count = unpricedRows[i].count }
+    end
     local function sum(rows)
         local s = 0
         for _, row in ipairs(rows or {}) do s = s + (unit[row.itemId] or 0) * row.count end
@@ -2120,8 +2180,22 @@ end
 local function statusBlock()
     local block = { scanner = type(BBB.GetLastScanAt) == "function" }
     if block.scanner then
+        -- A Classic client whose realm has no market at all (plain Era, a Hardcore
+        -- ruleset): no scan lane, and no price source either. Read off the upload matrix,
+        -- not the price surface, since every surface's model asks this.
+        block.noMarket = answer("IsScanUploadSupported") == false
         local at = answer("GetLastScanAt")
         if type(at) == "number" then block.lastScanAt = at end
+        -- Whether a sweep can run here (Bridge.lua ScanSweepAllowed: plain Era and a shut
+        -- scan lane run none): "Your own scan: never" and the first step's promise that
+        -- the house is scanned when it opens hold only then, as /bbb status and the
+        -- auction panel gate them. A scan that did run keeps its age.
+        block.sweeps = answer("ScanSweepAllowed") == true
+        if block.lastScanAt == nil and not block.sweeps then block.scanner = false end
+        -- The automatic sweep's switch, read as Core's status line reads it: the first
+        -- step says the house is scanned on opening only while it is on.
+        local scanner = answer("ProfileTable", "scanner")
+        block.autoscan = type(scanner) == "table" and scanner.enabled and true or false
     end
     block.app = appVersion()
     -- Whether the desktop app has written this install at all, which is a different
@@ -2130,6 +2204,8 @@ local function statusBlock()
     -- Standalone (no app has ever written this install) differs from "not written now":
     -- a hand-replaced install is unwritten and still the app's. `BBB:IsStandalone` decides.
     block.standalone = answer("IsStandalone") == true
+    -- The price switch, whether or not anything is held to price.
+    block.pricesOff = not BBB.IN_GAME_PRICE_DELIVERY_ENABLED
     return block
 end
 

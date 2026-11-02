@@ -354,14 +354,14 @@ local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan)
     return state
 end
 
--- The player's OWN scan has its own form, "from your scan · updated 2h ago": where the
+-- The player's OWN scan has its own form, "your scan · updated 2h ago": where the
 -- figure came from and when. No countdown beside it: the scan window is measured forward
 -- from the reading, so its age and its remainder are one fact. The age goes through
 -- priceAge like every stamp.
 local function addScanMetadataLine(tooltip, scanAt, now)
     local age = priceAge(scanAt, now)
     if not age then return end
-    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_SCAN_AGED", "from your scan · updated %s", age))
+    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_SCAN_AGED", "your scan · updated %s", age))
 end
 
 -- A guildmate's or groupmate's scan (PeerPrices.lua) names whose scan and its age, in
@@ -491,12 +491,23 @@ local function noteWindowClosed()
     -- faction suffix: one faction is live per session. Below the consumed latch, which is
     -- safe only because GetDisplayRealmName is total; anything added here must not raise.
     local spelled = BBB.GetDisplayRealmName and BBB:GetDisplayRealmName() or realm
-    BBB:Print(renewable
-        and BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED_RENEWABLE",
+    if renewable then
+        BBB:Print(BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED_RENEWABLE",
             "Your in-game prices for %s have ended. Scan its auction house again to bring"
-            .. " them back.", spelled)
-        or BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED",
-            "Your in-game prices for %s have ended.", spelled))
+            .. " them back.", spelled))
+        return
+    end
+    -- A delivered window returns only with the desktop app's next delivery, which it
+    -- makes only while running; a standalone install has no app to name.
+    local okAlone, alone = pcall(BBB.IsStandalone, BBB)
+    if okAlone and alone == false then
+        BBB:Print(BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED_DELIVERED",
+            "Your in-game prices for %s have ended. They come back with the desktop app's"
+            .. " next delivery while it is running.", spelled))
+        return
+    end
+    BBB:Print(BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED",
+        "Your in-game prices for %s have ended.", spelled))
 end
 
 -- Is the player's tooltip price line switched on? A plain boolean, false for every way

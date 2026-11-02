@@ -1,5 +1,6 @@
 -- Crafting.lua — the in-game crafting section, its shell and its four tabs: Queue (the
--- player's own queue and the plan's `craft` tasks, one list, two origins, never summed),
+-- player's own queue and the plan's `craft` tasks, one list, two origins, never summed;
+-- only the banner's ready count takes the materials they share once, for its words),
 -- Recipes (every recipe this character knows), Materials (the queue's bill of materials)
 -- and Gather (the plan's `gather` tasks, shown only while it carries some). It works with
 -- no plan, helper or consent, performs no client action (CraftAdapter.lua owns every
@@ -89,13 +90,15 @@ BBB.CRAFT_ROW_STATUS = ROW_STATUS
 
 local STATUS_TEXT = {
     ready = function() return label("CRAFT_STATUS_READY", "Ready") end,
-    elsewhere = function() return label("CRAFT_STATUS_ELSEWHERE", "Game window") end,
+    elsewhere = function()
+        return label("CRAFT_STATUS_ELSEWHERE", "Profession window")
+    end,
     ["wrong-profession"] = function()
         return label("CRAFT_STATUS_WRONG_PROFESSION", "Wrong profession")
     end,
     ["no-window"] = function() return label("CRAFT_STATUS_NO_WINDOW", "Window closed") end,
     blocked = function() return label("CRAFT_STATUS_BLOCKED", "Blocked") end,
-    disabled = function() return label("CRAFT_STATUS_DISABLED", "Disabled") end,
+    disabled = function() return label("CRAFT_STATUS_SWITCHED_OFF", "Switched off") end,
     done = function() return label("CRAFT_STATUS_DONE", "Done") end,
     -- Why a blocked row is blocked, in its Status cell: one short word per refusal word;
     -- an unnamed word keeps "blocked". A table under the status table, not a local: the
@@ -105,7 +108,12 @@ local STATUS_TEXT = {
             return label("CRAFT_STATUS_OTHER_CHARACTER", "Other character")
         end,
         wrong_realm = function() return label("CRAFT_STATUS_OTHER_REALM", "Other realm") end,
+        -- Paused, where the switch is the one for this addon release (the banner's word).
         adapter_disabled = function()
+            if type(BBB.ActionFamilyReleaseOff) == "function"
+                and BBB:ActionFamilyReleaseOff("craft") then
+                return label("CRAFT_STATUS_PAUSED", "Paused")
+            end
             return label("CRAFT_STATUS_SWITCHED_OFF", "Switched off")
         end,
         adapter_unsupported = function()
@@ -136,12 +144,16 @@ local STATUS_TEXT = {
     },
 }
 
---- The word a row's Status cell renders. `short` takes the count of reagents this
---- character is short, because "short" alone tells a player nothing they can act
---- on and the number is already computed for the Have-mats cell.
+--- The word a row's Status cell renders. `short` takes how many of the recipe's
+--- materials this character is short of, said as materials ("2 materials short"):
+--- "Short N" on the other tabs counts units of one item.
 function BBB:CraftRowStatusText(status, short)
     if status == "short" then
-        return BBB.FormatLabel("CRAFT_STATUS_SHORT", "Short %d", tonumber(short) or 0)
+        local count = tonumber(short) or 0
+        if count == 1 then
+            return BBB.FormatLabel("CRAFT_STATUS_SHORT_ONE", "%d material short", count)
+        end
+        return BBB.FormatLabel("CRAFT_STATUS_SHORT", "%d materials short", count)
     end
     local entry = type(status) == "string" and STATUS_TEXT[status] or nil
     if type(entry) ~= "function" then return nil end
@@ -183,7 +195,8 @@ function BBB:CraftQueueStatusText(row)
 end
 
 --- Whether a press over this queue row could start a craft now (its cell says ready,
---- "ready 2/3" included); the title row's, banner's and badge's counts all read it.
+--- "ready 2/3" included). The title row, the badge and the banner count the crafts these
+--- rows cover, each material taken once (`view.shareMaterials`).
 function BBB:CraftQueueRowStartable(row)
     if type(row) ~= "table" then return false end
     if row.status == "ready" then return true end
@@ -440,7 +453,7 @@ function BBB:CraftRecipeName(row)
     if named then return named end
     local resolved = resultItemName(self, row.outputItemId)
     if resolved then return resolved end
-    return label("CRAFT_ITEM_PENDING", "loading...")
+    return label("CRAFT_ITEM_PENDING", "loading…")
 end
 
 -- ── The money leaves ────────────────────────────────────────────────────────
@@ -585,8 +598,8 @@ end
 -- pane's, beside its legend). Age shares Profit's priority and sits before it, so a
 -- narrowing window drops the two together: a figure never stands without its source and
 -- age. Queued counts the crafts still queued (the Recipes tab's Make is what bags make);
--- Mats for all, the materials the bags hold for every one of them (the Status cell
--- counts the crafts the bags cover).
+-- Materials, how many of the recipe's materials the bags hold for every one of them (the
+-- Status cell counts the crafts the bags cover, or the materials short).
 local COLUMNS = {
     { key = "recipe", titleId = "RECIPE", flex = true, min = 140, cell = "text",
         sortable = true },
@@ -595,9 +608,9 @@ local COLUMNS = {
         cell = "text", priority = 4, color = "text.mid" },
     { key = "make", titleKey = "CRAFT_COL_QUEUED", titleFallback = "Queued", width = 56,
         cell = "num", justify = "RIGHT", priority = 3 },
-    { key = "mats", titleKey = "CRAFT_COL_MATS_ALL", titleFallback = "Mats for all",
+    { key = "mats", titleKey = "CRAFT_COL_MATS_ALL", titleFallback = "Materials",
         width = 92, cell = "text", justify = "RIGHT", priority = 2 },
-    { key = "profit", titleKey = "CRAFT_COL_PROFIT", titleFallback = "Profit",
+    { key = "profit", titleKey = "CRAFT_COL_PROFIT", titleFallback = "Profit each",
         cell = "money", priority = 4 },
     -- A badge, led so its caption does not run on from "Have mats". 122 is its floor:
     -- `view.listColumns` widens it to the widest word this fill wrote.
@@ -696,11 +709,18 @@ function view.listColumns(self, columns, figures, cache, count, badge)
             for key, value in pairs(flex) do named[key] = value end
             named.minWidth = floor + raise
             out[flexAt] = named
-            for index = #widened, 1, -1 do
-                local entry = widened[index]
-                local give = math.min(entry.extra, raise)
-                out[entry.at].minWidth = out[entry.at].width - give
-                raise = raise - give
+            -- Rightmost first, a sentence before the age that dates a figure: a Status cell
+            -- that gives way (`view.bomFit`) takes its share with it, never the age's.
+            for pass = 1, 2 do
+                for index = #widened, 1, -1 do
+                    local entry = widened[index]
+                    local aged = drop[out[entry.at].key] == true
+                    if raise > 0 and aged == (pass == 2) then
+                        local give = math.min(entry.extra, raise)
+                        out[entry.at].minWidth = out[entry.at].width - give
+                        raise = raise - give
+                    end
+                end
             end
         end
     end
@@ -973,13 +993,21 @@ function BBB:CraftQueueState(rows)
     -- A queue whose whole problem is a shut window names the window: "open a profession
     -- window" is a fix, "not confirmed on this game version" is not.
     if openProfession() == nil then return "window-closed", nil, total end
+    -- The blocked count before the evidence verdict: an unrecorded check gates no press,
+    -- so it must not hide a task that cannot start from the banner and the badge.
+    local blocked, shared = view.blockedReading(rows)
+    if blocked > 0 then return "blocked", blocked, total, shared end
     if not familyVerified(self) then return "not-verified", nil, total end
-    -- The one reason every blocked task shares, if they share one: the banner then
-    -- says it, so a list of "other character" rows is not explained only by a count.
-    -- Compared against the FIRST blocked row's word, a missing one included: a row
-    -- with no word followed by rows that share one is a mixed list in either order.
+    return "ready", nil, total
+end
+
+--- How many rows are blocked, and the one reason every blocked row shares (nil for
+--- none or a mixed list): the banner then says it, so a list of "other character" rows
+--- is not explained only by a count. Compared against the FIRST blocked row's word, a
+--- missing one included: a row with no word followed by rows that share one is mixed.
+function view.blockedReading(rows)
     local blocked, first, seen, mixed = 0, nil, false, false
-    for i = 1, total do
+    for i = 1, #rows do
         if rows[i].blocked then
             blocked = blocked + 1
             local word = rows[i].why or rows[i].reason
@@ -990,8 +1018,7 @@ function BBB:CraftQueueState(rows)
             end
         end
     end
-    if blocked > 0 then return "blocked", blocked, total, (not mixed) and first or nil end
-    return "ready", nil, total
+    return blocked, (not mixed) and first or nil
 end
 
 --- The sentence a state renders into the section's banner. `why` is the refusal every
@@ -1005,9 +1032,6 @@ function BBB:CraftStateText(state, detail, total, why)
     elseif state == "adapter-off" then
         return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("craft", true))
             or label("CRAFT_STATE_ADAPTER_OFF", "Crafting is switched off in the addon.")
-    elseif state == "not-verified" then
-        return label("CRAFT_STATE_NOT_VERIFIED",
-            "Crafting is not confirmed on this version of WoW yet.")
     elseif state == "window-closed" then
         return label("CRAFT_STATE_WINDOW_CLOSED",
             "Open a profession window to craft from this list.")
@@ -1023,7 +1047,9 @@ function BBB:CraftStateText(state, detail, total, why)
         end
         return BBB.FormatLabel("CRAFT_STATE_BLOCKED", "%d of %d cannot start yet.",
             tonumber(detail) or 0, tonumber(total) or 0)
-    elseif state == "ready" then
+    elseif state == "ready" or state == "not-verified" then
+        -- An evidence cell nobody has recorded gates nothing (the press stays armed), so
+        -- it reads as ready; `/bbb craft` reports it.
         local open = openProfession()
         if open ~= nil then
             return BBB.FormatLabel("CRAFT_STATE_READY", "%s is open.", open)
@@ -1033,7 +1059,7 @@ function BBB:CraftStateText(state, detail, total, why)
 end
 
 --- The queue's counts, on the title row's right end (the old footer's line and
---- key): counts, never money.
+--- key): crafts queued and crafts ready, never money.
 function BBB:CraftFooterText(total, ready)
     return BBB.FormatLabel("CRAFT_FOOTER", "%d queued · %d ready",
         tonumber(total) or 0, tonumber(ready) or 0)
@@ -1118,7 +1144,7 @@ end
 local COUNT_SORT = { counts = {
     make = function(row)
         if row.origin == "local" then return tonumber(row.remaining) end
-        return tonumber(row.qty)
+        return tonumber(row.remaining) or tonumber(row.qty)
     end,
     makes = function(row) return tonumber(row.makes) end,
     mats = function(row)
@@ -1126,7 +1152,22 @@ local COUNT_SORT = { counts = {
         if need <= 0 then return nil end
         return (tonumber(row.met) or 0) / need
     end,
+    -- The Recipes Status cell: how many the bags make, then the share of materials held.
+    short = function(row)
+        local need = tonumber(row.need) or 0
+        if not row.readable or need <= 0 then return nil end
+        return (tonumber(row.makes) or 0) + (tonumber(row.met) or 0) / need
+    end,
 } }
+
+--- How many crafts the queue holds: its Queued cells summed.
+function view.queuedCrafts(rows)
+    local count = 0
+    for index = 1, #(rows or {}) do
+        count = count + (COUNT_SORT.counts.make(rows[index]) or 0)
+    end
+    return count
+end
 
 -- The two lookups every provider here answers, off the bind path: `OrdinalFor(key)`, the
 -- ordinal a row's key holds in this fill (a key selection is mirrored into the list
@@ -1238,9 +1279,10 @@ local function makeProvider()
                 said[#said + 1] = word
             end
             memoCell(cache, i, "recipe", owner:CraftRecipeName(row))
-            -- What is still QUEUED: a local row's count, a plan task's own qty.
+            -- What is still QUEUED: a local row's count, the crafts a plan task still wants.
             memoCell(cache, i, "make", COUNT_SORT.counts.make(row))
-            memoCell(cache, i, "mats", ("%d/%d"):format(row.met or 0, row.need or 0))
+            memoCell(cache, i, "mats", BBB.FormatLabel("CRAFT_QUEUE_MATS_ALL",
+                "%d/%d for all", row.met or 0, row.need or 0))
             memoCell(cache, i, "origin", owner:CraftOriginText(row.origin))
             -- The row WORD, even for a refused row: the sentence naming why is the
             -- detail pane's, where it has the width to be read (see COLUMNS).
@@ -1279,7 +1321,7 @@ end
 -- The one place this file builds a money region (tier (ii)). Every row is cleared on
 -- deselection: the frame walk reads hidden regions too.
 local PANE = {
-    MONEY_ROWS = 4,
+    MONEY_ROWS = 5,
     REAGENT_ROWS = 6,
     PADDING = 8,
     GAP = 2,
@@ -1287,6 +1329,8 @@ local PANE = {
     MONEY_HEIGHT = 18,
     REAGENT_HEIGHT = 16,
     NAME_WIDTH = 190,
+    -- How far a long material line may push the figure column (`PANE.layNames`).
+    NAME_MAX = 290,
     COLUMN_GAP = 8,
     REAGENT_COLUMNS = 3,
     REAGENT_LINES = 3,
@@ -1311,6 +1355,40 @@ function PANE.tone(region, state)
         if ok and type(entry) == "table" then r, g, b = entry.r, entry.g, entry.b end
     elseif callable(theme.color) then
         local ok, cr, cg, cb = pcall(theme.color, "text.hi")
+        if ok then r, g, b = cr, cg, cb end
+    end
+    if r ~= nil then pcall(region.SetTextColor, region, r, g, b) end
+end
+
+-- One material line's words: its count held over the count needed, and where the bags
+-- hold too few, how many short behind the warn glyph. Answers the text and whether short.
+function PANE.reagentText(name, have, need)
+    have, need = tonumber(have) or 0, tonumber(need) or 0
+    if need <= have then
+        return BBB.FormatLabel("CRAFT_REAGENT_LINE", "%s  %d / %d", name, have, need), false
+    end
+    local theme = UI.Theme
+    local ok, warn = false, nil
+    if type(theme) == "table" and callable(theme.state) then ok, warn = pcall(theme.state, "warn") end
+    local glyph = ok and type(warn) == "table" and warn.glyphText or "!"
+    return glyph .. " " .. BBB.FormatLabel("CRAFT_REAGENT_LINE_SHORT",
+        "%s  %d / %d · short %d", name, have, need, need - have), true
+end
+
+-- A material line's name in the warn hue while it is short, else the text colour it was
+-- built with; a reused line states its hue on every paint.
+function PANE.shortTone(region, short)
+    local theme = UI.Theme
+    if type(region) ~= "table" or not callable(region.SetTextColor)
+        or type(theme) ~= "table" then
+        return
+    end
+    local r, g, b
+    if short and callable(theme.state) then
+        local ok, entry = pcall(theme.state, "warn")
+        if ok and type(entry) == "table" then r, g, b = entry.r, entry.g, entry.b end
+    elseif callable(theme.color) then
+        local ok, cr, cg, cb = pcall(theme.color, "text.mid")
         if ok then r, g, b = cr, cg, cb end
     end
     if r ~= nil then pcall(region.SetTextColor, region, r, g, b) end
@@ -1383,7 +1461,49 @@ local function figureLine(host, height, nameWidth)
         point = { { "LEFT", line, "LEFT", nameWidth + 2 * PANE.COLUMN_GAP + valueWidth, 0 },
             { "RIGHT", line, "RIGHT", 0, 0 } },
     })
+    row.valueWidth = valueWidth
     return row
+end
+
+-- The name column one pane paint lays: as wide as the widest name beside a figure,
+-- between NAME_WIDTH and NAME_MAX, so a short material's count is not cut; a line that
+-- carries no figure (`row.spans`: a prerequisite, an unpriced material) runs to the
+-- pane's edge. The value and source columns, and `stepper`, follow the name column.
+function PANE.layNames(rows, stepper)
+    local width = PANE.NAME_WIDTH
+    for _, row in ipairs(rows) do
+        local text = not row.spans and row.name and call(row.name, "GetText") or nil
+        if type(text) == "string" and text ~= "" and callable(UI.TextWidth) then
+            local need = math.ceil(UI.TextWidth(row.name, 0)) + 4
+            if need > width then width = need end
+        end
+    end
+    if width > PANE.NAME_MAX then width = PANE.NAME_MAX end
+    local valueWidth = 0
+    for _, row in ipairs(rows) do
+        local line = row.line
+        valueWidth = tonumber(row.valueWidth) or paneValueWidth()
+        call(row.name, "ClearAllPoints")
+        call(row.name, "SetPoint", "LEFT", line, "LEFT", 0, 0)
+        if row.spans then
+            call(row.name, "SetPoint", "RIGHT", line, "RIGHT", 0, 0)
+        else
+            call(row.name, "SetWidth", width)
+        end
+        call(row.value, "ClearAllPoints")
+        call(row.value, "SetPoint", "LEFT", line, "LEFT", width + PANE.COLUMN_GAP, 0)
+        call(row.source, "ClearAllPoints")
+        call(row.source, "SetPoint", "LEFT", line, "LEFT",
+            width + 2 * PANE.COLUMN_GAP + valueWidth, 0)
+        call(row.source, "SetPoint", "RIGHT", line, "RIGHT", 0, 0)
+    end
+    local holder = stepper ~= nil and call(stepper, "GetParent") or nil
+    if holder ~= nil then
+        call(stepper, "ClearAllPoints")
+        call(stepper, "SetPoint", "RIGHT", holder, "LEFT",
+            width + PANE.COLUMN_GAP + (valueWidth > 0 and valueWidth or paneValueWidth()), 0)
+    end
+    return width
 end
 
 -- A cleared line keeps no hue either: the Queue pane's lines serve the player's own
@@ -1505,6 +1625,7 @@ local function buildPane(parent)
             point = { { "LEFT", line, "LEFT", sourceLeft, 0 },
                 { "RIGHT", line, "RIGHT", 0, 0 } },
         })
+        row.valueWidth = valueWidth
         panel.rows[i] = row
         -- Handles on the panel too, so the derived frame walk reaches them: the
         -- fence follows non-underscore keys and an array under `rows` is one.
@@ -1703,17 +1824,22 @@ local function paintPane(self, row)
         local line = panel.reagents[i]
         local entry = reagents[i]
         if line and entry then
-            line:SetUntrusted(BBB.FormatLabel("CRAFT_REAGENT_LINE", "%s  %d / %d",
-                self:CraftReagentName(entry), entry.have, entry.need))
+            local text, isShort = PANE.reagentText(self:CraftReagentName(entry), entry.have,
+                entry.need)
+            line:SetUntrusted(text)
+            PANE.shortTone(line, isShort)
             count = i
         end
     end
     panel._reagentCount = count
     layoutReagents(panel, count)
+    PANE.layNames(panel.rows, nil)
     if panel.because then
         if row.coverageIncomplete then
             panel.because:SetUntrusted(label("CRAFT_COVERAGE_INCOMPLETE",
                 "Some of these materials may be stored where the addon cannot count them."))
+        elseif row.shares then
+            panel.because:SetUntrusted(view.sharesText())
         -- Made elsewhere or waiting on a window: the bar and the Status cell say so, and
         -- the pane does not repeat it.
         elseif row.status == "short" then
@@ -1732,7 +1858,7 @@ function BBB:CraftReagentName(entry)
     if type(entry) ~= "table" then return "" end
     local resolved = resultItemName(self, entry.itemId)
     if resolved then return resolved end
-    return label("CRAFT_ITEM_PENDING", "loading...")
+    return label("CRAFT_ITEM_PENDING", "loading…")
 end
 
 -- ── The Gather tab ──────────────────────────────────────────────────────────
@@ -1772,7 +1898,8 @@ do
     local GATHER_COLUMNS = {
         { key = "item", titleId = "ITEM", flex = true, min = 150, cell = "text",
             sortable = true },
-        { key = "via", titleId = "FROM", width = 120, cell = "text", priority = 2 },
+        { key = "via", titleKey = "CRAFT_COL_SOURCE", titleFallback = "Source", width = 120,
+            cell = "text", priority = 2 },
         { key = "note", titleId = "BECAUSE", width = 160, cell = "text", priority = 3 },
         { key = "progress", titleId = "PROGRESS", width = 84, cell = "text",
             justify = "RIGHT" },
@@ -1785,7 +1912,7 @@ do
     -- The tick button's two captions and its idle sentence, as resolver calls (what the
     -- locale scanner reads) beside the (key, fallback) pairs the widget takes.
     local GATHER_CAPTION = {
-        MARK = function() return label("CRAFT_GATHER_MARK_DONE", "Mark done") end,
+        MARK = function() return label("CRAFT_GATHER_MARK_DONE", "Mark as done") end,
         CLEAR = function() return label("CRAFT_GATHER_MARK_UNDONE", "Clear tick") end,
         NONE = function()
             return label("CRAFT_GATHER_NO_SELECTION", "Select a row to tick it off.")
@@ -2049,7 +2176,7 @@ do
         end
         local resolved = resultItemName(self, row.itemId)
         if resolved then return resolved end
-        return label("CRAFT_ITEM_PENDING", "loading...")
+        return label("CRAFT_ITEM_PENDING", "loading…")
     end
 
     --- Where the server says to get it, as the shared enum vocabulary's own words.
@@ -2223,7 +2350,7 @@ do
         -- refused row's own reason (the Status cell carries only the word).
         local because = nil
         if row == nil then
-            button:SetKey("CRAFT_GATHER_MARK_DONE", "Mark done")
+            button:SetKey("CRAFT_GATHER_MARK_DONE", "Mark as done")
             button:SetReason("CRAFT_GATHER_NO_SELECTION", "Select a row to tick it off.")
             because = self:CraftGatherCaption("NONE")
         else
@@ -2231,7 +2358,7 @@ do
             if self:CraftGatherTicked(row.key) then
                 button:SetKey("CRAFT_GATHER_MARK_UNDONE", "Clear tick")
             else
-                button:SetKey("CRAFT_GATHER_MARK_DONE", "Mark done")
+                button:SetKey("CRAFT_GATHER_MARK_DONE", "Mark as done")
             end
             if row.status == "blocked" then because = self:CraftBlockedText(row.reason) end
         end
@@ -2278,33 +2405,81 @@ end
 local BOM_STATES = { "no-recipes", "listing" }
 BBB.CRAFT_BOM_STATES = BOM_STATES
 
--- A table: the recipe flexes. Narrowing drops the shortfall sentence first, then the
--- have/need counter, cost and made count, keeping the profit; the price age goes with
--- the profit it describes (same priority, before it). Every column sorts by what it shows
--- (copper, `COUNT_SORT`). The profession column groups, filters (`chooser`) and searches.
+-- A table: the recipe flexes. Narrowing keeps the profit and the price age that dates it
+-- (same priority, never one without the other), then the Status cell, then the cost, then
+-- the made count the Status cell already says ("Ready · 2"); the materials held are the
+-- Status cell's too ("Short 3 × Mycobloom"). Where the Status sentence cannot stand beside
+-- the name and the figures, it gives way to the counters (`view.bomFit`). The profession
+-- column stands only while the list holds several professions, right after the Status
+-- (`view.bomColumnsFor`): over one it would repeat one word on every row. Every column
+-- sorts by what it shows (copper, `COUNT_SORT`). The profession column groups, filters
+-- (`chooser`) and searches.
 local BOM_COLUMNS = {
     { key = "recipe", titleId = "RECIPE", flex = true, min = 150, cell = "text",
         sortable = true },
     { key = "profession", titleKey = "CRAFT_COL_PROFESSION", titleFallback = "Profession",
-        width = 104, cell = "text", priority = 6 },
-    { key = "short", titleId = "BECAUSE", width = 150, cell = "text", priority = 7 },
+        width = 104, cell = "text", priority = 8 },
+    { key = "short", titleId = "STATUS", width = 150, cell = "text", priority = 3 },
     { key = "age", titleKey = "CRAFT_COL_AGE", titleFallback = "Age", width = 132,
         cell = "text", priority = 2, color = "text.mid" },
-    { key = "profit", titleKey = "CRAFT_COL_PROFIT", titleFallback = "Profit",
+    { key = "profit", titleKey = "CRAFT_COL_PROFIT", titleFallback = "Profit each",
         cell = "money", priority = 2 },
-    { key = "cost", titleKey = "CRAFT_COL_COST", titleFallback = "Cost",
-        cell = "money", priority = 4 },
+    { key = "cost", titleKey = "CRAFT_COL_COST", titleFallback = "Cost each",
+        cell = "money", priority = 5 },
     { key = "makes", titleId = "MAKE", width = 56, cell = "num", justify = "RIGHT",
-        priority = 3 },
-    { key = "mats", titleId = "HAVE_MATS", width = 92, cell = "text", justify = "RIGHT",
-        priority = 5 },
+        priority = 6 },
 }
 BBB.CRAFT_BOM_COLUMNS = BOM_COLUMNS
 BOM_COLUMNS.figureKeys = { age = true, profit = true, cost = true }
--- Sized to what they hold: the age on every paint, the shortfall sentence only on a bare
--- paint (beside figures it is the first column dropped, so it keeps its width).
-BOM_COLUMNS.fitKeys = { age = true }
-BOM_COLUMNS.fitBareKeys = { short = true }
+-- Sized to what they hold: the age and the shortfall sentence, which outlasts the
+-- counters, so the counters give way to it before it cuts.
+BOM_COLUMNS.fitKeys = { age = true, short = true }
+-- The set a list of one profession (`several` false) or of several lays.
+view.bomColumnsFor = (function()
+    local sets = { [true] = {}, [false] = {} }
+    for _, column in ipairs(BOM_COLUMNS) do
+        if column.key == "profession" then
+            local copy = {}
+            for key, value in pairs(column) do copy[key] = value end
+            copy.priority = 4
+            sets[true][#sets[true] + 1] = copy
+        else
+            sets[true][#sets[true] + 1] = column
+            sets[false][#sets[false] + 1] = column
+        end
+    end
+    for _, set in pairs(sets) do
+        set.figureKeys, set.fitKeys = BOM_COLUMNS.figureKeys, BOM_COLUMNS.fitKeys
+    end
+    return function(several) return sets[several == true] end
+end)()
+
+--- The Recipes set the list lays at `width`: the whole set where the Status sentence
+--- stands uncut beside every column that outlasts it (the name, the figures and the age
+--- that dates them), else the set without it, so the cost and the made count it would
+--- push out keep their place. The list's own pass drops the counters first and never
+--- takes one back once the sentence goes too.
+function view.bomFit(columns, width)
+    if type(width) ~= "number" or width <= 0 or not callable(UI.ListDeclaredWidth) then
+        return columns
+    end
+    local status = nil
+    for index = 1, #columns do
+        if columns[index].key == "short" then status = columns[index] end
+    end
+    if status == nil then return columns end
+    local rank = tonumber(status.priority) or 1
+    local core, without = {}, {}
+    for index = 1, #columns do
+        local column = columns[index]
+        if (tonumber(column.priority) or 1) <= rank then core[#core + 1] = column end
+        if column ~= status then without[#without + 1] = column end
+    end
+    local ok, need = pcall(UI.ListDeclaredWidth, core)
+    if not ok or type(need) ~= "number" or need <= width then return columns end
+    without.figureKeys, without.fitKeys = columns.figureKeys, columns.fitKeys
+    return without
+end
 
 -- The tab's captions, as resolver calls (what the locale scanner reads) beside the
 -- (key, fallback) pairs the widget takes.
@@ -2369,7 +2544,7 @@ local DETAIL = {
     TITLE_HEIGHT = 20,
     LINE_HEIGHT = 16,
     STEPPER_HEIGHT = 24,
-    FIGURE_ROWS = 4,
+    FIGURE_ROWS = 5,
     NEED_LINES = 6,
 }
 
@@ -2425,6 +2600,8 @@ local function bomRecord(key, source, carried, line)
         -- `legacyProduces`): a "target" row is an enchant cast on gear chosen after
         -- it, which no craft press can make. The store never holds one.
         produces = source.produces,
+        -- An optional or finishing slot the walk left out of the cost (Retail).
+        optionalSlot = source.optionalSlot == true,
         reagents = {},
         need = 0, met = 0, short = 0,
         readable = true,
@@ -2688,6 +2865,10 @@ function BBB:CraftBomRows(carried, memo)
             end
             if row.family == nil then row.family = lineFamily(self, row.line or row.knownLine) end
             row.profession = professionName(row.line) or professionName(row.knownLine)
+            -- Made in the profession window, not by a press here: the separate window's
+            -- recipe, an enchant, or one with a material choice. Never "ready" here.
+            row.enchant = view.rowTargetBound(self, row)
+            row.elsewhere = row.family == "craft" or row.enchant or view.rowSlotted(self, row)
             attachMath(self, row, memo)
             rows[#rows + 1] = row
         end
@@ -2716,7 +2897,8 @@ function BBB:CraftBomRows(carried, memo)
     return rows
 end
 
---- The tab's state, plus the two numbers its sentences need.
+--- The tab's state, plus the two numbers its sentences need. "You can make" counts what
+--- the Make cells count: a recipe made in the profession window included.
 function BBB:CraftBomState(rows)
     rows = rows or self:CraftBomRows()
     local total = rows and #rows or 0
@@ -2784,9 +2966,17 @@ end
 --- One sentence per cause, each saying what is true; "scan the auction house" only
 --- where a scan can price something.
 function BBB:CraftNoFiguresText(cause)
-    if cause == nil and callable(self.CraftNoFiguresCause) then
-        local ok, word = pcall(self.CraftNoFiguresCause, self)
+    if cause == nil and callable(self.CraftNoFiguresLapsedCause) then
+        local ok, word = pcall(self.CraftNoFiguresLapsedCause, self)
         if ok then cause = word end
+    end
+    -- Prices this session showed and that ended: said as ended, never "not yet".
+    if cause == "lapsed" then
+        return label("CRAFT_NO_PRICES_LAPSED", "Your in-game prices have ended; they come"
+            .. " back with the next delivery. Counts and materials still work.")
+    elseif cause == "lapsed_scan" then
+        return label("CRAFT_NO_PRICES_LAPSED_SCAN",
+            "Your in-game prices have ended. Scan the auction house again to bring them back.")
     end
     if cause == "off" then
         return label("CRAFT_NO_PRICES_OFF",
@@ -2797,6 +2987,9 @@ function BBB:CraftNoFiguresText(cause)
     elseif cause == "no_scan" then
         return label("CRAFT_NO_PRICES_NO_SCAN",
             "No market prices yet; counts and materials still work.")
+    elseif cause == "app_only" then
+        return label("CRAFT_NO_PRICES_APP_ONLY_WORK",
+            "Retail prices arrive only through the desktop app; counts and materials still work.")
     end
     return label("CRAFT_NO_PRICES",
         "No market prices here yet. Scan the auction house to see costs and profit.")
@@ -2821,22 +3014,25 @@ function BBB:CraftBomRecipeName(row)
     return self:CraftRecipeName(row)
 end
 
---- The have/need counter cell, or nil where the materials could not be read.
-function BBB:CraftBomMatsText(row)
-    if type(row) ~= "table" or not row.readable then return nil end
-    return ("%d/%d"):format(row.met, row.need)
-end
-
---- The Because cell: what one cast is still short, item by item, or the ready
+--- The Status cell: what one cast is still short, item by item, or the ready
 --- word. `ready` is CONSUMED from the queue's own vocabulary rather than
---- translated a second time — one word, one sentence, both tabs.
-function BBB:CraftBomShortText(row)
+--- translated a second time — one word, one sentence, both tabs. `compact` (the list
+--- cell) names the first material and counts the rest, and says how many the bags make
+--- beside the ready word ("Ready · 2"); the row's hover says them all.
+function BBB:CraftBomShortText(row, compact)
     if type(row) ~= "table" then return nil end
     if not row.readable then
         return label("CRAFT_BOM_MATS_UNREADABLE",
             "the game did not list what this takes.")
     end
-    if row.short == 0 then return self:CraftRowStatusText("ready") end
+    if row.short == 0 then
+        local word = self:CraftRowStatusText(row.elsewhere and "elsewhere" or "ready")
+        local makes = tonumber(row.makes) or 0
+        if compact and makes > 0 then
+            return BBB.FormatLabel("CRAFT_BOM_STATUS_MAKES", "%s · %d", word, makes)
+        end
+        return word
+    end
     local parts = {}
     for index = 1, #row.reagents do
         local entry = row.reagents[index]
@@ -2844,6 +3040,10 @@ function BBB:CraftBomShortText(row)
             parts[#parts + 1] = BBB.FormatLabel("CRAFT_BOM_SHORT_ENTRY", "%d × %s",
                 entry.missing, view.bomReagentName(self, entry))
         end
+    end
+    if compact and #parts > 1 then
+        return BBB.FormatLabel("CRAFT_BOM_SHORT_MORE", "Short %s +%d more", parts[1],
+            #parts - 1)
     end
     return BBB.FormatLabel("CRAFT_BOM_SHORT", "Short %s", table.concat(parts, ", "))
 end
@@ -3073,9 +3273,11 @@ local function detailEntries(self, row, qty)
     for index = 1, #row.reagents do
         local entry = row.reagents[index]
         local need = entry.need * crafts
+        local said, isShort = PANE.reagentText(view.bomReagentName(self, entry), entry.have,
+            need)
         lines[#lines + 1] = {
-            text = BBB.FormatLabel("CRAFT_REAGENT_LINE", "%s  %d / %d",
-                view.bomReagentName(self, entry), entry.have, need),
+            text = said,
+            short = isShort,
             figure = parts[entry.itemId],
             reagent = true,
         }
@@ -3285,7 +3487,8 @@ end
 local function shopSaid(self, listId, added, code, sentence)
     if listId == nil then
         return sentence or self:CraftQueueRefusalText(code)
-            or label("CRAFT_SHOP_FAILED", "Your shopping list could not be changed.")
+            or label("CRAFT_SHOP_FAILED",
+                "Your shopping list could not be changed. Type /reload, then try again.")
     end
     if (tonumber(added) or 0) == 0 then
         return BBB.FormatLabel("CRAFT_SHOP_ALREADY",
@@ -3335,7 +3538,10 @@ function BBB:CraftBomQueueThis()
     end
     local line = row.line or row.knownLine
     if line == nil and callable(self.CraftKnownLineOf) then line = self:CraftKnownLineOf(key) end
-    local qty, code, sentence = self:CraftQueueAdd(key, bomCraft.qty, line)
+    -- The separate enchanting window's recipe is made by hand there; the name it casts
+    -- under lets that cast count the queued row down.
+    local qty, code, sentence = self:CraftQueueAdd(key, bomCraft.qty, line,
+        row.family == "craft" and row.clientName or nil)
     if qty == nil then
         view.recipesSaid = sentence or self:CraftQueueRefusalText(code)
     else
@@ -3384,12 +3590,18 @@ local function makeBomProvider()
         end
     end
 
-    -- Where the shortfall column gave way to the figures and the age that dates them (the
-    -- age never leaves the profit it dates), the row's hover says what is short.
+    -- The row's hover says everything a recipe is short of: where its column gave way to
+    -- the figures and the age that dates them, and where the cell named the first only.
     function provider:hoverLines(id, _, write)
         local list = view.bomList
-        if list == nil or call(list, "ColumnShown", "short") ~= false then return end
+        local row = self.rows[id]
+        if list == nil or type(row) ~= "table" then return end
         local text = self.cache:Get(id, "short")
+        local whole = (tonumber(row.short) or 0) > 1 and BBB:CraftBomShortText(row) or nil
+        if call(list, "ColumnShown", "short") ~= false then
+            if whole == nil or whole == text then return end
+        end
+        text = whole or text
         if type(text) == "string" and text ~= "" then write:Text(UI.OpenOnCapital(text)) end
     end
 
@@ -3427,8 +3639,7 @@ local function makeBomProvider()
             memoCell(cache, i, "recipe", owner:CraftBomRecipeName(row))
             memoCell(cache, i, "profession", row.profession)
             memoCell(cache, i, "makes", row.makes)
-            memoCell(cache, i, "mats", owner:CraftBomMatsText(row))
-            memoCell(cache, i, "short", owner:CraftBomShortText(row))
+            memoCell(cache, i, "short", owner:CraftBomShortText(row, true))
             if row.figures then
                 -- `false` is "this paint prices things, and not this": the muted mark.
                 self.money[i] = { profit = row.profit or false, cost = row.cost or false }
@@ -3438,7 +3649,10 @@ local function makeBomProvider()
             self.index[i] = i
         end
         for i = #self.rows + 1, #self.index do self.index[i] = nil end
-        self.columns = view.listColumns(owner, BOM_COLUMNS, figures, cache, #self.rows)
+        local several = #owner:CraftBomProfessions(self.rows) > 1
+        self.laid = view.listColumns(owner, view.bomColumnsFor(several), figures, cache,
+            #self.rows)
+        self.columns = view.bomFit(self.laid, call(view.bomList, "GetWidth"))
         return true
     end
 
@@ -3462,16 +3676,19 @@ end
 -- lines capped by the tab's height.
 
 -- The four money lines, in the order the pane shows them; the cut's carries the rate.
+-- The money is ONE craft's whatever the stepper says, so the labels say so at every
+-- quantity, and the verdict for the whole quantity is a line of its own.
 local FIGURE_TEXT = {
-    cost = function() return label("CRAFT_FIGURE_COST", "Cost to make") end,
+    cost = function() return label("CRAFT_FIGURE_COST", "Cost per craft") end,
     value = function() return label("CRAFT_FIGURE_VALUE", "Sells for") end,
-    profit = function() return label("CRAFT_FIGURE_PROFIT", "Profit") end,
-    loss = function() return label("CRAFT_FIGURE_LOSS", "Loss") end,
-    -- The same lines where the pane counts its materials for more than one craft:
-    -- the money is ONE craft's, and "make 3" beside "Cost to make" read as three.
-    costOne = function() return label("CRAFT_FIGURE_COST_ONE", "Cost of one craft") end,
     profitOne = function() return label("CRAFT_FIGURE_PROFIT_ONE", "Profit per craft") end,
     lossOne = function() return label("CRAFT_FIGURE_LOSS_ONE", "Loss per craft") end,
+    profitMany = function(crafts)
+        return BBB.FormatLabel("CRAFT_FIGURE_PROFIT_MANY", "Profit for %d", crafts)
+    end,
+    lossMany = function(crafts)
+        return BBB.FormatLabel("CRAFT_FIGURE_LOSS_MANY", "Loss for %d", crafts)
+    end,
     -- A craft that makes several says how many its sale is for, as the overlay does.
     valueMany = function(qty)
         return BBB.FormatLabel("CRAFT_OVERLAY_VALUE_MANY", "Sells for · %d made", qty)
@@ -3690,8 +3907,8 @@ local function paintFigures(self, rows, row, crafts)
         setShown(line.line, true)
         slot = slot + 1
     end
-    local many = (tonumber(crafts) or 1) > 1
-    local costName = many and FIGURE_TEXT.costOne() or FIGURE_TEXT.cost()
+    local count = math.floor(tonumber(crafts) or 1)
+    local costName = FIGURE_TEXT.cost()
     if sums.cost ~= nil then
         put(costName, sums.cost, (self:CraftOldestText({ parts = sums.parts }, true)))
     elseif sums.missing ~= nil then
@@ -3709,14 +3926,15 @@ local function paintFigures(self, rows, row, crafts)
         -- The verdict in its state's hue, as the profession-window overlay draws it: a
         -- loss under "Loss" in the danger hue, a profit in the ok hue.
         local negative = sums.profit < 0
-        local name
-        if negative then
-            name = many and FIGURE_TEXT.lossOne() or FIGURE_TEXT.loss()
-        else
-            name = many and FIGURE_TEXT.profitOne() or FIGURE_TEXT.profit()
-        end
-        put(name, negative and -sums.profit or sums.profit, self:CraftOldestText(sums, true),
+        local each = negative and -sums.profit or sums.profit
+        local oldest = self:CraftOldestText(sums, true)
+        put(negative and FIGURE_TEXT.lossOne() or FIGURE_TEXT.profitOne(), each, oldest,
             negative and "danger" or "ok")
+        -- What the quantity counted for comes to, so nobody multiplies in their head.
+        if count > 1 then
+            put(negative and FIGURE_TEXT.lossMany(count) or FIGURE_TEXT.profitMany(count),
+                each * count, oldest, negative and "danger" or "ok")
+        end
     end
     return slot
 end
@@ -3732,15 +3950,20 @@ function view.figureNote(self, row)
             "The game did not say how many this makes: cost only.")
     end
     local sums = type(row.math) == "table" and row.math or nil
-    if sums ~= nil and type(sums.cost) == "number" then
-        for _, part in ipairs(sums.parts or {}) do
-            if part.pricedId ~= nil and part.pricedId ~= part.itemId then
-                return label("CRAFT_OVERLAY_CHEAPEST_TIER",
-                    "Cost uses the cheapest quality of each material.")
-            end
+    if sums == nil or type(sums.cost) ~= "number" then return nil end
+    local notes = {}
+    for _, part in ipairs(sums.parts or {}) do
+        if part.pricedId ~= nil and part.pricedId ~= part.itemId then
+            notes[1] = label("CRAFT_OVERLAY_CHEAPEST_TIER",
+                "Cost uses the cheapest quality of each material.")
+            break
         end
     end
-    return nil
+    if row.optionalSlot then
+        notes[#notes + 1] = label("CRAFT_OVERLAY_OPTIONAL_UNCOSTED",
+            "Cost leaves out optional materials.")
+    end
+    return #notes > 0 and table.concat(notes, " ") or nil
 end
 
 -- Paint the detail for the selected recipe and arm the local lane over it. Answers
@@ -3774,11 +3997,17 @@ local function paintBomDetail(self, rows)
     end
     paintFigures(self, panel.figures, row, bomCraft.qty)
     local entries = detailEntries(self, row, bomCraft.qty)
+    local laid = {}
+    for index = 1, #panel.figures do laid[#laid + 1] = panel.figures[index] end
     for index = 1, #panel.lineRows do
         local entry = entries[index]
         local line = panel.lineRows[index]
-        if line.name then line.name:SetUntrusted(entry and entry.text or nil) end
+        if line.name then
+            line.name:SetUntrusted(entry and entry.text or nil)
+            PANE.shortTone(line.name, entry ~= nil and entry.short)
+        end
         local figure = entry and row.figures and entry.figure or nil
+        line.spans = entry ~= nil and figure == nil
         if figure ~= nil then
             -- ONE of the material, and said so: the counts beside it are for the
             -- whole quantity on the stepper.
@@ -3788,7 +4017,9 @@ local function paintBomDetail(self, rows)
             if line.value then line.value:SetUntrusted(nil) end
             if line.source then line.source:SetUntrusted(nil) end
         end
+        laid[#laid + 1] = line
     end
+    PANE.layNames(laid, nil)
     if view.bomQueue ~= nil and callable(self.CraftQueueAdd)
         and tostring(row.key):match("^[si]:%d+$") then
         view.bomQueue:SetReason(nil)
@@ -3806,7 +4037,7 @@ local function paintBomDetail(self, rows)
     -- A recipe this lane cannot craft (the separate enchanting window, or an enchant cast
     -- on gear: `view.rowTargetBound`): no stepper and no live press, and the bar says
     -- where it is made.
-    local elsewhere = row.family == "craft" or view.rowTargetBound(self, row)
+    local elsewhere = row.family == "craft" or row.enchant
 
     -- The stepper rides the bar while the row can be crafted here. An enchant keeps Queue
     -- (a planning row whose materials still count, one craft per press) and Shop this
@@ -3824,7 +4055,7 @@ local function paintBomDetail(self, rows)
     local request = self:CraftBomLocalRequest(row, bomCraft.qty)
     if elsewhere then
         standDownLane(self, "recipes", "guided", function()
-            return self:CraftPressText("elsewhere")
+            return self:CraftPressText(view.elsewhereWord(row))
         end)
     elseif view.rowSlotted(self, row) then
         -- A quality or optional slot this lane cannot fill: the stepper, Queue and
@@ -3852,7 +4083,13 @@ local function paintBomDetail(self, rows)
             setLocalCraftReason(view.bomBar,
                 label("CRAFT_BLOCKED_GENERIC", "this craft cannot start yet."))
         end
-        sayAgain("recipes", request.key)
+        -- A recipe of a profession whose window is not the open one: the bar names it.
+        local open, openChild = openProfession()
+        local needs = row.profession
+        sayAgain("recipes", request.key, (needs ~= nil and needs ~= open and needs ~= openChild)
+            and function()
+                return BBB.FormatLabel("CRAFT_QUEUE_OPEN_LINE", "Open %s to craft this.", needs)
+            end or nil)
     end
     return row
 end
@@ -3916,10 +4153,11 @@ local function localQueueRecord(self, entry, carried, open)
     -- A recipe this lane cannot press (the enchanting window's, or an enchant cast on
     -- gear) stays a planning row: its materials count, and it is never offered a press.
     if row.family == nil then row.family = lineFamily(self, row.professionLine) end
+    row.enchant = view.rowTargetBound(self, row)
     if not row.readable then
         row.status = "blocked"
         row.why = "not_listed"
-    elseif row.family == "craft" or view.rowTargetBound(self, row) then
+    elseif row.family == "craft" or row.enchant then
         row.status = "elsewhere"
     elseif open == nil then
         row.status = "no-window"
@@ -3984,14 +4222,14 @@ local QUEUE_CAPTION = {
     CLEAR = function() return label("CRAFT_QUEUE_CLEAR", "Clear queue") end,
     -- The same press once it has asked: its second press is the one that clears.
     CLEAR_YES = function() return label("CRAFT_QUEUE_CLEAR_YES", "Yes, clear") end,
-    -- What the first press asks, on the Queue tab's banner.
+    -- What the first press asks, on its bar beside the press that answers it.
     CLEAR_CONFIRM = function(count)
         if count == 1 then
             return label("CRAFT_QUEUE_CLEAR_CONFIRM_ONE",
-                "Take this recipe off your queue? Press again to confirm.")
+                "Clear this recipe? Press again to confirm.")
         end
         return BBB.FormatLabel("CRAFT_QUEUE_CLEAR_CONFIRM",
-            "Take all %d recipes off your queue? Press again to confirm.", count)
+            "Clear all %d recipes? Press again to confirm.", count)
     end,
     SHOP = function() return label("CRAFT_NEEDS_SHOP", "Shop missing") end,
     SHOP_NONE = function()
@@ -4007,25 +4245,121 @@ function BBB:CraftQueueCaption(id, count)
     return entry(count)
 end
 
---- The Queue tab's banner. A queue holding only the task list's crafts says what it
---- always said (`CraftStateText`); one holding the player's own says what to do next.
-function BBB:CraftQueueBannerText(rows, localCount, state, detail, total, why)
+--- The Queue tab's banner. A queue holding only the task list's crafts says its state
+--- (`CraftStateText`) until its window is open and nothing blocks it; from there, as one
+--- holding the player's own, it says what to do next. `crafts` is the paint's own
+--- `view.shareMaterials` count over these rows, taken here where a caller hands none.
+function BBB:CraftQueueBannerText(rows, localCount, state, detail, total, why, crafts)
     local count = type(rows) == "table" and #rows or 0
     if count == 0 then
         return label("CRAFT_QUEUE_EMPTY",
             "Pick a recipe on the Recipes tab, set how many, and press Queue.")
     end
-    if (tonumber(localCount) or 0) == 0 then
+    -- `not-verified` gates nothing, so it reads as a ready queue here.
+    if (tonumber(localCount) or 0) == 0 and state ~= "ready" and state ~= "not-verified" then
         return self:CraftStateText(state, detail, total, why)
     end
     local open = openProfession()
     if open == nil then return self:CraftStateText("window-closed") end
     if not familyEnabled(self) then return self:CraftStateText("adapter-off") end
-    local ready = 0
+    local task = false
     for index = 1, count do
-        if self:CraftQueueRowStartable(rows[index]) then ready = ready + 1 end
+        if self:CraftQueueRowStartable(rows[index]) then
+            task = task or rows[index].origin == "plan"
+        end
     end
-    return BBB.FormatLabel("CRAFT_QUEUE_READY", "%s is open · %d ready to craft.", open, ready)
+    -- A task is crafted over its own pane, so with nothing selected and no row of the
+    -- player's own ready, no press shows until the player picks one: the banner asks.
+    if task and view.pickNeeded(self, rows) then
+        return BBB.FormatLabel("CRAFT_QUEUE_SELECT_TASK",
+            "%s is open · select a task to craft it.", open)
+    end
+    -- Crafts, as the title row and the badge count them; the unit is said.
+    local made = tonumber(crafts) or view.shareMaterials(self, rows)
+    if made == 1 then
+        return BBB.FormatLabel("CRAFT_QUEUE_READY_ONE", "%s is open · 1 craft ready.", open)
+    end
+    return BBB.FormatLabel("CRAFT_QUEUE_READY", "%s is open · %d crafts ready.", open, made)
+end
+
+--- How many crafts the bags cover across the queue, each material counted once: the rows
+--- take what they need in list order, and a startable row an earlier one leaves short is
+--- marked `shares` (said in its pane). Every paint runs it, whatever the banner says. For
+--- the words only: a row's own counts, its press and its batch read the whole carried
+--- pool, since either row may be crafted first.
+function view.shareMaterials(self, rows)
+    -- One pool per item as the bags count it (`carriedFor`): a bare `i:N` reagent holds
+    -- every variant of N, so a variant's own need draws on that pool wherever a bare
+    -- reagent names the item, and keeps its own only where none does.
+    local bare = {}
+    for index = 1, #rows do
+        for _, reagent in ipairs(rows[index].reagents or {}) do
+            local key = reagent.itemKey
+            if type(key) == "string" and key:match("^i:%d+$") then
+                bare[key] = tonumber(reagent.have) or 0
+            end
+        end
+    end
+    local function poolKey(reagent)
+        local key = reagent.itemKey
+        if type(key) ~= "string" or reagent.optional then return nil end
+        if (tonumber(reagent.perCraft) or 0) <= 0 then return nil end
+        local base = key:match("^(i:%d+):%d+$")
+        if base ~= nil and bare[base] ~= nil then return base end
+        return key
+    end
+    local pool, crafts = {}, 0
+    for index = 1, #rows do
+        local row = rows[index]
+        row.shares = nil
+        if self:CraftQueueRowStartable(row) then
+            local fit = tonumber(row.covered) or 0
+            for _, reagent in ipairs(row.reagents or {}) do
+                local key = poolKey(reagent)
+                if key ~= nil then
+                    if pool[key] == nil then
+                        pool[key] = bare[key] or tonumber(reagent.have) or 0
+                    end
+                    local can = math.floor(pool[key] / tonumber(reagent.perCraft))
+                    if can < fit then fit = can end
+                end
+            end
+            if fit < (tonumber(row.covered) or 0) then row.shares = true end
+            for _, reagent in ipairs(row.reagents or {}) do
+                local key = poolKey(reagent)
+                if key ~= nil then pool[key] = pool[key] - fit * tonumber(reagent.perCraft) end
+            end
+            crafts = crafts + fit
+        end
+    end
+    return crafts
+end
+
+--- The queue's two counts, as the title row and the badge take them: crafts queued, and
+--- the crafts the bags cover with each material taken once. `/bbb craft` prints them.
+function BBB:CraftQueueCounts(rows)
+    rows = type(rows) == "table" and rows or {}
+    return view.queuedCrafts(rows), view.shareMaterials(self, rows)
+end
+
+--- What a row's pane says where another row in the queue draws on the same materials.
+function view.sharesText()
+    return label("CRAFT_QUEUE_SHARES",
+        "Another row in your queue uses the same materials: crafting one leaves less for"
+            .. " the other.")
+end
+
+--- Whether Craft next has no row to act on: no listed row is selected, and none of the
+--- player's own is ready (the row `nextLocalRow` would pick).
+function view.pickNeeded(self, rows)
+    local snapshot = planSnapshot(self)
+    local key = self:CraftSelected(snapshot and snapshot.planSequence or nil)
+    for index = 1, #rows do
+        local row = rows[index]
+        if key ~= nil and row.key == key then return false end
+        if row.origin == "local" and row.status == "ready" then return false end
+    end
+    return true
 end
 
 -- The first of the player's own rows that one press can craft now: the target of
@@ -4061,9 +4395,7 @@ local function localBecause(self, row)
         end
         return label("CRAFT_BOM_MATS_UNREADABLE", "the game did not list what this takes.")
     end
-    if row.status == "elsewhere" then
-        return self:CraftPressText(row.slotted and "slotted" or "elsewhere")
-    end
+    if row.status == "elsewhere" then return self:CraftPressText(view.elsewhereWord(row)) end
     if row.status == "wrong-profession" or row.status == "no-window" then
         if row.professionLine ~= nil then
             return BBB.FormatLabel("CRAFT_QUEUE_OPEN_LINE", "Open %s to craft this.",
@@ -4088,21 +4420,29 @@ local function paintLocalPane(self, row)
     if panel.title then panel.title:SetUntrusted(self:CraftRecipeName(row)) end
     paintFigures(self, panel.rows, row, row.remaining)
     local entries = row.readable and detailEntries(self, row, row.remaining) or {}
+    local laid = {}
+    for index = 1, #panel.rows do laid[#laid + 1] = panel.rows[index] end
     for index = 1, #panel.materials do
         local entry = entries[index]
         local line = panel.materials[index]
+        line.spans = false
         if entry ~= nil then
             line.name:SetUntrusted(entry.text)
+            PANE.shortTone(line.name, entry.short)
             local figure = row.figures and entry.figure or nil
             if figure ~= nil then
                 -- ONE of the material, and said so: the counts beside it are for the
                 -- whole queued count.
                 line.value:SetCopper(figure.copper)
                 line.source:SetUntrusted(view.eachText(self, figure))
+            else
+                line.spans = true
             end
             setShown(line.line, true)
         end
+        laid[#laid + 1] = line
     end
+    PANE.layNames(laid, panel.queued)
     panel._reagentCount = 0
     layoutReagents(panel, 0)
     -- The bar under the pane says why a row made elsewhere, or waiting on a window,
@@ -4110,7 +4450,9 @@ local function paintLocalPane(self, row)
     local echoed = row.status == "elsewhere" or row.status == "wrong-profession"
         or row.status == "no-window"
     if panel.because then
-        panel.because:SetUntrusted((not echoed) and localBecause(self, row) or nil)
+        local because = (not echoed) and localBecause(self, row) or nil
+        if row.shares then because = view.sharesText() end
+        panel.because:SetUntrusted(because)
     end
     local stepper = panel.queued
     if stepper ~= nil then
@@ -4696,6 +5038,10 @@ end
 local function laneNote(lane)
     local bar = laneBar(lane)
     if bar == nil then return nil end
+    -- A Clear queue press that asked: its question stands beside the press that answers.
+    if lane == "queueLocal" and view.clearArmed ~= nil then
+        return BBB:CraftQueueCaption("CLEAR_CONFIRM", view.clearArmed)
+    end
     local spec = LANE_PRESS[lane]
     local batch = nil
     if lane == "recipes" then
@@ -4734,7 +5080,14 @@ local PRESS_TEXT = {
     end,
     elsewhere = function()
         return label("CRAFT_MADE_ELSEWHERE",
-            "this recipe is made in the game's own window; this list cannot craft it.")
+            "this recipe is made in the profession window; this list cannot craft it.")
+    end,
+    -- An enchant goes on an item the player picks after the cast, which no press here can
+    -- do: the why, then where.
+    enchant = function()
+        return label("CRAFT_BLOCKED_ENCHANT_TARGET",
+            "an enchant goes on an item you choose: cast it from the profession window,"
+                .. " then click the item.")
     end,
     -- The craft adapter's own condition-8 sentence, so the stand-down before a press
     -- and the stop a press would meet say one thing.
@@ -4750,11 +5103,20 @@ local PRESS_TEXT = {
 }
 
 --- A sentence the section's bars say about a press (`unknown`, `done`, `elsewhere`,
---- `slotted`) or the `checked` caption; nil for an id this build does not ship.
+--- `enchant`, `slotted`) or the `checked` caption; nil for an id this build does not ship.
 function BBB:CraftPressText(id)
     local entry = type(id) == "string" and PRESS_TEXT[id] or nil
     if entry == nil then return nil end
     return entry()
+end
+
+--- Which stand-down sentence a row made in the profession window takes: a material
+--- choice, an enchant (cast on an item), or the separate window's recipe.
+function view.elsewhereWord(row)
+    if type(row) ~= "table" then return "elsewhere" end
+    if row.slotted then return "slotted" end
+    if row.enchant or row.produces == "target" then return "enchant" end
+    return "elsewhere"
 end
 
 --- Whether a row's recipe has a slot the craft lane cannot pin — a quality tier, an
@@ -5453,6 +5815,7 @@ end
 -- A paint that drew figures arms the shared retraction (`UI.ArmPriceRetraction`), one
 -- repaint when the open window ends; a paint that drew none stands it down.
 local function armRetraction(self, drewFigures)
+    if drewFigures and callable(self.CraftNoteFiguresShown) then self:CraftNoteFiguresShown() end
     local owner = view.container
     if owner == nil then return end
     if drewFigures and callable(UI.ArmPriceRetraction) then
@@ -5490,7 +5853,7 @@ local function paintQueueBars(self, rows, queueRow)
         elseif planRow.status == "elsewhere" then
             -- A quality or optional slot this lane cannot fill, or an enchant cast on
             -- a target: no press, and the bar says where the craft can be made.
-            local word = planRow.slotted and "slotted" or "elsewhere"
+            local word = view.elsewhereWord(planRow)
             standDownLane(self, "queue", "guided", function()
                 return self:CraftPressText(word)
             end)
@@ -5520,7 +5883,7 @@ local function paintQueueBars(self, rows, queueRow)
         if localRow.status == "elsewhere" then
             -- The Recipes tab's own stand-down for the same recipe: no press, and the
             -- bar says where it is made (and, for a recipe with a quality slot, why).
-            local word = localRow.slotted and "slotted" or "elsewhere"
+            local word = view.elsewhereWord(localRow)
             standDownLane(self, "queueLocal", "guided", function()
                 return self:CraftPressText(word)
             end)
@@ -5574,7 +5937,8 @@ local function paintQueueBars(self, rows, queueRow)
     -- the row Craft next and Remove act on (marked "next" in its Status cell).
     paintBar(self, view.queueLocalBar, "queueLocal",
         (planRow == nil and localShown) or laneInFlight(self, "queueLocal"),
-        (queueRow == nil and localRow) and localRow.outputItemId or nil, queueLocalNote)
+        (queueRow == nil and localRow and view.clearArmed == nil) and localRow.outputItemId
+            or nil, queueLocalNote)
     paintCheck(view.queueLocalBar, localHeld, view.checkQueueLocal, view.queueRemove)
     -- The pane over the player's own row, where it is the one selected.
     if queueRow ~= nil and queueRow.origin == "local" then paintLocalPane(self, queueRow) end
@@ -5620,7 +5984,9 @@ function BBB:RefreshCraftingSection()
     local state, detail, total, why = self:CraftQueueState(planRows)
     local rows, localCount = self:CraftQueueViewRows(carried, memo, planRows)
     view.queueRows = rows
-    local text = self:CraftQueueBannerText(rows, localCount, state, detail, total, why)
+    local crafts = view.shareMaterials(self, rows)
+    local text = self:CraftQueueBannerText(rows, localCount, state, detail, total, why,
+        crafts)
     -- An empty queue's list says the banner's sentence itself, under its own title and
     -- beside a press that goes to the recipes; the banner is blank then.
     if view.emptyTab(self, "queue", view.list, #rows, view.emptyTitle.queue, text,
@@ -5656,11 +6022,17 @@ function BBB:RefreshCraftingSection()
         elseif not pricesOpen then
             text = text .. " " .. self:CraftNoFiguresText()
         end
-        -- The profession chooser narrows the list, its detail and the title row's
-        -- counts; the banner keeps naming every recipe seen.
+        -- The profession chooser narrows the list, its detail, the title row's counts and
+        -- the banner, which then says how many of every recipe seen it shows.
         bomRows = chooser.narrow(self, bomRows)
         local _, shownCount, makeable = self:CraftBomState(bomRows)
         bomTotal, bomMakeable = shownCount or 0, makeable or 0
+        if text ~= nil and chooser.line ~= nil and (shownCount or 0) < (bomCount or 0) then
+            local listing = self:CraftBomStateText(bomState, bomCount)
+            local narrowed = BBB.FormatLabel("CRAFT_BOM_LISTING_NARROWED",
+                "%d of %d recipes · %s.", shownCount or 0, bomCount or 0, chooser.line)
+            text = narrowed .. text:sub(#listing + 1)
+        end
         if view.bomProvider and view.bomList then
             view.bomProvider:Fill(bomRows, self)
             view.bomList:SetProvider(view.bomProvider)
@@ -5718,7 +6090,6 @@ function BBB:RefreshCraftingSection()
     if view.clearArmed ~= nil and (view.tab ~= "queue" or view.clearArmed ~= localCount) then
         view.clearArmed = nil
     end
-    if view.clearArmed ~= nil then text = self:CraftQueueCaption("CLEAR_CONFIRM", localCount) end
     if view.banner then view.banner:SetUntrusted(text) end
 
     if view.provider and view.list then
@@ -5741,12 +6112,8 @@ function BBB:RefreshCraftingSection()
         view.gatherProvider:Fill(gathered, self)
         view.gatherList:SetProvider(view.gatherProvider)
     end
-    -- "Ready" as the Status cells say it (`CraftQueueRowStartable`).
-    local ready = 0
-    for i = 1, #rows do
-        if self:CraftQueueRowStartable(rows[i]) then ready = ready + 1 end
-    end
-    -- The counts ride the title row (spec section 3.6): the tab's own, never money.
+    -- The counts ride the title row (spec section 3.6): the tab's own, never money. The
+    -- queue's are crafts, as the banner and the badge count them.
     if view.meta then
         if view.tab == "gather" then
             view.meta:SetUntrusted(self:CraftGatherFooterText(gatherTotal, gatherDone))
@@ -5755,7 +6122,7 @@ function BBB:RefreshCraftingSection()
         elseif view.tab == "materials" then
             view.meta:SetUntrusted(self:CraftNeedsFooterText(needTotal, needShort))
         else
-            view.meta:SetUntrusted(self:CraftFooterText(#rows, ready))
+            view.meta:SetUntrusted(self:CraftFooterText(view.queuedCrafts(rows), crafts))
         end
     end
 
@@ -5768,7 +6135,9 @@ function BBB:RefreshCraftingSection()
         recordGatherProgress(self, snapshot, gathered)
         if state == "adapter-off" then
             recordFamilyBlock(self, snapshot, "adapter_disabled", planRows)
-        elseif state == "not-verified" then
+        elseif (state == "not-verified" or state == "blocked") and not familyVerified(self) then
+            -- The verdict, not the state word: a blocked task leads the banner but
+            -- leaves the family's unverified fact owed.
             recordFamilyBlock(self, snapshot, "adapter_unsupported", planRows)
         end
     end
@@ -6124,7 +6493,7 @@ local function buildSection(self, container, win)
         if tickBar ~= nil then
             gatherPane.tick = UI.Button(tickBar.slots.secondary, {
                 width = 130,
-                key = "CRAFT_GATHER_MARK_DONE", fallback = "Mark done",
+                key = "CRAFT_GATHER_MARK_DONE", fallback = "Mark as done",
                 onClick = function() BBB:ToggleCraftGatherRow() end,
             })
             if gatherPane.tick ~= nil then tickBar:SetSecondary(gatherPane.tick) end
@@ -6144,6 +6513,15 @@ local function buildSection(self, container, win)
         view.bomList = recipesPane.list
         if recipesPane.list then
             recipesPane:Add(recipesPane.list, { fill = true, min = METRICS.LIST_MIN })
+            -- A resize can carry the list across the width the Status cell needs.
+            call(recipesPane.list, "HookScript", "OnSizeChanged", function(list, width)
+                local provider = view.bomProvider
+                if provider == nil or provider.laid == nil then return end
+                local fitted = view.bomFit(provider.laid, tonumber(width))
+                if #fitted == #provider.columns then return end
+                provider.columns = fitted
+                call(list, "SetProvider", provider)
+            end)
         end
         recipesPane.detail = buildBomDetail(recipesHost)
         view.bomDetail = recipesPane.detail
@@ -6429,8 +6807,9 @@ function BBB:OnCraftingProfessionEdge()
 end
 
 --- What the section's nav badge says now: state, count and hover sentence, or nil. A
---- warn badge counts tasks that cannot start; an ok badge the rows one press could craft
---- now (startable only while its profession window is open). One walk per read.
+--- warn badge counts tasks that cannot start; an ok badge the crafts the bags cover now,
+--- as the title row and the banner count them (startable only while its profession
+--- window is open). One walk per read.
 function view.badgeReading(self)
     local rows = self:CraftQueueRows()
     local state, detail, total = self:CraftQueueState(rows)
@@ -6438,11 +6817,10 @@ function view.badgeReading(self)
         return "warn", detail, self:CraftStateText(state, detail, total)
     end
     local all = self:CraftQueueViewRows(nil, nil, rows or {})
-    local ready = 0
-    for index = 1, #all do
-        if self:CraftQueueRowStartable(all[index]) then ready = ready + 1 end
+    local ready = view.shareMaterials(self, all)
+    if ready > 0 then
+        return "ok", ready, self:CraftFooterText(view.queuedCrafts(all), ready)
     end
-    if ready > 0 then return "ok", ready, self:CraftFooterText(#all, ready) end
     return nil
 end
 

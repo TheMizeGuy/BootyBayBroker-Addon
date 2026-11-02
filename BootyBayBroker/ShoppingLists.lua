@@ -48,7 +48,8 @@ local function moneyMax() return cap("LOCAL_MAX_MONEY_COPPER", 50000000000) end
 local REFUSALS = {
     store_unreadable = function()
         return BBB.LocaleLabel("SHOP_LIST_REFUSE_STORE",
-            "Your shopping lists could not be read, so nothing was changed.")
+            "Your shopping lists could not be read, so nothing was changed. Type"
+                .. " /reload, then try again.")
     end,
     lists_full = function()
         return BBB.FormatLabel("SHOP_LIST_REFUSE_LISTS_FULL",

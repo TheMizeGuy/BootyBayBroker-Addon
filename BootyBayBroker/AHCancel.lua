@@ -1770,7 +1770,8 @@ local BLOCK_TEXT = {
     end,
     receipt_queue_full = function()
         return BBB.LocaleLabel("AH_CANCEL_BLOCK_RECEIPT_QUEUE_FULL",
-            "your cancel log is full; /reload before cancelling more")
+            "there is no room to record this until the desktop app syncs; /reload, then"
+                .. " try again")
     end,
 }
 

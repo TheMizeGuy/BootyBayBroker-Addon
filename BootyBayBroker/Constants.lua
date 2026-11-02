@@ -1188,6 +1188,30 @@ _G.BBB_OnAddonCompartmentClick = function()
     end)
 end
 
+-- The compartment row's hover, named by `## AddonCompartmentFuncOnEnter/OnLeave` in every
+-- TOC: the addon's name and what a click does, in the minimap button's own words. Called
+-- as (addonName, row); pcall'd like the click.
+_G.BBB_OnAddonCompartmentEnter = function(_, row)
+    pcall(function()
+        local tip = rawget(_G, "GameTooltip")
+        if type(tip) ~= "table" then return end
+        tip:SetOwner(row or rawget(_G, "UIParent"), "ANCHOR_LEFT")
+        tip:AddLine("BootyBayBroker")
+        local hint = BBB.LocaleLabel
+            and BBB.LocaleLabel("UI_LAUNCHER_HINT_OPEN", "Left-click: open or close the window")
+            or "Left-click: open or close the window"
+        tip:AddLine(hint, 1, 1, 1)
+        tip:Show()
+    end)
+end
+
+_G.BBB_OnAddonCompartmentLeave = function()
+    pcall(function()
+        local tip = rawget(_G, "GameTooltip")
+        if type(tip) == "table" then tip:Hide() end
+    end)
+end
+
 -- ── Workflow constants ──────────────────────────────────────────────────────
 -- Plan-family facts every flavor needs, kept in the one file every TOC loads first.
 

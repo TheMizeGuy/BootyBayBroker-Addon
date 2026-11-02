@@ -94,8 +94,10 @@ local KIND_TEXT = {
     sale_invoice_observed = function()
         return label("UI_LEDGER_KIND_SALE", "Sold")
     end,
+    -- The guided buy and the buyer invoice are one trade's two routes (the buying lane
+    -- claims the invoice it booked, AHBuyClaimsInvoice), so they read with one word.
     purchase_observed = function()
-        return label("UI_LEDGER_KIND_PURCHASE", "Bought")
+        return label("UI_LEDGER_KIND_SALE_BUYER", "Bought")
     end,
     post_observed = function()
         return label("UI_LEDGER_KIND_POST", "Posted")
@@ -120,7 +122,7 @@ local KIND_TEXT = {
 -- A BUYER invoice is the same kind as a seller's and the opposite money flow, so
 -- the two read differently on screen.
 function TEXT.buyerKindText()
-    return label("UI_LEDGER_KIND_SALE_BUYER", "Bought at auction")
+    return label("UI_LEDGER_KIND_SALE_BUYER", "Bought")
 end
 
 -- The two kinds whose Gross is a LISTING's asking total rather than money that
@@ -154,6 +156,13 @@ local SUB_TEXT = {
     end,
 }
 
+-- The Fees tile's sub-line while deposits came back in the range: the tile is the Fee
+-- column less them, and says so. %s is the count's own words, then the money, last, so
+-- a tile too narrow for the line folds before the amount.
+function TEXT.feesBackText(countText, money)
+    return BBB.FormatLabel("UI_LEDGER_SUB_FEES_BACK", "%s · returned %s", countText, money)
+end
+
 function TEXT.notRecordedText() return label("UI_LEDGER_NOT_RECORDED", "Not recorded yet") end
 
 -- The five columns the shared catalog does not publish (Date and Type map onto its
@@ -182,6 +191,12 @@ function TEXT.grossTipText()
         .. " the row's hover.")
 end
 
+-- The Net head's hover while the width has dropped the Gross column.
+function TEXT.grossHiddenText()
+    return label("UI_LEDGER_NET_TIP_GROSS_HIDDEN",
+        "The Gross column does not fit at this width; each row's hover shows its Gross.")
+end
+
 -- A row's own lines on its hover (the provider's `hoverLines`): what the auction house
 -- took from a sale, what a post put down, and the deposit a sale or a cancel brought
 -- back, none of which has a column of its own.
@@ -192,6 +207,11 @@ function TEXT.hoverDepositBackText()
 end
 function TEXT.hoverListedText() return label("UI_LEDGER_HOVER_LISTED", "Listed at") end
 
+-- Every row's hover is titled the same way: its kind, then its date.
+function TEXT.hoverHeadText(kind, when)
+    return BBB.FormatLabel("UI_LEDGER_HOVER_HEAD", "%s · %s", kind, when)
+end
+
 -- THE COLUMNS. MONEY columns state no width, so they take UI.MoneyColumnWidth() (the
 -- measured worst case). DATE, TYPE, QTY and CHARACTER are re-measured by
 -- `measureColumns` from the widest string each holds (the numbers here are the fallback;
@@ -201,6 +221,8 @@ function TEXT.hoverListedText() return label("UI_LEDGER_HOVER_LISTED", "Listed a
 -- then the unit price, the fee and the gross, and the type last; date, item, quantity and
 -- net never drop. The unit price goes before the fee: with Gross, Fee and Net on screen a
 -- row reads as its own sum, and the unit price is what quantity and gross already state.
+-- A compact section cuts the type to its widest first word before Gross drops
+-- (`fitKindColumn`); the whole word is the row's hover head.
 local COLUMNS = {
     { key = "when", titleId = "WHEN", width = 96, cell = "text", priority = 1 },
     { key = "kind", titleId = "KIND", width = 80, cell = "text", priority = 2 },
@@ -290,7 +312,7 @@ local ITEM_FIELD_TEXT = {
     grossOut = function() return label("UI_LEDGER_ITEM_GROSS_OUT", "Purchases") end,
     net = function() return label("UI_LEDGER_ITEM_NET", "Net") end,
     average = function()
-        return label("UI_LEDGER_ITEM_AVERAGE", "Your own average sale price")
+        return label("UI_LEDGER_ITEM_AVERAGE", "Your average auction sale price")
     end,
 }
 
@@ -302,6 +324,11 @@ end
 
 function TEXT.noSalesText()
     return label("UI_LEDGER_ITEM_NO_SALES", "No sales in this range")
+end
+
+-- An item a vendor bought in the range and nobody at auction: no auction average.
+function TEXT.vendorOnlyText()
+    return label("UI_LEDGER_ITEM_VENDOR_ONLY", "Sold to vendors only")
 end
 
 function TEXT.charOverflowText(count)
@@ -359,13 +386,13 @@ end
 -- it), and there is no lane to turn on. Shared with `/bbb ledger` (Core.lua).
 function TEXT.localKeptText(rows, capacity, days)
     if rows == 1 then
-        return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_ONE",
-            "%d row of %d kept on this computer; a row is dropped after %d days, never to"
-            .. " make room.", rows, capacity, days)
+        return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_ONE",
+            "%d row of %d kept on this computer. Rows older than %d days are removed; a"
+            .. " full ledger never removes rows to make room.", rows, capacity, days)
     end
-    return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_KEPT_MANY",
-        "%d rows of %d kept on this computer; a row is dropped after %d days, never to"
-        .. " make room.", rows, capacity, days)
+    return BBB.FormatLabel("UI_LEDGER_FOOTER_LOCAL_RETAINED_MANY",
+        "%d rows of %d kept on this computer. Rows older than %d days are removed; a"
+        .. " full ledger never removes rows to make room.", rows, capacity, days)
 end
 
 function TEXT.localFullText(count)
@@ -400,7 +427,7 @@ end
 
 -- The full local store's one action (Ledger.lua `BBB:LedgerLocalClear`), on the
 -- Vendor history's clear press: it forgets the rows older than the range on screen and
--- keeps the ones listed, or every row under "Everything kept", and its caption names
+-- keeps the ones listed, or every row under "All", and its caption names
 -- that scope and the count.
 function TEXT.clearOlderOneText()
     return label("UI_LEDGER_LOCAL_CLEAR_OLDER_ONE", "Clear 1 older row")
@@ -415,7 +442,11 @@ function TEXT.clearAllText(count)
     return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_ALL", "Clear all %d rows", count)
 end
 function TEXT.clearAgainText(count)
-    return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_AGAIN", "Press again to clear %d", count)
+    if count == 1 then
+        return label("UI_LEDGER_LOCAL_CLEAR_AGAIN_ONE", "Press again to clear 1 row")
+    end
+    return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_AGAIN_MANY", "Press again to clear %d rows",
+        count)
 end
 function TEXT.clearNoneOlderText()
     return label("UI_LEDGER_LOCAL_CLEAR_NONE_OLDER", "No older rows")
@@ -428,7 +459,7 @@ end
 function TEXT.clearTipText()
     return label("UI_LEDGER_LOCAL_CLEAR_TIP",
         "Clears the rows older than the range chosen above and keeps the ones listed."
-        .. " With Everything kept chosen, it clears them all.")
+        .. " With All chosen, it clears them all.")
 end
 
 -- The three capability faults spec 06 §9.11 names, each with its own sentence, in
@@ -496,7 +527,8 @@ end
 
 function TEXT.emptyNextText()
     return label("UI_LEDGER_EMPTY_NEXT",
-        "Sales, purchases and posts appear here as the game reports them.")
+        "A sale is booked when you open your mailbox; a purchase, post or cancel when you"
+        .. " make it with BootyBayBroker.")
 end
 
 -- ── Where the money arithmetic lives ────────────────────────────────────────
@@ -936,6 +968,18 @@ local function makeProvider()
         return self.rows[tonumber(ordinal) or 0]
     end
 
+    -- The title every row's hover leads with (UI/List.lua `hoverHead`): the kind and
+    -- the date, whole even where their columns cut them.
+    provider.hoverHeadKeys = { kind = true, when = true }
+
+    function provider:hoverHead(id)
+        local record = self.rows[id]
+        if record == nil then return nil end
+        local kind, when = record.kindText, record.whenText
+        if kind ~= nil and when ~= nil then return TEXT.hoverHeadText(kind, when) end
+        return kind or when
+    end
+
     -- THE ROW'S OWN LINES ON ITS HOVER (UI/List.lua `hoverLines`): what no column holds,
     -- or a column the width dropped held (a sale's cut and returned deposit, a post's
     -- deposit, a cancel's refund and fee), closed by the row's Net so the lines add up.
@@ -1150,46 +1194,48 @@ local function widestDigits(probe, sample)
     return widest
 end
 
--- The widest date the column can show: each month's short date (`UI.ShortDate`) with its
--- digits zeroed and the clock after it. The instants are 2025-01-01 12:00 UTC and eleven
--- 31-day steps on, one per month in any time zone.
-local MONTH_SAMPLE_BASE = 1735732800
+-- The widest date the column can show, through the kit's own stamp (`UI.WidestStamp`:
+-- every month, a two-digit day, the player's clock, each digit).
+local function clockForm()
+    if type(UI.ClockMilitary) ~= "function" then return nil end
+    local ok, military = pcall(UI.ClockMilitary)
+    if not ok then return nil end
+    return military
+end
+
 local function widestDate(probe)
     local widest = 0
-    for m = 1, 12 do
-        local ok, date = false, nil
-        if type(UI.ShortDate) == "function" then
-            ok, date = pcall(UI.ShortDate, MONTH_SAMPLE_BASE + (m - 1) * 31 * DAY)
-        end
-        if ok and type(date) == "string" then
-            local w = widestDigits(probe, (date:gsub("%d", "0")) .. CLOCK_SAMPLE)
-            if w > widest then widest = w end
-        end
+    if type(UI.WidestStamp) == "function" then
+        local ok, width = pcall(UI.WidestStamp, function(text) return measure(probe, text) end)
+        if ok and type(width) == "number" then widest = width end
     end
     if widest == 0 then widest = widestDigits(probe, "Sep 00" .. CLOCK_SAMPLE) end
     return widest
 end
 
 -- The widest kind word among `kinds` (a set of words the range holds), or among
--- every word the store can carry when no set is given.
+-- every word the store can carry when no set is given; and the widest FIRST word of
+-- them, the narrowest the column is cut to.
 local function widestKind(probe, kinds)
-    local widest = 0
-    if kinds ~= nil then
-        for word in pairs(kinds) do
-            local w = measure(probe, word)
-            if w > widest then widest = w end
-        end
-        return widest
+    local widest, first = 0, 0
+    local function take(text)
+        if type(text) ~= "string" then return end
+        local w = measure(probe, text)
+        if w > widest then widest = w end
+        local lead = text:match("^(%S+)%s")
+        w = lead ~= nil and measure(probe, lead) or w
+        if w > first then first = w end
     end
-    widest = measure(probe, TEXT.buyerKindText())
+    if kinds ~= nil then
+        for word in pairs(kinds) do take(word) end
+        return widest, first
+    end
+    take(TEXT.buyerKindText())
     for _, resolver in pairs(KIND_TEXT) do
         local ok, text = pcall(resolver)
-        if ok then
-            local w = measure(probe, text)
-            if w > widest then widest = w end
-        end
+        if ok then take(text) end
     end
-    return widest
+    return widest, first
 end
 
 local function headText(column)
@@ -1221,11 +1267,11 @@ local function measureColumns(kinds)
     for i = 1, #COLUMNS do
         local column = COLUMNS[i]
         if column.cell ~= "money" then
-            local content
+            local content, firstWord
             if column.key == "when" then
                 content = widestDate(body)
             elseif column.key == "kind" then
-                content = widestKind(body, kinds)
+                content, firstWord = widestKind(body, kinds)
             elseif column.key == "qty" then
                 content = widestDigits(num, QTY_SAMPLE)
             elseif column.key == "who" then
@@ -1235,6 +1281,10 @@ local function measureColumns(kinds)
             end
             local head = measure(body, headText(column)) + HEAD_ARROW_ROOM
             local width = math.ceil(math.max(head, content + COLUMN_PAD))
+            if firstWord ~= nil then
+                local floor = math.ceil(math.max(head, firstWord + COLUMN_PAD))
+                view.kindColumn, view.kindFloor = column, floor < width and floor or nil
+            end
             if column.flex then
                 if column.min ~= width then
                     column.min, column.width = width, width
@@ -1247,6 +1297,7 @@ local function measureColumns(kinds)
         end
     end
     view.measuredKinds = kinds
+    view.measuredClock = clockForm()
     -- Cleared AND hidden again: the sanitized route shows a region it writes, and a
     -- probe is never something the player sees.
     clear(body)
@@ -1318,6 +1369,7 @@ local function paintSummary()
             local unrecorded = not view.unreadable
                 and ((key == "net" and not anySeen) or (key ~= "net" and not seen[key]))
             cell.unrecorded = unrecorded
+            cell.backCount, cell.backMoney = nil, nil
             if unrecorded then
                 put(cell.value, "SetResolver", TEXT.unrecordedText)
                 -- The store holds rows and none of this class: the tile says so, and
@@ -1337,7 +1389,14 @@ local function paintSummary()
                     writeMoney(cell.value, copper, size, key == "net")
                 end
                 local sub = SUB_TEXT[key]
-                if sub ~= nil then
+                local back = key == "fees" and tonumber(figures.depositsBack) or nil
+                local backText = back ~= nil and back > 0 and moneyString(back, nil) or nil
+                if sub ~= nil and backText ~= nil then
+                    -- Our own count and our own coin text: the trusted write, folded
+                    -- at the tile's width by the layout (`fitFeesBack`).
+                    cell.backCount, cell.backMoney = sub(counts[key] or 0), backText
+                    writeText(cell.sub, TEXT.feesBackText(cell.backCount, backText))
+                elseif sub ~= nil then
                     put(cell.sub, "SetUntrusted", sub(counts[key] or 0))
                 else
                     clear(cell.sub)
@@ -1393,10 +1452,11 @@ local function paintItemPanel()
             if key == "moved" then
                 put(row.value, "SetUntrusted", TEXT.movedText(figures.inQty, figures.outQty))
             elseif key == "average" and type(figures.average) ~= "number" then
-                -- No sale in the range: said in words, in the panel's prose face and
-                -- the low register, never a blank and never in the number face.
+                -- No auction sale in the range: said in words, in the panel's prose
+                -- face and the low register, never a blank and never in the number face.
                 clear(row.value)
-                put(panel.noSales, "SetResolver", TEXT.noSalesText)
+                put(panel.noSales, "SetResolver",
+                    figures.vendorSold and TEXT.vendorOnlyText or TEXT.noSalesText)
             else
                 local copper = figures[key]
                 if type(copper) == "number" then
@@ -1764,17 +1824,73 @@ local FILTER_CHIP_MIN = 72
 -- section is: the default well less the scrollbar band the stack takes while it
 -- scrolls, the narrower of the two widths it can have.
 local FALLBACK_WIDTH = 676
--- The list's floor: its head and five rows, and never less than its own empty view
--- needs to say which emptiness it is (UI.StateView: a title row, two sentences and,
--- for a search or a range that holds nothing, the press that answers it — 116 units
--- with its insets at the shipped face, in a list whose head row the view replaces).
+-- The list's floor: its head and five rows, or the rows the range holds where it holds
+-- fewer (a floor of empty rows would push the footer out of a short window), and never
+-- less than its own empty view needs to say which emptiness it is while it shows no row
+-- (UI.StateView: a title row, two sentences and, for a search or a range that holds
+-- nothing, the press that answers it — 116 units with its insets at the shipped face, in
+-- a list whose head row the view replaces).
 local LIST_FLOOR_ROWS = 5
 local LIST_FLOOR_BODY = 96
 
 local function listFloor()
-    local rows = themeRow(nil, 20) * LIST_FLOOR_ROWS
-    if rows < LIST_FLOOR_BODY then rows = LIST_FLOOR_BODY end
+    local rowH = themeRow(nil, 20)
+    local held = view.rangeRows ~= nil and #view.rangeRows or 0
+    local shown = view.provider ~= nil and view.provider:count() or 0
+    local rows
+    if shown > 0 and held < LIST_FLOOR_ROWS then
+        rows = rowH * held
+    else
+        rows = rowH * LIST_FLOOR_ROWS
+        if rows < LIST_FLOOR_BODY then rows = LIST_FLOOR_BODY end
+    end
     return themeRow("header", 22) + rows
+end
+
+-- A compact section cuts the Type column to its widest first word before a money column
+-- drops for it; a wider one keeps every word whole. Answers whether the floor moved,
+-- the cue to hand the list its provider again.
+local function fitKindColumn(width)
+    local column = view.kindColumn
+    if column == nil then return false end
+    local floor = nil
+    if width ~= nil and width < COMPACT_BELOW then floor = view.kindFloor end
+    if column.minWidth == floor then return false end
+    column.minWidth = floor
+    return true
+end
+
+-- The heads' hovers, attached once the first provider has built the heads (the set never
+-- changes, so neither do the pooled buttons): the Gross head says why a listing's Gross
+-- reads low (rule 2), and the Net head, while the width has no room for Gross, that each
+-- row's hover carries it.
+local function attachHeadTips(list)
+    if view.headTips or type(list.HeaderAt) ~= "function"
+        or type(UI.AttachTooltip) ~= "function" then
+        return
+    end
+    local gross, net = list:HeaderAt("gross"), list:HeaderAt("net")
+    if gross == nil or net == nil then return end
+    view.headTips = true
+    pcall(UI.AttachTooltip, gross, { captionFn = TEXT.colGrossText, bodyFn = TEXT.grossTipText })
+    pcall(UI.AttachTooltip, net, { captionFn = TEXT.colNetText, reasonOnly = true,
+        reasonFn = function()
+            local ok, shown = call(list, "ColumnShown", "gross")
+            if ok and shown == false then return TEXT.grossHiddenText() end
+            return nil
+        end })
+end
+
+-- The list handed its provider again (the columns' geometry moved), with the provider's
+-- search hook stood down: the list re-applies the search to a provider it is handed.
+local function handProvider()
+    if view.list == nil or view.provider == nil then return true, nil end
+    local was = view.refreshing
+    view.refreshing = true
+    local ok, err = pcall(view.list.SetProvider, view.list, view.provider)
+    view.refreshing = was
+    if ok then attachHeadTips(view.list) end
+    return ok, err
 end
 
 local function scrollbarWidth()
@@ -1856,6 +1972,16 @@ end
 -- rows of tiles.
 local TILE_PAD = 8
 
+-- The Fees tile's deposits line, on one line where the tile holds it and folded BEFORE
+-- its amount where it does not: a fold the client chose could fall between the coins.
+local function fitFeesBack(cell, inner)
+    if cell.backMoney == nil then return end
+    writeText(cell.sub, TEXT.feesBackText(cell.backCount, cell.backMoney))
+    if textWidth(cell.sub) > inner then
+        writeText(cell.sub, TEXT.feesBackText(cell.backCount, "\n" .. cell.backMoney))
+    end
+end
+
 -- One tile at `w`, its figure under a caption row `captionH` tall: every tile in a
 -- row shares that row's tallest caption, so the figures stand on one line even where
 -- a translation folds one caption to two.
@@ -1873,6 +1999,7 @@ local function layoutTile(cell, x, y, w, captionH)
     local figureH = (faceSize(view.tileFace or "numLarge") or 18) + 2
     yy = yy + textHeight(cell.value, figureH) + themeSpace("xs", 2)
     setWidth(cell.sub, inner)
+    fitFeesBack(cell, inner)
     place(cell.sub, "TOPLEFT", tile, pad, yy)
     return yy, inner
 end
@@ -2076,24 +2203,35 @@ local function layoutItemPanel(panel, width)
         if noteW > half then noteW = half end
         if noteW < valueW then noteW = valueW end
     end
+    -- ONE BLOCK of two columns from the panel's left edge, as a tile reads: the field
+    -- names as wide as the widest of them, the figures right after, so a wide panel
+    -- never leaves a figure half its width from the words it answers.
+    local gap = themeSpace("md", 8)
+    local figureW = noteW > valueW and noteW or valueW
+    local labelW = 0
+    for i = 1, #panel.rows do
+        local w = math.ceil(textWidth(panel.rows[i].name))
+        if w > labelW then labelW = w end
+    end
+    if labelW > inner - figureW - gap then labelW = inner - figureW - gap end
+    local valueRight = width - (pad + labelW + gap + figureW)
     for i = 1, #panel.rows do
         local row = panel.rows[i]
         local noted = noteW > 0 and ITEM_FIELD_ORDER[i] == "average"
-        local w = noted and noteW or valueW
-        setWidth(row.name, inner - w - themeSpace("sm", 4))
+        setWidth(row.name, labelW)
         setWidth(row.value, valueW)
         local h = textHeight(row.name, 0)
         local valueH = textHeight(row.value, 0)
         if noted then
-            setWidth(note, w)
+            setWidth(note, noteW)
             valueH = textHeight(note, 0)
         end
         if valueH > h then h = valueH end
         if h > 0 then
             if h < rowH then h = rowH end
             place(row.name, "TOPLEFT", panel, pad, y)
-            place(row.value, "TOPRIGHT", panel, -pad, y)
-            if noted then place(note, "TOPRIGHT", panel, -pad, y) end
+            place(row.value, "TOPRIGHT", panel, -valueRight, y)
+            if noted then place(note, "TOPRIGHT", panel, -valueRight, y) end
             y = y + h
         end
     end
@@ -2148,6 +2286,20 @@ local function layoutBreakdown(width)
     local w = width or FALLBACK_WIDTH
     local gap = themeSpace("md", 8)
     local item, who = view.itemPanel, view.charPanel
+    -- The store is this character's own, so the per-character panel only ever has
+    -- something to add where rotation leftovers name a second character: with one
+    -- name it repeats the Net tile, and the item's panel takes the whole width.
+    local characters = view.totals and view.totals.characters or nil
+    if type(characters) ~= "table" or #characters <= 1 then
+        call(who, "Hide")
+        setWidth(item, w)
+        local itemH = layoutItemPanel(item, w)
+        setHeight(item, itemH)
+        place(item, "TOPLEFT", frame, 0, 0)
+        frame._height = itemH
+        return "single"
+    end
+    call(who, "Show")
     if w >= COMPACT_BELOW then
         local whoW = math.floor((w - gap) * 0.4)
         if whoW < CHARACTER_PANEL_MIN then whoW = CHARACTER_PANEL_MIN end
@@ -2224,10 +2376,12 @@ end
 
 -- A search that empties the list, or brings a row back to it, moves the line under
 -- the list (paintHint) and with it the room the list has. Only that edge: a search
--- that narrows forty rows to four changes nothing here. A refresh paints the line
--- itself, so it is left alone while one runs.
+-- that narrows forty rows to four changes nothing here, but the drilled meta counts
+-- the rows the list shows, so it follows every search. A refresh paints both itself,
+-- so they are left alone while one runs.
 view.onSearched = function()
     if view.refreshing or view.hint == nil or view.provider == nil then return end
+    if drilledItem() ~= nil then paintMeta() end
     if view.hintRows == (view.provider:count() > 0) then return end
     paintHint()
     scheduleLayout()
@@ -2258,6 +2412,7 @@ layoutSection = function()
         if bandInHand() == band then break end
     end
     view.layingOut = nil
+    if fitKindColumn(width) then handProvider() end
 
     -- THE LIST TAKES ITS SLOT'S SIZE NOW, rather than on the turn its own size
     -- script gets to: a paint that reads its rows straight after this pass sees
@@ -2342,11 +2497,14 @@ function BBB:RefreshLedgerView()
     end
     view.rangeRows = ranged
 
-    -- The Type column follows the kinds the range holds.
+    -- The Type column follows the kinds the range holds, and the Date column the clock
+    -- the player switched to since it was measured.
     local kinds = kindsOf(ranged)
     local remeasured = false
     if kinds ~= nil and not sameKinds(kinds, view.measuredKinds) then
         remeasured = measureColumns(kinds)
+    elseif clockForm() ~= view.measuredClock then
+        remeasured = measureColumns(view.measuredKinds)
     end
 
     if view.provider ~= nil then
@@ -2355,10 +2513,8 @@ function BBB:RefreshLedgerView()
         view.refreshing = true
         view.provider:Fill(ranged)
         reconcileSelection()
-        local ok, err = true, nil
-        if view.list ~= nil then
-            ok, err = pcall(view.list.SetProvider, view.list, view.provider)
-        end
+        fitKindColumn(contentWidth())
+        local ok, err = handProvider()
         view.refreshing = nil
         if not ok then error(err, 0) end
     end
@@ -2513,9 +2669,12 @@ local function buildTile(band, key, index)
         point = { "TOPLEFT", tile, "TOPLEFT", TILE_PAD, -TILE_PAD },
     })
     cell.sub = UI.Label(tile, {
-        font = "small", color = "text.low", wrap = true, maxLines = 2, width = 120,
+        font = "small", color = "text.low", wrap = true, maxLines = 3, width = 120,
         point = { "TOPLEFT", tile, "TOPLEFT", TILE_PAD, -TILE_PAD },
     })
+    -- A folded sub-line keeps a hairline between its lines: the prose face's old-style
+    -- figures descend into the line under them.
+    call(cell.sub, "SetSpacing", themeSpace("xs", 2))
     -- HANDLES on the tile, so the frame walk names each region ("tile2.value").
     tile.name, tile.value, tile.sub = cell.name, cell.value, cell.sub
     -- The hover: the class's own sentence while no row has ever carried it (rule 3),
@@ -2755,7 +2914,7 @@ local function emptyModel()
     local errorTitle = failed and failed.titleResolver or nil
     -- The two presses, built once. Clearing the search empties the box the player
     -- typed in as well as the filter, the way the list's own press does; the range
-    -- press is the "Everything kept" chip's own write, from the player's click.
+    -- press is the "All" chip's own write, from the player's click.
     local clearSearch = {
         captionResolver = UI.ListClearSearchCaption,
         onClick = function()
@@ -2978,15 +3137,6 @@ local function buildSection(container, win)
         header._ledgerSearchWidth = SEARCH_WIDTH
         header:Mount("search", search, SEARCH_WIDTH)
     end
-    -- The Gross head says why a listing's Gross reads low (rule 2).
-    if list ~= nil and type(list.HeaderAt) == "function"
-        and type(UI.AttachTooltip) == "function" then
-        local gross = list:HeaderAt("gross")
-        if gross ~= nil then
-            pcall(UI.AttachTooltip, gross, { captionFn = TEXT.colGrossText, bodyFn = TEXT.grossTipText })
-        end
-    end
-
     container.hint = UI.TextBlock(host, {
         font = "small", color = "text.mid", maxLines = 2,
         point = { "TOPLEFT", host, "TOPLEFT", 0, 0 },

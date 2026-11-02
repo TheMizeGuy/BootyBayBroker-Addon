@@ -255,6 +255,11 @@ function TEXT.houseClosedTitle()
     return label("AUC_TITLE_CLOSED", "Auction house closed")
 end
 
+-- The bar's title over a task this auction house refuses outright (a neutral house).
+function TEXT.notAtThisHouse()
+    return label("SHOP_TITLE_NOT_HERE", "Not at this house")
+end
+
 -- "Load page N", the press a wrong-page stop offers (spec 2026-09-22 section 2.4).
 -- One-based, the page the player can see; the lane counts from zero.
 function TEXT.loadPage(page)
@@ -305,9 +310,12 @@ function TEXT.allLists() return label("SHOP_PICK_ALL_LISTS", "All lists") end
 function TEXT.syncedLists() return label("SHOP_PICK_SYNCED", "Synced lists") end
 
 -- The picker's own row for one of the player's lists: its name and how many items
--- are on it.
+-- are on it, said as items so the count is not read as a number of lists.
 function TEXT.pickEntry(name, count)
-    return BBB.FormatLabel("SHOP_PICK_ENTRY", "%s (%d)", name, count)
+    if count == 1 then
+        return BBB.FormatLabel("SHOP_PICK_ENTRY_ONE", "%s (%d item)", name, count)
+    end
+    return BBB.FormatLabel("SHOP_PICK_ENTRY", "%s (%d items)", name, count)
 end
 
 function TEXT.defaultListName() return label("SHOP_LIST_DEFAULT_NAME", "Shopping list") end
@@ -454,13 +462,60 @@ TEXT.idle = {
     partial = function()
         return label("SHOP_BUY_PARTIAL", "Only part of the listings was checked.")
     end,
+    -- The whole-purchase ceiling ruled every stack out: the pane's own sentence says it
+    -- with the figure, which the cap line above also shows.
+    overCeiling = function()
+        return label("SHOP_BUY_OVER_CEILING",
+            "No listing fits your max total for the whole purchase.")
+    end,
+    overCeilingSample = function()
+        return label("SHOP_BUY_OVER_CEILING_SAMPLE",
+            "No listing checked so far fits your max total for the whole purchase.")
+    end,
 }
+
+-- Read for the locale scanner: the guided row's try press, greyed after the game
+-- refused the addon's Buy next this visit (own.TRY_REFUSED is the same pair).
+function TEXT.tryRefused()
+    return label("SHOP_TRY_REFUSED", "The game refused Buy next on this visit; buy in the"
+        .. " auction house's own window.")
+end
+
+-- A risen quote held at Complete purchase, beside the difference row that names both
+-- figures: what the press does with it.
+function TEXT.quoteMoved()
+    return label("SHOP_QUOTE_MOVED", "the auction house's price moved; nothing is bought"
+        .. " until you press Complete purchase.")
+end
+
+-- The bar's sentence while the lane observes a purchase it sent: the game's bound.
+function TEXT.buyPending(seconds)
+    return BBB.FormatLabel("SHOP_BUY_PENDING", "the game has up to %d seconds to confirm"
+        .. " the purchase; nothing else will be pressed.", seconds)
+end
+
+-- The bar's Done sentence after a confirmed purchase: how many of what, for how much,
+-- the lane's own figures for the attempt it confirmed.
+function TEXT.bought(count, itemName, total)
+    return BBB.FormatLabel("SHOP_BOUGHT", "bought %d %s for %s", count, itemName,
+        moneyText(total) or "")
+end
 
 -- Shared with AHBuy.lua's refusal for the same line (see TEXT.noCapYet).
 function TEXT.lineDone()
     return label("SHOP_BUY_LINE_DONE",
         "Everything on this line is bought. Raise the"
         .. " quantity or press Reset bought.")
+end
+
+-- Buying switched off for this addon release, on the pane and on every greyed press.
+-- "The auction house's own window", not a tab's name: the legacy house calls it Browse,
+-- the modern one Buy.
+TEXT.releaseOffFallback = "Buying from lists is paused for now; buy in the auction house's"
+    .. " own window meanwhile."
+function TEXT.releaseOff()
+    return label("SHOP_RELEASE_OFF", "Buying from lists is paused for now; buy in the auction"
+        .. " house's own window meanwhile.")
 end
 
 -- The list's own empty view, in the two shapes an empty list can take.
@@ -537,10 +592,10 @@ COLS.timeLeft = {
 -- ── The list's status words ─────────────────────────────────────────────────
 --
 -- The run's closed set (section 9.6a) and the row states around it, each a chip-length
--- word (the column is measured from the longest). `not_searched` reuses the shipped
--- "waiting" key.
+-- word (the column is measured from the longest). `not_searched` and the `waiting`
+-- fallback share one key, which says "Not searched".
 COLS.status = {
-    not_searched = function() return label("SHOP_STATUS_WAITING", "Waiting") end,
+    not_searched = function() return label("SHOP_STATUS_WAITING", "Not searched") end,
     under_cap = function() return label("SHOP_STATUS_UNDER_CAP", "Under max") end,
     none_at_cap = function() return label("SHOP_STATUS_NONE_AT_CAP", "None at max") end,
     own_only = function() return label("SHOP_STATUS_OWN_ONLY", "Yours only") end,
@@ -549,20 +604,21 @@ COLS.status = {
     needs_cap = function() return label("SHOP_STATUS_NO_CAP", "No max price") end,
     -- The row states a run does not write: the selected row's own, a skip, and a line
     -- bought in full.
-    waiting = function() return label("SHOP_STATUS_WAITING", "Waiting") end,
+    waiting = function() return label("SHOP_STATUS_WAITING", "Not searched") end,
     searched = function() return label("SHOP_STATUS_SEARCHED", "Searched") end,
     unconfirmed = function() return label("SHOP_STATUS_UNCONFIRMED", "Not confirmed") end,
     skipped = function() return label("SHOP_STATUS_SKIPPED", "Skipped") end,
     bought = function() return label("SHOP_STATUS_BOUGHT", "Bought") end,
+    -- Buying switched off for this addon release: nothing is wrong with the row.
+    paused = function() return label("SHOP_STATUS_PAUSED", "Paused") end,
 }
 
 -- Each word as the badge draws it: its tone (glyph and hue beside the word) and its key,
--- so a row that changes word re-resolves at once. A row nobody searched yet waits in the
--- INFO tone, the shared vocabulary's "Waiting" (the muted mark is a hyphen, which reads
--- as a dash between two figures).
+-- so a row that changes word re-resolves at once. A row nobody searched yet is in the
+-- INFO tone (the muted mark is a hyphen, which reads as a dash between two figures).
 COLS.badge = {
-    not_searched = { "info", "SHOP_STATUS_WAITING", "Waiting" },
-    waiting = { "info", "SHOP_STATUS_WAITING", "Waiting" },
+    not_searched = { "info", "SHOP_STATUS_WAITING", "Not searched" },
+    waiting = { "info", "SHOP_STATUS_WAITING", "Not searched" },
     under_cap = { "ok", "SHOP_STATUS_UNDER_CAP", "Under max" },
     none_at_cap = { "muted", "SHOP_STATUS_NONE_AT_CAP", "None at max" },
     own_only = { "muted", "SHOP_STATUS_OWN_ONLY", "Yours only" },
@@ -573,18 +629,26 @@ COLS.badge = {
     unconfirmed = { "warn", "SHOP_STATUS_UNCONFIRMED", "Not confirmed" },
     skipped = { "muted", "SHOP_STATUS_SKIPPED", "Skipped" },
     bought = { "ok", "SHOP_STATUS_BOUGHT", "Bought" },
+    paused = { "muted", "SHOP_STATUS_PAUSED", "Paused" },
 }
 
--- The longest status word in the player's language, which the List measures the
--- column from (its `sample`). Longest by characters: the List measures it in the
--- badge's face and holds it inside the column's floor and ceiling, so a word a few
--- units wider than another of the same length still fits.
-function COLS.widestStatus()
-    local widest, length = "", 0
+-- The widest status word in the player's language, which the List measures the column
+-- from (its `sample`): by the column's own measure where the List hands one (two words
+-- of one length can differ by a few units, and table order must not pick between
+-- them), else by characters.
+function COLS.widestStatus(measure)
+    local widest, best = "", -1
     for _, word in pairs(COLS.status) do
         local text = word()
-        local n = type(text) == "string" and #text:gsub("[\128-\191]", "") or 0
-        if n > length then widest, length = text, n end
+        if type(text) == "string" then
+            local size
+            if type(measure) == "function" then
+                local ok, width = pcall(measure, text)
+                size = ok and tonumber(width) or nil
+            end
+            if size == nil then size = #text:gsub("[\128-\191]", "") end
+            if size > best or (size == best and text < widest) then widest, best = text, size end
+        end
     end
     return widest
 end
@@ -677,7 +741,7 @@ function TEXT.quoteServer(quantity, total, seconds)
             quantity, money)
     end
     return BBB.FormatLabel("SHOP_QUOTE_SERVER",
-        "%d units · the auction house quoted %s · %ds left", quantity, money, seconds)
+        "%d units · the auction house quoted %s · %d s left", quantity, money, seconds)
 end
 
 function TEXT.quoteEstimate(quantity, estimate)
@@ -1189,10 +1253,7 @@ function own.blockText(block)
     if key == "SHOP_BUY_CAP_REFUSED" then return TEXT.capRefusedBlock end
     if key == "SHOP_BUY_CAP_MISSING" then return TEXT.noCapYet end
     if key == "SHOP_BUY_LINE_DONE" then return TEXT.lineDone end
-    -- A shared reason id, raised for the line it is drawn on alone.
-    if key == "RELEASE_OFF" then
-        return function() return UI.OpenOnCapital(UI.ReasonText(key) or "") end
-    end
+    if key == "SHOP_RELEASE_OFF" then return TEXT.releaseOff end
     -- A plan row's block (`own.planBlock`): the lane's own sentence, by its key.
     return function() return label(key, block[2]) end
 end
@@ -2020,7 +2081,9 @@ function own.ceilingOf(action)
     return type(leaf) == "table" and tonumber(leaf.copper) or nil
 end
 
-function BBB:ShoppingSearch()
+-- `runToken` is a list run's own, for the line it hands over as it ends: that search
+-- rides the run's band, so the whole run still asks the crawl to stand aside once.
+function BBB:ShoppingSearch(runToken)
     local uid = selected
     local task = taskByUid(uid)
     if task == nil then return false, "plan_stale" end
@@ -2028,6 +2091,9 @@ function BBB:ShoppingSearch()
     if fields == nil then
         if choke then
             snapshot = { taskUid = uid, refusal = reason or "client_error", cause = cause }
+            -- A house that refuses the task for the whole visit: its row says Blocked,
+            -- as a run's reading of it would.
+            if cause == "neutral_house" then own.recordStatus(uid, false, nil, reason) end
             BBB:ShoppingRefresh()
         end
         return false, reason
@@ -2045,6 +2111,8 @@ function BBB:ShoppingSearch()
         qty = fields.qty,
         commodity = fields.commodity,
         searchTerm = fields.searchTerm,
+        band = type(runToken) == "string" and "P0b" or nil,
+        runToken = type(runToken) == "string" and runToken or nil,
         onDone = function(ok, result, why)
             if searchingUid == uid then searchingUid = nil end
             if ok and type(result) == "table" then
@@ -2131,6 +2199,8 @@ local function recordStatus(uid, ok, result, why)
     }
 end
 
+own.recordStatus = recordStatus
+
 --- The closed status token for a task, or `not_searched`.
 function BBB:ShoppingRunStatus(taskUid)
     local entry = type(taskUid) == "string" and runCache[taskUid] or nil
@@ -2197,11 +2267,50 @@ local function stopRun(reason)
     run.running = false
     run.stopped = reason or "stopped"
     run.retryAfter = nil
+    if run.stopped == "done" then
+        if selected == nil then own.selectFirstHit() else own.rereadSelected() end
+    elseif selected ~= nil and run.readSelected == selected and run.lastIssued ~= selected then
+        -- Stopped after a later line's search went out: the reading addresses a page the
+        -- client may no longer hold, and nothing searches after a Stop, so the pane offers
+        -- Search this item instead of a Buy next that would stop on "Different item".
+        dropSnapshot()
+    end
     if run.stopped == "throttled" then
         local _, _, retryAfter = ask("AHReady", "buy")
         if ask("AHGateWaiting") ~= true then run.retryAfter = tonumber(retryAfter) end
     end
     BBB:ShoppingRefresh()
+    return true
+end
+
+-- A run that read the whole list with nothing selected ends on its first line with
+-- something to buy, searched once more, so Buy next arms over what the house shows now:
+-- the run's own reading of that line is of a page the legacy browse list no longer
+-- holds, and ages through the rest of the run. Only a line of the list on screen, and
+-- never over a selection the player made.
+function own.selectFirstHit()
+    local hit = run and run.firstHit or nil
+    if hit == nil or selected ~= nil then return false end
+    local task = taskByUid(hit.taskUid)
+    if task == nil or task.revision ~= hit.revision then return false end
+    local shown = false
+    for _, row in ipairs(viewRows()) do
+        if row.taskUid == hit.taskUid then shown = true end
+    end
+    if not shown or not BBB:ShoppingSelect(hit.taskUid) then return false end
+    BBB:ShoppingSearch(run.token)
+    return true
+end
+
+-- The same staleness under the player's own selection: the run handed the pane its
+-- reading of the selected line, and every search after that one replaced the page the
+-- reading addresses, so the line is searched once more as the run ends. Not where it
+-- was the run's last search (the page is still its own). The selection never moves.
+function own.rereadSelected()
+    if selected == nil or run.readSelected ~= selected or run.lastRead == selected then
+        return false
+    end
+    BBB:ShoppingSearch(run.token)
     return true
 end
 
@@ -2306,6 +2415,16 @@ local function stepOnce()
             local elapsed = frameNow() - startedAt
             if elapsed > 0 then run.seconds = run.seconds + elapsed end
             recordStatus(uid, ok, result, why)
+            -- The line whose search last replaced the client's page (own.rereadSelected),
+            -- refused or not: a search refused after its query went out (every listing
+            -- the player's own, a timeout) still replaced it.
+            run.lastRead = uid
+            -- The first line the run found something to buy for, so a run that ends with
+            -- nothing selected can hand it over (own.selectFirstHit).
+            if uid ~= selected and run.firstHit == nil and ok and type(result) == "table"
+                and type(result.rows) == "table" and #result.rows > 0 then
+                run.firstHit = { taskUid = uid, revision = task.revision }
+            end
             if uid == selected then
                 -- The run's reading of the selected task is a search of it, and retires
                 -- what the last reading left (`BBB:ShoppingSearch`): the review, its stop
@@ -2315,6 +2434,7 @@ local function stepOnce()
                 if ok and type(result) == "table" then
                     snapshot = { taskUid = uid, result = result,
                         revision = task.revision, at = frameNow(), funds = playerMoney() }
+                    run.readSelected = uid
                 else
                     snapshot = { taskUid = uid, refusal = why or "client_error" }
                 end
@@ -2324,6 +2444,9 @@ local function stepOnce()
             runStep()
         end,
     }
+    -- Taken before the call: the search may complete inside it, and one a Stop cancels
+    -- never reaches the completion above.
+    run.lastIssued = uid
     local started, why = ask("AHSearch", request)
     if started ~= true then
         if why == "throttled" and run ~= nil and run.running == true then
@@ -2519,8 +2642,10 @@ end
 function BBB:ShoppingStockOffset(taskUid)
     local task = taskByUid(taskUid or selected)
     if task == nil then return 0 end
-    local offsets = storeTable("stockOffset")
-    if offsets == nil then return 0 end
+    -- A read: an offset nobody pressed is no table to create.
+    local store = shoppingStore()
+    local offsets = store ~= nil and store.stockOffset or nil
+    if type(offsets) ~= "table" then return 0 end
     return tonumber(rowValue(offsets[markKey(task)], "qty")) or 0
 end
 
@@ -2613,8 +2738,10 @@ end
 function BBB:ShoppingIsSkipped(taskUid)
     local task = taskByUid(taskUid or selected)
     if task == nil then return false end
-    local marks = storeTable("marks")
-    return marks ~= nil and rowValue(marks[markKey(task)], "mark") == "skipped"
+    -- A read, as ShoppingStockOffset's: a mark nobody pressed is no table to create.
+    local store = shoppingStore()
+    local marks = store ~= nil and store.marks or nil
+    return type(marks) == "table" and rowValue(marks[markKey(task)], "mark") == "skipped"
 end
 
 --- The player's "I checked my bags and mail — try again" press: state (d)'s only
@@ -2666,6 +2793,29 @@ function own.attemptElsewhere()
     return nil
 end
 
+-- Is the commodity press standing at Complete purchase over a stop (a quote that
+-- moved)? Then the client holds a purchase the player may decline.
+function own.quoteHeld(detail)
+    local press = type(detail) == "table" and detail.buyCommodity or nil
+    if type(press) ~= "table" or call(press, "Phase") ~= "review" then return false end
+    local stage = call(press, "Stage")
+    return type(stage) == "number" and stage > 1
+end
+
+--- Decline a risen quote held at Complete purchase: the review is abandoned through the
+--- path a new search takes, which hands the client's purchase back. Buys nothing.
+function BBB:ShoppingDeclineQuote()
+    if selected == nil then return false end
+    local held = false
+    for _, view in ipairs(views) do
+        if own.quoteHeld(view.detail) then held = true end
+    end
+    if not held then return false end
+    abandonReviews(selected)
+    BBB:ShoppingRefresh()
+    return true
+end
+
 --- The bar's Skip: NAVIGATION only (nothing bought, no receipt, the task keeps its state:
 --- passing a task is not declining it). Answers the uid now selected, or nil at the end.
 -- The row after the selected one in the list the player is looking at, or nil.
@@ -2710,7 +2860,7 @@ local LIST_COLUMNS = {
     { key = "status", cell = "badge", titleId = "STATUS", dropOrder = 3,
       width = UI.SHOPPING_LIST_STATUS_WIDTH, minWidth = UI.SHOPPING_LIST_STATUS_KEEP,
       maxWidth = UI.SHOPPING_LIST_STATUS_MAX_WIDTH,
-      sample = function() return COLS.widestStatus() end, sortable = false,
+      sample = function(measure) return COLS.widestStatus(measure) end, sortable = false,
       inset = UI.SHOPPING_LIST_STATUS_INSET },
 }
 
@@ -2727,13 +2877,19 @@ local function statusToken(task)
     -- And one with no max price says so before any run, rather than "waiting" like a
     -- line Buy next could arm: nothing is bought for it until the player sets one.
     if isLocal(task) and task.capCopper == nil then return "needs_cap" end
-    if task.taskUid == selected then
-        local state = BBB:ShoppingRenderState()
-        if state == "unconfirmed" then return "unconfirmed" end
+    local state = task.taskUid == selected and BBB:ShoppingRenderState() or nil
+    if state == "unconfirmed" then return "unconfirmed" end
+    -- Buying switched off for this addon release: no row waits on anything it can do,
+    -- and nothing about the row is wrong.
+    if ask("ActionFamilyReleaseOff", "buy") == true then return "paused" end
+    if state ~= nil then
+        -- A synced task the lane will never arm says so rather than waiting on a search
+        -- its greyed press will not run (asked for the selected row alone: one read).
+        if not isLocal(task) and own.planBlock(task, (BBB:ShoppingAction(task.taskUid))) then
+            return "blocked"
+        end
         if state == "active" then return "searched" end
     end
-    -- Buying switched off for this addon release: no row waits on anything it can do.
-    if ask("ActionFamilyReleaseOff", "buy") == true then return "blocked" end
     if BBB:ShoppingIsSkipped(task.taskUid) then return "skipped" end
     local status = BBB:ShoppingRunStatus(task.taskUid)
     if COLS.badge[status] ~= nil then return status end
@@ -3007,7 +3163,9 @@ abandonReviews = function(uid, keep)
         if keep ~= nil and owner == keep then return end
         local stage = call(button, "Stage")
         if type(stage) == "number" and stage > 1 then
-            ask("AHBuyCancelPurchase", "quantity_changed")
+            -- The player moved past it: no reason, which AHBuyQuote's last end reads as
+            -- the player's own cancel (never a quantity that changed).
+            ask("AHBuyCancelPurchase")
         end
         call(button, "Disarm")
     end)
@@ -3037,6 +3195,17 @@ end
 
 local dropBoughtRow
 
+-- A purchase used up what the last search read for the task (its reading is dropped or
+-- one row shorter), so the run's word for it and a finished run's "every item has been
+-- searched" no longer describe the list.
+function own.forgetRunReading(uid)
+    if runCache[uid] ~= nil then
+        runCache[uid] = nil
+        runCacheCount = runCacheCount - 1
+    end
+    if run ~= nil and run.running ~= true then run = nil end
+end
+
 local function observeLane()
     local held = watch
     if held == nil then return false end
@@ -3052,8 +3221,10 @@ local function observeLane()
         -- or the house's own reason it did not complete. Recorded BEFORE the settle,
         -- which is what paints it.
         if outcome.outcome == "confirmed" then
-            notice = { taskUid = held.taskUid, kind = "confirmed" }
+            notice = { taskUid = held.taskUid, kind = "confirmed",
+                count = tonumber(outcome.count), total = tonumber(outcome.totalCopper) }
             dropBoughtRow(held.taskUid, held.row)
+            own.forgetRunReading(held.taskUid)
             call(button, "Settle", "confirmed")
         elseif outcome.outcome == "failed" then
             notice = { taskUid = held.taskUid, kind = "failure", code = outcome.failure }
@@ -3287,6 +3458,7 @@ mountBuyConfirm = function(view)
         -- and a button built without it refuses to build at all there. The sentence
         -- is the CATALOG's generic instruction rather than a key of this file's own.
         guided = { instructionId = "GENERIC" },
+        tryRefused = own.TRY_REFUSED,
         revalidate = revalidateBuy,
         stages = { { perform = commitBuyOnce, deadlineFn = pressDeadline } },
     })
@@ -3304,6 +3476,7 @@ mountBuyConfirm = function(view)
         onMechanismChanged = remount,
         outcome = outcome,
         guided = { instructionId = "GENERIC" },
+        tryRefused = own.TRY_REFUSED,
         revalidate = revalidateBuy,
         stages = {
             {
@@ -3557,6 +3730,10 @@ function own.buildEditor(detail)
     local marketGrid, buyoutGrid = detail.marketGrid, detail.buyoutGrid
     local marketRow = lineRow(detail, 0)
     detail.marketRow = marketRow
+    -- Shown with no comparison it measures zero; anchored at no height all the same, so
+    -- a row the paint showed always has a place (a paint the hand-off from Crafting runs
+    -- before any comparison left it unplaced).
+    marketRow._stackAnchorEmpty = true
     detail:Add(marketRow, { measure = true })
     local marketField, buyoutField = marketGrid[field.market], buyoutGrid[field.buyout]
     marketRow.name = marketField and marketField.label
@@ -3825,6 +4002,8 @@ function own.paintHeader(view)
         call(header[name], "Show")
     end
     call(header.newList, "Refresh")
+    -- One New list on screen: the empty list's own press stands for it then.
+    if own.emptyOffersNewList() then call(header.newList, "Hide") end
     for _, name in ipairs({ "nameLabel", "nameBox", "save", "cancel", "rename", "delete",
         "deleteConfirm", "moveUp", "moveDown", "copy", "confirm", "message" }) do
         call(header[name], "Hide")
@@ -3832,6 +4011,7 @@ function own.paintHeader(view)
     clearBlock(header.confirm)
     clearBlock(header.message)
 
+    local copyAway = false
     local editing = own.editing
     local contextId = own.contextListId()
     if editing ~= nil then
@@ -3874,12 +4054,33 @@ function own.paintHeader(view)
     elseif own.filter == "synced"
         or (own.filter == "all" and (taskByUid(selected) or {}).source == "plan") then
         call(header.copy, "Refresh")
+        -- Greyed away from the house, where the copy could only refuse: the synced
+        -- tasks' items are read through the plan choke, open only at the house. Unpaced:
+        -- a paint searches nothing, so it must not arm a wait on the client's gate.
+        local _, why = ask("AHReady", "buy", true)
+        if why == "ah_closed" then
+            call(header.copy, "SetReason", "SHOP_LIST_COPY_AT_HOUSE",
+                "Open the auction house to copy these lists.")
+            -- Said under the press as well: with nothing selected no bar says it.
+            copyAway = true
+        else
+            call(header.copy, "SetReason", nil)
+        end
         call(header.copy, "Show")
     end
     if own.message ~= nil then
         header.message:SetUntrusted(own.message.text)
         call(header.message, "Show")
+    elseif copyAway then
+        setResolver(header.message, TEXT.copyNeedsHouse)
+        call(header.message, "Show")
     end
+end
+
+-- Whether the list's empty view offers New list itself: no list of the player's own,
+-- none being named, and nothing on the list the player is looking at.
+function own.emptyOffersNewList()
+    return #own.lists() == 0 and own.editing == nil and #viewRows() == 0
 end
 
 -- The other lists the same item is on, as one clause, or nil: the same item on a
@@ -3949,8 +4150,10 @@ local function paintIdentity(detail, task, action, itemId)
     end
     -- The player's own bags and bank, read at paint time: display, and NEVER an
     -- automatic reduction — the server owns `requestedQty`.
+    -- None in the bags says nothing: "you already have 0" beside a bought count read
+    -- as a second, contradicting progress figure.
     local count = stockCount(task)
-    if count ~= nil then
+    if count ~= nil and count > 0 then
         setResolver(detail.stock, function() return TEXT.stock(count) end)
     end
 end
@@ -3989,6 +4192,8 @@ end
 -- zero — a press over a number we could not read, or over none in the bags, is an
 -- affordance that does nothing.
 local function paintStockPresses(detail, task)
+    -- A task bought in full wants nothing more: neither press has anything to close.
+    if own.boughtOut(task) then return end
     setShown(detail.stockRow, true)
     if (stockCount(task) or 0) > 0 then
         call(detail.reduce, "Refresh")
@@ -4221,8 +4426,18 @@ end
 
 -- A refusal the bar keeps saying after its press re-armed.
 local function paintNoticeOn(view, task)
-    if notice == nil or task == nil or notice.taskUid ~= task.taskUid then return false end
     local bar = view.detail.bar
+    -- A purchase the lane is observing says how long the game has to answer: the
+    -- press stays greyed that long, and a wait with no bound reads as a hang.
+    if type(bar) == "table" and task ~= nil and watch ~= nil and watch.taskUid == task.taskUid
+        and call(bar:Primary(), "Phase") == "pending" then
+        local seconds = math.floor(observeSeconds())
+        bar:SetState("pending", { becauseResolver = function()
+            return TEXT.buyPending(seconds)
+        end })
+        return true
+    end
+    if notice == nil or task == nil or notice.taskUid ~= task.taskUid then return false end
     if type(bar) ~= "table" then return false end
     local phase = call(bar:Primary(), "Phase")
     if phase == "pending" or phase == "blizzard_confirm" or phase == "review" then
@@ -4242,6 +4457,11 @@ local function paintNoticeOn(view, task)
     local state, text
     if kind == "confirmed" then
         state, text = "done", ask("AHBuyOutcomeText", "confirmed")
+        -- What the purchase bought and paid, off the lane's own outcome record.
+        if notice.count ~= nil and notice.total ~= nil then
+            text = TEXT.bought(notice.count, own.itemName(itemIdFor(task.taskUid)),
+                notice.total)
+        end
     elseif kind == "failure" then
         state = code == "protection_refused" and "refused" or "disarmed"
         text = ask("AHBuyFailureText", code)
@@ -4280,7 +4500,8 @@ local function paintUnconfirmed(detail, itemId)
     end
     bar:SetState("unknown", { becauseResolver = function()
         return ask("AHBuyOutcomeText", "unknown")
-            or label("AH_BUY_UNCONFIRMED", "the purchase could not be confirmed; check your bags and mail")
+            or label("AH_BUY_UNCONFIRMED", "the purchase could not be confirmed; if it went"
+                .. " through, it waits in your mail: check it before trying again")
     end })
     setShown(detail.tryRow, true)
     call(detail.tryAgain, "Refresh")
@@ -4342,11 +4563,23 @@ function own.standDownTry(primary, reasonKey, reasonFallback)
     call(try.press, "SetReason", reasonKey, reasonFallback)
 end
 
--- The try press offered again, where there is something to buy.
+-- The try press's words over the game's refusal of Buy next: the guided row shows it
+-- greyed with them (UI.TryMechanismRow) until the visit ends.
+own.TRY_REFUSED = { key = "SHOP_TRY_REFUSED", fallback = "The game refused Buy next on this"
+    .. " visit; buy in the auction house's own window." }
+
+-- The try press offered again, where there is something to buy. Not once the game has
+-- refused the addon's Buy next this visit: the same press would only meet the same
+-- refusal, so it stays greyed, saying so, until the auction house closes (the refusal's
+-- one record, UI.MechanismRefused, which this file lets go of then).
 function own.offerTry(primary)
     if type(primary) ~= "table" or type(primary.SetReason) == "function" then return end
     local try = primary.tryMechanism
     if type(try) ~= "table" then return end
+    if type(UI.MechanismRefused) == "function" and UI.MechanismRefused("buy") then
+        call(try.press, "SetReason", own.TRY_REFUSED.key, own.TRY_REFUSED.fallback)
+        return
+    end
     call(try.press, "SetReason", nil)
 end
 
@@ -4459,19 +4692,25 @@ local function paintView(view)
     -- The website's switch for this addon release outranks every reason above: no press
     -- here can buy, so the pane says so before a search is spent.
     if ask("ActionFamilyReleaseOff", "buy") == true then
-        block = { "RELEASE_OFF" }
-        call(detail.search, "SetReason", "RELEASE_OFF")
+        block = { "SHOP_RELEASE_OFF", TEXT.releaseOffFallback }
+        call(detail.search, "SetReason", "SHOP_RELEASE_OFF", "Buying from lists is paused for"
+            .. " now; buy in the auction house's own window meanwhile.")
     end
     -- Search this item holds the secondary slot until a row is armed. Then Buy next's
     -- own numbers (the item, and what it will pay) need row 1: beside a secondary the
     -- context line fell under its minimum and dropped every figure, so Search moves
-    -- down beside Skip. Skip is offered only where there is a row to skip to.
+    -- down beside Skip. Skip is offered only where there is a row to skip to. Skip
+    -- stays left of Search in both shapes (the tertiaries sit left of the secondary),
+    -- so neither press changes places as a row arms.
     local armedRow = state == "active" and block == nil and BBB:ShoppingListing()
         or nil
     local skip = own.nextUid() ~= nil and detail.skip or nil
+    -- A risen quote held at Complete purchase offers its decline in Skip's place: the
+    -- purchase is handed back and the pane returns to the reading.
+    if own.quoteHeld(detail) then skip = detail.dontBuy end
     if armedRow ~= nil then
         setSecondary(bar, nil)
-        setTertiary(bar, detail.searchAgain, skip)
+        setTertiary(bar, skip, detail.searchAgain)
     else
         setSecondary(bar, detail.search)
         setTertiary(bar, state == "active" and skip or nil)
@@ -4515,6 +4754,7 @@ local function paintView(view)
             local result = snapshot and snapshot.result
             local said = ask("AHSearchOutcomeText", result) or ask("AHSearchCoverageText", result)
             local ceiling = own.ceilingOf(action)
+            local overCeiling = nil
             if ceiling ~= nil and type(result) == "table" then
                 for _, entry in ipairs(result.overCap or {}) do
                     if entry.overCeiling then
@@ -4522,6 +4762,7 @@ local function paintView(view)
                         -- says it of the listings it read.
                         said = result.whole == true and TEXT.overCeiling(ceiling)
                             or TEXT.overCeilingSample(ceiling)
+                        overCeiling = result.whole == true and "whole" or "sample"
                         break
                     end
                 end
@@ -4534,8 +4775,19 @@ local function paintView(view)
             -- at your max price" is the sold-out claim (the whole listing, or a sorted
             -- sample holding our item); any other reading with nothing to buy is
             -- partial and says so. Each in a sentence of its own (TEXT.idle), not the
-            -- status column's one-word chip.
-            if type(result) == "table" and result.soldOut == true then
+            -- status column's one-word chip. The whole-purchase ceiling, where it is what
+            -- ruled the stacks out, says so instead, as the pane does.
+            if overCeiling == "whole" then
+                own.standDownTry(paintIdlePress(detail, bar, "SHOP_BUY_OVER_CEILING",
+                    "No listing fits your max total for the whole purchase."),
+                    "SHOP_BUY_OVER_CEILING",
+                    "No listing fits your max total for the whole purchase.")
+            elseif overCeiling == "sample" then
+                own.standDownTry(paintIdlePress(detail, bar, "SHOP_BUY_OVER_CEILING_SAMPLE",
+                    "No listing checked so far fits your max total for the whole purchase."),
+                    "SHOP_BUY_OVER_CEILING_SAMPLE",
+                    "No listing checked so far fits your max total for the whole purchase.")
+            elseif type(result) == "table" and result.soldOut == true then
                 own.standDownTry(paintIdlePress(detail, bar, "SHOP_BUY_NONE_AT_MAX",
                     "Nothing is listed at your max price."), "SHOP_BUY_NONE_AT_MAX",
                     "Nothing is listed at your max price.")
@@ -4599,9 +4851,15 @@ local function paintView(view)
     -- again; "not searched yet" beside it would say something else.
     local gone = stopFor(task)
     gone = (gone ~= nil and gone.readingGone and block == nil) and gone or nil
-    if gone == nil then
+    -- Nor beside a search this house refused (a neutral one): the bar says why it cannot
+    -- run here, and "not searched yet" would read as a second state.
+    local refusedSearch = block == nil and type(snapshot) == "table"
+        and snapshot.taskUid == task.taskUid and snapshot.refusal ~= nil
+    if gone == nil and not refusedSearch then
         detail.outcome:SetResolver(outcomeText)
         setShown(detail.outcome, true)
+    elseif refusedSearch then
+        setShown(detail.outcome, false)
     end
     -- No context line: it carries the in-flight action's own numbers, and there is
     -- none before a search. The count it would repeat is on the identity line. The
@@ -4617,13 +4875,14 @@ local function paintView(view)
     if block ~= nil then own.standDownTry(primary, block[1], block[2]) end
     if busy(primary) then
         -- A stop that took the reading with it (a listing that moved) stands over a
-        -- pane with no reading: its sentence and its greyed review stay said.
-        paintStopOn(view, task)
+        -- pane with no reading: its sentence and its greyed review stay said. A
+        -- purchase still being observed says how long the game has.
+        if not paintStopOn(view, task) then paintNoticeOn(view, task) end
         return true
     end
     if localLine and refusal == "local_line" then
         -- A local line has no plan block to be refused; the house is asked directly.
-        local _, why = ask("AHReady", "buy")
+        local _, why = ask("AHReady", "buy", true)
         if why == "ah_closed" then action, refusal = nil, "house_closed" end
     end
     if searchingUid == task.taskUid then
@@ -4632,8 +4891,12 @@ local function paintView(view)
         and snapshot.refusal ~= nil then
         -- A search that could not run, in the first vocabulary with a sentence for it.
         local said = searchRefusalText(snapshot.refusal, snapshot.cause)
+        -- A neutral house refuses the task outright, which is not a failed attempt:
+        -- titled for where the player is.
+        local title = snapshot.cause == "neutral_house" and TEXT.notAtThisHouse or nil
         if said ~= nil then
-            bar:SetState("disarmed", { becauseResolver = function() return said end })
+            bar:SetState("disarmed", { titleResolver = title,
+                becauseResolver = function() return said end })
         else
             bar:SetState("disarmed")
         end
@@ -4826,6 +5089,11 @@ local function ensureListener()
         if event == "AUCTION_HOUSE_CLOSED" then
             visitEpoch = visitEpoch + 1
             own.runRefusal = nil
+            -- The game's refusal of Buy next was this visit's: the next one offers the
+            -- try press again.
+            if type(UI.ForgetMechanismRefusal) == "function" then
+                UI.ForgetMechanismRefusal("buy")
+            end
             -- The dock's held height is the visit's: the next visit measures afresh.
             for _, view in ipairs(views) do
                 view.compactLatch, view.compactDeclared = nil, nil

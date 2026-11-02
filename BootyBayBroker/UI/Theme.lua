@@ -114,6 +114,10 @@ local PALETTE = {
     ["bg.active"]   = { hex = "#33394A" },            -- selected row, active nav
     ["line.hard"]   = { hex = "#333943" },            -- dividers, panel borders
     ["line.soft"]   = { hex = "#262B33" },            -- inner rules, column separators
+    -- A CHECK BOX'S EDGE: the box is the control and its edge is all an unticked one
+    -- shows, so it is a graphic held to 3:1 (WCAG 1.4.11) on every ground a box stands
+    -- on, its own bg.row fill and a hovered row's included; line.hard is 1.44:1 there.
+    ["line.control"] = { hex = "#7A7F89" },
     ["text.hi"]     = { hex = "#F2F0EA" },            -- primary text
     ["text.mid"]    = { hex = "#B9B4A8" },            -- secondary text, column headers
     ["text.low"]    = { hex = "#948F85" },            -- metadata, hints (rule L1)

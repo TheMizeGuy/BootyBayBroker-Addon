@@ -84,6 +84,19 @@ function TEXT.unscannedTitle()
     return label("AUC_CANCEL_TITLE_UNSCANNED", "Not checked yet")
 end
 
+-- Over a press this auction house refuses outright (a neutral house): Shopping's word for
+-- the same refusal.
+function TEXT.notHereTitle()
+    return label("AUC_CANCEL_TITLE_NOT_HERE", "Not at this house")
+end
+
+-- A sweep that gave its search way before it checked anything; the press under it starts
+-- it again.
+function TEXT.yielded()
+    return label("AUC_CANCEL_YIELDED", "Your scan gave way to another auction-house search"
+        .. " before it checked anything.")
+end
+
 function TEXT.noListingsTitle()
     return label("AUC_CANCEL_TITLE_NO_LISTINGS", "Nothing listed")
 end
@@ -589,7 +602,10 @@ function BBB:CancelScanState()
         if reason == "unsupported_client" or reason == "generation_unknown" then
             return "adapter_unsupported"
         end
-        if reason == "combat" then return "in_combat" end
+        -- A fight keeps the list the sweep found, its presses greyed under the bar's
+        -- combat line as Shopping's and Auctioning's are; only a section with nothing
+        -- read yet says the fight in place of the list.
+        if reason == "combat" and #queueRows() == 0 then return "in_combat" end
         if reason == "ah_closed" then return "ah_closed" end
     end
 
@@ -788,10 +804,12 @@ local COLUMNS = {
       sortable = false },
     { key = "qty", cell = "num", titleId = "QTY", width = 40, priority = 2,
       sortable = false, justify = "RIGHT" },
-    { key = "yourPrice", cell = "money", titleKey = "AUC_COL_YOUR_PRICE",
-      titleFallback = "Your price", sortable = false },
-    { key = "lowest", cell = "money", titleKey = "AUC_COL_LOWEST",
-      titleFallback = "Lowest", priority = 3, sortable = false },
+    -- The list's two prices are per item, against stacks of any size; the heads say so
+    -- (the detail's labels name the one listing beside its Qty).
+    { key = "yourPrice", cell = "money", titleKey = "AUC_CANCEL_COL_PRICE_EACH",
+      titleFallback = "Yours each", sortable = false },
+    { key = "lowest", cell = "money", titleKey = "AUC_CANCEL_COL_LOWEST_EACH",
+      titleFallback = "Lowest each", priority = 3, sortable = false },
     { key = "timeLeft", cell = "text", titleId = "TIME_LEFT", width = 60, priority = 4,
       sortable = false, lead = true,
       sample = function() return widestWord(TIME_LEFT_TEXT, "body") end },
@@ -1145,6 +1163,12 @@ end
 -- commit binder: its `perform` is `AHCancelConfirm`, which arms and commits through the
 -- registry inside the lane's checks, attempt receipt and observation window (the final
 -- revalidation).
+-- The try press's words over the game's refusal of Cancel next: the guided row shows it
+-- greyed with them (UI.TryMechanismRow) until the visit ends, as Shopping's and
+-- Auctioning's do.
+local TRY_REFUSED = { key = "AUC_CANCEL_TRY_REFUSED", fallback = "The game refused Cancel next"
+    .. " on this visit; cancel in the auction house's own window." }
+
 local function mountCancelConfirm(view)
     local bar = type(view) == "table" and view.bar or nil
     if type(bar) ~= "table" then return false end
@@ -1175,6 +1199,7 @@ local function mountCancelConfirm(view)
         -- never writes, bypassing `AHCancelConfirm`. The catalog's generic instruction,
         -- since `UI.GuidedText` owns the shipped instruction keys.
         guided = { instructionId = "GENERIC" },
+        tryRefused = TRY_REFUSED,
         -- A stop's next click takes the new numbers (takeNewNumbers) rather than
         -- re-running the cancel against the numbers the stop just refused.
         onReview = function(ctx, diff)
@@ -1304,11 +1329,30 @@ local function startRefusalText()
     return nil
 end
 
+-- Is the press's refusal THIS house being a neutral one (said before or after a press)?
+local function refusedNeutral()
+    local lane = laneState()
+    local word = lane.startRefusal or lane.reason
+    if lane.startRefused == true and word == "neutral_house" then return true end
+    return lane.startRefused ~= true and refusedAtThisHouse(lane)
+end
+
+-- Did the last sweep give its search way (a purchase, a post, the player's own search)
+-- before it checked anything? Then the section says so, rather than reading as a press
+-- never made.
+local function yieldedUnread()
+    return #queueRows() == 0 and ask("AHSearchPreempted", laneState().reason) == true
+end
+
 -- The sentence the action bar says for a state, resolved when the bar draws it.
 local function stateResolver(state)
     if state == "no_listings" then return TEXT.noListings end
     if state == "unscanned" then
-        return function() return startRefusalText() or TEXT.unscanned() end
+        return function()
+            local refusal = startRefusalText()
+            if refusal == nil and yieldedUnread() then return TEXT.yielded() end
+            return refusal or TEXT.unscanned()
+        end
     end
     if state == "wrong_scope" then return TEXT.wrongScope end
     if state == "empty" then
@@ -1398,8 +1442,16 @@ local STATE_MODELS = {
     -- A press that started nothing says why, and then no "press Scan my auctions":
     -- the refusal's own words say what to do (wait, or nothing at a neutral house).
     unscanned = { "empty", {
-        titleResolver = TEXT.unscannedTitle,
-        becauseResolver = function() return asSentence(startRefusalText() or "") end,
+        -- A house that refuses the task outright is not a check still to come.
+        titleResolver = function()
+            if refusedNeutral() then return TEXT.notHereTitle() end
+            return TEXT.unscannedTitle()
+        end,
+        becauseResolver = function()
+            local refusal = startRefusalText()
+            if refusal == nil and yieldedUnread() then return TEXT.yielded() end
+            return asSentence(refusal or "")
+        end,
         nextResolver = function()
             if startRefusalText() ~= nil then return "" end
             return TEXT.unscanned()
@@ -1627,7 +1679,16 @@ local function buildView(container, host)
     -- The action bar. A stop's ONE review press is the primary itself ("Check the new
     -- numbers", takeNewNumbers) and its ONE skip the bar's Skip, so the difference panel
     -- offers no press (no `onSkip`) and a stop moving no field draws no empty panel.
-    local bar = UI.ActionBar(stackHost, { family = "cancel" })
+    local bar = UI.ActionBar(stackHost, {
+        family = "cancel",
+        -- Not over a guided row: no Cancel next comes back after the fight there, so the
+        -- kit's own line stands.
+        combatSentence = function()
+            local press = type(view.bar) == "table" and view.bar.cancel or nil
+            if call(press, "Mechanism") == "player-executes" then return UI.CombatText() end
+            return label("AUC_CANCEL_COMBAT_BECAUSE", "Cancel next comes back when the fight ends.")
+        end,
+    })
     view.bar = bar
     pane.confirm = bar
     if bar ~= nil then
@@ -1783,11 +1844,14 @@ end
 -- Where the cost goes: at the end of the price row, right-aligned, when the row fits,
 -- else a row of its own under it. The lowest's AGE stays readable: where it does not fit
 -- after the two prices it leads the row under them (`ageDown`), the cost following it.
--- The figure and its label are never the part cut. Re-anchored only when the place moved.
-local function placeCost(view, place, hasFigure, ageDown)
+-- The figure and its label are never the part cut. A note that does not fit after them
+-- (`noteDown`, a longer translation) takes the row under them, whole, rather than being
+-- cut beside the fee. Re-anchored only when the place moved.
+local function placeCost(view, place, hasFigure, ageDown, noteDown)
     local detail = view.detail
     if type(detail) ~= "table" then return end
     local key = tostring(place) .. (hasFigure and "+" or "-") .. (ageDown and "v" or "")
+        .. (noteDown and "n" or "")
     if view.costPlace == key then return end
     view.costPlace = key
     local gutter = tonumber(UI.LIST_LEFT_GUTTER) or 8
@@ -1807,6 +1871,11 @@ local function placeCost(view, place, hasFigure, ageDown)
         if hasFigure then
             call(detail.cost, "SetPoint", "LEFT", detail.costLabel, "RIGHT", sm, 0)
             after = detail.cost
+        end
+        if noteDown then
+            call(detail.costNote, "SetPoint", "LEFT", detail, "TOPLEFT", gutter, -3.5 * row)
+            call(detail.costNote, "SetPoint", "RIGHT", detail, "TOPRIGHT", -gutter, -3.5 * row)
+            return
         end
         call(detail.costNote, "SetPoint", "LEFT", after, "RIGHT", hasFigure and md or sm, 0)
         call(detail.costNote, "SetPoint", "RIGHT", detail, "TOPRIGHT", -gutter, -2.5 * row)
@@ -1831,6 +1900,11 @@ local function placeCost(view, place, hasFigure, ageDown)
         if hasFigure then
             call(detail.cost, "SetPoint", "LEFT", detail.costLabel, "RIGHT", sm, 0)
             after = detail.cost
+        end
+        if noteDown then
+            call(detail.costNote, "SetPoint", "LEFT", detail, "TOPLEFT", gutter, -3.5 * row)
+            call(detail.costNote, "SetPoint", "RIGHT", detail, "TOPRIGHT", -gutter, -3.5 * row)
+            return
         end
         call(detail.costNote, "SetPoint", "LEFT", after, "RIGHT", hasFigure and md or sm, 0)
         call(detail.costNote, "SetPoint", "RIGHT", detail, "TOPRIGHT", -gutter, -2.5 * row)
@@ -1968,7 +2042,12 @@ local function paintDetail(view, model, notice, gone)
         + (hasFigure and (UI.TextWidth(detail.cost, 0) + md) or 0)
         + textWidthIn("small", note())
     local onRow2 = (not ageDown) and room > 0 and need <= room
-    placeCost(view, onRow2 and "row2" or "row3", hasFigure, ageDown)
+    -- Off row 2, the cost's own row: the note goes under it where it would be cut.
+    local lower = (ageDown and (ageWidth + md) or 0) + UI.TextWidth(detail.costLabel, 0) + sm
+        + (hasFigure and (UI.TextWidth(detail.cost, 0) + md) or 0)
+        + textWidthIn("small", note())
+    local noteDown = (not onRow2) and room > 0 and lower > room
+    placeCost(view, onRow2 and "row2" or "row3", hasFigure, ageDown, noteDown)
     -- At the row's end the note is anchored on its right alone, so it takes its own
     -- width; on a row of its own it runs to the detail's edge and cuts there. An age
     -- that leads the lower row is anchored on its left alone, at its own width.
@@ -1976,7 +2055,7 @@ local function paintDetail(view, model, notice, gone)
         call(detail.costNote, "SetWidth", math.ceil(textWidthIn("small", note())) + 1)
     end
     if ageDown then call(detail.age, "SetWidth", math.ceil(ageWidth) + 1) end
-    view.detailRows = onRow2 and 2 or 3
+    view.detailRows = onRow2 and 2 or (noteDown and 4 or 3)
 end
 
 -- THE BAR NAMES THE LISTING ONLY WHERE ITS ROW 1 WOULD OTHERWISE STAND EMPTY: the detail
@@ -2029,6 +2108,27 @@ local function paintScanPress(bar, lane, rows)
         call(press, "SetWidth", width)
         -- The bar keeps the width it read when the press was mounted.
         if bar:Secondary() == press then bar:SetSecondary(press) end
+    end
+    return true
+end
+
+-- Grey the scan press through a fight under the fight's own reason, and hand it back
+-- (to the house's refusal where one stands) when the fight ends. Latched.
+local function greyInCombat(press, inFight)
+    if type(press) ~= "table" then return false end
+    if inFight then
+        if press._fightGreyed ~= true then
+            press._fightGreyed = true
+            call(press, "SetReason", "IN_COMBAT")
+        end
+    elseif press._fightGreyed == true then
+        press._fightGreyed = nil
+        if press._houseRefused == true then
+            call(press, "SetReason", "AH_TASK_NEUTRAL_HOUSE",
+                ask("WorkflowNeutralHouseText") or "")
+        else
+            call(press, "SetReason", nil)
+        end
     end
     return true
 end
@@ -2265,6 +2365,12 @@ local function paintView(view)
     -- (`refusedAtThisHouse`), as the state view says (startRefusalText).
     local refusedHere = secondary ~= nil and refusedAtThisHouse(lane)
     if secondary ~= nil then greyAtThisHouse(bar.rescan, refusedHere) end
+    -- A fight over the kept list greys the scan press with the fight's reason (a
+    -- running sweep's Stop stays offered).
+    if secondary ~= nil then
+        local _, why = ask("AHReady", "cancel", true)
+        greyInCombat(bar.rescan, why == "combat" and lane.running ~= true)
+    end
     if secondary ~= nil then call(bar.rescan, "Refresh") end
 
     local rowBearing = ROW_BEARING_STATES[state]
@@ -2424,6 +2530,11 @@ local function paintView(view)
             -- The guided row says its instruction again once the fight is over.
             if call(bar, "State") == "combat" then call(press, "RenderGuided") end
         end
+    elseif primary == press and not speaking
+        and (fighting or BBB.ActionKit.inCombat("open")) then
+        -- The plain press greyed for the fight over the kept list says the fight too,
+        -- as Shopping's and Auctioning's bars do.
+        bar:SetState("combat", {})
     end
 
     -- The head and the detail measure against the width the stack lays them out at, so
@@ -2535,7 +2646,9 @@ local function compactNeed(container)
         local ok, h = pcall(bar.Height, bar)
         if ok and type(h) == "number" and h > barHeight then barHeight = h end
     end
-    return listFloor + themeSpace("md", 8) + detailHeight(3)
+    -- Three detail rows, or four where the cost's note took a row of its own.
+    local detailRows = math.max(3, tonumber(view ~= nil and view.detailRows) or 3)
+    return listFloor + themeSpace("md", 8) + detailHeight(detailRows)
         + themeSpace("sm", 4) + barHeight
 end
 
@@ -2669,6 +2782,11 @@ local function ensureListener()
             lastEnding = nil
             afterStop = nil
             rescanRefused = false
+            -- The game's refusal of Cancel next was this visit's: the next one offers the
+            -- try press again.
+            if type(UI.ForgetMechanismRefusal) == "function" then
+                UI.ForgetMechanismRefusal("cancel")
+            end
             standDownPresses()
             pcall(BBB.CancelScanRefresh, BBB)
             return

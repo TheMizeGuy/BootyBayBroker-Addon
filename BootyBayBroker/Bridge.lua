@@ -1684,7 +1684,7 @@ local function continuousAgeText(self, stamp, fromScan, still)
         unknown = BBB.LocaleLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE_UNKNOWN",
             "your scan · age unknown")
     else
-        unknown = BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_UNKNOWN", "last scanned unknown")
+        unknown = BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_UNKNOWN", "age unknown")
     end
     local now = self:ServerNow()
     if type(now) ~= "number" or now ~= now or now <= 0 then return unknown, false end
@@ -1727,8 +1727,8 @@ end
 --- so the surface refreshes it each second). `figure` nil/"buyout" describes the
 --- leading figure, "market" the market value's own provenance.
 ---   continuous  "last scanned 3 m 12 s ago" / "your scan · …"
----   scan        "from your scan · updated 3 h ago"
----   peer        "from Mizeguy's scan · 12 m ago"
+---   scan        "your scan · updated 3 h ago"
+---   peer        "Mizeguy's scan · updated 12 m ago"
 ---   delivered   "updated 3 h ago"
 --- `still` (true) is for a sentence painted once: the continuous form counts minutes
 --- at most and answers `ticking` false. A deadline is PriceSurfaceExpiresAt's.
@@ -1752,10 +1752,10 @@ function BBB:PriceAgeText(quote, figure, still)
         -- Whose scan it was is part of the provenance: another player's reading, named.
         local from = type(quote.peerFrom) == "string" and BBB.SafeEcho(quote.peerFrom, 48) or ""
         if from == "" then return nil end
-        return BBB.FormatLabel("TOOLTIP_PEER_AGED", "from %s's scan · %s", from, age), false
+        return BBB.FormatLabel("TOOLTIP_PEER_AGED", "%s's scan · updated %s", from, age), false
     end
     if source == "scan" then
-        return BBB.FormatLabel("TOOLTIP_SCAN_AGED", "from your scan · updated %s", age), false
+        return BBB.FormatLabel("TOOLTIP_SCAN_AGED", "your scan · updated %s", age), false
     end
     return BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age), false
 end
@@ -1814,7 +1814,9 @@ end
 -- 1g 18s 0c). The rule: leading zero denominations are dropped (5099 is "50s 99c");
 -- copper is ALWAYS shown, even at zero (a missing third denomination leaves the reader
 -- guessing, and on an auction house that decides an undercut); an interior zero is
--- never skipped (10000 is "1g 0s 0c"). Shared by Tooltip.lua and Bags.lua.
+-- never skipped (10000 is "1g 0s 0c"). Shared by Tooltip.lua and Bags.lua. The one
+-- exception is the confirmation bar's labelled total, which drops a zero copper coin only
+-- where its word would not fit otherwise (Confirm.lua wholeSilverMoney).
 function BBB:FormatMoneyIcons(copper)
     -- The string is discarded here (chat's form) but still says "accepted".
     local text, _, gold, silver, coppers = self:FormatMoney(copper)

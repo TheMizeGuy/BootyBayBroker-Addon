@@ -2336,7 +2336,8 @@ finishGetAllScan = function(work)
         })
         -- Adopt prices only where the write landed.
         adoptScanPrices({ priceMap = priceMap }, stored)
-        reportStoreOutcome(complete, stored, reason, #rows, work.uniqueCount, scanIsManual)
+        reportStoreOutcome(complete, stored, reason, #rows, work.uniqueCount, scanIsManual,
+            seen, work.listingsTotal)
         -- A stored, complete download supersedes a parked crawl of the same market; a
         -- refused write or a slice leaves the checkpoint as the better way back.
         if stored and complete then clearResumeForCompletedKey() end
@@ -2632,7 +2633,7 @@ finishPagedSweep = function(stopReason)
         })
         adoptScanPrices(crawl, stored)
         reportStoreOutcome(complete, stored, reason, #crawl.rows, crawl.uniqueCount,
-            scanIsManual)
+            scanIsManual, crawl.seen, crawl.listingsTotal)
         -- No checkpoint to drop here: restoreResumePoint took it at the crawl's entry.
     elseif #crawl.rows == 0 and scanIsManual then
         -- An empty house and an unanswered query (the contention endings included:

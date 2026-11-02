@@ -1948,6 +1948,8 @@ local function rowMoney(record)
     local attached = summableCopper(record.attachedCopper)
     local sale, purchase, cost, mailed = 0, 0, 0, 0
     local shown, feeShown, netShown = gross, 0, 0
+    -- The deposit this row brought back, which `cost` is net of.
+    local returned = 0
     if kind == "sale_invoice_observed" then
         if hasFlag(record.flags, LEDGER_FLAG_BUYER) then
             purchase = gross
@@ -1956,7 +1958,6 @@ local function rowMoney(record)
             sale = gross
             -- The auction house's cut, reported by the invoice as the consignment,
             -- net of the deposit the mail brought back (see above).
-            local returned = 0
             if not hasFlag(record.flags, LEDGER_FLAG_ATTACHED_MONEY_UNREPORTED) then
                 returned = attached - (gross - fee)
                 if returned < 0 then returned = 0 end
@@ -1984,6 +1985,7 @@ local function rowMoney(record)
         cost = fee - deposit
         feeShown = fee
         netShown = deposit
+        returned = deposit
     elseif kind == "mail_sent_observed" then
         -- Money the player attached to a mail has left them, whoever gets it, and
         -- bought nothing, even where it settles a COD. The COD figure is what a
@@ -1998,7 +2000,7 @@ local function rowMoney(record)
         shown = 0
     end
     if netShown < 0 then netShown = 0 end
-    return sale, purchase, cost, mailed, shown, feeShown, netShown
+    return sale, purchase, cost, mailed, shown, feeShown, netShown, returned
 end
 
 --- What a row is filed under in the per-item rollup: the name where the store has
@@ -2016,7 +2018,7 @@ end
 --- the seven money figures and the buyer bit resolved once, so no consumer transcribes
 --- a flag constant this file keeps deliberately file-local.
 local function summaryRow(record)
-    local sale, purchase, cost, mailed, gross, fee, net = rowMoney(record)
+    local sale, purchase, cost, mailed, gross, fee, net, returned = rowMoney(record)
     return {
         ordinal = record.ordinal,
         at = tonumber(record.at) or 0,
@@ -2031,6 +2033,7 @@ local function summaryRow(record)
         qty = tonumber(record.qty),
         gross = gross, fee = fee, net = net,
         sale = sale, purchase = purchase, cost = cost, mailed = mailed,
+        returned = returned,
         signedNet = sale - purchase - cost - mailed,
     }
 end
@@ -2094,7 +2097,7 @@ function BBB:LedgerSummary(filter)
 
     local out = {
         rows = {}, storedRows = 0,
-        sales = 0, purchases = 0, fees = 0, mailed = 0, net = 0,
+        sales = 0, purchases = 0, fees = 0, mailed = 0, net = 0, depositsBack = 0,
         classes = {}, items = {}, itemsByKey = {}, characters = {},
     }
     -- Every row this file holds, eras in order (standalone history, the previous era, this
@@ -2136,8 +2139,10 @@ function BBB:LedgerSummary(filter)
                 out.sales = out.sales + row.sale
                 out.purchases = out.purchases + row.purchase
                 -- The summary's fee is net of any deposit returned, so a post and its
-                -- cancel leave only what the cancel cost.
+                -- cancel leave only what the cancel cost; `depositsBack` is what it
+                -- netted, so a surface can say why the fees differ from their rows.
                 out.fees = out.fees + row.cost
+                out.depositsBack = out.depositsBack + row.returned
                 out.mailed = out.mailed + row.mailed
                 if newestAt == nil or row.at > newestAt then newestAt = row.at end
                 local key = row.itemKey
@@ -2156,8 +2161,14 @@ function BBB:LedgerSummary(filter)
                     if row.sale > 0 then
                         item.outQty = item.outQty + qty
                         item.grossIn = item.grossIn + row.sale
-                        item.saleQty = item.saleQty + qty
-                        item.saleGross = item.saleGross + row.sale
+                        -- The average is the auction price alone: a vendor's price
+                        -- folded in would read as what the item sells for at auction.
+                        if row.kind == "sale_invoice_observed" then
+                            item.saleQty = item.saleQty + qty
+                            item.saleGross = item.saleGross + row.sale
+                        else
+                            item.vendorSold = true
+                        end
                     end
                     if row.purchase > 0 then
                         item.inQty = item.inQty + qty
@@ -2180,9 +2191,10 @@ function BBB:LedgerSummary(filter)
 
     for i = 1, #itemOrder do
         local item = itemOrder[i]
-        -- The player's own average sale price for the item — their own
+        -- The player's own average auction sale price for the item — their own
         -- transactions, never a market figure. Absent rather than zero where
-        -- nothing sold: an average of no sales is not an average.
+        -- nothing sold at auction (`vendorSold` says whether a vendor bought any):
+        -- an average of no sales is not an average.
         if item.saleQty > 0 then
             item.average = math.floor(item.saleGross / item.saleQty)
         end

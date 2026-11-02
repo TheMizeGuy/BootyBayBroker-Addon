@@ -26,6 +26,9 @@ local PEER_DEADLINE_SLACK_SECONDS = 30
 local PEER_SLOW_PARTS = 5
 local PEER_MAX_THROTTLES = 6
 local PEER_ROSTER_WAIT_SECONDS = 5
+-- A transfer the player asked for that will take at least this long at the pace above
+-- says so when its first part lands; a shorter one ends before the silence is noticed.
+local PEER_GETTING_MIN_SECONDS = 10
 -- About 184 KB on the wire, past the largest Forever sweep (20,000 items at a few bytes
 -- each) and four and a half minutes at the pace above: anything longer is refused as
 -- oversize.
@@ -66,6 +69,8 @@ local lane = {
     rosterAsk = nil,
     hooked = false,
     listening = false,
+    -- The once-a-session line that this client is sending its scan has been printed.
+    sendSaid = false,
 }
 
 -- The decoded peer snapshot for one market, rebuilt whenever the stored envelope is not
@@ -655,6 +660,14 @@ local function onTake(self, text, channel, sender)
         throttled = 0, slow = 0,
         deadline = frameNow() + #ready.parts / PEER_PARTS_PER_SECOND
             + PEER_DEADLINE_SLACK_SECONDS }
+    -- The lane is on unless the player said off, so the first send of a session says
+    -- so, and how to stop it, rather than leaving a throttle failure to be the first word.
+    if not lane.sendSaid then
+        lane.sendSaid = true
+        say(self, BBB.FormatLabel("PEER_SENDING",
+            "Sharing your scan of this auction house with %s. /bbb peers off stops sharing.",
+            displayName(sender)))
+    end
     stepSend(self)
 end
 
@@ -830,6 +843,15 @@ local function onData(self, text, channel, sender)
     if job.n == nil then
         job.n, job.id = n, id
         job.deadline = now + n / PEER_PARTS_PER_SECOND + PEER_DEADLINE_SLACK_SECONDS
+        -- The player asked and is waiting: a long transfer says whose scan is coming and
+        -- about how long it takes, then nothing until it lands or fails.
+        local seconds = math.ceil(n / PEER_PARTS_PER_SECOND)
+        if job.round and job.round.manual and seconds >= PEER_GETTING_MIN_SECONDS then
+            local span = seconds < 60 and BBB.DurationUnitText("second", seconds)
+                or BBB.DurationUnitText("minute", math.ceil(seconds / 60))
+            say(self, BBB.FormatLabel("PEER_GETTING",
+                "Getting %s's scan of this auction house, about %s.", job.from, span))
+        end
     elseif job.n ~= n or job.id ~= id then
         return abandon(self, job, "refused")
     end
@@ -959,7 +981,8 @@ function BBB:InitPeerLane()
 end
 
 local function unavailableText()
-    return BBB.LocaleLabel("PEER_UNAVAILABLE", "Sharing auction scans is not available on this client.")
+    return BBB.LocaleLabel("PEER_UNAVAILABLE_HERE",
+        "Sharing auction scans is not available in this version of WoW.")
 end
 
 local function offText()

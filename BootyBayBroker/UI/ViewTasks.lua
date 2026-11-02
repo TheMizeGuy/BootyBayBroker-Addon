@@ -84,7 +84,7 @@ local TEXT = {
     forAnyone = function() return label("UI_TASKS_FOR_ANYONE", "—") end,
     pick = function()
         return label("UI_TASKS_PICK",
-            "Select a task to see where it runs. Double-click one to go there.")
+            "Select a task to see where to do it. Double-click one to go there.")
     end,
     titleNone = function() return label("UI_TASKS_TITLE_NONE", "No task list yet") end,
     -- A standalone install waits on no delivery, so its title says no "yet".
@@ -99,15 +99,16 @@ local TEXT = {
     titleNoLane = function() return label("UI_TASKS_TITLE_NO_LANE", "No task lists here") end,
     none = function()
         return label("UI_TASKS_NONE",
-            "The desktop app has not delivered a task list to this computer yet.")
+            "A task list is one checklist of what to buy, post, craft, mail and move.")
     end,
     noneNext = function()
-        return label("UI_TASKS_NONE_NEXT", "Once it has, reload the interface to load it.")
+        return label("UI_TASKS_NONE_NEXT",
+            "One can show here once the desktop app delivers it; Reload now checks at once.")
     end,
     -- Standalone mode (Bridge.lua `BBB:IsStandalone`) waits on no delivery.
     noneStandalone = function()
-        return label("UI_TASKS_NONE_STANDALONE",
-            "Task lists come from the desktop app, which is not connected to this addon.")
+        return label("UI_TASKS_STANDALONE_WHY",
+            "Running without the desktop app: task lists come only with it.")
     end,
     -- A client with no character lane (plain Classic Era) has no task list to wait
     -- for: the words Mail and Destroy use for the same fact.
@@ -118,7 +119,8 @@ local TEXT = {
     expired = function() return label("UI_TASKS_EXPIRED", "It has expired.") end,
     expiredNext = function()
         return label("UI_TASKS_EXPIRED_NEXT",
-            "The desktop app fetches a new one; reload the interface to load it.")
+            "A new one can show here once the desktop app fetches it; Reload now loads it"
+            .. " at once.")
     end,
     noClock = function()
         return label("UI_TASKS_NO_CLOCK",
@@ -137,18 +139,64 @@ local TEXT = {
         return label("UI_TASKS_DETAIL_NOTE", "Read it, then acknowledge")
     end,
     detailAcked = function() return label("UI_TASKS_DETAIL_ACKED", "Acknowledged") end,
+    detailRead = function() return label("UI_TASKS_DETAIL_READ", "Read it") end,
+    detailByHand = function() return label("UI_TASKS_DETAIL_BY_HAND", "Do it by hand") end,
+    whyPaused = function() return label("UI_TASKS_WHY_PAUSED", "Paused") end,
+    wordToRead = function() return label("UI_TASKS_STATE_TO_READ", "To read") end,
+    wordByHand = function() return label("UI_ACTION_TITLE_GUIDED", "Your move") end,
+    noteSyncOff = function()
+        return label("UI_TASKS_NOTE_SYNC_OFF",
+            "a note on your task list; Results of tasks you run in game is off in the desktop"
+            .. " app, so an acknowledgement is not kept.")
+    end,
+    noteSyncUnknown = function()
+        return label("UI_TASKS_NOTE_SYNC_UNKNOWN",
+            "a note on your task list; the desktop app has not turned on Results of tasks you"
+            .. " run in game, so an acknowledgement is not kept.")
+    end,
+    complete = function()
+        return label("UI_TASKS_COMPLETE_BECAUSE", "nothing is left to do on this task.")
+    end,
+    readyGather = function()
+        return label("UI_TASKS_READY_GATHER",
+            "collect them anywhere; the Crafting section's Gather tab counts what you have.")
+    end,
+    whyTaskExpired = function() return label("UI_TASKS_WHY_TASK_EXPIRED", "This task expired") end,
+    taskExpired = function()
+        return label("UI_TASKS_TASK_EXPIRED_BECAUSE",
+            "this task has expired, though the rest of your task list is current; the desktop"
+            .. " app's next list replaces it.")
+    end,
 }
 
 local function expiredAtText(stamp)
     return BBB.FormatLabel("UI_TASKS_EXPIRED_AT", "It expired at %s.", stamp)
 end
 
--- The title row's meta: how many tasks the list holds.
-local function metaText(count)
+-- The title row's meta: how many tasks the list holds, and the clock it is good until
+-- where the plan names one. A static stamp, never a countdown: the expiry is one timer.
+local function metaText(count, untilStamp)
+    if untilStamp ~= nil then
+        if count == 1 then
+            return BBB.FormatLabel("UI_TASKS_META_ONE_UNTIL", "%d task · until %s", count,
+                untilStamp)
+        end
+        return BBB.FormatLabel("UI_TASKS_META_MANY_UNTIL", "%d tasks · until %s", count,
+            untilStamp)
+    end
     if count == 1 then
         return BBB.FormatLabel("UI_TASKS_META_ONE", "%d task", count)
     end
     return BBB.FormatLabel("UI_TASKS_META_MANY", "%d tasks", count)
+end
+
+-- A task's progress in a few words ("20 of 40 done").
+local function progressText(done, requested)
+    return BBB.FormatLabel("UI_TASKS_DETAIL_PROGRESS", "%d of %d done", done, requested)
+end
+
+local function forText(name)
+    return BBB.FormatLabel("UI_TASKS_DETAIL_FOR", "For %s", name)
 end
 
 local function goToText(sectionId)
@@ -186,17 +234,20 @@ local OPEN_TEXT = {
 -- carries one colon, the bar's own.
 local QUEUED_TEXT = {
     auction = function()
-        return label("UI_TASKS_QUEUED_AH", "it runs once the auction house is open.")
+        return label("UI_TASKS_QUEUED_AH", "you can do it once the auction house is open.")
     end,
     mailbox = function()
-        return label("UI_TASKS_QUEUED_MAILBOX", "it runs once a mailbox is open.")
+        return label("UI_TASKS_QUEUED_MAILBOX", "you can do it once a mailbox is open.")
     end,
     merchant = function()
-        return label("UI_TASKS_QUEUED_MERCHANT", "it runs while you talk to a merchant.")
+        return label("UI_TASKS_QUEUED_MERCHANT", "you can do it while you talk to a merchant.")
     end,
-    bank = function() return label("UI_TASKS_QUEUED_BANK", "it runs once your bank is open.") end,
+    bank = function()
+        return label("UI_TASKS_QUEUED_BANK", "you can do it once your bank is open.")
+    end,
     profession = function()
-        return label("UI_TASKS_QUEUED_PROFESSION", "it runs once the profession window is open.")
+        return label("UI_TASKS_QUEUED_PROFESSION",
+            "you can do it once the profession window is open.")
     end,
 }
 
@@ -251,39 +302,80 @@ end
 
 local function whyOtherText() return label("UI_TASKS_WHY_OTHER", "Cannot run here") end
 
--- The five row states: the shared status id the row's badge wears (UI.STATUS_IDS, so
--- "Blocked" is the same amber mark here as in every list), the action bar's kind that
--- wears the same register on the state line, and the sentence that says why. A
--- queued row reads "Waiting" in the info register: its window is shut, which is not a
--- fault.
+-- Whether the receipts lane can keep an acknowledgement here: "on", "off" where the
+-- desktop app's own policy names the task lane switched off, else "unknown" (no policy,
+-- or one this account era cannot read), which is not a switch the player turned.
+local function noteSync()
+    local fn = BBB.TaskSyncAllowed
+    if type(fn) ~= "function" then return "unknown" end
+    local ok, allowed = pcall(fn, BBB)
+    if ok and allowed == true then return "on" end
+    local policy = BBB.appInfo
+    if type(policy) == "table" and policy.taskSyncEnabled == false then return "off" end
+    return "unknown"
+end
+
+local function noteSyncText(sync)
+    if sync == "off" then return TEXT.noteSyncOff() end
+    return TEXT.noteSyncUnknown()
+end
+
+-- The choke's refusal sentence for a row, or nil where it has none.
+local function blockedText(row)
+    local fn = BBB.LogisticsBlockedText
+    if type(fn) ~= "function" then return nil end
+    local ok, text = pcall(fn, BBB, row.reason)
+    if ok and type(text) == "string" then return text end
+    return nil
+end
+
+-- A task partly done leads its state line with how far it got.
+local function withProgress(row, sentence)
+    if row == nil or row.done == nil or row.requested == nil or row.done >= row.requested
+        or type(sentence) ~= "string" then
+        return sentence
+    end
+    return BBB.FormatLabel("UI_TASKS_PROGRESS_BECAUSE", "%d of %d done; %s", row.done,
+        row.requested, sentence)
+end
+
+-- The row states: the badge the row wears (a shared status id from UI.STATUS_IDS, so
+-- "Blocked" is the same amber mark here as in every list, or a tone and a word of this
+-- section's own), the overview group it is counted under, the action bar's kind that
+-- wears the same register on the state line, and the sentence that says why. A queued
+-- row reads "Waiting" in the info register: its window is shut, which is not a fault.
+-- A task for another character or realm is queued in the muted register, not blocked:
+-- it is that character's to do.
 local STATES = {
     ready = {
-        status = "ready", barKind = "done",
+        status = "ready", group = "ready", barKind = "done",
         because = function(row)
-            return BBB.FormatLabel("UI_TASKS_READY_BECAUSE",
-                "this task can run now from the %s section.", sectionWord(row.section))
+            if row ~= nil and row.kind == "gather" then return TEXT.readyGather() end
+            return withProgress(row, BBB.FormatLabel("UI_TASKS_READY_BECAUSE",
+                "you can do it now in the %s section.", sectionWord(row.section)))
         end,
     },
     queued = {
         -- The bar's info kind, so its mark is the row badge's own "i".
-        status = "waiting", barKind = "pending",
+        status = "waiting", group = "waiting", barKind = "pending",
         because = function(row)
             local resolver = row and QUEUED_TEXT[PLACE_OF_KIND[row.kind] or ""] or nil
-            if resolver ~= nil then return resolver() end
+            if resolver ~= nil then return withProgress(row, resolver()) end
             if type(BBB.LogisticsBlockedText) == "function" then
                 local ok, text = pcall(BBB.LogisticsBlockedText, BBB, "house_closed")
-                if ok and type(text) == "string" then return text end
+                if ok and type(text) == "string" then return withProgress(row, text) end
             end
-            return label("UI_TASKS_QUEUED_BECAUSE", "it runs once its window is open.")
+            return withProgress(row,
+                label("UI_TASKS_QUEUED_BECAUSE", "you can do it once its window is open."))
         end,
     },
     blocked = {
-        status = "blocked", barKind = "stale",
-        -- The choke's own sentence, unchanged: a task that belongs to another
-        -- character says so in the words every section already uses for it. At a
-        -- neutral auction house the scope's wire word is not the reason: the player
-        -- is on the task's own realm, so the row says what the auction surfaces say.
+        status = "blocked", group = "blocked", barKind = "stale",
+        -- The choke's own sentence, unchanged. At a neutral auction house the scope's
+        -- wire word is not the reason: the player is on the task's own realm, so the
+        -- row says what the auction surfaces say.
         because = function(row)
+            if row ~= nil and row.cause == "task_expired" then return TEXT.taskExpired() end
             if row ~= nil and row.cause == "neutral_house"
                 and type(BBB.WorkflowNeutralHouseText) == "function" then
                 local ok, text = pcall(BBB.WorkflowNeutralHouseText, BBB)
@@ -291,17 +383,39 @@ local STATES = {
             end
             local released = releaseOffText(row)
             if released ~= nil then return released end
-            local fn = BBB.LogisticsBlockedText
-            if type(fn) == "function" then
-                local ok, text = pcall(fn, BBB, row.reason)
-                if ok and type(text) == "string" then return text end
-            end
-            return label("UI_TASKS_BLOCKED_BECAUSE", "this task cannot run here.")
+            return blockedText(row)
+                or label("UI_TASKS_BLOCKED_BECAUSE", "this task cannot run here.")
         end,
     },
+    elsewhere = {
+        status = "queued", group = "queued", barKind = "disarmed",
+        because = function(row)
+            return blockedText(row)
+                or label("UI_TASKS_BLOCKED_BECAUSE", "this task cannot run here.")
+        end,
+    },
+    -- The game refused the family's call here (a latch this session, or the guided
+    -- fallback a refusal persisted): the player makes it in the game's own window.
+    handOnly = {
+        tone = "info", word = TEXT.wordByHand, group = "handOnly", barKind = "pending",
+        because = function(row)
+            local said = nil
+            local fn = BBB.ActionReasonText
+            if type(fn) == "function" then
+                local ok, text = pcall(fn, BBB, "player_executes")
+                if ok and type(text) == "string" then said = text end
+            end
+            return withProgress(row, said
+                or label("UI_TASKS_BLOCKED_BECAUSE", "this task cannot run here."))
+        end,
+    },
+    -- A note: read, then acknowledged where the task lane keeps the answer.
     waiting = {
-        status = "waiting", barKind = "guided",
-        because = function()
+        tone = "info", word = TEXT.wordToRead, group = "toRead", barKind = "guided",
+        because = function(row)
+            if row ~= nil and row.sync ~= nil and row.sync ~= "on" then
+                return noteSyncText(row.sync)
+            end
             return label("UI_TASKS_WAITING_BECAUSE",
                 "a note on your task list; press Acknowledge once you have read it.")
         end,
@@ -309,7 +423,7 @@ local STATES = {
     -- Two sentences, by where the answer is: queued on this device, where the next
     -- reload or logout hands it to the desktop app, or already delivered by it.
     done = {
-        status = "done", barKind = "done",
+        status = "done", group = "done", barKind = "done",
         because = function(row)
             if row ~= nil and row.reason == "delivered" then
                 return label("UI_TASKS_DONE_SYNCED_BECAUSE",
@@ -318,12 +432,20 @@ local STATES = {
             return label("UI_TASKS_DONE_BECAUSE", "acknowledged; reload or log out to sync it.")
         end,
     },
+    -- An action task whose own progress reached what it asks for.
+    complete = {
+        status = "done", group = "done", barKind = "done",
+        because = function() return TEXT.complete() end,
+    },
 }
 
--- The state's word, through the shared vocabulary, resolved at call time.
+-- The state's word, through the shared vocabulary or the state's own, resolved at
+-- call time.
 local function stateWord(state)
     local entry = STATES[state]
-    if entry == nil or type(UI.StatusWord) ~= "function" then return nil end
+    if entry == nil then return nil end
+    if entry.word ~= nil then return entry.word() end
+    if type(UI.StatusWord) ~= "function" then return nil end
     return UI.StatusWord(entry.status)
 end
 
@@ -331,19 +453,33 @@ end
 local function detailText(row)
     local state = row.state
     if state == "ready" then
+        if row.done ~= nil and row.requested ~= nil then
+            return progressText(row.done, row.requested)
+        end
         return placeText(row.kind) or TEXT.detailAnywhere()
     elseif state == "queued" then
         return openText(row.kind) or whyOtherText()
     elseif state == "blocked" then
+        if row.cause == "task_expired" then return TEXT.whyTaskExpired() end
         if row.cause == "neutral_house" then return whyNeutralText() end
-        if releaseOffText(row) ~= nil then
-            return label("CRAFT_STATUS_SWITCHED_OFF", "Switched off")
+        if releaseOffText(row) ~= nil then return TEXT.whyPaused() end
+        local resolver = WHY_TEXT[row.reason or ""]
+        if resolver ~= nil then return resolver() end
+        return whyOtherText()
+    elseif state == "elsewhere" then
+        if row.reason == "wrong_character" and type(row.assigned) == "string" then
+            return forText(row.assigned)
         end
         local resolver = WHY_TEXT[row.reason or ""]
         if resolver ~= nil then return resolver() end
         return whyOtherText()
+    elseif state == "handOnly" then
+        return TEXT.detailByHand()
     elseif state == "waiting" then
+        if row.sync ~= nil and row.sync ~= "on" then return TEXT.detailRead() end
         return TEXT.detailNote()
+    elseif state == "complete" then
+        return progressText(row.requested or 0, row.requested or 0)
     end
     return TEXT.detailAcked()
 end
@@ -409,20 +545,124 @@ local function refusedFamily(task)
     return type(families) == "table" and families[1] or nil
 end
 
-local function verdict(task, shut)
+-- HOW FAR AN ACTION TASK GOT, FOR THE ROW'S WORDS ONLY: the plan's own count, or the
+-- family's own running total on this character where that is larger (each family's
+-- published reader, the one its own section shows). A gather or a cancel sweep asks for
+-- no quantity it could finish, so it never reads done. DISPLAY ONLY: it arms and refuses
+-- nothing.
+local PROGRESS = {
+    buy = function(task, requested)
+        local left = ask("AHBuyRemaining", task)
+        if type(left) ~= "number" then return nil end
+        return requested - left
+    end,
+    craft = function(task) return ask("CraftTaskProgress", task) end,
+    move = function(task)
+        local progress = ask("MoveProgress", task.taskUid)
+        return type(progress) == "table" and tonumber(progress.qty) or nil
+    end,
+    destroy = function(task)
+        local progress = ask("DestroyProgress", task.taskUid)
+        return type(progress) == "table" and tonumber(progress.qty) or nil
+    end,
+    vendor = function(task)
+        local progress = ask("VendorBuyProgress", task.taskUid)
+        return type(progress) == "table" and tonumber(progress.qty) or nil
+    end,
+}
+
+local NO_PROGRESS_KINDS = { gather = true, cancel_scan = true }
+
+local function wholeCount(value)
+    value = tonumber(value)
+    if value == nil or value ~= value or value <= 0 or value == math.huge then return nil end
+    return math.floor(value)
+end
+
+-- `done, requested` where some of the task is done, else nil.
+local function progressOf(task)
+    if NO_PROGRESS_KINDS[task.kind] or isNote(task.kind) then return nil end
+    local plan = type(task.progress) == "table" and task.progress or nil
+    local requested = wholeCount(task.requestedQty) or (plan and wholeCount(plan.requestedQty))
+    if requested == nil then return nil end
+    local done = plan and wholeCount(plan.qty) or 0
+    local reader = PROGRESS[task.kind]
+    if reader ~= nil then
+        local ok, own = pcall(reader, task, requested)
+        own = ok and wholeCount(own) or nil
+        if own ~= nil and own > done then done = own end
+    end
+    if done <= 0 then return nil end
+    if done > requested then done = requested end
+    return done, requested
+end
+
+-- Whether a task names a character other than the one playing. The wire's string is
+-- compared whole, as the choke compares it.
+local function assignedElsewhere(task)
+    local assigned = task.assignedCharacter
+    if type(assigned) ~= "string" then return false end
+    local name = ask("GetPlayerName")
+    return type(name) ~= "string" or name ~= assigned
+end
+
+-- Whether the game refused this family's call here: the session latch the capability
+-- probe reports (`cause`, the probe's own word), or the guided fallback a refusal
+-- persisted (`StoredActionMechanism`), which only a refusal writes.
+local function refusedHere(task, cause)
+    if cause == "unverified_client" then return true end
+    local family = refusedFamily(task)
+    if family == nil then return false end
+    return ask("StoredActionMechanism", family) == "player-executes"
+end
+
+-- Whether a task's own good-until time has passed by the server clock. Display only.
+local function taskExpired(task)
+    local untilAt = tonumber(task.validUntil)
+    if untilAt == nil or untilAt ~= untilAt then return false end
+    local now = ask("ServerNow")
+    return type(now) == "number" and now == now and now >= untilAt
+end
+
+local function verdict(task, shut, done, requested)
     if isNote(task.kind) then
         local yes, delivered = acknowledged(task)
         if yes then return "done", delivered and "delivered" or "pending" end
         return "waiting"
     end
+    if done ~= nil and done >= requested then return "complete" end
     local block, reason, _, cause = ask("WorkflowActionTask", task.taskUid)
     if block ~= nil then
         if task.kind == "move" and moveWaitsOnBank(block, shut) then
             return "queued", "house_closed"
         end
+        if refusedHere(task, nil) then return "handOnly" end
         return "ready"
     end
-    if reason == "house_closed" then return "queued", reason end
+    -- A family's own window probe can refuse before the choke's scope and character
+    -- gates are asked: another realm's or character's task reads as theirs, never as a
+    -- window this one should open. Asked in the choke's order; an absent reader keeps
+    -- the choke's answer.
+    if reason == "house_closed" then
+        local inScope, axis = ask("MatchesWorkflowScope", task.scopeKind, task.scopeValue,
+            task.scopeGameVersion)
+        if inScope == false then
+            return "elsewhere", axis == "character" and "wrong_character" or "wrong_realm"
+        end
+        if assignedElsewhere(task) then return "elsewhere", "wrong_character" end
+        return "queued", reason
+    end
+    if reason == "wrong_character" or (reason == "wrong_realm" and cause ~= "neutral_house") then
+        return "elsewhere", reason
+    end
+    if reason == "adapter_unsupported" and refusedHere(task, cause) then
+        return "handOnly", reason, cause
+    end
+    -- The choke says plan_stale for the list's expiry and for the task's own `validUntil`
+    -- alike; rows exist only under a current list, so a passed `validUntil` is the task's.
+    if reason == "plan_stale" and taskExpired(task) then
+        return "blocked", reason, "task_expired"
+    end
     return "blocked", reason or "validation_failed", cause
 end
 
@@ -437,10 +677,13 @@ local view = {
 -- THE COLUMNS, in two sets: the For column only while some row names a character (UI.List
 -- rebuilds its heads when the set changes). The Details column says where a task runs or
 -- why it cannot.
+local SAMPLED_STATES = { "ready", "queued", "blocked", "elsewhere", "handOnly", "waiting",
+    "done" }
+
 local function statusSample()
     local widest, wide = "", 0
-    for _, id in ipairs({ "ready", "waiting", "blocked", "done" }) do
-        local word = type(UI.StatusWord) == "function" and UI.StatusWord(id) or nil
+    for _, id in ipairs(SAMPLED_STATES) do
+        local word = stateWord(id)
         if type(word) == "string" and #word > wide then widest, wide = word, #word end
     end
     return widest
@@ -482,10 +725,12 @@ local function columns(withFor)
           sample = titleSample },
         -- 96 rather than 80: the kind reads as a section's nav word, and "Cancel scan"
         -- measures 87 units at a translation's 1.4x width.
-        { key = "kind", titleId = "KIND", cell = "text", width = 96 },
+        { key = "kind", titleId = "KIND", cell = "text", width = 96, dropOrder = 1 },
     }
-    -- Where the width runs out, the Details column gives way first (the selected
-    -- row's state line says the same thing whole), then the For column.
+    -- Where the width runs out, the Kind column gives way first (the Go to press names
+    -- the section), then the For column (a task for another character says whose in its
+    -- Details cell), and the Details column last (the selected row's state line says the
+    -- same thing whole).
     if withFor then
         set[#set + 1] = { key = "for", titleId = "FOR", cell = "text", width = 90,
             dropOrder = 2 }
@@ -494,7 +739,7 @@ local function columns(withFor)
         sample = statusSample }
     set[#set + 1] = { key = "details", titleKey = "UI_TASKS_COL_DETAILS",
         titleFallback = "Details", cell = "text", flex = 1, maxWidth = 300,
-        dropOrder = 1, sample = detailsSample }
+        dropOrder = 3, sample = detailsSample }
     return set
 end
 
@@ -548,7 +793,9 @@ local function makeProvider()
         local record = self.rows[id]
         if badge and record then
             local state = STATES[record.state]
-            if type(badge.SetStatus) == "function" then
+            if state.word ~= nil then
+                badge:SetState(state.tone, state.word)
+            elseif type(badge.SetStatus) == "function" then
                 badge:SetStatus(state.status)
             else
                 badge:SetState(UI.StatusState and UI.StatusState(state.status) or "muted")
@@ -592,10 +839,12 @@ local function makeProvider()
         end
         self.columns = assigned and COLUMNS_WITH_FOR or COLUMNS_PLAIN
         -- The two measured columns' samples: the longest details and the longest title
-        -- (bounded), sanitized, since a title arrives off disk.
+        -- (bounded), sanitized, since a title arrives off disk. A character's name off the
+        -- wire is not measured: the For column carries it too, and a long one is cut with
+        -- its whole string on the row's hover.
         local longestDetail, longestTitle = "", ""
         for i = 1, #rows do
-            local detail = cache:Get(i, "details")
+            local detail = rows[i].state ~= "elsewhere" and cache:Get(i, "details") or nil
             if type(detail) == "string" and #detail > #longestDetail then
                 longestDetail = detail
             end
@@ -624,17 +873,21 @@ local function readRows()
     local tasks = ask("WorkflowTasks")
     local rows = {}
     if type(tasks) ~= "table" then return rows end
-    local shut = {}
+    local shut, sync = {}, nil
     for i = 1, #tasks do
         local task = tasks[i]
         if type(task) == "table" then
-            local state, reason, cause = verdict(task, shut)
+            local done, requested = progressOf(task)
+            local state, reason, cause = verdict(task, shut, done, requested)
+            if state == "waiting" and sync == nil then sync = noteSync() end
             rows[#rows + 1] = {
                 ordinal = i, task = task, taskUid = task.taskUid, kind = task.kind,
                 title = task.title, assigned = task.assignedCharacter,
                 section = SECTION_OF_KIND[task.kind], state = state, reason = reason,
                 cause = cause,
                 family = reason == "adapter_disabled" and refusedFamily(task) or nil,
+                done = done, requested = requested,
+                sync = state == "waiting" and sync or nil,
             }
         end
     end
@@ -768,6 +1021,16 @@ local function paintBar()
                 "acknowledged; the desktop app has synced it.")
         elseif row.state == "done" then
             ack:SetReason("UI_TASKS_DONE_BECAUSE", "acknowledged; reload or log out to sync it.")
+        elseif row.sync == "off" then
+            -- Greyed with the state line's own sentence: the receipts lane would refuse
+            -- the press into chat, behind this window.
+            ack:SetReason("UI_TASKS_NOTE_SYNC_OFF",
+                "a note on your task list; Results of tasks you run in game is off in the"
+                .. " desktop app, so an acknowledgement is not kept.")
+        elseif row.sync ~= nil and row.sync ~= "on" then
+            ack:SetReason("UI_TASKS_NOTE_SYNC_UNKNOWN",
+                "a note on your task list; the desktop app has not turned on Results of tasks"
+                .. " you run in game, so an acknowledgement is not kept.")
         else
             ack:SetReason(nil)
         end
@@ -794,17 +1057,25 @@ end
 
 -- ── The header's overview ───────────────────────────────────────────────────
 --
--- The list's state split on the header's second row: one status badge per state held,
--- with its count ("+ Ready 4"), the same glyph and colour as the rows' badges and the
--- word beside each mark.
-local OVERVIEW = { "ready", "blocked", "waiting", "done" }
+-- The list's state split on the header's second row: one badge per group held, with its
+-- count ("+ Ready 4"), the same glyph, colour and word as the rows' badges.
+local OVERVIEW = {
+    { id = "ready", status = "ready" },
+    { id = "blocked", status = "blocked" },
+    { id = "handOnly", tone = "info", word = TEXT.wordByHand },
+    { id = "waiting", status = "waiting" },
+    { id = "toRead", tone = "info", word = TEXT.wordToRead },
+    { id = "queued", status = "queued" },
+    { id = "done", status = "done" },
+}
 
 local function overviewCounts(rows)
-    local counts = { ready = 0, blocked = 0, waiting = 0, done = 0 }
+    local counts = {}
+    for i = 1, #OVERVIEW do counts[OVERVIEW[i].id] = 0 end
     for i = 1, #rows do
-        local status = STATES[rows[i].state] and STATES[rows[i].state].status
-        if status ~= nil and counts[status] ~= nil then
-            counts[status] = counts[status] + 1
+        local group = STATES[rows[i].state] and STATES[rows[i].state].group
+        if group ~= nil and counts[group] ~= nil then
+            counts[group] = counts[group] + 1
         end
     end
     return counts
@@ -829,11 +1100,16 @@ local function paintOverview(rows)
     local gap = themeSpace("lg", 12)
     local x = 0
     for i = 1, #OVERVIEW do
-        local id = OVERVIEW[i]
+        local group = OVERVIEW[i]
+        local id = group.id
         local badge = strip.badges[id]
         if badge ~= nil then
             if counts[id] > 0 then
-                badge:SetStatus(id)
+                if group.word ~= nil then
+                    badge:SetState(group.tone, group.word)
+                else
+                    badge:SetStatus(group.status)
+                end
                 badge:SetCount(counts[id])
                 local w = badgeWidth(badge)
                 call(badge, "SetWidth", w)
@@ -1038,8 +1314,21 @@ local function showEmpty(model)
         call(panel, "Hide")
         return true
     end
-    -- The Reload press's combat grey rides in the model (reloadAction's `reason`).
+    -- The Reload press's combat grey rides in the model (reloadAction's `reason`), and
+    -- the fight's line stands under it as under the shell's own states (UI/Window.lua),
+    -- so the reason is on screen and not only on the press's hover.
     panel.state:Set("empty", model)
+    local greyed = type(model.action) == "table" and model.action.reason == "IN_COMBAT"
+    if type(panel.state.SetActionNote) == "function" then
+        panel.state:SetActionNote(greyed and function()
+            local title = type(UI.ActionTitle) == "function" and UI.ActionTitle("combat") or nil
+            local because = type(UI.CombatText) == "function" and UI.CombatText() or nil
+            if type(title) == "string" and type(because) == "string" then
+                return title .. ": " .. because
+            end
+            return UI.OpenOnCapital(UI.ReasonText("IN_COMBAT"))
+        end or nil)
+    end
     call(panel, "Show")
     layoutEmpty()
     return true
@@ -1064,13 +1353,13 @@ local function paintBanner(hidden)
     end
 end
 
-local function paintMeta(count)
+local function paintMeta(count, expiresAt)
     local header = view.header
     if header == nil then return end
     if count == nil then
         header:SetMeta(nil)
     else
-        header:SetMeta(function() return metaText(count) end)
+        header:SetMeta(function() return metaText(count, stampText(expiresAt)) end)
     end
 end
 
@@ -1095,7 +1384,7 @@ local function paint()
         return true
     end
     showEmpty(nil)
-    paintMeta(#rows)
+    paintMeta(#rows, tonumber(state.expiresAt))
     paintOverview(rows)
     paintBanner(hidden)
     view.provider:Fill(rows)
@@ -1118,6 +1407,23 @@ local function planKey()
     local state = ask("WorkflowPlanState") or {}
     return ("%s:%s:%s:%d"):format(tostring(state.status), tostring(state.planSequence),
         tostring(state.expiresAt), invalidations)
+end
+
+-- A family books progress with no edge the key hears (a buy settles on its own deadline),
+-- so each row the badge counts has its progress re-read against the kept one; a finished
+-- row leaves the count, and progress never goes back, so no other row can change it.
+local BADGE_COUNTED = { ready = true, handOnly = true, blocked = true }
+
+local function progressMoved(rows)
+    if type(rows) ~= "table" then return false end
+    for i = 1, #rows do
+        local row = rows[i]
+        if BADGE_COUNTED[row.state] and type(row.task) == "table"
+            and progressOf(row.task) ~= row.done then
+            return true
+        end
+    end
+    return false
 end
 
 -- ── The plan's own deadline ─────────────────────────────────────────────────
@@ -1162,7 +1468,7 @@ end
 
 local function currentRows()
     local key = planKey()
-    if cached.key ~= key then
+    if cached.key ~= key or progressMoved(cached.rows) then
         cached.key, cached.rows = key, readRows()
         armExpiry()
     end
@@ -1282,9 +1588,10 @@ local function buildOverview(header)
     if strip == nil then return nil end
     strip.badges = {}
     for i = 1, #OVERVIEW do
-        local id = OVERVIEW[i]
-        local badge = UI.Badge(strip, { status = id, width = 60,
-            point = { "LEFT", strip, "LEFT", 0, 0 } })
+        local group = OVERVIEW[i]
+        local id = group.id
+        local badge = UI.Badge(strip, { status = group.status, state = group.tone,
+            key = group.word, width = 60, point = { "LEFT", strip, "LEFT", 0, 0 } })
         if badge then
             strip.badges[id] = badge
             -- A HANDLE on the strip, so the frame walk reaches the badge's words.
@@ -1419,7 +1726,10 @@ entry.activate = function()
 end
 
 -- The nav row's badge (spec section 1.4): warn with the count of blocked rows while
--- any row is blocked, else ok with the count of ready rows, else nothing.
+-- any row is blocked, else ok with the count of rows this character can do now (by
+-- hand included), else nothing. Another character's task, a done one, a note and one
+-- the website's release switch paused (as Logistics and Auctioning count it) are
+-- neither.
 entry.badge = function()
     ensureListening()
     local rows = currentRows()
@@ -1427,8 +1737,8 @@ entry.badge = function()
     local ready, blocked = 0, 0
     for i = 1, #rows do
         local state = rows[i].state
-        if state == "ready" then ready = ready + 1 end
-        if state == "blocked" then blocked = blocked + 1 end
+        if state == "ready" or state == "handOnly" then ready = ready + 1 end
+        if state == "blocked" and releaseOffText(rows[i]) == nil then blocked = blocked + 1 end
     end
     if blocked > 0 then return "warn", blocked end
     if ready > 0 then return "ok", ready end

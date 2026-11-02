@@ -1,11 +1,13 @@
 ## Interface: 120100, 120105, 16001, 16002, 16100
 ## Title: BootyBayBroker
-## Notes: Auction House companion. Supported realms get tooltip prices in game. On WoW Forever, prices come from player scans made with this addon and the desktop helper.
+## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; Retail prices arrive with the desktop app.
 ## Author: mize
-## Version: 0.42.0
-## IconTexture: Interface\Icons\INV_Misc_Coin_02
+## Version: 0.43.0
+## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: BBB_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: BBB_OnAddonCompartmentLeave
 ## SavedVariables: BootyBayBrokerDB
 ## SavedVariablesPerCharacter: BootyBayBrokerCharDB
 ## X-BBB-Channel: stable

@@ -633,6 +633,11 @@ local function verdictLine()
     -- scans, nothing shared): Core's StandaloneStatusText.
     local own = standalone() and formatterAnswer(BBB.StandaloneStatusText, "string")
     if own then return verdictInk("ok", "20ff20", own) end
+    -- The scan lane was asked above and stands open: the panel is about scans.
+    if not standaloneWithoutLane then
+        return verdictInk("ok", "20ff20",
+            label("AH_TAB_STATE_SCANS_ON", "Auction scan sharing: on for this realm"))
+    end
     return verdictInk("ok", "20ff20",
         label("AH_TAB_STATE_OK", "Collection is on for this realm"))
 end
@@ -926,6 +931,30 @@ local function offerPress(button, offered)
     end
 end
 
+-- The band's second press in its resting words (Sync now, or Save now on a standalone
+-- install), or while a sweep runs in words that say the reload ends it. Rewritten only
+-- when the sweep starts or stops.
+local sizeToCaption
+
+local function captionSync(button, running)
+    if button._bbbRunningCaption == running then return end
+    button._bbbRunningCaption = running
+    local words
+    if running then
+        words = function() return label("AH_TAB_SYNC_RUNNING", "Reload (ends scan)") end
+    elseif button._bbbSaving then
+        words = function() return label("AH_TAB_SAVE", "Save now") end
+    else
+        words = function() return label("AH_TAB_SYNC", "Sync now") end
+    end
+    if type(button.SetWords) == "function" then
+        pcall(button.SetWords, button, words)
+    elseif button.SetText then
+        button:SetText(words())
+        sizeToCaption(button)
+    end
+end
+
 local function refreshProgress(p, percent)
     local section = panel and panel.progress
     if not section then return end
@@ -1199,8 +1228,10 @@ local function refreshPanel(p, percent, force)
     end
     if panel.syncButton then
         -- Greyed in combat alone, where RequestSync refuses into chat. Never for a
-        -- running scan: the player's explicit save outranks a partial sweep.
+        -- running scan: the player's explicit save outranks a partial sweep, so the
+        -- caption says what pressing it then costs.
         offerPress(panel.syncButton, not syncBlocked())
+        captionSync(panel.syncButton, p.running == true)
     end
 end
 
@@ -1500,7 +1531,7 @@ local function captionInk(fs)
     return nil
 end
 
-local function sizeToCaption(button)
+sizeToCaption = function(button)
     local width = BUTTON_MIN_WIDTH
     -- GetFontString is the client's own accessor for a templated button's caption
     -- region; both it and the measurement are feature-detected and pcall'd like
@@ -1880,6 +1911,7 @@ local function buildPanel(af)
     local sync = bandPress(host, shell, PANEL_NAME .. "Sync", "secondary",
         saving and "AH_TAB_SAVE" or "AH_TAB_SYNC", saving and "Save now" or "Sync now")
     if sync then
+        sync._bbbSaving = saving
         local caption = saving and label("AH_TAB_SAVE", "Save now")
             or label("AH_TAB_SYNC", "Sync now")
         -- SECOND, anchored to the first's own edge so either caption may grow; Scan now

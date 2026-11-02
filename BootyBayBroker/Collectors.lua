@@ -384,9 +384,9 @@ local function payloadLanesClosedText(self)
     -- A standalone install (Bridge.lua IsStandalone) is waiting for nothing and has no
     -- switch to turn on, so the sentence asks for nothing.
     if self:IsStandalone() then
-        return BBB.LocaleLabel("CMD_CHAR_STANDALONE",
-            "Characters are recorded only when the desktop app is"
-            .. " in use, and this install runs without it.")
+        return BBB.LocaleLabel("CMD_CHAR_STANDALONE_GOLD",
+            "Gold is recorded on this computer for each character; inventory and"
+            .. " auctions only with the desktop app.")
     end
     local region = self:GetUploadRegionKey()
     local localOnly = ""
@@ -591,11 +591,11 @@ function BBB:PrintCharacterStatus()
         self:Print(BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
             "WoW Forever ruleset unreadable: no capture") .. ".")
     elseif not region then
-        self:Print(BBB.LocaleLabel("CMD_CHAR_NO_REGION",
-            "Region unresolved: no character data can be collected."))
+        self:Print(BBB.LocaleLabel("CMD_CHAR_REGION_UNKNOWN",
+            "Couldn't tell this realm's region, so no character data can be collected."))
     elseif not self:GetUploadRealmName() then
-        self:Print(BBB.LocaleLabel("CMD_CHAR_NO_REALM",
-            "Realm unresolved: no character data can be collected."))
+        self:Print(BBB.LocaleLabel("CMD_CHAR_REALM_UNKNOWN",
+            "Couldn't tell which realm this is, so no character data can be collected."))
     elseif not (self:CharacterCollectionAllowed(region) or self:LocalGoldCaptureAllowed(region)) then
         self:Print(payloadLanesClosedText(self))
     else
@@ -626,8 +626,8 @@ function BBB:PrintBmahStatus()
         -- The file shipping proves nothing about capture, which is version AND region AND
         -- consent: name the axis that is closed, region first.
         if not self:GetUploadRegionKey() then
-            self:Print(BBB.LocaleLabel("CMD_BMAH_NO_REGION",
-                "Region unresolved: no Black Market data can be collected."))
+            self:Print(BBB.LocaleLabel("CMD_BMAH_REGION_UNKNOWN",
+                "Couldn't tell this realm's region, so no Black Market data can be collected."))
         elseif not self:IsBmahUploadSupported() then
             self:Print(BBB.LocaleLabel("CMD_BMAH_REGION_CLOSED",
                 "The Black Market is not collected for this realm's region."))

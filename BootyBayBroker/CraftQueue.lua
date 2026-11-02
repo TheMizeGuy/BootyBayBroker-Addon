@@ -92,7 +92,8 @@ end
 local REFUSALS = {
     store_unreadable = function()
         return label("CRAFT_QUEUE_REFUSE_STORE",
-            "Your craft queue could not be read, so nothing was changed.")
+            "Your craft queue could not be read, so nothing was changed. Type /reload,"
+                .. " then try again.")
     end,
     queue_full = function()
         return BBB.FormatLabel("CRAFT_QUEUE_REFUSE_FULL",
@@ -144,6 +145,7 @@ local function readableRow(row)
         key = row.k, qty = qty,
         line = validLine(row.line) and row.line or nil,
         at = positiveInt(row.at) or 0,
+        castName = validLine(row.cn) and row.cn or nil,
     }
 end
 
@@ -216,27 +218,31 @@ function BBB:CraftQueueQty(key)
 end
 
 --- Queue `qty` crafts of the recipe `key` from the profession `line`: a new row at
---- the end, or the existing row raised. Answers the row's new quantity, or
---- `nil, code, sentence`.
-function BBB:CraftQueueAdd(key, qty, line)
+--- the end, or the existing row raised. `castName` is the name the game casts an
+--- item-keyed recipe of the separate enchanting window under, which no press here makes,
+--- so the player's own cast of it can count the row down. Answers the row's new
+--- quantity, or `nil, code, sentence`.
+function BBB:CraftQueueAdd(key, qty, line, castName)
     return guarded(function()
         if not validKey(key) then return refuse("recipe_invalid") end
         qty = positiveInt(qty == nil and 1 or qty, queueQtyMax())
         if qty == nil then return refuse("qty_invalid") end
         local store = writableQueue()
         if store == nil then return refuse("store_unreadable") end
+        local named = key:match("^i:") and validLine(castName) and castName or nil
         local index, row = rowIndex(store, key)
         if index ~= nil then
             local total = row.qty + qty
             if total > queueQtyMax() then return refuse("qty_invalid") end
             store.rows[index].q = total
             if validLine(line) then store.rows[index].line = line end
+            if named then store.rows[index].cn = named end
             armCastWatch(self)
             return total
         end
         if countReadable(store) >= queueRowsMax() then return refuse("queue_full") end
         store.rows[#store.rows + 1] = {
-            k = key, q = qty, line = validLine(line) and line or nil, at = now(),
+            k = key, q = qty, line = validLine(line) and line or nil, at = now(), cn = named,
         }
         armCastWatch(self)
         return qty
@@ -326,14 +332,70 @@ end
 -- A queued recipe made anywhere but the task list's own press counts down on the one
 -- signal every path shares, the player's `UNIT_SPELLCAST_SUCCEEDED` for its spell (never a
 -- settlement too, or one craft counts twice). It records and never acts. The private frame
--- listens for the player alone, and only while the queue holds a spell-keyed row.
+-- listens for the player alone, and only while the queue holds a row a cast names: a
+-- spell-keyed row, or an item-keyed one of the separate enchanting window by the name the
+-- game casts it under, cast with that window open (no press here makes those, so no
+-- settlement counts them).
 local castFrame, castArmed = nil, false
+
+local function castSpellName(id)
+    local ns = rawget(_G, "C_Spell")
+    if type(ns) == "table" and callable(ns.GetSpellName) then
+        local ok, name = pcall(ns.GetSpellName, id)
+        if ok and type(name) == "string" and name ~= "" then return name end
+    end
+    if callable(_G.GetSpellInfo) then
+        local ok, name = pcall(_G.GetSpellInfo, id)
+        if ok and type(name) == "string" and name ~= "" then return name end
+    end
+    return nil
+end
+
+-- How far down the enchanting window's list a cast is looked for.
+local ENCHANTING_ROWS_MAX = 500
+
+-- Whether a cast of `name` (spell `id`) is the enchanting window's craft of it: the window
+-- open on the row's line and, where the client links a craft to its spell
+-- (`GetCraftRecipeLink`'s `enchant:<id>`), that craft casting this spell. A product can
+-- cast its recipe's name (an oil applied to a weapon), and that use is no craft.
+local function enchantingCraftCast(id, name, line)
+    local ok, open, rank, maxRank =
+        BBB.ClientCallAll(rawget(_G, "GetCraftDisplaySkillLine"))
+    if not ok or type(open) ~= "string" or open == "" or open == "UNKNOWN" then
+        return false
+    end
+    if tonumber(rank) == 0 and tonumber(maxRank) == 0 then return false end
+    if line ~= nil and open ~= line then return false end
+    local recipeLink = rawget(_G, "GetCraftRecipeLink")
+    if not callable(recipeLink) then return true end
+    local count = tonumber(BBB.ClientCall(rawget(_G, "GetNumCrafts"))) or 0
+    if count > ENCHANTING_ROWS_MAX then count = ENCHANTING_ROWS_MAX end
+    for index = 1, count do
+        if BBB.ClientCall(rawget(_G, "GetCraftInfo"), index) == name then
+            local link = BBB.ClientCall(recipeLink, index)
+            local linked = type(link) == "string"
+                and tonumber(link:match("Henchant:(%d+)") or link:match("Hspell:(%d+)")) or nil
+            if linked ~= nil then return linked == id end
+            return true
+        end
+    end
+    return false
+end
 
 local function queuedSpell(spellId)
     local id = tonumber(spellId)
     if id == nil then return nil end
     local key = "s:" .. ("%d"):format(id)
     if BBB:CraftQueueQty(key) > 0 then return key end
+    local store = storedQueue()
+    local name = store ~= nil and castSpellName(id) or nil
+    if name == nil then return nil end
+    for index = 1, #store.rows do
+        local row = readableRow(store.rows[index])
+        if row ~= nil and row.castName == name and enchantingCraftCast(id, name, row.line) then
+            return row.key
+        end
+    end
     return nil
 end
 
@@ -360,7 +422,7 @@ local function queueHasSpellRows()
     if store == nil then return false end
     for index = 1, #store.rows do
         local row = readableRow(store.rows[index])
-        if row ~= nil and row.key:match("^s:") then return true end
+        if row ~= nil and (row.key:match("^s:") or row.castName ~= nil) then return true end
     end
     return false
 end
@@ -1096,9 +1158,35 @@ function BBB:CraftNoFiguresCause()
         if ok and pool ~= true then return "no_pool" end
     end
     -- The scanner is loaded only where a sweep can price this realm (Classic and WoW
-    -- Forever; never Retail), so its init entry says whether a scan could help.
-    if not callable(self.InitScanner) then return "no_scan" end
+    -- Forever; never Retail), so its init entry says whether a scan could help. Without
+    -- one, delivery is the only source, and a standalone install has no app to deliver.
+    if not callable(self.InitScanner) then
+        if callable(self.IsStandalone) then
+            local okAlone, alone = pcall(self.IsStandalone, self)
+            if okAlone and alone == true then return "app_only" end
+        end
+        return "no_scan"
+    end
     return "scan"
+end
+
+-- Whether a crafting surface drew a market figure this session: a paint with none after
+-- one did says the prices ended, never "not yet". Session-only, as the window it reads.
+local figuresShown = false
+
+--- A crafting surface drew a market figure (the menu's paint, the overlay's).
+function BBB:CraftNoteFiguresShown()
+    figuresShown = true
+end
+
+--- `CraftNoFiguresCause` for a surface saying why it shows none: `lapsed` (or
+--- `lapsed_scan`, where a scan would price it) once a figure was shown this session and
+--- only delivery or a scan could bring it back; the cause itself otherwise.
+function BBB:CraftNoFiguresLapsedCause()
+    local cause = self:CraftNoFiguresCause()
+    if figuresShown and cause == "no_scan" then return "lapsed" end
+    if figuresShown and cause == "scan" then return "lapsed_scan" end
+    return cause
 end
 
 --- The short sentence for a surface whose figures are absent for a reason no scan fixes
@@ -1113,6 +1201,9 @@ function BBB:NoFiguresReasonText(cause)
         return label("CRAFT_OVERLAY_NO_PRICES_NO_POOL", "This realm has no market prices.")
     elseif cause == "no_scan" then
         return label("CRAFT_OVERLAY_NO_PRICES_NO_SCAN", "No market prices yet.")
+    elseif cause == "app_only" then
+        return label("CRAFT_NO_PRICES_APP_ONLY",
+            "Retail prices arrive only through the desktop app.")
     end
     return nil
 end

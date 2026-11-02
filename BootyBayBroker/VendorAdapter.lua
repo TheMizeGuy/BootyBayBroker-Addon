@@ -1548,12 +1548,13 @@ end
 
 local REFUSAL_TEXT = {
     plan_stale = function()
-        return label("VENDOR_REFUSAL_PLAN_STALE",
-            "your task list is out of date; reload once the desktop app has fetched a new one.")
+        return label("VENDOR_REFUSAL_PLAN_OUT_OF_DATE",
+            "your task list is out of date; once the desktop app fetches a new one, it can"
+            .. " show by itself, and a reload loads it at once.")
     end,
     schema_unsupported = function()
         return label("VENDOR_REFUSAL_SCHEMA_UNSUPPORTED",
-            "the addon does not understand that vendor row yet; update it.")
+            "the addon does not understand that vendor row yet; update the addon.")
     end,
     validation_failed = function()
         return label("VENDOR_REFUSAL_VALIDATION_FAILED",
@@ -1591,8 +1592,8 @@ local REFUSAL_TEXT = {
     end,
     throttled = function()
         return label("VENDOR_REFUSAL_THROTTLED",
-            "there is no room to record this yet; /reload or log out so the desktop app"
-                .. " can collect what is waiting.")
+            "there is no room to record this; /reload or log out, then try again once the"
+                .. " desktop app has synced.")
     end,
     item_absent = function()
         return label("VENDOR_REFUSAL_ITEM_ABSENT",

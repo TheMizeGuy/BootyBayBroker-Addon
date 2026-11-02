@@ -828,7 +828,11 @@ local function revalidate(self, uid, previous)
             local diff = diffFor("min_stack_short", {
                 field("qty", minStack, seen.count, "qty"),
             })
-            if held < minStack then return refuse("min_stack_short", diff) end
+            if held < minStack then
+                -- Short in total: the sentence says how many the player has.
+                diff.short = { have = held, need = minStack }
+                return refuse("min_stack_short", diff)
+            end
             diff.combine = {
                 itemKey = action.itemKey,
                 bag = seen.bag,
@@ -1432,15 +1436,17 @@ local REFUSAL_TEXT = {
     end,
     throttled = function()
         return label("DESTROY_REFUSAL_THROTTLED",
-            "there is no room to record this one; reload to send what is waiting.")
+            "there is no room to record this; /reload or log out, then try again once the"
+                .. " desktop app has synced.")
     end,
     plan_stale = function()
-        return label("DESTROY_REFUSAL_PLAN_STALE",
-            "your task list is out of date; reload once the desktop app has fetched a new one.")
+        return label("DESTROY_REFUSAL_PLAN_OUT_OF_DATE",
+            "your task list is out of date; once the desktop app fetches a new one, it can"
+            .. " show by itself, and a reload loads it at once.")
     end,
     schema_unsupported = function()
         return label("DESTROY_REFUSAL_SCHEMA_UNSUPPORTED",
-            "the addon does not understand that destroy yet; update it.")
+            "the addon does not understand that destroy yet; update the addon.")
     end,
     validation_failed = function()
         return label("DESTROY_REFUSAL_VALIDATION_FAILED",
@@ -1512,7 +1518,8 @@ local REFUSAL_TEXT = {
     end,
     call_refused_unattributed = function()
         return label("DESTROY_REFUSAL_CALL_REFUSED_UNATTRIBUTED",
-            "the game did nothing and did not say why.")
+            "the game did nothing and did not say why; do it yourself and this list"
+                .. " follows.")
     end,
 }
 
@@ -1525,25 +1532,46 @@ function BBB:DestroyRefusalText(reason, diff)
         and type(diff.combine) == "table" then
         return self:DestroyCombineText(diff.combine)
     end
+    if reason == "min_stack_short" and type(diff) == "table"
+        and type(diff.short) == "table" then
+        return BBB.FormatLabel("DESTROY_REFUSAL_MIN_STACK_SHORT_COUNTS",
+            "you have %d of this item; one go needs %d.",
+            tonumber(diff.short.have) or 0, tonumber(diff.short.need) or 0)
+    end
     local entry = type(reason) == "string" and REFUSAL_TEXT[reason] or nil
     if not entry then return nil end
     return entry()
 end
 
+-- The client's name for an item id, or nil: the bags' own items are always known to it.
+local function itemNameOf(id)
+    if type(id) ~= "number" then return nil end
+    local items = _G.C_Item
+    for _, reader in ipairs({ type(items) == "table" and items.GetItemNameByID or false,
+        type(items) == "table" and items.GetItemInfo or false, _G.GetItemInfo or false }) do
+        if type(reader) == "function" then
+            local ok, name = pcall(reader, id)
+            if ok and type(name) == "string" and name ~= "" then return name end
+        end
+    end
+    return nil
+end
+
 --- What to tell a player whose client will not perform the call. Guided manual is
 --- the shipped fallback rather than an error state: this addon identifies, values,
 --- orders and verifies, and the player performs the destroy in Blizzard's own UI.
---- Named to the slot and the spell, because "do it yourself" without the two is an
---- instruction nobody can follow.
+--- Named to the spell and the item, because "do it yourself" without the two is an
+--- instruction nobody can follow; never a container's index, which is the game's.
 function BBB:DestroyGuidedText(prepared)
-    if type(prepared) ~= "table" then
+    local name = type(prepared) == "table"
+        and itemNameOf(prepared.source and prepared.source.itemId) or nil
+    if name == nil then
         return label("DESTROY_GUIDED_PLAIN",
             "do it yourself from your bags; this list checks it happened.")
     end
     return BBB.FormatLabel("DESTROY_GUIDED_SLOT",
-        "cast %s yourself and pick bag %d slot %d; this list checks it happened.",
-        tostring(prepared.spellName), tonumber(prepared.source and prepared.source.bag) or 0,
-        tonumber(prepared.source and prepared.source.slot) or 0)
+        "cast %s yourself, then pick the %s in your bags; this list checks it happened.",
+        tostring(prepared.spellName), name)
 end
 
 --- The instruction for a `no_pending_cast` refusal: the cast is the player's own

@@ -141,7 +141,8 @@ end
 local REFUSAL_TEXT = {
     store = function()
         return label("WAREHOUSE_REFUSE_STORE",
-            "Your warehouse rules could not be read, so nothing was changed.")
+            "Your warehouse rules could not be read, so nothing was changed. Type"
+                .. " /reload, then try again.")
     end,
     full = function()
         return BBB.FormatLabel("WAREHOUSE_REFUSE_FULL",
@@ -694,11 +695,17 @@ local TEXT = {
     scopeCharacter = function() return label("WAREHOUSE_SCOPE_CHARACTER", "this character") end,
     scopeOther = function() return label("WAREHOUSE_SCOPE_OTHER", "another character") end,
     emptyTitle = function() return label("WAREHOUSE_EMPTY_TITLE", "No rules yet") end,
+    -- What a rule gets the player; the editor's own line above says how to make one.
     emptyBecause = function()
         return label("WAREHOUSE_EMPTY_BECAUSE",
-            "Drag an item from your bags into the box above, choose how many to keep"
-            .. " in your bags, and press Add rule.")
+            "A rule keeps a set number of an item in your bags: at the bank, Move all puts the rest away and fetches what is short.")
     end,
+    addFirstRule = function() return label("WAREHOUSE_ADD_FIRST_RULE", "Add a rule") end,
+    orderTip = function()
+        return label("WAREHOUSE_RULE_ORDER_TIP",
+            "Moves the selected rule in this list. Move all makes your rules' moves in this order.")
+    end,
+    removeAgain = function() return label("WAREHOUSE_REMOVE_AGAIN", "Press again to remove") end,
     pickItem = function()
         return label("WAREHOUSE_PICK_ITEM",
             "Drag or shift-click an item into the box, then choose what the rule does.")
@@ -720,6 +727,10 @@ local TEXT = {
     end,
     dockNothing = function()
         return label("WAREHOUSE_DOCK_NOTHING", "Your bags and bank already match your rules.")
+    end,
+    -- The same, while the task list still has moves the dock does not run.
+    dockRulesMet = function()
+        return label("WAREHOUSE_DOCK_RULES_MET", "Your rules want nothing moved here.")
     end,
     nothingToMove = function()
         return label("WAREHOUSE_RUN_NOTHING", "nothing to move right now.")
@@ -825,6 +836,9 @@ end
 
 -- ── The Rules tab ───────────────────────────────────────────────────────────
 
+-- The window a second Remove press counts in, as the vendor history's clear.
+local REMOVE_CONFIRM_MIN_SECONDS, REMOVE_CONFIRM_MAX_SECONDS = 0.4, 10
+
 -- The editor's built widths, each the floor its measured caption may widen.
 local EDITOR_POLICY_WIDTH, EDITOR_NEW_WIDTH, EDITOR_SAVE_WIDTH = 200, 64, 100
 local EDITOR_STEPPER_WIDTH, EDITOR_LABEL_GAP, EDITOR_PRESS_PAD = 104, 8, 12
@@ -834,20 +848,45 @@ local EDITOR_PAD, EDITOR_HEAD = 6, 20
 -- The columns. Heads the shared catalog lacks are declared twice, as the ledger's are
 -- (the (key, fallback) pair for the list, the TEXT resolver for the locale scanner).
 -- Words first, figures last; Rule and For fit their longest shipped translation, so the
--- item column gives up width.
+-- item column gives up width. Whose rule it is outlives what its stock is worth.
 local RULE_COLUMNS = {
     { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 100, sortable = true },
     { key = "rule", titleKey = "WAREHOUSE_COL_RULE", titleFallback = "Rule", width = 236,
         cell = "text", priority = 2 },
     { key = "scope", titleKey = "WAREHOUSE_COL_SCOPE", titleFallback = "For", width = 116,
-        cell = "text", priority = 6 },
+        cell = "text", priority = 5 },
     { key = "bags", titleKey = "WAREHOUSE_COL_BAGS", titleFallback = "Bags", width = 44,
         cell = "num", justify = "RIGHT", priority = 3 },
     { key = "bank", titleKey = "WAREHOUSE_COL_BANK", titleFallback = "Bank", width = 44,
         cell = "num", justify = "RIGHT", priority = 4 },
     { key = "value", titleKey = "WAREHOUSE_COL_VALUE", titleFallback = "Value",
-        cell = "money", priority = 5 },
+        cell = "money", priority = 6 },
 }
+
+-- The same columns where no price source can ever open on this realm (plain Classic
+-- Era): a Value column that could never fill is not drawn.
+local RULE_COLUMNS_UNPRICED = {}
+for _, column in ipairs(RULE_COLUMNS) do
+    if column.key ~= "value" then RULE_COLUMNS_UNPRICED[#RULE_COLUMNS_UNPRICED + 1] = column end
+end
+
+-- Whether this realm has no price pool at all, asked only once the client names its
+-- region (an unresolved identity is not a realm without prices).
+local function noPricePool(self)
+    local region = ask(self, "GetUploadRegionKey")
+    if region == nil or not callable(self.HasPricePool) then return false end
+    local ok, pool = pcall(self.HasPricePool, self, region)
+    return ok and pool == false
+end
+
+-- The name a "this character only" rule's character goes by: its key's last segment
+-- (Collectors.lua's region/realm/name, or this file's local/realm/name).
+local function ruleCharacterName(rule)
+    local key = type(rule) == "table" and rule.char or nil
+    local name = type(key) == "string" and key:match("([^/]+)$") or nil
+    if name == nil or name == "" then return nil end
+    return BBB.SafeEcho(name, 48)
+end
 
 local function memo(cache, index, key, value)
     if value == nil then return false end
@@ -932,7 +971,7 @@ local function ruleRows(self)
         elseif rule.here then
             row.scopeText = TEXT.scopeCharacter()
         else
-            row.scopeText = TEXT.scopeOther()
+            row.scopeText = ruleCharacterName(rule) or TEXT.scopeOther()
         end
         if rule.item ~= nil then
             row.bags = bags and bags.byId[rule.item] and bags.byId[rule.item].total or 0
@@ -1211,9 +1250,37 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         pane:Refresh()
         changed()
     end
+    -- Two presses remove a rule, as two clear the vendor history: the first arms and says
+    -- so, the second removes. A double-click is one intent, a late press a new first one.
+    local function clock()
+        if not callable(_G.GetTime) then return nil end
+        local ok, value = pcall(_G.GetTime)
+        if ok and type(value) == "number" and value == value then return value end
+        return nil
+    end
+    local function disarmRemove()
+        if state.removeArmed == nil then return end
+        state.removeArmed, state.removeArmedAt = nil, nil
+        if buttons.remove then
+            buttons.remove:SetKey("WAREHOUSE_REMOVE_RULE", TEXT.remove())
+            call(buttons.remove, "SetKind", "secondary")
+        end
+    end
+    pane.DisarmRemove = disarmRemove
     buttons.remove = press("WAREHOUSE_REMOVE_RULE", TEXT.remove, 84, function()
         local rule = selected()
         if rule == nil then return end
+        local now = clock()
+        local armed = state.removeArmed == rule.id
+        local age = (armed and state.removeArmedAt and now) and (now - state.removeArmedAt) or nil
+        if armed and age ~= nil and age < REMOVE_CONFIRM_MIN_SECONDS then return end
+        if not armed or (age ~= nil and age > REMOVE_CONFIRM_MAX_SECONDS) then
+            state.removeArmed, state.removeArmedAt = rule.id, now
+            buttons.remove:SetKey("WAREHOUSE_REMOVE_AGAIN", TEXT.removeAgain())
+            call(buttons.remove, "SetKind", "danger")
+            return
+        end
+        disarmRemove()
         owner:WarehouseRemoveRule(rule.id)
         pane:Edit(nil, true)
         pane:Refresh()
@@ -1221,6 +1288,15 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     end)
     buttons.up = press("WAREHOUSE_RULE_UP", TEXT.up, 84, function() shift(-1) end)
     buttons.down = press("WAREHOUSE_RULE_DOWN", TEXT.down, 84, function() shift(1) end)
+    -- The order is the move list's: said on each press's hover.
+    for _, name in ipairs({ "up", "down" }) do
+        if buttons[name] ~= nil and callable(UI.AttachTooltip) then
+            UI.AttachTooltip(buttons[name], {
+                captionFn = name == "up" and TEXT.up or TEXT.down,
+                bodyKey = "WAREHOUSE_RULE_ORDER_TIP", bodyFallback = TEXT.orderTip(),
+            })
+        end
+    end
     buttons.toggle = press("WAREHOUSE_RULE_OFF", TEXT.turnOff, 84, function()
         local rule = selected()
         if rule == nil then return end
@@ -1254,7 +1330,15 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     local function paintMine()
         local other = editingOther()
         if editor.mine ~= nil and callable(editor.mine.SetWords) then
-            editor.mine:SetWords(other and TEXT.scopeOther or TEXT.thisCharacter)
+            local words = TEXT.thisCharacter
+            if other then
+                -- The alt's own name where its key holds one ("Bankalt only").
+                local name = ruleCharacterName(selected())
+                words = name and function()
+                    return BBB.FormatLabel("WAREHOUSE_SCOPE_OTHER_ONLY", "%s only", name)
+                end or TEXT.scopeOther
+            end
+            editor.mine:SetWords(words)
         end
         call(editor.mine, "EnableMouse", not other)
         call(editor.mine, "SetAlpha", other and 0.5 or 1)
@@ -1271,6 +1355,10 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
 
     local function paintPresses()
         local rule = selected()
+        -- An arming stands down once another rule (or none) is selected.
+        if state.removeArmed ~= nil and (rule == nil or rule.id ~= state.removeArmed) then
+            disarmRemove()
+        end
         for _, name in ipairs({ "remove", "up", "down", "toggle" }) do
             local button = buttons[name]
             if button and callable(button.SetUIEnabled) then button:SetUIEnabled(rule ~= nil) end
@@ -1327,9 +1415,14 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             local inBags, inBank = owner:WarehouseHeld(f.item)
             local name = BBB.SafeEcho(itemTitle(f.item), 64)
             local sentence
-            if other then
+            local whose = other and ruleCharacterName(selected()) or nil
+            if whose ~= nil then
                 -- This character's bags and bank say nothing about what the rule
-                -- moves for the character who follows it.
+                -- moves for the character who follows it, named as the box names them.
+                sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_OTHER_NAMED",
+                    "%s: %s. %s follows this rule, so it moves nothing here.",
+                    name, owner:WarehousePolicyText(preview) or "", whose)
+            elseif other then
                 sentence = BBB.FormatLabel("WAREHOUSE_PREVIEW_OTHER",
                     "%s: %s. Another character follows this rule, so it moves nothing here.",
                     name, owner:WarehousePolicyText(preview) or "")
@@ -1482,6 +1575,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         pane.rows, pane.quotes, pane.bankOpen = rows, quotes, bankOpen
         pane.closed = #rows > 0 and #quotes == 0 and not (callable(owner.ItemPriceQuote)
             and rows[1].item ~= nil and owner:ItemPriceQuote(rows[1].item) ~= nil)
+        pane.provider.columns = noPricePool(owner) and RULE_COLUMNS_UNPRICED or RULE_COLUMNS
         pane.provider:Fill(rows)
         if pane.list then pane.list:SetProvider(pane.provider) end
         if state.editing and pane.provider:OrdinalOf(state.editing) == nil then
@@ -1527,6 +1621,8 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     hook(pane, "OnShow", function()
         if pane.built then pane:Refresh() end
     end)
+    -- An armed Remove does not outlive the tab: a stray press later would delete a rule.
+    hook(pane, "OnHide", disarmRemove)
 
     paintPresses()
     pane:PaintEditor()
@@ -1647,6 +1743,34 @@ local function runEndSentence(self, state)
         return BBB.FormatLabel("WAREHOUSE_RUN_STOPPED",
             "stopped as you asked, after %d stacks.", state.stacks or 0)
     end
+    -- A fight ends the run for good: nothing resumes it, so the line says the press.
+    if reason == "in_combat" then
+        local stacks = tonumber(state.stacks) or 0
+        if stacks == 1 then
+            return label("WAREHOUSE_RUN_COMBAT_ONE",
+                "the move list stopped after one stack; press Move all once the fight ends.")
+        elseif stacks > 1 then
+            return BBB.FormatLabel("WAREHOUSE_RUN_COMBAT",
+                "the move list stopped after %d stacks; press Move all once the fight ends.",
+                stacks)
+        end
+        return label("WAREHOUSE_RUN_COMBAT_NONE",
+            "the move list stopped before moving anything; press Move all once the fight ends.")
+    end
+    -- The same stop once the fight is over: it still stands until the next run.
+    if reason == "combat_over" then
+        local stacks = tonumber(state.stacks) or 0
+        if stacks == 1 then
+            return label("WAREHOUSE_RUN_COMBAT_OVER_ONE",
+                "the move list stopped for the fight after one stack; press Move all to finish.")
+        elseif stacks > 1 then
+            return BBB.FormatLabel("WAREHOUSE_RUN_COMBAT_OVER",
+                "the move list stopped for the fight after %d stacks; press Move all to finish.",
+                stacks)
+        end
+        return label("WAREHOUSE_RUN_COMBAT_OVER_NONE",
+            "the move list stopped for the fight before moving anything; press Move all to start.")
+    end
     if reason == "revalidation_diff" and type(state.diff) == "table" then
         local field = type(state.diff.fields) == "table" and state.diff.fields[1] or nil
         -- The step the run stopped on names the item that moved, where the client has it.
@@ -1656,12 +1780,12 @@ local function runEndSentence(self, state)
         local name = id and itemName(id) or nil
         if field and field.key == "qty" and name ~= nil then
             return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED_NAMED",
-                "your %s changed while the list worked (%s wanted, now %s); press Move all to go on.",
+                "your %s changed while the list worked (%s planned, now %s); press Move all to go on.",
                 BBB.SafeEcho(name, 64), tostring(field.was), tostring(field.now))
         end
         if field and field.key == "qty" then
             return BBB.FormatLabel("WAREHOUSE_RUN_CHANGED",
-                "your bags changed while the list worked (%s wanted, now %s); press Move all to go on.",
+                "your bags changed while the list worked (%s planned, now %s); press Move all to go on.",
                 tostring(field.was), tostring(field.now))
         end
         return label("WAREHOUSE_RUN_CHANGED_ITEM",
@@ -1686,7 +1810,7 @@ local function runProgress(state)
             "moving the one stack; the list ends when it lands.")
     end
     return BBB.FormatLabel("WAREHOUSE_RUN_PROGRESS",
-        "moving: %d of about %d stacks done; each goes when the last one lands.",
+        "%d of about %d stacks moved; each goes when the last one lands.",
         state.stacks or 0, total)
 end
 
@@ -1789,6 +1913,7 @@ function BBB.WarehouseRunPress(owner, bar, opts)
             title = title,
             reason = state.reason,
             because = sentence,
+            stacks = state.stacks,
         }
         -- The host hears the end first, so the sentence can stand on whatever it
         -- paints next — the guided row, where the client refused the call.
@@ -1953,15 +2078,23 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         end
     end
 
-    -- A run that stood down on a state (bank shut, combat) says so only while that state
-    -- holds; every other ending keeps its sentence until the next run.
+    -- A run that stood down on a shut bank says so only while it is shut; every other
+    -- ending keeps its sentence until the next run. A fight's stop outlives the fight:
+    -- once it is over the line keeps how far the run got and the press that finishes
+    -- it, under the plain stand-down title, while there is a move left and a bank open
+    -- for that press.
     local function saidStillHolds(said, steps)
         if said == nil then return false end
         if said.reason == "house_closed" then
             return bankLegShut(#steps > 0 and steps or { { from = BAGS, to = BANK } })
         end
-        if said.reason == "in_combat" then
-            return BBB.ActionKit.inCombat("closed")
+        if said.reason == "in_combat" and not BBB.ActionKit.inCombat("closed") then
+            local over = { reason = "combat_over", stacks = said.stacks }
+            said.reason, said.kind, said.title = "combat_over", "disarmed", nil
+            said.because = function() return runEndSentence(owner, over) end
+        end
+        if said.reason == "combat_over" and (#steps == 0 or bankLegShut(steps)) then
+            return false
         end
         return true
     end
@@ -2010,28 +2143,35 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         if phase == "pending" or phase == "blizzard_confirm" then return end
         if phase == "review" and stepSignature(steps) == self.reviewed then return end
         if self.said ~= nil and not saidStillHolds(self.said, steps) then self.said = nil end
+        paintOpts = type(paintOpts) == "table" and paintOpts or {}
         if #steps == 0 then
             call(button, "Disarm")
             call(button, "SetUIEnabled", false)
             sayNote(nil)
             local said = self.said
             local because = said and said.because or nil
-            if because == nil and type(paintOpts) == "table" and paintOpts.listSaysEmpty then
+            if because == nil and paintOpts.listSaysEmpty then
                 -- The host's empty list already says why; the bar stays quiet.
                 bar:SetState("idle")
                 return
             end
             if because == nil then
                 -- Moves switched off for this addon release are not "nothing" either:
-                -- the bar says the switch, in the rows' own blocked register.
-                local off = ask(owner, "ActionFamilyReleaseOffText", "move")
+                -- the bar says the switch, in the rows' own blocked register, unless the
+                -- host's banner already does.
+                local off = ask(owner, "LogisticsReleaseOffText", "warehouse")
+                    or ask(owner, "ActionFamilyReleaseOffText", "move")
                 if type(off) == "string" then
-                    bar:SetState("blocked", { becauseResolver = function() return off end })
+                    if paintOpts.bannerSaysRelease then
+                        bar:SetState("idle")
+                    else
+                        bar:SetState("blocked", { becauseResolver = function() return off end })
+                    end
                     return
                 end
                 -- Moves waiting on a shut bank are not "nothing".
                 if waitsOnBank() then
-                    if type(paintOpts) == "table" and paintOpts.bannerSaysBank then
+                    if paintOpts.bannerSaysBank then
                         bar:SetState("idle")
                         return
                     end
@@ -2052,9 +2192,9 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         sayNote(function() return runSummary(steps) end)
         local said = self.said
         if said ~= nil then
-            -- A fight says its own line ("this comes back when the fight ends").
+            -- A run a fight ended says that it stopped and what brings it back.
             bar:SetState(said.kind, { titleResolver = said.title,
-                becauseResolver = said.kind ~= "combat" and said.because or nil })
+                becauseResolver = said.because })
         end
     end
 
@@ -2144,13 +2284,21 @@ local function buildDock(owner, container)
     local host = stack:Host()
     container.head = UI.TextBlock(host, { maxLines = 2, font = "body", color = "text.mid" })
     stack:Add(container.head, { measure = true })
+    -- The dock lists and runs the rules' moves only: its pointer at the task list's
+    -- moves, which the Warehouse section lists and runs.
+    container.tasks = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
+    stack:Add(container.tasks, { measure = true })
     -- The empty list says what the last paint found: moves waiting on an unreadable bank,
-    -- or bags and bank that already match. No title: the dock's tab says Warehouse.
+    -- bags and bank that already match, or rules met with the task list's moves left.
+    -- With no rule it says nothing: the head above already says there is none.
+    -- No title: the dock's tab says Warehouse.
     container.list = UI.List(host, {
         emptyState = { becauseResolver = function()
             if container.waitsOnBank then
                 return ask(owner, "MoveRefusalText", "house_closed") or TEXT.dockNothing()
             end
+            if (container.rules or 0) == 0 then return nil end
+            if (container.planWaiting or 0) > 0 then return TEXT.dockRulesMet() end
             return TEXT.dockNothing()
         end },
     })
@@ -2192,6 +2340,18 @@ local function buildDock(owner, container)
         -- "already match": the empty list says what they wait on instead.
         container.waitsOnBank = #steps == 0 and not info.bankOpen
             and ((type(rows) == "table" and #rows > 0) or (info.pullsWaiting or 0) > 0)
+        container.rules = info.rules
+        local planWaiting = ask(owner, "LogisticsTaskListWaiting", "warehouse") or 0
+        container.planWaiting = planWaiting
+        if planWaiting == 1 then
+            say(container.tasks, label("WAREHOUSE_DOCK_TASKS_ONE",
+                "Your task list has 1 more move, in the Warehouse section."))
+        elseif planWaiting > 1 then
+            say(container.tasks, BBB.FormatLabel("WAREHOUSE_DOCK_TASKS",
+                "Your task list has %d more moves, in the Warehouse section.", planWaiting))
+        else
+            say(container.tasks, nil)
+        end
         if (info.rules or 0) == 0 then
             say(container.head, TEXT.dockNoRules())
         elseif #steps == 0 then

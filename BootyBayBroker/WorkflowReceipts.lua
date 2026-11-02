@@ -932,13 +932,13 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
             standalone = ok and answer == true
         end
         if standalone then
-            self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE",
-                "No task list is on this device. The desktop app delivers them;"
+            self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE_HERE",
+                "No task list is on this computer. The desktop app delivers them;"
                 .. " your own lists are in Shopping, Auctioning and Crafting."))
             return
         end
-        self:Print(BBB.LocaleLabel("CMD_TASKS_NONE",
-            "No task list is on this device. /reload"
+        self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_HERE",
+            "No task list is on this computer. /reload"
             .. " after the desktop app delivers one."))
         return
     end
@@ -962,9 +962,18 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
         return
     end
     if not self:TaskSyncAllowed() then
-        self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_NO_CONSENT",
-            "Task sync is off, so acknowledgements are not"
-            .. " recorded. Turn it on in the desktop app."))
+        -- Off only where the desktop app's own policy says so; no policy, or one this
+        -- account era cannot read, is not a switch the player turned (UI/ViewTasks.lua).
+        local policy = BBB.appInfo
+        if type(policy) == "table" and policy.taskSyncEnabled == false then
+            self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_SYNC_OFF",
+                "Results of tasks you run in game is off in the desktop app's Settings,"
+                .. " under Characters and gold, so acknowledgements are not kept."))
+        else
+            self:Print(BBB.LocaleLabel("CMD_TASKS_ACK_SYNC_UNKNOWN",
+                "The desktop app has not turned on Results of tasks you run in game, so"
+                .. " acknowledgements are not kept."))
+        end
         return
     end
     local held = peekStore(self)

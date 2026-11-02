@@ -568,15 +568,20 @@ end
 -- complete. A stored result is announced on both triggers (automatic only with rows);
 -- every refusal stays manual-only. The formatters are feature-detected: a raise in a
 -- timer closure would cost the capture rather than the sentence.
-local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, manual)
+local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, manual,
+                                  seen, listingsTotal)
     if stored then
         if not (manual or (count and count > 0)) then return end
-        -- Chat names the action the player still owes; the panel names a status.
+        -- Chat names the action the player still owes; the panel names a status. `seen`
+        -- and `listingsTotal` (raw listings walked, the house's advertised total) let a
+        -- stopped sweep say how much of the house it read.
         local captured = BBB.ScanCaptureText and BBB:ScanCaptureText({
             complete = complete and true or false,
             stored = true,
             rows = count,
             uniqueCount = uniqueCount,
+            seen = seen,
+            total = listingsTotal,
         })
         -- Only a capture is announced; an unmeasurable count answers nil.
         if captured then BBB:Print(captured) end

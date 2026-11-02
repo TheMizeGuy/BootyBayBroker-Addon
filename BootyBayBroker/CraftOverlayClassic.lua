@@ -172,6 +172,25 @@ local function cellEdge(button, name, width)
     return button, "RIGHT", -ROW.CELL_INSET, width - ROW.CELL_INSET
 end
 
+-- A row whose figure had no room says it on its own hover: hooked once, post-hook only.
+local hovered = setmetatable({}, { __mode = "k" })
+
+local function hoverRow(frame, model)
+    if not callable(BBB.CraftOverlayRowHover) then return end
+    pcall(BBB.CraftOverlayRowHover, BBB, frame, model)
+    if model == nil or hovered[frame] or type(frame) ~= "table"
+        or not callable(frame.HookScript) then
+        return
+    end
+    hovered[frame] = true
+    pcall(frame.HookScript, frame, "OnEnter", function(self)
+        if callable(BBB.CraftOverlayRowEnter) then pcall(BBB.CraftOverlayRowEnter, BBB, self) end
+    end)
+    pcall(frame.HookScript, frame, "OnLeave", function(self)
+        if callable(BBB.CraftOverlayRowLeave) then pcall(BBB.CraftOverlayRowLeave, BBB, self) end
+    end)
+end
+
 -- Paint one row's cell: place it, then show `model` only where it fits.
 local function paintRow(entry, model)
     local button, name = entry.button, entry.name
@@ -179,6 +198,7 @@ local function paintRow(entry, model)
     if cell == nil then return end
     if model == nil then
         cell:Clear()
+        hoverRow(button, nil)
         return
     end
     local width = measure(button, "GetWidth") or ROW.WIDTH
@@ -192,7 +212,7 @@ local function paintRow(entry, model)
     extra = reach(global(name .. "SubText"))
     if extra > 0 then right = right + ROW.SUBTEXT_GAP + extra end
     -- The core sizes the cell's own frame to the figure it shows.
-    cell:SetFigure(model, edge - right - ROW.GAP)
+    hoverRow(button, (not cell:SetFigure(model, edge - right - ROW.GAP)) and model or nil)
 end
 
 -- ── The detail block ────────────────────────────────────────────────────────
@@ -203,7 +223,9 @@ end
 local BLOCK_WIDTH = 280
 local BLOCK_GAP = 8
 local REAGENT_HEIGHT, REAGENT_SPACING = 41, 2
-local BLOCK_OPTS = { width = BLOCK_WIDTH }
+-- The verdict names its age on its own row where both fit: the pane is short, and the
+-- line under the verdict is the one its fold cuts first.
+local BLOCK_OPTS = { width = BLOCK_WIDTH, ageInHeadline = true }
 
 -- Place the block, and answer where it went as a short key (what it hangs from and
 -- how far down), so a repaint can tell a moved block from one that stayed put.

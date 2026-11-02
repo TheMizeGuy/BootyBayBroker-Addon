@@ -241,7 +241,7 @@ local REASON_TEXTS = {
     -- The website's switch for this addon release (BBB:ActionFamilyReleaseOff).
     RELEASE_OFF = function()
         return label("ACTION_REASON_RELEASE_OFF",
-            "this is paused in this version of the addon; do it in the game's own window meanwhile.")
+            "this is paused for now; do it in the game's own window meanwhile.")
     end,
     ADAPTER_UNBUILT = function()
         return label("UI_REASON_ADAPTER_UNBUILT",
@@ -253,13 +253,13 @@ local REASON_TEXTS = {
     NOT_BUILT = function()
         return label("UI_REASON_NOT_BUILT", "the game would not build this control.")
     end,
-    -- A stepper's end press, which is not offered past the end it would step to.
-    -- Standalone sentences (a hover, never spliced), so they open on a capital.
+    -- A stepper's end press, which is not offered past the end it would step to. A
+    -- fragment like the others: the hover opens it on a capital.
     STEPPER_AT_MIN = function()
-        return label("UI_REASON_STEPPER_AT_MIN", "This is as low as it goes.")
+        return label("UI_REASON_STEPPER_AT_MIN", "as low as it goes.")
     end,
     STEPPER_AT_MAX = function()
-        return label("UI_REASON_STEPPER_AT_MAX", "This is as high as it goes.")
+        return label("UI_REASON_STEPPER_AT_MAX", "as high as it goes.")
     end,
 }
 
@@ -2379,7 +2379,7 @@ function UI.CheckBox(parent, opts)
     sizeFrame(frame, size, size)
     anchor(frame, opts.point)
     frame.box = fillBackground(frame, "bg.row")
-    frame.borderArm = applyThemeBorder(frame, "line.hard")
+    frame.borderArm = applyThemeBorder(frame, "line.control")
     frame.check = createTexture(frame, "ARTWORK")
     if frame.check then
         call(frame.check, "SetAllPoints", frame)
@@ -4307,10 +4307,21 @@ function UI.StateView(parent, opts)
         end
         local becauseShown = hasText(self.because)
         local nextShown = hasText(self.nextStep)
+        -- The press's note (SetActionNote) goes with the press.
+        local noteShown = actionShown and self.actionNote ~= nil and hasText(self.actionNote)
+        if self.actionNote then
+            call(self.actionNote, noteShown and "Show" or "Hide")
+            if center and blockW then
+                call(self.actionNote, "SetWidth", blockW)
+            elseif not center and width then
+                call(self.actionNote, "SetWidth", math.max(width - 2 * inset, 1))
+            end
+        end
         local rest = 0
         if progressShown then rest = rest + rowStep end
         if nextShown then rest = rest + advance(self.nextStep) end
         if actionShown then rest = rest + rowStep + gap end
+        if noteShown then rest = rest + gap + advance(self.actionNote) end
         -- A TOP-PLACED VIEW WITH THE ROOM TAKES MORE LINES: where the view's height
         -- holds the block with the reason at UI.STATE_TOP_REASON_LINES, the reason takes
         -- them; a short pane keeps two.
@@ -4407,8 +4418,31 @@ function UI.StateView(parent, opts)
                 call(self.action, "SetPoint", "TOPLEFT", self, "TOPLEFT", inset, -(y + gap))
             end
         end
+        if self.actionNote then
+            place(self, self.actionNote, y + gap + rowStep + gap, center, blockW)
+        end
         self._blockHeight = blockH
         return blockH
+    end
+
+    -- A line under the next-step press saying why it is greyed and when it comes back,
+    -- for a reason the player must see without hovering (a fight). nil takes it down.
+    -- Built on first use; shown only while the press is.
+    function frame:SetActionNote(resolver)
+        if type(resolver) ~= "function" then
+            if self.actionNote == nil then return false end
+            self.actionNote:Clear()
+        else
+            if self.actionNote == nil then
+                self.actionNote = UI.Label(self, {
+                    font = "small", color = "text.mid", wrap = true, maxLines = 2,
+                })
+                if self.actionNote == nil then return false end
+            end
+            self.actionNote:SetResolver(resolver)
+        end
+        self:Layout()
+        return true
     end
 
     -- The height the block takes, for a caller sizing a short host around it.
@@ -6733,9 +6767,15 @@ local function formatDate(format, at)
     return nil
 end
 
+-- The day of the month with no leading zero ("Sep 3"). `prefix` is date()'s "!" for UTC.
+function UI.DayText(at, prefix)
+    local day = tonumber(formatDate((prefix or "") .. "%d", at))
+    return day and tostring(day) or nil
+end
+
 function UI.ShortDate(at)
     local month = tonumber(formatDate("%m", at))
-    local day = formatDate("%d", at)
+    local day = UI.DayText(at)
     local render = month and MONTH_DAY[month]
     if render == nil or day == nil then return nil end
     local ok, text = pcall(render, day)
@@ -6743,8 +6783,34 @@ function UI.ShortDate(at)
     return nil
 end
 
+-- Whether the player's clock is the 24-hour one: the Time Manager's switch in the game's
+-- own clock settings, read where the client answers it; a client that does not keeps the
+-- 24-hour clock.
+function UI.ClockMilitary()
+    local cvar = _G.GetCVarBool
+    local ok, answer = false, nil
+    if type(cvar) == "function" then ok, answer = pcall(cvar, "timeMgrUseMilitaryTime") end
+    return not (ok and answer == false)
+end
+
+-- The time of day on the clock the player chose (`military` true or false asks for one
+-- form instead). The AM and PM words are the client's own.
+function UI.ClockText(at, prefix, military)
+    prefix = prefix or ""
+    local hour, minute = tonumber(formatDate(prefix .. "%H", at)), formatDate(prefix .. "%M", at)
+    if hour == nil or minute == nil then return nil end
+    if military == nil then military = UI.ClockMilitary() end
+    if military then return ("%02d:%s"):format(hour, minute) end
+    local am, pm = _G.TIMEMANAGER_AM, _G.TIMEMANAGER_PM
+    local marker = hour < 12 and (type(am) == "string" and am or "AM")
+        or (type(pm) == "string" and pm or "PM")
+    local twelve = hour % 12
+    if twelve == 0 then twelve = 12 end
+    return ("%d:%s %s"):format(twelve, minute, marker)
+end
+
 function UI.WhenText(at, now)
-    local clock = formatDate("%H:%M", at)
+    local clock = UI.ClockText(at)
     if clock == nil then return nil end
     local today = type(now) == "number" and formatDate("%Y-%m-%d", now) or nil
     if today ~= nil and today == formatDate("%Y-%m-%d", at) then return clock end
@@ -6755,6 +6821,46 @@ function UI.WhenText(at, now)
         return date .. " " .. year
     end
     return date .. " " .. clock
+end
+
+-- UI.WidestStamp(measure[, military]) -> width, text: the widest short date and clock
+-- (UI.WhenText's form for another day) by the caller's `measure(text) -> width`, so a date
+-- column fits every stamp it can show: each month on a two-digit day, every hour on the
+-- player's clock (or the form `military` names), each digit. 0 and nil where nothing was
+-- measured.
+local STAMP_SAMPLE_BASE = 1736942400 -- 2025-01-15 12:00 UTC; 30-day steps stay mid-month
+
+local function widestOf(measure, patterns)
+    local best, bestText, bestPattern = 0, nil, nil
+    for pattern in pairs(patterns) do
+        for digit = 0, 9 do
+            local text = (pattern:gsub("0", tostring(digit)))
+            local ok, width = pcall(measure, text)
+            if ok and type(width) == "number" and width > best then
+                best, bestText, bestPattern = width, text, pattern
+            end
+        end
+    end
+    return best, bestText, bestPattern
+end
+
+function UI.WidestStamp(measure, military)
+    if type(measure) ~= "function" then return 0, nil end
+    if military == nil then military = UI.ClockMilitary() end
+    local dates, clocks = {}, {}
+    for step = 0, 11 do
+        local date = UI.ShortDate(STAMP_SAMPLE_BASE + step * 30 * 86400)
+        if date ~= nil then dates[(date:gsub("%d", "0"))] = true end
+    end
+    for hour = 0, 23 do
+        local clock = UI.ClockText(STAMP_SAMPLE_BASE + hour * 3600, nil, military)
+        if clock ~= nil then clocks[(clock:gsub("%d", "0"))] = true end
+    end
+    local _, _, date = widestOf(measure, dates)
+    local _, _, clock = widestOf(measure, clocks)
+    if date == nil or clock == nil then return 0, nil end
+    local width, text = widestOf(measure, { [date .. " " .. clock] = true })
+    return width, text
 end
 end
 

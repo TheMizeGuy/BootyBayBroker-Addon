@@ -1,11 +1,13 @@
 ## Interface: 11509
 ## Title: BootyBayBroker
-## Notes: Auction House companion. Supported realms get tooltip prices in game. SoD scans remain audit-only; Era and Hardcore uploads stay disabled (local gold and item-name capture only).
+## Notes: Auction house companion: on Season of Discovery realms, scan the auction house for item prices in your tooltips; shopping lists, posting, mail, a ledger and more on every realm. Type /bbb.
 ## Author: mize
-## Version: 0.42.0
-## IconTexture: Interface\Icons\INV_Misc_Coin_02
+## Version: 0.43.0
+## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: BBB_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: BBB_OnAddonCompartmentLeave
 ## SavedVariables: BootyBayBrokerDB
 ## SavedVariablesPerCharacter: BootyBayBrokerCharDB
 ## X-BBB-Channel: stable

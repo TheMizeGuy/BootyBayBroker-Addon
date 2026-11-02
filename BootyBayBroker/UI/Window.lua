@@ -124,6 +124,82 @@ local NAV = {
       text = function() return label("UI_NAV_SETTINGS", "Settings") end },
 }
 
+-- WHAT EACH SECTION IS FOR, one sentence a row's hover says under its word, so a player
+-- learns the map without opening twelve sections. Where a section works is part of the
+-- sentence; Tasks names the desktop app only where one has written to this install.
+local NAV_HINT = {
+    dashboard = function()
+        return label("UI_NAV_HINT_DASHBOARD",
+            "Your gold across characters, your daily net and your own auctions.")
+    end,
+    tasks = function()
+        local ok, standalone = pcall(BBB.IsStandalone, BBB)
+        if ok and standalone == true then
+            return label("UI_NAV_HINT_TASKS_STANDALONE",
+                "Task lists come with the desktop app. Shopping, Auctioning and Crafting hold"
+                .. " your own lists.")
+        end
+        return label("UI_NAV_HINT_TASKS",
+            "Your task list from the desktop app, one confirmed step at a time.")
+    end,
+    shopping = function()
+        return label("UI_NAV_HINT_SHOPPING",
+            "Your shopping list, bought one confirmed purchase at a time at the auction house.")
+    end,
+    auctioning = function()
+        return label("UI_NAV_HINT_AUCTIONING",
+            "Your post queue and posting rules, posted at the auction house.")
+    end,
+    cancel = function()
+        return label("UI_NAV_HINT_CANCEL",
+            "Checks your own auctions for undercuts while the auction house is open.")
+    end,
+    crafting = function()
+        return label("UI_NAV_HINT_CRAFTING",
+            "Your craft queue and the materials it needs, crafted at the profession window.")
+    end,
+    mail = function()
+        return label("UI_NAV_HINT_MAIL",
+            "Collect your mail and send items to your other characters at a mailbox.")
+    end,
+    vendor = function()
+        return label("UI_NAV_HINT_VENDOR",
+            "What you sold to merchants, and what to sell or buy while one is open.")
+    end,
+    warehouse = function()
+        return label("UI_NAV_HINT_WAREHOUSE",
+            "Rules for what stays in your bags and what goes to the bank; Move all works at"
+            .. " the bank.")
+    end,
+    destroy = function()
+        return label("UI_NAV_HINT_DESTROY",
+            "Items to break down into materials, one confirmed press at a time.")
+    end,
+    ledger = function()
+        return label("UI_NAV_HINT_LEDGER",
+            "The sales, purchases and fees this character has recorded.")
+    end,
+    settings = function()
+        return label("UI_NAV_HINT_SETTINGS",
+            "The window's size and look, the auction house panel, and help.")
+    end,
+}
+
+-- The key the player bound to the window (Bindings.xml's BBB_TOGGLE_WINDOW) in the
+-- client's own words, or nil while none is.
+local function boundWindowKey()
+    local get = rawget(_G, "GetBindingKey")
+    if type(get) ~= "function" then return nil end
+    local ok, key = pcall(get, "BBB_TOGGLE_WINDOW")
+    if not ok or type(key) ~= "string" or key == "" then return nil end
+    local spell = rawget(_G, "GetBindingText")
+    if type(spell) == "function" then
+        local okText, text = pcall(spell, key)
+        if okText and type(text) == "string" and text ~= "" then key = text end
+    end
+    return BBB.SafeEcho(key, 40)
+end
+
 -- ── The chrome's own strings ────────────────────────────────────────────────
 --
 -- One resolver per string, holding its literal key and fallback (the shape test_locales
@@ -181,7 +257,7 @@ local TEXT = {
     -- The press on the same row: it puts that separate window back beside the house
     -- after the player dragged it somewhere else.
     dockReset = function()
-        return label("UI_SETTINGS_DOCK_RESET", "Put the auction house panel back")
+        return label("UI_SETTINGS_DOCK_PUT_BACK", "Put the separate window back")
     end,
     help = function() return label("UI_SETTINGS_HELP", "Help") end,
     diagnostics = function()
@@ -196,18 +272,39 @@ local TEXT = {
     -- is the command itself, which is typed the same in every language, or the
     -- binding's own label.
     slash = function() return label("UI_SETTINGS_SLASH", "Open or close this window") end,
-    slashHelp = function() return label("UI_SETTINGS_SLASH_HELP", "List every command") end,
+    slashHelp = function() return label("UI_SETTINGS_SLASH_HELP", "List the commands") end,
+    status = function()
+        return label("UI_SETTINGS_STATUS",
+            "What the addon is doing on this realm, and anything switched off")
+    end,
+    -- The two display switches are typed commands, never a control on this page: they
+    -- are toggles over an entitlement, not grants (the T-W9 fence).
+    tooltip = function()
+        return label("UI_SETTINGS_TOOLTIP", "Show or hide the BootyBayBroker line on item tooltips")
+    end,
+    bags = function() return label("UI_SETTINGS_BAGS", "Show or hide the bag value line") end,
+    peers = function()
+        return label("UI_SETTINGS_PEERS", "Share auction scans with your guild and group")
+    end,
+    screen = function()
+        return label("UI_SETTINGS_SCREEN",
+            "Turn the strip that saves each scan without a reload on or off")
+    end,
     keybindingLabel = function()
         return label("UI_SETTINGS_KEYBINDING_LABEL", "Key binding")
     end,
-    -- Names the binding's own header (BINDING_HEADER_BOOTYBAYBROKER), so the player
-    -- finds it without searching a panel of hundreds of bindings.
+    -- Names the binding's own place (the AddOns category, BINDING_HEADER_BOOTYBAYBROKER),
+    -- so the player finds it without searching a panel of hundreds of bindings: the key
+    -- bound there, or that none is.
     keybinding = function()
+        local key = boundWindowKey()
+        if key ~= nil then
+            return BBB.FormatLabel("UI_SETTINGS_KEYBINDING_SET",
+                "%s, set in the game menu: Key Bindings, then AddOns, then BootyBayBroker", key)
+        end
         return label("UI_SETTINGS_KEYBINDING",
-            "Set one in the game menu: Key Bindings, then BootyBayBroker")
-    end,
-    probe = function()
-        return label("UI_SETTINGS_PROBE", "Check what this version of WoW can do")
+            "None until you set one in the game menu: Key Bindings, then AddOns, then"
+            .. " BootyBayBroker")
     end,
     noEscape = function()
         return label("UI_SETTINGS_NO_ESC",
@@ -226,6 +323,16 @@ local TEXT = {
     -- The press under a section's error state: the one in-game step that reads
     -- everything again (house style: a press, never "/reload" as an instruction).
     reload = function() return label("UI_STATE_RELOAD", "Reload") end,
+    -- Under that press while a fight greys it: the action bar's own combat line, so
+    -- the reason is on screen rather than only on hover.
+    combatNote = function()
+        local title = type(UI.ActionTitle) == "function" and UI.ActionTitle("combat") or nil
+        local because = type(UI.CombatText) == "function" and UI.CombatText() or nil
+        if type(title) == "string" and type(because) == "string" then
+            return title .. ": " .. because
+        end
+        return UI.OpenOnCapital(UI.ReasonText("IN_COMBAT"))
+    end,
     -- The press under the dock hand-off on the modern house: it brings the window
     -- beside the auction house, open on this list, to the front.
     heldShow = function() return label("UI_STATE_HELD_SHOW", "Show the list") end,
@@ -236,13 +343,42 @@ local TEXT = {
     end,
 }
 
--- The help list's commands, in the order they read. Typed the same in every
--- language: the slash command is the client's own, so it is not a locale string.
+-- The help list's commands. Typed the same in every language: the slash command is
+-- the client's own, so it is not a locale string. A row named in `gate` is offered only
+-- where its command answers, on the condition the command's own arm reads (Core.lua).
 local HELP_COMMANDS = {
     slash = function() return "/bbb" end,
     slashHelp = function() return "/bbb help" end,
-    probe = function() return "/bbb probe" end,
+    status = function() return "/bbb status" end,
+    tooltip = function() return "/bbb tooltip" end,
+    bags = function() return "/bbb bags" end,
+    peers = function() return "/bbb peers" end,
+    screen = function() return "/bbb screen" end,
+    gate = {},
+    -- Whether BBB answers `method` with exactly true; a missing or raising one is no.
+    answers = function(method, ...)
+        local fn = BBB[method]
+        if type(fn) ~= "function" then return false end
+        local ok, answer = pcall(fn, BBB, ...)
+        return ok and answer == true
+    end,
 }
+
+-- A display switch: a client a delivery can reach, and a readable preference.
+local function displayOffered(name)
+    if not HELP_COMMANDS.answers("CanReceivePriceDelivery") then return false end
+    if type(BBB.ProfileTable) ~= "function" then return false end
+    local ok, pref = pcall(BBB.ProfileTable, BBB, name)
+    return ok and type(pref) == "table"
+end
+
+HELP_COMMANDS.gate.tooltip = function() return displayOffered("tooltip") end
+HELP_COMMANDS.gate.bags = function() return displayOffered("bags") end
+HELP_COMMANDS.gate.peers = function() return HELP_COMMANDS.answers("PeerLaneAvailable") end
+HELP_COMMANDS.gate.screen = function()
+    return type(BBB.SetScreenExportEnabled) == "function"
+        and HELP_COMMANDS.answers("ScreenExportOffered")
+end
 
 -- The twelve ids in nav order, and the closed set a stored `section` is checked
 -- against. Derived from NAV rather than typed twice: a section added to one and not
@@ -1218,9 +1354,11 @@ local function syncReloadPress(view, reload)
     if reload and inCombat() then
         press:SetReason("IN_COMBAT")
         view._shellGreyed = true
+        if type(view.SetActionNote) == "function" then view:SetActionNote(TEXT.combatNote) end
     elseif view._shellGreyed then
         press:SetReason(nil)
         view._shellGreyed = nil
+        if type(view.SetActionNote) == "function" then view:SetActionNote(nil) end
     end
 end
 
@@ -1444,7 +1582,7 @@ local function badgeWords(row, id)
     local entry = sectionEntries[id]
     if entry ~= nil and type(entry.badgeText) == "function" then
         local ok, text = pcall(entry.badgeText)
-        if ok and type(text) == "string" and text ~= "" then return text end
+        if ok and type(text) == "string" and text ~= "" then return text, true end
     end
     local status = BADGE_STATUS[state]
     local word = status and type(UI.StatusWord) == "function" and UI.StatusWord(status) or nil
@@ -1829,17 +1967,22 @@ local function tipColor(token, r, g, b)
     return r, g, b
 end
 
--- The row's hover: collapsed, it names the section; under a badge, in either state, it says
--- what the badge means ("Blocked: 2"); an expanded row with no badge shows nothing. Drawn
--- and dismissed OURS-ONLY.
+-- The row's hover, in both sidebar states: the section's word, under a badge what the
+-- badge means ("Blocked: 2"), then what the section is for (NAV_HINT). The live state
+-- leads the standing sentence; a warning mark's meaning is drawn in the warn register,
+-- and a warning the section says in its own sentence stands alone, so the standing
+-- sentence never reads as its tail. Drawn and dismissed OURS-ONLY.
 local function navHoverEnter(row)
     row._navHovered = true
     local win = row._window
     paintNavRow(row, type(win) == "table" and win.navRows ~= nil
         and win.navRows[win._section] == row)
-    local expanded = sidebarExpanded(win)
-    local meaning = badgeWords(row, row._navId)
-    if expanded and meaning == nil then return end
+    local meaning, own = badgeWords(row, row._navId)
+    local warning = meaning ~= nil and (row._badgeState == "warn" or row._badgeState == "danger")
+    local hint = not (warning and own) and NAV_HINT[row._navId] or nil
+    local okHint, hintText = false, nil
+    if hint ~= nil then okHint, hintText = pcall(hint) end
+    if not okHint or type(hintText) ~= "string" or hintText == "" then hintText = nil end
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
         or type(tip.AddLine) ~= "function" or type(tip.Show) ~= "function" then
@@ -1852,8 +1995,15 @@ local function navHoverEnter(row)
     pcall(tip.SetOwner, tip, row, "ANCHOR_RIGHT")
     if type(tip.ClearLines) == "function" then pcall(tip.ClearLines, tip) end
     pcall(tip.AddLine, tip, word, tipColor("tip.head", 1, 0.82, 0))
-    if meaning ~= nil then
+    if warning then
+        local r, g, b = tipColor("tip.reason", 0.878, 0.639, 0.243)
+        pcall(tip.AddLine, tip, meaning, r, g, b, true)
+    elseif meaning ~= nil then
         pcall(tip.AddLine, tip, meaning, tipColor("tip.body", 1, 1, 1))
+    end
+    if hintText ~= nil then
+        local r, g, b = tipColor("tip.body", 1, 1, 1)
+        pcall(tip.AddLine, tip, hintText, r, g, b, true)
     end
     pcall(tip.Show, tip)
     row._navTipShown = true
@@ -2498,7 +2648,8 @@ end
 -- THE HELP LIST: the command (or the binding's label) in text.hi, what it does in text.mid
 -- in a column after the longest. Each entry is [key region, meaning block], under
 -- `help.<name>Key` and `help.<name>`.
-local HELP_ROWS = { "slash", "slashHelp", "probe", "binding" }
+local HELP_ROWS = { "slash", "slashHelp", "status", "tooltip", "bags", "peers", "screen",
+    "binding" }
 -- Statements about THIS client, each shown only while true, under their own
 -- "does without" heading that shows only while one of them does.
 local WITHOUT_LINES = { "noEscape", "noMinimap", "themeNotes" }
@@ -2519,10 +2670,12 @@ local function layoutHelpPanel(section, width)
     local h = placeBlock(panel.ah, panel, pad, y, width, pad)
     if h > 0 then y = y + h + gapY * 2 end
 
+    -- A row its command does not answer here is hidden and empty (refreshHelp): still
+    -- anchored, it takes no width and no height.
     local keyWidth = 0
     for _, name in ipairs(HELP_ROWS) do
         local key = panel[name .. "Key"]
-        if key then
+        if key and call(key, "IsShown") ~= false then
             local w = UI.TextWidth(key, 0)
             if w > keyWidth then keyWidth = w end
         end
@@ -2531,7 +2684,7 @@ local function layoutHelpPanel(section, width)
     for _, name in ipairs(HELP_ROWS) do
         local key, meaning = panel[name .. "Key"], panel[name]
         placeAt(key, "TOPLEFT", panel, pad, y)
-        local tall = key and UI.TextHeight(key, 0) or 0
+        local tall = key and call(key, "IsShown") ~= false and UI.TextHeight(key, 0) or 0
         local folded = placeBlock(meaning, panel, valueX, y, width, pad)
         if folded > tall then tall = folded end
         if tall > 0 then y = y + tall + gapY end
@@ -2570,6 +2723,20 @@ local function refreshHelp(section)
             block:Clear()
             call(block, "Hide")
         end
+    end
+    -- A command row only where its command answers on this install.
+    for name, gate in pairs(HELP_COMMANDS.gate) do
+        local on = gate() == true
+        local key = help[name .. "Key"]
+        toggle(help[name], on, TEXT[name])
+        if key ~= nil then
+            if on then key:SetResolver(HELP_COMMANDS[name]) else key:Clear() end
+            call(key, on and "Show" or "Hide")
+        end
+    end
+    -- The key binding row names the key bound now, which the game's own menu changes.
+    if help.binding ~= nil then
+        help.binding:SetResolver(TEXT.keybinding)
     end
     local noEscape = UI.EscapeUnavailable() and true or false
     local noMinimap = UI.LauncherUnavailable() and true or false
@@ -2611,19 +2778,11 @@ end
 -- The help list's rows, built in HELP_ROWS order: the command or the binding's label
 -- in the key column, what it does in the meaning column.
 local function buildHelpRows(help)
-    local keys = {
-        slash = HELP_COMMANDS.slash, slashHelp = HELP_COMMANDS.slashHelp,
-        probe = HELP_COMMANDS.probe, binding = TEXT.keybindingLabel,
-    }
-    local meanings = {
-        slash = TEXT.slash, slashHelp = TEXT.slashHelp,
-        probe = TEXT.probe, binding = TEXT.keybinding,
-    }
     for _, name in ipairs(HELP_ROWS) do
         local key = UI.Label(help, { font = "body", color = "text.hi" })
-        if key then key:SetResolver(keys[name]) end
+        if key then key:SetResolver(HELP_COMMANDS[name] or TEXT.keybindingLabel) end
         help[name .. "Key"] = key
-        help[name] = sentence(help, meanings[name], "text.mid", "body")
+        help[name] = sentence(help, TEXT[name] or TEXT.keybinding, "text.mid", "body")
     end
 end
 
@@ -2842,6 +3001,15 @@ holdSection("settings", {
         container.panel = panel
         win:RefreshSettings()
         return panel
+    end,
+    -- Each showing re-reads the help rows: a key bound in the game's menu while the
+    -- window was closed is named when it opens again.
+    activate = function()
+        local panel = window and window._sections and window._sections.settings
+        if type(panel) ~= "table" then return false end
+        refreshHelp(panel)
+        if type(panel.Reflow) == "function" then panel:Reflow() end
+        return true
     end,
 })
 

@@ -898,30 +898,78 @@ local function closeVisit(self)
 end
 
 -- ── The warning before a sale ───────────────────────────────────────────────
--- Said in chat as well as on the dock (which ships closed on the legacy house): at the
--- merchant's opening, one line per carried stack worth five times its vendor price at
--- auction (largest first, at most BEFORE_LINES), then only for items arriving while it
--- is open. Each item is valued once per visit; the history's switch does not silence it.
+-- Said in chat where the merchant dock, which lists the same stacks, is not on screen:
+-- at the merchant's opening, one line per carried stack worth five times its vendor
+-- price at auction (largest first, at most BEFORE_LINES), then only for items arriving
+-- while it is open. Each item is valued once per visit and named in chat once per
+-- session; the history's switch does not silence it.
 local BEFORE_LINES = 3
 local looked = nil      -- the items valued at the merchant open now, or nil
+local toldInChat = {}   -- the items this session's chat has already warned about
 local worthMore         -- assigned with the reads below
 
-local function warnBefore(self)
-    if looked == nil or not callable(self.Print) or worthMore == nil then return end
-    local list = worthMore(self, nil, looked)
-    for i = 1, math.min(#list, BEFORE_LINES) do
-        local text = self:VendorWarningText(list[i], false)
+-- Whether the merchant dock shows the carried stacks worth more. At the merchant's
+-- opening this file hears MERCHANT_SHOW before the dock mounts, so the player's stored
+-- answer for the dock (which the mount itself reads) says whether it will.
+local function dockListsWarnings(opening)
+    local byId = UI.DockById
+    if not callable(byId) then return false end
+    local ok, dock = pcall(byId, "merchant")
+    if not ok or type(dock) ~= "table" then return false end
+    if callable(dock.IsOpen) and dock:IsOpen() then return true end
+    if not opening or not (callable(dock.IsWired) and dock:IsWired()) then return false end
+    local read, state = pcall(UI.WindowState)
+    return read and type(state) == "table" and state.dockOpen ~= false
+end
+
+local function tellInChat(self, list)
+    local fresh = {}
+    for _, warning in ipairs(list) do
+        if not toldInChat[warning.itemId] then fresh[#fresh + 1] = warning end
+    end
+    for i = 1, math.min(#fresh, BEFORE_LINES) do
+        local text = self:VendorWarningText(fresh[i], false)
         if text then pcall(self.Print, self, text) end
     end
-    local more = #list - BEFORE_LINES
+    for _, warning in ipairs(fresh) do toldInChat[warning.itemId] = true end
+    local more = #fresh - BEFORE_LINES
     if more == 1 then
         pcall(self.Print, self, label("VENDOR_WARN_BEFORE_MORE_ONE",
-            "1 more item in your bags is worth five times its vendor price on the auction house; open the Vendor panel beside the merchant to see it."))
+            "1 more item in your bags is worth five times its vendor price on the auction house; open the BootyBayBroker panel beside the merchant to see it."))
     elseif more > 1 then
         pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_BEFORE_MORE",
-            "%d more items in your bags are worth five times their vendor price on the auction house; open the Vendor panel beside the merchant to see them all.",
+            "%d more items in your bags are worth five times their vendor price on the auction house; open the BootyBayBroker panel beside the merchant to see them all.",
             more))
     end
+end
+
+-- The stacks still untold, said in chat where the dock that was to list them is not on
+-- screen after all: one that never mounted, or one a merchant-replacement addon took
+-- down with the merchant's window. A frame later, so a plain close (whose
+-- MERCHANT_CLOSED can follow the window's hide) ends the visit first and says nothing.
+local function warnUnlessDocked(self)
+    -- Keyed on the visit's own `looked`, which the history's switch leaves standing.
+    local at = looked
+    if at == nil or not callable(BBB.ClientAfter) then return end
+    BBB.ClientAfter(0, function()
+        if looked ~= at or worthMore == nil or not callable(self.Print)
+            or dockListsWarnings(false) then
+            return
+        end
+        pcall(function() tellInChat(self, worthMore(self, nil)) end)
+    end)
+end
+
+local function warnBefore(self, opening)
+    if looked == nil or not callable(self.Print) or worthMore == nil then return end
+    local list = worthMore(self, nil, looked)
+    if #list == 0 then return end
+    if dockListsWarnings(opening) then
+        -- At the opening that is a prediction: the dock mounts after this file hears it.
+        if opening then warnUnlessDocked(self) end
+        return
+    end
+    tellInChat(self, list)
 end
 
 -- The private frame. Created at load so capture needs no Init of its own and no
@@ -934,7 +982,7 @@ local function onCaptureEvent(event)
     if event == "MERCHANT_SHOW" then
         openVisit(BBB)
         looked = {}
-        pcall(warnBefore, BBB)
+        pcall(warnBefore, BBB, true)
     elseif event == "MERCHANT_CLOSED" then
         looked = nil
         closeVisit(BBB)
@@ -1431,7 +1479,11 @@ end
 
 local function whenText(self, at)
     local month = tonumber(formatDate("%m", at))
-    local day, clock = formatDate("%d", at), formatDate("%H:%M", at)
+    -- The kit's day and clock where the window's kit loaded (UI/Widgets.lua): no leading
+    -- zero, and the clock the player chose; the plain forms otherwise.
+    local kit = callable(UI.DayText) and callable(UI.ClockText)
+    local day = kit and UI.DayText(at) or formatDate("%d", at)
+    local clock = kit and UI.ClockText(at) or formatDate("%H:%M", at)
     local render = month and MONTH_DAY[month]
     if render and day and clock then
         return render(day) .. " " .. clock
@@ -1513,9 +1565,17 @@ end
 -- ── The History list ────────────────────────────────────────────────────────
 
 -- Words first and figures last, so a left-aligned name never sits against an amount.
--- The widest date this client prints with its clock, measured (day 28 at 23:59 of every
--- month in the language on screen) rather than typed, so 1.4x text does not cut it.
-local function widestWhen()
+-- The widest date this client prints with its clock, measured in the language on screen
+-- rather than typed, so 1.4x text does not cut it: the kit's stamp (every month, a
+-- two-digit day, the player's clock) where the window's kit loaded and the list hands its
+-- measure over; day 28 at 23:59 of every month otherwise.
+local function widestWhen(measure)
+    if callable(UI.WidestStamp) and callable(measure) then
+        local ok, width, text = pcall(UI.WidestStamp, measure)
+        if ok and type(width) == "number" and width > 0 and type(text) == "string" then
+            return text
+        end
+    end
     local widest = ""
     for month = 1, #MONTH_DAY do
         local text = MONTH_DAY[month]("28") .. " 23:59"
@@ -1542,6 +1602,27 @@ local HISTORY_COLUMNS = {
     { key = "auction", titleKey = "VENDOR_COL_AUCTION", titleFallback = "Auction now",
         cell = "money", priority = 2, sortable = true },
 }
+
+-- The same columns where no price source can ever open on this realm (plain Classic
+-- Era): an Auction now column that could never fill is not drawn.
+local HISTORY_COLUMNS_UNPRICED = {}
+for _, column in ipairs(HISTORY_COLUMNS) do
+    if column.key ~= "auction" then
+        HISTORY_COLUMNS_UNPRICED[#HISTORY_COLUMNS_UNPRICED + 1] = column
+    end
+end
+
+-- Whether this realm has no price pool at all, asked only once the client names its
+-- region (an unresolved identity is not a realm without prices).
+local function noPricePool(self)
+    if not (callable(self.HasPricePool) and callable(self.GetUploadRegionKey)) then
+        return false
+    end
+    local okRegion, region = pcall(self.GetUploadRegionKey, self)
+    if not okRegion or region == nil then return false end
+    local ok, pool = pcall(self.HasPricePool, self, region)
+    return ok and pool == false
+end
 
 local function memo(cache, index, key, value)
     if value == nil then return false end
@@ -1675,6 +1756,7 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
             point = { "TOPLEFT", chipRow, "TOPLEFT", 0, 0 },
             onSelect = function(id)
                 pane.range = id
+                pane.cleared = nil
                 if pane.built then
                     pane:Refresh()
                     tellHost()
@@ -1743,6 +1825,13 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         end,
     })
     pane.provider = makeHistoryProvider()
+    -- The totals follow the search as it narrows the list.
+    local narrow = pane.provider.setFilter
+    function pane.provider:setFilter(text)
+        local answer = narrow(self, text)
+        if pane.built and callable(pane.PaintTotals) then pane:PaintTotals() end
+        return answer
+    end
     if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
 
     -- The totals as figures under their columns (Sold for, Auction now; full gold, silver
@@ -1860,16 +1949,27 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
                 -- The rows are renumbered, so the selection is let go rather than
                 -- followed to whichever sale takes its place.
                 pane.selected = nil
-                owner:VendorHistoryClear(scope.before)
-                paintClear()
+                local store = historyStore(false)
+                local wasFull = store ~= nil and (whole(store.refused, 0, 2 ^ 31) or 0) > 0
+                local _, removed = owner:VendorHistoryClear(scope.before)
+                pane.cleared = { count = tonumber(removed) or count, wasFull = wasFull }
+                pane:Refresh()
                 tellHost()
             else
                 -- The first press, a press long after the arming, or a count that
                 -- moved since the arming (the new count is said, and a further press
                 -- is needed): armed with the count on screen.
                 pane.clearArmed, pane.clearArmedAt, pane.clearArmedCount = true, now, count
-                countedCaption(pane.clear, "VENDOR_CLEAR_AGAIN", "Press again to clear %d",
-                    BBB.FormatLabel("VENDOR_CLEAR_AGAIN", "Press again to clear %d", count))
+                if count == 1 then
+                    countedCaption(pane.clear, "VENDOR_CLEAR_AGAIN_ONE",
+                        "Press again to clear 1 sale",
+                        BBB.LocaleLabel("VENDOR_CLEAR_AGAIN_ONE", "Press again to clear 1 sale"))
+                else
+                    countedCaption(pane.clear, "VENDOR_CLEAR_AGAIN_MANY",
+                        "Press again to clear %d sales",
+                        BBB.FormatLabel("VENDOR_CLEAR_AGAIN_MANY", "Press again to clear %d sales",
+                            count))
+                end
                 call(pane.clear, "SetKind", "danger")
             end
         end,
@@ -1928,6 +2028,22 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
     end
     pane.DisarmClear = disarmClear
 
+    -- The range whose clear frees room in a full history when the one on screen cannot:
+    -- the longest that leaves a sale out (so the clear takes the fewest), else All.
+    function pane.FreeingRange(now)
+        for i = #RANGES, 1, -1 do
+            local range = RANGES[i]
+            if range.seconds ~= nil and range.id ~= pane.range and now ~= nil
+                and owner:VendorHistoryClearCount(now - range.seconds) > 0 then
+                return range
+            end
+        end
+        for _, range in ipairs(RANGES) do
+            if range.seconds == nil then return range end
+        end
+        return nil
+    end
+
     -- The source line: the one reading every figure came from, or each source's
     -- oldest figure; or why the column is empty. Answers whether its age counts.
     local function paintSource()
@@ -1980,11 +2096,11 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         local parts = {}
         if row.merchantText then
             parts[#parts + 1] = BBB.FormatLabel("VENDOR_DETAIL_SOLD_AT",
-                "%s x%d sold to %s for %s (%s each).", name, row.qty, row.merchantText,
+                "%s ×%d sold to %s for %s (%s each).", name, row.qty, row.merchantText,
                 coins(owner, row.totalCopper) or "?", coins(owner, row.unitCopper) or "?")
         else
             parts[#parts + 1] = BBB.FormatLabel("VENDOR_DETAIL_SOLD",
-                "%s x%d sold for %s (%s each).", name, row.qty,
+                "%s ×%d sold for %s (%s each).", name, row.qty,
                 coins(owner, row.totalCopper) or "?", coins(owner, row.unitCopper) or "?")
         end
         local ticking = false
@@ -2006,52 +2122,17 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         return ticking
     end
 
-    --- Repaint from the store: the range's sales, valued now.
-    function pane:Refresh()
-        pane.built = true
-        pane.dirty = nil
-        -- A repaint stands an armed clear down; the foot below says its words again.
-        pane.clearArmed, pane.clearArmedAt, pane.clearArmedCount = nil, nil, nil
-        local since = nil
-        local now = serverNow(owner)
-        for _, range in ipairs(RANGES) do
-            if range.id == pane.range and range.seconds and now then since = now - range.seconds end
-        end
-        -- The range's cutoff as the list below applies it: the clear press forgets
-        -- exactly the sales older than it, which the list does not show.
-        pane.since = since
-        local rows, quotes, priced = valuedRows(owner, since)
-        pane.rows, pane.quotes = rows, quotes
-        -- "No auction prices are open" only when that is the reason, asked about an
-        -- item the tab already lists.
-        pane.closed = #rows > 0 and priced == 0 and callable(owner.ItemPriceQuote)
-            and owner:ItemPriceQuote(rows[1].itemId) == nil
-        -- The sales the merchant's buyback list still holds, for the Buyback pointer:
-        -- read off the list itself, so a sale that scrolled off it is never pointed at.
-        pane.inBuyback = owner:VendorBuybackRows()
-        local selectedIndex = pane.selected and pane.selected.index or nil
-        pane.selected = nil
-        -- Read by the list's empty state as it paints, so set before it is handed rows.
-        pane.rangeEmpty = #rows == 0 and owner:VendorHistorySummary().held > 0
-        pane.provider:Fill(rows)
-        if pane.list then pane.list:SetProvider(pane.provider) end
-        local ordinal = nil
-        for i, row in ipairs(rows) do
-            if row.index == selectedIndex then ordinal, pane.selected = i, row end
-        end
-        if pane.list and callable(pane.list.SetSelection) then
-            pane.mirroring = true
-            pane.list:SetSelection(ordinal and { ordinal } or {})
-            pane.mirroring = nil
-        end
-
-        -- The band: the sales that stand. A sale bought back is listed, marked, and
-        -- counted nowhere — neither in the money made nor in what it would fetch.
+    function pane:PaintTotals()
+        -- The band: the sales that stand among the ones listed now (the range's, or
+        -- those a search left), so a search's figures are its own. A sale bought back
+        -- is listed, marked, and counted nowhere.
         local sold, items, auction, standing, standingPriced, back = 0, 0, 0, 0, 0, 0
-        for _, row in ipairs(rows) do
+        local provider = pane.provider
+        for _, id in ipairs(provider.index or {}) do
+            local row = provider.rows[id] or {}
             if row.boughtBack then
                 back = back + 1
-            else
+            elseif row.totalCopper ~= nil then
                 standing = standing + 1
                 sold = sold + row.totalCopper
                 items = items + row.qty
@@ -2102,6 +2183,50 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         end
         call(totals, (words ~= nil or soldTotal ~= nil) and "Show" or "Hide")
         pane:PlaceTotals()
+    end
+
+    --- Repaint from the store: the range's sales, valued now.
+    function pane:Refresh()
+        pane.built = true
+        pane.dirty = nil
+        -- A repaint stands an armed clear down; the foot below says its words again.
+        pane.clearArmed, pane.clearArmedAt, pane.clearArmedCount = nil, nil, nil
+        local since = nil
+        local now = serverNow(owner)
+        for _, range in ipairs(RANGES) do
+            if range.id == pane.range and range.seconds and now then since = now - range.seconds end
+        end
+        -- The range's cutoff as the list below applies it: the clear press forgets
+        -- exactly the sales older than it, which the list does not show.
+        pane.since = since
+        local rows, quotes, priced = valuedRows(owner, since)
+        pane.rows, pane.quotes = rows, quotes
+        -- "No auction prices are open" only when that is the reason, asked about an
+        -- item the tab already lists.
+        pane.closed = #rows > 0 and priced == 0 and callable(owner.ItemPriceQuote)
+            and owner:ItemPriceQuote(rows[1].itemId) == nil
+        -- The sales the merchant's buyback list still holds, for the Buyback pointer:
+        -- read off the list itself, so a sale that scrolled off it is never pointed at.
+        pane.inBuyback = owner:VendorBuybackRows()
+        local selectedIndex = pane.selected and pane.selected.index or nil
+        pane.selected = nil
+        -- Read by the list's empty state as it paints, so set before it is handed rows.
+        pane.rangeEmpty = #rows == 0 and owner:VendorHistorySummary().held > 0
+        pane.provider.columns = noPricePool(owner) and HISTORY_COLUMNS_UNPRICED
+            or HISTORY_COLUMNS
+        pane.provider:Fill(rows)
+        if pane.list then pane.list:SetProvider(pane.provider) end
+        local ordinal = nil
+        for i, row in ipairs(rows) do
+            if row.index == selectedIndex then ordinal, pane.selected = i, row end
+        end
+        if pane.list and callable(pane.list.SetSelection) then
+            pane.mirroring = true
+            pane.list:SetSelection(ordinal and { ordinal } or {})
+            pane.mirroring = nil
+        end
+
+        pane:PaintTotals()
         local ticking = paintSource()
         -- The foot.
         -- What the character keeps, and how much of it this range leaves out: the
@@ -2120,13 +2245,42 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
             kept = BBB.FormatLabel("VENDOR_KEPT", "%d sales kept on this character.", held)
         end
         local full = nil
-        if summary.refused == 1 then
+        local refused = tonumber(summary.refused) or 0
+        -- Where this range already shows every sale kept, the press below has nothing to
+        -- clear, so the sentence names the range that does.
+        local range = nil
+        if refused > 0 and owner:VendorHistoryClearCount(since) == 0 then
+            range = pane.FreeingRange(now)
+        end
+        if refused > 0 then pane.cleared = nil end
+        if range ~= nil and refused == 1 then
+            full = BBB.FormatLabel("VENDOR_REFUSED_RANGE_ONE",
+                "1 more was not recorded because the history is full. Choose %s above, then clear the older sales to record again.",
+                range.text())
+        elseif range ~= nil then
+            full = BBB.FormatLabel("VENDOR_REFUSED_RANGE",
+                "%d more were not recorded because the history is full. Choose %s above, then clear the older sales to record again.",
+                refused, range.text())
+        elseif refused == 1 then
             full = label("VENDOR_REFUSED_ONE",
-                "1 more was not recorded because the history is full; pick a range and clear the older sales to record again.")
-        elseif summary.refused > 1 then
+                "1 more was not recorded because the history is full; clear the older sales below to record again.")
+        elseif refused > 1 then
             full = BBB.FormatLabel("VENDOR_REFUSED",
-                "%d more were not recorded because the history is full; pick a range and clear the older sales to record again.",
-                summary.refused)
+                "%d more were not recorded because the history is full; clear the older sales below to record again.",
+                refused)
+        elseif pane.cleared ~= nil then
+            -- The press's own outcome, said until the player moves on.
+            local count, wasFull = pane.cleared.count, pane.cleared.wasFull
+            if wasFull and count == 1 then
+                full = label("VENDOR_CLEARED_FULL_ONE", "Cleared 1 sale; new sales are kept again.")
+            elseif wasFull then
+                full = BBB.FormatLabel("VENDOR_CLEARED_FULL",
+                    "Cleared %d sales; new sales are kept again.", count)
+            elseif count == 1 then
+                full = label("VENDOR_CLEARED_ONE", "Cleared 1 sale.")
+            else
+                full = BBB.FormatLabel("VENDOR_CLEARED", "Cleared %d sales.", count)
+            end
         end
         say(pane.full, full)
         if pane.kept then pane.kept:SetResolver(function() return kept end) end
@@ -2157,7 +2311,9 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
 
     -- A sale landing while the tab shows repaints it; one landing while it does not
     -- marks it, and it catches up when it shows.
+    -- A clear's own outcome line goes with the next change to the history.
     listen(function()
+        pane.cleared = nil
         local ok, shown = pcall(pane.IsVisible, pane)
         if ok and shown then pane:Refresh() else pane.dirty = true end
     end)
@@ -2166,7 +2322,10 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
     hook(pane, "OnShow", function()
         if pane.built then pane:Refresh() end
     end)
-    hook(pane, "OnHide", disarmClear)
+    hook(pane, "OnHide", function()
+        pane.cleared = nil
+        disarmClear()
+    end)
     return pane
 end
 
@@ -2176,10 +2335,10 @@ end
 -- stacks worth five times their vendor price.
 
 -- Item, count, then the whole stack's Vendor and Auction now figures. The item's floor is
--- measured (icon plus a nine-letter name in the face on screen), so at larger text the
+-- measured (icon plus a ten-letter name in the face on screen), so at larger text the
 -- count and then the vendor price give way before names are cut.
 local WORTH_COLUMNS = {
-    { key = "item", titleId = "ITEM", cell = "item", flex = true, sample = "Linen Bag" },
+    { key = "item", titleId = "ITEM", cell = "item", flex = true, sample = "Copper Ore" },
     { key = "qty", titleId = "QTY", width = 36, cell = "num", justify = "RIGHT",
         priority = 3, dropOrder = 1 },
     { key = "vendor", titleKey = "VENDOR_COL_VENDOR_PAYS", titleFallback = "Vendor",
@@ -2233,6 +2392,10 @@ local function openHistory()
     if callable(BBB.ShowUIWindow) and BBB:ShowUIWindow() and callable(UI.WindowFrame) then
         local win = UI.WindowFrame()
         if win and callable(win.Select) then pcall(win.Select, win, "vendor") end
+        -- A pick, so the section's own choice of its Task list does not override it.
+        if callable(BBB.SelectLogisticsTab) then
+            pcall(BBB.SelectLogisticsTab, BBB, "vendor", "history")
+        end
     end
 end
 
@@ -2252,6 +2415,10 @@ local function buildDock(owner, container)
     -- A full history on its own muted line under the visit's, not appended to its sentence.
     container.full = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.mid" })
     stack:Add(container.full, { measure = true })
+    -- The dock lists this visit only: its pointer at the task list's vendor rows, which
+    -- the Vendor section lists and works.
+    container.tasks = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
+    stack:Add(container.tasks, { measure = true })
 
     -- The warning as a callout: the warn glyph (state never by hue alone), a title per
     -- item saying its auction worth, the next step, and the figures' source and age on a
@@ -2293,6 +2460,9 @@ local function buildDock(owner, container)
     })
     container.provider = makeWorthProvider()
     if container.list then stack:Add(container.list, { fill = true, min = 22 + 2 * 20 }) end
+    -- Where the list stands on a realm with no market prices, why it does not: one muted line.
+    container.noPool = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
+    stack:Add(container.noPool, { measure = true })
     -- Three lines in the dock's 356 units, so the oldest-figure sentence keeps its age.
     container.source = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.low" })
     stack:Add(container.source, { measure = true })
@@ -2337,7 +2507,7 @@ local function buildDock(owner, container)
                 local worth = coins(owner, warning.auctionTotal)
                 if worth ~= nil then
                     lines[#lines + 1] = BBB.FormatLabel("VENDOR_WARN_WORTH",
-                        "%s x%d is worth %s on the auction house", name, warning.qty, worth)
+                        "%s ×%d is worth %s on the auction house", name, warning.qty, worth)
                     figures[#figures + 1] = warning
                 end
             end
@@ -2375,7 +2545,7 @@ local function buildDock(owner, container)
         if #standing == 1 then
             local sale = standing[1]
             line = BBB.FormatLabel("VENDOR_DOCK_VISIT_ONE",
-                "This visit: sold %s x%d for %s.",
+                "This visit: sold %s ×%d for %s.",
                 sale.name or itemFacts(sale.itemId)
                     or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", sale.itemId),
                 sale.qty, coins(owner, kept) or "?")
@@ -2410,8 +2580,28 @@ local function buildDock(owner, container)
         end
         say(container.visit, line)
         say(container.full, full)
+        -- Contained: a raise in another file's read must not cost the sale warnings below.
+        local waiting = 0
+        if callable(owner.LogisticsTaskListWaiting) then
+            local read, count = pcall(owner.LogisticsTaskListWaiting, owner, "vendor")
+            waiting = read and tonumber(count) or 0
+        end
+        local tasks = nil
+        if waiting == 1 then
+            tasks = label("VENDOR_DOCK_TASKS_ONE",
+                "Your task list has 1 vendor task, in the Vendor section.")
+        elseif waiting > 1 then
+            tasks = BBB.FormatLabel("VENDOR_DOCK_TASKS",
+                "Your task list has %d vendor tasks, in the Vendor section.", waiting)
+        end
+        say(container.tasks, tasks)
         local warned = paintWarnings()
-        local list = owner:VendorWorthMoreCarried(20)
+        -- With no price pool the list of stacks worth more could never fill: the dock
+        -- keeps this visit's line, the reason in the list's place, and the history press.
+        local poolless = noPricePool(owner)
+        container.poolless = poolless
+        say(container.noPool, poolless and TEXT.dockNoPrices() or nil)
+        local list = poolless and {} or owner:VendorWorthMoreCarried(20)
         -- Whether ANY price source is open, asked about an item the player carries:
         -- the quote is nil exactly when none is, whatever the item.
         local anyOpen = #list > 0
@@ -2423,6 +2613,7 @@ local function buildDock(owner, container)
         -- The heading names the list; an empty list's own state carries the same
         -- words, so the heading steps aside rather than say them twice.
         call(container.headRow, #list > 0 and "Show" or "Hide")
+        call(container.list, poolless and "Hide" or "Show")
         container.provider:Fill(list)
         if container.list then container.list:SetProvider(container.provider) end
         -- Only figures on screen now: the carried list and the warnings valued now.
@@ -2466,6 +2657,7 @@ local function buildDock(owner, container)
     end
     listen(function() container:Repaint() end)
     call(container, "SetScript", "OnShow", function(self) self:Repaint() end)
+    call(container, "SetScript", "OnHide", function() warnUnlessDocked(owner) end)
     paint()
     return true
 end
@@ -2476,6 +2668,15 @@ function BBB:VendorDockSurface()
         tabKey = "VENDOR_DOCK_TAB", tabFallback = TEXT.dockTab(),
         build = function(container) return buildDock(BBB, container) end,
         contentWidth = function() return UI.DOCK_COMPACT_CONTENT_WIDTH or 356 end,
-        contentHeight = function() return 320 end,
+        contentHeight = function(container)
+            -- A dock without the list is as tall as what it still says.
+            if type(container) == "table" and container.poolless and container.stack then
+                local ok, height = pcall(container.stack.Reflow, container.stack)
+                if ok and type(height) == "number" and height > 0 then
+                    return math.ceil(height)
+                end
+            end
+            return 320
+        end,
     }
 end

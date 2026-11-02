@@ -238,7 +238,7 @@ local function build()
     if frame.help then
         frame.help:SetResolver(function()
             return BBB.LocaleLabel("PASTE_HELP",
-                "Press Copy for in-game paste in the desktop app, paste the text here, then press Import.")
+                "Press Copy prices for /bbb paste in the desktop app, paste the text here, then press Import.")
         end)
     end
     frame.import = UI.Button(frame, {
