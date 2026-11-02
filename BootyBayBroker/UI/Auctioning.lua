@@ -155,6 +155,14 @@ function TEXT.closedTitle()
     return label("AUC_TITLE_CLOSED", "Auction house closed")
 end
 
+-- Under the legacy house's guided bar until the game has answered the post press once:
+-- what "Enable Post next" changes and what a refusal costs, said where it can be read
+-- rather than only on the press's hover (surface.paintTryNote).
+function TEXT.tryPostNote()
+    return label("AUC_TRY_POST_NOTE", "The addon lists each stack only when you press. If"
+        .. " the game blocks it, nothing is posted and you can post in the Auctions tab.")
+end
+
 -- The deposit a legacy house has not priced yet: it reads the deposit for the item
 -- IN ITS SELL SLOT, so before a post stages the stack there is no figure to show —
 -- and the press stages, reads, posts and empties the slot in one click, so no paint
@@ -386,15 +394,15 @@ local OWN_STATUS_BADGE = {
 -- status vocabulary (UI.STATUS_IDS) also names wear its one tone ("blocked" the amber
 -- warn '!', never the refusal's red 'x'); the suite pins each tone.
 local ROW_BADGE = {
-    ready = { "ok", function() return label("AUC_ROW_READY", "Ready") end },
+    ready = { "ok", function() return label("AUC_ROW_READY", "Ready") end, "ready" },
     armed_stale = { "info", function() return label("AUC_ROW_REPRICE", "Re-checking") end },
-    deferred = { "muted", function() return label("AUC_ROW_QUEUED", "Queued") end },
+    deferred = { "muted", function() return label("AUC_ROW_QUEUED", "Queued") end, "queued" },
     -- A task-list row skipped under its task's min price waits on the market and on
     -- nothing the player can type: the vocabulary's quiet "skipped". A BAG row skipped
     -- the same way needs the player (their min price, or a price of their own), and
     -- says so in the word that means it (rowBadgeKey): "needs price", in warn.
-    skipped = { "muted", function() return label("AUC_ROW_SKIPPED", "Skipped") end },
-    blocked = { "warn", function() return label("AUC_ROW_BLOCKED", "Blocked") end },
+    skipped = { "muted", function() return label("AUC_ROW_SKIPPED", "Skipped") end, "skipped" },
+    blocked = { "warn", function() return label("AUC_ROW_BLOCKED", "Blocked") end, "blocked" },
     -- Posting switched off for this addon release: nothing about the row is wrong, as
     -- Shopping's rows say it (SHOP_STATUS_PAUSED).
     paused = { "muted", function() return label("AUC_ROW_PAUSED", "Paused") end },
@@ -1820,7 +1828,8 @@ function queueProvider:bind(row, index)
     end
     if cells.state ~= nil and type(cells.state.SetState) == "function" then
         local badge = ROW_BADGE[rowBadgeKey(model, surface.postingOff)] or ROW_BADGE.deferred
-        cells.state:SetState(badge[1], badge[2])
+        -- The third entry names the kit status whose mark the word wears.
+        cells.state:SetState(badge[1], badge[2], nil, badge[3])
     end
     -- The row's second line (the list builds it only where it is on), in this shape's
     -- own form: the compact line, or the source line alone (subSource).
@@ -2813,6 +2822,20 @@ local RULE_TEXT = {
     end,
 }
 
+-- A game version with no price pool (Classic Era): nothing delivered or scanned prices
+-- the bags, so the note goes on to say where prices come from there.
+function RULE_TEXT.noPool()
+    return RULE_TEXT.note() .. " " .. label("AUC_RULES_ERA_NOTE",
+        "On this version prices come from live listings and your last posted price.")
+end
+
+-- Whether this client's game version has no price pool, so no market value or banked
+-- scan prices an item (Classic Era). An unresolved region is not an answer.
+function surface.noValueSource()
+    if ask("GetUploadRegionKey") == nil then return false end
+    return ask("HasPricePool") == false
+end
+
 -- The lane's own sentence for a rule it refused, said under the rules until the next
 -- edit succeeds.
 local rulesNote = nil
@@ -3149,7 +3172,7 @@ local function paintRules(view)
     painting = false
     -- The help stands; a refusal is its own line above it (layoutRules).
     local note = rulesNote
-    setResolver(rules.note, RULE_TEXT.note)
+    setResolver(rules.note, surface.noValueSource() and RULE_TEXT.noPool or RULE_TEXT.note)
     rules._refused = note ~= nil
     if note ~= nil then
         setResolver(rules.refusal, function() return note end)
@@ -4004,6 +4027,66 @@ function surface.headRoom(view)
     return h + themeSpace("md", 8)
 end
 
+-- THE SENTENCE UNDER THE BAR on a legacy house whose post press the game has not
+-- answered yet (no mechanism remembered for the family): the guided row's try press
+-- keeps its quiet slot, and what that press does and what a refusal costs is said
+-- here, in the stack under the bar, instead of only on the press's hover. Built
+-- hidden; a stack takes no room for a hidden child.
+function surface.buildTryNote(view, host)
+    view.tryNote = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.mid" })
+    if view.tryNote ~= nil then call(view.tryNote, "Hide") end
+    -- Kept on pane 2 beside its bar, for the fences that walk pane 2.
+    if type(view.queuePane) == "table" then view.queuePane.tryNote = view.tryNote end
+    return view.tryNote
+end
+
+-- Whether `primary` is the legacy house's guided post row before any answer is stored.
+function surface.untriedPost(primary)
+    if primary == nil or call(primary, "Mechanism") ~= "player-executes" then return false end
+    if ask("AuctionGeneration") ~= "legacy" then return false end
+    if type(BBB.StoredActionMechanism) ~= "function" then return false end
+    return ask("StoredActionMechanism", "post") == nil
+end
+
+function surface.paintTryNote(view, primary)
+    local note = view.tryNote
+    if note == nil then return false end
+    local show = surface.untriedPost(primary)
+    if show then
+        setResolver(note, TEXT.tryPostNote)
+        call(note, "Show")
+    elseif call(note, "IsShown") == true then
+        clearLabel(note)
+        call(note, "Hide")
+    end
+    return show
+end
+
+-- What the sentence under the bar takes off the stack, its gap included; 0 hidden.
+function surface.tryNoteRoom(view)
+    local note = view.tryNote
+    if note == nil or call(note, "IsShown") ~= true then return 0 end
+    local ok, h = pcall(note.ContentHeight, note)
+    if not ok or type(h) ~= "number" or h <= 0 then return 0 end
+    return h + themeSpace("xs", 2)
+end
+
+-- The stack, placed. Where pane 2 at its floor and the gap over the sentence would run
+-- past the stack's bottom (a translated head on two lines in the legacy well), the gap
+-- gives way before anything leaves the well.
+function surface.reflowStack(view, stack)
+    local spec = view.tryNoteSpec
+    if spec ~= nil then spec.gap = "xs" end
+    local placed = stack:Reflow()
+    local h = stack:Height()
+    if spec ~= nil and type(placed) == "number" and type(h) == "number" and h > 0
+        and placed > h + 0.5 and call(view.tryNote, "IsShown") == true then
+        spec.gap = 0
+        placed = stack:Reflow()
+    end
+    return placed
+end
+
 -- Whether a mount other than the dock's column is too short to hold pane 1 unfolded
 -- over an open editor: what pane 2 would keep with pane 1 at its rows, the detail at
 -- the editor's lines and the bar at its height is under its header and
@@ -4023,7 +4106,7 @@ local function tightUnderEditor(view, stack, rowHeight)
         if ok and type(measured) == "number" and measured > 0 then bar = measured end
     end
     local gaps = themeSpace("md", 8) + 2 * themeSpace("sm", 4)
-    local left = h - mine - detail - bar - gaps
+    local left = h - mine - detail - bar - surface.tryNoteRoom(view) - gaps
     return left < rowHeight + header + UI.AUCTIONING_QUEUE_ROWS_UNDER_EDITOR * row
 end
 
@@ -4084,7 +4167,8 @@ local function relayout(view)
                 if ok and type(measured) == "number" and measured > 0 then bar = measured end
             end
             local room = stack:Height() - surface.headRoom(view) - view.queueSpec.min
-                - detailHeight - bar - themeSpace("md", 8) - 2 * themeSpace("sm", 4)
+                - detailHeight - bar - surface.tryNoteRoom(view)
+                - themeSpace("md", 8) - 2 * themeSpace("sm", 4)
                 - rowHeight - themeRow("header", 22)
             local fit = math.floor(room / themeRow(nil, 20))
             if fit < 1 then fit = 1 end
@@ -4118,7 +4202,7 @@ local function relayout(view)
         height = rowHeight + noteHeight
     end
     view.mySpec.height = height
-    local placed = stack:Reflow()
+    local placed = surface.reflowStack(view, stack)
     -- NO BLANK STRIP BETWEEN THE LIST AND THE EDITOR in the dock: the list holds whole
     -- rows, so the spare under them (up to a row) goes, in order, to (1) one more bags
     -- row where rows are scrolled away and the spare plus the detail band's slack
@@ -4193,6 +4277,7 @@ local function buildView(container, host, kind)
     buildRules(view)
     buildDetail(view, stackHost)
     buildBar(view, stackHost)
+    surface.buildTryNote(view, stackHost)
 
     -- `md` under the title's band (the kit's rule for a header and its first list); a
     -- stack places no gap before its first child, so a dock mount starts on pane 1.
@@ -4207,6 +4292,10 @@ local function buildView(container, host, kind)
         stack:Add(view.detail, view.detailSpec)
     end
     if view.bar ~= nil then stack:Add(view.bar, { measure = true, gap = "sm" }) end
+    if view.tryNote ~= nil then
+        view.tryNoteSpec = { measure = true, gap = "xs" }
+        stack:Add(view.tryNote, view.tryNoteSpec)
+    end
 
     -- The stack re-flows itself on a size change; pane 1's height is decided from
     -- the size FIRST, in the same handler run, so that reflow places the new height.
@@ -5429,6 +5518,7 @@ local function paintBar(view, state)
         scrubDiff(bar)
     end
     sectionLine(bar, state, row)
+    surface.paintTryNote(view, primary)
     return true
 end
 

@@ -629,8 +629,8 @@ local function verdictLine()
         return label("AH_TAB_NEUTRAL", "Neutral auction house: its market is its own,"
             .. " so it is not scanned. Scan at your faction's auction house.")
     end
-    -- On a standalone install the green arm names what runs there (the player's own
-    -- scans, nothing shared): Core's StandaloneStatusText.
+    -- On a standalone install the green arm names what runs there (the player's scans
+    -- and their guild's, nothing uploaded): Core's StandaloneStatusText.
     local own = standalone() and formatterAnswer(BBB.StandaloneStatusText, "string")
     if own then return verdictInk("ok", "20ff20", own) end
     -- The scan lane was asked above and stands open: the panel is about scans.

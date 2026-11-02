@@ -2952,6 +2952,9 @@ function BBB:OnAuctionDockShow()
     -- would otherwise show the last visit's verdict. A no-op where no scan view is
     -- mounted.
     UI.ScanSurfaceRefresh()
+    -- The /bbb window, open on a list this house is for, steps off the house
+    -- (UI/Window.lua); after the mount, which decides whether the dock is open.
+    if type(UI.SlideWindowOffHouse) == "function" then pcall(UI.SlideWindowOffHouse) end
     return mode ~= nil
 end
 

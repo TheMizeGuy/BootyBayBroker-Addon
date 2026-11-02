@@ -42,6 +42,9 @@ BBB.LEDGER_QUEUE_MAX = BBB.LEDGER_QUEUE_MAX or 500
 -- refused and counted; rows leave by age or by the player's own clear.
 BBB.LEDGER_LOCAL_MAX = BBB.LEDGER_LOCAL_MAX or 1000
 
+-- The share of that cap at which the surfaces warn, before a row is ever refused.
+local LOCAL_WARN_SHARE = 0.8
+
 -- The seen-set cap. Above BBB.OWNED_AUCTIONS_MAX (500) on purpose, so a seller at
 -- the listing cap cannot evict inside one mailbox cycle and re-mint a sale the
 -- server has already booked.
@@ -2307,6 +2310,10 @@ function BBB:LedgerState()
         localRows = localRows,
         localCapacity = localCap(),
         localRefused = localRefused,
+        -- The standalone store at or past its warning share: the one answer the Ledger's
+        -- banner and the Dashboard's ledger line both read.
+        localNearFull = isStandalone
+            and localRows >= math.ceil(localCap() * LOCAL_WARN_SHARE) or false,
     }
 end
 

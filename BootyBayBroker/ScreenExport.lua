@@ -1,34 +1,52 @@
 -- ScreenExport.lua — lane D of the live lanes: after StoreExport writes a sweep into the
--- upload store, draw that envelope as a strip of coloured cells the desktop app reads off
--- the game window, the one reload-free way out (docs/addon-design.md decision 25).
+-- upload store, draw that envelope as a strip of dark cells, two pixels tall along the top
+-- edge, that the desktop app reads off the game window, the one reload-free way out
+-- (docs/addon-design.md decision 25).
 -- Invariants: only what the upload store holds is sent, never a standalone install's
 -- store; nothing is drawn unless the kill switch, the player's /bbb screen toggle and the
 -- helper's APP_INFO.screenCapture all allow it; ScreenExport.serialize's Lua-literal
--- grammar and the frame bytes ("BBS1" ... Fletcher-16) are the contract screen_link.rs
--- decodes. Combat and loading screens hide the strip and hold its frame.
+-- grammar, the client's zlib stream of it, and the frame cells (the calibration preamble,
+-- then "BBS2" ... Fletcher-32) are the contract screen_link.rs decodes. Nothing readable
+-- is drawn: the strip is the whole footprint, and /bbb screen and the desktop app's
+-- Settings are where the player learns of it. Combat, loading screens and the pointer at
+-- the top edge hide the strip and hold its frame.
 local _, BBB = ...
 
 local ScreenExport = {}
 BBB.ScreenExport = ScreenExport
 
-local CELL_PX = 4
-local STRIP_ROWS = 24
-local FRAME_HOLD_SECONDS = 0.5
+-- One cell is one physical pixel, which the scale trick in `draw` makes exact.
+local CELL_PX = 1
+local STRIP_ROWS = 2
+-- About three helper reads a frame at its pace while a message is on screen.
+local FRAME_HOLD_SECONDS = 0.125
 local CYCLES_PER_PASS = 2
 local MAX_PASSES = 3
 local HOLD_RESTART_SECONDS = 30
-local FORMAT_VERSION = 1
+-- A pass longer than this is not drawn: the SavedVariables flush carries that sweep.
+local MAX_PASS_SECONDS = 60
 local WRAPPER_SCHEMA = 1
-local MAGIC = "BBS1"
--- magic 4 + version 1 + cellPx 1 + messageId 4 + frameIndex 2 + frameCount 2 + length 2
-local HEADER_BYTES = 16
-local TRAILER_BYTES = 2
+local MAGIC = "BBS2"
+-- magic 4 + cellPx 1 + rows 1 + cols 2 + encoding 1 + messageId 4 + frameIndex 2
+-- + frameCount 2 + length 2
+local HEADER_BYTES = 19
+-- Fletcher-32, Pack.lua's.
+local TRAILER_BYTES = 4
+-- Every frame opens with these cells, lit and dark in turn, so the reader learns this
+-- display's two levels of each channel before it reads a byte.
+local PREAMBLE = { 7, 0, 7, 0 }
+-- A lit channel's level; a dark one is black. Low, so the strip reads as a dark edge.
+local LIT = 0.25
+local ENCODING_PLAIN, ENCODING_ZLIB = 0, 1
 -- The UI's reference height: one UI unit at effective scale 1 is physicalHeight / 768
 -- pixels on every client.
 local UI_REFERENCE_HEIGHT = 768
--- The magic must sit in the first cell row, where the helper looks for it.
-local MIN_COLS = 16
+-- The header must sit in the first cell row, where the helper looks for it.
+local MIN_COLS = 64
 local MAX_FRAMES = 65535
+-- The share of the screen's height, from its top, where the pointer pauses the strip:
+-- a player pointing up there is looking there.
+local POINTER_GUARD = 1 / 16
 local MAX_DEPTH = 8
 -- Stamps remembered per market; a market evicted here is at worst sent once more.
 local SENT_KEEP = 8
@@ -39,8 +57,14 @@ ScreenExport.FRAME_HOLD_SECONDS = FRAME_HOLD_SECONDS
 ScreenExport.CYCLES_PER_PASS = CYCLES_PER_PASS
 ScreenExport.MAX_PASSES = MAX_PASSES
 ScreenExport.HOLD_RESTART_SECONDS = HOLD_RESTART_SECONDS
+ScreenExport.MAX_PASS_SECONDS = MAX_PASS_SECONDS
 ScreenExport.HEADER_BYTES = HEADER_BYTES
 ScreenExport.TRAILER_BYTES = TRAILER_BYTES
+ScreenExport.PREAMBLE = PREAMBLE
+ScreenExport.LIT = LIT
+ScreenExport.ENCODING_PLAIN = ENCODING_PLAIN
+ScreenExport.ENCODING_ZLIB = ENCODING_ZLIB
+ScreenExport.POINTER_GUARD = POINTER_GUARD
 ScreenExport.MAGIC = MAGIC
 
 -- ── The Lua-literal writer ──────────────────────────────────────────────────
@@ -137,17 +161,43 @@ function ScreenExport.serialize(value)
     return table.concat(out)
 end
 
--- ── Framing ─────────────────────────────────────────────────────────────────
+-- ── The payload ─────────────────────────────────────────────────────────────
 
--- Fletcher-16 over `s`: (s2, s1), both sums modulo 255.
-function ScreenExport.fletcher16(s)
-    local s1, s2 = 0, 0
-    for i = 1, #s do
-        s1 = (s1 + s:byte(i)) % 255
-        s2 = (s2 + s1) % 255
-    end
-    return s2, s1
+local function enumValue(group, name, fallback)
+    local ok, value = pcall(function() return rawget(_G, "Enum")[group][name] end)
+    if ok and type(value) == "number" then return value end
+    return fallback
 end
+
+-- RFC 1950's two header bytes: deflate, a window of at most 32 KiB, no preset
+-- dictionary, and the check that makes them a multiple of 31.
+local function zlibHeader(s)
+    local cmf, flg = s:byte(1, 2)
+    if not (cmf and flg) then return false end
+    return cmf % 16 == 8 and cmf < 128 and math.floor(flg / 32) % 2 == 0
+        and (cmf * 256 + flg) % 31 == 0
+end
+
+-- `text` as the frames carry it, and its encoding: the client's zlib stream of it when
+-- the client has one that reads back to the same text, else the text itself.
+function ScreenExport.encodePayload(text)
+    local util = rawget(_G, "C_EncodingUtil")
+    if type(util) ~= "table" or type(rawget(util, "CompressString")) ~= "function"
+        or type(rawget(util, "DecompressString")) ~= "function" then
+        return text, ENCODING_PLAIN
+    end
+    local method = enumValue("CompressionMethod", "Zlib", 1)
+    local ok, packed = pcall(util.CompressString, text, method,
+        enumValue("CompressionLevel", "OptimizeForSize", 2))
+    if not ok or type(packed) ~= "string" or #packed < 6 or not zlibHeader(packed) then
+        return text, ENCODING_PLAIN
+    end
+    local okBack, back = pcall(util.DecompressString, packed, method)
+    if not okBack or back ~= text then return text, ENCODING_PLAIN end
+    return packed, ENCODING_ZLIB
+end
+
+-- ── Framing ─────────────────────────────────────────────────────────────────
 
 local function u16(n)
     return string.char(math.floor(n / 256) % 256, n % 256)
@@ -159,19 +209,20 @@ local function u32(n)
 end
 
 -- One frame's byte stream: header, `chunk`, and the checksum over both.
-function ScreenExport.frameBytes(messageId, frameIndex, frameCount, chunk)
-    local body = MAGIC .. string.char(FORMAT_VERSION, CELL_PX) .. u32(messageId)
-        .. u16(frameIndex) .. u16(frameCount) .. u16(#chunk) .. chunk
-    local s2, s1 = ScreenExport.fletcher16(body)
-    return body .. string.char(s2, s1)
+function ScreenExport.frameBytes(messageId, frameIndex, frameCount, chunk, encoding, cols)
+    local body = MAGIC .. string.char(CELL_PX, STRIP_ROWS) .. u16(cols)
+        .. string.char(encoding) .. u32(messageId) .. u16(frameIndex) .. u16(frameCount)
+        .. u16(#chunk) .. chunk
+    local s2, s1 = BBB.Pack.fletcher32(body)
+    return body .. u16(s2) .. u16(s1)
 end
 
 -- Three bytes are exactly eight cells, so the stream is read a 24-bit group at a time.
 local CELL_SHIFT = { 8 ^ 7, 8 ^ 6, 8 ^ 5, 8 ^ 4, 8 ^ 3, 8 ^ 2, 8, 1 }
 
--- Fill `out[1..cellCount]` with the cell values (0..7) of `bytes`, black past its end.
-function ScreenExport.cellValues(bytes, cellCount, out)
-    local cell = 0
+-- Fill `out[first..cellCount]` with the cell values of `bytes`, black past its end.
+local function fillCells(bytes, first, cellCount, out)
+    local cell = first - 1
     for i = 1, #bytes, 3 do
         local b1, b2, b3 = bytes:byte(i, i + 2)
         local word = b1 * 65536 + (b2 or 0) * 256 + (b3 or 0)
@@ -183,6 +234,18 @@ function ScreenExport.cellValues(bytes, cellCount, out)
     end
     for c = cell + 1, cellCount do out[c] = 0 end
     return out
+end
+
+-- `out[1..cellCount]`: the cell values (0..7) of `bytes`, three bits a cell, most
+-- significant first, black past its end.
+function ScreenExport.cellValues(bytes, cellCount, out)
+    return fillCells(bytes, 1, cellCount, out)
+end
+
+-- `out[1..cellCount]`: a frame as it is painted, the preamble and then its bytes.
+function ScreenExport.frameCells(bytes, cellCount, out)
+    for i = 1, #PREAMBLE do out[i] = PREAMBLE[i] end
+    return fillCells(bytes, #PREAMBLE + 1, cellCount, out)
 end
 
 -- The grid for a display, or nil when one cannot carry a frame: cols, rows, cells,
@@ -203,14 +266,14 @@ function ScreenExport.geometry(physicalWidth, physicalHeight, uiScale)
         cols = cols,
         rows = STRIP_ROWS,
         cells = cells,
-        capacity = math.floor(cells * 3 / 8) - HEADER_BYTES - TRAILER_BYTES,
+        capacity = math.floor((cells - #PREAMBLE) * 3 / 8) - HEADER_BYTES - TRAILER_BYTES,
         scale = UI_REFERENCE_HEIGHT / (h * ui),
     }
 end
 
 -- ── State ───────────────────────────────────────────────────────────────────
 
-local strip, captionFrame, caption
+local strip
 local cellTextures, cellPainted, cellBuffer = {}, {}, {}
 local layoutCols
 local active
@@ -218,6 +281,9 @@ local active
 local pending = {}
 -- Passes drawn this session, by market: `{ stamp, count }` for the stamp last drawn.
 local passes = {}
+-- Stamps whose pass would outlast MAX_PASS_SECONDS this session, by market: only the
+-- SavedVariables flush carries them, which /bbb screen says.
+local leftToReload = {}
 -- Set by the event watcher; combat is also read off InCombatLockdown, which answers
 -- for a fight that began before the watcher existed.
 local pauses = { combat = false, loading = false }
@@ -298,9 +364,23 @@ local function frameClock()
     return tonumber(BBB.ClientCall(rawget(_G, "GetTime")))
 end
 
+-- Whether the pointer sits in the top POINTER_GUARD of the screen. GetCursorPosition
+-- answers in UIParent's units times its effective scale.
+local function pointerNearTop()
+    local parent = rawget(_G, "UIParent")
+    if type(parent) ~= "table" or type(parent.GetHeight) ~= "function" then return false end
+    local ok, _, y = BBB.ClientCallAll(rawget(_G, "GetCursorPosition"))
+    local okHeight, height = pcall(parent.GetHeight, parent)
+    local scale = uiParentScale()
+    y, height = tonumber(y), okHeight and tonumber(height) or nil
+    if not (ok and y and height and scale) or height <= 0 then return false end
+    return y >= height * scale * (1 - POINTER_GUARD)
+end
+
 local function holding()
     if pauses.combat or pauses.loading then return true end
-    return BBB.ActionKit.inCombat("open")
+    if BBB.ActionKit.inCombat("open") then return true end
+    return pointerNearTop()
 end
 
 local function newMessageId()
@@ -319,7 +399,6 @@ end
 
 local function hideStrip()
     if strip then pcall(strip.Hide, strip) end
-    if captionFrame then pcall(captionFrame.Hide, captionFrame) end
 end
 
 local onWatchedEvent
@@ -350,20 +429,12 @@ local function ensureStrip()
     if type(create) ~= "function" or type(parent) ~= "table" then return false end
     local ok, frame = pcall(create, "Frame", nil, parent)
     if not ok or type(frame) ~= "table" then return false end
-    local okCaption, holder = pcall(create, "Frame", nil, parent)
-    if not okCaption or type(holder) ~= "table" then return false end
-    for _, f in ipairs({ frame, holder }) do
-        f:Hide()
-        f:SetFrameStrata("TOOLTIP")
-        f:SetFrameLevel(1000)
-        if f.EnableMouse then f:EnableMouse(false) end
-    end
+    frame:Hide()
+    frame:SetFrameStrata("TOOLTIP")
+    frame:SetFrameLevel(1000)
+    if frame.EnableMouse then frame:EnableMouse(false) end
     frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
-    holder:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, -2)
-    holder:SetSize(1, 1)
-    local text = holder:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    text:SetPoint("TOPLEFT", holder, "TOPLEFT", 4, 0)
-    strip, captionFrame, caption = frame, holder, text
+    strip = frame
     ensureWatcher(create)
     return true
 end
@@ -396,7 +467,8 @@ local function paint(cells)
     for i = 1, cells do
         local v = cellBuffer[i]
         if cellPainted[i] ~= v then
-            cellTextures[i]:SetColorTexture(math.floor(v / 4), math.floor(v / 2) % 2, v % 2, 1)
+            cellTextures[i]:SetColorTexture(math.floor(v / 4) * LIT,
+                math.floor(v / 2) % 2 * LIT, v % 2 * LIT, 1)
             cellPainted[i] = v
         end
     end
@@ -488,15 +560,12 @@ local function draw(tx, step, ui)
     strip:SetScale(UI_REFERENCE_HEIGHT / (tx.physicalHeight * ui))
     local index = step % tx.frameCount
     local capacity = tx.geom.capacity
-    local chunk = tx.text:sub(index * capacity + 1, (index + 1) * capacity)
-    ScreenExport.cellValues(ScreenExport.frameBytes(tx.messageId, index, tx.frameCount, chunk),
-        tx.geom.cells, cellBuffer)
+    local chunk = tx.payload:sub(index * capacity + 1, (index + 1) * capacity)
+    ScreenExport.frameCells(ScreenExport.frameBytes(tx.messageId, index, tx.frameCount, chunk,
+        tx.encoding, tx.geom.cols), tx.geom.cells, cellBuffer)
     paint(tx.geom.cells)
     tx.step, tx.frameIndex = step, index
-    caption:SetText(BBB.FormatLabel("SCREEN_SENDING", "BootyBayBroker: saving your scan… %d %%",
-        math.floor((step + 1) * 100 / tx.steps)))
     strip:Show()
-    captionFrame:Show()
     arm(tx)
 end
 
@@ -563,15 +632,20 @@ local function start(request)
     local ui = uiParentScale()
     local geom = ScreenExport.geometry(w, h, ui)
     if not geom then return false end
-    local text = "BootyBayBrokerScreenExport = " .. body
-    local frameCount = math.ceil(#text / geom.capacity)
-    if frameCount > MAX_FRAMES then return false end
+    local payload, encoding = ScreenExport.encodePayload("BootyBayBrokerScreenExport = " .. body)
+    local frameCount = math.ceil(#payload / geom.capacity)
+    if frameCount > MAX_FRAMES
+        or frameCount * CYCLES_PER_PASS * FRAME_HOLD_SECONDS > MAX_PASS_SECONDS then
+        leftToReload[key] = stamp
+        return false
+    end
     if not ensureStrip() then return false end
     layout(geom)
     generation = generation + 1
     notePass(key, stamp, drawn + 1)
     active = {
-        key = key, stamp = stamp, envelope = envelope, text = text, geom = geom,
+        key = key, stamp = stamp, envelope = envelope, payload = payload,
+        encoding = encoding, geom = geom,
         physicalHeight = tonumber(h), frameCount = frameCount,
         steps = frameCount * CYCLES_PER_PASS, step = 0, frameIndex = 0,
         messageId = newMessageId(), pass = drawn + 1,
@@ -617,6 +691,7 @@ end
 local function onStored(key, envelope)
     if type(key) ~= "string" or type(envelope) ~= "table" then return end
     passes[key] = nil
+    leftToReload[key] = nil
     if not exportOpen() then return end
     if not rawequal(uploadEnvelope(key), envelope) then return end
     local stamp = envelope.scannedAt
@@ -665,21 +740,21 @@ if type(BBB.RegisterExportStoredListener) == "function" then
     BBB:RegisterExportStoredListener(function(key, envelope)
         if key ~= nil then return onStored(key, envelope) end
         pending = {}
+        leftToReload = {}
         stop()
     end)
 end
 
 -- ── The player's surface ────────────────────────────────────────────────────
 
--- The strip and caption frames, the transmission in flight, the queue's length and the
+-- The strip frame, the transmission in flight, the queue's length and the
 -- passes drawn this session, for the frame-walking suite.
 function ScreenExport.state()
     local drawn = {}
     for key, record in pairs(passes) do
         drawn[key] = { stamp = record.stamp, count = record.count }
     end
-    return { strip = strip, captionFrame = captionFrame, caption = caption,
-        textures = cellTextures, active = active, pending = #pending, passes = drawn,
+    return { strip = strip, textures = cellTextures, active = active, pending = #pending, passes = drawn,
         pauses = { combat = pauses.combat, loading = pauses.loading } }
 end
 
@@ -715,7 +790,8 @@ end
 
 -- The one line `/bbb screen` prints, or with `forStatus`, the `/bbb status` row, which
 -- is nil when it has nothing to say: on with nothing sent yet, or a saved section that
--- cannot be read. A sent stamp reads as received once the desktop app acknowledges it.
+-- cannot be read. A sent stamp reads as received once the desktop app acknowledges it;
+-- `/bbb screen` names a newer sweep left to the reload first.
 function BBB:ScreenExportStatusText(forStatus)
     if forStatus and not pcall(function() return self.db.global.screenExportEnabled end) then
         return nil
@@ -750,6 +826,16 @@ function BBB:ScreenExportStatusText(forStatus)
         for key, at in pairs(sent) do
             if type(key) == "string" and validStamp(at) and (not lastAt or at > lastAt) then
                 lastKey, lastAt = key, at
+            end
+        end
+    end
+    -- A sweep too long for the strip, newer than anything sent: the player deciding
+    -- whether to /reload must not read "nothing to send" or an older market's line.
+    if not forStatus then
+        for _, stamp in pairs(leftToReload) do
+            if not lastAt or stamp >= lastAt then
+                return BBB.LocaleLabel("SCREEN_LEFT_TO_RELOAD",
+                    "screen export: on, but the last scan is too large to draw; /reload sends it")
             end
         end
     end

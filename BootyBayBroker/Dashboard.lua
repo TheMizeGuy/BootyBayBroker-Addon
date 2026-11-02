@@ -1603,13 +1603,19 @@ local function ledgerBlock(range, chars)
     -- "unplayed". "full" is "ok" with a warning: a standalone store refused `refused` rows.
     local notRecorded = 0
     for _, count in pairs(reasons) do notRecorded = notRecorded + count end
-    local refused = 0
+    local refused, nearFull = 0, nil
     if mine == nil and mineRecorded then
         local state = answer("LedgerState")
         if type(state) == "table" and state.standalone == true then
             local count = tonumber(state.localRefused)
             if count ~= nil and count == count and count > 0 and count < 2 ^ 53 then
                 refused = math.floor(count)
+            end
+            -- The store is the playing character's, so its share is said only where
+            -- their own ledger is in the figures.
+            local cap, held = tonumber(state.localCapacity), tonumber(state.localRows)
+            if state.localNearFull == true and cap ~= nil and cap > 0 and held ~= nil then
+                nearFull = math.floor(100 * held / cap)
             end
         end
     end
@@ -1621,6 +1627,7 @@ local function ledgerBlock(range, chars)
         if notRecorded > 0 then block.notRecorded = notRecorded end
     elseif recorded > 0 then
         block.status = "ok"
+        block.nearFull = nearFull
         if notRecorded > 0 then block.notRecorded = notRecorded end
     elseif reasons.unreadable then
         block.status = "unreadable"

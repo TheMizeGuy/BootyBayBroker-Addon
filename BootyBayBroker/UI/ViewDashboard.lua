@@ -113,6 +113,12 @@ local TEXT = {
         return label("UI_DASH_LEDGER_UNRECORDED", "Recorded once the desktop app is connected")
     end,
     ledgerOff = function() return label("UI_DASH_LEDGER_OFF", "Transaction recording is off") end,
+    -- The standalone ledger past its warning share (Dashboard.lua's ledger block
+    -- `nearFull`, the percent), as a clause beside the trades, or nil.
+    ledgerNearlyFull = function(percent)
+        if type(percent) ~= "number" then return nil end
+        return BBB.FormatLabel("UI_DASH_LEDGER_NEARLY_FULL", "the ledger is %d%% full", percent)
+    end,
     ledgerUnplayed = function()
         return label("UI_DASH_LEDGER_UNPLAYED", "Shown after you next play this character")
     end,
@@ -2039,7 +2045,8 @@ local function paintKpis(model)
             -- A full standalone ledger says how much of the trading the figure leaves
             -- out, beside the trades it counts.
             local refused = ledger.status == "full" and tonumber(ledger.refused) or nil
-            if refused ~= nil and refused > 0 then clauses[2] = ledgerFullText(refused) end
+            clauses[2] = (refused ~= nil and refused > 0) and ledgerFullText(refused)
+                or TEXT.ledgerNearlyFull(ledger.nearFull)
             subline.set(tiles.profit, clauses)
         else
             setFigure(tiles.profit, nil)

@@ -707,9 +707,9 @@ end
 
 -- The green verdict of a standalone install, or nil elsewhere; /bbb status and the
 -- auction panel show it in place of "collection is on". One sentence per what the
--- client can do: its own scans price it (and nothing is shared); Retail is never
--- scanned, so its prices come only through the desktop app; anything else claims
--- nothing about prices. No sentence sends a player to the website.
+-- client can do: its own scans and its guild's price it (and nothing is uploaded);
+-- Retail is never scanned, so its prices come only through the desktop app; anything
+-- else claims nothing about prices. No sentence sends a player to the website.
 function BBB:StandaloneStatusText()
     if not (self.IsStandalone and self:IsStandalone()) then return nil end
     if self:GetGameVersion() == "retail" then
@@ -720,7 +720,7 @@ function BBB:StandaloneStatusText()
     if self:IsScanUploadSupported() then
         return BBB.LocaleLabel("STATUS_STANDALONE",
             "Running without the desktop app: prices come from"
-            .. " your own scans, and nothing is shared")
+            .. " your scans and your guild's, and nothing is uploaded")
     end
     return BBB.LocaleLabel("STATUS_STANDALONE_NO_SCAN",
         "Running without the desktop app: nothing is shared")

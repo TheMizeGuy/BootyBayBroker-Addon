@@ -2190,7 +2190,8 @@ end
 
 -- ════ THE INBOX COLLECTION LANE ════════════════════════════════════════════
 --
--- Everything between "the player armed a mail" and the protected call that empties it.
+-- Everything between "the player named a mail" and the protected call that empties it.
+-- A mail joins the walk by an arm or by the press that takes it (`armsOnPress`).
 -- One press is one take call (`AutoLootMailItem`, a whole mail; else one
 -- `TakeInboxItem` or `TakeInboxMoney`), fire-and-observe: the press answers `requested`
 -- and the outcome is settled from the next inbox the client publishes. The target is
@@ -2198,9 +2199,10 @@ end
 -- `BBB:CaptureMailGold` runs over the armed row just before the take, because the invoice
 -- reader answers only for an unread mail. A COD is a purchase: never swept up by
 -- "collect all", armed only by name, gated on the receipt queue. Location capture is
--- suppressed once for the walk (`SetLocationCaptureBatch`). No timer or event advances
--- the walk, and its listeners live on a second private frame (the send half's
--- unregisters when its window closes).
+-- suppressed once for a queued walk, and once for the visit when the walks are single
+-- press-armed mails (`SetLocationCaptureBatch`, lowered at MAIL_CLOSED). No timer or
+-- event advances the walk, and its listeners live on a second private frame (the send
+-- half's unregisters when its window closes).
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 
@@ -2372,6 +2374,7 @@ end
 
 local collectArmed = {}     -- ordered array of armed entries
 local collectBatch = false  -- is the capture suppression raised
+local collectHold = false   -- a press-armed take keeps it raised until the visit ends
 local collectFrame = nil
 local collectListening = false
 local collectListeners = nil
@@ -2445,14 +2448,16 @@ function BBB:MailInboxTotal()
 end
 
 -- One mail's header, in named fields. Positions from the client's own tuple:
--- 3 sender, 4 subject, 5 money, 6 payment on delivery, 8 attachment count — each
--- offset by one here because `pcall` puts its own boolean first.
+-- 3 sender, 4 subject, 5 money, 6 payment on delivery, 7 days left, 8 attachment
+-- count — each offset by one here because `pcall` puts its own boolean first.
 local function headerAt(index)
     local fn = _G.GetInboxHeaderInfo
     if not callable(fn) then return nil end
-    local ok, _, _, sender, subject, money, cod, _, items = pcall(fn, index)
+    local ok, _, _, sender, subject, money, cod, days, items = pcall(fn, index)
     if ok ~= true then return nil end
     if type(sender) ~= "string" and type(subject) ~= "string" then return nil end
+    days = tonumber(days)
+    if days ~= nil and (days ~= days or days < 0 or days > 1e6) then days = nil end
     return {
         index = index,
         sender = type(sender) == "string" and sender or "",
@@ -2460,6 +2465,8 @@ local function headerAt(index)
         moneyCopper = copperOf(money),
         codCopper = copperOf(cod),
         attachments = copperOf(items),
+        -- For what a surface shows, never for telling mails apart (`identityOf`).
+        daysLeft = days,
     }
 end
 
@@ -2716,8 +2723,11 @@ end
 
 -- The capture suppression, raised for the WALK rather than for a take: twelve takes
 -- inside one walk cost one raise and one lower, and the lower is what re-runs the
--- capture (Locations.lua's own contract). Feature-detected: `Locations.lua` is in
--- every TOC, but a build whose copy did not load publishes no batch to raise.
+-- capture (Locations.lua's own contract). A press-armed take is a walk of one mail, so
+-- once one has run the suppression stays raised until the visit ends (`endWalk`), and
+-- press-by-press collecting costs one capture at the close too. Feature-detected:
+-- `Locations.lua` is in every TOC, but a build whose copy did not load publishes no
+-- batch to raise.
 local function raiseBatch()
     if collectBatch then return end
     if not callable(BBB.SetLocationCaptureBatch) then return end
@@ -2732,16 +2742,24 @@ local function lowerBatch()
     pcall(BBB.SetLocationCaptureBatch, BBB, false)
 end
 
-local function stopListening()
+-- `keepEnds`: the walk is over but its held suppression is not, so the visit's end events
+-- stay heard to lower it.
+local function stopListening(keepEnds)
     if not collectListening or not collectFrame then return end
     if callable(collectFrame.UnregisterEvent) then
         pcall(collectFrame.UnregisterEvent, collectFrame, COLLECT_STEP_EVENT)
         pcall(collectFrame.UnregisterEvent, collectFrame, COLLECT_FAILED_EVENT)
-        for _, event in ipairs(COLLECT_END_EVENTS) do
-            pcall(collectFrame.UnregisterEvent, collectFrame, event)
+        if not keepEnds then
+            for _, event in ipairs(COLLECT_END_EVENTS) do
+                pcall(collectFrame.UnregisterEvent, collectFrame, event)
+            end
         end
     end
-    collectListening = false
+    if keepEnds and type(collectListeners) == "table" then
+        collectListeners[COLLECT_STEP_EVENT] = nil
+        collectListeners[COLLECT_FAILED_EVENT] = nil
+    end
+    collectListening = keepEnds and "ends" or false
 end
 
 local function retireEntry(target)
@@ -2836,7 +2854,7 @@ local function observe(failed)
         settleTake(rows, failed)
     end
     if #collectArmed == 0 then
-        if collectPending == nil then endWalk() end
+        if collectPending == nil then endWalk(true) end
         return rows
     end
     local rowOf, changedSeat = assign(collectArmed, rows)
@@ -2861,7 +2879,7 @@ local function observe(failed)
     end
     collectArmed = kept
     if #collectArmed == 0 then
-        endWalk()
+        endWalk(true)
     elseif collectPending == nil then
         collectState = "observed"
     end
@@ -2877,12 +2895,12 @@ local function catchUp()
     if collectPending ~= nil and commandPending() == false then observe(false) end
 end
 
--- ARMED ONLY WHILE THE WALK IS, on a SECOND private unnamed frame, with ONE pcall
--- PER registration: `RegisterEvent` raises on an event the client does not publish,
--- and a single protected block around the set would lose the rest of it the moment
--- the first name was unknown.
+-- ARMED ONLY WHILE THE WALK IS (and the end events while a held suppression is), on a
+-- SECOND private unnamed frame, with ONE pcall PER registration: `RegisterEvent` raises
+-- on an event the client does not publish, and a single protected block around the set
+-- would lose the rest of it the moment the first name was unknown.
 local function startListening()
-    if collectListening then return end
+    if collectListening == true then return end
     if not collectFrame then
         if not callable(_G.CreateFrame) then return end
         local ok, frame = pcall(_G.CreateFrame, "Frame")
@@ -2918,7 +2936,10 @@ local function startListening()
     collectListening = true
 end
 
-endWalk = function()
+-- `settled`: the walk emptied on its own settle, the mailbox still answering. A
+-- press-armed take's suppression is then held for the visit, where its close is heard;
+-- every other end (the close itself, a stop, a press whose call never ran) lowers it.
+endWalk = function(settled)
     -- A take still with the server when the visit ends cannot be observed any
     -- more: it closes at `unknown`, the honest answer, rather than as a claim.
     if collectPending ~= nil then
@@ -2933,8 +2954,15 @@ endWalk = function()
         }
     end
     collectArmed = {}
-    stopListening()
-    lowerBatch()
+    local heard = type(collectListeners) == "table"
+        and collectListeners[COLLECT_END_EVENTS[1]] == "armed"
+    if settled == true and collectHold and collectBatch and heard then
+        stopListening(true)
+    else
+        collectHold = false
+        stopListening()
+        lowerBatch()
+    end
     collectState = "idle"
 end
 
@@ -2959,7 +2987,7 @@ end
 function BBB:MailCollectRows()
     ensureRegistered(self)
     if not mailFrameOpen() then
-        if #collectArmed > 0 or collectPending ~= nil then endWalk() end
+        if #collectArmed > 0 or collectPending ~= nil or collectBatch then endWalk() end
         collectState = "idle"
         return {}
     end
@@ -2990,6 +3018,7 @@ function BBB:MailCollectRows()
             moneyCopper = row.moneyCopper,
             codCopper = row.codCopper,
             attachments = row.attachments,
+            daysLeft = row.daysLeft,
             cod = row.cod,
             occurrence = row.occurrence,
             armed = armedRow[row] and true or false,
@@ -3141,6 +3170,11 @@ end
 -- record, or — wherever the press would refuse on the state it can see — the
 -- refusal word instead (with `{ field, was, now }` beside `revalidation_diff`), so a
 -- surface is never handed a confirmation that cannot take anything.
+--
+-- A mail the walk does not hold is prepared too, as the surface names it: its record
+-- carries `armsOnPress`, and the press puts the mail into the walk inside its own click
+-- (`collectCommit`), so nothing is armed by reading and a COD is armed only by the
+-- press that names its charge.
 function BBB:MailCollectPrepare(id)
     ensureRegistered(self)
     local blocked = armGuard()
@@ -3159,7 +3193,10 @@ function BBB:MailCollectPrepare(id)
         end
         return nil, "not_armed"
     end
-    if not entry then return nil, "not_armed" end
+    local armsOnPress = nil
+    if not entry then
+        entry, armsOnPress = entryFor(found), true
+    end
     -- THE ROW IS RE-VALIDATED IN FULL before it is offered: a mail that took the
     -- armed one's seat is not confirmed on that arm. The pane stops on it and the
     -- third answer names what moved — above all a charge the arm never had.
@@ -3182,6 +3219,7 @@ function BBB:MailCollectPrepare(id)
         -- True where this press PAYS: the take call itself settles a payment on
         -- delivery, so the confirmation carrying the charge is the purchase.
         pays = found.cod and true or false,
+        armsOnPress = armsOnPress,
     }, nil
 end
 
@@ -3279,15 +3317,26 @@ local function collectCommit(self, prepared)
     for _, held in ipairs(collectArmed) do
         if held == entry then armed = true break end
     end
-    if not armed then
+    -- A mail the press names that the walk does not hold joins it at the call, not
+    -- before: until then it is re-derived beside the walk's own entries.
+    local fresh = not armed and prepared.armsOnPress == true
+    if not armed and not fresh then
         return collectResult(entry, collectRefuse("no_such_mail"))
     end
+    local walk = collectArmed
+    if fresh then
+        walk = {}
+        for i, held in ipairs(collectArmed) do walk[i] = held end
+        walk[#walk + 1] = entry
+    end
     local rows = enumerate()
-    local placed, changedSeat = assign(collectArmed, rows)
+    local placed, changedSeat = assign(walk, rows)
     local live = placed[entry]
     if not live then
-        retireEntry(entry)
-        if #collectArmed == 0 then endWalk() end
+        if not fresh then
+            retireEntry(entry)
+            if #collectArmed == 0 then endWalk() end
+        end
         return collectResult(entry, collectRefuse("no_such_mail"))
     end
 
@@ -3329,7 +3378,7 @@ local function collectCommit(self, prepared)
     -- mail delivered while it ran would renumber everything behind it. The row found
     -- there is re-validated in full as well, because it is the one the call takes.
     rows = enumerate()
-    placed, changedSeat = assign(collectArmed, rows)
+    placed, changedSeat = assign(walk, rows)
     live = placed[entry]
     if not live then
         return collectResult(entry, collectRefuse("no_such_mail"))
@@ -3350,6 +3399,16 @@ local function collectCommit(self, prepared)
         if row.identity == live.identity then classBefore = classBefore + 1 end
     end
 
+    -- The press's own mail joins the walk here, and the record is spent: a second click
+    -- on it finds the walk's entry, or none once the take settled, and never arms again.
+    if fresh then
+        collectArmed[#collectArmed + 1] = entry
+        prepared.armsOnPress = nil
+        raiseBatch()
+        startListening()
+        collectHold = true
+    end
+
     -- THE CALL. Fire and observe: no answer is read from it, because the client
     -- gives none — only a raise (the call did not run) or a refusal attributed to
     -- our own token (the client would not let us) is an answer at the call site.
@@ -3362,6 +3421,11 @@ local function collectCommit(self, prepared)
         called = pcall(fn, index)
     end
     local verdict = takeVerdict(token)
+    if (verdict or not called) and fresh then
+        -- The call never ran: the mail leaves the walk it joined for it.
+        retireEntry(entry)
+        if #collectArmed == 0 then endWalk() end
+    end
     if verdict then
         return collectResult(entry, collectRefuse(verdict, { call = call }),
             { invoicePass = swept, invoiceRowsBefore = sweptBefore })

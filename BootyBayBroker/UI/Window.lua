@@ -36,6 +36,11 @@ UI.WINDOW_DEFAULT_HEIGHT = 720
 UI.WINDOW_MIN_WIDTH = 720
 UI.WINDOW_MIN_HEIGHT = 440
 
+-- Where a window nobody has moved opens, as both its own point and UIParent's: the
+-- middle of the screen's left edge, away from the minimap and the launcher on its
+-- ring in the top-right corner.
+UI.WINDOW_DEFAULT_POINT = "LEFT"
+
 -- How much of UIParent the window may never occupy. The clamp is the MAXIMUM and
 -- it wins over the minimum on purpose: a window wider than the screen cannot be
 -- dragged back onto it, so "too small" is recoverable and "off screen" is not.
@@ -136,8 +141,8 @@ local NAV_HINT = {
         local ok, standalone = pcall(BBB.IsStandalone, BBB)
         if ok and standalone == true then
             return label("UI_NAV_HINT_TASKS_STANDALONE",
-                "Task lists come with the desktop app. Shopping, Auctioning and Crafting hold"
-                .. " your own lists.")
+                "Task lists come with the desktop app; your own lists are in Shopping,"
+                .. " Auctioning and Crafting.")
         end
         return label("UI_NAV_HINT_TASKS",
             "Your task list from the desktop app, one confirmed step at a time.")
@@ -185,12 +190,12 @@ local NAV_HINT = {
     end,
 }
 
--- The key the player bound to the window (Bindings.xml's BBB_TOGGLE_WINDOW) in the
--- client's own words, or nil while none is.
-local function boundWindowKey()
+-- The key the player bound to one of Bindings.xml's bindings (BBB_TOGGLE_WINDOW,
+-- BBB_PRESS_AUCTION_BAR) in the client's own words, or nil while none is.
+local function boundKey(binding)
     local get = rawget(_G, "GetBindingKey")
     if type(get) ~= "function" then return nil end
-    local ok, key = pcall(get, "BBB_TOGGLE_WINDOW")
+    local ok, key = pcall(get, binding)
     if not ok or type(key) ~= "string" or key == "" then return nil end
     local spell = rawget(_G, "GetBindingText")
     if type(spell) == "function" then
@@ -291,20 +296,23 @@ local TEXT = {
             "Turn the strip that saves each scan without a reload on or off")
     end,
     keybindingLabel = function()
-        return label("UI_SETTINGS_KEYBINDING_LABEL", "Key binding")
+        return label("UI_SETTINGS_KEYBINDING_LABEL", "Key bindings")
     end,
-    -- Names the binding's own place (the AddOns category, BINDING_HEADER_BOOTYBAYBROKER),
-    -- so the player finds it without searching a panel of hundreds of bindings: the key
-    -- bound there, or that none is.
-    keybinding = function()
-        local key = boundWindowKey()
-        if key ~= nil then
-            return BBB.FormatLabel("UI_SETTINGS_KEYBINDING_SET",
-                "%s, set in the game menu: Key Bindings, then AddOns, then BootyBayBroker", key)
+    -- Both bindings by the names the game's Key Bindings menu gives them, each with the
+    -- key bound to it now or "not bound".
+    binding = function()
+        local function keyOf(binding)
+            return boundKey(binding) or label("UI_SETTINGS_KEYBINDING_NONE", "not bound")
         end
-        return label("UI_SETTINGS_KEYBINDING",
-            "None until you set one in the game menu: Key Bindings, then AddOns, then"
-            .. " BootyBayBroker")
+        return BBB.FormatLabel("UI_SETTINGS_KEYBINDINGS",
+            "Toggle the BootyBayBroker window: %s · Press the auction bar's button: %s",
+            keyOf("BBB_TOGGLE_WINDOW"), keyOf("BBB_PRESS_AUCTION_BAR"))
+    end,
+    -- Where both are filed (the AddOns category, BINDING_HEADER_BOOTYBAYBROKER), so the
+    -- player finds them without searching a panel of hundreds of bindings.
+    bindingWhere = function()
+        return label("UI_SETTINGS_KEYBINDING_WHERE",
+            "Set them in the game menu: Key Bindings, then AddOns, then BootyBayBroker")
     end,
     noEscape = function()
         return label("UI_SETTINGS_NO_ESC",
@@ -603,10 +611,10 @@ function UI.WindowState()
             or enumField(storedField("section"), SECTION_SET, DEFAULT_SECTION),
         width = width,
         height = height,
-        point = future and "CENTER"
-            or enumField(storedField("point"), ANCHOR_POINTS, "CENTER"),
-        relPoint = future and "CENTER"
-            or enumField(storedField("relPoint"), ANCHOR_POINTS, "CENTER"),
+        point = future and UI.WINDOW_DEFAULT_POINT
+            or enumField(storedField("point"), ANCHOR_POINTS, UI.WINDOW_DEFAULT_POINT),
+        relPoint = future and UI.WINDOW_DEFAULT_POINT
+            or enumField(storedField("relPoint"), ANCHOR_POINTS, UI.WINDOW_DEFAULT_POINT),
         x = future and 0 or clampOffset(storedField("x")),
         y = future and 0 or clampOffset(storedField("y")),
         scale = scale,
@@ -852,14 +860,21 @@ end
 
 -- One row's paint. The selected row carries four cues (the accent bar, the bg.active fill,
 -- its word and icon at full strength); idle rows draw word and icon in text.mid; under the
--- pointer an idle row's word lifts to text.hi over the hover ground.
+-- pointer an idle row's word lifts to text.hi over the hover ground. Tasks on a standalone
+-- install rests a step lower, in text.low: its lists come only with the desktop app, and
+-- its hover says where the player's own are. It keeps its place and opens like any row.
 local function paintNavRow(row, active)
     if row.accent then call(row.accent, active and "Show" or "Hide") end
     if row.fill then call(row.fill, active and "Show" or "Hide") end
-    local token = (active or row._navHovered) and "text.hi" or "text.mid"
+    local rest = "text.mid"
+    if row._navId == "tasks" then
+        local ok, standalone = pcall(BBB.IsStandalone, BBB)
+        if ok and standalone == true then rest = "text.low" end
+    end
+    local token = (active or row._navHovered) and "text.hi" or rest
     if row.text then paintWord(row.text, token) end
     if row.iconTexture and type(UI.TintIcon) == "function" then
-        pcall(UI.TintIcon, row.iconTexture, active and "text.hi" or "text.mid")
+        pcall(UI.TintIcon, row.iconTexture, active and "text.hi" or rest)
     end
 end
 
@@ -2647,9 +2662,10 @@ end
 
 -- THE HELP LIST: the command (or the binding's label) in text.hi, what it does in text.mid
 -- in a column after the longest. Each entry is [key region, meaning block], under
--- `help.<name>Key` and `help.<name>`.
+-- `help.<name>Key` and `help.<name>`. The bindings' second row has an empty key: it says
+-- where the first row's two are set.
 local HELP_ROWS = { "slash", "slashHelp", "status", "tooltip", "bags", "peers", "screen",
-    "binding" }
+    "binding", "bindingWhere" }
 -- Statements about THIS client, each shown only while true, under their own
 -- "does without" heading that shows only while one of them does.
 local WITHOUT_LINES = { "noEscape", "noMinimap", "themeNotes" }
@@ -2734,9 +2750,9 @@ local function refreshHelp(section)
             call(key, on and "Show" or "Hide")
         end
     end
-    -- The key binding row names the key bound now, which the game's own menu changes.
+    -- The bindings row names the keys bound now, which the game's own menu changes.
     if help.binding ~= nil then
-        help.binding:SetResolver(TEXT.keybinding)
+        help.binding:SetResolver(TEXT.binding)
     end
     local noEscape = UI.EscapeUnavailable() and true or false
     local noMinimap = UI.LauncherUnavailable() and true or false
@@ -2775,14 +2791,15 @@ local function refreshHelp(section)
     toggle(help.without, noEscape or noMinimap or themeText ~= nil, TEXT.diagnostics)
 end
 
--- The help list's rows, built in HELP_ROWS order: the command or the binding's label
+-- The help list's rows, built in HELP_ROWS order: the command or the bindings' label
 -- in the key column, what it does in the meaning column.
 local function buildHelpRows(help)
     for _, name in ipairs(HELP_ROWS) do
         local key = UI.Label(help, { font = "body", color = "text.hi" })
-        if key then key:SetResolver(HELP_COMMANDS[name] or TEXT.keybindingLabel) end
+        local keyText = HELP_COMMANDS[name] or (name == "binding" and TEXT.keybindingLabel)
+        if key and keyText then key:SetResolver(keyText) end
         help[name .. "Key"] = key
-        help[name] = sentence(help, TEXT[name] or TEXT.keybinding, "text.mid", "body")
+        help[name] = sentence(help, TEXT[name], "text.mid", "body")
     end
 end
 
@@ -3058,6 +3075,69 @@ local function keepOnScreen(win, region, x0, y0)
     return win:PersistGeometry(true)
 end
 
+-- A frame's box in UIParent's units (left, right, bottom, top), or nil where the client
+-- will not answer an edge.
+local function boxInParent(frame)
+    local edges = {}
+    for i, method in ipairs({ "GetLeft", "GetRight", "GetBottom", "GetTop" }) do
+        local value = call(frame, method)
+        if type(value) ~= "number" or value ~= value then return nil end
+        edges[i] = value
+    end
+    local ratio = effectiveScaleOf(frame) / effectiveScaleOf(_G.UIParent)
+    return edges[1] * ratio, edges[2] * ratio, edges[3] * ratio, edges[4] * ratio
+end
+
+-- THE WINDOW STEPS OFF THE MODERN HOUSE. Called by the auction dock's show edge: a
+-- window open on Shopping, Auctioning or Cancel scan that overlaps the house slides
+-- right to the house's edge, as far as the screen allows. Neither the dock nor the
+-- stored geometry is touched: the next open puts the window back where the player
+-- keeps it, and the house closing moves nothing. Where the dock is open beside the
+-- house it holds the list and the window already says so, so nothing slides over it.
+-- The slide is kept apart from the player's place (`_slidDx`, in the window's units): a
+-- resize or a scale press while slid stores the place without it, a drag makes the
+-- dropped place the player's, and a section command on the shown window keeps it.
+function UI.SlideWindowOffHouse()
+    local win = window
+    if win == nil or call(win, "IsShown") ~= true or not AH_SECTION[win._section] then
+        return false
+    end
+    if type(BBB.AuctionGeneration) ~= "function" then return false end
+    local okGen, generation = pcall(BBB.AuctionGeneration, BBB)
+    if not okGen or generation ~= "modern" or type(UI.DockById) ~= "function" then
+        return false
+    end
+    local okDock, dock = pcall(UI.DockById, "auction")
+    if not okDock or type(dock) ~= "table" or type(dock.Host) ~= "function" then
+        return false
+    end
+    if type(dock.IsOpen) == "function" and select(2, pcall(dock.IsOpen, dock)) == true then
+        return false
+    end
+    local okHost, host = pcall(dock.Host, dock)
+    if not okHost or type(host) ~= "table" then return false end
+    local hl, hr, hb, ht = boxInParent(host)
+    local wl, wr, wb, wt = boxInParent(win)
+    if hl == nil or wl == nil then return false end
+    if math.min(wr, hr) - math.max(wl, hl) <= 0.5 or math.min(wt, ht) - math.max(wb, hb) <= 0.5
+    then
+        return false
+    end
+    local screenW = parentSize()
+    local gap = tonumber(UI.DOCK_COMPANION_GAP) or 4
+    local dx = hr + gap - wl
+    if screenW ~= nil then dx = math.min(dx, screenW - wr) end
+    if dx <= 0.5 or (tonumber(call(win, "GetNumPoints")) or 0) < 1 then return false end
+    local ok, point, _, relPoint, x, y = pcall(win.GetPoint, win, 1)
+    if not ok or not ANCHOR_POINTS[point] then return false end
+    local ratio = effectiveScaleOf(win) / effectiveScaleOf(_G.UIParent)
+    call(win, "ClearAllPoints")
+    call(win, "SetPoint", point, _G.UIParent, ANCHOR_POINTS[relPoint] and relPoint or point,
+        (tonumber(x) or 0) + dx / ratio, tonumber(y) or 0)
+    win._slidDx = (tonumber(win._slidDx) or 0) + dx / ratio
+    return true
+end
+
 -- ── Building the window ─────────────────────────────────────────────────────
 
 local function buildWindow()
@@ -3084,6 +3164,7 @@ local function buildWindow()
     end)
     call(win, "SetScript", "OnDragStop", function(self)
         pcall(self.StopMovingOrSizing, self)
+        self._slidDx = nil
         self:PersistGeometry(true)
     end)
 
@@ -3110,6 +3191,7 @@ local function buildWindow()
         -- addon the player has since uninstalled — would leave this window
         -- unreachable, so the relative frame is never persisted and never read.
         call(self, "SetPoint", st.point, _G.UIParent, st.relPoint, st.x, st.y)
+        self._slidDx = nil
         call(self, "SetSize", st.width, st.height)
         return st
     end
@@ -3133,7 +3215,7 @@ local function buildWindow()
             if ok and ANCHOR_POINTS[point] then
                 fields.point = point
                 fields.relPoint = ANCHOR_POINTS[relPoint] and relPoint or point
-                fields.x = clampOffset(x)
+                fields.x = clampOffset((tonumber(x) or 0) - (tonumber(self._slidDx) or 0))
                 fields.y = clampOffset(y)
             end
         end
@@ -3330,7 +3412,7 @@ local function buildWindow()
 
     function win:ResetPosition()
         UI.SaveWindowState({
-            point = "CENTER", relPoint = "CENTER", x = 0, y = 0,
+            point = UI.WINDOW_DEFAULT_POINT, relPoint = UI.WINDOW_DEFAULT_POINT, x = 0, y = 0,
             width = UI.WINDOW_DEFAULT_WIDTH, height = UI.WINDOW_DEFAULT_HEIGHT,
         }, true)
         return self:ApplyGeometry()
@@ -3583,7 +3665,8 @@ function BBB:ShowUIWindow()
     if not UI.ShellEnabled() then return false end
     if window == nil then window = buildWindow() end
     if window == nil then return false end
-    window:ApplyGeometry()
+    -- A shown window slid beside the house stays there (UI.SlideWindowOffHouse).
+    if window._slidDx == nil or call(window, "IsShown") ~= true then window:ApplyGeometry() end
     local shown = (call(window, "Show")) and true or false
     -- Above whatever the player last used in the window's strata.
     if shown then call(window, "Raise") end
@@ -3900,8 +3983,10 @@ function UI.LauncherFrame() return launcher end
 -- something this build simply did not offer.
 function UI.LauncherUnavailable() return launcherUnavailable end
 
--- ── The one function global ─────────────────────────────────────────────────
+-- ── The window's binding global ─────────────────────────────────────────────
 --
+-- This file's one function global, the BBB_TOGGLE_WINDOW binding's entry point; the
+-- other binding, BBB_PRESS_AUCTION_BAR, calls UI/Confirm.lua's BBB_PressAuctionBar.
 -- PUBLISHED AT FILE SCOPE ON EVERY LOAD, the kill switch included (where it answers
 -- false): Bindings.xml is loaded by the client whether or not this file reached here and is
 -- guarded on this name, and run.lua's leak net exempts it beside COMPARTMENT_GLOBAL only

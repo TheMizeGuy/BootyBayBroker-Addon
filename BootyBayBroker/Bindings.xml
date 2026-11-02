@@ -1,19 +1,26 @@
 <!--
-  Bindings.xml — the addon's one user-assignable key binding.
+  Bindings.xml — the addon's two user-assignable key bindings.
 
   Lives at the addon root and is listed in NO TOC: the client loads it automatically,
-  and a TOC entry would re-declare the binding (a duplicated Key Bindings row).
+  and a TOC entry would re-declare the bindings (duplicated Key Bindings rows).
   scripts/package-addon-release.sh's `mandatory` list is its only registry, and
   test_toc.lua asserts no manifest lists it.
 
-  No key is assigned from code: the player picks it in Blizzard's Key Bindings UI.
-  BINDING_HEADER_BOOTYBAYBROKER and BINDING_NAME_BBB_TOGGLE_WINDOW are GLOBALS in
-  addon/Locales/enUS.lua, since the client reads them off _G. The body is guarded
-  because the client loads this file even when the addon's Lua never published
-  BBB_ToggleWindow (UI/Window.lua).
+  No key is assigned from code and neither binding declares a default: the player picks
+  each in Blizzard's Key Bindings UI. BINDING_HEADER_BOOTYBAYBROKER and the
+  BINDING_NAME_* strings are GLOBALS in addon/Locales/enUS.lua, since the client reads
+  them off _G; the header is declared once, on the first binding, so the Key Bindings UI
+  draws one BootyBayBroker row over both. The bodies are guarded because the client
+  loads this file even when the addon's Lua never published the globals they call
+  (BBB_ToggleWindow in UI/Window.lua, BBB_PressAuctionBar in UI/Confirm.lua). The second
+  presses the auction bar's plain Buy next, Post next or Cancel next through that
+  press's own click path, and does nothing over any other state of the bar.
 -->
 <Bindings>
   <Binding name="BBB_TOGGLE_WINDOW" header="BOOTYBAYBROKER" category="BINDING_CATEGORY_ADDONS">
     if BBB_ToggleWindow then BBB_ToggleWindow() end
+  </Binding>
+  <Binding name="BBB_PRESS_AUCTION_BAR" category="BINDING_CATEGORY_ADDONS">
+    if BBB_PressAuctionBar then BBB_PressAuctionBar() end
   </Binding>
 </Bindings>

@@ -178,6 +178,13 @@ function view.statusTone(self, row)
     return STATUS_TEXT.tone[row.status] or "muted"
 end
 
+--- The kit status whose own mark a Status cell wears, or nil for its tone's: Done shares
+--- Ready's tone, and the mark tells them apart without the word.
+function view.statusMark(row)
+    if type(row) == "table" and row.status == "done" then return "done" end
+    return nil
+end
+
 --- The Status cell of one queue row: the row's own word, except over a row the bags
 --- cover only part of, where it says how many of the queued crafts they cover ("ready
 --- 2/5"), since a press crafts what the bags cover. The row's status stays its lane's.
@@ -1223,7 +1230,7 @@ local function makeProvider()
                     -- The tone and the word's resolver built at the fill: a bind that
                     -- formats nothing. A resolver, because the word is the addon's own
                     -- (a locale string and a count), never text off disk.
-                    cell:SetState(self.tones[id] or "muted")
+                    cell:SetState(self.tones[id] or "muted", nil, nil, self.marks[id])
                     if cell.text then cell.text:SetResolver(self.words[id]) end
                 else
                     cell:SetUntrusted(cache:Get(id, key))
@@ -1259,7 +1266,7 @@ local function makeProvider()
         -- A fresh table per data change (never per bind): a figure a smaller fill no
         -- longer has must not be bound from the last one.
         self.money = {}
-        self.tones, self.words = {}, {}
+        self.tones, self.words, self.marks = {}, {}, {}
         local cache = self.cache
         cache:InvalidateAll()
         local figures = false
@@ -1269,6 +1276,7 @@ local function makeProvider()
         for i = 1, #self.rows do
             local row = self.rows[i]
             self.tones[i] = view.statusTone(owner, row)
+            self.marks[i] = view.statusMark(row)
             local word = owner:CraftQueueStatusText(row)
             if self.nextKey ~= nil and row.key == self.nextKey then
                 word = view.nextStatusText(owner, word)
@@ -2276,7 +2284,7 @@ do
                 local key = GATHER_COLUMNS[c].key
                 local cell = cells[key]
                 if cell ~= nil and GATHER_COLUMNS[c].cell == "badge" then
-                    cell:SetState(self.tones[id] or "muted")
+                    cell:SetState(self.tones[id] or "muted", nil, nil, self.marks[id])
                     if cell.text then cell.text:SetResolver(self.words[id]) end
                 elseif cell ~= nil then
                     cell:SetUntrusted(cache:Get(id, key))
@@ -2294,7 +2302,7 @@ do
 
         function provider:Fill(rows, owner)
             self.rows = rows or {}
-            self.tones, self.words = {}, {}
+            self.tones, self.words, self.marks = {}, {}, {}
             local cache = self.cache
             cache:InvalidateAll()
             -- The distinct Status words, for the column's width (as the queue's).
@@ -2302,6 +2310,7 @@ do
             for i = 1, #self.rows do
                 local row = self.rows[i]
                 self.tones[i] = view.statusTone(owner, row)
+                self.marks[i] = view.statusMark(row)
                 local word = view.gatherStatusText(owner, row)
                 self.words[i] = function() return word end
                 if word ~= nil and not said[word] then

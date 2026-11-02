@@ -3435,7 +3435,9 @@ UI.BADGE_GLYPH_SLOT = 12
 
 -- One function per word, the literal key beside its fallback where the locale
 -- scanner reads the pair; resolved at call time (rule 4). A status word is a label:
--- capitalised, no full stop.
+-- capitalised, no full stop. `glyph` is a status's own mark where it shares its tone
+-- with another status (Done with Ready, Skipped with Queued), so a column tells them
+-- apart without the word; ASCII, like every state mark.
 local STATUS = {
     ready = { state = "ok", word = function() return label("UI_STATUS_READY", "Ready") end },
     queued = { state = "muted",
@@ -3446,8 +3448,9 @@ local STATUS = {
         word = function() return label("UI_STATUS_BLOCKED", "Blocked") end },
     attention = { state = "danger",
         word = function() return label("UI_STATUS_ATTENTION", "Needs a look") end },
-    done = { state = "ok", word = function() return label("UI_STATUS_DONE", "Done") end },
-    skipped = { state = "muted",
+    done = { state = "ok", glyph = "v",
+        word = function() return label("UI_STATUS_DONE", "Done") end },
+    skipped = { state = "muted", glyph = ">",
         word = function() return label("UI_STATUS_SKIPPED", "Skipped") end },
 }
 
@@ -3467,6 +3470,14 @@ function UI.StatusWord(id)
     local entry = type(id) == "string" and STATUS[id] or nil
     if not entry then return nil end
     return entry.word()
+end
+
+-- The mark for a status id: its own where it has one, else its tone's; nil for an id
+-- this build does not ship.
+function UI.StatusGlyph(id)
+    local entry = type(id) == "string" and STATUS[id] or nil
+    if not entry then return nil end
+    return entry.glyph or stateGlyph(entry.state)
 end
 
 function UI.Badge(parent, opts)
@@ -3580,8 +3591,11 @@ function UI.Badge(parent, opts)
         end
     end
 
-    function frame:SetState(state, key, fallback)
-        if self._status == nil and self._state == state and self._key == key then
+    -- `statusId`, one of UI.STATUS_IDS, draws that status's own mark under a word a surface
+    -- resolves itself (the Auctioning queue's "Skipped" wears the kit's ">").
+    function frame:SetState(state, key, fallback, statusId)
+        if self._status == nil and self._state == state and self._key == key
+            and self._statusId == statusId then
             if key == nil then
                 -- NO WORD MEANS NO WORD, whoever wrote the one standing there: a caller
                 -- may write `badge.text` after a keyless SetState, and this latch
@@ -3600,8 +3614,8 @@ function UI.Badge(parent, opts)
         end
         local hadStatus = self._status ~= nil
         self._status, self._statusReason = nil, nil
-        self._state, self._key = state, key
-        if self.glyph then applyText(self.glyph, stateGlyph(state)) end
+        self._state, self._key, self._statusId = state, key, statusId
+        if self.glyph then applyText(self.glyph, statusId and UI.StatusGlyph(statusId) or stateGlyph(state)) end
         if self.text then
             -- No word CLEARS the word region and leaves it shown: a caller that writes
             -- its own word afterwards (the Tasks State column) must find it visible, and
@@ -3637,8 +3651,8 @@ function UI.Badge(parent, opts)
             return false
         end
         self._status, self._statusReason = id, reason
-        self._state, self._key = entry.state, nil
-        if self.glyph then applyText(self.glyph, stateGlyph(entry.state)) end
+        self._state, self._key, self._statusId = entry.state, nil, id
+        if self.glyph then applyText(self.glyph, UI.StatusGlyph(id)) end
         if self.text then
             call(self.text, "Show")
             self.text:SetResolver(entry.word)

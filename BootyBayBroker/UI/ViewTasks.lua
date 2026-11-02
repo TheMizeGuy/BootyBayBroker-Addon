@@ -703,6 +703,25 @@ end
 -- task title, so a narrow well gives the Details column up before the titles shrink.
 local TITLE_FLOOR_SAMPLE = "Craft 4 Bolt of Linen Cloth"
 
+-- The sections a task can send the player to, each named by its nav word in the Kind
+-- column; the column measures the widest of them so a translation longer than the
+-- English is never cut.
+local KIND_SECTIONS = { "shopping", "auctioning", "cancel", "crafting", "mail", "vendor",
+    "warehouse", "destroy" }
+
+local function kindSample(measure)
+    local widest, width = TEXT.kindNote(), -1
+    for _, id in ipairs(KIND_SECTIONS) do
+        local word = sectionWord(id)
+        local w = type(measure) == "function" and measure(word) or #word
+        if w > width then widest, width = word, w end
+    end
+    local note = TEXT.kindNote()
+    local w = type(measure) == "function" and measure(note) or #note
+    if w > width then widest = note end
+    return widest
+end
+
 local function titleSample()
     local sample = view.titleSample
     if type(sample) ~= "string" or #sample < #TITLE_FLOOR_SAMPLE then
@@ -725,7 +744,8 @@ local function columns(withFor)
           sample = titleSample },
         -- 96 rather than 80: the kind reads as a section's nav word, and "Cancel scan"
         -- measures 87 units at a translation's 1.4x width.
-        { key = "kind", titleId = "KIND", cell = "text", width = 96, dropOrder = 1 },
+        { key = "kind", titleId = "KIND", cell = "text", width = 96, dropOrder = 1,
+          sample = kindSample },
     }
     -- Where the width runs out, the Kind column gives way first (the Go to press names
     -- the section), then the For column (a task for another character says whose in its

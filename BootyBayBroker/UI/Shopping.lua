@@ -615,7 +615,8 @@ COLS.status = {
 
 -- Each word as the badge draws it: its tone (glyph and hue beside the word) and its key,
 -- so a row that changes word re-resolves at once. A row nobody searched yet is in the
--- INFO tone (the muted mark is a hyphen, which reads as a dash between two figures).
+-- INFO tone (the muted mark is a hyphen, which reads as a dash between two figures). A
+-- fourth entry names the kit status whose own mark the word wears.
 COLS.badge = {
     not_searched = { "info", "SHOP_STATUS_WAITING", "Not searched" },
     waiting = { "info", "SHOP_STATUS_WAITING", "Not searched" },
@@ -627,7 +628,7 @@ COLS.badge = {
     needs_cap = { "warn", "SHOP_STATUS_NO_CAP", "No max price" },
     searched = { "info", "SHOP_STATUS_SEARCHED", "Searched" },
     unconfirmed = { "warn", "SHOP_STATUS_UNCONFIRMED", "Not confirmed" },
-    skipped = { "muted", "SHOP_STATUS_SKIPPED", "Skipped" },
+    skipped = { "muted", "SHOP_STATUS_SKIPPED", "Skipped", "skipped" },
     bought = { "ok", "SHOP_STATUS_BOUGHT", "Bought" },
     paused = { "muted", "SHOP_STATUS_PAUSED", "Paused" },
 }
@@ -2973,7 +2974,7 @@ function provider:bind(row, index)
     local badge = cells.status
     if badge ~= nil and type(badge.SetState) == "function" then
         local spec = COLS.badge[self.cache:Get(index, "status") or ""] or COLS.badge.waiting
-        badge:SetState(spec[1], spec[2], spec[3])
+        badge:SetState(spec[1], spec[2], spec[3], spec[4])
     end
     -- The player's own max price (a dash for none), or the synced row's source word.
     -- Both setters latch, so a rebind of an unchanged row costs a comparison.

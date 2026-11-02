@@ -11,6 +11,16 @@ local ADDON_NAME, BBB = ...
 BBB.UI = BBB.UI or {}
 local UI = BBB.UI
 
+-- The auction bar key's entry point (Bindings.xml BBB_PRESS_AUCTION_BAR), published on
+-- every load, the kit's absence included: the client loads the XML whatever this file
+-- reached. Answers whether a press was handed the key; false where none was.
+function _G.BBB_PressAuctionBar()
+    local press = UI.PressAuctionBar
+    if type(press) ~= "function" then return false end
+    local ok, pressed = pcall(press)
+    return ok and pressed == true
+end
+
 -- Captured as a FUNCTION at load and resolved to a string at call time.
 local label = BBB.LocaleLabel
 
@@ -3898,4 +3908,56 @@ function UI.ConfirmButton(parent, opts)
 
     frame:SetUIEnabled(true)
     return frame
+end
+
+-- ── The auction bar key ─────────────────────────────────────────────────────
+--
+-- The key the player may bind to the auction bar (Bindings.xml, unbound by default)
+-- presses the bar's primary through the handler its single OnClick installation put
+-- there, inside the key's own hardware event: every step of onConfirmClick (the dwell,
+-- combat, freshness, the unknown latch, the final revalidation) runs exactly as for the
+-- mouse. It presses only the PLAIN press of an auction family, armed, offered and on
+-- screen. A stop of any kind (the difference's own press, a review, "Buy at new
+-- price"), a stale or greyed press, a guided row and its try press, a purchase's second
+-- stage, and two such presses on screen at once leave the key doing nothing: whatever
+-- stopped is the mouse's to decide.
+confirmKit.KEY_CAPTIONS = { buy = "BUY_NEXT", post = "POST_NEXT", cancel = "CANCEL_NEXT" }
+
+function confirmKit.keyPressable(button, st)
+    local caption = confirmKit.KEY_CAPTIONS[st.family]
+    if caption == nil or st.captionId ~= caption or st.mechanism ~= MECHANISM_INSECURE then
+        return false
+    end
+    if st.phase ~= "armed" or st.hold ~= nil or st.reviewDiff ~= nil or st.fight then
+        return false
+    end
+    local bar = st.actionBar
+    if type(bar) ~= "table" or type(bar.Primary) ~= "function" or bar:Primary() ~= button then
+        return false
+    end
+    local panel = bar.diffPanel
+    if type(panel) == "table" and type(panel.Diff) == "function" and panel:Diff() ~= nil then
+        return false
+    end
+    if type(button.IsUIEnabled) ~= "function" or not button:IsUIEnabled() then return false end
+    local seen, visible = call(button, "IsVisible")
+    if not (seen and visible == true) then return false end
+    local read, text = call(button, "GetText")
+    return read and text == UI.ConfirmCaption(caption)
+end
+
+-- Press the one plain auction press on screen; answers whether one was pressed.
+function UI.PressAuctionBar()
+    local found = nil
+    for button, st in pairs(confirmState) do
+        if confirmKit.keyPressable(button, st) then
+            if found ~= nil then return false end
+            found = button
+        end
+    end
+    if found == nil then return false end
+    local ok, handler = call(found, "GetScript", "OnClick")
+    if not ok or type(handler) ~= "function" then return false end
+    handler(found, "LeftButton", false)
+    return true
 end

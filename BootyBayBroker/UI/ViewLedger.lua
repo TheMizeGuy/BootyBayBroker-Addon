@@ -425,15 +425,29 @@ function TEXT.localHistoryText(rows)
         rows)
 end
 
--- The full local store's one action (Ledger.lua `BBB:LedgerLocalClear`), on the
--- Vendor history's clear press: it forgets the rows older than the range on screen and
--- keeps the ones listed, or every row under "All", and its caption names
--- that scope and the count.
-function TEXT.clearOlderOneText()
-    return label("UI_LEDGER_LOCAL_CLEAR_OLDER_ONE", "Clear 1 older row")
+-- The banner's warning before the local store fills: how full, and that a full store never
+-- removes a row to make room, only by age, as the footer's retention line says.
+function TEXT.nearlyFullText(percent, rows, capacity, days)
+    return BBB.FormatLabel("UI_LEDGER_LOCAL_NEARLY_FULL",
+        "The ledger on this computer is %d%% full (%d of %d rows). A full ledger never removes"
+        .. " rows to make room: new rows are not recorded until you clear older ones or they"
+        .. " pass %d days.", percent, rows, capacity, days)
 end
-function TEXT.clearOlderText(count)
-    return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_OLDER", "Clear %d older rows", count)
+
+-- The local store's one action (Ledger.lua `BBB:LedgerLocalClear`), on the Vendor
+-- history's clear press: it forgets the rows from before the range on screen and keeps
+-- the ones listed, or every row under "All", and its caption names that date and the
+-- count. "Show them" turns the range to All, so the rows it would clear are listed.
+function TEXT.clearBeforeOneText(date)
+    return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_BEFORE_ONE", "Clear 1 row from before %s",
+        date)
+end
+function TEXT.clearBeforeText(count, date)
+    return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_BEFORE", "Clear %d rows from before %s",
+        count, date)
+end
+function TEXT.showThemText()
+    return label("UI_LEDGER_LOCAL_CLEAR_SHOW", "Show them")
 end
 function TEXT.clearAllOneText()
     return label("UI_LEDGER_LOCAL_CLEAR_ALL_ONE", "Clear the 1 row")
@@ -1543,6 +1557,27 @@ local function frameNow()
     return nil
 end
 
+-- The local midnight that starts the day `at` falls on, by the client's own date(); `at`
+-- itself where the client cannot say.
+local function dayStart(at)
+    local fn = _G.date
+    if type(at) ~= "number" or type(fn) ~= "function" then return at end
+    local start, day = at, nil
+    -- A second pass lands on midnight on the day the clocks fall back, where the time of
+    -- day runs an hour behind the time elapsed.
+    for _ = 1, 2 do
+        local ok, wall = pcall(fn, "*t", start)
+        if not ok or type(wall) ~= "table" then return start end
+        if day ~= nil and wall.day ~= day then return start end
+        day = wall.day
+        local into = (tonumber(wall.hour) or 0) * 3600 + (tonumber(wall.min) or 0) * 60
+            + (tonumber(wall.sec) or 0)
+        if into <= 0 then return start end
+        start = start - into
+    end
+    return start
+end
+
 local function localClearCount(before)
     if type(BBB.LedgerLocalClearCount) ~= "function" then return 0 end
     local ok, count = pcall(BBB.LedgerLocalClearCount, BBB, before)
@@ -1564,19 +1599,23 @@ local function countedCaption(button, words)
     if region ~= nil then call(region, "SetWidth", width - 4) end
 end
 
--- Whether the press is offered: standalone mode, a full store that has refused a row,
--- and a row to clear.
+-- Whether the press is offered: standalone mode, a store that has refused a row or is
+-- past its warning share, and a row to clear.
 local function clearOffered(state)
     if type(state) ~= "table" or not state.standalone then return false end
-    if (tonumber(state.localRefused) or 0) <= 0 then return false end
+    if (tonumber(state.localRefused) or 0) <= 0 and state.localNearFull ~= true then
+        return false
+    end
     return localClearCount(nil) > 0
 end
 
--- Which of the two presses stands: the offer, or the armed danger press.
+-- Which of the two presses stands: the offer, or the armed danger press. "Show them"
+-- stands beside the offer while it has rows from before a range to show.
 local function showArmed(row, armed)
     if row == nil then return end
     call(row.clear, armed and "Hide" or "Show")
     call(row.confirm, armed and "Show" or "Hide")
+    call(row.show, (not armed and row._showable) and "Show" or "Hide")
 end
 
 local function paintClear()
@@ -1588,14 +1627,18 @@ local function paintClear()
     row._offered = offered
     if not offered then
         view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
+        row._showable = false
         showArmed(row, false)
         call(row, "Hide")
         return wasShown
     end
     call(row, "Show")
-    local before = view.since
+    -- From the start of the range's first day, the day the caption names: every row dated
+    -- on it is kept, a few unlisted hours included, which is the safe side of a delete.
+    local before = view.since ~= nil and dayStart(view.since) or nil
     local count = localClearCount(before)
     view.clearScope = { before = before }
+    row._showable = before ~= nil and count > 0
     if view.clearArmed then return not wasShown end
     showArmed(row, false)
     if count == 0 then
@@ -1604,14 +1647,18 @@ local function paintClear()
         return not wasShown
     end
     call(clearPress, "SetReason", nil)
+    -- The range's first day, in the player's language: the rows the press clears are
+    -- the ones from before it.
+    local date = before ~= nil and type(UI.ShortDate) == "function" and UI.ShortDate(before)
+        or nil
     if before == nil and count == 1 then
         countedCaption(clearPress, TEXT.clearAllOneText)
     elseif before == nil then
         countedCaption(clearPress, function() return TEXT.clearAllText(count) end)
     elseif count == 1 then
-        countedCaption(clearPress, TEXT.clearOlderOneText)
+        countedCaption(clearPress, function() return TEXT.clearBeforeOneText(date or "?") end)
     else
-        countedCaption(clearPress, function() return TEXT.clearOlderText(count) end)
+        countedCaption(clearPress, function() return TEXT.clearBeforeText(count, date or "?") end)
     end
     return not wasShown
 end
@@ -1661,16 +1708,23 @@ local function pressClear()
     end
 end
 
--- The banner over the summary while a full local store refuses rows (rule 4): the
--- warning glyph, the sentence, and the press that makes room.
+-- The banner over the summary while a full local store refuses rows (rule 4), or once it
+-- is past its warning share: the warning glyph, the sentence, and the press that makes
+-- room. A full store never removes a row to make room.
 local function paintBanner()
     local banner = view.banner
     if banner == nil then return false end
     local state = view.state
     local refused = type(state) == "table" and state.standalone
         and (tonumber(state.localRefused) or 0) or 0
+    local capacity = type(state) == "table" and tonumber(state.localCapacity) or 0
     if refused > 0 then
         put(banner.text, "SetUntrusted", TEXT.localFullText(refused))
+        call(banner, "Show")
+    elseif type(state) == "table" and state.localNearFull == true and capacity > 0 then
+        local rows = tonumber(state.localRows) or 0
+        put(banner.text, "SetUntrusted", TEXT.nearlyFullText(
+            math.floor(100 * rows / capacity), rows, capacity, tonumber(state.retainDays) or 0))
         call(banner, "Show")
     else
         clear(banner.text)
@@ -2110,20 +2164,67 @@ local function layoutBanner(width)
     local glyphW = (tonumber(UI.BADGE_GLYPH_SLOT) or 12) + themeSpace("sm", 4)
     local row = view.clearRow
     local okRow, rowShown = call(row, "IsShown")
-    local pressW = 0
+    local rowH = themeRow("header", 22)
+    local textLeft = pad + 4 + glyphW
+    local pressW, clearW, showW = 0, 0, nil
     if okRow and rowShown then
         local press = view.clearArmed and row.confirm or row.clear
         local okW, pw = call(press, "GetWidth")
-        pressW = okW and tonumber(pw) or CLEAR_MIN_WIDTH
-        setWidth(row, pressW)
+        clearW = okW and tonumber(pw) or CLEAR_MIN_WIDTH
+        pressW = clearW
+        local okS, showShown = call(row.show, "IsShown")
+        if okS and showShown then
+            local okSW, sw = call(row.show, "GetWidth")
+            showW = okSW and tonumber(sw) or 80
+            pressW = clearW + gap + showW
+        end
     end
-    local textLeft = pad + 4 + glyphW
-    local side = pressW > 0 and (w - textLeft - pad - pressW - gap) >= 220
+    local function textHeightAt(textW)
+        put(banner.text, "SetTextWidth", textW)
+        local okH, contentH = call(banner.text, "ContentHeight")
+        local okT, cut = call(banner.text, "IsTruncated")
+        return (okH and tonumber(contentH)) or textHeight(banner.text, 16), okT and cut == true
+    end
+    -- The presses beside the sentence on one line, stacked beside it ("Show them" under
+    -- the clear press), or under it: the arrangement that keeps the sentence whole in the
+    -- least height, the first of equals.
+    local side, stacked = false, false
+    if pressW > 0 then
+        local colW = math.max(clearW, showW or 0)
+        local stackH = 2 * rowH + themeSpace("sm", 4)
+        local best, bestH = nil, nil
+        for _, plan in ipairs({
+            { side = true, width = pressW, height = rowH },
+            { side = true, stacked = true, width = colW, height = stackH, show = true },
+            { side = false, width = pressW, height = rowH },
+        }) do
+            local room = w - textLeft - pad - (plan.side and (plan.width + gap) or 0)
+            if (not plan.show or showW ~= nil) and (not plan.side or room >= 220) then
+                local textH, cut = textHeightAt(room)
+                local h = plan.side and math.max(textH, plan.height)
+                    or (textH + themeSpace("sm", 4) + plan.height)
+                if not cut and (bestH == nil or h < bestH) then best, bestH = plan, h end
+            end
+        end
+        best = best or { side = false, width = pressW }
+        side, stacked, pressW = best.side, best.stacked == true, best.width
+    end
+    if pressW > 0 then
+        setWidth(row, pressW)
+        setHeight(row, stacked and (2 * rowH + themeSpace("sm", 4)) or rowH)
+        if showW ~= nil then
+            call(row.show, "ClearAllPoints")
+            if stacked then
+                call(row.show, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0,
+                    -(rowH + themeSpace("sm", 4)))
+            else
+                call(row.show, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", -(clearW + gap), 0)
+            end
+        end
+    end
     local textW = w - textLeft - pad - (side and (pressW + gap) or 0)
-    put(banner.text, "SetTextWidth", textW)
-    local okH, textH = call(banner.text, "ContentHeight")
-    textH = (okH and tonumber(textH)) or textHeight(banner.text, 16)
-    local rowH = themeRow("header", 22)
+    local textH = textHeightAt(textW)
+    if stacked then rowH = 2 * rowH + themeSpace("sm", 4) end
     -- Side by side, the shorter of the sentence and the press is centred on the
     -- taller, so a one-line sentence reads level with the press beside it.
     local textTop, rowTop = pad, pad
@@ -2750,7 +2851,7 @@ local function buildBanner(host)
             point = { "TOPLEFT", banner, "TOPLEFT", 8, -8 } })
     end
     banner.text = UI.TextBlock(banner, {
-        font = "body", color = "text.hi", maxLines = 3,
+        font = "body", color = "text.hi", maxLines = 4,
         point = { { "TOPLEFT", banner, "TOPLEFT", 28, -8 },
             { "TOPRIGHT", banner, "TOPRIGHT", -8, -8 } },
     })
@@ -2773,6 +2874,14 @@ local function buildBanner(host)
             onClick = function() pressClear() end,
         })
         call(row.confirm, "Hide")
+        -- The rows the press would clear, listed: the range turns to All.
+        row.show = UI.Button(row, {
+            kind = "ghost", width = 80, height = rowHeight, fit = true, minWidth = 60,
+            key = "UI_LEDGER_LOCAL_CLEAR_SHOW", fallback = TEXT.showThemText(),
+            point = { "TOPRIGHT", row, "TOPRIGHT", 0, 0 },
+            onClick = function() BBB:SetLedgerRange(ALL_RANGE) end,
+        })
+        call(row.show, "Hide")
         call(row, "Hide")
     end
     banner.clearRow = row

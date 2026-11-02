@@ -1389,6 +1389,8 @@ L["UI_COL_STATUS"] = "Status"
 L["UI_COL_TIME_LEFT"] = "Time left"
 L["UI_COL_REASON"] = "Reason"
 L["UI_COL_RECIPE"] = "Recipe"
+-- How many crafts the materials you carry cover: a count, not a verb (the Recipes list's
+-- column).
 L["UI_COL_MAKE"] = "Make"
 L["UI_COL_HAVE_MATS"] = "Have mats"
 L["UI_COL_FROM"] = "From"
@@ -1744,7 +1746,7 @@ L["UI_NAV_BADGE_COUNT"] = "%s: %d"
 -- install the desktop app has never written to. The hover wraps, so length is free.
 L["UI_NAV_HINT_DASHBOARD"] = "Your gold across characters, your daily net and your own auctions."
 L["UI_NAV_HINT_TASKS"] = "Your task list from the desktop app, one confirmed step at a time."
-L["UI_NAV_HINT_TASKS_STANDALONE"] = "Task lists come with the desktop app. Shopping, Auctioning and Crafting hold your own lists."
+L["UI_NAV_HINT_TASKS_STANDALONE"] = "Task lists come with the desktop app; your own lists are in Shopping, Auctioning and Crafting."
 L["UI_NAV_HINT_SHOPPING"] = "Your shopping list, bought one confirmed purchase at a time at the auction house."
 L["UI_NAV_HINT_AUCTIONING"] = "Your post queue and posting rules, posted at the auction house."
 L["UI_NAV_HINT_CANCEL"] = "Checks your own auctions for undercuts while the auction house is open."
@@ -1813,17 +1815,23 @@ L["UI_SETTINGS_SLASH_HELP"] = "List the commands"
 -- The command rows after it, each shown only where its command answers: /bbb status,
 -- the two display switches (/bbb tooltip, /bbb bags; no "price" word on this page,
 -- which offers no price control), the guild and group sharing (/bbb peers) and the
--- screen strip (/bbb screen). The binding row says no key comes set until one is bound.
+-- screen strip (/bbb screen). The bindings rows name both key bindings, each with its
+-- key or "not bound", and where they are set.
 L["UI_SETTINGS_STATUS"] = "What the addon is doing on this realm, and anything switched off"
 L["UI_SETTINGS_TOOLTIP"] = "Show or hide the BootyBayBroker line on item tooltips"
 L["UI_SETTINGS_BAGS"] = "Show or hide the bag value line"
 L["UI_SETTINGS_PEERS"] = "Share auction scans with your guild and group"
 L["UI_SETTINGS_SCREEN"] = "Turn the strip that saves each scan without a reload on or off"
-L["UI_SETTINGS_KEYBINDING_LABEL"] = "Key binding"
-L["UI_SETTINGS_KEYBINDING"] = "None until you set one in the game menu: Key Bindings, then AddOns, then BootyBayBroker"
--- The same row once the player has bound a key to the window: %s is the key as the
--- game names it ("CTRL-B"), then where it is set, in the words of the line above.
-L["UI_SETTINGS_KEYBINDING_SET"] = "%s, set in the game menu: Key Bindings, then AddOns, then BootyBayBroker"
+L["UI_SETTINGS_KEYBINDING_LABEL"] = "Key bindings"
+-- The two key bindings by the names the game's Key Bindings menu shows for them
+-- (BINDING_NAME_BBB_TOGGLE_WINDOW, BINDING_NAME_BBB_PRESS_AUCTION_BAR: use those
+-- translations word for word), each followed by its key as the game names it ("CTRL-B")
+-- or UI_SETTINGS_KEYBINDING_NONE. The window's comes first, the auction bar's second.
+L["UI_SETTINGS_KEYBINDINGS"] = "Toggle the BootyBayBroker window: %s · Press the auction bar's button: %s"
+-- In place of a key no one has bound; lowercase, it follows a colon.
+L["UI_SETTINGS_KEYBINDING_NONE"] = "not bound"
+-- The row under the bindings: where both are set, in the game menu's own words.
+L["UI_SETTINGS_KEYBINDING_WHERE"] = "Set them in the game menu: Key Bindings, then AddOns, then BootyBayBroker"
 -- A CAPABILITY THIS VERSION OF WOW DOES WITHOUT, said out loud for the reason the
 -- theme's two diagnostics are: a difference the player cannot see is a difference
 -- they will report as a bug in this addon.
@@ -3551,27 +3559,49 @@ L["LOGISTICS_COLLECT_READING_TITLE"] = "Reading your mailbox"
 L["LOGISTICS_COLLECT_SHUT"] = "Open a mailbox to collect what is waiting in it."
 L["LOGISTICS_COLLECT_EMPTY"] = "Your mailbox is empty."
 L["LOGISTICS_COLLECT_UNSUPPORTED"] = "The game will not let an addon empty a mailbox. Use the mailbox itself."
-L["LOGISTICS_COLLECT_ARMED_ONE"] = "%d mail queued."
-L["LOGISTICS_COLLECT_ARMED_MANY"] = "%d mails queued."
 L["LOGISTICS_COLLECT_CHARGE"] = "You will pay"
 L["LOGISTICS_COLLECT_CHARGE_TO"] = "You will pay %s"
 -- An inbox row's state word, in its State column: the inbox's own words, not the
 -- shared status words (UI_STATUS_*), whose tones mean other things. "In mailbox" is a
--- mail no press will take, "To collect" one the player queued for the Collect next
--- press, "Collecting" the one being taken now, and "On delivery" a cash-on-delivery
--- mail, which keeps saying so once queued. Labels: capitalised, no full stop.
+-- mail waiting in the mailbox, "Collecting" the one being taken now, and "On delivery"
+-- a cash-on-delivery mail. Labels: capitalised, no full stop.
 L["LOGISTICS_COLLECT_ROW_COD"] = "On delivery"
-L["LOGISTICS_COLLECT_ROW_TO_COLLECT"] = "To collect"
 L["LOGISTICS_COLLECT_ROW_IN_MAILBOX"] = "In mailbox"
 L["LOGISTICS_COLLECT_ROW_TAKING"] = "Collecting"
-L["LOGISTICS_COLLECT_ROW_TO_COLLECT_COD"] = "To collect, on delivery"
-L["LOGISTICS_COLLECT_NOTHING_ARMED"] = "Queue a mail first: nothing is waiting on a confirmation."
-L["LOGISTICS_COLLECT_PICK_ROW"] = "Pick a mail in the list first."
-L["LOGISTICS_COLLECT_ALL"] = "Queue all"
-L["LOGISTICS_COLLECT_THIS"] = "Queue this one"
-L["LOGISTICS_COLLECT_STOP"] = "Clear queue"
 L["LOGISTICS_COLLECT_NEXT"] = "Collect next"
 L["LOGISTICS_COLLECT_PAY_NEXT"] = "Pay %s and collect"
+-- The inbox pane's one collect press over a mail with no charge: it takes one whole
+-- mail per press, the selected one or else the first in the list. The first number is
+-- that mail's place among the mails with no charge, the second how many there are
+-- ("Collect next · 1 of 96"). A caption: no full stop.
+L["LOGISTICS_COLLECT_NEXT_OF"] = "Collect next · %d of %d"
+-- Over the inbox list, and as the greyed press's reason, when every mail left asks a
+-- cash-on-delivery charge: the press never takes one unless the player selects it.
+L["LOGISTICS_COLLECT_ONLY_COD"] = "Only mail with a charge is left. Select one to pay for it and collect it."
+-- Over the inbox list, and as the greyed press's reason, when the mail left holds no
+-- gold and no items (a letter already emptied).
+L["LOGISTICS_COLLECT_NOTHING_LEFT"] = "Nothing is left to collect: the mail here carries no gold or items."
+-- The greyed collect press's reason while the line over the inbox list says why it
+-- cannot take the mail (one is already being collected, the charge is more than the
+-- player's gold, the mail changed).
+L["LOGISTICS_COLLECT_HELD_WHY"] = "Nothing can be collected right now; the line above says why."
+-- The inbox list's column heads (the window's; the dock shows Gold, not Days left). Gold is
+-- each mail's own money, a cash-on-delivery charge shown with a minus; Days left the whole
+-- days before the mail is returned or deleted. Short: a column head.
+L["LOGISTICS_COLLECT_COL_GOLD"] = "Gold"
+L["LOGISTICS_COLLECT_COL_DAYS"] = "Days left"
+-- The inbox pane's head line: how many mails the game lists, and the gold they carry
+-- (coin icons in place of %s). A cash-on-delivery charge is not counted as waiting. The
+-- NO_GOLD forms stand when the mails carry no gold. No full stop.
+L["LOGISTICS_COLLECT_HEAD"] = "%d mails · %s waiting"
+L["LOGISTICS_COLLECT_HEAD_ONE"] = "1 mail · %s waiting"
+L["LOGISTICS_COLLECT_HEAD_NO_GOLD"] = "%d mails"
+L["LOGISTICS_COLLECT_HEAD_ONE_NO_GOLD"] = "1 mail"
+-- Under the head line when the character has more mail than the game lists at once
+-- (100 on the modern mailbox, 50 on the legacy one): how many more wait, and that they
+-- load as mail is taken or when the mailbox is opened again.
+L["LOGISTICS_COLLECT_OVER_CAP"] = "%d more wait; they load as you make room, or reopen the mailbox."
+L["LOGISTICS_COLLECT_OVER_CAP_ONE"] = "1 more waits; it loads as you make room, or reopen the mailbox."
 
 -- ── The four logistics slash arms (Core.lua) ────────────────────────────────
 --
@@ -3941,6 +3971,16 @@ L["AUC_STATUS_POSTED"] = "%d posted"
 -- word and the bar's title, in Shopping's word for the same switch (SHOP_STATUS_PAUSED),
 -- since nothing was tried and nothing about the row is wrong.
 L["AUC_ROW_PAUSED"] = "Paused"
+-- Under the legacy auction house's Auctioning bar until the game has answered the
+-- addon's Post next once (its quiet "Enable Post next" press tries it): what that
+-- press changes and what a blocked try costs. "Auctions tab" is the game's own tab,
+-- named as UI_GUIDED_POST_LEGACY names it.
+L["AUC_TRY_POST_NOTE"] = "The addon lists each stack only when you press. If the game blocks it, nothing is posted and you can post in the Auctions tab."
+-- Appended to AUC_RULES_NOTE on the posting rules where this game version has no
+-- price pool (Classic Era): no market value or min buyout exists there, so an item is
+-- priced from the auction house's current listings and the price the player last
+-- posted it at. "version" is the game version.
+L["AUC_RULES_ERA_NOTE"] = "On this version prices come from live listings and your last posted price."
 
 -- The crafting menu working on its own in game (Crafting.lua, CraftQueue.lua): the
 -- Recipes tab, the player's own queue, the Materials tab and the figures beside each.
@@ -4425,9 +4465,14 @@ L["LOGISTICS_WAREHOUSE_READY_PRESS"] = "Ready. Press Move all."
 -- the range's chip word, then the gold change, the net (UI_DASH_KPI_PROFIT's word), and
 -- the three sums it is made of; _NET_ONLY drops the gold change clause.
 L["UI_DASH_SCOPE_ALL"] = "All characters"
+-- The gold held now: the Gold tile and the gold card count the mailbox's gold in it, the
+-- Characters table's Gold column does not (Mail is its own column beside it).
 L["UI_DASH_GOLD"] = "Gold"
+-- Change tile: how much that gold rose or fell over the chosen range, signed.
 L["UI_DASH_KPI_CHANGE"] = "Change"
+-- Net tile: the range's sales less its purchases and fees, signed; not a profit figure.
 L["UI_DASH_KPI_PROFIT"] = "Net"
+-- Item value tile: what the items held in bags, bank, auctions and mail are worth.
 L["UI_DASH_KPI_VALUE"] = "Item value"
 L["UI_DASH_KPI_CHARS_ONE"] = "%d character"
 L["UI_DASH_KPI_CHARS_MANY"] = "%d characters"
@@ -4468,7 +4513,9 @@ L["UI_DASH_FLOW_NONE"] = "No sales or purchases in this range."
 -- The flow card's three labels sit in narrow columns: a translation may name the fees
 -- figure with a shorter word for the same sum ("auction costs"), as long as the Ledger's
 -- tile (UI_LEDGER_SUM_FEES) uses that same word.
+-- The gold the range's sales brought in.
 L["UI_DASH_SOLD"] = "Sales"
+-- The gold the range's purchases cost.
 L["UI_DASH_SPENT"] = "Purchases"
 L["UI_DASH_FEES"] = "Fees and deposits"
 L["UI_DASH_SPENT_FEES"] = "Purchases and fees"
@@ -4594,14 +4641,13 @@ L["UI_LEDGER_FOOTER_LOCAL_HISTORY_MANY"] = "%d rows recorded before the desktop 
 -- (UI_DASH_STATUS_APP) where the addon runs on its own. Lowercase, like "not connected",
 -- and about as short: it shares one line with its name.
 L["UI_DASH_STATUS_STANDALONE"] = "Not in use"
--- The Ledger section's clear press, the full local store's one action, like the Vendor
--- history's (VENDOR_CLEAR_*): it forgets the rows older than the chosen range, or every
--- row under "All" (UI_LEDGER_RANGE_ALL). Its caption names that scope and
--- the count; the second press names the count and the rows again (_ONE for one row, as
--- VENDOR_CLEAR_AGAIN_ONE for one sale); greyed, it says why. Title Case, as
--- a button; "row" is the footer's word for one recorded transaction.
-L["UI_LEDGER_LOCAL_CLEAR_OLDER_ONE"] = "Clear 1 older row"
-L["UI_LEDGER_LOCAL_CLEAR_OLDER"] = "Clear %d older rows"
+-- The Ledger section's clear press, the local store's one action, like the Vendor
+-- history's (VENDOR_CLEAR_*): it forgets the rows from before the chosen range, or every
+-- row under "All" (UI_LEDGER_RANGE_ALL). Its caption names that scope and the count
+-- (UI_LEDGER_LOCAL_CLEAR_BEFORE, below, names the range's first day); the second press
+-- names the count and the rows again (_ONE for one row, as VENDOR_CLEAR_AGAIN_ONE for one
+-- sale); greyed, it says why. Title Case, as a button; "row" is the footer's word for one
+-- recorded transaction.
 L["UI_LEDGER_LOCAL_CLEAR_ALL_ONE"] = "Clear the 1 row"
 L["UI_LEDGER_LOCAL_CLEAR_ALL"] = "Clear all %d rows"
 L["UI_LEDGER_LOCAL_CLEAR_AGAIN_ONE"] = "Press again to clear 1 row"
@@ -4611,12 +4657,29 @@ L["UI_LEDGER_LOCAL_CLEAR_NONE_WHY"] = "Every row kept is inside this range. Choo
     .. " shorter range to clear the older ones."
 L["UI_LEDGER_LOCAL_CLEAR_TIP"] = "Clears the rows older than the range chosen above and"
     .. " keeps the ones listed. With All chosen, it clears them all."
+-- The clear press over a range: how many rows it forgets, and the range's first day
+-- (%s, a short date such as "Oct 2", from UI_DASH_DATE_*); the rows from before that day
+-- go. Title Case, as a button.
+L["UI_LEDGER_LOCAL_CLEAR_BEFORE"] = "Clear %d rows from before %s"
+L["UI_LEDGER_LOCAL_CLEAR_BEFORE_ONE"] = "Clear 1 row from before %s"
+-- Beside the clear press: turns the range to All, so the rows the press would forget
+-- are listed. A short button caption.
+L["UI_LEDGER_LOCAL_CLEAR_SHOW"] = "Show them"
+-- The Ledger's banner once the local store holds 80% of its cap, before any row is
+-- refused: how full (%d%% is the number and the percent sign), the rows kept and the
+-- cap; that a full ledger never removes a row to make room, in the words of
+-- UI_LEDGER_FOOTER_LOCAL_RETAINED_*; and the last %d, the days after which a row is
+-- removed by age, as that footer line says. A full sentence.
+L["UI_LEDGER_LOCAL_NEARLY_FULL"] = "The ledger on this computer is %d%% full (%d of %d rows). A full ledger never removes rows to make room: new rows are not recorded until you clear older ones or they pass %d days."
 -- The Dashboard's Profit tile, after its "%d sold · %d bought" (UI_DASH_KPI_TRADES)
 -- and joined to it with " · ", when the character playing runs standalone and its
 -- full local ledger has refused rows: the figure stands, and leaves out this many
 -- transactions. Lowercase, like the trades text; it shares the tile's three small lines.
 L["UI_DASH_LEDGER_FULL_ONE"] = "%d trade not recorded: the ledger is full"
 L["UI_DASH_LEDGER_FULL_MANY"] = "%d trades not recorded: the ledger is full"
+-- The same place, before any row is refused: the character's local ledger holds 80% or
+-- more of its cap (%d%% is the number and the percent sign). Lowercase, a clause.
+L["UI_DASH_LEDGER_NEARLY_FULL"] = "the ledger is %d%% full"
 -- After UI_DASH_GOLD_CARRY under the gold chart: the character (%s, a name) whose
 -- balance is older than that limit, so the chart's newest point leaves them out; _MANY
 -- adds how many more. A full sentence.
@@ -4672,17 +4735,19 @@ L["UI_DASH_GOLD_RULES"] = "A vertical line marks where a character joins or leav
 -- Standalone mode (scanning, status)
 --
 -- An install the desktop app has never written to runs on its own (BBB:IsStandalone): it
--- scans for the player's own prices and shares nothing. None of these says where a
+-- scans for the player's own prices and uploads nothing. None of these says where a
 -- player's data would go or sends them to the website.
 --
 -- STATUS_STANDALONE* is the green verdict /bbb status and the auction panel render in
 -- place of "collection is on for this realm", one per what the client can do: its own
--- sweeps price it, Retail (prices arrive only through the app), or no scan lane at all.
+-- sweeps and its guild's (scans guildmates share in game) price it, Retail (prices
+-- arrive only through the app), or no scan lane at all. "Uploaded" is what the desktop
+-- app does with scans; scans shared with the guild travel in game and are not uploads.
 -- CMD_CHAR_STANDALONE_GOLD and CMD_BMAH_STANDALONE replace the unwritten-settings wait on
 -- /bbb characters and /bbb bmah. Gold is recorded on this computer (each character's own
 -- history); the rest is RECORDED only when the app is in use, never "shared with" the
 -- app: a standalone install captures none of it.
-L["STATUS_STANDALONE"] = "Running without the desktop app: prices come from your own scans, and nothing is shared"
+L["STATUS_STANDALONE"] = "Running without the desktop app: prices come from your scans and your guild's, and nothing is uploaded"
 L["STATUS_STANDALONE_RETAIL"] = "Running without the desktop app: nothing is shared, and Retail prices arrive only through the desktop app"
 L["STATUS_STANDALONE_NO_SCAN"] = "Running without the desktop app: nothing is shared"
 L["CMD_CHAR_STANDALONE_GOLD"] = "Gold is recorded on this computer for each character;"
@@ -4711,14 +4776,12 @@ L["SCANMSG_UNRESOLVED_IDENTITY_STANDALONE"] = "Scan finished: %s captured, but t
 -- ── Screen export (lane D) ──────────────────────────────────────────────────
 --
 -- ScreenExport.lua's strip: the player's own sweep, drawn at the top of the screen for
--- the desktop app to read without a /reload. No line names a recipient or the website.
--- SCREEN_SENDING is the one-line caption under the strip; %d is the share of the frames
--- shown so far, and `%%` is a literal percent sign. SCREEN_STATUS,
--- SCREEN_STATUS_RECEIVED, SCREEN_OFF and SCREEN_NOTHING are what /bbb screen prints
+-- the desktop app to read without a /reload; the strip itself carries no words. No line
+-- names a recipient or the website. SCREEN_STATUS, SCREEN_STATUS_RECEIVED, SCREEN_OFF
+-- and SCREEN_NOTHING are what /bbb screen prints
 -- (lowercase, no closing stop), and the first three are also its /bbb status row: the
 -- market key last sent, the age of that scan ("5 min ago"), and whether the desktop app
 -- has said it received it. CMD_HELP_MEANING_SCREEN is the /bbb help row.
-L["SCREEN_SENDING"] = "BootyBayBroker: saving your scan… %d %%"
 L["SCREEN_STATUS"] = "screen export: %s, scanned %s: sent, unconfirmed"
 L["SCREEN_STATUS_RECEIVED"] = "screen export: %s, scanned %s: received by the desktop app"
 L["SCREEN_OFF"] = "screen export: off"
@@ -4735,6 +4798,10 @@ L["SCREEN_STANDALONE"] = "screen export: not used, since this install runs witho
 -- never a scan to send, so the strip is not used. Worded as STATUS_SCAN_UNSUPPORTED.
 L["SCREEN_NO_SCAN_LANE"] = "screen export: not used, since auction scan sharing is not"
     .. " available for this game version or region"
+-- /bbb screen after this session's latest sweep was too large to draw within a minute (a
+-- narrow display, or a client that could not compress it): the strip skipped it, and the
+-- player's next /reload is what carries it out. Same lowercase form as SCREEN_NOT_READ.
+L["SCREEN_LEFT_TO_RELOAD"] = "screen export: on, but the last scan is too large to draw; /reload sends it"
 -- ── Peer prices (lane B) ────────────────────────────────────────────────────
 --
 -- PeerPrices.lua: a guildmate's or groupmate's own scan, carried over addon messages.
@@ -4829,9 +4896,12 @@ L["CMD_CLOSED_PASTE_STANDALONE"] = "Paste takes the prices the desktop app copie
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────
 --
--- GLOBALS, not L entries: the client reads these two names off _G to label the row in
+-- GLOBALS, not L entries: the client reads these names off _G to label the rows in
 -- Game Menu -> Key Bindings, and nothing in the addon reads them. Each translation
--- assigns the same two globals on its own client; nothing outside the locale files
--- assigns either.
+-- assigns the same globals on its own client; nothing outside the locale files
+-- assigns any of them.
 _G.BINDING_HEADER_BOOTYBAYBROKER = "BootyBayBroker"
 _G.BINDING_NAME_BBB_TOGGLE_WINDOW = "Toggle the BootyBayBroker window"
+-- The second row: a key that presses the auction bar's Buy next, Post next or
+-- Cancel next ("button" is the press on the bar under the BootyBayBroker tab).
+_G.BINDING_NAME_BBB_PRESS_AUCTION_BAR = "Press the auction bar's button"

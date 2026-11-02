@@ -4,7 +4,8 @@
 -- the file that acts is the one reachable from the click; a section whose adapter is
 -- absent lists its tasks, says why, and offers no press.
 -- Invariants: no price read anywhere (only the selected task's own attributed money
--- leaves and the player's own money; never a list-wide aggregate or a money column);
+-- leaves and the player's own money; a task list carries no money column or list-wide
+-- aggregate, and the inbox's money is each mail's own, never a market figure);
 -- `planSnapshot` is the one `WorkflowPlanState` call site; an unreadable row costs only its
 -- own row; every client and sibling call is feature-detected and contained.
 
@@ -1250,36 +1251,42 @@ local TAB_TEXT = {
 
 -- ── The Mail section's inbox collection lane ────────────────────────────────
 -- The surface half of MailAdapter.lua's collection lane; the confirm control is bound
--- through `BBB:MailCollectBindCommit`. The list carries no money (a money column over a
--- sortable list is the shape §4.2 forbids); the one figure is the charge on the mail about
--- to be confirmed. No timer advances anything: one press, one mail.
+-- through `BBB:MailCollectBindCommit`. Each mail's Gold is the mail's own money, a charge
+-- on delivery shown as one (minus), and the head line totals what the mails hold: the
+-- player's own money, never a market figure. No timer advances anything: one press, one
+-- mail.
 
 local COLLECT_COLUMNS = {
     -- `WHAT` carries the subject: the shared catalog has no SUBJECT id and minting
-    -- one belongs to the widget file, not to a section.
+    -- one belongs to the widget file, not to a section. Where the window is narrow the
+    -- sender goes first, then the days left, before an auction house subject is cut:
+    -- the column's floor is one, measured in the language and text size on screen.
     { key = "from", titleId = "FROM", width = 120, cell = "text", sortable = true,
-        priority = 2 },
-    { key = "what", titleId = "WHAT", cell = "text", flex = true, min = 140,
-        sortable = true },
-    -- Wider than a plan list's state: a cash-on-delivery mail queued for collection
-    -- says both, and the column is measured from those words in the language and text
-    -- size on screen.
-    { key = "state", titleId = "STATE", width = 120, cell = "badge", maxWidth = 220,
-        sample = function()
-            return label("LOGISTICS_COLLECT_ROW_TO_COLLECT_COD", "To collect, on delivery")
-        end },
+        priority = 3 },
+    { key = "what", titleId = "WHAT", cell = "text", flex = true, sortable = true,
+        sample = function() return S.subjectSample() end },
+    { key = "gold", titleKey = "LOGISTICS_COLLECT_COL_GOLD", titleFallback = "Gold",
+        cell = "money", sortable = true },
+    { key = "days", titleKey = "LOGISTICS_COLLECT_COL_DAYS", titleFallback = "Days left",
+        cell = "num", sortable = true, priority = 2,
+        sample = function(measure) return S.collectDaysSample(measure) end },
+    -- Measured from the widest of its words in the language and text size on screen.
+    { key = "state", titleId = "STATE", width = 96, cell = "badge", maxWidth = 220,
+        sample = function(measure) return S.collectStateSample(measure) end },
 }
 
 -- The same list beside the mailbox itself (`BBB:MailDockSurface`), in the dock's 356
--- units: what the mail is and its state always, and who sent it only where a language
--- leaves it the room. The mailbox the dock stands beside names every sender.
+-- units: what the mail is and its gold always; who sent it, then its state word, only
+-- where a language leaves them the room after an auction house subject whole. The
+-- mailbox the dock stands beside names every sender, a charge reads as one in the Gold
+-- column, and a take in flight says so on the result line.
 S.COLLECT_DOCK_COLUMNS = {
     { key = "from", titleId = "FROM", width = 96, cell = "text", sortable = true,
         priority = 3, dropOrder = 1 },
-    { key = "what", titleId = "WHAT", cell = "text", flex = true, min = 120,
-        sortable = true },
+    COLLECT_COLUMNS[2],
+    COLLECT_COLUMNS[3],
     { key = "state", titleId = "STATE", width = 96, cell = "badge", maxWidth = 200,
-        sample = COLLECT_COLUMNS[3].sample },
+        sample = COLLECT_COLUMNS[5].sample, dropOrder = 2 },
 }
 
 local COLLECT_TEXT = {
@@ -1308,47 +1315,119 @@ local COLLECT_TEXT = {
         return label("LOGISTICS_COLLECT_UNSUPPORTED",
             "The game will not let an addon empty a mailbox. Use the mailbox itself.")
     end,
-    armed = function(count)
-        if count == 1 then
-            return BBB.FormatLabel("LOGISTICS_COLLECT_ARMED_ONE",
-                "%d mail queued.", count)
-        end
-        return BBB.FormatLabel("LOGISTICS_COLLECT_ARMED_MANY",
-            "%d mails queued.", count)
-    end,
     charge = function() return label("LOGISTICS_COLLECT_CHARGE", "You will pay") end,
     codRow = function() return label("LOGISTICS_COLLECT_ROW_COD", "On delivery") end,
-    toCollectRow = function()
-        return label("LOGISTICS_COLLECT_ROW_TO_COLLECT", "To collect")
-    end,
     inMailboxRow = function()
         return label("LOGISTICS_COLLECT_ROW_IN_MAILBOX", "In mailbox")
     end,
     takingRow = function() return label("LOGISTICS_COLLECT_ROW_TAKING", "Collecting") end,
-    toCollectCodRow = function()
-        return label("LOGISTICS_COLLECT_ROW_TO_COLLECT_COD", "To collect, on delivery")
+    -- The one collect press: which mail of how many free ones it takes next.
+    nextOf = function(position, count)
+        return BBB.FormatLabel("LOGISTICS_COLLECT_NEXT_OF", "Collect next · %d of %d",
+            position, count)
     end,
-    nothingArmed = function()
-        return label("LOGISTICS_COLLECT_NOTHING_ARMED",
-            "Queue a mail first: nothing is waiting on a confirmation.")
+    -- Every mail left carries a charge, and the press never walks onto one.
+    onlyCod = function()
+        return label("LOGISTICS_COLLECT_ONLY_COD",
+            "Only mail with a charge is left. Select one to pay for it and collect it.")
+    end,
+    -- The pane's head line: how many mails the client lists, and the gold they hold.
+    head = function(count, money)
+        if money == nil then
+            if count == 1 then return label("LOGISTICS_COLLECT_HEAD_ONE_NO_GOLD", "1 mail") end
+            return BBB.FormatLabel("LOGISTICS_COLLECT_HEAD_NO_GOLD", "%d mails", count)
+        end
+        if count == 1 then
+            return BBB.FormatLabel("LOGISTICS_COLLECT_HEAD_ONE", "1 mail · %s waiting", money)
+        end
+        return BBB.FormatLabel("LOGISTICS_COLLECT_HEAD", "%d mails · %s waiting", count, money)
+    end,
+    -- More mail than the client lists: the rest load as mail is taken, or on a reopen.
+    overCap = function(more)
+        if more == 1 then
+            return label("LOGISTICS_COLLECT_OVER_CAP_ONE",
+                "1 more waits; it loads as you make room, or reopen the mailbox.")
+        end
+        return BBB.FormatLabel("LOGISTICS_COLLECT_OVER_CAP",
+            "%d more wait; they load as you make room, or reopen the mailbox.", more)
+    end,
+    -- What is left is mail with nothing to hand over (a letter read and emptied).
+    nothingLeft = function()
+        return label("LOGISTICS_COLLECT_NOTHING_LEFT",
+            "Nothing is left to collect: the mail here carries no gold or items.")
+    end,
+    -- The press greyed by the lane's own refusal, which the line above it says.
+    heldWhy = function()
+        return label("LOGISTICS_COLLECT_HELD_WHY",
+            "Nothing can be collected right now; the line above says why.")
     end,
 }
 
 -- An inbox row's state as a glyph and one word, in the inbox's own words rather than the
--- shared status vocabulary's (whose tones mean something else): "In mailbox" (muted)
--- until queued "To collect" (ok); a cash-on-delivery mail says so in warn either way.
+-- shared status vocabulary's (whose tones mean something else): "In mailbox" (muted),
+-- "Collecting" while its take is with the server, and a cash-on-delivery mail says so in
+-- warn.
 local COLLECT_ROW_STATE = {
-    toCollect = { tone = "ok", key = "LOGISTICS_COLLECT_ROW_TO_COLLECT",
-        fallback = "To collect", word = COLLECT_TEXT.toCollectRow },
     cod = { tone = "warn", key = "LOGISTICS_COLLECT_ROW_COD", fallback = "On delivery",
         word = COLLECT_TEXT.codRow },
     inMailbox = { tone = "muted", key = "LOGISTICS_COLLECT_ROW_IN_MAILBOX",
         fallback = "In mailbox", word = COLLECT_TEXT.inMailboxRow },
     taking = { tone = "info", key = "LOGISTICS_COLLECT_ROW_TAKING",
         fallback = "Collecting", word = COLLECT_TEXT.takingRow },
-    toCollectCod = { tone = "warn", key = "LOGISTICS_COLLECT_ROW_TO_COLLECT_COD",
-        fallback = "To collect, on delivery", word = COLLECT_TEXT.toCollectCodRow },
 }
+
+-- An auction house subject of a common length, in the client's own words where it
+-- publishes them: what the What column keeps room for before a column beside it drops.
+-- Measured only, never shown.
+function S.subjectSample()
+    local form = _G.AUCTION_SOLD_MAIL_SUBJECT
+    if type(form) ~= "string" or not form:find("%s", 1, true) then
+        form = "Auction successful: %s"
+    end
+    return (form:gsub("%%s", "Netherweave Cloth", 1))
+end
+
+-- The Days left column is as wide as its title, which outruns any count of days.
+function S.collectDaysSample()
+    return label("LOGISTICS_COLLECT_COL_DAYS", "Days left")
+end
+
+-- A mail's days left as its cell shows them: whole days, and under one day "<1".
+function S.collectDaysText(days)
+    days = tonumber(days)
+    if days == nil then return nil end
+    if days < 1 then return "<1" end
+    return ("%d"):format(math.floor(days))
+end
+
+-- A mail's Gold cell: its charge on delivery as a charge (minus), else the money it
+-- carries; a mail of items alone shows the muted mark.
+function S.bindMailGold(cell, mail)
+    local cod = type(mail) == "table" and tonumber(mail.codCopper) or 0
+    local money = type(mail) == "table" and tonumber(mail.moneyCopper) or 0
+    if cod ~= nil and cod > 0 then return cell:SetSignedCopper(-cod) end
+    if money ~= nil and money > 0 then return cell:SetCopper(money) end
+    return cell:SetCopper(nil)
+end
+
+-- What the Gold and Days left columns sort by: the money a mail hands over less its
+-- charge, and the days left.
+function S.mailSortValue(mail, key)
+    if type(mail) ~= "table" then return nil end
+    if key == "days" then return tonumber(mail.daysLeft) end
+    return (tonumber(mail.moneyCopper) or 0) - (tonumber(mail.codCopper) or 0)
+end
+
+-- The widest state word, for the column's measure.
+function S.collectStateSample(measure)
+    local widest, best = nil, -1
+    for _, id in ipairs({ "inMailbox", "cod", "taking" }) do
+        local word = COLLECT_ROW_STATE[id].word()
+        local width = type(measure) == "function" and tonumber(measure(word)) or #word
+        if width ~= nil and width > best then widest, best = word, width end
+    end
+    return widest
+end
 
 -- ── The words a section's rows and bar render ───────────────────────────────
 
@@ -1731,7 +1810,7 @@ local DETAIL_TITLE = 20
 local DETAIL_ROW = 18
 local DETAIL_VALUE_WIDTH = 120
 local DETAIL_SOURCE_WIDTH = 150
-local PRESS_WIDTH = { skip = 164, undo = 172, armAll = 96, armOne = 124, stop = 60 }
+local PRESS_WIDTH = { skip = 164, undo = 172 }
 
 -- ── The two sections with a tab of their own ────────────────────────────────
 -- Warehouse and Vendor work with no plan: each has a tab bar with the plan's list (the
@@ -2283,7 +2362,8 @@ end
 
 --- The inbox pane's own provider. The same shape the plan lists use — every display
 --- string memoized once per data change, `bind` reading and writing only — over the
---- rows `BBB:MailCollectRows()` hands back. NO MONEY CELL: see the pane's header.
+--- rows `BBB:MailCollectRows()` hands back. Each row's Gold is that mail's own money, and a
+--- charge on delivery shows as a charge (see the pane's header).
 local function makeCollectProvider(columns)
     columns = columns or COLLECT_COLUMNS
     local provider = {
@@ -2304,11 +2384,21 @@ local function makeCollectProvider(columns)
         local cache = self.cache
         if cells.from then cells.from:SetUntrusted(cache:Get(id, "from")) end
         if cells.what then cells.what:SetUntrusted(cache:Get(id, "what")) end
+        if cells.gold then S.bindMailGold(cells.gold, self.rows[id]) end
+        if cells.days then
+            local days = cache:Get(id, "days")
+            if days == nil then cells.days:SetNumber(nil) else cells.days:SetRaw(days) end
+        end
         if cells.state then bindBadge(cells.state, COLLECT_ROW_STATE[cache:Get(id, "state")]) end
     end
 
     function provider:sort(key, dir)
-        return self.cache:SortIndex(self.index, key, dir ~= "desc")
+        local valueOf = nil
+        if key == "gold" or key == "days" then
+            local rows = self.rows
+            valueOf = function(i, k) return S.mailSortValue(rows[i], k) end
+        end
+        return self.cache:SortIndex(self.index, key, dir ~= "desc", valueOf)
     end
 
     function provider:Fill(rows)
@@ -2319,15 +2409,11 @@ local function makeCollectProvider(columns)
             local row = self.rows[i]
             memo(cache, i, "from", row.sender)
             memo(cache, i, "what", row.subject)
-            -- The state cell is a word, never a figure: a COD row says `on delivery`, and
-            -- its charge sits beside the confirmation; queued, it still says so.
+            memo(cache, i, "days", S.collectDaysText(row.daysLeft))
+            -- The state cell is a word, never a figure: a COD row says `on delivery`.
             local state = "inMailbox"
             if row.taking then
                 state = "taking"
-            elseif row.armed and row.cod then
-                state = "toCollectCod"
-            elseif row.armed then
-                state = "toCollect"
             elseif row.cod then
                 state = "cod"
             end
@@ -2617,6 +2703,12 @@ local function renderCollectResult(self, pane, answer)
     if type(answer) ~= "table" then return false end
     if answer.ok == true then
         pane.awaitingTake = true
+        -- A paid mail's identical twin inherits its row id, so the selection would slide
+        -- onto a charge the player never chose: the next payment needs its own.
+        if answer.codCopper ~= nil then
+            pane.focus = nil
+            pane.payKey, pane.payShownAt = nil, nil
+        end
         setCollectResult(pane, "info", ask(self, "MailCollectOutcomeText", "requested"))
         return true
     end
@@ -2626,37 +2718,21 @@ local function renderCollectResult(self, pane, answer)
     return true
 end
 
--- An inbox pane's collect foot: the three queue presses flow left to right, measured in
--- the language and text size on screen, and the collect press stands at the right, on its
--- own line where it does not fit (in the dock, always: under the presses that only queue;
--- in the window, a payment press's caption can outgrow the line). Answers whether the
--- foot's height moved.
-S.COLLECT_FOOT_GAP = 4
+-- An inbox pane's collect foot: the one collect press at the right, as wide as its words
+-- and never wider than the foot. Answers whether the foot's height moved.
 function S.layoutCollectFoot(pane)
-    local row = pane.row
-    if row == nil then return false end
+    local row, press = pane.row, pane.confirm
+    if row == nil or press == nil then return false end
     local width = tonumber((call(row, "GetWidth"))) or 0
     if width <= 0 then width = UI.DOCK_COMPACT_CONTENT_WIDTH or 356 end
-    local gap, step = S.COLLECT_FOOT_GAP, COLLECT_ROW + S.COLLECT_FOOT_GAP
-    local line, x = 0, 0
-    for _, press in ipairs({ pane.armAll, pane.armOne, pane.stop }) do
-        local w = tonumber((call(press, "GetWidth"))) or 0
-        if x > 0 and x + w > width then line, x = line + 1, 0 end
-        call(press, "ClearAllPoints")
-        call(press, "SetPoint", "TOPLEFT", row, "TOPLEFT", x, -line * step)
-        x = x + w + gap
-    end
-    -- In the dock never on the queue presses' first line: the press that takes a mail
-    -- reads as the end of the foot, under the presses that only queue.
-    local confirmWidth = tonumber((call(pane.confirm, "GetWidth"))) or 0
-    if (line == 0 and pane.docked) or x + confirmWidth > width then line = line + 1 end
-    call(pane.confirm, "ClearAllPoints")
-    call(pane.confirm, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, -line * step)
-    local height = (line + 1) * COLLECT_ROW + line * gap
+    local own = tonumber((call(press, "GetWidth"))) or 0
+    if own > width then call(press, "SetWidth", width) end
+    call(press, "ClearAllPoints")
+    call(press, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, 0)
     local spec = pane.footSpec
-    if spec == nil or spec.height == height then return false end
-    spec.height = height
-    call(row, "SetHeight", height)
+    if spec == nil or spec.height == COLLECT_ROW then return false end
+    spec.height = COLLECT_ROW
+    call(row, "SetHeight", COLLECT_ROW)
     return true
 end
 
@@ -2695,6 +2771,12 @@ local function buildCollect(self, parent, opts)
         if pane.heading then pane.heading:SetResolver(COLLECT_TEXT.heading) end
     end
 
+    -- The head line ("100 mails · 2,345g waiting") and, over the client's cap, how many
+    -- more wait and how they arrive.
+    pane.headLine = UI.TextBlock(host, { maxLines = 1, font = "body", color = "text.hi" })
+    pane.overCap = UI.TextBlock(host, { maxLines = docked and 3 or 2, font = "small",
+        color = "text.mid" })
+
     -- The cost sentence, always in the tree: one press takes one whole mail, which a
     -- player must know before the first press. The adapter's own sentence.
     pane.cost = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
@@ -2708,7 +2790,7 @@ local function buildCollect(self, parent, opts)
         pane.taskLine = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
     end
 
-    -- The lane's own state (shut, empty, queued, the refusal a prepare answered). The
+    -- The lane's own state (the refusal a prepare answered, why the press has no mail). The
     -- dock is about half the window's width, so a sentence two lines there needs three.
     pane.banner = UI.TextBlock(host, { maxLines = docked and 3 or 2, font = "body",
         color = "text.mid" })
@@ -2769,53 +2851,16 @@ local function buildCollect(self, parent, opts)
 
     pane.chargeRow = buildChargeRow(pane, host)
 
-    -- The collect row: the three arming presses left, the confirm right; two or more
-    -- lines in the dock (`S.layoutCollectFoot`).
-    local footHeight = docked and (2 * COLLECT_ROW + S.COLLECT_FOOT_GAP) or COLLECT_ROW
+    -- The collect row: the one press, at the right (`S.layoutCollectFoot`).
+    local footHeight = COLLECT_ROW
     local row = UI.Frame(host, { height = footHeight })
     pane.row = row
 
-    -- The three arming controls each perform one bounded bookkeeping step and take no
-    -- mail; only the confirm empties anything, so the words are "Queue all" and "Clear
-    -- queue".
-    pane.armAll = UI.Button(row or pane, {
-        kind = "secondary", width = PRESS_WIDTH.armAll, height = COLLECT_ROW - 2,
-        fit = true, minWidth = PRESS_WIDTH.stop,
-        key = "LOGISTICS_COLLECT_ALL", fallback = "Queue all",
-        point = { "LEFT", row or pane, "LEFT", 0, 0 },
-        onClick = function()
-            ask(self, "MailCollectArmAll")
-            setCollectResult(pane, nil, nil)
-            repaint()
-        end,
-    })
-    pane.armOne = UI.Button(row or pane, {
-        kind = "secondary", width = PRESS_WIDTH.armOne, height = COLLECT_ROW - 2,
-        fit = true, minWidth = PRESS_WIDTH.stop,
-        key = "LOGISTICS_COLLECT_THIS", fallback = "Queue this one",
-        point = { "LEFT", pane.armAll or row, pane.armAll and "RIGHT" or "LEFT", 4, 0 },
-        onClick = function()
-            if pane.focus ~= nil then ask(self, "MailCollectArm", pane.focus) end
-            setCollectResult(pane, nil, nil)
-            repaint()
-        end,
-    })
-    pane.stop = UI.Button(row or pane, {
-        kind = "ghost", width = PRESS_WIDTH.stop, height = COLLECT_ROW - 2,
-        fit = true, minWidth = PRESS_WIDTH.stop,
-        key = "LOGISTICS_COLLECT_STOP", fallback = "Clear queue",
-        point = { "LEFT", pane.armOne or row, pane.armOne and "RIGHT" or "LEFT", 4, 0 },
-        onClick = function()
-            ask(self, "MailCollectStop")
-            pane.focus = nil
-            setCollectResult(pane, nil, nil)
-            repaint()
-        end,
-    })
-
-    -- The confirm, with no OnClick of its own: `BBB:MailCollectBindCommit` sets it,
+    -- The one press, with no OnClick of its own: `BBB:MailCollectBindCommit` sets it,
     -- re-bound on every repaint against the record `MailCollectPrepare` froze, so a press
-    -- acts only on the facts on screen.
+    -- acts only on the facts on screen. It takes the next free mail, or the selected one;
+    -- a selected mail with a charge makes it the payment. Nothing is queued first, and
+    -- each press takes one mail: no timer or event takes the next.
     pane.confirm = UI.Button(row or pane, {
         kind = "primary", width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
         height = COLLECT_ROW - 2,
@@ -2825,6 +2870,8 @@ local function buildCollect(self, parent, opts)
 
     if pane.stack then
         if pane.heading then pane.stack:Add(pane.heading, { height = 18 }) end
+        pane.stack:Add(pane.headLine, { measure = true })
+        pane.stack:Add(pane.overCap, { measure = true })
         pane.stack:Add(pane.cost, { measure = true })
         if pane.taskLine then pane.stack:Add(pane.taskLine, { measure = true }) end
         pane.stack:Add(pane.banner, { measure = true })
@@ -2852,8 +2899,8 @@ local function buildCollect(self, parent, opts)
     -- What the pane needs besides its list, for the section's split.
     function pane.FixedHeight(frame)
         local h, parts = 2 * COLLECT_PAD, 0
-        for _, part in ipairs({ frame.heading, frame.cost, frame.banner, frame.result,
-            frame.chargeRow, frame.row }) do
+        for _, part in ipairs({ frame.heading, frame.headLine, frame.overCap, frame.cost,
+            frame.banner, frame.result, frame.chargeRow, frame.row }) do
             if part ~= nil and call(part, "IsShown") ~= false then
                 local height = 0
                 if part == frame.heading then height = 18
@@ -2890,7 +2937,10 @@ local function paintSendRetry(self)
     -- latched one, where the addon cannot read the attachments at all.
     local offered = ask(self, "MailSendTryAgainOffered") == true
     local bar = view.bar
-    if offered then
+    -- Mark as done holds the secondary over the hand-only row it closes; a send retry is
+    -- about the rows a press sends, and comes back with them.
+    local held = bar ~= nil and view.markDone ~= nil and bar:Secondary() == view.markDone
+    if offered and not held then
         call(press, "Refresh")
         if bar ~= nil then
             bar:SetSecondary(press)
@@ -2938,25 +2988,30 @@ function S.frameNow()
     return value
 end
 
--- The collect press's caption: "Collect next" over a free mail, and over a mail with a
--- charge the payment it makes ("Pay 1g 25s and collect"), as wide as its words.
-function S.collectCaption(self, pane, cod)
+-- The collect press's caption, as wide as its words: over a mail with a charge the
+-- payment it makes ("Pay 1g 25s and collect"); over a free mail which of the free ones it
+-- takes ("Collect next · 1 of 96"); else "Collect next".
+function S.collectCaption(self, pane, cod, position, count)
     local press = pane.confirm
     if press == nil then return end
-    if cod == nil then
-        if pane.payCaption then
-            pane.payCaption = nil
+    if cod == nil and position == nil then
+        if pane.counted then
+            pane.counted = nil
             press:SetKey("LOGISTICS_COLLECT_NEXT", "Collect next")
             call(press, "SetWidth", UI.ACTION_BAR_PRIMARY_WIDTH or 150)
         end
         return
     end
-    pane.payCaption = true
-    press:SetWords(function()
-        local ok, money = pcall(self.FormatMoneyIcons, self, cod)
-        return BBB.FormatLabel("LOGISTICS_COLLECT_PAY_NEXT", "Pay %s and collect",
-            ok and money or "")
-    end)
+    pane.counted = true
+    if cod ~= nil then
+        press:SetWords(function()
+            local ok, money = pcall(self.FormatMoneyIcons, self, cod)
+            return BBB.FormatLabel("LOGISTICS_COLLECT_PAY_NEXT", "Pay %s and collect",
+                ok and money or "")
+        end)
+    else
+        press:SetWords(function() return COLLECT_TEXT.nextOf(position, count) end)
+    end
     call(press, "SetWidth", math.max(UI.ACTION_BAR_PRIMARY_WIDTH or 150, press:FitWidth()))
 end
 
@@ -2970,6 +3025,61 @@ function S.collectReading(self)
         capable = capable }
 end
 
+-- The mail the collect press takes: the selected one, a charge included; else the first
+-- free mail in the order the list shows (never one with a charge, which only its own
+-- selection reaches). `position` is its place among the free mails with something to hand
+-- over, `count` how many there are, and `cod` whether any mail with a charge is listed.
+function S.collectTarget(pane, rows)
+    local provider = pane.provider
+    local order = provider ~= nil and provider.index or nil
+    if type(order) ~= "table" or #order ~= #rows then
+        order = {}
+        for i = 1, #rows do order[i] = i end
+    end
+    local out = { count = 0, cod = false }
+    local first, focused = nil, nil
+    for _, ordinal in ipairs(order) do
+        local row = rows[ordinal]
+        if row ~= nil then
+            if row.cod then
+                out.cod = true
+                if row.id == pane.focus then focused = { id = row.id } end
+            elseif (tonumber(row.moneyCopper) or 0) > 0 or (tonumber(row.attachments) or 0) > 0 then
+                out.count = out.count + 1
+                if first == nil then first = { id = row.id, position = out.count } end
+                if row.id == pane.focus then focused = { id = row.id, position = out.count } end
+            end
+        end
+    end
+    local pick = focused or first
+    if pick ~= nil then out.id, out.position = pick.id, pick.position end
+    return out
+end
+
+-- The pane's head line over a listed inbox, its figure the money the mails carry (a
+-- charge on delivery is a payment, not money waiting), and the line under it while the
+-- character has more mail than the client lists. Through a resolver: the coins are
+-- texture markup the untrusted sink would refuse.
+function S.paintCollectHead(self, pane, rows)
+    local line = pane.headLine
+    if line ~= nil then
+        if #rows > 0 then
+            local count, copper = #rows, 0
+            for _, row in ipairs(rows) do copper = copper + (tonumber(row.moneyCopper) or 0) end
+            line:SetResolver(function()
+                local money = copper > 0 and ask(self, "FormatMoneyIcons", copper) or nil
+                return COLLECT_TEXT.head(count, money)
+            end)
+        else
+            line:Clear()
+        end
+        showIfSaid(line)
+    end
+    local total = #rows > 0 and ask(self, "MailInboxTotal") or nil
+    local more = type(total) == "number" and total - #rows or 0
+    say(pane.overCap, more > 0 and COLLECT_TEXT.overCap(more) or nil)
+end
+
 -- A collect press greyed by a switch: the website's pause in the Mail banner's own
 -- sentence, the addon's own switch in the shared reason.
 function S.collectOffReason(button, offReason)
@@ -2981,7 +3091,7 @@ function S.collectOffReason(button, offReason)
 end
 
 -- Paint ONE inbox pane from `reading`. The pane's own focus, result line and charge
--- are its own; the queue is the lane's, so two panes on screen show one queue.
+-- are its own; the lane is one, so two panes on screen show one inbox.
 function S.paintCollect(self, pane, reading)
     local rows, state, capable = reading.rows, reading.state, reading.capable
     -- The dock's pointer at the task list's mails, on every path that paints the dock.
@@ -2995,11 +3105,6 @@ function S.paintCollect(self, pane, reading)
             if row.id == pane.focus then held = row break end
         end
         if held == nil then pane.focus = nil end
-    end
-
-    local armed = 0
-    for _, row in ipairs(rows) do
-        if row.armed then armed = armed + 1 end
     end
 
     -- What the inbox list says when it lists nothing: the lane's `idle` covers both "shut"
@@ -3042,27 +3147,16 @@ function S.paintCollect(self, pane, reading)
 
     -- The confirmation's own facts, resolved BEFORE the banner: a refusal from the
     -- lane is the most specific thing this pane can say, so it outranks every state
-    -- sentence below it.
+    -- sentence below it. The press's mail is the selected one, else the first free mail
+    -- in the order the list shows; selecting is never an arm, and the press puts its own
+    -- mail into the lane only when it is pressed.
+    local target = S.collectTarget(pane, rows)
     local prepared, refusal = nil, nil
-    if capable and armed > 0 then
-        -- THE FOCUS CHOOSES AMONG THE ARMED ROWS; it does not decide whether there
-        -- is a confirmation at all. Selection is a focus and never an arm, so a
-        -- player who presses "Collect all" and then clicks the COD row to read it
-        -- has queued N mails and un-queued nothing.
-        local target = nil
-        if pane.focus ~= nil then
-            for _, row in ipairs(rows) do
-                if row.id == pane.focus and row.armed then target = row.id break end
-            end
-        end
-        if target == nil then
-            for _, row in ipairs(rows) do
-                if row.armed then target = row.id break end
-            end
-        end
-        if target ~= nil then
-            prepared, refusal = ask(self, "MailCollectPrepare", target)
-        end
+    -- A switched-off lane is said in the switch's own sentence below, never the refusal
+    -- a prepare would answer for it.
+    local off = type(state) == "table" and state.switchedOff == true
+    if capable and target.id ~= nil and not off then
+        prepared, refusal = ask(self, "MailCollectPrepare", target.id)
     end
     -- The lane's OWN sentence for its own word, never the word itself: a surface
     -- that rendered `take_stalled` is a surface nobody proof-read. A token outside
@@ -3085,56 +3179,25 @@ function S.paintCollect(self, pane, reading)
         end
     end
 
+    -- Why the press has no mail to take, said where it can be read rather than on the
+    -- press's hover alone.
+    local noTarget = nil
+    if capable and #rows > 0 and target.id == nil then
+        noTarget = target.cod and COLLECT_TEXT.onlyCod or COLLECT_TEXT.nothingLeft
+    end
     if pane.banner then
-        local text
-        if refusalText ~= nil then
-            text = refusalText
-        elseif armed > 0 then
-            text = COLLECT_TEXT.armed(armed)
-        else
-            -- A mailbox with nothing listed says so in its list, once.
-            text = nil
-        end
-        say(pane.banner, text)
+        -- A mailbox with nothing listed says so in its list, once.
+        say(pane.banner, refusalText or (noTarget and noTarget()) or nil)
     end
     -- The collect row stands only over mail it can act on; away from the mailbox its
     -- presses would only be grey. The pane itself never hides.
     if pane.row ~= nil then call(pane.row, (capable and #rows > 0) and "Show" or "Hide") end
+    S.paintCollectHead(self, pane, capable and rows or {})
     -- The cost sentence is the adapter's, re-resolved on every paint; it is only ever
     -- missing where the lane itself is.
     if pane.cost then
         pane.cost:Refresh()
         showIfSaid(pane.cost)
-    end
-
-    -- The three arming controls follow the lane's own capability, and each says why
-    -- when it is closed rather than greying in silence.
-    if pane.armAll then
-        if offReason ~= nil then
-            S.collectOffReason(pane.armAll, offReason)
-        elseif capable and #rows > 0 then
-            pane.armAll:SetReason(nil)
-        else
-            pane.armAll:SetReason("LOGISTICS_COLLECT_EMPTY", "Your mailbox is empty.")
-        end
-    end
-    if pane.armOne then
-        if offReason ~= nil then
-            S.collectOffReason(pane.armOne, offReason)
-        elseif capable and pane.focus ~= nil then
-            pane.armOne:SetReason(nil)
-        else
-            pane.armOne:SetReason("LOGISTICS_COLLECT_PICK_ROW",
-                "Pick a mail in the list first.")
-        end
-    end
-    if pane.stop then
-        if armed > 0 then
-            pane.stop:SetReason(nil)
-        else
-            pane.stop:SetReason("LOGISTICS_COLLECT_NOTHING_ARMED",
-                "Queue a mail first: nothing is waiting on a confirmation.")
-        end
     end
 
     -- The confirmation and the one figure this lane renders. The charge is cleared first,
@@ -3166,7 +3229,7 @@ function S.paintCollect(self, pane, reading)
                 end,
             }) == true then
             pane.confirm:SetReason(nil)
-            S.collectCaption(self, pane, cod)
+            S.collectCaption(self, pane, cod, target.position, target.count)
             if cod ~= nil then
                 if pane.chargeLabel then
                     pane.chargeLabel:SetUntrusted(S.chargeWords(pane, confirm))
@@ -3187,13 +3250,21 @@ function S.paintCollect(self, pane, reading)
         elseif offReason ~= nil then
             S.collectCaption(self, pane, nil)
             S.collectOffReason(pane.confirm, offReason)
-        else
+        elseif noTarget ~= nil then
             S.collectCaption(self, pane, nil)
-            -- The banner above already carries the lane's own refusal sentence where
-            -- there was one; the control says only that there is nothing to confirm,
-            -- which is a fact about the control rather than about the mailbox.
-            pane.confirm:SetReason("LOGISTICS_COLLECT_NOTHING_ARMED",
-                "Queue a mail first: nothing is waiting on a confirmation.")
+            if target.cod then
+                pane.confirm:SetReason("LOGISTICS_COLLECT_ONLY_COD",
+                    "Only mail with a charge is left. Select one to pay for it and collect it.")
+            else
+                pane.confirm:SetReason("LOGISTICS_COLLECT_NOTHING_LEFT",
+                    "Nothing is left to collect: the mail here carries no gold or items.")
+            end
+        else
+            -- The banner above carries the lane's own refusal sentence; the press says
+            -- only that it waits on it.
+            S.collectCaption(self, pane, nil, target.position, target.count)
+            pane.confirm:SetReason("LOGISTICS_COLLECT_HELD_WHY",
+                "Nothing can be collected right now; the line above says why.")
         end
     end
 
@@ -4065,13 +4136,14 @@ local function remember(view, taskUid, kind, sentenceFn)
 end
 
 -- "Mark as done" over a task no press can make (`handOnlyWord`): the player's own press
--- that closes it for this session, as Vendor's "Mark as sold" records a sale. It makes
--- nothing and writes no receipt; it ticks the row so the list moves on.
+-- that closes it for this session. It makes nothing and writes no receipt; it ticks the
+-- row so the list moves on. A plain secondary, and the primary slot stays empty: no
+-- press on this bar does the task.
 function S.mountMarkDone(self, view, row, sequence)
     local bar = view.bar
     if view.markDone == nil then
-        view.markDone = UI.Button(bar.slots.primary, {
-            kind = "primary", width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
+        view.markDone = UI.Button(bar.slots.secondary, {
+            kind = "secondary", width = 120, fit = true, minWidth = 100,
             key = "LOGISTICS_MARK_DONE", fallback = "Mark as done",
             onClick = function()
                 local key = view.markDoneKey
@@ -4086,12 +4158,21 @@ function S.mountMarkDone(self, view, row, sequence)
     if view.markDone == nil then return nil end
     view.markDoneKey, view.markDoneUid = row.key, row.taskUid
     view.markDoneSequence = sequence
-    if bar:Primary() ~= view.markDone then
+    if bar:Primary() ~= nil then
         if view.primary ~= nil then call(view.primary, "Disarm") end
-        bar:SetPrimary(view.markDone)
+        bar:SetPrimary(nil)
     end
-    view.primary, view.mechanism = view.markDone, "checklist"
+    if bar:Secondary() ~= view.markDone then bar:SetSecondary(view.markDone) end
+    view.primary, view.mechanism = nil, "checklist"
     return view.markDone
+end
+
+-- Mark as done stands only over the hand-only row it closes.
+function S.dropMarkDone(view)
+    local bar = view.bar
+    if bar ~= nil and view.markDone ~= nil and bar:Secondary() == view.markDone then
+        bar:SetSecondary(nil)
+    end
 end
 
 -- What the confirm press said, and what the surface adds to it. The widget has
@@ -4340,6 +4421,7 @@ local function paintBar(self, view, row, sequence)
     if inFlight(bar:Primary()) then return end
     local family = familyOf(view.sectionId, row)
     local primary = mountPrimary(self, view, family)
+    S.dropMarkDone(view)
     if inFlight(primary) then return end
     local phase = primaryPhase(primary)
     if phase == "review" and row ~= nil and view.armedKey == row.key then return end
