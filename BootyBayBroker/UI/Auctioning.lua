@@ -3529,7 +3529,7 @@ local function postOutcome(pressRef)
         local press = pressRef()
         if result == "attempted" then
             -- The player's next press: the last post's record has been read.
-            surface.lastPosted, surface.notPosted = nil, nil
+            surface.lastPosted, surface.notPosted, surface.lateFailed = nil, nil, nil
             -- A click that calls the game hands the bar on: whatever arms here next,
             -- other than this very arm, stands on screen before it acts. A guided
             -- row's `attempted` is its arm, not a click.
@@ -5104,9 +5104,15 @@ local function sectionLine(bar, state, row)
     end
     if row ~= nil and row.reason == "awaiting_client_confirmation"
         and not DISARMED_STATES[state] then
+        -- The client's own warning for the held post follows the lane's sentence, as
+        -- warningLine says it: the lane took the client's dialog down.
+        local held = type(row.pending) == "table" and row.pending or nil
         bar:SetState("guided", {
             becauseResolver = function()
-                return ask("AHPostRowText", "awaiting_client_confirmation") or ""
+                return warningLine({
+                    sentence = ask("AHPostRowText", "awaiting_client_confirmation") or "",
+                    warningText = held and held.warningText or nil,
+                })()
             end,
         })
         return true
@@ -5277,6 +5283,7 @@ local function settlePost()
         if bar ~= nil then
             bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed") })
         end
+        surface.lateFailed = { taskUid = watch.taskUid, press = press }
     else
         call(press, "Settle", "unknown", "no_outcome_observed")
         if bar ~= nil then
@@ -5328,10 +5335,35 @@ local function reconcilePost()
         if bar ~= nil then
             bar:SetState("disarmed", { becauseResolver = postOutcomeSentence("failed") })
         end
+        surface.lateFailed = { taskUid = pending.taskUid, press = pending.press }
     elseif bar ~= nil then
         bar:SetState("unknown", { becauseResolver = postOutcomeSentence("unknown") })
     end
     return true
+end
+
+-- A post the bar settled failed that the lane booked after all, when the client's late
+-- answer named it (AHPost.lua errorTail): while the bar still shows that row it stops
+-- saying nothing was listed. The focus stays where the player has it. The watch ends at
+-- the next press or another row.
+function surface.followLate()
+    local late = surface.lateFailed
+    if late == nil then return end
+    if selected ~= late.taskUid then
+        surface.lateFailed = nil
+        return
+    end
+    local outcome = ask("AHPostOutcome")
+    if type(outcome) ~= "table" or outcome.taskUid ~= late.taskUid then return end
+    if outcome.outcome ~= "confirmed" and outcome.basis ~= "confirm_time_unverified" then
+        return
+    end
+    surface.lateFailed = nil
+    local bar = barOf(late.press)
+    if bar ~= nil then
+        bar:SetState("done", { becauseResolver = postOutcomeSentence("confirmed", outcome) })
+    end
+    surface.notePosted(late.taskUid, late.press)
 end
 
 -- The bar's presses for this state: the primary, the price-check press (the
@@ -5379,6 +5411,7 @@ local function paintBar(view, state)
     if type(bar) ~= "table" then return false end
     settlePost()
     reconcilePost()
+    surface.followLate()
     local uid = selected
     local row = nil
     if uid ~= nil and not ROWLESS_STATES[state] then

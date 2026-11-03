@@ -3077,10 +3077,16 @@ local function pendingDeadline(button, st, generation)
     -- and "unknown" is the answer only when nothing named us.
     if probeRefusal(button, st, generation) then return true end
     -- A stage that was never completed is CANCELLED, not unknown: the quote expired
-    -- or the player walked away, and the client offers a call that says so.
+    -- or the player walked away, and the client offers a call that says so. A stage
+    -- that names its own `abandon` hands back through it, so a lane that tracks whose
+    -- purchase the client holds cancels only its own.
     if st.stages and st.stageIndex < #st.stages then
+        local stage = st.stages[st.stageIndex]
         local house = _G.C_AuctionHouse
-        if type(house) == "table" and type(house.CancelCommoditiesPurchase) == "function" then
+        if type(stage) == "table" and type(stage.abandon) == "function" then
+            pcall(stage.abandon)
+        elseif type(house) == "table"
+            and type(house.CancelCommoditiesPurchase) == "function" then
             pcall(house.CancelCommoditiesPurchase)
         end
         settle(button, st, "cancelled", "quote_expired")

@@ -3269,8 +3269,11 @@ function S.paintCollect(self, pane, reading)
     end
 
     -- A take the last press put with the mailbox, settled now: the lane's own
-    -- outcome sentence replaces "collecting" on the pane's result line.
-    if pane.awaitingTake and type(state) == "table" and state.inFlight ~= true
+    -- outcome sentence replaces "collecting" on the pane's result line. One the game's
+    -- take-money dialog holds is waiting on the player, and the line points there.
+    if pane.awaitingTake and type(state) == "table" and state.held == true then
+        setCollectResult(pane, "info", ask(self, "MailCollectConfirmText"))
+    elseif pane.awaitingTake and type(state) == "table" and state.inFlight ~= true
         and state.commandPending ~= true then
         pane.awaitingTake = nil
         local outcome = state.outcome
@@ -5267,6 +5270,7 @@ local OBSERVED_EVENTS = {
     "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "MAIL_SHOW", "MAIL_CLOSED",
     "MAIL_INBOX_UPDATE", "MAIL_SEND_SUCCESS", "MAIL_SUCCESS", "MAIL_FAILED",
     "SECURE_TRANSFER_CONFIRM_SEND_MAIL", "SECURE_TRANSFER_CANCEL",
+    "SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY",
     "CURRENT_SPELL_CAST_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
 }
 
@@ -5279,7 +5283,7 @@ local EVENT_SECTION = {
     MAIL_SHOW = "mail", MAIL_CLOSED = "mail", MAIL_INBOX_UPDATE = "mail",
     MAIL_SEND_SUCCESS = "mail", MAIL_SUCCESS = "mail", MAIL_FAILED = "mail",
     SECURE_TRANSFER_CONFIRM_SEND_MAIL = "mail", SECURE_TRANSFER_CANCEL = "mail",
-    CURRENT_SPELL_CAST_CHANGED = "destroy",
+    SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY = "mail", CURRENT_SPELL_CAST_CHANGED = "destroy",
 }
 
 local observePending = false

@@ -433,14 +433,15 @@ function BBB:AHSearchRank(rows, opts)
         return a.order < b.order
     end)
     -- The commodity fill against the ceiling: a fill past it is one no press can pay, so
-    -- every tier ranks over the cap, marked, and nothing arms.
+    -- every tier ranks over the cap, marked, and nothing arms. A tier whose owner went
+    -- unread fills none of it, as the buy lane's own fill counts none of its units.
     if ceiling ~= nil then
         local left = wanted > 0 and wanted or math.huge
         local fill, tiers = 0, {}
         for _, entry in ipairs(eligible) do
             if entry.commodity == true then
                 tiers[#tiers + 1] = entry
-                if left > 0 then
+                if left > 0 and entry.ownerUnread ~= true then
                     local take = math.min(entry.count, left)
                     fill = fill + (entry.buyoutCopper / entry.count) * take
                     left = left - take
@@ -469,6 +470,19 @@ function BBB:AHSearchRank(rows, opts)
     for _, entry in ipairs(eligible) do entry.eligible = true end
     for _, entry in ipairs(overCap) do entry.eligible = false end
     return eligible, overCap, nil
+end
+
+--- The ranked rows a purchase may arm, in rank order: those before the first row whose
+--- owner went unread. The buy lane never buys that tier, and the server fills a
+--- stackable purchase from the cheapest units, so one sent for a dearer tier would be
+--- filled through it. The post and cancel lanes read the whole of `rows`.
+function BBB:AHSearchBuyRows(rows)
+    local out = {}
+    for _, entry in ipairs(type(rows) == "table" and rows or {}) do
+        if type(entry) ~= "table" or entry.ownerUnread == true then break end
+        out[#out + 1] = entry
+    end
+    return out
 end
 
 -- ── Sentences ───────────────────────────────────────────────────────────────
@@ -1063,12 +1077,23 @@ local COMMODITY_RESULT_EVENTS = {
     COMMODITY_SEARCH_RESULTS_ADDED = true,
 }
 
+-- The client's own verdict on a row another of this account's characters sells
+-- (Blizzard's AuctionHouseUtil.IsOwnedAuction): one owner flagged the account's, or two
+-- flagged this character's and the account's. `containsAccountItem` never names this
+-- character, which `containsOwnerItem` does.
+local function accountOwnsRow(info)
+    if info.containsAccountItem ~= true or type(info.owners) ~= "table" then return false end
+    local owners = #info.owners
+    return owners == 1 or (owners == 2 and info.containsOwnerItem == true)
+end
+
 -- A commodity row is a price tier pooling every seller's units, and `containsOwnerItem`
 -- says only that some are ours. The split is the client's own count (`numOwnerItems`, this
 -- character's units); the rest competes at the tier's price. Answers how many compete, or
 -- nil where the tier stays ours (all of it, or no count to split by). `owners[]` decides
 -- only one thing, keeping a tier ours: a list naming every owner the tier counts, each of
--- them this account (an alt's units). The client lists this character as `player`.
+-- them this account (an alt's units, or the client's account verdict). The client lists
+-- this character as `player`.
 local function sharedTierRest(names, info, quantity)
     local mine = tonumber(info.numOwnerItems)
     if mine == nil or mine ~= mine or mine < 0 or mine ~= math.floor(mine)
@@ -1082,9 +1107,48 @@ local function sharedTierRest(names, info, quantity)
             listed = listed + 1
             if owner ~= "player" and not isOwnSeller(names, owner) then ours = false end
         end
-        if ours and listed > 0 and total <= listed then return nil end
+        if (ours or accountOwnsRow(info)) and listed > 0 and total <= listed then
+            return nil
+        end
     end
     return quantity - mine
+end
+
+-- How one modern row divides between this account and the market: whether all of it is
+-- ours, how many of its units compete (the whole row, or a commodity tier's rest), and
+-- whether its owner went unread. One rule for the ranker below and for the buy lane's
+-- re-read and fill (`BBB:AHSearchModernRowShare`), so the two never disagree on a row.
+local function modernRowShare(names, info, quantity, commodity)
+    local account = info.containsAccountItem == true
+    -- On a commodity tier the account flag says only that some units are an alt's.
+    local own = info.containsOwnerItem == true or accountOwnsRow(info)
+        or (commodity and account)
+    if not own and type(info.owners) == "table" then
+        for _, owner in ipairs(info.owners) do
+            if isOwnSeller(names, owner) then
+                own = true
+                break
+            end
+        end
+    end
+    if not own then return false, quantity, false end
+    if not commodity then return true, 0, false end
+    local rest = sharedTierRest(names, info, quantity)
+    if rest == nil then return true, 0, false end
+    -- Flagged ours yet none counted this character's: an alt's units, or readings that
+    -- disagree, in a number nobody can read, so the owner is unread and neither lane acts
+    -- on the tier alone.
+    return false, rest, rest == quantity and (info.containsOwnerItem == true or account)
+end
+
+--- The account's share of one modern search result row (a `GetItemSearchResultInfo` or
+--- `GetCommoditySearchResultInfo` table): whether all of it is ours, how many units
+--- compete, and whether its owner went unread. Nil for a row with no readable quantity.
+function BBB:AHSearchModernRowShare(info, commodity)
+    if type(info) ~= "table" then return nil end
+    local quantity = tonumber(info.quantity)
+    if quantity == nil or quantity <= 0 then return nil end
+    return modernRowShare(ownNames(self), info, quantity, commodity == true)
 end
 
 local function readModernRows(self, search, request)
@@ -1155,6 +1219,8 @@ local function readModernRows(self, search, request)
                 else
                     band = bandFromEnum(info.timeLeft)
                 end
+                local own, competing, unread =
+                    modernRowShare(names, info, quantity, search.commodity == true)
                 local entry = {
                     itemId = search.itemId,
                     count = quantity,
@@ -1166,30 +1232,14 @@ local function readModernRows(self, search, request)
                     indexOnPage = index,
                     commodity = search.commodity or false,
                     bidOnly = buyout <= 0,
-                    own = info.containsOwnerItem == true,
+                    own = own,
                 }
-                if not entry.own and type(info.owners) == "table" then
-                    for _, owner in ipairs(info.owners) do
-                        if isOwnSeller(names, owner) then
-                            entry.own = true
-                            break
-                        end
-                    end
+                if not own and competing ~= quantity then
+                    -- The competing units alone, at the tier's unit price (exact).
+                    entry.count = competing
+                    entry.buyoutCopper = tonumber(info.unitPrice) * competing
                 end
-                if entry.own and search.commodity then
-                    local rest = sharedTierRest(names, info, quantity)
-                    if rest ~= nil then
-                        -- The competing units alone, at the tier's unit price (exact).
-                        entry.own = false
-                        entry.count = rest
-                        entry.buyoutCopper = tonumber(info.unitPrice) * rest
-                        -- Flagged ours yet none counted ours: the readings disagree, so the
-                        -- owner is unread and neither lane acts on the tier alone.
-                        if rest == quantity and info.containsOwnerItem == true then
-                            entry.hasAllInfo = false
-                        end
-                    end
-                end
+                if unread then entry.hasAllInfo, entry.ownerUnread = false, true end
                 search.matched = search.matched + 1
                 if entry.own then
                     search.ownCount = search.ownCount + 1

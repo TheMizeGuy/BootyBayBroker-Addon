@@ -851,13 +851,18 @@ local function commitRefusal(prepared, reason, extra)
     return commitResult(prepared, record)
 end
 
--- ── The client's own posting warning (legacy) ───────────────────────────────
+-- ── The client's own posting warning ────────────────────────────────────────
 --
 -- `PostAuction(..., false)` answers false when the house wants a warning acknowledged,
 -- and the Accept of Blizzard's AUCTION_HOUSE_POST_WARNING dialog re-posts only
 -- Blizzard's own cached post, so for ours it does nothing. This lane never asserts the
 -- acknowledgement for the player: the post stops, the dead dialog is taken down, and the
 -- row points at the auction house's own window, where the Accept works.
+--
+-- The modern house asks the same with `needsConfirmation` and the same dialog, whose
+-- Accept replays only Blizzard's own sell frames' cached post. There the client holds
+-- this post for the row's own second press, so the dead dialog is taken down and the
+-- row carries the client's words beside that press.
 local POST_WARNING = "AUCTION_HOUSE_POST_WARNING"
 
 -- How long after a declined post a late-arriving warning dialog is taken as that
@@ -897,13 +902,35 @@ local function warningIsOurs()
     return declinedWarningUntil ~= nil and now ~= nil and now <= declinedWarningUntil
 end
 
+-- The dialog a post of this lane's just raised, taken down at once where it is already
+-- up; otherwise it may follow a frame later, and the observer takes it down inside the
+-- short window this opens. Answers whether it was up.
+local function takeDeadWarningDown()
+    if warningDialogUp() then
+        hideWarningDialog()
+        return true
+    end
+    local now = adapterClock()
+    if now then
+        declinedWarningUntil = now
+            + math.max(0, tonumber(BBB.AH_POST_WARNING_ORPHAN_SECONDS) or 2)
+    end
+    return false
+end
+
+-- The client's own text for the warning, where it publishes one: what the dialog
+-- would have shown the player.
+local function clientWarningText()
+    local text = _G.CONFIRM_AUCTION_POSTING_TEXT
+    return type(text) == "string" and text or nil
+end
+
 -- The row's own words for it, with the client's text beside them where it
 -- publishes one, so the player reads the warning the dialog would have shown.
 local function warningRecordExtras()
-    local text = _G.CONFIRM_AUCTION_POSTING_TEXT
     return {
         warning = true,
-        warningText = type(text) == "string" and text or nil,
+        warningText = clientWarningText(),
         sentence = label("AH_POST_BLOCK_CLIENT_WARNING",
             "the auction house warned about posting right now, so nothing was posted;"
             .. " post it in the auction house's own window to accept the warning"),
@@ -953,6 +980,10 @@ function steps.stageModern(prepared)
         tuple = { n = 5, handle, prepared.durationIndex, prepared.quantity,
             nil, prepared.unitCopper }
     end
+    declinedWarningUntil = nil
+    -- A warning dialog already up before the call is the player's own hand post's, and
+    -- its Accept lists that post: only one raised by this call is dead.
+    local playersDialog = warningDialogUp()
     local called, answered = pcall(surface.post, unpack(tuple, 1, tuple.n))
     local verdict = ActionKit.refusalVerdict(BBB, token)
     if verdict then
@@ -963,11 +994,16 @@ function steps.stageModern(prepared)
     -- The modern call answers `needsConfirmation`, and `true` is the client asking
     -- for a SECOND player click. `ConfirmPostItem` is never called on our own: the
     -- row stays where it is, says what it is waiting for, and carries the tuple the
-    -- player's second press replays.
+    -- player's second press replays. The client's warning dialog that comes with the
+    -- answer can confirm nothing of this post (POST_WARNING above): it is taken down,
+    -- and its text goes with the held post. The player's own dialog stays, and no
+    -- window opens for a late one, which would be taken for this call's.
     if called and answered == true then
+        if not playersDialog then takeDeadWarningDown() end
         return commitResult(prepared,
             select(2, refuse("awaiting_client_confirmation", { call = call })),
-            { call = call, needsConfirmation = true, pendingPost = tuple })
+            { call = call, needsConfirmation = true, pendingPost = tuple,
+                warningText = clientWarningText() })
     end
     if not called or answered == nil then
         -- Nothing came back at all: on this generation the call answers a boolean
@@ -1228,21 +1264,10 @@ local function commit(prepared)
         guarded(_G.CancelSell)
 
         -- The client's warning: a FALSE answer nothing attributed, with its dialog
-        -- raised. Taken down at once when it is already up; otherwise the dialog may
-        -- follow a frame later, and the observer takes it down inside the short
-        -- window this opens.
+        -- raised, and taken down (takeDeadWarningDown).
         local warned = false
         if called and answered == false and not verdict then
-            warned = warningDialogUp()
-            if warned then
-                hideWarningDialog()
-            else
-                local now = adapterClock()
-                if now then
-                    declinedWarningUntil = now
-                        + math.max(0, tonumber(BBB.AH_POST_WARNING_ORPHAN_SECONDS) or 2)
-                end
-            end
+            warned = takeDeadWarningDown()
         end
 
         if verdict or not called or answered == false then
@@ -1395,6 +1420,12 @@ BBB.AH_POST_OBSERVE_TIMEOUT = BBB.AH_POST_OBSERVE_TIMEOUT or 10
 -- confirmation made after the attempt closed would list an auction no window is
 -- watching.
 BBB.AH_POST_AWAIT_TIMEOUT = BBB.AH_POST_AWAIT_TIMEOUT or 60
+
+-- How long after a post closed `failed` on the house's red error alone its own auctions,
+-- arriving late, are still taken as its (errorTail): the error names no auction, and a
+-- post the client queued answers after the window. Past it, the next auction of that
+-- listing may be the player's own.
+BBB.AH_POST_LATE_ANSWER_SECONDS = BBB.AH_POST_LATE_ANSWER_SECONDS or 60
 
 -- How many unresolved attempts the SavedVariables log carries (§9.6). The bound is
 -- what stops a player who never opens the auction house again from growing the
@@ -1705,6 +1736,11 @@ local ownedReads = { seq = 0, inCall = false }
 -- (settleAttempt's `unfinished`): its own events are followed to the end the client
 -- names (observeTail), and the lane posts nothing meanwhile (multisellListing).
 local multisellTail = nil
+-- A post whose window closed `failed` on the red error alone (settleAttempt), watched
+-- for AH_POST_LATE_ANSWER_SECONDS: an auction the owned list names as its own, or a read
+-- showing it, reopens it as the attempt (steps.reopenLate), which books it once. Unlike
+-- multisellTail it holds no press back; a new press ends it.
+local errorTail = nil
 -- The settled multisold posts with auctions the stored owned read does not show yet,
 -- each carrying how many (`unshownCount`) and the read it was measured at
 -- (`unshownSeq`). A later post of the same listing counts them as another post's
@@ -2045,7 +2081,8 @@ end
 -- bar shows for it: the quantity it will list and its unit and total prices. Read
 -- off the very tuple that press replays, so the bar cannot show one post while the
 -- press confirms another — a reduced post included, whose quantity is not the
--- task's. Nil where the row holds no such post.
+-- task's. With the client's own warning text where it gave one, because its dialog
+-- was taken down (steps.stageModern). Nil where the row holds no such post.
 local function heldFigures(row)
     if not row.awaitingConfirmation then return nil end
     local tuple = row.pendingPost
@@ -2056,7 +2093,8 @@ local function heldFigures(row)
     local money
     if row.commodity then money = positiveInt(tuple[4]) else money = positiveInt(tuple[5]) end
     if not quantity or not money then return nil end
-    return { quantity = quantity, unitCopper = money, totalCopper = money * quantity }
+    return { quantity = quantity, unitCopper = money, totalCopper = money * quantity,
+        warningText = row.heldWarning }
 end
 
 -- A reading's age in whole seconds on the lane's own clock, or nil where either
@@ -4292,6 +4330,7 @@ local OBSERVE_EVENTS = {
     "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_POST_ERROR",
     "AUCTION_HOUSE_POST_WARNING", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
     "AUCTION_MULTISELL_START", "AUCTION_MULTISELL_UPDATE", "AUCTION_MULTISELL_FAILURE",
+    "AUCTION_HOUSE_SHOW_ERROR",
 }
 
 -- How many of this character's own listings match ONE listing of the attempt, by its
@@ -4347,6 +4386,7 @@ local CREATED_LOOKUP_MAX = 2000
 -- player's own, in the auction house's window) made inside our window. The event
 -- carries the auction's id and nothing else, so the owned list is where the id is
 -- read back; an id it cannot resolve says nothing either way, and is answered false.
+-- Answers second whether the list named it as the attempt's own item and quantity.
 local function createdIsAnother(auctionID, row)
     if type(auctionID) ~= "number" then return false end
     local ns = modernNamespace()
@@ -4365,7 +4405,8 @@ local function createdIsAnother(auctionID, row)
             -- Against ONE listing of the attempt: a modern item post of twenty
             -- creates twenty auctions of one (matchingOwned).
             local quantity = tonumber(info.quantity)
-            return quantity ~= nil and quantity ~= (row.listingQty or row.quantity)
+            if quantity == nil then return false end
+            return quantity ~= (row.listingQty or row.quantity), id == row.itemId
         end
     end
     return false
@@ -4574,8 +4615,9 @@ local function observeHandler(self, event, first, second)
         end
         return
     end
-    -- A warning dialog raised a frame after a legacy post this lane declined: its
-    -- Accept can confirm nothing (see `POST_WARNING` above), so it is taken down.
+    -- A warning dialog raised a frame after a post this lane made (a legacy post it
+    -- declined, a modern one the client holds): its Accept can confirm nothing (see
+    -- `POST_WARNING` above), so it is taken down.
     -- Blizzard's own handler for this same event is what raises it and may run after
     -- this one, so it is taken down again once the frame's handlers have all run.
     -- Hiding a dialog that can confirm nothing moves nothing; it is not an action.
@@ -4590,7 +4632,12 @@ local function observeHandler(self, event, first, second)
     end
     if not attempt or attempt.done then
         if multisellTail ~= nil then return observeTail(self, event, first, second) end
-        return
+        -- A post closed failed on the red error alone whose own auction the owned list
+        -- now names was listed after all: it is the attempt again, and this event its.
+        local late = errorTail
+        if late == nil or event ~= "AUCTION_HOUSE_AUCTION_CREATED" then return end
+        local another, named = createdIsAnother(first, late)
+        if another or not named or not steps.reopenLate(self, late) then return end
     end
     if event == "AUCTION_HOUSE_AUCTION_CREATED" then
         -- While the client holds this post for the player's second press, nothing of
@@ -4613,6 +4660,19 @@ local function observeHandler(self, event, first, second)
         -- being listed, so a multisell in that wait is the player's own, by hand.
         if attempt.awaiting then return end
         return observeMultisell(self, attempt, event, first, second)
+    end
+    if event == "AUCTION_HOUSE_SHOW_ERROR" then
+        -- The house's red error, by its code (`AuctionHouseError`): how the modern client
+        -- says the server refused a post, which creates no auction. It names no auction,
+        -- so an error raised by anything else inside the window reads the same: it is
+        -- recorded and settles nothing, and the window closes `failed` on it only when
+        -- nothing of the post was created or seen by then (settleAttempt). While the
+        -- client holds the post for the second press, nothing of it was sent. A legacy
+        -- post has no created event to outweigh it, and its client's errors stay unread.
+        if attempt.awaiting or self:AHPostGeneration() ~= "modern" then return end
+        attempt.showError = true
+        attempt.errorCode = tonumber(first)
+        return
     end
     if event == "AUCTION_HOUSE_POST_ERROR" then
         attempt.postError = true
@@ -4702,6 +4762,16 @@ end
 --- holds of the posts made before it (capLeft), the watched post is matched against
 --- it, then the rows that were waiting for it to measure their cap are gated again.
 function BBB:OnAHPostOwnedRefreshed()
+    -- A post closed failed on the red error alone that this read shows was listed after
+    -- all is the attempt again, reopened before the read is counted so the read counts
+    -- what the reopening noted.
+    local late = errorTail
+    if late ~= nil and (attempt == nil or attempt.done) then
+        local matches = matchingOwned(self, late)
+        if matches ~= nil and matches - (tonumber(late.ownedBefore) or 0) > 0 then
+            steps.reopenLate(self, late)
+        end
+    end
     if not ownedReads.inCall then ownedReads.seq = ownedReads.seq + 1 end
     observeOwnedRead(self)
     -- A read showing every auction a multisell the window closed on set out to create is
@@ -4750,6 +4820,28 @@ local function createdShare(deposit, created, listings)
     deposit = tonumber(deposit)
     if deposit == nil or listings < 1 or deposit % listings ~= 0 then return nil end
     return (deposit / listings) * created
+end
+
+-- Whether every unit the post would have taken is still in the bags, against the total
+-- its press read (`bagsBefore`): the evidence that a post the red error answered was
+-- never listed. Bags that cannot be read are no evidence.
+function steps.stackStayed(row)
+    local before = tonumber(row.bagsBefore)
+    if before == nil then return false end
+    local ok, held = pcall(anchorSlot, row.itemId, row.variant)
+    return ok and type(held) == "table" and (tonumber(held.total) or 0) >= before
+end
+
+-- The late-answer watch on a post closed failed on the red error alone (errorTail),
+-- bounded by AH_POST_LATE_ANSWER_SECONDS; a client with no clock keeps none.
+function steps.watchLate(row)
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or not callable(timer.After) then return end
+    local ok = pcall(timer.After,
+        math.max(0, tonumber(BBB.AH_POST_LATE_ANSWER_SECONDS) or 60), function()
+            if errorTail == row then errorTail = nil end
+        end)
+    if ok then errorTail = row end
 end
 
 -- Close the outstanding attempt's window and record what happened. Idempotent.
@@ -4812,6 +4904,14 @@ settleAttempt = function(self)
         -- The client stopped the multisell before it said any auction was created,
         -- and no read shows one: nothing of this post is listed.
         outcome, reasonCode = "failed", "client_error"
+    elseif row.showError and not row.created and not row.listed and not unfinished
+        and steps.stackStayed(row) then
+        -- The client's red error inside the window, nothing of the post created or in the
+        -- read by the time it closed, and its stack still in the bags: the server refused
+        -- it. The error names no auction, so a post whose stack left the bags stays
+        -- unknown, and a refused one is watched for a late answer (errorTail).
+        outcome, reasonCode = "failed", "client_error"
+        row.errorFailed = true
     elseif row.created then
         -- The client itself said an auction was created for this call.
         outcome, basis = "confirmed", "client_event"
@@ -4992,6 +5092,7 @@ settleAttempt = function(self)
     else
         wakeThrottled(self)
     end
+    if row.errorFailed then steps.watchLate(row) end
     return outcome
 end
 
@@ -5083,6 +5184,24 @@ local function notePosted(self, row, quantity, pending)
     if pending ~= nil then pending.notedQty, pending.capHold = quantity, hold end
     syncDirty = true
     if listedInFull(row) then setState(self, row, "done", "task_listed") end
+end
+
+-- A post settleAttempt closed failed on the red error alone, shown listed after all
+-- (observeHandler, OnAHPostOwnedRefreshed): what the failure gave back is noted again and
+-- the post is the open attempt once more, so it settles the way any post does, once.
+-- Never over another open attempt: the lane watches one at a time.
+function steps.reopenLate(self, row)
+    errorTail = nil
+    if attempt ~= nil and not attempt.done then return false end
+    row.done, row.outcome, row.errorFailed = false, nil, nil
+    row.showError, row.errorCode = nil, nil
+    attempt = row
+    local owner = rowsByUid[row.taskUid]
+    if owner ~= nil and not isLocalUid(owner.taskUid) then
+        notePosted(self, owner, row.quantity, row)
+    end
+    armWindowDeadline(self, row)
+    return true
 end
 
 -- Remember the price, stack and duration this item was just posted at, per market
@@ -5352,6 +5471,9 @@ function steps.checkBags(self, row, opts, press)
         return false, "revalidation_diff"
     end
     press.stackSize, press.numStacks, press.commodity = stackSize, numStacks, commodity
+    -- What the bags held at the press: a post the red error answers is a refusal only
+    -- while all of it is still there (steps.stackStayed).
+    press.bagsBefore = anchor.total
     return true
 end
 
@@ -5513,9 +5635,13 @@ function BBB:AHPostConfirm(taskUid, opts)
             prepared.unitCopper * listingQty)
     end
     local serverNow = callable(self.ServerNow) and self:ServerNow() or nil
+    -- The lane watches one attempt at a time: a failed post's late-answer watch ends.
+    errorTail = nil
     attempt = {
         taskUid = taskUid,
         itemId = row.itemId,
+        variant = row.variant,
+        bagsBefore = press.bagsBefore,
         itemName = row.itemName,
         quantity = postedQty,
         unitCopper = prepared.unitCopper,
@@ -5584,6 +5710,7 @@ function BBB:AHPostConfirm(taskUid, opts)
             -- second press to replay — never rebuilt from the row, which could have
             -- re-priced in between.
             row.pendingPost = type(result.pendingPost) == "table" and result.pendingPost or nil
+            row.heldWarning = result.warningText
             row.armSpent = nil
             if stillOpen() then
                 attempt.awaiting = true
@@ -5704,6 +5831,8 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
             stop = anchorReason or "item_absent"
         elseif postableUnits(row, anchor.total) < held.quantity then
             stop = "qty_short"
+        elseif pending ~= nil then
+            pending.bagsBefore = anchor.total
         end
     end
     if stop ~= nil then

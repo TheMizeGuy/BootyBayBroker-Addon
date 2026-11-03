@@ -1772,14 +1772,17 @@ function own.settleDrafts()
 end
 
 -- A list name no list of the player's has yet: the synced list's own, then "name 2",
--- "name 3", each cut to the name bound on a character boundary.
+-- "name 3". Each is a name the list store keeps as given (ShoppingLists.lua's
+-- cleanName): the website's name loses the `|` and control characters the store
+-- refuses, its whitespace collapsed and trimmed, and is cut to the bound on a character
+-- boundary before any number goes on.
 function own.freeName(base)
     local most = tonumber(BBB.SHOPPING_LOCAL_NAME_MAX_BYTES) or 48
     local taken = {}
     for _, list in ipairs(own.lists()) do taken[list.name:lower()] = true end
-    local function fit(text)
-        if #text <= most then return text end
-        text = text:sub(1, most)
+    local function fit(text, bound)
+        if #text <= bound then return text end
+        text = text:sub(1, bound)
         -- Never end inside a multi-byte character.
         while #text > 0 do
             local last = text:byte(#text)
@@ -1793,13 +1796,17 @@ function own.freeName(base)
             if #text - start + 1 == need then break end
             text = text:sub(1, start - 1)
         end
-        return text
+        -- The store trims, and a cut can end on a space.
+        return (text:gsub("%s+$", ""))
     end
-    local name = fit(base)
+    base = tostring(base or ""):gsub("|", ""):gsub("%c", " ")
+    base = base:gsub("%s+", " "):match("^%s*(.-)%s*$")
+    if base == "" then base = TEXT.syncedLists() end
+    local name = fit(base, most)
     if not taken[name:lower()] then return name end
     for n = 2, 99 do
         local suffix = " " .. tostring(n)
-        local candidate = fit(base:sub(1, math.max(1, most - #suffix))) .. suffix
+        local candidate = fit(base, math.max(1, most - #suffix)) .. suffix
         if not taken[candidate:lower()] then return candidate end
     end
     return nil
@@ -1905,9 +1912,7 @@ end
 -- the task list are not here: computing them creates the buy lane's stores.
 BBB._seams.ShoppingState = function()
     local listings = 0
-    if searched() and type(snapshot.result.rows) == "table" then
-        listings = #snapshot.result.rows
-    end
+    if searched() then listings = #own.buyRows(snapshot.result) end
     return {
         taskUid = selected,
         searched = searched(),
@@ -1916,13 +1921,21 @@ BBB._seams.ShoppingState = function()
     }
 end
 
+-- The rows of a reading a purchase may arm (`BBB:AHSearchBuyRows`), in rank order: the
+-- result itself keeps every ranked row for the post and cancel lanes. None where the
+-- rule cannot be read.
+function own.buyRows(result)
+    local rows = type(result) == "table" and result.rows or nil
+    if type(rows) ~= "table" then return {} end
+    local out = ask("AHSearchBuyRows", rows)
+    return type(out) == "table" and out or {}
+end
+
 --- The listing row the surface would arm — the ranked winner of the current
---- snapshot — or nil.
+--- snapshot that a purchase may buy — or nil.
 function BBB:ShoppingListing()
     if not searched() then return nil end
-    local rows = snapshot.result.rows
-    if type(rows) ~= "table" then return nil end
-    return rows[1]
+    return own.buyRows(snapshot.result)[1]
 end
 
 --- The rows the detail pane may render: the winner plus its comparison band,
@@ -1930,8 +1943,7 @@ end
 function BBB:ShoppingListingBand()
     local out = {}
     if not searched() then return out end
-    local rows = snapshot.result.rows
-    if type(rows) ~= "table" then return out end
+    local rows = own.buyRows(snapshot.result)
     for index = 1, math.min(#rows, UI.SHOPPING_LISTING_ROWS) do
         out[index] = rows[index]
     end
@@ -2159,7 +2171,9 @@ UI.SHOPPING_RUN_CACHE_MAX = 200
 -- from NOTHING ELSE — no price, no cheapest-found, no headroom.
 local function statusFor(ok, result, why)
     if ok and type(result) == "table" then
-        if type(result.rows) == "table" and #result.rows > 0 then return "under_cap" end
+        if #own.buyRows(result) > 0 then return "under_cap" end
+        -- Rows at or under the cap, none of which a purchase may arm.
+        if type(result.rows) == "table" and #result.rows > 0 then return "blocked" end
         if result.soldOut == true then return "none_at_cap" end
         return "partial_sample"
     end
@@ -2424,8 +2438,8 @@ local function stepOnce()
             run.lastRead = uid
             -- The first line the run found something to buy for, so a run that ends with
             -- nothing selected can hand it over (own.selectFirstHit).
-            if uid ~= selected and run.firstHit == nil and ok and type(result) == "table"
-                and type(result.rows) == "table" and #result.rows > 0 then
+            if uid ~= selected and run.firstHit == nil and ok
+                and #own.buyRows(result) > 0 then
                 run.firstHit = { taskUid = uid, revision = task.revision }
             end
             if uid == selected then
@@ -3178,6 +3192,30 @@ abandonReviews = function(uid, keep)
     end
 end
 
+--- The lane ended the task's standing commodity purchase because another buy window took
+--- the client's one purchase (AHBuy.lua's `superseded`, told on the frame after). The
+--- press over it goes back to click one, the bar says why, and the reading goes with it,
+--- so Search is the next step. A confirm in flight is the lane's observation to settle.
+function BBB:ShoppingPurchaseSuperseded(taskUid)
+    if type(taskUid) ~= "string" then return false end
+    eachButton(function(view, button)
+        if button == nil or button ~= view.detail.buyCommodity then return end
+        local ctx = call(button, "Context")
+        if type(ctx) ~= "table" or ctx.taskUid ~= taskUid then return end
+        local stage, phase = call(button, "Stage"), call(button, "Phase")
+        if type(stage) == "number" and stage > 1
+            and (phase == "pending" or phase == "blizzard_confirm") then
+            return
+        end
+        call(button, "Disarm")
+    end)
+    if stop ~= nil and stop.taskUid == taskUid then stop = nil end
+    notice = { taskUid = taskUid, code = "superseded" }
+    if type(snapshot) == "table" and snapshot.taskUid == taskUid then dropSnapshot() end
+    scheduleRefresh()
+    return true
+end
+
 -- ── The lane's own conclusion, told to the press (rule 7) ───────────────────
 --
 -- A press that sent money waits on the game; the LANE decides what happened (success,
@@ -3230,7 +3268,8 @@ local function observeLane()
             own.forgetRunReading(held.taskUid)
             call(button, "Settle", "confirmed")
         elseif outcome.outcome == "failed" then
-            notice = { taskUid = held.taskUid, kind = "failure", code = outcome.failure }
+            notice = { taskUid = held.taskUid, kind = "failure", code = outcome.failure,
+                clientError = outcome.clientError }
             call(button, "Settle", "failed",
                 outcome.failure == "protection_refused" and "refused_by_client"
                     or "purchase_failed")
@@ -3486,6 +3525,9 @@ mountBuyConfirm = function(view)
                 perform = commitBuy,
                 awaitEvents = { "COMMODITY_PRICE_UPDATED" },
                 failEvents = { "COMMODITY_PRICE_UNAVAILABLE" },
+                -- A quote that never came is handed back through the lane, which
+                -- cancels only a purchase the client still holds for us.
+                abandon = function() ask("AHBuyCancelPurchase", "quote_expired") end,
                 -- The CLIENT's own deadline where it publishes one, read through the
                 -- lane so one file owns the feature detection.
                 deadlineFn = function()
@@ -3825,12 +3867,9 @@ end
 local function stacksAt(entry)
     if entry.purchase then return nil end
     local unit = unitOf(entry)
-    if unit == nil then return nil end
-    local rows = (searched() and type(snapshot.result.rows) == "table")
-        and snapshot.result.rows or nil
-    if rows == nil then return nil end
+    if unit == nil or not searched() then return nil end
     local count = 0
-    for _, other in ipairs(rows) do
+    for _, other in ipairs(own.buyRows(snapshot.result)) do
         if unitOf(other) == unit then count = count + 1 end
     end
     return count
@@ -4467,7 +4506,7 @@ local function paintNoticeOn(view, task)
         end
     elseif kind == "failure" then
         state = code == "protection_refused" and "refused" or "disarmed"
-        text = ask("AHBuyFailureText", code)
+        text = ask("AHBuyFailureText", code, notice.clientError)
     else
         state, text = "disarmed", ask("AHBuyRefusalText", code)
     end
@@ -4779,8 +4818,14 @@ local function paintView(view)
             -- sample holding our item); any other reading with nothing to buy is
             -- partial and says so. Each in a sentence of its own (TEXT.idle), not the
             -- status column's one-word chip. The whole-purchase ceiling, where it is what
-            -- ruled the stacks out, says so instead, as the pane does.
-            if overCeiling == "whole" then
+            -- ruled the stacks out, says so instead, as the pane does. Ranked rows with
+            -- none a purchase may arm are listings at the max that cannot be bought.
+            if type(result) == "table" and type(result.rows) == "table"
+                and #result.rows > 0 then
+                own.standDownTry(paintIdlePress(detail, bar, "AH_BUY_NOT_BUYABLE",
+                    "nothing can be bought for this task"), "AH_BUY_NOT_BUYABLE",
+                    "nothing can be bought for this task")
+            elseif overCeiling == "whole" then
                 own.standDownTry(paintIdlePress(detail, bar, "SHOP_BUY_OVER_CEILING",
                     "No listing fits your max total for the whole purchase."),
                     "SHOP_BUY_OVER_CEILING",

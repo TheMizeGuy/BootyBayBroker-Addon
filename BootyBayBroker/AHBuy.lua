@@ -18,6 +18,11 @@ local _, BBB = ...
 -- this one.
 BBB.AH_BUY_OBSERVE_SECONDS = BBB.AH_BUY_OBSERVE_SECONDS or 10
 
+-- How long an attempt the client's error closed `failed` still listens for its own
+-- completion (`watchLate`): a buyout queued behind an error that was not its own can
+-- clear after the window, and a purchase nobody booked leaves its task offering it again.
+BBB.AH_BUY_LATE_WATCH_SECONDS = BBB.AH_BUY_LATE_WATCH_SECONDS or 60
+
 -- How many unconfirmed attempts the store carries (section 9.8's `pending`, 200).
 -- The bound is what stops a legacy player who never opens their mailbox from
 -- growing the saved file without limit.
@@ -132,6 +137,9 @@ local REFUSALS = {
     -- The player asked to confirm a quantity the server never quoted, or to
     -- confirm with no purchase standing at all.
     "quantity_changed", "no_purchase_started",
+    -- Another buy window (Blizzard's Buy Now, its dialog closing, another addon) took
+    -- the client's one commodity purchase while ours stood, so ours ended uncancelled.
+    "superseded",
     -- Section 9.7's all-protected case: the evidence queue is full of money rows
     -- and a new purchase would have nowhere to record itself.
     "receipt_queue_full",
@@ -157,8 +165,8 @@ BBB.AH_BUY_OUTCOMES = { "confirmed", "failed", "unknown" }
 
 -- Why a `failed` outcome failed. `protection_refused` is the client refusing the
 -- call; `purchase_failed` is the client ACCEPTING it and then saying the purchase
--- did not happen, which only the commodity lane publishes an event for. They are
--- two words because they are two different next actions for the player.
+-- did not happen (the commodity lane's failure event, the item lane's auction-house
+-- error). They are two words because they are two different next actions for the player.
 BBB.AH_BUY_FAILURES = { "protection_refused", "purchase_failed" }
 
 -- Section 9.6's four render states, in the order a task walks them.
@@ -357,18 +365,19 @@ local function clientCommodityVerdict(itemId)
     return info.isCommodity
 end
 
--- Does any of a modern row's owners resolve to this account? The row carries the
--- client's own `containsOwnerItem` flag first; the name walk is the second half,
--- for the same reason the legacy lane compares both spellings.
-local function modernRowIsOwn(self, info)
-    if type(info) ~= "table" then return false end
-    if info.containsOwnerItem == true then return true end
-    if type(info.owners) ~= "table" then return false end
-    local names = ownNames(self)
-    for _, owner in ipairs(info.owners) do
-        if isOwnSeller(names, owner) then return true end
+-- How many of a modern row's units are for sale to us, by the search adapter's own rule
+-- (`BBB:AHSearchModernRowShare`: the client's flags, its count of this character's units
+-- and the name walk), so the re-read and the fill read a row exactly as the ranker that
+-- offered it did. Answers whether none of it is, and how many are. A tier whose owner
+-- went unread is not bought, and neither is a row the rule cannot read.
+local function modernRowShare(self, info, commodity)
+    local ok, own, competing, unread = pcall(self.AHSearchModernRowShare, self, info,
+        commodity)
+    competing = tonumber(competing)
+    if not ok or own ~= false or unread or competing == nil or competing <= 0 then
+        return true, 0
     end
-    return false
+    return false, competing
 end
 
 local function validIndex(value)
@@ -401,7 +410,7 @@ local function readModernItemRow(self, indexOnPage, row)
         count = quantity,
         buyoutCopper = buyout,
         auctionId = tonumber(info.auctionID),
-        own = modernRowIsOwn(self, info),
+        own = (modernRowShare(self, info, false)),
         commodity = false,
     }
 end
@@ -409,7 +418,8 @@ end
 -- The addressed commodity row. It proves the response the surface ranked still
 -- holds what it showed; the QUANTITY this lane actually buys is solved over the
 -- whole response below, because the server sweeps the fill across listings and
--- the addon chooses no rows at all.
+-- the addon chooses no rows at all. A tier shared with the player reads as its
+-- competing units at the tier's price, the row the ranker offered.
 local function readModernCommodityRow(self, indexOnPage, row)
     local ns = modernNamespace()
     if not ns or not callable(ns.GetCommoditySearchResultInfo) then return nil end
@@ -423,13 +433,15 @@ local function readModernCommodityRow(self, indexOnPage, row)
     local quantity = tonumber(info.quantity)
     local unit = tonumber(info.unitPrice)
     if not quantity or not unit or not productSafe(unit, quantity) then return nil end
+    local own, competing = modernRowShare(self, info, true)
+    local count = own and quantity or competing
     return {
         itemId = itemId,
-        count = quantity,
-        buyoutCopper = unit * quantity,
+        count = count,
+        buyoutCopper = unit * count,
         unitCopper = unit,
         auctionId = tonumber(info.auctionID),
-        own = modernRowIsOwn(self, info),
+        own = own,
         commodity = true,
     }
 end
@@ -478,11 +490,15 @@ local function solveCommodityFill(self, itemId, capCopper, remaining, frozen)
             if unit and quantity and unit > 0 and quantity > 0 then
                 if unit > capCopper then
                     aboveCap = aboveCap + quantity
-                elseif modernRowIsOwn(self, info) then
-                    ownUnits = ownUnits + quantity
                 else
-                    eligible = eligible + quantity
-                    units[#units + 1] = { unit = unit, quantity = quantity, at = position }
+                    local own, competing = modernRowShare(self, info, true)
+                    if own then
+                        ownUnits = ownUnits + quantity
+                    else
+                        ownUnits = ownUnits + (quantity - competing)
+                        eligible = eligible + competing
+                        units[#units + 1] = { unit = unit, quantity = competing, at = position }
+                    end
                 end
             end
         end
@@ -564,9 +580,10 @@ end
 --
 -- `db.global.shopping.progress` is the SESSION accumulator check 7 reads, and
 -- `db.global.shopping.pending` holds the attempts whose window closed at
--- `unknown`. Neither is a state CLAIM: the server's derivation from receipts is
--- authoritative on the next plan, and the local counter is a session bound and a
--- display hint (section 9.6). `stockOffset` lives in the same table and is
+-- `unknown`, and those the client's error closed `failed` (`failedOnError`, held for
+-- their invoice alone: they hold no task). Neither is a state CLAIM: the server's
+-- derivation from receipts is authoritative on the next plan, and the local counter is
+-- a session bound and a display hint (section 9.6). `stockOffset` lives in the same table and is
 -- deliberately read by NEITHER — see `BBB:AHBuyRemaining`.
 local function shoppingStore(self)
     local ok, store = guarded(self.GlobalTable, self, "shopping")
@@ -921,6 +938,9 @@ function BBB:AHBuyRefusalText(reason, detail)
     elseif reason == "no_purchase_started" then
         return BBB.LocaleLabel("AH_BUY_NO_PURCHASE_STARTED",
             "there is no purchase waiting to be confirmed")
+    elseif reason == "superseded" then
+        return BBB.LocaleLabel("AH_BUY_SUPERSEDED",
+            "another buy window took over this purchase; search again")
     elseif reason == "receipt_queue_full" then
         return BBB.LocaleLabel("AH_BUY_RECEIPT_QUEUE_FULL",
             "there is no room to record this until the desktop app syncs; /reload, then"
@@ -956,12 +976,19 @@ end
 --- Why a `failed` outcome failed, in the player's own terms. Two words, two
 --- sentences: a client that refused the call is a client this family cannot run
 --- on, and a client that accepted it and then reported the purchase failed is a
---- market that moved. Nil for a word outside `BBB.AH_BUY_FAILURES`.
-function BBB:AHBuyFailureText(failure)
+--- market that moved. `clientError` is the auction house's own error code where it gave
+--- one (`AHBuyOutcome().clientError`). Nil for a word outside `BBB.AH_BUY_FAILURES`.
+function BBB:AHBuyFailureText(failure, clientError)
     if failure == "protection_refused" then
         return BBB.LocaleLabel("AH_BUY_PROTECTION_REFUSED",
             "the game refused the action; it is not supported here")
     elseif failure == "purchase_failed" then
+        local enum = type(_G.Enum) == "table" and _G.Enum.AuctionHouseError or nil
+        local notFound = type(enum) == "table" and tonumber(enum.ItemNotFound) or nil
+        if notFound ~= nil and tonumber(clientError) == notFound then
+            return BBB.LocaleLabel("AH_BUY_SOLD_FIRST",
+                "somebody else bought that listing first; search again")
+        end
         return BBB.LocaleLabel("AH_BUY_PURCHASE_FAILED",
             "the auction house did not complete that purchase")
     end
@@ -1701,34 +1728,77 @@ end
 -- reached the server, and an auction that did not clear at buyout is `unknown`
 -- (decision O12), which is the honest word rather than a purchase nobody saw.
 local MONEY_EVENT = "PLAYER_MONEY"
-local ITEM_CONFIRM_EVENTS = { "ITEM_PURCHASED", "AUCTION_HOUSE_PURCHASE_COMPLETED" }
-local ITEM_WATCH_EVENTS = { "BID_ADDED" }
-local COMMODITY_CONFIRM_EVENTS = { "COMMODITY_PURCHASE_SUCCEEDED" }
+local ITEM_CONFIRM_EVENTS = { "AUCTION_HOUSE_PURCHASE_COMPLETED" }
+-- `ITEM_PURCHASED` names the item, never the listing, so another listing of the same
+-- item bought in the window raises it too: it confirms only beside this listing's own
+-- payment (`itemPurchasePaid`).
+local ITEM_WATCH_EVENTS = { "BID_ADDED", "ITEM_PURCHASED" }
+-- The client's answer to a buyout it did not perform, which Blizzard's own buyout dialog
+-- waits on beside the success. It carries an error code and no auction, so one raised by
+-- another auction-house action in the window looks the same: it is recorded and weighed
+-- when the window closes (`settleAttempt`), never settled on.
+local ITEM_ERROR_EVENTS = { "AUCTION_HOUSE_SHOW_ERROR" }
+local COMMODITY_CONFIRM_EVENTS = { "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASED" }
 local COMMODITY_FAIL_EVENTS = { "COMMODITY_PURCHASE_FAILED" }
 
 -- WHAT EACH SIGNAL'S ONE ARGUMENT IS, from AuctionHouseDocumentation and named
 -- once, because the filter that keeps somebody else's purchase out of this
--- attempt's window is only as good as this table: `ITEM_PURCHASED(itemID)` names an
--- ITEM, while `BID_ADDED(bidID)` and `AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)`
--- name an AUCTION. Comparing an auction id against an item id would drop every
--- signal on one lane and let every foreign one through on the other. The two
--- commodity outcomes carry NOTHING, so the ten-second window is their only filter.
+-- attempt's window is only as good as this table: `ITEM_PURCHASED(itemID)` and
+-- `COMMODITY_PURCHASED(itemID, quantity)` name an ITEM, while `BID_ADDED(bidID)` and
+-- `AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)` name an AUCTION. Comparing an auction id
+-- against an item id would drop every signal on one lane and let every foreign one
+-- through on the other. The commodity success and failure carry NOTHING: the window and
+-- the client-purchase watch (`noteClientPurchase`) are their only filter.
 local SIGNAL_IDENTITY = {
     ITEM_PURCHASED = "itemId",
+    COMMODITY_PURCHASED = "itemId",
     AUCTION_HOUSE_PURCHASE_COMPLETED = "auctionId",
     BID_ADDED = "auctionId",
 }
 
--- Is this signal about THIS attempt? An id the attempt does not hold, or a
--- payload that carries none, cannot answer the question — and the window is
--- already bounded to ten seconds, so accepting is the honest default there.
-local function signalIsOurs(row, event, first)
+-- Is this signal about THIS attempt? True where it names the attempt's own id, false
+-- where it names another, nil where it names nothing (no payload, or an id the attempt
+-- does not hold). The window is bounded to ten seconds, so nothing is accepted there
+-- unless the window learned that the client's one purchase changed hands. Once it did,
+-- the item alone could be either purchase's: `COMMODITY_PURCHASED` is ours only on our
+-- own quantity too, and a pair a hand Start in the window also named could be either.
+local function signalIsOurs(row, event, first, second)
     local field = SIGNAL_IDENTITY[event]
-    if field == nil then return true end
+    if field == nil then return nil end
     local named = tonumber(first)
     local mine = tonumber(row[field])
-    if named == nil or mine == nil then return true end
-    return named == mine
+    if named == nil or mine == nil then return nil end
+    if named ~= mine then return false end
+    if event == "COMMODITY_PURCHASED" and (row.superseded or row.foreignPurchase) then
+        local count = tonumber(second)
+        if count == nil then return nil end
+        if count ~= tonumber(row.count) then return false end
+        for _, start in ipairs(row.foreignStarts or {}) do
+            if start.itemId == named and start.quantity == count then return nil end
+        end
+    end
+    return true
+end
+
+-- Whether `ITEM_PURCHASED`, heard for this attempt's item, is this listing's purchase: a
+-- payment of exactly its total in the window, which heard no error and nothing naming
+-- another listing or item.
+local function itemPurchasePaid(row)
+    if not row.itemNamed or row.erroredBy ~= nil or (row.foreignSignals or 0) > 0 then
+        return false
+    end
+    for _, delta in ipairs(row.deltas) do
+        if delta == row.totalCopper then return true end
+    end
+    return false
+end
+
+-- Whether the purse moved at all inside an attempt's window.
+local function moneyMoved(row)
+    for _, delta in ipairs(row.deltas) do
+        if delta ~= 0 then return true end
+    end
+    return false
 end
 
 local function disarmObserver()
@@ -1751,7 +1821,7 @@ local function armObserver(self, events)
         local ok, frame = pcall(_G.CreateFrame, "Frame")
         if not ok or type(frame) ~= "table" then return end
         if not callable(frame.RegisterEvent) or not callable(frame.SetScript) then return end
-        frame:SetScript("OnEvent", function(_frame, event, first)
+        frame:SetScript("OnEvent", function(_frame, event, first, second)
             pcall(function()
                 if not attempt or attempt.done then return end
                 if event == MONEY_EVENT then
@@ -1760,20 +1830,43 @@ local function armObserver(self, events)
                     local delta = attempt.money - money
                     attempt.money = money
                     attempt.deltas[#attempt.deltas + 1] = delta
+                    if itemPurchasePaid(attempt) then
+                        attempt.confirmedBy = "ITEM_PURCHASED"
+                        settleAttempt(BBB)
+                    end
                     return
                 end
                 -- An event naming ANOTHER listing is somebody else's purchase, and
-                -- attributing it here would confirm one that never happened.
-                if not signalIsOurs(attempt, event, first) then
+                -- attributing it here would confirm one that never happened. On the
+                -- commodity lane it also says the client's one purchase was theirs.
+                local ours = signalIsOurs(attempt, event, first, second)
+                if ours == false then
+                    attempt.foreignSignals = (attempt.foreignSignals or 0) + 1
+                    if attempt.commodity then attempt.foreignPurchase = true end
+                    return
+                end
+                -- A signal naming nothing, once the client's purchase changed hands
+                -- inside the window, may be the other purchase's.
+                if ours == nil and (attempt.superseded or attempt.foreignPurchase) then
                     attempt.foreignSignals = (attempt.foreignSignals or 0) + 1
                     return
                 end
                 attempt.signals[#attempt.signals + 1] = event
+                if ours then
+                    attempt.namedOurs = true
+                    if event == "ITEM_PURCHASED" then attempt.itemNamed = true end
+                end
                 if attempt.confirmEvents[event] then
                     attempt.confirmedBy = event
                     settleAttempt(BBB)
                 elseif attempt.failEvents[event] then
                     attempt.failedBy = event
+                    settleAttempt(BBB)
+                elseif attempt.errorEvents[event] and attempt.erroredBy == nil then
+                    attempt.erroredBy = event
+                    attempt.clientError = tonumber(first)
+                elseif itemPurchasePaid(attempt) then
+                    attempt.confirmedBy = event
                     settleAttempt(BBB)
                 end
             end)
@@ -1797,7 +1890,7 @@ end
 -- The events one attempt listens to, by lane.
 local function observationPlan(prepared)
     local watch = { MONEY_EVENT }
-    local confirm, fail = {}, {}
+    local confirm, fail, errors = {}, {}, {}
     local function add(list, target)
         for _, event in ipairs(list) do
             watch[#watch + 1] = event
@@ -1811,9 +1904,10 @@ local function observationPlan(prepared)
         else
             add(ITEM_CONFIRM_EVENTS, confirm)
             add(ITEM_WATCH_EVENTS, nil)
+            add(ITEM_ERROR_EVENTS, errors)
         end
     end
-    return watch, confirm, fail
+    return watch, confirm, fail, errors
 end
 
 local receipt = ActionKit.receipt
@@ -1870,6 +1964,232 @@ local function completeIfReached(self, row, requested, total, before)
     })
 end
 
+-- A purchase the client confirmed, booked once: the task's running total and its result
+-- row (or the player's own line), the ledger evidence, and its buyer invoice remembered as
+-- already booked. Reached from the window's own success, and from a completion heard after
+-- an error closed the window (`watchLate`).
+local function bookConfirmed(self, row)
+    -- The quantity the CLIENT AGREED TO: the stack that was addressed, or on the
+    -- commodity lane the N that was passed to the confirm call. Never the quantity a
+    -- success event happened to carry and never a bag delta — inferring one from bags
+    -- is prohibited by the spec in those words, because mail delivery, stack merging
+    -- and concurrent loot all move bags.
+    if row.lane == "local" then
+        -- THE LOCAL LANE WRITES NO TASK-LANE RECEIPT: there is no task. The purchase is
+        -- recorded on the player's own line instead.
+        if callable(self.ShoppingLocalRecordBought) then
+            pcall(self.ShoppingLocalRecordBought, self, row.taskUid, row.count)
+        end
+    else
+        -- Booked FIRST, so the result row carries the task's running total
+        -- (`bookProgress` says why the server needs the total, not this count).
+        local total, before = bookProgress(self, row.taskUid, row.taskRevision, row.count)
+        receipt(self, "action_result_observed", {
+            planSequence = row.planSequence,
+            taskUid = row.taskUid,
+            taskRevision = row.taskRevision,
+            deviceRef = row.deviceRef,
+            payload = { result = "confirmed", progress = { qty = total } },
+        })
+        completeIfReached(self, row, row.requestedQty, total, before)
+    end
+    -- The ledger evidence, on the `ledger` lane through its own admission gate,
+    -- independently of the receipt above: the client confirmed this purchase, so it is
+    -- booked here rather than hours later from its invoice.
+    local total, count = tonumber(row.totalCopper), tonumber(row.count)
+    if callable(self.RecordLedgerObservation) and total and count then
+        pcall(self.RecordLedgerObservation, self, "purchase_observed", {
+            basis = "client_event",
+            itemId = row.itemId,
+            itemName = row.itemName,
+            qty = count,
+            totalCopper = total,
+            -- Only where the division is EXACT, as on the invoice path.
+            unitCopper = (count > 0 and total % count == 0) and (total / count) or nil,
+        })
+    end
+    -- Every lane sends a buyer invoice afterwards (the commodity lane included, on WoW
+    -- Forever), and that invoice is this purchase, already booked: remembered so
+    -- neither this lane's sweep nor the mail lane books it a second time.
+    if total and count then
+        local okRealm, realmKey = guarded(self.GetRealmKey, self)
+        local who = BBB:GetPlayerName()
+        local okNow, now = guarded(self.ServerNow, self)
+        rememberBooked(self, {
+            itemName = row.itemName,
+            count = count,
+            buyoutCopper = total,
+            realmFaction = (okRealm and type(realmKey) == "string" and realmKey ~= "")
+                and realmKey or nil,
+            character = (type(who) == "string" and who ~= "") and who or nil,
+            at = (okNow and type(now) == "number") and math.floor(now) or row.at,
+        }, (okNow and type(now) == "number") and math.floor(now) or nil)
+    end
+end
+
+-- The row an invoice can confirm an attempt by, for §9.6 state (d) and the invoice
+-- matcher. `failedOnError` marks an attempt the client's error closed `failed`: it holds
+-- no task (`BBB:AHBuyPending` leaves it out), and only its invoice reads it.
+local function pendingRow(self, row, failedOnError)
+    local isLocal = row.lane == "local"
+    local okRealm, realmKey = guarded(self.GetRealmKey, self)
+    local who = BBB:GetPlayerName()
+    return {
+        attemptKey = row.attemptKey,
+        failedOnError = failedOnError or nil,
+        -- The lane the attempt was made on, so the invoice that confirms it
+        -- later credits the player's own line rather than writing a receipt.
+        lane = isLocal and "local" or nil,
+        taskUid = row.taskUid,
+        taskRevision = row.taskRevision,
+        -- The plan identity, frozen HERE. Section 9.5a emits the confirmation
+        -- against the ORIGINAL attempt's key, and the match happens minutes to
+        -- hours later — by which time the resident plan is very likely another
+        -- sequence, or gone. Reading it then would attribute one plan's purchase
+        -- to another's task.
+        planSequence = row.planSequence,
+        deviceRef = row.deviceRef,
+        -- The quantity the task asked for, frozen with the rest, so the invoice
+        -- that confirms this attempt hours later can say whether it completed
+        -- the task without reading a plan that has likely moved on.
+        requestedQty = (not isLocal) and row.requestedQty or nil,
+        itemId = row.itemId,
+        itemName = row.itemName,
+        count = row.count,
+        buyoutCopper = row.totalCopper,
+        at = row.at,
+        -- WHOSE mailbox may confirm this. `pending` is account-wide while an
+        -- invoice is read on one character standing at one mailbox, and Classic
+        -- auction houses are faction-split — so without these an alt could
+        -- confirm a purchase made on another realm's other faction.
+        realmFaction = (okRealm and type(realmKey) == "string" and realmKey ~= "")
+            and realmKey or nil,
+        character = (type(who) == "string" and who ~= "") and who or nil,
+    }
+end
+
+-- ── The late completion ─────────────────────────────────────────────────────
+--
+-- AUCTION_HOUSE_SHOW_ERROR names no auction, so the error that closed an item-lane
+-- attempt `failed` may be another action's, with our buyout still queued behind it. For
+-- `AH_BUY_LATE_WATCH_SECONDS` after its window the attempt listens on a frame of its own:
+-- the completion naming its auction books it, and so does its item named beside a payment
+-- of exactly its total, heard while no other attempt is open and nothing has named
+-- another auction. Past the watch its pending row is what the buyer invoice confirms.
+local late = { rows = {}, frame = nil, armed = false }
+local LATE_EVENTS = { MONEY_EVENT, "ITEM_PURCHASED", "AUCTION_HOUSE_PURCHASE_COMPLETED" }
+
+local function releaseLate(entry)
+    for index = #late.rows, 1, -1 do
+        if late.rows[index] == entry then table.remove(late.rows, index) end
+    end
+    if #late.rows > 0 or not late.armed then return end
+    late.armed = false
+    if callable(late.frame.UnregisterEvent) then
+        for _, event in ipairs(LATE_EVENTS) do
+            pcall(late.frame.UnregisterEvent, late.frame, event)
+        end
+    end
+end
+
+-- Once: the flagged pending row is retired first, and where it is already gone (an
+-- invoice confirmed the attempt) nothing is booked twice. A booking spends the payment
+-- and item every other watched attempt heard.
+local function bookLate(self, entry, signal)
+    releaseLate(entry)
+    for _, other in ipairs(late.rows) do other.paid, other.itemNamed = false, false end
+    local row = entry.row
+    local rows = pendingRowsIfAny(self)
+    if type(rows) == "table" then
+        local found = false
+        for index = #rows, 1, -1 do
+            local held = rows[index]
+            if type(held) == "table" and held.attemptKey == row.attemptKey then
+                table.remove(rows, index)
+                found = true
+            end
+        end
+        if not found then return end
+    end
+    bookConfirmed(self, row)
+    if lastOutcome and lastOutcome.attemptKey == row.attemptKey then
+        lastOutcome.outcome, lastOutcome.failure, lastOutcome.reasonCode =
+            "confirmed", nil, nil
+        lastOutcome.signal = signal
+    end
+    local refresh = self.ShoppingRefresh
+    if callable(refresh) then pcall(refresh, self) end
+end
+
+local function hearLate(event, first)
+    local busy, named = attemptOutstanding(), tonumber(first)
+    local money
+    if event == MONEY_EVENT then
+        local okMoney, now = guarded(_G.GetMoney)
+        if not okMoney or type(now) ~= "number" then return end
+        money = now
+    end
+    local hit, signal, perItem = nil, nil, {}
+    for _, entry in ipairs(late.rows) do
+        local row = entry.row
+        if event == MONEY_EVENT then
+            local paid = entry.money ~= nil and entry.money - money == row.totalCopper
+            entry.money = money
+            if busy then entry.tainted = true elseif paid then entry.paid = true end
+        elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" and named ~= nil then
+            if named == tonumber(row.auctionId) then
+                hit, signal = entry, event
+            else
+                entry.tainted = true
+            end
+        elseif event == "ITEM_PURCHASED" and named ~= nil and named == tonumber(row.itemId) then
+            if busy then entry.tainted = true else entry.itemNamed = true end
+        end
+        local item = row.itemId or false
+        perItem[item] = (perItem[item] or 0) + 1
+    end
+    if hit == nil then
+        -- Two watched attempts on one item could each take the same purchase.
+        for _, entry in ipairs(late.rows) do
+            if entry.paid and entry.itemNamed and not entry.tainted
+                and perItem[entry.row.itemId or false] == 1 then
+                hit, signal = entry, "ITEM_PURCHASED"
+                break
+            end
+        end
+    end
+    if hit then bookLate(BBB, hit, signal) end
+end
+
+local function watchLate(row)
+    local seconds = math.max(0, tonumber(BBB.AH_BUY_LATE_WATCH_SECONDS) or 60)
+    local timer = _G.C_Timer
+    if seconds <= 0 or type(timer) ~= "table" or not callable(timer.After) then return end
+    if not late.frame then
+        if not callable(_G.CreateFrame) then return end
+        local ok, frame = pcall(_G.CreateFrame, "Frame")
+        if not ok or type(frame) ~= "table" or not callable(frame.RegisterEvent)
+            or not callable(frame.SetScript) then
+            return
+        end
+        frame:SetScript("OnEvent", function(_frame, event, first)
+            pcall(hearLate, event, first)
+        end)
+        late.frame = frame
+    end
+    local okMoney, money = guarded(_G.GetMoney)
+    local entry = { row = row, money = (okMoney and type(money) == "number") and money or nil }
+    late.rows[#late.rows + 1] = entry
+    while #late.rows > 8 do table.remove(late.rows, 1) end
+    if not late.armed then
+        late.armed = true
+        for _, event in ipairs(LATE_EVENTS) do
+            pcall(late.frame.RegisterEvent, late.frame, event)
+        end
+    end
+    pcall(timer.After, seconds, function() releaseLate(entry) end)
+end
+
 -- Close the outstanding attempt's window and record what happened: on the window's own
 -- deadline, the client's success or failure event, or a refusal at the call site.
 -- Idempotent: a settled attempt settles once. Answers the outcome word it recorded, or
@@ -1881,6 +2201,7 @@ settleAttempt = function(self)
     disarmObserver()
 
     local outcome, failure, wireReason = "unknown", nil, nil
+    local errorClosed = false
 
     -- The refusal question FIRST. A client that refused the call did not perform
     -- it, whatever the money did — and a refusal that is ours is a VISIBLE failure
@@ -1895,6 +2216,13 @@ settleAttempt = function(self)
         outcome = "confirmed"
     elseif row.failedBy then
         outcome, failure, wireReason = "failed", "purchase_failed", "unknown_failure"
+    elseif row.erroredBy and not moneyMoved(row) and not row.namedOurs then
+        -- The client said the purchase did not happen, nothing in the window named it
+        -- and no money moved. The error names no auction, so the attempt stays
+        -- claimable: its completion heard late (`watchLate`), or its invoice.
+        row.failedBy = row.erroredBy
+        outcome, failure, wireReason = "failed", "purchase_failed", "unknown_failure"
+        errorClosed = true
     elseif next(row.confirmEvents) == nil then
         -- THE ONLY IN-WINDOW POSITIVE SIGNAL ON THE LEGACY LANE. Exactly one money
         -- movement, exactly equal to what the listing cost. A second money event
@@ -1915,61 +2243,10 @@ settleAttempt = function(self)
     }
 
     -- THE LOCAL LANE WRITES NO TASK-LANE RECEIPT, in any outcome: there is no task.
-    -- A confirmed purchase is recorded on the player's own line instead, and the
-    -- ledger row below is written for both lanes on the ledger's own consent.
     local isLocal = row.lane == "local"
 
     if outcome == "confirmed" then
-        -- The quantity the CLIENT AGREED TO: the stack that was addressed, or on
-        -- the commodity lane the N that was passed to the confirm call. Never the
-        -- quantity a success event happened to carry and never a bag delta —
-        -- inferring one from bags is prohibited by the spec in those words,
-        -- because mail delivery, stack merging and concurrent loot all move bags.
-        if isLocal then
-            if callable(self.ShoppingLocalRecordBought) then
-                pcall(self.ShoppingLocalRecordBought, self, row.taskUid, row.count)
-            end
-        else
-            -- Booked FIRST, so the result row carries the task's running total
-            -- (`bookProgress` says why the server needs the total, not this count).
-            local total, before = bookProgress(self, row.taskUid, row.taskRevision,
-                row.count)
-            details.payload = { result = "confirmed", progress = { qty = total } }
-            receipt(self, "action_result_observed", details)
-            completeIfReached(self, row, row.requestedQty, total, before)
-        end
-        -- The ledger evidence, on the `ledger` lane through its own admission gate,
-        -- independently of the receipt above: the client confirmed this purchase in its
-        -- window, so it is booked here rather than hours later from its invoice.
-        local total, count = tonumber(row.totalCopper), tonumber(row.count)
-        if callable(self.RecordLedgerObservation) and total and count then
-            pcall(self.RecordLedgerObservation, self, "purchase_observed", {
-                basis = "client_event",
-                itemId = row.itemId,
-                itemName = row.itemName,
-                qty = count,
-                totalCopper = total,
-                -- Only where the division is EXACT, as on the invoice path.
-                unitCopper = (count > 0 and total % count == 0) and (total / count) or nil,
-            })
-        end
-        -- Every lane sends a buyer invoice afterwards (the commodity lane included, on WoW
-        -- Forever), and that invoice is this purchase, already booked: remembered so
-        -- neither this lane's sweep nor the mail lane books it a second time.
-        if total and count then
-            local okRealm, realmKey = guarded(self.GetRealmKey, self)
-            local who = BBB:GetPlayerName()
-            local okNow, now = guarded(self.ServerNow, self)
-            rememberBooked(self, {
-                itemName = row.itemName,
-                count = count,
-                buyoutCopper = total,
-                realmFaction = (okRealm and type(realmKey) == "string" and realmKey ~= "")
-                    and realmKey or nil,
-                character = (type(who) == "string" and who ~= "") and who or nil,
-                at = (okNow and type(now) == "number") and math.floor(now) or row.at,
-            }, (okNow and type(now) == "number") and math.floor(now) or nil)
-        end
+        bookConfirmed(self, row)
     elseif outcome == "failed" then
         -- Two failures, two shapes on the wire. A refused call is `client_error` on the
         -- result row, with `action_blocked` or `action_forbidden` on the `task_blocked`
@@ -1991,47 +2268,16 @@ settleAttempt = function(self)
                 })
             end
         end
-    else
+    elseif not isLocal then
         -- UNKNOWN IS NOT ZERO: no `progress` field at all, and the attempt stays
         -- outstanding so render state (d) can show it.
-        if not isLocal then
-            details.payload = { result = "unknown" }
-            receipt(self, "action_result_observed", details)
-        end
-        local okRealm, realmKey = guarded(self.GetRealmKey, self)
-        local who = BBB:GetPlayerName()
-        rememberPending(self, {
-            attemptKey = row.attemptKey,
-            -- The lane the attempt was made on, so the invoice that confirms it
-            -- later credits the player's own line rather than writing a receipt.
-            lane = isLocal and "local" or nil,
-            taskUid = row.taskUid,
-            taskRevision = row.taskRevision,
-            -- The plan identity, frozen HERE. Section 9.5a emits the confirmation
-            -- against the ORIGINAL attempt's key, and the match happens minutes to
-            -- hours later — by which time the resident plan is very likely another
-            -- sequence, or gone. Reading it then would attribute one plan's purchase
-            -- to another's task.
-            planSequence = row.planSequence,
-            deviceRef = row.deviceRef,
-            -- The quantity the task asked for, frozen with the rest, so the invoice
-            -- that confirms this attempt hours later can say whether it completed
-            -- the task without reading a plan that has likely moved on.
-            requestedQty = (not isLocal) and row.requestedQty or nil,
-            itemId = row.itemId,
-            itemName = row.itemName,
-            count = row.count,
-            buyoutCopper = row.totalCopper,
-            at = row.at,
-            -- WHOSE mailbox may confirm this. `pending` is account-wide while an
-            -- invoice is read on one character standing at one mailbox, and Classic
-            -- auction houses are faction-split — so without these an alt could
-            -- confirm a purchase made on another realm's other faction.
-            realmFaction = (okRealm and type(realmKey) == "string" and realmKey ~= "")
-                and realmKey or nil,
-            character = (type(who) == "string" and who ~= "") and who or nil,
-        })
+        details.payload = { result = "unknown" }
+        receipt(self, "action_result_observed", details)
     end
+    if outcome == "unknown" or errorClosed then
+        rememberPending(self, pendingRow(self, row, errorClosed))
+    end
+    if errorClosed then watchLate(row) end
 
     lastOutcome = {
         outcome = outcome,
@@ -2046,6 +2292,7 @@ settleAttempt = function(self)
         deltas = #row.deltas,
         commodity = row.commodity or false,
         signal = row.confirmedBy or row.failedBy or nil,
+        clientError = row.clientError,
     }
     attempt = nil
     return outcome
@@ -2104,7 +2351,7 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
         end
     end
 
-    local watch, confirmEvents, failEvents = observationPlan(prepared)
+    local watch, confirmEvents, failEvents, errorEvents = observationPlan(prepared)
     attempt = {
         attemptKey = attemptKey,
         lane = isLocal and "local" or "plan",
@@ -2124,6 +2371,7 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
         signals = {},
         confirmEvents = confirmEvents,
         failEvents = failEvents,
+        errorEvents = errorEvents,
         at = (okNow and type(now) == "number") and math.floor(now) or nil,
         done = false,
     }
@@ -2184,6 +2432,11 @@ local purchase = nil            -- the standing two-stage purchase, or nil
 local lastPurchaseEnd = nil     -- why the last one ended, for the surface
 local quoteFrame = nil
 local quoteArmed = nil
+-- Our own Start or Cancel in flight, `{ kind, itemId?, quantity? }`, saved and restored
+-- around each call so a nested one (a quote answered inside our Start that cancels)
+-- leaves the outer marker standing for the outer call's hook (`noteClientPurchase`).
+local ownCall = nil
+local hookedHouse = nil         -- the namespace whose two purchase calls are hooked
 
 -- The client signals that move a standing purchase. `AUCTION_HOUSE_CLOSED` is
 -- teardown: a quote outliving the window it was taken in is a purchase the player
@@ -2234,7 +2487,8 @@ end
 
 -- Give the client its purchase back and forget ours. Every exit from the standing
 -- state goes through here, so a cancelled purchase can never leave the client
--- holding a quote this addon has stopped tracking.
+-- holding a quote this addon has stopped tracking. A purchase another window took
+-- (`noteClientPurchase`) is already forgotten, so this never cancels theirs.
 local function cancelPurchase(self, reason)
     if not purchase then return false end
     local ended = {
@@ -2247,7 +2501,10 @@ local function cancelPurchase(self, reason)
     disarmQuoteWatch()
     local ns = modernNamespace()
     if ns and callable(ns.CancelCommoditiesPurchase) then
+        local outer = ownCall
+        ownCall = { kind = "cancel" }
         pcall(ns.CancelCommoditiesPurchase)
+        ownCall = outer
     end
     lastPurchaseEnd = ended
     return true
@@ -2476,6 +2733,62 @@ local function noteRowsRead(self, itemId)
     announcePurchase(self)
 end
 
+-- WHOSE PURCHASE THE CLIENT HOLDS. One, whoever started it, and nothing it says names
+-- it, so the two calls that change it are post-hooked. A Start or Cancel that is not
+-- ours (Blizzard's Buy Now, its dialog hiding, another addon) ends a standing purchase
+-- of ours as `superseded` WITHOUT a cancel, since the client's purchase is somebody
+-- else's now, and after a foreign Start an attempt in its window takes no outcome that
+-- names nothing as its own. State only: the pane is told on the next frame, never from
+-- inside the caller's secure call.
+local function noteClientPurchase(kind, itemId, quantity)
+    local mine = ownCall
+    if mine ~= nil and mine.kind == kind and (kind == "cancel"
+        or (mine.itemId == tonumber(itemId) and mine.quantity == tonumber(quantity))) then
+        return
+    end
+    if kind == "start" and attempt ~= nil and not attempt.done and attempt.commodity then
+        attempt.superseded = true
+        -- The pair it named: a purchase the client then names by that same pair could
+        -- be either (`signalIsOurs`).
+        local starts = attempt.foreignStarts or {}
+        starts[#starts + 1] = { itemId = tonumber(itemId), quantity = tonumber(quantity) }
+        attempt.foreignStarts = starts
+    end
+    local standing = purchase
+    if not standing then return end
+    purchase = nil
+    lastPurchaseEnd = { reason = "superseded", taskUid = standing.taskUid,
+        itemId = standing.itemId, quantity = standing.quantity }
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or not callable(timer.After) then return end
+    pcall(timer.After, 0, function()
+        -- A fresh purchase of ours for the same task, opened before this frame, stands.
+        if purchase ~= nil and purchase.taskUid == standing.taskUid then return end
+        if purchase == nil then disarmQuoteWatch() end
+        if callable(BBB.ShoppingPurchaseSuperseded) then
+            pcall(BBB.ShoppingPurchaseSuperseded, BBB, standing.taskUid)
+        end
+        announcePurchase(BBB)
+    end)
+end
+
+-- Once per namespace table. `hooksecurefunc` raises on a member the client does not
+-- publish, so each is guarded; where neither takes, the window is the only filter.
+local function watchClientPurchase(ns)
+    if hookedHouse == ns or not callable(_G.hooksecurefunc) then return end
+    hookedHouse = ns
+    if callable(ns.StartCommoditiesPurchase) then
+        pcall(_G.hooksecurefunc, ns, "StartCommoditiesPurchase", function(itemId, quantity)
+            pcall(noteClientPurchase, "start", itemId, quantity)
+        end)
+    end
+    if callable(ns.CancelCommoditiesPurchase) then
+        pcall(_G.hooksecurefunc, ns, "CancelCommoditiesPurchase", function()
+            pcall(noteClientPurchase, "cancel")
+        end)
+    end
+end
+
 local function armQuoteWatch(self)
     if not quoteFrame then
         if not callable(_G.CreateFrame) then return end
@@ -2527,6 +2840,7 @@ local function startCommodityPurchase(self, prepared)
         or not callable(ns.ConfirmCommoditiesPurchase) then
         return false, "unsupported_client"
     end
+    watchClientPurchase(ns)
     -- The client holds ONE quote, so a purchase already standing is cancelled
     -- before another is opened rather than quoted over.
     if purchase then cancelPurchase(self, "quantity_changed") end
@@ -2560,7 +2874,11 @@ local function startCommodityPurchase(self, prepared)
     armQuoteWatch(self)
     startCalls = startCalls + 1
     standing.token = self:ArmWorkflowAction(prepared.taskUid, COMMODITY_START_CALL)
+    local outer = ownCall
+    ownCall = { kind = "start", itemId = tonumber(prepared.itemId),
+        quantity = tonumber(standing.quantity) }
     pcall(ns.StartCommoditiesPurchase, prepared.itemId, standing.quantity)
+    ownCall = outer
 
     local okRefusal, refusal = guarded(self.WorkflowActionRefusal, self, standing.token)
     if okRefusal and refusal ~= nil and refusal ~= "unknown" then
@@ -2994,7 +3312,8 @@ local function pendingIsHere(held, realmKey, character)
         and (held.character == nil or held.character == character)
 end
 
---- The attempts whose window closed at `unknown`, oldest first, as fresh records.
+--- The attempts whose window closed at `unknown`, oldest first, as fresh records (an
+--- attempt the client's error closed is kept for its invoice alone, and not listed).
 --- `opts.here = true` keeps only this character's at this market: the only ones
 --- state (d)'s "I checked" press may retire. `opts.market = true` keeps every
 --- character's at this market: the ones that hold a task in state (d).
@@ -3012,7 +3331,7 @@ function BBB:AHBuyPending(opts)
         character = type(who) == "string" and who or nil
     end
     for _, held in ipairs(rows) do
-        if type(held) == "table"
+        if type(held) == "table" and not held.failedOnError
             and (not here or pendingIsHere(held, realmKey, character))
             and (not market or pendingIsThisMarket(held, realmKey)) then
             local copy = {}

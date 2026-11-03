@@ -79,8 +79,8 @@ local STATES = {
 }
 BBB.CRAFT_QUEUE_STATES = STATES
 
--- The row-level vocabulary, every word reachable: `ready`, `short` (materials not
--- carried), `wrong-profession`, `no-window`, `blocked` (the choke named a word),
+-- The row-level vocabulary, every word reachable: `ready`, `short` (materials the craft
+-- cannot draw on), `wrong-profession`, `no-window`, `blocked` (the choke named a word),
 -- `disabled` (the family's switch is off), `done` (every asked craft is counted) and
 -- `elsewhere` (a recipe this lane cannot press: the separate enchanting window, an
 -- enchant, a quality slot). No `on cooldown`: the server drops those entries at solve.
@@ -296,9 +296,10 @@ local function openProfession()
 end
 
 -- ── The carried container walk ──────────────────────────────────────────────
--- One walk per paint, over the carried bags only (`BBB:CraftCarriedBags`): a craft
--- consumes what is in the bags, and the bank is the solver's `move` task. Every read is
--- Containers.lua's, contained.
+-- One walk per paint, over the carried bags only (`BBB:CraftCarriedBags`). A row's
+-- readiness counts what the craft press counts (`view.haveFor`): the bags, and the banks
+-- only where the client's craft call draws on them. Every read is Containers.lua's,
+-- contained.
 
 --- What this character carries, as `byId[itemId]` (every variant summed) and
 --- `byKey["i:<id>:<variant>"]` (one variant): a plain `i:2589` names the item however the
@@ -332,6 +333,27 @@ local function carriedFor(carried, itemKey)
     local id = tonumber(itemKey:match("^i:(%d+)$"))
     if not id then return 0 end
     return carried.byId[id] or 0
+end
+
+--- How many of `itemKey` a craft can draw on: the carried count, through the press's own
+--- condition 9 count (`BBB:CraftMaterialCount`), asked once per item per walk. The second
+--- answer is true where that count already holds the banks' stock.
+function view.haveFor(carried, itemKey)
+    local have = carriedFor(carried, itemKey)
+    if type(carried) ~= "table" or type(itemKey) ~= "string"
+        or not callable(BBB.CraftMaterialCount) then
+        return have, false
+    end
+    carried.counted = carried.counted or {}
+    local known = carried.counted[itemKey]
+    if known == nil then
+        local ok, n, banks = pcall(BBB.CraftMaterialCount, BBB, itemKey, have)
+        n = ok and tonumber(n) or nil
+        if n == nil or n ~= n or n < have then n = have end
+        known = { n = n, banks = ok and banks == true }
+        carried.counted[itemKey] = known
+    end
+    return known.n, known.banks
 end
 
 -- ── The name ladder ─────────────────────────────────────────────────────────
@@ -833,8 +855,8 @@ local function rowRecord(self, task, carried, open, openChild)
             row.profession = recipe.profession
         end
         row.coverageIncomplete = source.coverageIncomplete == true
-        -- The have/need walk. One entry per reagent, counted against the carried
-        -- pool, and the totals the Status and Have-mats cells both read — for the
+        -- The have/need walk. One entry per reagent, counted as the press counts it
+        -- (`view.haveFor`), and the totals the Status and Have-mats cells both read — for the
         -- crafts the task still WANTS, which is what the Materials tab sums: a task
         -- the game has counted two casts of is no longer short of their materials.
         local reagents = type(source.reagents) == "table" and source.reagents or {}
@@ -845,7 +867,7 @@ local function rowRecord(self, task, carried, open, openChild)
             if type(entry) == "table" and type(entry.k) == "string" then
                 local perCraft = tonumber(entry.q) or 0
                 local want = perCraft * (row.remaining or row.qty or 1)
-                local have = carriedFor(carried, entry.k)
+                local have = view.haveFor(carried, entry.k)
                 row.reagents[#row.reagents + 1] = {
                     itemKey = entry.k,
                     itemId = tonumber(entry.k:match("^i:(%d+)")),
@@ -2525,6 +2547,9 @@ local LOCATIONS = {
     WITHDRAW = { bank = true, reagent_bank = true, mail = true },
     SHARED = { warband_bank = true, guild_bank = true },
     RETRIEVE = { bags = true, bank = true, reagent_bank = true, mail = true },
+    -- The places the client's own bank-inclusive count holds (`BBB:CraftMaterialCount`):
+    -- a material counted with them names none of them as a withdraw.
+    COUNTED = { bank = true, reagent_bank = true, warband_bank = true },
 }
 
 -- The two coverage verdicts that may carry rows; any other block holds no reading, and
@@ -2626,7 +2651,7 @@ local function bomRecord(key, source, carried, line)
             row.readable = false
         else
             local itemKey = ("i:%d"):format(itemId)
-            local have = carriedFor(carried, itemKey)
+            local have, banked = view.haveFor(carried, itemKey)
             -- A quality slot takes any of its tiers (`alternatives`), so every tier the
             -- player carries counts toward it.
             local alternatives = type(entry.alternatives) == "table" and entry.alternatives or {}
@@ -2634,7 +2659,7 @@ local function bomRecord(key, source, carried, line)
             for tier = 1, #alternatives do
                 local other = tonumber(alternatives[tier])
                 if other ~= nil then
-                    have = have + carriedFor(carried, ("i:%d"):format(other))
+                    have = have + view.haveFor(carried, ("i:%d"):format(other))
                     tiers = tiers or {}
                     tiers[#tiers + 1] = other
                 end
@@ -2644,7 +2669,7 @@ local function bomRecord(key, source, carried, line)
             row.reagents[#row.reagents + 1] = {
                 itemKey = itemKey, itemId = itemId, need = qty, have = have,
                 missing = missing, name = professionName(entry.name),
-                alternatives = tiers,
+                alternatives = tiers, banked = banked,
             }
             row.need = row.need + 1
             if missing == 0 then
@@ -3292,7 +3317,9 @@ local function detailEntries(self, row, qty)
         }
         if need > entry.have then
             for _, prereq in ipairs(positions[entry.itemId] or {}) do
-                local text = self:CraftBomPrereqText(prereq)
+                local counted = entry.banked and prereq.kind == "withdraw"
+                    and LOCATIONS.COUNTED[prereq.location]
+                local text = not counted and self:CraftBomPrereqText(prereq) or nil
                 if text ~= nil then lines[#lines + 1] = { text = text } end
             end
         end
@@ -3321,9 +3348,8 @@ function view.setBomSelected(self, key)
     return true
 end
 
---- How many casts the CARRIED pool allows for `row`, floored at one: the most one
---- Craft press may ask for (spec 05 §6.5 step 10: the carried pool is the only one a
---- craft consumes).
+--- How many casts the materials a craft can draw on allow for `row` (`view.haveFor`),
+--- floored at one: the most one Craft press may ask for.
 function BBB:CraftBomQtyCeiling(row)
     if type(row) ~= "table" then return 1 end
     local makes = tonumber(row.makes)
@@ -4297,7 +4323,7 @@ end
 --- the words only: a row's own counts, its press and its batch read the whole carried
 --- pool, since either row may be crafted first.
 function view.shareMaterials(self, rows)
-    -- One pool per item as the bags count it (`carriedFor`): a bare `i:N` reagent holds
+    -- One pool per item as the rows count it (`view.haveFor`): a bare `i:N` reagent holds
     -- every variant of N, so a variant's own need draws on that pool wherever a bare
     -- reagent names the item, and keeps its own only where none does.
     local bare = {}

@@ -2384,6 +2384,7 @@ L["AH_CANCEL_BLOCK_RECEIPT_QUEUE_FULL"] =
     "there is no room to record this until the desktop app syncs; /reload, then try again"
 L["AH_CANCEL_COST_FORFEIT"] = "cancelling forfeits the deposit"
 L["AH_CANCEL_COST_WITH_BID"] = "cancelling costs %s: this auction has a bid"
+L["AH_CANCEL_COST_WITH_BID_FORFEIT"] = "cancelling costs %s and forfeits the deposit: this auction has a bid"
 -- ── The guided-buying core (AHBuy.lua) ──────────────────────────────────────
 --
 -- The refusals and outcomes of one purchase; the first failed check wins.
@@ -2472,6 +2473,8 @@ L["AH_BUY_RECEIPT_QUEUE_FULL"] =
 L["AH_BUY_AWAITING_CONFIRMATION"] =
     "the last purchase is still being confirmed; press again in a moment"
 L["AH_BUY_PURCHASE_FAILED"] = "the auction house did not complete that purchase"
+L["AH_BUY_SOLD_FIRST"] = "somebody else bought that listing first; search again"
+L["AH_BUY_SUPERSEDED"] = "another buy window took over this purchase; search again"
 
 -- ── The four logistics sections (Logistics.lua) ─────────────────────────────
 --
@@ -2809,12 +2812,16 @@ L["MAIL_COLLECT_BLOCK_CLIENT_REFUSED"] = "the game refused this mail."
 L["MAIL_COLLECT_BLOCK_ACTION_BLOCKED"] =
     "the game blocked this action; it may not be allowed here."
 L["MAIL_COLLECT_BLOCK_ACTION_FORBIDDEN"] = "the game refused this action for the addon."
+L["MAIL_COLLECT_BLOCK_DECLINED"] =
+    "you declined the game's confirmation; the gold is still in the mail."
 L["MAIL_COLLECT_OUTCOME_REQUESTED"] = "collecting; the mailbox will answer in a moment"
 L["MAIL_COLLECT_OUTCOME_TAKEN"] = "the mail was collected"
 L["MAIL_COLLECT_OUTCOME_PARTIAL"] = "part of that mail is still in your inbox"
 L["MAIL_COLLECT_OUTCOME_FAILED"] = "the mailbox did not hand that mail over; it is still there"
 L["MAIL_COLLECT_OUTCOME_UNKNOWN"] =
     "the game never said whether the mail was collected; check your mailbox"
+L["MAIL_COLLECT_SECURE_CONFIRM"] =
+    "the game is asking you to confirm taking this gold; answer its own dialog"
 L["MAIL_COLLECT_COST"] = "One press collects one whole mail."
 L["MAIL_COLLECT_PAYS"] = "This press pays the charge on delivery. There is no second prompt."
 -- A charge on delivery the player's gold does not cover, said before the press is offered.
@@ -3001,12 +3008,13 @@ L["CRAFT_BLOCKED_REVALIDATION_DIFF"] =
 -- Three stops with a sentence of their own (BBB:CraftStopText): the game's list narrowed
 -- by a search or a collapsed category, a recipe with a quality or optional slot this lane
 -- cannot fill, and a material the bags hold too few of (count carried, the item, count
--- needed).
+-- needed), or the bags and banks together where the craft draws on the banks.
 L["CRAFT_BLOCKED_ROW_NOT_LISTED"] =
     "the profession window is not listing this recipe; clear its search or open its category."
 L["CRAFT_BLOCKED_UNPINNED_SLOT"] = "this recipe has a material choice (a quality or an"
     .. " optional material); craft it in the profession window."
 L["CRAFT_BLOCKED_MATERIAL_SHORT"] = "you carry %d %s; this craft needs %d."
+L["CRAFT_BLOCKED_MATERIAL_SHORT_BANKS"] = "you have %d %s in your bags and banks; this craft needs %d."
 -- The Recipes tab's press: it crafts the recipe on screen, so it is not "Craft next".
 L["CRAFT_PRESS_CRAFT"] = "Craft"
 L["CRAFT_BLOCKED_THROTTLED"] =
@@ -3502,6 +3510,7 @@ L["AUC_CANCEL_BAR_SCANNING"] = "Scanning"
 L["AUC_CANCEL_COST_LABEL"] = "Cancel fee"
 L["AUC_CANCEL_COST_BID"] = "this auction has a bid"
 L["AUC_CANCEL_COST_DEPOSIT"] = "your deposit"
+L["AUC_CANCEL_COST_BID_DEPOSIT"] = "plus your deposit: this auction has a bid"
 
 -- The Dashboard's cards that keep their earlier words (UI/ViewDashboard.lua). Two
 -- absences, two sentences, never a zero: "not tracked in this version of WoW" is a client

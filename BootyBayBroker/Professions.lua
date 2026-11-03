@@ -629,19 +629,22 @@ end
 -- addon never changes the player's filters, so a narrowed sweep may only ADD to a line.
 -- An unreadable filter makes the view `unknown`, never `unfiltered`. The reads are
 -- Blizzard's own conventions (the name filter's string; slot and sub-class filters by
--- index, index 0 "All" answering 1; MoP's two list toggles); an absent toggle getter
--- reads as off, one that raises or answers a non-boolean as unreadable.
+-- index, index 0 "All" answering 1; the item-level range a typed level sets in TBC and
+-- MoP's search box, 0, 0 while none is; MoP's two list toggles); an absent toggle or
+-- level getter reads as off, one that raises or answers another shape as unreadable.
 local FILTER_READS = {
     { name = "GetTradeSkillItemNameFilter", kind = "text" },
     { name = "GetTradeSkillInvSlotFilter", kind = "all", index = 0 },
     { name = "GetTradeSkillSubClassFilter", kind = "all", index = 0 },
+    { name = "GetTradeSkillItemLevelFilter", kind = "range" },
     { name = "GetOnlyShowMakeable", kind = "toggle" },
     { name = "GetOnlyShowSkillUps", kind = "toggle" },
 }
 
 -- What one filter read says, as one of three tokens: `none` (nothing narrows the
--- window), `set` (something does), or nil (this client cannot say).
-local function filterToken(read, value)
+-- window), `set` (something does), or nil (this client cannot say). A range read
+-- answers two values.
+local function filterToken(read, value, second)
     if read.kind == "text" then
         if value == nil then return "none" end
         if type(value) ~= "string" then return nil end
@@ -650,6 +653,12 @@ local function filterToken(read, value)
     if read.kind == "all" then
         if type(value) ~= "number" or value ~= value then return nil end
         return value == 1 and "none" or "set"
+    end
+    if read.kind == "range" then
+        if value == nil and second == nil then return "none" end
+        local low, high = tonumber(value), tonumber(second)
+        if low == nil or high == nil or low ~= low or high ~= high then return nil end
+        return (low == 0 and high == 0) and "none" or "set"
     end
     if value == nil or value == false then return "none" end
     if value == true then return "set" end
@@ -664,14 +673,14 @@ local function legacySample()
         local fn = callable(rawget(_G, read.name))
         local token = nil
         if fn then
-            local ok, value
+            local ok, value, second
             if read.index ~= nil then
                 ok, value = pcall(fn, read.index)
             else
-                ok, value = pcall(fn)
+                ok, value, second = pcall(fn)
             end
-            if ok then token = filterToken(read, value) end
-        elseif read.kind == "toggle" then
+            if ok then token = filterToken(read, value, second) end
+        elseif read.kind == "toggle" or read.kind == "range" then
             token = "none"
         end
         if token == nil then

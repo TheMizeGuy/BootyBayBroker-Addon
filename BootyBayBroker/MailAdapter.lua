@@ -19,15 +19,17 @@ local ActionKit = BBB.ActionKit
 -- this file, and `run.lua`'s leak net is what would find it.
 local ensureRegistered
 
--- Whether the COLLECTION half has a take with the server. Declared here because the
--- send half's observer, above that half, has to ask: the generic mail results it
--- listens for belong to that take while it stands.
-local collectTakeInFlight
+-- Whether a generic mail result belongs to the COLLECTION half's take, and whether WoW
+-- Forever's take-money dialog is holding that take. Declared here because the send
+-- half's observer, above that half, has to ask: the generic mail results it listens for
+-- belong to that take while it is with the server, and the secure-transfer cancel to a
+-- held one.
+local collectClaimsResult, collectTakeHeld
 
--- Whether that half has just settled its take on the very MAIL_FAILED being
--- dispatched now — its listener can hear the event first and clear the take before
--- the send's listener reads it — and the client's own "a mail command is with the
--- server" predicate. Both are the collection half's, declared here for the same
+-- Whether that half has settled its take on a MAIL_FAILED or cancel in this very frame
+-- (or the frame named) — its listener can hear the event first and clear the take
+-- before the send's listener reads it — and the client's own "a mail command is with
+-- the server" predicate. Both are the collection half's, declared here for the same
 -- reason.
 local collectClaimedFailure
 local commandPending
@@ -105,7 +107,10 @@ local SEND_ABORT_EVENTS = { "MAIL_CLOSED", "PLAYER_ENTERING_WORLD" }
 
 -- The secure transfer step: a mail carrying items or money to a "stranger" leaves only on
 -- the Accept of Blizzard's own dialog. Its confirm event pauses the deadline and its
--- cancel event settles the window at `cancelled`; nothing here answers the dialog.
+-- cancel event, on which every secure-transfer dialog closes, settles the window at
+-- `cancelled`. The send dialogs' own Cancel only hides them and calls nothing, so a
+-- decline there may answer with no event, and the window then closes on its deadline.
+-- Nothing here answers the dialog.
 local SECURE_CONFIRM_EVENT = "SECURE_TRANSFER_CONFIRM_SEND_MAIL"
 local SECURE_CANCEL_EVENT = "SECURE_TRANSFER_CANCEL"
 
@@ -1231,6 +1236,14 @@ local machineState = "idle"
 
 local settleAttempt
 
+-- Whether the outstanding send's own mail is with the server: the adapter's call made, or
+-- the player's press on a hand-off seen, and no secure-transfer dialog holding it.
+local function sendOut()
+    local row = attempt
+    return row ~= nil and not row.done and not row.secureConfirm
+        and (row.mode ~= "guided_manual" or row.sendSeen == true)
+end
+
 local receipt = ActionKit.receipt
 
 -- The ledger row for a confirmed send. A money fact that is both a receipt and
@@ -1493,8 +1506,8 @@ local function guidedAnswer(row, event)
     if event == SEND_FAILED_EVENT or event == SECURE_CANCEL_EVENT then
         -- Only a send the player's press put in flight can fail — with none seen, a
         -- failure is a take's (section 6.3) — and only a press, or the client's
-        -- secure-transfer dialog for a mail, which only a send raises, can be
-        -- declined.
+        -- secure-transfer dialog for a mail, can be declined (a held take's decline
+        -- never reaches here).
         if event == SEND_FAILED_EVENT then
             if not row.sendSeen then return false end
         elseif not row.sendSeen and not row.secureConfirm then
@@ -1533,59 +1546,81 @@ local function armObserver(self)
         local ok, frame = pcall(_G.CreateFrame, "Frame")
         if not ok or type(frame) ~= "table" then return end
         if not callable(frame.RegisterEvent) or not callable(frame.SetScript) then return end
-        frame:SetScript("OnEvent", function(_frame, event)
-            pcall(function()
-                local row = attempt
-                if not row or row.done then return end
-                -- MAIL_SUCCESS and MAIL_FAILED are generic mail-command results; with
-                -- this file's own collection take in flight they are that take's.
-                -- MAIL_SEND_SUCCESS is the send's own and never ambiguous.
-                if (event == SEND_FAILED_EVENT or event == "MAIL_SUCCESS")
-                    and collectTakeInFlight ~= nil and collectTakeInFlight() then
+        -- `at`: the frame a deferred failure was heard in, replayed one frame later.
+        local heard
+        heard = function(event, at)
+            local row = attempt
+            if not row or row.done then return end
+            -- MAIL_SUCCESS and MAIL_FAILED are generic mail-command results; with
+            -- this file's own collection take with the server they are that take's.
+            -- MAIL_SEND_SUCCESS is the send's own and never ambiguous.
+            if (event == SEND_FAILED_EVENT or event == "MAIL_SUCCESS")
+                and collectClaimsResult ~= nil and collectClaimsResult(event) then
+                return
+            end
+            -- A failure or cancel in the frame that half's take settled on one:
+            -- the same answer, its listener having heard it first (which listener
+            -- runs first is the client's registration order, never a fact about the
+            -- mail), or the other half of a decline reported as both.
+            if (event == SEND_FAILED_EVENT or event == SECURE_CANCEL_EVENT)
+                and collectClaimedFailure ~= nil and collectClaimedFailure(at) then
+                return
+            end
+            -- Every secure-transfer dialog closes on the one cancel event: while the
+            -- take-money dialog holds that half's take, it is the take's answer.
+            if event == SECURE_CANCEL_EVENT and collectTakeHeld ~= nil
+                and collectTakeHeld() then
+                return
+            end
+            -- A failure while that dialog holds the take is this send's, unless it
+            -- is the decline's own report beside a cancel in this same frame: read
+            -- one frame later, after that half has heard the frame out.
+            if event == SEND_FAILED_EVENT and at == nil and collectTakeHeld ~= nil
+                and collectTakeHeld() then
+                local timer = _G.C_Timer
+                local now = frameClock ~= nil and frameClock() or nil
+                if now ~= nil and type(timer) == "table" and callable(timer.After)
+                    and pcall(timer.After, 0, function()
+                        if attempt == row and not row.done then pcall(heard, event, now) end
+                    end) then
                     return
                 end
-                -- The same take's failure when that half's listener heard it first
-                -- and has already settled the take: which listener runs first is the
-                -- client's registration order, never a fact about the mail.
-                if event == SEND_FAILED_EVENT and collectClaimedFailure ~= nil
-                    and collectClaimedFailure() then
-                    return
-                end
-                if event == SECURE_CONFIRM_EVENT then
-                    -- The client is asking the player. Not an answer, so nothing
-                    -- settles; the deadline stands down until the dialog closes.
-                    row.secureConfirm = true
-                    return
-                end
-                if event == SEND_INFO_EVENT then
-                    -- The outgoing mail changed: a reading, never an answer.
-                    noteFrameChange(row)
-                    return
-                end
-                if event == "MAIL_CLOSED" or event == "PLAYER_ENTERING_WORLD" then
-                    -- The window ended without an answer. `unknown` is what
-                    -- honestly happened, and settling here is what stops a guided
-                    -- send the player walked away from holding the lane's one
-                    -- in-flight slot for the rest of the session.
-                    row.observedBy = event
-                elseif row.mode == "guided_manual" then
-                    if not guidedAnswer(row, event) then return end
-                elseif event == SEND_FAILED_EVENT then
-                    -- While Blizzard's secure dialog holds our mail, nothing is in
-                    -- flight but the player's answer to it.
-                    if row.secureConfirm then return end
-                    row.observed = "failed"
-                    row.observedBy = event
-                elseif event == SECURE_CANCEL_EVENT then
-                    row.observed = "cancelled"
-                    row.observedBy = event
-                else
-                    row.observed = "confirmed"
-                    row.observedBy = event
-                end
-                settleAttempt(BBB)
-            end)
-        end)
+            end
+            if event == SECURE_CONFIRM_EVENT then
+                -- The client is asking the player. Not an answer, so nothing
+                -- settles; the deadline stands down until the dialog closes.
+                row.secureConfirm = true
+                return
+            end
+            if event == SEND_INFO_EVENT then
+                -- The outgoing mail changed: a reading, never an answer.
+                noteFrameChange(row)
+                return
+            end
+            if event == "MAIL_CLOSED" or event == "PLAYER_ENTERING_WORLD" then
+                -- The window ended without an answer. `unknown` is what
+                -- honestly happened, and settling here is what stops a guided
+                -- send the player walked away from holding the lane's one
+                -- in-flight slot for the rest of the session.
+                row.observedBy = event
+            elseif row.mode == "guided_manual" then
+                if not guidedAnswer(row, event) then return end
+            elseif event == SEND_FAILED_EVENT then
+                -- While Blizzard's secure dialog holds our mail, nothing is in
+                -- flight but the player's answer to it.
+                if row.secureConfirm then return end
+                row.observed = "failed"
+                row.observedBy = event
+            elseif event == SECURE_CANCEL_EVENT then
+                row.observed = "cancelled"
+                row.observedBy = event
+            else
+                row.observed = "confirmed"
+                row.observedBy = event
+            end
+            settleAttempt(BBB)
+        end
+        frame:SetScript("OnEvent", function(_frame, event) pcall(heard, event) end)
         observeFrame = frame
     end
     if not callable(observeFrame.RegisterEvent) then return end
@@ -2216,6 +2251,11 @@ BBB.MAIL_COLLECT_MAX_ROWS = BBB.MAIL_COLLECT_MAX_ROWS or 100
 -- BOUND here rather than a claim about any client's mail.
 BBB.MAIL_COLLECT_MAX_ATTACHMENTS = BBB.MAIL_COLLECT_MAX_ATTACHMENTS or 16
 
+-- How long a take the game's take-money dialog holds waits on the player's answer. The
+-- dialog can close without a word (its OnHide calls no Cancel), and a hold with no end
+-- would refuse every later press; past it the take settles as any other does.
+BBB.MAIL_COLLECT_CONFIRM_SECONDS = BBB.MAIL_COLLECT_CONFIRM_SECONDS or 60
+
 local TAKE_ALL_CALL = "AutoLootMailItem"
 local TAKE_ITEM_CALL = "TakeInboxItem"
 local TAKE_MONEY_CALL = "TakeInboxMoney"
@@ -2228,6 +2268,16 @@ local TAKE_MONEY_CALL = "TakeInboxMoney"
 local COLLECT_STEP_EVENT = "MAIL_INBOX_UPDATE"
 local COLLECT_FAILED_EVENT = "MAIL_FAILED"
 local COLLECT_END_EVENTS = { "MAIL_CLOSED", "PLAYER_ENTERING_WORLD" }
+
+-- WoW Forever's take-money dialog (Blizzard_SecureTransferUI's TAKE_MONEY_FROM_STRANGER),
+-- raised inside a take of a stranger's gold: it holds the take until the player answers.
+-- Its Accept calls `C_SecureTransfer.TakeMailMoney()` and its Cancel
+-- `C_SecureTransfer.Cancel()`, the one secure-transfer Cancel that calls anything (a send
+-- dialog's only hides it). Whether `Cancel()` answers with SECURE_TRANSFER_CANCEL, the
+-- event every secure-transfer dialog closes on, the source does not show; where it does
+-- not, the hold ends at its deadline. Only Forever publishes the ask; where it does not
+-- register, neither does the cancel here.
+local COLLECT_ASK_EVENT = "SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY"
 
 -- The separator the row identity joins on. A control byte, so a sender or subject
 -- carrying the separator cannot forge another mail's identity.
@@ -2244,9 +2294,9 @@ BBB.MAIL_COLLECT_REFUSALS = {
     "validation_failed", "no_such_mail", "not_armed", "revalidation_diff",
     -- The one money row, and a charge the player's gold does not cover.
     "evidence_full", "cod_unaffordable",
-    -- The take itself.
+    -- The take itself, and the player's No to the game's take-money dialog.
     "take_in_flight", "inventory_full", "client_refused", "action_blocked",
-    "action_forbidden",
+    "action_forbidden", "declined",
 }
 
 local COLLECT_REFUSAL_SET = {}
@@ -2323,6 +2373,10 @@ local COLLECT_TEXT = {
         return label("MAIL_COLLECT_BLOCK_ACTION_FORBIDDEN",
             "the game refused this action for the addon.")
     end,
+    declined = function()
+        return label("MAIL_COLLECT_BLOCK_DECLINED",
+            "you declined the game's confirmation; the gold is still in the mail.")
+    end,
 }
 
 --- The player-facing sentence for a collection refusal, or nil for a token outside
@@ -2354,6 +2408,13 @@ function BBB:MailCollectOutcomeText(outcome)
     return nil
 end
 
+--- The sentence for a take the game's take-money dialog is holding: the player answers
+--- that dialog, and this lane only waits.
+function BBB:MailCollectConfirmText()
+    return label("MAIL_COLLECT_SECURE_CONFIRM",
+        "the game is asking you to confirm taking this gold; answer its own dialog")
+end
+
 --- What one confirmation costs, stated per mail before the player's fiftieth press. It
 --- names no mailbox size: a full inbox is fifty mails on the legacy clients and a
 --- hundred on the modern engine.
@@ -2383,8 +2444,19 @@ local collectTakes = 0      -- whole mails this lane has seen leave the inbox
 local collectCalls = 0      -- take calls it issued doing so
 local collectSweeps = 0     -- invoice passes it ran ahead of a take
 local collectPending = nil  -- the one take the client has not answered, or nil
+local collectAsking = nil   -- that take's record while its own call is still running
 
-collectTakeInFlight = function() return collectPending ~= nil end
+collectTakeHeld = function() return collectPending ~= nil and collectPending.held == true end
+
+-- A generic result is the take's while the take is with the server. One the take-money
+-- dialog holds has nothing there but the player's answer to come, so a failure then is a
+-- send's whose own mail is out; a success stays the take's, because read as the send's it
+-- would book a mail nobody saw leave.
+collectClaimsResult = function(event)
+    if collectPending == nil then return false end
+    if event ~= COLLECT_FAILED_EVENT or not collectPending.held then return true end
+    return not sendOut()
+end
 local collectLast = nil     -- the last settled take
 local collectRefusal = nil  -- the last refusal, for the read-only view
 
@@ -2701,10 +2773,13 @@ frameClock = function()
     return value
 end
 
-local collectFailedAt = nil  -- the frame clock of the MAIL_FAILED a take settled on
+-- The frame clock of the failure or decline a take last settled on. Either one claims
+-- both of its frame's events: a decline the client reports as a cancel and a failure
+-- at once is one answer, whichever of the two the take heard.
+local collectFailedAt = nil
 
-collectClaimedFailure = function()
-    local now = frameClock()
+collectClaimedFailure = function(at)
+    local now = at or frameClock()
     return now ~= nil and collectFailedAt == now
 end
 
@@ -2749,6 +2824,8 @@ local function stopListening(keepEnds)
     if callable(collectFrame.UnregisterEvent) then
         pcall(collectFrame.UnregisterEvent, collectFrame, COLLECT_STEP_EVENT)
         pcall(collectFrame.UnregisterEvent, collectFrame, COLLECT_FAILED_EVENT)
+        pcall(collectFrame.UnregisterEvent, collectFrame, COLLECT_ASK_EVENT)
+        pcall(collectFrame.UnregisterEvent, collectFrame, SECURE_CANCEL_EVENT)
         if not keepEnds then
             for _, event in ipairs(COLLECT_END_EVENTS) do
                 pcall(collectFrame.UnregisterEvent, collectFrame, event)
@@ -2758,6 +2835,8 @@ local function stopListening(keepEnds)
     if keepEnds and type(collectListeners) == "table" then
         collectListeners[COLLECT_STEP_EVENT] = nil
         collectListeners[COLLECT_FAILED_EVENT] = nil
+        collectListeners[COLLECT_ASK_EVENT] = nil
+        collectListeners[SECURE_CANCEL_EVENT] = nil
     end
     collectListening = keepEnds and "ends" or false
 end
@@ -2783,10 +2862,14 @@ end
 -- a family that shrank lost the mail (`taken`); a tuple class that shrank while the
 -- family held is the mail still standing with less on it (`partial`); a failure the
 -- client reported, or a refusal attributed to our call, is `failed`; and a list that
--- shows no change is `unknown` rather than either claim.
+-- shows no change is `unknown` rather than either claim. `failed` is true for
+-- MAIL_FAILED and "declined" for the take-money dialog's cancel. A take that dialog
+-- asked about is read off the mail's own seat instead (the inbox stays the player's
+-- while it stands, and a look-alike they empty by hand shrinks the family too), and
+-- one it still holds stays in flight until the mail or its gold is gone; answers nil
+-- then.
 local function settleTake(rows, failed)
     local pending = collectPending
-    collectPending = nil
     local entry = pending.entry
     local familyNow, classNow = 0, 0
     for _, row in ipairs(rows) do
@@ -2795,19 +2878,23 @@ local function settleTake(rows, failed)
     end
     local refused = takeVerdict(pending.token)
     local outcome
-    if refused then
+    if refused or failed then
         outcome = "failed"
-        collectRefuse(refused, { call = pending.call })
-    elseif failed then
-        outcome = "failed"
-        -- This failure is the take's: stamped, so the send's listener hearing the
-        -- same event after ours cannot read it as a send's.
-        collectFailedAt = frameClock()
-        -- MAIL_FAILED does not say why. The one cause worth its own sentence is a
-        -- full bag, and the client's own free-slot count is what can say it.
-        local free = freeBagSlots()
-        collectRefuse((free ~= nil and free <= 0) and "inventory_full" or "client_refused",
-            { call = pending.call })
+    elseif pending.asked then
+        local placed, changedSeat = assign({ entry }, rows)
+        local seat = placed[entry]
+        if seat == nil or changedSeat[entry] or emptied(seat) then
+            outcome = "taken"
+        elseif seat.moneyCopper < pending.money then
+            -- The gold the dialog asked about left and the rest stayed: answered.
+            outcome = "partial"
+        elseif pending.held then
+            return nil
+        elseif seat.identity ~= pending.identity then
+            outcome = "partial"
+        else
+            outcome = "unknown"
+        end
     elseif familyNow < pending.familyBefore then
         outcome = "taken"
     else
@@ -2828,6 +2915,22 @@ local function settleTake(rows, failed)
         else
             outcome = "unknown"
         end
+    end
+    collectPending = nil
+    if refused then
+        collectRefuse(refused, { call = pending.call })
+    elseif failed then
+        -- This failure is the take's: stamped, so the send's listener hearing this
+        -- frame's failure or cancel after ours cannot read it as a send's.
+        collectFailedAt = frameClock()
+        local reason = "declined"
+        if failed ~= "declined" then
+            -- MAIL_FAILED does not say why. The one cause worth its own sentence is a
+            -- full bag, and the client's own free-slot count is what can say it.
+            local free = freeBagSlots()
+            reason = (free ~= nil and free <= 0) and "inventory_full" or "client_refused"
+        end
+        collectRefuse(reason, { call = pending.call })
     end
     if outcome == "taken" then
         collectTakes = collectTakes + 1
@@ -2895,6 +2998,26 @@ local function catchUp()
     if collectPending ~= nil and commandPending() == false then observe(false) end
 end
 
+-- The take the game's take-money dialog is asking the player about: held, so no list
+-- settles it but one without the mail or its gold, until the dialog's cancel, a failure
+-- or the deadline. With no timer to end it, nothing is held. `C_Timer.After` cannot be
+-- cancelled, so the deadline stands down for any take but the one it was armed for, and
+-- past it the take settles on what the list then shows of its mail.
+local function holdTake(pending)
+    pending.asked = true
+    local timer = _G.C_Timer
+    if pending.held or type(timer) ~= "table" or not callable(timer.After) then return end
+    local seconds = math.max(0, tonumber(BBB.MAIL_COLLECT_CONFIRM_SECONDS) or 60)
+    local armed = pcall(timer.After, seconds, function()
+        if collectPending ~= pending or not pending.held then return end
+        pending.held = false
+        pcall(observe, false)
+        -- No client event marks this, so the pane is asked to look again.
+        if callable(BBB.RefreshMailCollect) then pcall(BBB.RefreshMailCollect, BBB) end
+    end)
+    pending.held = armed
+end
+
 -- ARMED ONLY WHILE THE WALK IS (and the end events while a held suppression is), on a
 -- SECOND private unnamed frame, with ONE pcall PER registration: `RegisterEvent` raises
 -- on an event the client does not publish, and a single protected block around the set
@@ -2911,9 +3034,17 @@ local function startListening()
                 if event == COLLECT_STEP_EVENT then
                     observe(false)
                 elseif event == COLLECT_FAILED_EVENT then
-                    -- The command in flight did not happen. Anything else is not
-                    -- this lane's to settle.
-                    if collectPending ~= nil then observe(true) end
+                    -- The command in flight did not happen. Anything else, a send's
+                    -- own failure among it, is not this lane's to settle.
+                    if collectClaimsResult(event) then observe(true) end
+                elseif event == COLLECT_ASK_EVENT then
+                    -- The game is asking the player about this press's take, from
+                    -- inside its own call or after it: not an answer, so it holds.
+                    local pending = collectAsking or collectPending
+                    if pending ~= nil then holdTake(pending) end
+                elseif event == SECURE_CANCEL_EVENT then
+                    -- Any secure-transfer dialog closes on it: only a held take claims it.
+                    if collectTakeHeld() then observe("declined") end
                 else
                     -- The visit ended. Every arm is a claim about a list that has
                     -- stopped answering, so the walk ends with it.
@@ -2932,6 +3063,14 @@ local function startListening()
     for _, event in ipairs(COLLECT_END_EVENTS) do
         local ok = pcall(collectFrame.RegisterEvent, collectFrame, event)
         collectListeners[event] = ok and "armed" or "unknown"
+    end
+    -- The take-money dialog's pair, the cancel only where the client publishes the ask:
+    -- elsewhere a cancel is only ever a send's.
+    local askOk = pcall(collectFrame.RegisterEvent, collectFrame, COLLECT_ASK_EVENT)
+    collectListeners[COLLECT_ASK_EVENT] = askOk and "armed" or "unknown"
+    if askOk then
+        local cancelOk = pcall(collectFrame.RegisterEvent, collectFrame, SECURE_CANCEL_EVENT)
+        collectListeners[SECURE_CANCEL_EVENT] = cancelOk and "armed" or "unknown"
     end
     collectListening = true
 end
@@ -3411,15 +3550,28 @@ local function collectCommit(self, prepared)
 
     -- THE CALL. Fire and observe: no answer is read from it, because the client
     -- gives none — only a raise (the call did not run) or a refusal attributed to
-    -- our own token (the client would not let us) is an answer at the call site.
+    -- our own token (the client would not let us) is an answer at the call site. The
+    -- take's record exists before it, because the take-money dialog asks inside it.
     local token = ActionKit.armCall(BBB, nil, call)
     collectCalls = collectCalls + 1
+    local pending = {
+        entry = entry,
+        call = call,
+        token = token,
+        family = live.family,
+        identity = live.identity,
+        money = live.moneyCopper,
+        familyBefore = familyBefore,
+        classBefore = classBefore,
+    }
+    collectAsking = pending
     local called
     if attach ~= nil then
         called = pcall(fn, index, attach)
     else
         called = pcall(fn, index)
     end
+    collectAsking = nil
     local verdict = takeVerdict(token)
     if (verdict or not called) and fresh then
         -- The call never ran: the mail leaves the walk it joined for it.
@@ -3435,15 +3587,7 @@ local function collectCommit(self, prepared)
             { invoicePass = swept, invoiceRowsBefore = sweptBefore })
     end
 
-    collectPending = {
-        entry = entry,
-        call = call,
-        token = token,
-        family = live.family,
-        identity = live.identity,
-        familyBefore = familyBefore,
-        classBefore = classBefore,
-    }
+    collectPending = pending
     collectState = "taking"
     return collectResult(entry, nil, {
         outcome = "requested",
@@ -3509,8 +3653,10 @@ function BBB:MailCollectState()
         state = collectState,
         armedRows = #collectArmed,
         batch = collectBatch,
-        -- A take this lane issued that the client has not answered yet.
+        -- A take this lane issued that the client has not answered yet, and whether the
+        -- game's take-money dialog holds it: the player is answering the game.
         inFlight = collectPending ~= nil,
+        held = collectTakeHeld(),
         -- The client's own predicate, which paces the next press as well.
         commandPending = commandPending() == true,
         takes = collectTakes,

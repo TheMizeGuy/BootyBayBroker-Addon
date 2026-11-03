@@ -1536,6 +1536,9 @@ local FRAME_EVENTS = {
     -- call rather than to a diff.
     AUCTION_ITEM_LIST_UPDATE = "OnAHCancelListUpdate",
     AUCTION_CANCELED = "OnAHCancelAuctionCanceled",
+    -- Held only while a cancel's listing has left and its fee has not yet shown in the
+    -- purse (onCancelOwnedRefreshed). Ours, never AceEvent's: Gold.lua holds that slot.
+    PLAYER_MONEY = "OnAHCancelPurseMoved",
 }
 
 -- What the write half registers, and when. `AUCTION_CANCELED` stands for the session:
@@ -1878,14 +1881,60 @@ end
 
 -- ── The cost the player is about to pay ─────────────────────────────────────
 
+-- The legacy house's fee for cancelling a listing with this bid: Blizzard's Classic
+-- auction UI shows `floor(bid * AUCTION_CANCEL_COST / 100)` before its own cancel, and
+-- the server takes it from the seller. That rate is a plain global any addon can
+-- overwrite, and one read under 1 would price the fee, and the most the press may pay,
+-- at nothing: only a whole number from 1 to 100 is the client's, anything else is the 5%
+-- every legacy client ships.
+local function legacyCancelFee(bid)
+    local client = _G.AUCTION_CANCEL_COST
+    local rate = type(client) == "number" and countOf(client) or nil
+    if rate == nil or rate < 1 or rate > 100 then rate = 5 end
+    return math.floor((copperOf(bid) * rate) / 100)
+end
+
+-- The bid a legacy cost is computed from. A live owned row carries its own; a surface's
+-- row model names the listing by its queue index, and resolves on the sweep's record of
+-- it (the tuple the press is proven against) before the owned read.
+local function legacyBidOf(row)
+    if type(row) ~= "table" then return 0 end
+    if row.bidCopper ~= nil then return copperOf(row.bidCopper) end
+    local index = countOf(row.index)
+    if index == nil then return 0 end
+    for _, entry in ipairs(scan and scan.resolved or {}) do
+        if entry.index == index and type(entry.fingerprint) == "table" then
+            return copperOf(entry.fingerprint.bidCopper)
+        end
+    end
+    for _, owned in ipairs(type(ownedSnapshot) == "table" and ownedSnapshot.rows or {}) do
+        if owned.index == index then return copperOf(owned.bidCopper) end
+    end
+    return 0
+end
+
 -- What cancelling this listing costs, as a kind plus a sentence: modern non-zero is the
 -- client's `GetCancelCost` (non-zero exactly when the auction has a bid), modern zero
--- says nothing, and legacy forfeits the deposit, which no owned row reads back, so the
--- sentence says so in words. Answers `{ kind = "cost"|"forfeit"|"none",
--- copper = number|nil, sentence }`.
+-- says nothing. Legacy always forfeits the deposit, which no owned row reads back, so
+-- the sentence says so in words; a bid adds the legacy fee as a figure, flagged
+-- `forfeit` because the deposit goes with it. Answers `{ kind = "cost"|"forfeit"|"none",
+-- copper = number|nil, forfeit = true|nil, sentence }`.
 function BBB:AHCancelCostNotice(row)
     local generation = generationOf(self)
     if generation == "legacy" then
+        local fee = legacyCancelFee(legacyBidOf(row))
+        if fee > 0 then
+            local money = callable(BBB.FormatMoneyIcons) and BBB:FormatMoneyIcons(fee)
+                or tostring(fee)
+            return {
+                kind = "cost",
+                copper = fee,
+                forfeit = true,
+                sentence = BBB.FormatLabel("AH_CANCEL_COST_WITH_BID_FORFEIT",
+                    "cancelling costs %s and forfeits the deposit: this auction has a bid",
+                    money),
+            }
+        end
         return {
             kind = "forfeit",
             sentence = BBB.LocaleLabel("AH_CANCEL_COST_FORFEIT",
@@ -2093,9 +2142,8 @@ local IDENTITY_REASONS = {
     { cell = "link", reason = "item_changed" },
     { cell = "count", reason = "qty_changed", field = "qty", kind = "count" },
     { cell = "buyoutCopper", reason = "price_changed", field = "totalPrice", kind = "money" },
-    -- A bid landing is named as a bid, with what it was and is: on the modern house it
-    -- is what cancelling now costs, and on either house it is a figure the player
-    -- never saw on the row.
+    -- A bid landing is named as a bid, with what it was and is: on either house it
+    -- changes what cancelling costs, and it is a figure the player never saw on the row.
     { cell = "bidCopper", reason = "bid_changed", field = "bid", kind = "money" },
     -- Time left ticking into a shorter band is the listing's own clock, named as such
     -- rather than as a listing the game cannot name.
@@ -2425,6 +2473,15 @@ local function commit(prepared)
     if prepared.generation == "legacy" then
         local fn = _G.CancelAuction
         if not callable(fn) then return commitRefusal(prepared, "adapter_unsupported") end
+        -- The fee from the bid this click read and proved (the fingerprint), onto the
+        -- open attempt before the call so the ledger books what the server took. An
+        -- unbid listing costs only its deposit, which no read answers, so no fee is sent.
+        local fee = legacyCancelFee(type(prepared.fingerprint) == "table"
+            and prepared.fingerprint.bidCopper or 0)
+        local cost = fee > 0 and fee or nil
+        if type(attempt) == "table" and not attempt.done and attempt.taskUid == prepared.taskUid then
+            attempt.cancelCostCopper = cost
+        end
         local token = ActionKit.armCall(BBB, prepared.taskUid, "CancelAuction")
         -- EXACTLY ONE ARGUMENT, inside a pcall. The page 404'd, so the arity is a
         -- hypothesis: a raise is caught here and reported rather than reaching
@@ -2448,7 +2505,8 @@ local function commit(prepared)
         -- Called, and this generation says nothing either way — which is what a
         -- legacy cancel looks like whether it worked or not. The outcome belongs to
         -- the observation chain.
-        return commitResult(prepared, nil, { call = "CancelAuction", outcome = "unknown" })
+        return commitResult(prepared, nil, { call = "CancelAuction", outcome = "unknown",
+            cancelCostCopper = cost })
     end
 
     local ns = modernHouse()
@@ -2606,13 +2664,35 @@ local function listingGone(row)
     return now < (tonumber(row.matchesBefore) or 1)
 end
 
+-- Has the purse yet to show the fee this attempt costs? Nothing orders the server's money
+-- update against the owner list's, and the deposit refund is read off the purse: on a
+-- purse unmoved since the click the fee added back would read as a refund.
+local function feeUnseen(row)
+    if (tonumber(row.cancelCostCopper) or 0) <= 0 or row.moneyBefore == nil then return false end
+    return purse() == row.moneyBefore
+end
+
+-- The purse's event on the lane's own frame, held only while a window waits on feeUnseen.
+local MONEY_EVENT = "PLAYER_MONEY"
+local function watchMoney(self, on)
+    local frame = on and buildEventFrame(self) or eventFrame
+    if not frame then return end
+    if on and not writeEventsArmed[MONEY_EVENT] and callable(frame.RegisterEvent) then
+        writeEventsArmed[MONEY_EVENT] =
+            pcall(frame.RegisterEvent, frame, MONEY_EVENT) and true or false
+    elseif not on and writeEventsArmed[MONEY_EVENT] and callable(frame.UnregisterEvent) then
+        pcall(frame.UnregisterEvent, frame, MONEY_EVENT)
+        writeEventsArmed[MONEY_EVENT] = nil
+    end
+end
+
 -- The deposit the server handed back, inferred from the purse across the window (no
 -- client publishes it): the cancel cost is added back so a fee never books as a negative
--- refund, the result is clamped at zero, and where either reading is missing the field
--- is omitted rather than sent as zero.
+-- refund, the result is clamped at zero, and where either reading is missing, or the
+-- purse never showed the fee, the field is omitted rather than sent as zero.
 local function refundedDeposit(row)
     local after = purse()
-    if row.moneyBefore == nil or after == nil then return nil end
+    if row.moneyBefore == nil or after == nil or feeUnseen(row) then return nil end
     local delta = after - row.moneyBefore + (row.cancelCostCopper or 0)
     if delta <= 0 then return 0 end
     return delta
@@ -2671,9 +2751,8 @@ settleAttempt = function(self)
                 qty = row.count,
                 unitCopper = row.unitCopper,
                 totalCopper = row.totalCopper,
-                -- Omitted on legacy by construction: there is no reader for it
-                -- there, and section 5.3 says so rather than sending a fabricated
-                -- zero.
+                -- Absent on a legacy cancel of an unbid listing, whose only cost is
+                -- the deposit no read answers: no fabricated zero.
                 cancelCostCopper = row.cancelCostCopper,
                 refundedDepositCopper = refunded,
             })
@@ -2702,6 +2781,7 @@ settleAttempt = function(self)
     }
     attempt = nil
     disarmListWatch()
+    watchMoney(self, false)
     return outcome
 end
 
@@ -2747,8 +2827,22 @@ onCancelOwnedRefreshed = function(self)
     attempt.observedList = true
     if listingGone(attempt) then
         attempt.gone = true
+        -- The listing left before the purse showed its fee: the window waits for the purse
+        -- (OnAHCancelPurseMoved) or its own deadline, never books on the unmoved reading.
+        if feeUnseen(attempt) then
+            watchMoney(self, true)
+            return
+        end
         settleAttempt(self)
     end
+end
+
+--- The purse moving. It settles only a window whose listing has already left and whose
+--- fee the purse now shows; on its own a purse moving is no cancel.
+function BBB:OnAHCancelPurseMoved(_event)
+    if not attempt or attempt.done or not attempt.gone then return end
+    if feeUnseen(attempt) then return end
+    settleAttempt(self)
 end
 
 armCancelWriteEvents = function(self)
@@ -2845,12 +2939,12 @@ function BBB:AHCancelConfirm(taskUid, opts)
         return false, reason, refusal
     end
 
-    -- Check 4c. The cost the pane SHOWED is the most this click may pay. On the modern
-    -- house a bid landing between the paint and the click raises the cancel cost, and
-    -- paying the new figure would spend money the player never saw, so the click stops
-    -- with the diff and the repaint shows the new cost. A caller that passes no shown
-    -- figure is held to zero, so a non-zero cost is never paid unshown.
-    if prepared.generation == "modern" then
+    -- Check 4c. The cost the pane SHOWED is the most this click may pay, on both houses:
+    -- a bid makes a cancel cost money on either, and paying a figure the player never
+    -- saw is spending their gold unshown. On the modern house a bid landing between the
+    -- paint and the click raises the cost, so the click stops with the diff and the
+    -- repaint shows the new cost. A caller that passes no shown figure is held to zero.
+    do
         local notice = prepared.costNotice
         local charged = (type(notice) == "table" and notice.kind == "cost"
             and countOf(notice.copper)) or 0

@@ -865,7 +865,8 @@ end
 -- `{ g, s, b, f, m }` (close gold, sold, bought, fees, and `m` where that gold is the
 -- purse alone) ending at `r.lastHour` / `r.lastDay`; `r.alone` says the same of
 -- `r.gold`, and its presence that every cell's `m` was stated; `r.rows` are ledger rows
--- newest first. nil when the buckets alone overfill the cap.
+-- newest first. The closing `v` says the balance is a vouched read (`teardownZero`).
+-- nil when the buckets alone overfill the cap.
 local function packRollupFields(r)
     local fields = {
         ROLLUP_VERSION, r.gv or "", enc(r.at or 0), r.gold and enc(r.gold) or "",
@@ -877,7 +878,7 @@ local function packRollupFields(r)
     local head = table.concat(fields, "|")
     local tail = "|" .. textField(r.name) .. "|" .. textField(r.realm)
         .. "|" .. (LEDGER_CODE[r.ledger] or "")
-        .. (r.alone == true and "|u" or r.alone == false and "|w" or "")
+        .. "|" .. (r.alone == true and "u" or r.alone == false and "w" or "") .. "|v"
     -- THE ROWS FILL WHAT IS LEFT, newest first, and say when they stopped short: the
     -- buckets above are complete by construction, the rows are the part of a busy
     -- character's month the cap can cut, and a reader summing them has to know.
@@ -1019,6 +1020,7 @@ local function parseRollup(packed)
         name = f[13] ~= "" and f[13] or nil, realm = f[14] ~= "" and f[14] or nil,
         -- Absent on a summary packed before the field existed: that one recorded.
         ledger = CODE_LEDGER[f[15] or ""],
+        vouched = f[17] == "v",
     }
     -- Absent on a summary packed before the field existed: its cells state no basis.
     if f[16] == "u" then out.alone = true elseif f[16] == "w" then out.alone = false end
@@ -1106,6 +1108,34 @@ end
 -- Defined with the gold below.
 local characterGold
 
+-- The newest bucket holding a balance other than `closing`, or nil.
+local function newestOtherReading(cells, closing)
+    local newest = nil
+    for index, cell in pairs(cells) do
+        if cell.g ~= nil and index ~= closing and (newest == nil or index > newest) then
+            newest = index
+        end
+    end
+    return newest
+end
+
+-- Whether an alt's summary closes on a 0 GetMoney answered as the world was torn down.
+-- A summary not marked vouched took the live read as it was packed, into its balance and
+-- its closing hour and day. Its roster row refutes that 0 where it holds a positive
+-- balance read no earlier than every other reading the summary holds.
+local function teardownZero(c)
+    local parsed, entry = c.rollup, c.roster
+    if parsed == nil or parsed.vouched or parsed.gold ~= 0 then return false end
+    if parsed.at == nil or parsed.goldAt ~= parsed.at then return false end
+    if type(entry) ~= "table" or (copperOf(entry.gold) or 0) <= 0 then return false end
+    local rosterAt = stampOf(entry.goldAt) or stampOf(entry.capturedAt)
+    if rosterAt == nil then return false end
+    local hour = newestOtherReading(parsed.hours, parsed.lastHour)
+    local day = newestOtherReading(parsed.days, parsed.lastDay)
+    return (hour == nil or math.floor(rosterAt / HOUR) >= hour)
+        and (day == nil or localDay(rosterAt) >= day)
+end
+
 -- Every character this computer knows in the running economy (same game version and
 -- region token, `economyOf`): gold never moves between economies. A client that cannot
 -- name its own character reads no other.
@@ -1170,6 +1200,7 @@ local function collectCharacters()
     -- show the characters that carry the account before the ones that do not, ordered
     -- by the balance they show (the newer of the summary and the roster row).
     for _, c in ipairs(list) do
+        c.teardownZero = teardownZero(c)
         local ok, gold = pcall(characterGold, c)
         c.shown = ok and gold or nil
         c.worth = type(c.shown) == "number" and c.shown or 0
@@ -1210,8 +1241,10 @@ local function characterCells(c, scale)
     if parsed ~= nil then
         if parsed.alone ~= nil then alone = {} end
         local source = scale == "hour" and parsed.hours or parsed.days
+        -- A teardown's 0 was written into the closing hour and day too.
+        local closing = c.teardownZero and parsed[scale == "hour" and "lastHour" or "lastDay"]
         for index, cell in pairs(source) do
-            if cell.g ~= nil then
+            if cell.g ~= nil and index ~= closing then
                 out[index] = cell.g
                 if alone then alone[index] = cell.m == true end
             end
@@ -1248,7 +1281,7 @@ characterGold = function(c)
         if gold ~= nil then return gold, mail, serverNow(), mail == nil end
     end
     local gold, mail, at, alone = nil, nil, nil, nil
-    if c.rollup ~= nil and c.rollup.gold ~= nil then
+    if c.rollup ~= nil and c.rollup.gold ~= nil and not c.teardownZero then
         gold, mail, at = c.rollup.gold, c.rollup.mail, c.rollup.goldAt or c.rollup.at
         alone = c.rollup.alone
     end

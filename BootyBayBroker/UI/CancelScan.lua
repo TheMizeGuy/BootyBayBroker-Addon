@@ -141,8 +141,8 @@ function TEXT.scanningTitle()
     return label("AUC_CANCEL_BAR_SCANNING", "Scanning")
 end
 
--- What cancelling costs, as a labelled figure: the modern house's fee in money, the
--- legacy house's in words (the deposit paid is not readable back from an owned row).
+-- What cancelling costs, as a labelled figure: a bid's fee in money, the legacy house's
+-- deposit in words (the deposit paid is not readable back from an owned row).
 function TEXT.costLabel()
     return label("AUC_CANCEL_COST_LABEL", "Cancel fee")
 end
@@ -153,6 +153,11 @@ end
 
 function TEXT.costDeposit()
     return label("AUC_CANCEL_COST_DEPOSIT", "your deposit")
+end
+
+-- A legacy listing with a bid: the fee's figure, and the deposit goes with it.
+function TEXT.costBidDeposit()
+    return label("AUC_CANCEL_COST_BID_DEPOSIT", "plus your deposit: this auction has a bid")
 end
 
 -- The bar's fragment while the player's own listings are read, spliced after its title
@@ -2038,9 +2043,9 @@ local function paintDetail(view, model, notice, gone)
     local room = width ~= nil and (width - 2 * (tonumber(UI.LIST_LEFT_GUTTER) or 8)) or 0
     local ageDown = room > 0 and ageWidth > 0 and (prices + md + ageWidth) > room
 
-    -- What cancelling COSTS, in the client's own terms: a bid-backed fee on a modern
-    -- house (a figure), the deposit on a legacy one (words: the deposit paid is not
-    -- readable back), nothing where the client will not say.
+    -- What cancelling COSTS, in the client's own terms: a bid-backed fee (a figure), the
+    -- deposit on a legacy house (words: the deposit paid is not readable back), both
+    -- for a legacy listing with a bid, nothing where the client will not say.
     local kind = type(notice) == "table" and notice.kind or "none"
     if kind ~= "cost" and kind ~= "forfeit" then
         clearCost(detail)
@@ -2058,7 +2063,10 @@ local function paintDetail(view, model, notice, gone)
         clearMoney(detail.cost)
         call(detail.cost, "Hide")
     end
-    local note = hasFigure and TEXT.costBid or TEXT.costDeposit
+    local note = TEXT.costDeposit
+    if hasFigure then
+        note = notice.forfeit == true and TEXT.costBidDeposit or TEXT.costBid
+    end
     setResolver(detail.costNote, note)
     call(detail.costNote, "Show")
     -- On the legacy house the words ARE the cost ("your deposit"), so they take a
@@ -2759,7 +2767,8 @@ end
 -- OUR OWN FRAME, never the AceEvent registry (a bare AUCTION_HOUSE_CLOSED there would take
 -- the event from the fan-out the scanner's close rides), each registration its own
 -- pcall. The search-result events because the sweep resolves on them, AUCTION_CANCELED
--- because the observation window closes on it; every one repaints on the NEXT frame. Two
+-- and PLAYER_MONEY because the observation window closes on them (a cancel's fee can show
+-- in the purse after its listing has left); every one repaints on the NEXT frame. Two
 -- sets, as UI/Auctioning.lua: the visit's edges from load, the rest only while a visit is
 -- open and a mount exists.
 local LIFECYCLE_EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED",
@@ -2768,7 +2777,7 @@ local DATA_EVENTS = {
     "AUCTION_OWNED_LIST_UPDATE", "OWNED_AUCTIONS_UPDATED",
     "GET_ITEM_INFO_RECEIVED",
     "AUCTION_ITEM_LIST_UPDATE", "ITEM_SEARCH_RESULTS_UPDATED",
-    "COMMODITY_SEARCH_RESULTS_UPDATED", "AUCTION_CANCELED",
+    "COMMODITY_SEARCH_RESULTS_UPDATED", "AUCTION_CANCELED", "PLAYER_MONEY",
 }
 
 local listener = nil

@@ -198,6 +198,12 @@ local STOP_TEXT = {
         if name == nil or tonumber(diff.was) == nil or tonumber(diff.now) == nil then
             return nil
         end
+        -- Where the craft draws on the banks, the count already holds their stock.
+        if diff.banks then
+            return BBB.FormatLabel("CRAFT_BLOCKED_MATERIAL_SHORT_BANKS",
+                "you have %d %s in your bags and banks; this craft needs %d.",
+                tonumber(diff.now), name, tonumber(diff.was))
+        end
         return BBB.FormatLabel("CRAFT_BLOCKED_MATERIAL_SHORT",
             "you carry %d %s; this craft needs %d.", tonumber(diff.now), name,
             tonumber(diff.was))
@@ -596,6 +602,45 @@ local function readableNumber(value)
     local n = tonumber(value)
     if n == nil or n ~= n then return nil end
     return n
+end
+
+-- Whether this client's craft call also takes materials from the bank, the reagent bank
+-- and the warband bank, as Blizzard's own `ItemUtil.GetCraftingReagentCount` counts them
+-- for its Create button: the modern call always where the client publishes no
+-- `ReagentsFromBankAllowed`, and only while it answers true where it does. The legacy
+-- calls craft from the bags alone.
+local function craftsFromBanks(writeFamily)
+    if writeFamily ~= "modern" then return false end
+    local allowed = rawget(_G, "ReagentsFromBankAllowed")
+    if callable(allowed) then return clientRead(allowed) == true end
+    return true
+end
+
+-- What the client counts toward a craft for a plain `i:<id>` key, bags and banks alike,
+-- or nil where it does not answer. A suffixed key names one variant, which no count reads.
+local function bankedCount(itemKey)
+    local id = tonumber(itemKey:match("^i:(%d+)$"))
+    if id == nil then return nil end
+    local ns = rawget(_G, "C_Item")
+    local count = type(ns) == "table" and ns.GetItemCount or rawget(_G, "GetItemCount")
+    return readableNumber(clientRead(count, id, true, false, true, true))
+end
+
+--- How many of `itemKey` a craft on this client can draw on, given `carried`, the count
+--- the bags hold: condition 9's count, and the one the crafting rows' readiness reads so
+--- a row and its press agree. Where the craft call draws on the banks, a plain key takes
+--- the client's own count when it is larger; elsewhere, and for a suffixed key or an
+--- unanswered count, the bags'. The second answer is true when the client's count of
+--- the banks was read, so their stock is already in the first.
+function BBB:CraftMaterialCount(itemKey, carried)
+    local have = tonumber(carried) or 0
+    if type(itemKey) ~= "string" or not craftsFromBanks(self:CraftWriteFamily()) then
+        return have, false
+    end
+    local counted = bankedCount(itemKey)
+    if counted == nil then return have, false end
+    if counted > have then return counted, true end
+    return have, true
 end
 
 -- How long a batch's casts past its first may take, in seconds: each cast's readable cast
@@ -1225,18 +1270,23 @@ local function revalidate(self, request)
             { condition = 14, field = "casts", now = casts })
     end
 
-    -- 9. Carried reagents >= q x casts, from the ONE snapshot this click shares,
-    --    matched on the FULL item key including the variant suffix.
+    -- 9. Reagents >= q x casts, from the ONE snapshot this click shares, matched on the
+    --    FULL item key including the variant suffix; where the craft call draws on the
+    --    banks too, a plain key the bags fall short on takes the client's own count
+    --    (`BBB:CraftMaterialCount`, which the crafting rows count with).
     local shot = self:CraftContainerSnapshot()
     local reagents = inputs.reagents
     for i = 1, #reagents do
         local entry = reagents[i]
         if type(entry) == "table" and type(entry.k) == "string" then
             local need = (positiveInt(entry.q) or 0) * casts
-            local have = carriedFor(shot, entry.k)
+            local have, banks = carriedFor(shot, entry.k), false
             if entry.o ~= true and have < need then
-                return stop("insufficient_materials",
-                    { condition = 9, field = entry.k, was = need, now = have })
+                have, banks = self:CraftMaterialCount(entry.k, have)
+            end
+            if entry.o ~= true and have < need then
+                return stop("insufficient_materials", { condition = 9, field = entry.k,
+                    was = need, now = have, banks = banks == true or nil })
             end
         end
     end

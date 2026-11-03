@@ -803,8 +803,9 @@ local function authoritative(self)
     return first.key == last.key
 end
 
--- The indexes one legacy read covered without a row are headers (or unreadable); each is
--- asked whether it is expanded, the one narrowing the filter reads cannot see.
+-- The indexes one legacy read covered without a row are headers, MoP's nested
+-- subheaders (or unreadable); each is asked whether it is expanded, the one narrowing
+-- the filter reads cannot see. MoP collapses a subheader as it does a header.
 local function noteCollapsed(first, covered, rows)
     local produced = {}
     for index = 1, #rows do
@@ -817,8 +818,8 @@ local function noteCollapsed(first, covered, rows)
             local ok, name, kind, _, expanded = BBB.ClientCallAll(_G.GetTradeSkillInfo, index)
             if not ok or type(name) ~= "string" then
                 live.viewUnknown = true
-            elseif kind == "header" and (expanded == false or expanded == nil
-                or expanded == 0) then
+            elseif (kind == "header" or kind == "subheader") and (expanded == false
+                or expanded == nil or expanded == 0) then
                 live.collapsed = true
             end
         end
