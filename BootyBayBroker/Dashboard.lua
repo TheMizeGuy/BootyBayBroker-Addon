@@ -2006,7 +2006,9 @@ local function oldestQuote(quotes)
                 sources[kind] = true
                 nSources = nSources + 1
             end
-            local at = tonumber(quote.asOf)
+            -- An undated delivery by its fetch (Bridge.lua QuoteFigureStamp), the latest
+            -- its rows can be from.
+            local at = answer("QuoteFigureStamp", quote)
             if at ~= nil then
                 if not stamps[at] then
                     stamps[at] = true
@@ -2112,10 +2114,12 @@ local function itemsBlock(chars)
     local total, unpriced, counted = valueOf(counts)
     if type(total) ~= "number" then
         block.state = "closed"
-        -- A realm with no price source at all (plain Classic Era, Hardcore) is a
-        -- different sentence from a window that is shut right now: a scan there
-        -- opens nothing.
-        if answer("HasPricePool") == false then block.pool = false end
+        -- A realm with no price source at all (Classic Era in China) is a different
+        -- sentence from a window that is shut right now: a scan there opens nothing. The
+        -- own-sweep markets (LocalSweepOnlyMarket) have no pool, but a scan prices them.
+        if answer("HasPricePool") == false and answer("LocalSweepOnlyMarket") ~= true then
+            block.pool = false
+        end
         return block
     end
     block.state = "ok"
@@ -2288,16 +2292,17 @@ end
 local function statusBlock()
     local block = { scanner = type(BBB.GetLastScanAt) == "function" }
     if block.scanner then
-        -- A Classic client whose realm has no market at all (plain Era, a Hardcore
-        -- ruleset): no scan lane, and no price source either. Read off the upload matrix,
-        -- not the price surface, since every surface's model asks this.
-        block.noMarket = answer("IsScanUploadSupported") == false
+        -- A Classic client whose realm has no market at all: no sweep can run, for the
+        -- upload or for the player's own prices (HasSweepLane), so no price source
+        -- either. Read off the lane matrix, not the price surface, since every
+        -- surface's model asks this.
+        block.noMarket = answer("HasSweepLane") == false
         local at = answer("GetLastScanAt")
         if type(at) == "number" then block.lastScanAt = at end
-        -- Whether a sweep can run here (Bridge.lua ScanSweepAllowed: plain Era and a shut
-        -- scan lane run none): "Your own scan: never" and the first step's promise that
-        -- the house is scanned when it opens hold only then, as /bbb status and the
-        -- auction panel gate them. A scan that did run keeps its age.
+        -- Whether a sweep can run here (Bridge.lua ScanSweepAllowed: a market with no
+        -- lane and a shut one run none): "Your own scan: never" and the first step's
+        -- promise that the house is scanned when it opens hold only then, as /bbb status
+        -- and the auction panel gate them. A scan that did run keeps its age.
         block.sweeps = answer("ScanSweepAllowed") == true
         if block.lastScanAt == nil and not block.sweeps then block.scanner = false end
         -- The automatic sweep's switch, read as Core's status line reads it: the first

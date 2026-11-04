@@ -375,6 +375,23 @@ local function addPeerMetadataLine(tooltip, peerAt, peerFrom, now)
     if type(text) == "string" then addAgeRow(tooltip, text) end
 end
 
+-- A finite delivery's age and whether it is only the FETCH's: `observedAt` (when the
+-- market was read) where it validates, else `downloadTime` (when the chunk arrived,
+-- which says nothing about how old its rows are); nil when neither is stateable. In that
+-- order, so a valid observation instant notes only its own rungs.
+local function deliveredAge(observedAt, downloadTime, now)
+    local observed = priceAge(observedAt, now)
+    if observed then return observed, false end
+    local fetched = priceAge(downloadTime, now)
+    if fetched then return fetched, true end
+    return nil
+end
+
+local function deliveredAgeText(age, fetched)
+    if fetched then return BBB.FormatLabel("TOOLTIP_DELIVERY_FETCHED_AGED", "delivered %s", age) end
+    return BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age)
+end
+
 -- The delivered market value's own age, when the leading figure came from the player's
 -- sweep: the two figures have different sources and ages. In the delivered forms' words,
 -- static (the tooltip's one ticker belongs to the leading row); unstateable draws nothing.
@@ -386,9 +403,9 @@ local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedA
     else
         local now = BBB:ServerNow()
         if type(now) ~= "number" then return end
-        local stamp = priceAge(observedAt, now) or priceAge(downloadTime, now)
+        local stamp, fetched = deliveredAge(observedAt, downloadTime, now)
         if not stamp then return end
-        age = BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", stamp)
+        age = deliveredAgeText(stamp, fetched)
     end
     if type(age) ~= "string" then return end
     addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_MARKET_AGED", "market value · %s", age))
@@ -405,10 +422,10 @@ end
 
 -- The age row for the LEADING figure, said on every draw: a figure with no stamp is read
 -- as fresh. ONE row at most: the age alone at or past WINDOW_SOON_SECONDS, the countdown
--- inside it, and nothing where no age is stateable. The stamp is `observedAt` (when the
--- market was observed) where it validates, else `downloadTime` (when the desktop fetched
--- it). `observedAt` is a payload-level max, so for one item it can understate the age;
--- the lanes sweep a realm uniformly, and the verb stays "updated", never "priced".
+-- inside it, and nothing where no age is stateable. The stamp is `deliveredAge`'s, and a
+-- fetch-only stamp is worded as the delivery's arrival. `observedAt` is a payload-level
+-- max, so for one item it can understate the age; the lanes sweep a realm uniformly, and
+-- the verb stays "updated", never "priced".
 local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observedAt,
     fromScan, scanAt, scanEndsAt, itemObservedAt, deliveredContinuous, scanContinuous,
     fromPeer, peerAt, peerFrom, peerEndsAt)
@@ -427,8 +444,7 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
     -- Unreachable from a draw (a non-scan leading figure implies an open window), but
     -- everything below does arithmetic on this stamp.
     if type(expiresAt) ~= "number" then return end
-    -- Two validations in preference order, each refused on its own terms.
-    local age = priceAge(observedAt, now) or priceAge(downloadTime, now)
+    local age, fetched = deliveredAge(observedAt, downloadTime, now)
     local remaining = expiresAt - now
     -- THE COUNTDOWN IS ABOUT THE SURFACE, NOT ONE SOURCE: where the player's sweep (open
     -- past the close, continuous on WoW Forever) or a guildmate's scan outlives the
@@ -446,7 +462,7 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
             noteWordsChange(math.floor(expiresAt - WINDOW_SOON_SECONDS) + 1)
         end
         if not age then return end
-        addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age))
+        addAgeRow(tooltip, deliveredAgeText(age, fetched))
         return
     end
     -- The phrasing comes from the subsystem that owns it, and this is also the guard for a
@@ -455,7 +471,10 @@ local function addMetadataLine(tooltip, itemId, expiresAt, downloadTime, observe
     local left = BBB:PriceWindowText()
     if not left then return end
     local text
-    if age then
+    if age and fetched then
+        text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON_FETCHED_AGED",
+            "prices end in %s · delivered %s", left, age)
+    elseif age then
         text = BBB.FormatLabel("TOOLTIP_WINDOW_SOON_AGED", "prices end in %s · updated %s",
             left, age)
     else
@@ -475,8 +494,9 @@ local windowSeen = false
 -- The once-per-session sentence for a player whose tooltips went quiet, only where they
 -- were seeing prices. Two sentences: a Classic window is EARNED by scanning, so naming
 -- that action helps; a Retail window is delivered hourly to a client with no scanner.
--- The discriminator is `StartScan` (a scanner at all) and IsScanUploadSupported (a lane
--- to upload on); consent is not a term, since it can flip mid-session.
+-- The discriminator is `StartScan` (a scanner at all) and a sweep that renews the prices:
+-- IsScanUploadSupported (a lane to upload on), or LocalSweepOnlyMarket (the own sweep is
+-- the only source); consent is not a term, since it can flip mid-session.
 local function noteWindowClosed()
     if not windowSeen then return end
     if not BBB.Print then return end
@@ -486,7 +506,9 @@ local function noteWindowClosed()
     -- Consumed here, past the guards: spent on a hover that said nothing, the explanation
     -- would be owed for the rest of the session.
     windowSeen = false
-    local renewable = BBB.StartScan and BBB:IsScanUploadSupported()
+    local okLocal, sweepsLocally = pcall(BBB.LocalSweepOnlyMarket, BBB)
+    local renewable = BBB.StartScan
+        and (BBB:IsScanUploadSupported() or (okLocal and sweepsLocally == true))
     -- Spelled as the player spells it (the display name, as /bbb status does), with no
     -- faction suffix: one faction is live per session. Below the consumed latch, which is
     -- safe only because GetDisplayRealmName is total; anything added here must not raise.

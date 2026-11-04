@@ -119,10 +119,19 @@ end
 -- ── The standalone store: the player's own prices, never an upload ─────────
 --
 -- `db.global.localScanPrices`: what StoreExport writes instead of the upload export on an
--- install without the desktop app. The helper's reader (savedvars.rs parse_global_cursor)
--- skips this key. A summary, never rows; at most LOCAL_SCAN_KEEP markets; cleared by a
+-- install without the desktop app, and on a market with no scan lane
+-- (LocalSweepOnlyMarket). The helper's reader (savedvars.rs parse_global_cursor) skips
+-- this key. A summary, never rows; at most LOCAL_SCAN_KEEP markets; cleared by a
 -- revocation, and kept when a helper connects until a newer sweep supersedes it.
 local LOCAL_SCAN_STORE = "localScanPrices"
+
+-- Whether a sweep of `region` (nil: this client's) goes to that store, decided at each
+-- write and adoption: the line between an uploadable reading and one the helper never
+-- sees.
+local function localStoreOnly(region)
+    if type(BBB.IsStandalone) == "function" and BBB:IsStandalone() then return true end
+    return type(BBB.LocalSweepOnlyMarket) == "function" and BBB:LocalSweepOnlyMarket(region)
+end
 
 -- One store of db.global by name, the exports when none is named. Raw so the caller's
 -- pcall contains a `db.global` that raises (see currentEnvelope).
@@ -603,8 +612,8 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
         BBB:Print(BBB.FormatLabel("SCANMSG_NO_CLOCK",
             "Scan finished: %s captured, but the game published no server time to stamp them with.",
             captured))
-    elseif BBB.IsStandalone and BBB:IsStandalone() then
-        -- A standalone install uploads nothing, so the sentence names no upload.
+    elseif localStoreOnly() then
+        -- A sweep kept only locally uploads nothing, so the sentence names no upload.
         BBB:Print(BBB.FormatLabel("SCANMSG_UNRESOLVED_IDENTITY_STANDALONE",
             "Scan finished: %s captured, but this character's realm or faction could not be resolved, so nothing was saved.",
             captured))
@@ -810,6 +819,45 @@ function BBB:GetLastScanRows()
     return exportRowCount(e)
 end
 
+-- The sentence a consented TBC, MoP or SoD sweep owes about the price window it can earn,
+-- and its kind, or nil: "short" when a legacy-house crawl that did not read the whole
+-- house holds fewer listings than the server's grant floor (SCAN_PARTIAL_GRANT_MIN_ROWS),
+-- "soon" otherwise (the server refuses a window to a sweep uploaded long after it ended).
+-- Never a number, a site or a source, never on Forever, standalone, Era or with prices
+-- off; nil under the floor for a whole house (labelled complete, or a walk whose raw
+-- listings reached the house's total, StoreExport's own rule), whose window is the
+-- website's call, and on the replicate lane, whose one request a longer visit cannot
+-- extend. `outcome` is the sweep just stored ({ rows, complete, seen, total }); without
+-- one, the stored sweep of this realm.
+function BBB:ScanWindowNote(outcome)
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
+    if BBB:GetGameVersion() == "forever" or not BBB:ScanCollectionAllowed() then return nil end
+    local rows, complete, seen, total
+    if type(outcome) == "table" then
+        rows, complete = tonumber(outcome.rows), outcome.complete == true
+        seen, total = tonumber(outcome.seen), tonumber(outcome.total)
+    else
+        local e = lastScanEnvelope(self)
+        if type(e) ~= "table" then return nil end
+        rows, complete = BBB:GetLastScanRows(), e.complete == true
+        seen, total = tonumber(e.seen), tonumber(e.listingsTotal)
+    end
+    if total ~= nil and total > 0 and seen ~= nil and seen >= total then complete = true end
+    local grantFloor = BBB.StoredBound(BBB.SCAN_PARTIAL_GRANT_MIN_ROWS, 500)
+    if rows and grantFloor > 0 and rows < grantFloor then
+        if complete then return nil end
+        local replicate = BBB.ReplicateLaneSupported
+        if type(replicate) == "function" then
+            local ok, lane = pcall(replicate, BBB)
+            if not ok or lane ~= false then return nil end
+        end
+        return BBB.LocaleLabel("SCANMSG_SCAN_SHORT", "A short scan may not bring in market"
+            .. " prices; stay at the auctioneer longer."), "short"
+    end
+    return BBB.LocaleLabel("SCANMSG_SYNC_SOON",
+        "Do it soon, or the scan may not bring in this realm's market prices."), "soon"
+end
+
 -- Write a protocol-shaped export keyed by data key; a re-scan replaces the prior export
 -- unless a fragment would replace a larger, still-fresh one. Returns stored, plus the
 -- refusal ("identity", "ruleset", "no-clock", "kept-better"). `stats.complete` is the
@@ -831,10 +879,8 @@ function BBB:StoreExport(rows, region, stats)
     -- only spend retention budget here.
     local faction = BBB:GetFactionKey()
     if faction ~= "Alliance" and faction ~= "Horde" then return false, "identity" end
-    -- A standalone install writes to the local store the helper never reads, decided at
-    -- the write: the line between an uploadable reading and one the helper never sees.
-    local standalone = BBB:IsStandalone()
-    local exports = self:GlobalTable(standalone and LOCAL_SCAN_STORE or "exports")
+    local localOnly = localStoreOnly(region)
+    local exports = self:GlobalTable(localOnly and LOCAL_SCAN_STORE or "exports")
     if not exports then return false, "identity" end
     local key = region .. "/" .. BBB:GetRealmKey()
     local now = BBB:ServerNow()
@@ -850,9 +896,9 @@ function BBB:StoreExport(rows, region, stats)
     if not packed and type(prior) == "table" and type(prior.auctionsPacked) == "table" then
         priorRows = 0
     end
-    -- A standalone incumbent carries only its stamped rowCount, read as a whole,
+    -- A local incumbent carries only its stamped rowCount, read as a whole,
     -- non-negative, finite number or 0.
-    if standalone then
+    if localOnly then
         local count = type(prior) == "table" and prior.rowCount or nil
         priorRows = (type(count) == "number" and count >= 0 and count < 2 ^ 53
             and count == math.floor(count)) and count or 0
@@ -900,9 +946,9 @@ function BBB:StoreExport(rows, region, stats)
         -- Past the window even a fragment beats a stale export.
         return false, "kept-better"
     end
-    -- The standalone write: only what the scan-fresh source and status surfaces read,
+    -- The local write: only what the scan-fresh source and status surfaces read,
     -- bounded to LOCAL_SCAN_KEEP markets, oldest out first, never the key just written.
-    if standalone then
+    if localOnly then
         local envelope = {
             region = region,
             realm = realm,
@@ -1089,6 +1135,7 @@ end
 
 -- This file's half of the shared seam.
 shared.LOCAL_SCAN_STORE = LOCAL_SCAN_STORE
+shared.localStoreOnly = localStoreOnly
 shared.scanMaxRows = scanMaxRows
 shared.scanPriceWindowMax = scanPriceWindowMax
 shared.clampTimeLeft = clampTimeLeft

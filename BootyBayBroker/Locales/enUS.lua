@@ -118,6 +118,13 @@ L["TOOLTIP_WINDOW_CLOSED_RENEWABLE"] = "Your in-game prices for %s have ended. S
 -- return only with the app's next delivery, which it makes only while it is running.
 -- It names no scan (this client cannot run one) and implies no purchase.
 L["TOOLTIP_WINDOW_CLOSED_DELIVERED"] = "Your in-game prices for %s have ended. They come back with the desktop app's next delivery while it is running."
+-- The age row when a delivered chunk carries no instant the market was read at (the
+-- server leaves it out when no clock dates its rows): %s is how long ago the desktop app
+-- FETCHED the chunk ("2 h ago", "just now"), which says when it arrived, never how old
+-- the figures are. "delivered", never "updated": a translation must not claim the
+-- market was read then. The countdown form's first %s is how long the window has left.
+L["TOOLTIP_DELIVERY_FETCHED_AGED"] = "delivered %s"
+L["TOOLTIP_WINDOW_SOON_FETCHED_AGED"] = "prices end in %s · delivered %s"
 
 -- The bag window's total (Bags.lua). %s is the money figure, rendered with texture
 -- escapes the addon builds, so keep the conversion and spell no currency of your own; or,
@@ -149,6 +156,11 @@ L["BAG_UNPRICED_SHORT"] = " · %d unpriced"
 -- count of 1. With no source open the line stays silent.
 L["BAG_NONE_PRICED_ONE"] = "no price for %d item"
 L["BAG_NONE_PRICED_MANY"] = "no prices for %d items"
+-- Appended to the line only when the OLDEST price behind the figure is more than a day old
+-- (WoW Forever's prices never expire). %s is that price's age ("5 d 2 h ago"). Keep the
+-- leading " · ", which joins it to the line; inside the backpack it stands on a line of
+-- its own and the " · " is dropped there.
+L["BAG_OLDEST_PRICE"] = " · oldest price %s"
 
 -- Auction-house tab (AuctionTab.lua, Classic legacy AH only). AH_TAB_LABEL is the
 -- tab caption itself and is sized to fit beside Blizzard's three, so keep any
@@ -360,6 +372,18 @@ L["SCANMSG_ITEM_MANY"] = "%s items"
 -- /reload, logout and quit. A whole sentence including its period; surfaces that want it
 -- inside a longer line join it with their own separator.
 L["SCANMSG_SYNC_HINT"] = "/reload or log out to sync."
+-- What a consented TBC, MoP or SoD sweep can earn (ScanStore.lua ScanWindowNote), one
+-- whole sentence after the save instruction on the chat capture line, the auction
+-- panel's Sync now hint and the dock's save hint: "it" is that /reload, logout or press.
+-- The server opens no price window for a sweep that reaches it long after it ended; the
+-- sentence names no number of hours, no website and no data source. "Market prices" is
+-- the delivered half: the line it follows may already say the scan's own prices are in
+-- use. The panel's hint cell holds it after its sentence in three rows.
+L["SCANMSG_SYNC_SOON"] = "Do it soon, or the scan may not bring in this realm's market prices."
+-- The same place's sentence for a consented TBC, MoP or SoD sweep that stopped before
+-- reading the whole house with fewer listings than the server's grant floor, and the
+-- end of the reward row while the stored sweep is such a one. No number.
+L["SCANMSG_SCAN_SHORT"] = "A short scan may not bring in market prices; stay at the auctioneer longer."
 
 -- What the sweep just captured, in chat, while the auction house is still open. The two
 -- arms are completeness only. The trailing "%s" is the sync sentence above, a conversion
@@ -719,6 +743,10 @@ L["CMD_STATUS_PRICES_NONE_DELIVERED"] = "in-game prices: none right now — the 
 -- opens, so the /reload is one of three ways, not the only one.
 L["CMD_STATUS_PRICES_NONE_DELIVERED_LIVE"] = "in-game prices: none right now; the desktop app"
     .. " delivers them, and they load when you open the auction house or /bbb, or on /reload"
+-- The delivered form for a realm the desktop app does not plan yet: its saved registry
+-- row was last seen too long ago (a returning player), and this login's fresh stamp
+-- reaches the app only at the next /reload or logout. Names no number of days.
+L["CMD_STATUS_PRICES_NONE_AFTER_RELOAD"] = "in-game prices: none yet; the desktop app delivers this realm's prices within the hour after your next /reload or logout"
 L["CMD_STATUS_PRICES_NONE_SHUT"] = "in-game prices: none right now"
 -- The realm key and the time left. The region is on the identity line above. On
 -- Classic the key carries the faction, because a window is per realm AND faction
@@ -739,6 +767,14 @@ L["CMD_STATUS_PRICES_CONTINUOUS_AGED"] = "in-game prices: %s, delivered, newest 
 -- figure is their own reading, not the market feed's. No next step: there is nothing to
 -- do.
 L["CMD_STATUS_PRICES_SCAN"] = "in-game prices: %s from your own scan for another %s"
+-- The price row on a market no delivery reaches but the player's own sweep prices
+-- (Constants.lua LocalSweepOnlyMarket: plain Classic Era, Hardcore Era), when no sweep is
+-- pricing it now. It replaces CMD_STATUS_PRICES_NO_LANE there, which would say the
+-- realm has no price at all. Names no data source and no website.
+L["CMD_STATUS_PRICES_OWN_SCANS"] = "in-game prices: from your own scans only on this realm — a scan here prices it at once"
+-- The same row on a WoW Forever client in a region with no WoW Forever delivery (KR,
+-- TW): it names the regions that are served, so the player learns why this one is not.
+L["CMD_STATUS_PRICES_OWN_SCANS_FOREVER_REGION"] = "in-game prices: from your own scans only — WoW Forever prices are delivered in the Americas and Europe"
 -- The four "why am I seeing nothing?" qualifiers, appended one at a time to a /bbb status
 -- row held to 150 characters, so keep them short. UNREADABLE stops at the cause; its
 -- subject matches CMD_CLOSED_SCANNER_UNREADABLE's below.
@@ -4747,7 +4783,7 @@ L["UI_DASH_START_HOVER_LATER"] = "Once the desktop app delivers prices, hover ov
     .. " see its price."
 -- The first step where no price can be shown: the auction house visit that counts the
 -- player's listings, then why no price follows: the addon's price switch is off (_OFF), or
--- the realm has no market prices at all, as on plain Classic Era (_NO_POOL). Four lines
+-- the realm has no market prices at all, as on Classic Era in China (_NO_POOL). Four lines
 -- at most.
 L["UI_DASH_START_VISIT_OFF"] = "Visit an auctioneer to count your auctions. Prices are switched"
     .. " off in the addon."

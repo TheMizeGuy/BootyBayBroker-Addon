@@ -863,20 +863,22 @@ local RULE_COLUMNS = {
         cell = "money", priority = 6 },
 }
 
--- The same columns where no price source can ever open on this realm (plain Classic
--- Era): a Value column that could never fill is not drawn.
+-- The same columns where no price source can ever open on this realm (Classic Era in
+-- China): a Value column that could never fill is not drawn.
 local RULE_COLUMNS_UNPRICED = {}
 for _, column in ipairs(RULE_COLUMNS) do
     if column.key ~= "value" then RULE_COLUMNS_UNPRICED[#RULE_COLUMNS_UNPRICED + 1] = column end
 end
 
--- Whether this realm has no price pool at all, asked only once the client names its
--- region (an unresolved identity is not a realm without prices).
+-- Whether this realm has no price source at all, asked only once the client names its
+-- region (an unresolved identity is not a realm without prices). An own-sweep market
+-- (LocalSweepOnlyMarket) has no pool, but the player's scan prices it.
 local function noPricePool(self)
     local region = ask(self, "GetUploadRegionKey")
     if region == nil or not callable(self.HasPricePool) then return false end
     local ok, pool = pcall(self.HasPricePool, self, region)
-    return ok and pool == false
+    if not (ok and pool == false) then return false end
+    return ask(self, "LocalSweepOnlyMarket", region) ~= true
 end
 
 -- The name a "this character only" rule's character goes by: its key's last segment

@@ -2149,9 +2149,10 @@ function BBB:StartScan(manual)
     -- The scan-permission seam: a standalone install sweeps too, so the policy rung is
     -- reached only by an install the helper has written to.
     if not region or not BBB:ScanSweepAllowed(region) then
-        -- The keys BBB:ScanStatusText renders, so the two cannot disagree.
+        -- The keys BBB:ScanStatusText renders, so the two cannot disagree. An own-sweep
+        -- market reaches the policy rungs: only the app's policy shuts its sweep.
         if isManual then
-            if not region or not BBB:IsScanUploadSupported(region) then
+            if not region or not BBB:HasSweepLane(region) then
                 self:Print(BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
                     "Auction scan sharing is not available for this game version or region") .. ".")
             elseif BBB:CollectionPolicyUnwritten() then

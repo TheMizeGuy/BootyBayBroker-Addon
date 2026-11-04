@@ -497,6 +497,12 @@ local function standalone()
     return grants(BBB.IsStandalone, false)
 end
 
+-- Is a sweep here kept rather than synced? Core.lua SyncHintText's rule: a standalone
+-- install, or a market whose sweeps stay on this computer (LocalSweepOnlyMarket).
+local function keptLocally()
+    return standalone() or grants(BBB.LocalSweepOnlyMarket, false)
+end
+
 -- A NEUTRAL auction house is a market no export key holds, so the scanner stands down
 -- there; the panel says so instead of offering a press. The scanner's own fail-safe
 -- reading: true only on a positive neutral reading, false for an absent or raising one.
@@ -688,11 +694,10 @@ end
 -- the command pointer and qualifier are this panel's. The caller reads the profile
 -- (a corrupt `scanner` section raises), and an unreadable preference renders no line.
 --
--- Where /bbb autoscan exists (IsScanUploadSupported) the panel draws a check box bound
--- to the command and this line stands down; elsewhere no sweep can run, so no switch
--- is named.
+-- Where /bbb autoscan exists (HasSweepLane) the panel draws a check box bound to the
+-- command and this line stands down; elsewhere no sweep can run, so no switch is named.
 local function autoscanIsAControl()
-    return grants(BBB.IsScanUploadSupported, false)
+    return grants(BBB.HasSweepLane, false)
 end
 
 local function autoscanLine()
@@ -744,13 +749,16 @@ end
 -- Whether the item tooltip's price line is showing and the command that flips it, or
 -- nil where this client has no such line. The band's reward sentence promises tooltip
 -- prices, and a player who switched the line off needs to see why they get none.
--- Gated on CanReceivePriceDelivery (the kill switch and a price pool for this game
--- version and region), the gate the command uses. No price state is consulted: the
--- value is a profile boolean.
+-- Gated as the command is (Core.lua priceLinesReachable): CanReceivePriceDelivery (the
+-- kill switch and a price pool for this game version and region), or the kill switch, a
+-- scanner and a market the player's own sweep prices (LocalSweepOnlyMarket). No price
+-- state is consulted: the value is a profile boolean.
 local function tooltipLine()
-    if not BBB.CanReceivePriceDelivery then return nil end
-    local ok, deliverable = pcall(BBB.CanReceivePriceDelivery, BBB)
-    if not ok or not deliverable then return nil end
+    if not (grants(BBB.CanReceivePriceDelivery, false)
+        or (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and type(BBB.StartScan) == "function"
+            and grants(BBB.LocalSweepOnlyMarket, false))) then
+        return nil
+    end
     local showing = tooltipPreference()
     if showing == nil then return nil end
     local line = showing and label("AH_TAB_TOOLTIP_ON", "Tooltip prices: on")
@@ -857,6 +865,18 @@ local function idleLine(p)
     return label("AH_TAB_IDLE_PRESS", "Press Scan now to read this auction house.")
 end
 
+-- What a consented TBC, MoP or SoD sweep can earn, in ScanStore.lua ScanWindowNote's
+-- words, appended to `text`: any note on the save hint, the short-scan one alone on the
+-- reward (`kind`).
+local function withWindowNote(text, kind)
+    local fn = BBB.ScanWindowNote
+    if type(fn) ~= "function" then return text end
+    local ok, note, noteKind = pcall(fn, BBB)
+    if not ok or type(note) ~= "string" then return text end
+    if kind ~= nil and noteKind ~= kind then return text end
+    return text .. " " .. note
+end
+
 -- The dim second line under the band; its two states never both hold.
 --   settled → the next action (Sync now), asked only when the record says the export
 --     was stored (outcomeCaptured). Panel-owned, not part of ScanOutcomeText.
@@ -865,20 +885,20 @@ end
 --     deadline named, so the panel's price sever holds.
 local function hintLine(state)
     if state == "settled" then
-        -- On an install running without the desktop app the press is Save now, and
-        -- nothing syncs: the reload keeps the sweep (`buildPanel` captions it).
-        if standalone() then
+        -- Where nothing of a sweep syncs (keptLocally) the press is Save now: the reload
+        -- keeps the sweep (`buildPanel` captions it).
+        if keptLocally() then
             return label("AH_TAB_SAVE_HINT", "Press Save now to write it to disk.")
         end
-        return label("AH_TAB_SYNC_HINT", "Press Sync now to write it to disk.")
+        return withWindowNote(label("AH_TAB_SYNC_HINT", "Press Sync now to write it to disk."))
     end
     -- Anything else — a sweep in flight above all — has no next action to name.
     if state ~= "idle" then return nil end
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
     -- Not beside a refusal (a shut lane cannot earn the window) nor at a neutral house.
     if scanLaneShut() or neutralHouse() then return nil end
-    return label("AH_TAB_SCAN_REWARD",
-        "A completed scan opens item-tooltip prices on this realm for a few hours.")
+    return withWindowNote(label("AH_TAB_SCAN_REWARD",
+        "A completed scan opens item-tooltip prices on this realm for a few hours."), "short")
 end
 
 -- The PANEL's regions, not the progress section's: the section is down whenever there
@@ -1346,8 +1366,9 @@ local SLOT_HEIGHT = PANEL_HEIGHT - 30
 local IDLE_MAX_LINES = 4
 -- THE BAND FOLLOWS THE BODY, one BAND_GAP under it (and the check box), measured; it
 -- moves only on the body's own cadence and never mid-sweep. BAND_FLOOR is the lowest
--- it may start: its tallest occupant still ends a rule inset above the footer rule of
--- the shortest slot.
+-- it may start: the idle row's four lines still end a rule inset above the footer rule
+-- of the shortest slot; the hint under it, one line shorter and anchored a line box
+-- and 4 px lower, ends on that rule there and clears it wherever the body is at its cap.
 local BAND_GAP = 12
 local BAND_HEIGHT = 30
 local BAND_FLOOR = SLOT_HEIGHT - FOOTER_RULE_Y - RULE_INSET - IDLE_MAX_LINES * LINE_BOX
@@ -1842,10 +1863,12 @@ local function buildPanel(af)
         end
         frame.idle = idle
 
-        -- Dimmed: a pointer to a next action, never the state itself.
+        -- Dimmed: a pointer to a next action, never the state itself. One row under the
+        -- idle line, so the band's other rows are its own: a window note appended to a
+        -- translated hint takes three of them.
         local hint = cell(frame, {
             font = "small", color = "text.low", layer = "ARTWORK",
-            justify = "LEFT", width = COLUMN_WIDTH, wrap = true,
+            justify = "LEFT", width = COLUMN_WIDTH, wrap = true, maxLines = IDLE_MAX_LINES - 1,
             point = { "TOPLEFT", progress, "TOPLEFT", 0, -(LINE_BOX + 4) },
         }, "GameFontDisableSmall")
         if hint then
@@ -1905,9 +1928,9 @@ local function buildPanel(af)
     end
     frame.scanButton = scan
 
-    -- SAVE, not sync, on a standalone install (the reload keeps the sweep); chosen
-    -- once for the session. The kit's secondary press.
-    local saving = standalone()
+    -- SAVE, not sync, where nothing of a sweep syncs (keptLocally: the reload keeps it);
+    -- chosen once for the session. The kit's secondary press.
+    local saving = keptLocally()
     local sync = bandPress(host, shell, PANEL_NAME .. "Sync", "secondary",
         saving and "AH_TAB_SAVE" or "AH_TAB_SYNC", saving and "Save now" or "Sync now")
     if sync then

@@ -330,6 +330,17 @@ local function waitMinutes(wait)
     return math.max(1, math.ceil(wait / 60))
 end
 
+-- What a consented MoP sweep can earn, in ScanStore.lua ScanWindowNote's words, or nil.
+-- On this replicate lane that is only ever the sync-soon sentence: a longer visit cannot
+-- extend its one request.
+local function windowNote()
+    local fn = BBB.ScanWindowNote
+    if type(fn) ~= "function" then return nil end
+    local ok, note = pcall(fn, BBB)
+    if not ok or type(note) ~= "string" then return nil end
+    return note
+end
+
 -- The section's own words, as resolvers (the shape test_locales reads). UI.Button
 -- captions through a (key, fallback) PAIR, so the two spellings below are duplicated
 -- and pinned against each other by the section's suite, as TEXT and CAPTION are.
@@ -349,8 +360,11 @@ local SCAN_TEXT = {
     -- the press that does it: saved data is written at a reload or logout. It names
     -- neither a sync nor where a scan goes, so it fits every install.
     hint = function()
-        return label("UI_DOCK_SCAN_SAVE_HINT",
+        local text = label("UI_DOCK_SCAN_SAVE_HINT",
             "This scan is saved when you reload or log out.")
+        local note = windowNote()
+        if note then return text .. " " .. note end
+        return text
     end,
     -- The press beside that sentence, and its hover: `BBB:RequestSync`, the legacy
     -- panel's own Sync now, which reloads the interface from the player's own click.
@@ -440,11 +454,12 @@ local SCAN_STATE = {
 -- Is the scan lane OPEN here? The seam the lane opens on (ReplicateScan.lua's
 -- `beginVisit`: `ScanSweepAllowed`, standalone installs included), through the
 -- accessors, answered as the lane's own sentences. nil when open, else the (key,
--- fallback) refusal and its title: a game-version limit is muted (`unavailable`), a lane
--- the player can reopen a warning.
+-- fallback) refusal and its title: a market no sweep can run on (`HasSweepLane`, which
+-- counts the own-sweep markets) is muted (`unavailable`), a lane the player can reopen
+-- a warning.
 local function scanLaneShut()
     local region = ask("GetUploadRegionKey")
-    if not region or ask("IsScanUploadSupported", region) ~= true then
+    if not region or ask("HasSweepLane", region) ~= true then
         return "STATUS_SCAN_UNSUPPORTED",
             "Auction scan sharing is not available for this game version or region",
             "unavailable"
@@ -1136,17 +1151,18 @@ local SCAN_SURFACE = {
         if view.last then pcall(view.last.SetResolver, view.last, scanLastText) end
 
         -- What a scan earns. Built hidden and empty; `paintScan` shows it wherever a
-        -- scan can run.
+        -- scan can run. FOUR LINES for it and the save row: a window note appended to a
+        -- translated sentence folds to four in the widest face.
         view.reward = UI.Label(container, {
             font = "small", color = "text.mid", width = width, wrap = true,
-            maxLines = 3, point = anchorTop,
+            maxLines = 4, point = anchorTop,
         })
         if view.reward then call(view.reward, "Hide") end
 
         -- The flush rule, beside the press that saves now. Built hidden.
         view.hint = UI.Label(container, {
             font = "small", color = "text.low", width = width, wrap = true,
-            maxLines = 3, point = anchorTop,
+            maxLines = 4, point = anchorTop,
         })
         if view.hint then call(view.hint, "Hide") end
 

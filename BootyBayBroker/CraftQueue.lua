@@ -1150,13 +1150,20 @@ function BBB:CraftQuote(itemId, memo, vendor)
 end
 
 --- Why a paint shows no figure: `off` (the addon's price switch), `no_pool` (no market
---- prices here: plain Era, Hardcore), `no_scan` (priced only by delivery: Retail) or
---- `scan` (an own scan would price it; no window open yet or one lapsed). Reads no price.
+--- prices here: Classic Era in China), `no_scan` (priced only by delivery: Retail) or
+--- `scan` (an own scan would price it, the own-sweep markets included; no window open
+--- yet or one lapsed). Reads no price.
 function BBB:CraftNoFiguresCause()
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return "off" end
     if callable(self.HasPricePool) then
         local ok, pool = pcall(self.HasPricePool, self)
-        if ok and pool ~= true then return "no_pool" end
+        if ok and pool ~= true then
+            local okLocal, sweepsLocally = false, nil
+            if callable(self.LocalSweepOnlyMarket) then
+                okLocal, sweepsLocally = pcall(self.LocalSweepOnlyMarket, self)
+            end
+            if not (okLocal and sweepsLocally == true) then return "no_pool" end
+        end
     end
     -- The scanner is loaded only where a sweep can price this realm (Classic and WoW
     -- Forever; never Retail), so its init entry says whether a scan could help. Without

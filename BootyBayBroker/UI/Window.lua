@@ -372,9 +372,15 @@ local HELP_COMMANDS = {
     end,
 }
 
--- A display switch: a client a delivery can reach, and a readable preference.
+-- A display switch: a client a price line can draw on, and a readable preference. The
+-- line draws where a delivery can reach or the own sweep prices the market, the
+-- condition `/bbb tooltip` and `/bbb bags` answer on (Core.lua priceLinesReachable).
 local function displayOffered(name)
-    if not HELP_COMMANDS.answers("CanReceivePriceDelivery") then return false end
+    if not (HELP_COMMANDS.answers("CanReceivePriceDelivery")
+        or (BBB.IN_GAME_PRICE_DELIVERY_ENABLED and type(BBB.StartScan) == "function"
+            and HELP_COMMANDS.answers("LocalSweepOnlyMarket"))) then
+        return false
+    end
     if type(BBB.ProfileTable) ~= "function" then return false end
     local ok, pref = pcall(BBB.ProfileTable, BBB, name)
     return ok and type(pref) == "table"

@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.45.0"
+BBB.PACKAGE_VERSION = "0.46.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -693,8 +693,9 @@ end
 
 -- Special-mode prefix. Hardcore and Season of Discovery run on the Vanilla client with
 -- their own economies, so they key distinct regions. An absent API yields the base
--- region: on Era a missed prefix CLOSES a lane rather than redirecting one (Era's only
--- upload lanes need an explicit `SoD-`); failing closed on a missing API would shut the
+-- region: on Era a missed prefix closes the upload lanes rather than redirecting one
+-- (Era's only upload lanes need an explicit `SoD-`) and keeps the sweep in the plain
+-- key's local store (LocalSweepOnlyMarket); failing closed on a missing API would shut the
 -- live TBC and MoP lanes for nothing. Forever takes foreverRulesetPrefix's reading; no
 -- Forever Hardcore market exists, so every lane refuses `HC-` there (IsForeverHardcore).
 local function specialModePrefix()
@@ -712,8 +713,9 @@ local function specialModePrefix()
     -- classifying every SoD realm as Era. Gated on a classic-era READING
     -- (currentInterface(), not the fallback): TBC and MoP publish the same API, and a
     -- `SoD-` key over a TBC sweep maps to `sod-classic` and puts TBC rows in the SoD
-    -- pool. A silent SoD client loses the prefix, which only closes its lane. Types are
-    -- checked at every depth: GetRegionKey feeds `/bbb status` and RecordRealm.
+    -- pool. A silent SoD client loses the prefix, which closes its upload lane and keeps
+    -- its sweep in the plain key's local store. Types are checked at every depth:
+    -- GetRegionKey feeds `/bbb status` and RecordRealm.
     local cs = _G.C_Seasons
     local enum = _G.Enum
     local seasonId = type(enum) == "table" and enum.SeasonID or nil
@@ -1171,8 +1173,8 @@ function BBB:HasPricePool(region)
     if version == "retail" then return isCharacterRegion(region) end
     if version == "tbc" or version == "mists" then return isBaseRegion(region) end
     -- Forever: the companion scan is the only Forever price anywhere, so this row opens
-    -- both the scan-fresh source (ScanPrices.openScanPrices gates on this predicate) and
-    -- the delivered continuous chunks. The beta's unmapped id reads `US` through
+    -- both the scan-fresh source (ScanPrices.openScanPrices gates on this predicate or
+    -- LocalSweepOnlyMarket) and the delivered continuous chunks. The beta's unmapped id reads `US` through
     -- FOREVER_TEST_REGION_BY_ID.
     if version == "forever" then return isForeverUploadRegion(region) end
     local sodRegion = string.match(region, "^SoD%-(.+)$")
@@ -1191,6 +1193,33 @@ end
 function BBB:CanReceivePriceDelivery(region)
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
     return self:HasPricePool(region)
+end
+
+-- A market with no price pool and no scan lane where the player's own sweep still prices
+-- their tooltips: plain Classic Era and Hardcore Era in US, EU, KR or TW, and WoW Forever
+-- on its normal ruleset in KR or TW. The sweep goes only to the local store the helper
+-- never reads (ScanStore.lua StoreExport), so nothing of it is exported, uploaded or
+-- shared; HasPricePool and CanReceivePriceDelivery stay closed here. Fails closed on an
+-- unresolved region, as every lane does, and on Era only a positive classic-era reading
+-- counts: a client that names no build falls back to that slug.
+function BBB:LocalSweepOnlyMarket(region)
+    local version = self:GetGameVersion()
+    region = region or self:GetUploadRegionKey()
+    if type(region) ~= "string" then return false end
+    if version == "forever" then return region == "KR" or region == "TW" end
+    if version ~= "classic-era" or not currentInterface() then return false end
+    return isCharacterRegion(region:match("^HC%-(%u%u)$") or region)
+end
+
+-- Whether an auction-house sweep can run on this market at all, for the upload or for
+-- the local store alone. Capability, not consent: the player's switch over the
+-- automatic sweep (/bbb autoscan, /bbb pace, the panel's check box) exists wherever
+-- the sweep does, and what may sweep right now is Bridge.lua's ScanSweepAllowed.
+function BBB:HasSweepLane(region)
+    if self:IsScanUploadSupported(region) then return true end
+    if type(self.LocalSweepOnlyMarket) ~= "function" then return false end
+    local ok, sweepsLocally = pcall(self.LocalSweepOnlyMarket, self, region)
+    return ok and sweepsLocally == true
 end
 
 -- The word a post row is skipped with when its price falls under the player's minimum

@@ -8,10 +8,11 @@
 --
 -- Unlike a tooltip, this line STAYS on screen, and a window ends by the clock, which fires
 -- no event. So a draw ARMS ITS OWN RETRACTION at the earliest open deadline
--- (BBB:PriceSurfaceExpiresAt); the callback recomputes rather than blanks. No idle
--- ticker: the line is recomputed on a bag window's show or hide, BAG_UPDATE_DELAYED,
--- /bbb bags, a change of the player's own sweep, and that one deadline. Slots are read
--- through Containers.lua, never Inventory.lua (an upload collector).
+-- (BBB:PriceSurfaceExpiresAt), or sooner where the oldest-price clause next reads
+-- differently; the callback recomputes rather than blanks. No idle ticker: the line is
+-- recomputed on a bag window's show or hide, BAG_UPDATE_DELAYED, /bbb bags, a change of
+-- the player's own sweep, and that one instant. Slots are read through Containers.lua,
+-- never Inventory.lua (an upload collector).
 
 local _, BBB = ...
 
@@ -245,7 +246,19 @@ local function newTally()
         bindMemo = {},
         -- Which sources were open at the FIRST valued row; nil until then.
         openSources = nil,
+        -- The oldest stamp among the priced figures, or nil.
+        oldestAt = nil,
     }
+end
+
+-- When the figure ItemUnitValue valued an item at was read (Bridge.lua QuoteFigureStamp:
+-- the market value's own stamp where that is the figure, else the leading figure's, an
+-- undated delivery by its fetch). nil when unstateable.
+local function figureStamp(addon, basis, quote)
+    if type(addon.QuoteFigureStamp) ~= "function" then return nil end
+    local ok, at = pcall(addon.QuoteFigureStamp, addon, quote, basis)
+    if not ok then return nil end
+    return at
 end
 
 -- Add one counted row to the tally, or answer false when the WHOLE total must be refused.
@@ -255,7 +268,7 @@ end
 -- one unlisted item are one unpriced item. An unpriced item is not carried when every
 -- stack is positively never listable; a priced one always is.
 local function tallyRow(addon, tally, itemId, count, isBound, bag, slot)
-    local unit, _, quote = addon:ItemUnitValue(itemId)
+    local unit, basis, quote = addon:ItemUnitValue(itemId)
     if not quote then return false end
     local open = tally.openSources
     if open == nil then
@@ -276,6 +289,8 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot)
             tally.priced[itemId] = true
             tally.pricedItems = tally.pricedItems + 1
         end
+        local at = figureStamp(addon, basis, quote)
+        if at and (tally.oldestAt == nil or at < tally.oldestAt) then tally.oldestAt = at end
         counts = true
     else
         counts = not neverListable(isBound, itemId, tally.bindMemo, bag, slot)
@@ -287,9 +302,11 @@ local function tallyRow(addon, tally, itemId, count, isBound, bag, slot)
     return true
 end
 
--- The three answers every valuation gives: total copper, unpriced items, counted items.
+-- The three answers every valuation gives: total copper, unpriced items, counted items;
+-- then the oldest priced figure's stamp, which only the bag line reads.
 local function tallyResult(tally)
-    return tally.total, tally.carriedItems - tally.pricedItems, tally.carriedItems
+    return tally.total, tally.carriedItems - tally.pricedItems, tally.carriedItems,
+        tally.oldestAt
 end
 
 -- Can this client value anything? A missing or clobbered accessor costs the figure,
@@ -404,10 +421,45 @@ local function stackedLine(figure, count, sameLine)
     return text
 end
 
+-- Past a day old, the oldest priced figure's age as the clause the line appends (" · oldest
+-- price 5 d ago"), or nil. A younger total names none, so a delivery or sweep read today
+-- adds no clause: WoW Forever's rows always age, and naming every age would be noise.
+local OLDEST_PRICE_NAMED_AFTER_SECONDS = 86400
+local STILL_AGE = { units = 2 }
+
+-- The next instant the clause reads differently, or nil: when it first appears, else the
+-- age's next whole hour (STILL_AGE names days and hours).
+local function oldestClauseChangesAt(addon, oldestAt)
+    if type(oldestAt) ~= "number" or type(addon.ServerNow) ~= "function" then return nil end
+    local now = addon:ServerNow()
+    if type(now) ~= "number" or now ~= now then return nil end
+    local age = now - oldestAt
+    if age <= OLDEST_PRICE_NAMED_AFTER_SECONDS then
+        return oldestAt + OLDEST_PRICE_NAMED_AFTER_SECONDS + 1
+    end
+    return oldestAt + 3600 * (math.floor(age / 3600) + 1)
+end
+
+local function oldestClause(addon, oldestAt)
+    if type(oldestAt) ~= "number" or type(addon.ServerNow) ~= "function"
+        or type(addon.AgeSinceText) ~= "function" then
+        return nil
+    end
+    local now = addon:ServerNow()
+    if type(now) ~= "number" or now ~= now
+        or now - oldestAt <= OLDEST_PRICE_NAMED_AFTER_SECONDS then
+        return nil
+    end
+    local age = addon:AgeSinceText(oldestAt, STILL_AGE)
+    if type(age) ~= "string" then return nil end
+    return BBB.FormatLabel("BAG_OLDEST_PRICE", " · oldest price %s", age)
+end
+
 -- The rendered line, or nil when there is nothing this client may say. A second return is
 -- the stacked form for the row inside the backpack, a third (with an unpriced count) the
--- short form; the row takes the first that fits (footerForm). Total by construction: this
--- runs from frame scripts with errors hidden, so the pcall is what makes it safe anywhere.
+-- short form; the row takes the first that fits (footerForm); a fourth the instant the
+-- oldest-price clause next reads differently. Total by construction: this runs from frame
+-- scripts with errors hidden, so the pcall is what makes it safe anywhere.
 -- The only entry point this file publishes for a figure; the frame plumbing is file-local.
 function BBB:BagValueText()
     -- KILL SWITCH, read at call time; it grants nothing. Constants.lua loads first, so an
@@ -417,7 +469,7 @@ function BBB:BagValueText()
     local readable, enabled = pcall(bagLineEnabled, self)
     if not (readable and enabled) then return nil end
     -- No open source, no line: /bbb status explains a closed window.
-    local ok, total, unpriced, carried = pcall(carriedValue, self)
+    local ok, total, unpriced, carried, oldestAt = pcall(carriedValue, self)
     if not ok or type(total) ~= "number" or total ~= total then return nil end
     if type(unpriced) ~= "number" or type(carried) ~= "number" then return nil end
     -- Nothing carried, nothing to say.
@@ -451,12 +503,24 @@ function BBB:BagValueText()
     elseif unpriced > 1 then
         count = BBB.FormatLabel("BAG_UNPRICED_MANY", " (%d items unpriced)", unpriced)
     end
-    if not count then return line, stackedLine(text) end
+    -- The oldest figure's age ends the line, and has a line of its own in the stacked
+    -- forms, its joining " · " dropped there.
+    local ageSuffix, ageOwnLine = "", ""
+    local okAge, clause = pcall(oldestClause, self, oldestAt)
+    if okAge and type(clause) == "string" then
+        local ageGap, ageWords = clause:match("^(%s*)(.-)$")
+        ageSuffix = ageGap .. bagInk.note(ageWords)
+        ageOwnLine = "|n" .. bagInk.note((ageWords:gsub("^·%s*", "")))
+    end
+    local okNext, ageAt = pcall(oldestClauseChangesAt, self, oldestAt)
+    if not okNext then ageAt = nil end
+    if not count then return line .. ageSuffix, stackedLine(text) .. ageOwnLine, nil, ageAt end
     -- The joining space stays outside the colour, keeping a translation's own spacing.
     local gap, words = count:match("^(%s*)(.-)$")
-    line = line .. gap .. bagInk.note(words)
+    line = line .. gap .. bagInk.note(words) .. ageSuffix
     local short = bagInk.note(BBB.FormatLabel("BAG_UNPRICED_SHORT", " · %d unpriced", unpriced))
-    return line, stackedLine(text, bagInk.note(words)), stackedLine(text, nil, short)
+    return line, stackedLine(text, bagInk.note(words)) .. ageOwnLine,
+        stackedLine(text, nil, short) .. ageOwnLine, ageAt
 end
 
 -- ── The line itself ─────────────────────────────────────────────────────────
@@ -1086,14 +1150,23 @@ end
 -- (BBB:PriceSurfaceExpiresAt, each half through its own choke), because a window ends by
 -- the clock, which fires no event. The callback recomputes, so waking early costs a redraw;
 -- waking late would leave a closed source's figure on screen. An open-ended source has no
--- deadline and arms no poll. ONE pending callback, reused by every redraw whose deadline is
--- the same or later; only an EARLIER deadline arms another and stands the old one down.
-local function armRetraction(frame)
+-- deadline and arms no poll. `ageAt`, when the oldest-price clause next reads
+-- differently, is a deadline too: the only one on an open-ended surface, and never a
+-- reason for the poll. ONE pending callback, reused by every redraw whose deadline is the
+-- same or later; only an EARLIER deadline arms another and stands the old one down.
+local function armRetraction(frame, ageAt)
     local deadline, openEnded
     if BBB.PriceSurfaceExpiresAt then
         deadline, openEnded = BBB:PriceSurfaceExpiresAt()
     end
-    if openEnded then
+    if type(ageAt) == "number" and ageAt == ageAt then
+        if openEnded or (type(deadline) == "number" and ageAt < deadline) then
+            deadline = ageAt
+        end
+    elseif openEnded then
+        deadline = nil
+    end
+    if openEnded and type(deadline) ~= "number" then
         standDownRetraction()
         stopTick(frame)
         return
@@ -1122,6 +1195,10 @@ local function armRetraction(frame)
         end
     end
     standDownRetraction()
+    if openEnded then
+        stopTick(frame)
+        return
+    end
     installTick(frame)
 end
 
@@ -1156,11 +1233,11 @@ refresh = function(force)
     if not anchor then return hideLine(true) end
     local frame = ensureLine()
     if not (frame and frame.text) then return end
-    local text, stacked, short
+    local text, stacked, short, ageAt
     if not force then text, stacked, short = reusableText(frame) end
     local walked = text == nil
     if walked then
-        text, stacked, short = BBB:BagValueText()
+        text, stacked, short, ageAt = BBB:BagValueText()
         if not text then return hideLine() end
         local frameTime, serverNow = drawInstant()
         lastDraw = frameTime and { text = text, stacked = stacked, short = short,
@@ -1168,7 +1245,7 @@ refresh = function(force)
     end
     place(frame, anchor, inside, text, stacked, short)
     if type(frame.Show) == "function" then pcall(frame.Show, frame) end
-    if walked then armRetraction(frame) end
+    if walked then armRetraction(frame, ageAt) end
 end
 
 -- ── A bag addon in place of Blizzard's window ───────────────────────────────

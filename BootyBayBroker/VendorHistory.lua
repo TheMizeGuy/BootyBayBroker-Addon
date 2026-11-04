@@ -1612,8 +1612,9 @@ for _, column in ipairs(HISTORY_COLUMNS) do
     end
 end
 
--- Whether this realm has no price pool at all, asked only once the client names its
--- region (an unresolved identity is not a realm without prices).
+-- Whether this realm has no price source at all, asked only once the client names its
+-- region (an unresolved identity is not a realm without prices). An own-sweep market
+-- (LocalSweepOnlyMarket) has no pool, but the player's scan prices it.
 local function noPricePool(self)
     if not (callable(self.HasPricePool) and callable(self.GetUploadRegionKey)) then
         return false
@@ -1621,7 +1622,10 @@ local function noPricePool(self)
     local okRegion, region = pcall(self.GetUploadRegionKey, self)
     if not okRegion or region == nil then return false end
     local ok, pool = pcall(self.HasPricePool, self, region)
-    return ok and pool == false
+    if not (ok and pool == false) then return false end
+    if not callable(self.LocalSweepOnlyMarket) then return true end
+    local okLocal, sweepsLocally = pcall(self.LocalSweepOnlyMarket, self, region)
+    return not (okLocal and sweepsLocally == true)
 end
 
 local function memo(cache, index, key, value)

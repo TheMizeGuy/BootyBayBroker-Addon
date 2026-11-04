@@ -8,11 +8,13 @@
 -- slots; Bridge's sequence floors refuse an older or placeholder slot.
 local _, BBB = ...
 
--- Session state, ONE table. `attempted[index]` is a slot this session has spent;
--- `lastAt` the server instant of the last consumption (the login seeds it);
--- `lastSlot` / `loadedAt` the last slot that loaded; `pending` a trigger combat held.
+-- Session state, ONE table. `attempted[index]` is a slot this session has spent and
+-- `burnt` how many are, empty ones included (the session ends when all are);
+-- `used` the loads that landed or were refused; `lastAt` the server instant of the last
+-- such load (the login seeds it); `lastSlot` / `loadedAt` the last slot that loaded;
+-- `pending` a trigger combat held.
 local state = {
-    attempted = {}, used = 0, lastAt = nil, lastSlot = nil, loadedAt = nil,
+    attempted = {}, burnt = 0, used = 0, lastAt = nil, lastSlot = nil, loadedAt = nil,
     restartNeeded = false, restartSaid = false, exhaustedSaid = false,
     pending = nil, tickArmed = false,
 }
@@ -70,12 +72,13 @@ local function slotIndex(now, count, window)
 end
 
 -- The first instant a trigger can load a slot: a window after the last consumption,
--- and past the current window when its slot is spent.
+-- and past every window whose slot is spent (at most `count` of them).
 local function nextDueAt(now, count, window)
     local due = state.lastAt and (state.lastAt + window) or now
-    if state.attempted[slotIndex(math.max(due, now), count, window)] then
-        local boundary = (math.floor(math.max(due, now) / window) + 1) * window
-        if boundary > due then due = boundary end
+    for _ = 1, count do
+        local at = math.max(due, now)
+        if not state.attempted[slotIndex(at, count, window)] then break end
+        due = (math.floor(at / window) + 1) * window
     end
     return due
 end
@@ -120,7 +123,9 @@ end
 -- index when a slot landed data, else false and one word: kill_switch, standalone,
 -- not_offered, restart_needed, combat (the attempt waits for the fight to end),
 -- clockless, not_due, spent (this window's slot was tried already), exhausted,
--- load_failed or refused (the slot was older than what the session holds).
+-- load_failed, refused (the slot was older than what the session holds) or empty (the
+-- slot held nothing: its index is burnt, but it is not one of the session's loads and
+-- starts no wait).
 function BBB:ConsumeLiveSlot(reason)
     local count, window, why = offered(self)
     if not count then return false, why end
@@ -136,7 +141,7 @@ function BBB:ConsumeLiveSlot(reason)
     if state.lastAt and now - state.lastAt < window then return false, "not_due" end
     local index = slotIndex(now, count, window)
     if state.attempted[index] then
-        if state.used >= count then
+        if state.burnt >= count then
             reportExhausted(self)
             return false, "exhausted"
         end
@@ -151,7 +156,9 @@ function BBB:ConsumeLiveSlot(reason)
     local load = addOnsApi("LoadAddOn")
     if load == nil then return false, "load_failed" end
     -- Spent from here on, whatever the client answers: it loads a slot once.
+    local priorUsed, priorAt = state.used, state.lastAt
     state.attempted[index] = true
+    state.burnt = state.burnt + 1
     state.used = state.used + 1
     state.lastAt = now
     if clientLoaded(name) then return false, "spent" end
@@ -161,10 +168,14 @@ function BBB:ConsumeLiveSlot(reason)
     self:BeginLiveReceive()
     local okLoad, loaded, loadReason = pcall(load, name)
     -- A load the client refused or that raised lands nothing it may have run.
-    local kinds, refusal = self:EndLiveReceive(not (okLoad and loaded))
+    local kinds, refusal, empty = self:EndLiveReceive(not (okLoad and loaded))
     if not okLoad or not loaded then
         if okLoad and loadReason == "MISSING" then reportRestart(self) end
         return false, "load_failed"
+    end
+    if refusal and empty then
+        state.used, state.lastAt = priorUsed, priorAt
+        return false, "empty"
     end
     if refusal then return false, "refused" end
     state.lastSlot, state.loadedAt = index, now
@@ -245,17 +256,19 @@ function BBB:InitLiveSlots()
 end
 
 -- What the lane has done this session, as a fresh table: the offered count and window,
--- slots spent, the last slot that loaded and when, the next due instant, and the two
--- once-per-session states. Nil where no slot is offered.
+-- the loads that landed (`used`) and the slots still unspent (`left`), the last slot that
+-- loaded and when, the next due instant, and the two once-per-session states. Nil where
+-- no slot is offered.
 function BBB:LiveSlotState()
     local count, window = offered(self)
     if not count then return nil end
     local now = serverNow(self)
     return {
         count = count, window = window, used = state.used,
+        left = math.max(0, count - state.burnt),
         lastSlot = state.lastSlot, loadedAt = state.loadedAt,
         nextAt = now and nextDueAt(now, count, window) or nil,
-        restartNeeded = state.restartNeeded, exhausted = state.used >= count,
+        restartNeeded = state.restartNeeded, exhausted = state.burnt >= count,
     }
 end
 
@@ -285,7 +298,7 @@ function BBB:LiveStatusText()
     end
     local now = serverNow(self)
     if not now or not live.nextAt then return nil end
-    local left = live.count - live.used
+    local left = live.left
     local due = live.nextAt <= now
     if live.lastSlot then
         local age = self:AgeSinceText(live.loadedAt)

@@ -184,6 +184,21 @@ function BBB:SavedVariablesWasTooLarge()
     return savedVariablesTooLarge
 end
 
+-- Each realm-registry row's lastSeen as this load found it on disk, before RecordRealm
+-- restamps the current realm: what the desktop app plans from until the next flush.
+local realmSeenOnDisk = {}
+
+local function noteRealmsOnDisk(self)
+    realmSeenOnDisk = {}
+    local realms = self.db.global.realms
+    if type(realms) ~= "table" then return end
+    for key, row in pairs(realms) do
+        if type(key) == "string" and type(row) == "table" and type(row.lastSeen) == "number" then
+            realmSeenOnDisk[key] = row.lastSeen
+        end
+    end
+end
+
 function BBB:OnInitialize()
     self.db = LibStub("AceDB-3.0"):New("BootyBayBrokerDB", DB_DEFAULTS, true)
     -- Through step(): evaluating `self.db.global` runs AceDB's copyDefaults, which
@@ -205,6 +220,8 @@ function BBB:OnInitialize()
     -- An explicit revocation removes prior local captures; a missing field (an older
     -- helper) disables new collection but keeps the tables.
     step(self, "collection policy", self.ApplyCollectionPolicy)
+    -- After the policy (a revocation empties the registry), before OnEnable's RecordRealm.
+    step(self, "registry on disk", noteRealmsOnDisk)
     -- The logout safety net (SavedVarsBudget.lua), priority 90 in the PLAYER_LOGOUT
     -- fan-out behind every flush, on every flavor and consent state. After the policy,
     -- because it also drops the market residue a revocation withdrew.
@@ -563,9 +580,45 @@ local function foreverRulesetUnreadable(self)
     return ok and unreadable == true
 end
 
+-- Whether this client's sweeps stay in the local store (Constants.lua
+-- LocalSweepOnlyMarket): no delivery reaches it, and its own scan still prices it.
+local function localSweepOnly(self)
+    if type(self.LocalSweepOnlyMarket) ~= "function" then return false end
+    local ok, only = pcall(self.LocalSweepOnlyMarket, self)
+    return ok and only == true
+end
+
+-- Whether this client is WoW Forever, read for a sentence; false when unreadable.
+local function foreverClient(self)
+    local ok, version = pcall(self.GetGameVersion, self)
+    return ok and version == "forever"
+end
+
+-- Whether this client's own sweep can price a market no delivery reaches: the rule
+-- (LocalSweepOnlyMarket) and a scanner to run the sweep.
+local function ownSweepPrices(self)
+    return type(self.StartScan) == "function" and localSweepOnly(self)
+end
+
+-- Whether a price line can draw here at all, the gate of the two display switches, their
+-- help rows and their closed rungs: a delivery can reach this client
+-- (CanReceivePriceDelivery), or its own sweep prices it (ownSweepPrices), under the same
+-- kill switch.
+local function priceLinesReachable(self)
+    if self:CanReceivePriceDelivery() then return true end
+    return BBB.IN_GAME_PRICE_DELIVERY_ENABLED and ownSweepPrices(self) or false
+end
+
 -- The sentence a closed price lane gets, shared by the /bbb status segment and the
--- two closed display commands so they cannot disagree about one client.
+-- two closed display commands so they cannot disagree about one client. A WoW Forever
+-- client in a region with no delivery is told which regions have one: the served-list
+-- sentence would name WoW Forever as served while this realm is not.
 local function noPriceLaneText(self)
+    if localSweepOnly(self) and foreverClient(self) then
+        return BBB.LocaleLabel("CMD_STATUS_PRICES_OWN_SCANS_FOREVER_REGION",
+            "in-game prices: from your own scans only — WoW Forever prices are delivered"
+            .. " in the Americas and Europe")
+    end
     if foreverHardcore(self) then
         return BBB.LocaleLabel("CMD_STATUS_PRICES_FOREVER_HARDCORE",
             "in-game prices: WoW Forever hardcore realms have no price pool yet")
@@ -812,6 +865,13 @@ function BBB:ScanStatusText()
         if ok and not scannable then return self:NotScannableText() end
     end
     if not self:IsScanUploadSupported() then
+        -- An own-sweep market's sweep is shut only by the desktop app's market-off
+        -- policy (Bridge.lua ScanSweepAllowed), which the app's prompts reopen.
+        if self:HasSweepLane() and not self:ScanSweepAllowed() then
+            return BBB.LocaleLabel("STATUS_SCAN_SHARING_OFF",
+                "Auction scans are not collected; open the BootyBayBroker"
+                .. " desktop app and follow its prompts, then /reload")
+        end
         return BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
             "Auction scan sharing is not available for this game version or region")
     end
@@ -1366,15 +1426,18 @@ end
 
 -- The one save-now instruction: WoW flushes SavedVariables only on /reload, logout and
 -- quit. A whole chat sentence (callers embedding it add their own separator). A
--- standalone install syncs nothing, so it says the reading is kept instead. Contained:
--- the scanner's capture line calls this from a bare C_Timer closure.
+-- standalone install, and a market whose sweeps stay local (LocalSweepOnlyMarket), sync
+-- nothing, so it says the reading is kept instead. Contained: the scanner's capture line
+-- calls this from a bare C_Timer closure.
 function BBB:SyncHintText()
-    local fn = self.IsStandalone
-    if type(fn) == "function" then
-        local ok, alone = pcall(fn, self)
-        if ok and alone == true then
-            return BBB.LocaleLabel("SCANMSG_SAVE_HINT_STANDALONE",
-                "/reload or log out to keep it.")
+    for _, name in ipairs({ "IsStandalone", "LocalSweepOnlyMarket" }) do
+        local fn = self[name]
+        if type(fn) == "function" then
+            local ok, kept = pcall(fn, self)
+            if ok and kept == true then
+                return BBB.LocaleLabel("SCANMSG_SAVE_HINT_STANDALONE",
+                    "/reload or log out to keep it.")
+            end
         end
     end
     return BBB.LocaleLabel("SCANMSG_SYNC_HINT", "/reload or log out to sync.")
@@ -1387,6 +1450,20 @@ local function displayLineOn(self, name)
     if type(self.ProfileTable) ~= "function" then return false end
     local ok, pref = pcall(self.ProfileTable, self, name)
     return ok and type(pref) == "table" and pref.enabled and true or false
+end
+
+-- The capture line's save instruction, then what the sweep can earn on a consented TBC,
+-- MoP or SoD install (ScanStore.lua ScanWindowNote): sync soon, or a short scan may
+-- not open the window. `outcome` carries the walk's `seen` and `total`, so a walk of the
+-- whole house is not called short. Contained like the rest of the capture line.
+local function captureHint(self, rows, whole, outcome)
+    local hint = self:SyncHintText()
+    if type(self.ScanWindowNote) ~= "function" then return hint end
+    local walk = type(outcome) == "table" and outcome or {}
+    local ok, note = pcall(self.ScanWindowNote, self,
+        { rows = rows, complete = whole, seen = walk.seen, total = walk.total })
+    if ok and type(note) == "string" then return hint .. " " .. note end
+    return hint
 end
 
 -- What the sweep that just ended CAPTURED, as the chat line read while the auction
@@ -1404,10 +1481,10 @@ function BBB:ScanCaptureText(outcome)
     local items = itemPhrase(outcome.uniqueCount)
     if capturedEverything(outcome) then
         -- What the player got, only where this sweep opened the scan-fresh source (not
-        -- Retail, a neutral house, plain Era or a refused write) and both lines the
+        -- Retail, a neutral house or a refused write) and both lines the
         -- sentence names draw it: the kill switch and the two display switches are
         -- enforced only at draw time, and the dock's twin reads them the same way.
-        local hint = self:SyncHintText()
+        local hint = captureHint(self, rows, true)
         local okOpen, open = pcall(self.ScanPriceSourceOpen, self)
         if okOpen and open == true and BBB.IN_GAME_PRICE_DELIVERY_ENABLED
             and displayLineOn(self, "tooltip") and displayLineOn(self, "bags") then
@@ -1425,15 +1502,15 @@ function BBB:ScanCaptureText(outcome)
     if percent and percent >= 1 then
         return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED_SHARE",
             "Scan stopped early: %s across %s captured, %d%% of this house. %s",
-            captured, items, percent, self:SyncHintText())
+            captured, items, percent, captureHint(self, rows, false, outcome))
     elseif percent then
         return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED_SHARE_SMALL",
             "Scan stopped early: %s across %s captured, under 1%% of this house. %s",
-            captured, items, self:SyncHintText())
+            captured, items, captureHint(self, rows, false, outcome))
     end
     return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED",
         "Scan stopped early: %s across %s captured. %s",
-        captured, items, self:SyncHintText())
+        captured, items, captureHint(self, rows, false, outcome))
 end
 
 -- The token the player typed, safe to echo back (BBB.SafeEcho strips escapes and caps
@@ -1489,7 +1566,7 @@ local function closedSubcommandText(self, ctx)
                 "This installation's scanner preference is unreadable, so the scan"
                 .. " commands are unavailable.")
         end
-        if ctx.arm ~= "scan" and not self:IsScanUploadSupported() then
+        if ctx.arm ~= "scan" and not self:HasSweepLane() then
             -- The scan lane's own shared sentence, plus a period: this surface prints
             -- whole chat sentences.
             return BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
@@ -1551,9 +1628,9 @@ local function closedSubcommandText(self, ctx)
             return BBB.LocaleLabel("CMD_CLOSED_TOOLTIP_OFF",
                 "No in-game price line is drawn, so there is nothing to show or hide.")
         end
-        -- With the rung above, exactly `not CanReceivePriceDelivery()` (the handler
-        -- arm's own condition), asked in two halves so the player learns which.
-        if not self:HasPricePool() then
+        -- With the rung above, exactly `not priceLinesReachable()` (the handler arm's
+        -- own condition), asked in two halves so the player learns which.
+        if not (self:HasPricePool() or ownSweepPrices(self)) then
             return noPriceLaneText(self) .. "."
         end
         if not (self.ProfileTable and self:ProfileTable("tooltip")) then
@@ -1571,7 +1648,7 @@ local function closedSubcommandText(self, ctx)
             return BBB.LocaleLabel("CMD_CLOSED_BAGS_OFF",
                 "No in-game price line is drawn, so there is no bag value to show or hide.")
         end
-        if not self:HasPricePool() then
+        if not (self:HasPricePool() or ownSweepPrices(self)) then
             return noPriceLaneText(self) .. "."
         end
         if not (self.ProfileTable and self:ProfileTable("bags")) then
@@ -1647,6 +1724,56 @@ local function continuousDeliveryText(self)
         displayRealmKey(self))
 end
 
+-- How long the desktop app keeps fetching a Retail realm after its registry row was last
+-- seen (desktop sync/plan.rs RETAIL_FETCH_LAST_SEEN_MAX_AGE_SECS).
+local RETAIL_REGISTRY_FETCH_MAX_AGE = 60 * 24 * 60 * 60
+
+-- Whether this realm's registry row was on disk at load but older than that bound: the
+-- app plans no fetch for it until this login's restamp reaches it at the next flush. The
+-- second answer is whether that restamp happened (RecordRealm writes nothing without the
+-- app's market consent), so the next flush does carry it.
+local function registryRowAgedOut(self)
+    local okKey, key = pcall(self.GetDataKey, self)
+    if not okKey or type(key) ~= "string" then return false, false end
+    local seen = realmSeenOnDisk[key]
+    local now = self:ServerNow()
+    if not (type(seen) == "number" and type(now) == "number"
+        and now - seen > RETAIL_REGISTRY_FETCH_MAX_AGE) then
+        return false, false
+    end
+    local realms = type(self.GlobalTable) == "function" and self:GlobalTable("realms") or nil
+    local row = type(realms) == "table" and realms[key] or nil
+    return true, type(row) == "table" and type(row.lastSeen) == "number"
+        and row.lastSeen > seen
+end
+
+-- The /bbb status price row on a market whose sweeps stay local: the open scan-fresh
+-- source in the own-scan words with `displaysDark` (priceDisplaysDarkText) after it, else
+-- what prices this realm; nil on every other client.
+local function localSweepStatusText(self, displaysDark)
+    if not localSweepOnly(self) then return nil end
+    local ok, window, _, continuous = pcall(self.ScanPriceWindowText, self)
+    if ok and continuous then
+        return BBB.FormatLabel("CMD_STATUS_PRICES_SCAN_CONTINUOUS",
+            "in-game prices: %s from your own scan", displayRealmKey(self))
+            .. (displaysDark or "")
+    end
+    if ok and window then
+        return BBB.FormatLabel("CMD_STATUS_PRICES_SCAN",
+            "in-game prices: %s from your own scan for another %s", displayRealmKey(self),
+            window) .. (displaysDark or "")
+    end
+    if foreverClient(self) then return noPriceLaneText(self) end
+    -- The desktop app's market-off policy shuts the sweep (ScanSweepAllowed), so no scan
+    -- here can price it; the verdict row names why.
+    if not self:ScanSweepAllowed() then
+        return BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_SHUT", "in-game prices: none right now")
+    end
+    return BBB.LocaleLabel("CMD_STATUS_PRICES_OWN_SCANS",
+        "in-game prices: from your own scans only on this realm — a scan here prices"
+        .. " it at once")
+end
+
 -- The same sentence for a store scoped by MARKET (`<Realm>-<Faction>` on every flavor:
 -- MailAdapter.lua's allowScope, Logistics.lua's ignoredScope) rather than by price
 -- pool, so a read-out never names a wider scope than its store. Falls back to the
@@ -1705,10 +1832,11 @@ local function autoscanLine(self, enabled)
         and BBB.LocaleLabel("CMD_AUTOSCAN_ON", "Automatic auction scanning on")
         or BBB.LocaleLabel("CMD_AUTOSCAN_OFF", "Automatic auction scanning off"))
         .. BBB.LocaleLabel("CMD_AUTOSCAN_SCOPE", " (this installation only)")
-    -- A standalone install's crawl is open for its own prices (ScanSweepAllowed).
-    if enabled and not self:MarketCollectionConsented() and not self:IsStandalone() then
-        -- Turning the switch on cannot start a crawl the consent check stops, so say
-        -- what is missing (an unwritten policy is a wait for the sync).
+    -- Through the scan-permission seam: a standalone install and an own-sweep market
+    -- sweep without consent.
+    if enabled and not self:ScanSweepAllowed() then
+        -- Turning the switch on cannot start a crawl the seam stops, so say what is
+        -- missing (an unwritten policy is a wait for the sync).
         if self:CollectionPolicyUnwritten() then
             line = line .. BBB.LocaleLabel("CMD_AUTOSCAN_POLICY_UNWRITTEN",
                 " — nothing is scanned until you /reload after the desktop app's next sync")
@@ -2424,7 +2552,7 @@ function slash.statusReport(self)
     -- Whether the automatic crawl is on, offered exactly where the /bbb autoscan
     -- command is; an unreadable preference is silence, never an asserted "off".
     if scannable and BBB.IS_CLASSIC and self.StartScan
-        and self:IsScanUploadSupported()
+        and self:HasSweepLane()
         and scannerPref then
         scan[#scan + 1] = self:AutoscanStateText(scannerPref.enabled)
     end
@@ -2494,8 +2622,10 @@ function slash.statusReport(self)
         if not self:CanReceivePriceDelivery() then
             -- Names the served game versions, not this client's, so it cannot read
             -- as a promise about this realm (a PTR, CN or unresolved client reaches
-            -- this arm too; the verdict names their closed axis).
-            prices[#prices + 1] = noPriceLaneText(self)
+            -- this arm too; the verdict names their closed axis). A market priced
+            -- only by the player's own sweep names that sweep while it prices.
+            prices[#prices + 1] = localSweepStatusText(self,
+                priceDisplaysDarkText(tooltipPref, bagsPref)) or noPriceLaneText(self)
         else
             -- The delivered window and whether it holds rows, from one resolution
             -- (PriceWindowText), so a window expiring between two reads cannot say
@@ -2546,12 +2676,27 @@ function slash.statusReport(self)
                 -- form, leaving the fix to the verdict above.
                 local earnable = scannable and self.StartScan
                     and self.ScanSweepAllowed and self:ScanSweepAllowed()
+                local agedOut, restamped = false, false
+                if not self.StartScan and not slash.standalone(self) then
+                    agedOut, restamped = registryRowAgedOut(self)
+                end
                 local none
                 if earnable then
                     -- The scan-fresh source prices the realm as soon as it banks.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE",
                         "in-game prices: none right now — a scan here prices this"
                         .. " realm at once")
+                elseif agedOut and restamped then
+                    -- A returning player's realm, which the app fetches only once the
+                    -- next flush carries this login's stamp.
+                    none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_AFTER_RELOAD",
+                        "in-game prices: none yet; the desktop app delivers this realm's"
+                        .. " prices within the hour after your next /reload or logout")
+                elseif agedOut then
+                    -- Not restamped: no /reload brings this delivery, and the verdict
+                    -- above names the policy the app has still to write.
+                    none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_SHUT",
+                        "in-game prices: none right now")
                 elseif not self.StartScan and liveSlotsLoad(self) then
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_DELIVERED_LIVE",
                         "in-game prices: none right now; the desktop app delivers them,"
@@ -2622,7 +2767,8 @@ function slash.statusReport(self)
         local okBags, bagsLine = pcall(self.BagLineNoticeText, self)
         if okBags and type(bagsLine) == "string" then report({ bagsLine }) end
     end
-    -- The screen export's row, only when switched off or a scan was sent.
+    -- The screen export's row, only when switched off, a scan was sent, or the newest
+    -- scan waits for a /reload because the strip cannot carry it.
     if self.ScreenExportStatusText then
         local okScreen, screenLine = pcall(self.ScreenExportStatusText, self, true)
         if okScreen and type(screenLine) == "string" then report({ screenLine }) end
@@ -2790,8 +2936,8 @@ function slash.helpBlock(self, ctx)
         -- install; "without waiting for" stays true wherever the row is offered.
         commands[#commands + 1] = { "scan", BBB.LocaleLabel("CMD_HELP_MEANING_SCAN",
             "scan this auction house now, without waiting for the automatic scan") }
-        -- Advertised only where a scan lane exists, matching the handler above.
-        if self:IsScanUploadSupported() then
+        -- Advertised only where a sweep lane exists, matching the handler above.
+        if self:HasSweepLane() then
             -- "Off or on", not "restart": the automatic scan starts only at the
             -- next AUCTION_HOUSE_SHOW.
             commands[#commands + 1] = { "autoscan",
@@ -2858,9 +3004,9 @@ function slash.helpBlock(self, ctx)
         "the website's address, ready to copy") }
     -- The two display switches sit last before `help`, against the input box, where a
     -- default chat frame still shows them after the block. The tooltip arm's own
-    -- condition: CanReceivePriceDelivery (never the live window) and its readable
+    -- condition: priceLinesReachable (never the live window) and its readable
     -- preference. Each row names its on/off form, which also carries the typed command.
-    if self:CanReceivePriceDelivery()
+    if priceLinesReachable(self)
         and ctx.tooltipPref then
         -- The row also says what the tooltip's two figures are: nowhere else in game does.
         commands[#commands + 1] = { "tooltip", BBB.LocaleLabel("CMD_HELP_MEANING_TOOLTIP_TERMS",
@@ -2870,7 +3016,7 @@ function slash.helpBlock(self, ctx)
     end
     -- A separate `if` from the tooltip row: a corrupt `tooltip` scalar drops only
     -- that row.
-    if self:CanReceivePriceDelivery()
+    if priceLinesReachable(self)
         and ctx.bagsPref then
         commands[#commands + 1] = { "bags", BBB.LocaleLabel("CMD_HELP_MEANING_BAGS",
             "show or hide the total value of your bags on the bag window; /bbb bags on or off"
@@ -3448,13 +3594,13 @@ function slash.setDisplay(pref, arg)
     end
 end
 
--- The tooltip toggle, gated on CanReceivePriceDelivery (capability plus the kill
--- switch), the gate the status price segment and the help row share: never the live
--- window, since the player is setting what the NEXT delivery does, and never a scan
--- capability (Retail is priced without scanning). The preference is kept either way.
+-- The tooltip toggle, gated on priceLinesReachable (capability plus the kill switch),
+-- the gate its help row shares: never the live window, since the player is setting
+-- what the NEXT delivery or sweep does, and never a scan capability (Retail is priced
+-- without scanning). The preference is kept either way.
 function slash.arms.tooltip(self, arg, ctx)
     if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
-    if not self:CanReceivePriceDelivery() or not ctx.tooltipPref then
+    if not priceLinesReachable(self) or not ctx.tooltipPref then
         return false
     end
     local pref = ctx.tooltipPref
@@ -3470,7 +3616,7 @@ end
 -- corrupt scalar closes only its own command.
 function slash.arms.bags(self, arg, ctx)
     if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
-    if not self:CanReceivePriceDelivery() or not ctx.bagsPref then
+    if not priceLinesReachable(self) or not ctx.bagsPref then
         return false
     end
     local pref = ctx.bagsPref
@@ -3483,14 +3629,14 @@ function slash.arms.bags(self, arg, ctx)
     return true
 end
 
--- Capability, not consent: InitScanner never runs where there is no scan lane, so
--- the switch would confirm a change that cannot happen, and a revoked consent must
+-- Capability, not consent (HasSweepLane): InitScanner never runs where no sweep can,
+-- so the switch would confirm a change that cannot happen, and a revoked consent must
 -- not hide the switch. `/bbb scan` stays offered everywhere: its refusal explains.
 -- The bare form flips; `on` and `off` SET (a macro or a second press must not walk
 -- the state back). A corrupt `scanner` scalar falls through to the command list.
 function slash.arms.autoscan(self, arg, ctx)
     if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
-    if not (BBB.IS_CLASSIC and self.StartScan and self:IsScanUploadSupported()
+    if not (BBB.IS_CLASSIC and self.StartScan and self:HasSweepLane()
         and ctx.scannerPref) then
         return false
     end
@@ -3513,7 +3659,7 @@ function slash.arms.pace(self, arg, ctx)
         and self.GetScanPace and self.SetScanPace and self.GetScanPaceNames
         and self.GetScanPaceOptions
         and self:GetGameVersion() ~= "forever"
-        and self:IsScanUploadSupported()
+        and self:HasSweepLane()
         and ctx.scannerPref
         -- The SET happens here: SetScanPace knows which names are tiers, so asking it
         -- is the validity test, and a refusal (or a raise, through acceptedPace)

@@ -983,7 +983,7 @@ local function beginVisit(manual)
                 -- /bbb status's sentence for this refusal, so the two agree.
                 BBB:Print(BBB.LocaleLabel("STATUS_COLLECTION_FOREVER_RULESET_UNREADABLE",
                     "WoW Forever ruleset unreadable: no capture") .. ".")
-            elseif not region or not BBB:IsScanUploadSupported(region) then
+            elseif not region or not BBB:HasSweepLane(region) then
                 BBB:Print(BBB.LocaleLabel("STATUS_SCAN_UNSUPPORTED",
                     "Auction scan sharing is not available for this game version or region")
                     .. ".")

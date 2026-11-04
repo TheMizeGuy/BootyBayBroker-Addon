@@ -1858,8 +1858,8 @@ end
 
 -- Why the item value stands without a figure, in the words its state calls for. A
 -- closed window on a realm that has prices to open says what opens one in game,
--- where this client can scan; a realm with no price source at all (plain Classic
--- Era, Hardcore) says so instead, because a scan there opens nothing.
+-- where this client can scan; a realm with no price source at all (Classic Era in
+-- China) says so instead, because a scan there opens nothing.
 local function valueReason(items)
     local state = items.state
     if state == "off" then return TEXT.valueOff end
@@ -2864,9 +2864,10 @@ paintStart = function(model)
     show(card, view.firstRun)
     show(view.top, not view.firstRun)
     if not view.firstRun then return end
-    -- A scan prices what the player holds only where the realm has a price source (plain
-    -- Era and Hardcore do not), so the first step there is counting the listings. The pool
-    -- answer is the model's own: this view asks the price surface nothing.
+    -- A scan prices what the player holds only where the realm has a price source, the
+    -- own-sweep markets included (Classic Era in China has none), so the first step there
+    -- is counting the listings. The pool answer is the model's own: this view asks the
+    -- price surface nothing.
     local items = type(model.items) == "table" and model.items or {}
     local status = type(model.status) == "table" and model.status or {}
     -- The first step says only what holds here: switched-off prices and a realm with no

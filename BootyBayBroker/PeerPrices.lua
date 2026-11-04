@@ -165,8 +165,9 @@ local function toggledOn(self)
     return ok and value ~= false
 end
 
--- The scan-fresh source's own pool gate, mirrored: where no price pool exists (plain
--- Classic Era) a peer's scan could price nothing either. Memoized on success only.
+-- The peer lane opens only where a price pool exists: an own-sweep market
+-- (LocalSweepOnlyMarket), whose scan-fresh source opens without one, shares and takes no
+-- peer prices. Memoized on success only.
 local function poolOpen(self)
     if poolEligible then return true end
     local ok, pool = pcall(self.HasPricePool, self)

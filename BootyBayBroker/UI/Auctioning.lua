@@ -2822,18 +2822,18 @@ local RULE_TEXT = {
     end,
 }
 
--- A game version with no price pool (Classic Era): nothing delivered or scanned prices
--- the bags, so the note goes on to say where prices come from there.
+-- A realm with no price source (Classic Era in China): nothing delivered or scanned
+-- prices the bags, so the note goes on to say where prices come from there.
 function RULE_TEXT.noPool()
     return RULE_TEXT.note() .. " " .. label("AUC_RULES_ERA_NOTE",
         "On this version prices come from live listings and your last posted price.")
 end
 
--- Whether this client's game version has no price pool, so no market value or banked
--- scan prices an item (Classic Era). An unresolved region is not an answer.
+-- Whether no market value or banked scan prices an item on this realm: no price pool,
+-- and no own sweep either (LocalSweepOnlyMarket). An unresolved region is not an answer.
 function surface.noValueSource()
     if ask("GetUploadRegionKey") == nil then return false end
-    return ask("HasPricePool") == false
+    return ask("HasPricePool") == false and ask("LocalSweepOnlyMarket") ~= true
 end
 
 -- The lane's own sentence for a rule it refused, said under the rules until the next

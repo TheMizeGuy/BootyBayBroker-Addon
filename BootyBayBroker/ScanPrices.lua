@@ -10,6 +10,7 @@ if BBB.IS_RETAIL and BBB.INTERFACE then return end
 local shared = BBB._scanShared
 local LOCAL_SCAN_STORE, currentEnvelope, exportRows =
     shared.LOCAL_SCAN_STORE, shared.currentEnvelope, shared.exportRows
+local localStoreOnly = shared.localStoreOnly
 local scanMaxRows, scanPriceWindowMax = shared.scanMaxRows, shared.scanPriceWindowMax
 local exportStoredListeners = shared.exportStoredListeners
 
@@ -129,7 +130,7 @@ local function adoptScanPrices(holder, stored)
     if not stored then return end
     local key = scanExportKey()
     if not key then return end
-    local store = BBB:IsStandalone() and LOCAL_SCAN_STORE or nil
+    local store = localStoreOnly() and LOCAL_SCAN_STORE or nil
     local envelope = currentEnvelope(key, store)
     installScanPrices(holder and holder.priceMap, key, envelope)
     notifyScanSnapshotChanged(scanPriceMap and key or nil, scanPriceMap and envelope or nil)
@@ -207,16 +208,17 @@ end
 -- The read-eligibility and window choke for this source: every accessor, and Bridge's
 -- through them, reaches the map only here. It mirrors Bridge.currentBucket (a device
 -- reading under an addon-bounded window) and fails closed on: no snapshot; no canonical
--- price pool; a changed identity; a stamp out of contract (`1/0` would never expire) or
--- ahead of the clock; no usable clock; an envelope not the same table or with a moved
--- stamp; a readable, different collection generation; a window of zero or less, or past
--- the ceiling. Returns the map, the stamp and the instant the source stops answering.
+-- price pool outside a LocalSweepOnlyMarket; a changed identity; a stamp out of contract
+-- (`1/0` would never expire) or ahead of the clock; no usable clock; an envelope not the
+-- same table or with a moved stamp; a readable, different collection generation; a
+-- window of zero or less, or past the ceiling. Returns the map, the stamp and the instant
+-- the source stops answering.
 local function openScanPrices()
     -- The login rebuild's deferred attempt; it clears itself once identity answers.
     if scanRebuildPending then rebuildScanPrices() end
     if not scanPriceMap then return nil end
     if not scanPricePoolEligible then
-        if not BBB:HasPricePool() then return nil end
+        if not (BBB:HasPricePool() or BBB:LocalSweepOnlyMarket()) then return nil end
         scanPricePoolEligible = true
     end
     if scanExportKey() ~= scanPriceKey then return nil end

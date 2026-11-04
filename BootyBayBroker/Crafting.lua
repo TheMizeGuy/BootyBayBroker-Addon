@@ -2751,15 +2751,14 @@ local function attachMath(self, row, memo)
 end
 
 --- When one figure's price was seen: the merchant's visit for a vendor price, else its
---- quote's observation stamp; nil where it has none. Two figures with one stamp are one
---- age (the overlay block's `Block:SetDetail` compares them).
+--- quote's stamp (Bridge.lua QuoteFigureStamp: an undated delivery by its fetch); nil
+--- where it has none. Two figures with one stamp are one age (the overlay block's
+--- `Block:SetDetail` compares them).
 function BBB:CraftFigureStamp(figure)
     if type(figure) ~= "table" then return nil end
-    local at = figure.basis == "vendor" and figure.at
-        or (type(figure.quote) == "table"
-            and (figure.basis == "market" and figure.quote.marketAsOf or figure.quote.asOf))
-        or nil
-    return tonumber(at)
+    if figure.basis == "vendor" then return tonumber(figure.at) end
+    if type(figure.quote) ~= "table" or not callable(self.QuoteFigureStamp) then return nil end
+    return self:QuoteFigureStamp(figure.quote, figure.basis == "market" and "market" or nil)
 end
 
 -- The figure a row's age cell names: the OLDEST figure it was computed from, which

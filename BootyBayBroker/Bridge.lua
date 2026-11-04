@@ -697,13 +697,15 @@ function BBB:BeginLiveReceive()
 end
 
 -- Apply what the slot held; answer the kinds that landed and, when nothing landed, the
--- APP_INFO_REFUSALS word for why. The slot must carry a policy the floor accepts (every
--- render leads with one; a slot without one is `unsequenced`, as the placeholder is).
--- `discard` drops what was held (a failed load), answered as `unreadable`.
+-- APP_INFO_REFUSALS word for why, and whether the slot handed over no line at all (the
+-- empty file the desktop app writes outside its live windows). The slot must carry a
+-- policy the floor accepts (every render leads with one; a slot without one is
+-- `unsequenced`, as the placeholder is). `discard` drops what was held (a failed load),
+-- answered as `unreadable`.
 function BBB:EndLiveReceive(discard)
     local held = live.receive
     live.receive = nil
-    if held == nil then return {}, "unsequenced" end
+    if held == nil then return {}, "unsequenced", false end
     local refused = nil
     if discard or held.unreadable.APP_INFO then refused = "unreadable" end
     if not refused and #held.APP_INFO == 0 then refused = "unsequenced" end
@@ -714,7 +716,9 @@ function BBB:EndLiveReceive(discard)
     if refused then
         appInfoRefusal = held.priorRefusal
         planBridge.restorePlanFault(held.priorPlanFault)
-        return {}, refused
+        local empty = not discard and #held.APP_INFO == 0 and #held.WORKFLOW_PLAN == 0
+            and next(held.prices) == nil and next(held.unreadable) == nil
+        return {}, refused, empty
     end
     local kinds = { "APP_INFO" }
     local planAccepted = false
@@ -963,10 +967,17 @@ end
 -- ReplicateScan.lua's visit and write). Two disjoint ways in: a consented install
 -- sweeps for the upload (ScanCollectionAllowed), and a STANDALONE install sweeps for
 -- its own prices into the local store the helper never reads. Both need
--- IsScanUploadSupported, so Retail, plain Era and Hardcore never sweep. What a sweep
--- may upload still asks ScanCollectionAllowed.
+-- IsScanUploadSupported. A market with no scan lane sweeps only into that local store
+-- (Constants.lua LocalSweepOnlyMarket), unless the desktop app's policy turns the
+-- market off: Core.lua ApplyCollectionPolicy clears that store at every load under
+-- it, so a sweep there would be lost at the next /reload. Retail never sweeps. What a
+-- sweep may upload still asks ScanCollectionAllowed.
 function BBB:ScanSweepAllowed(region)
     if self:ScanCollectionAllowed(region) then return true end
+    if self:LocalSweepOnlyMarket(region) then
+        local p = policy(self)
+        return not (p and p.marketCollectionEnabled == false)
+    end
     return self:IsStandalone() and self:IsScanUploadSupported(region)
 end
 
@@ -1179,25 +1190,50 @@ local UNPRICEABLE_ITEM_IDS = { [82800] = true }
 -- is drawn from it. When both hold it the NEWER reading wins; a delivery with no
 -- observation stamp yields to a sweep that has one (provable beats unprovable). Market
 -- value is never arbitrated: an aggregate over time has no single-sweep candidate.
--- The delivered min buyout for one item, validated to copper, and the stamp it can
--- prove, or nil for either.
+-- The delivered min buyout for one item, validated to copper, the stamp it can prove,
+-- and whether the delivery WITHHOLDS the buyout. Only a continuous row the bucket holds
+-- can withhold: the server sends no minBuyout there as a verdict (not listed now, or
+-- the value gate), so it competes with the other sources like a figure would. A
+-- not-listed verdict (valueFlags bit 32) is made by the house's newest complete sweep but
+-- dated by the chunk's observedAt, the newest row the server served, which is no earlier
+-- than that sweep; any other is dated by the item's own instant.
 local function deliveredReading(self, bucket, itemId)
-    if not bucket then return nil, nil end
+    if not bucket then return nil, nil, false end
     local row = bucket.rows[itemId]
     local col = bucket.fieldCol.minBuyout
     local delivered = row and col and drawableCopper(row[col]) or nil
-    if not delivered then return nil, nil end
-    if continuousDelivery(self, bucket) then
-        return delivered, deliveredItemStamp(self, bucket, itemId)
+    if not delivered then
+        if not (row and col and continuousDelivery(self, bucket)) then return nil, nil, false end
+        local flagsCol = bucket.fieldCol.valueFlags
+        local flags = flagsCol and row[flagsCol]
+        local stamp
+        if type(flags) == "number" and flags >= 0 and flags < 2 ^ 31
+            and flags == math.floor(flags) and math.floor(flags / 32) % 2 == 1
+        then
+            local sweptAt, now = deliveredStamp(bucket), self:ServerNow()
+            if sweptAt and type(now) == "number" and sweptAt <= now then stamp = sweptAt end
+        end
+        return nil, stamp or deliveredItemStamp(self, bucket, itemId), true
     end
-    return delivered, deliveredStamp(bucket)
+    if continuousDelivery(self, bucket) then
+        return delivered, deliveredItemStamp(self, bucket, itemId), false
+    end
+    return delivered, deliveredStamp(bucket), false
 end
 
+-- `buyout, fromScan, verdictAt`: the third is the stamp of a withholding verdict that
+-- left no buyout, which a peer figure must be newer than to lead.
 local function arbitrateBuyout(self, bucket, itemId, scanBuyout, scanAt)
-    local delivered, deliveredAt = deliveredReading(self, bucket, itemId)
+    local delivered, deliveredAt, withheld = deliveredReading(self, bucket, itemId)
+    local verdictAt = withheld and deliveredAt or nil
     local scanned = drawableCopper(scanBuyout)
-    if not scanned then return delivered, false end
-    if not delivered then return scanned, true end
+    if not scanned then return delivered, false, verdictAt end
+    if not delivered then
+        if verdictAt and (scanAt == nil or scanAt <= verdictAt) then
+            return nil, false, verdictAt
+        end
+        return scanned, true
+    end
     if deliveredAt == nil then return scanned, true end
     if scanAt == nil or scanAt <= deliveredAt then return delivered, false end
     return scanned, true
@@ -1220,12 +1256,16 @@ end
 -- The arbitrated buyout with the peer source folded in: `buyout, fromScan, fromPeer`.
 -- A peer figure leads only when STRICTLY newer than the delivered/scan winner's stamp,
 -- and never displaces a winner with no provable stamp. An item only the peer holds is
--- drawn from the peer.
+-- drawn from the peer, unless a newer delivered verdict withholds its buyout.
 local function arbitrateWithPeer(self, bucket, itemId, scanBuyout, scanAt, peerBuyout, peerAt)
-    local buyout, fromScan = arbitrateBuyout(self, bucket, itemId, scanBuyout, scanAt)
+    local buyout, fromScan, verdictAt = arbitrateBuyout(self, bucket, itemId, scanBuyout,
+        scanAt)
     local peer = drawableCopper(peerBuyout)
     if not peer or peer <= 0 or not validExpiry(peerAt) then return buyout, fromScan, false end
-    if buyout == nil then return peer, false, true end
+    if buyout == nil then
+        if verdictAt and peerAt <= verdictAt then return nil, false, false end
+        return peer, false, true
+    end
     local standing
     if fromScan then
         standing = scanAt
@@ -1601,11 +1641,11 @@ local function pastQuoteStamp(self, stamp)
 end
 
 -- When the delivered half of a quote was observed: a continuous delivery's per-item
--- instant, else a finite one's observedAt falling back to downloadTime, each validated
--- on its own (the tooltip's preference).
-local function deliveredQuoteStamp(self, continuous, itemObservedAt, observedAt, downloadTime)
+-- instant, else a finite one's observedAt. Never downloadTime, which is when the chunk
+-- was fetched: the server omits observedAt exactly when no clock dates the rows.
+local function deliveredQuoteStamp(self, continuous, itemObservedAt, observedAt)
     if continuous then return quoteStamp(itemObservedAt) end
-    return pastQuoteStamp(self, observedAt) or pastQuoteStamp(self, downloadTime)
+    return pastQuoteStamp(self, observedAt)
 end
 
 --- One item's price, as the in-game menus read it: nil, or
@@ -1617,6 +1657,8 @@ end
 ---   the market value): `source` "scan", "delivered", "continuous" (a WoW Forever
 ---   source with no window) or "peer"; nil when the item has no figure;
 --- * `marketAsOf` / `marketSource` — the market value's own provenance;
+--- * `fetchedAt` — when a finite delivery with no observation instant was fetched: it
+---   dates no figure, and PriceAgeText words it as the delivery's arrival;
 --- * `deliveredOpen` / `scanOpen` / `peerOpen` — the sources open for this read, so a
 ---   total can refuse when one closes mid-walk (Bags.lua's rule);
 --- * `fromPeer`, `peerFrom` — the buyout is a guildmate's or groupmate's scan, and
@@ -1644,7 +1686,10 @@ function BBB:ItemPriceQuote(itemId)
     if quote.market then
         quote.marketSource = deliveredContinuous and "continuous" or "delivered"
         quote.marketAsOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
-            observedAt, downloadTime)
+            observedAt)
+    end
+    if deliveredOpen and not deliveredContinuous and not pastQuoteStamp(self, observedAt) then
+        quote.fetchedAt = pastQuoteStamp(self, downloadTime)
     end
     if quote.buyout and fromPeer then
         quote.fromPeer = true
@@ -1658,9 +1703,27 @@ function BBB:ItemPriceQuote(itemId)
     elseif quote.buyout or quote.market then
         quote.source = deliveredContinuous and "continuous" or "delivered"
         quote.asOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
-            observedAt, downloadTime)
+            observedAt)
     end
     return quote
+end
+
+--- When the figure `basis` names in a quote from ItemPriceQuote was read, for ordering
+--- figures by age: the market value's own stamp for "market", else the leading figure's.
+--- A finite delivery with no observation instant falls back to when it was fetched, an
+--- upper bound on when its rows were read: a figure dated before the fetch still names
+--- itself oldest. nil when unstateable.
+function BBB:QuoteFigureStamp(quote, basis)
+    if type(quote) ~= "table" then return nil end
+    local at, source
+    if basis == "market" then
+        at, source = quote.marketAsOf, quote.marketSource
+    else
+        at, source = quote.asOf, quote.source
+    end
+    at = quoteStamp(at)
+    if at == nil and source == "delivered" then at = quoteStamp(quote.fetchedAt) end
+    return at
 end
 
 --- What one of this item is WORTH in copper, and which figure said so: the arbitrated
@@ -1736,7 +1799,7 @@ end
 ---   continuous  "last scanned 3 m 12 s ago" / "your scan · …"
 ---   scan        "your scan · updated 3 h ago"
 ---   peer        "Mizeguy's scan · updated 12 m ago"
----   delivered   "updated 3 h ago"
+---   delivered   "updated 3 h ago", or "delivered 3 h ago" from `fetchedAt` alone
 --- `still` (true) is for a sentence painted once: the continuous form counts minutes
 --- at most and answers `ticking` false. A deadline is PriceSurfaceExpiresAt's.
 function BBB:PriceAgeText(quote, figure, still)
@@ -1753,6 +1816,13 @@ function BBB:PriceAgeText(quote, figure, still)
     local age
     if source == "scan" or source == "delivered" or source == "peer" then
         age = finiteAge(self, asOf)
+    end
+    if not age and source == "delivered" then
+        local fetched = finiteAge(self, quote.fetchedAt)
+        if fetched then
+            return BBB.FormatLabel("TOOLTIP_DELIVERY_FETCHED_AGED", "delivered %s", fetched),
+                false
+        end
     end
     if not age then return nil end
     if source == "peer" then

@@ -830,13 +830,12 @@ function BBB:ScreenExportStatusText(forStatus)
         end
     end
     -- A sweep too long for the strip, newer than anything sent: the player deciding
-    -- whether to /reload must not read "nothing to send" or an older market's line.
-    if not forStatus then
-        for _, stamp in pairs(leftToReload) do
-            if not lastAt or stamp >= lastAt then
-                return BBB.LocaleLabel("SCREEN_LEFT_TO_RELOAD",
-                    "screen export: on, but the last scan is too large to draw; /reload sends it")
-            end
+    -- whether to /reload must not read "nothing to send" or an older market's line, on
+    -- the status row either.
+    for _, stamp in pairs(leftToReload) do
+        if not lastAt or stamp >= lastAt then
+            return BBB.LocaleLabel("SCREEN_LEFT_TO_RELOAD",
+                "screen export: on, but the last scan is too large to draw; /reload sends it")
         end
     end
     if lastKey then
