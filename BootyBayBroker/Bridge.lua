@@ -1383,6 +1383,15 @@ function BBB:NotifyPriceSourcesChanged()
     end
 end
 
+-- The download stamp of this realm's resident delivered chunk, or nil.
+local function residentStamp(self)
+    local ok, key = pcall(dataKey, self)
+    local bucket = ok and key ~= nil and priceIndex[key] or nil
+    local stamp = type(bucket) == "table" and bucket.downloadTime or nil
+    if validSafeInteger(stamp) then return stamp end
+    return nil
+end
+
 -- Re-run the post-login steps for kinds that arrived after PLAYER_LOGIN (a list; nil
 -- takes what LoadData recorded since the last resettle):
 --   APP_INFO      — the deferred policy queue, ApplyCollectionPolicy (so a revocation
@@ -1390,7 +1399,9 @@ end
 --                   collector wiring (both idempotent) and the open section's repaint;
 --   WORKFLOW_PLAN — the deferred plan queue, the receipts sweep and the Tasks repaint;
 --   PRICES        — SettlePrices, then the surfaces' notification.
--- Each step under its own pcall. Answers the kinds it ran.
+-- Each step under its own pcall. Answers the kinds it ran, and whether this realm's
+-- delivered chunk is now one with a later download stamp than before (LiveSlots.lua's
+-- timer backs off when a slot brought none).
 function BBB:LiveResettle(kinds)
     local want = {}
     if type(kinds) == "table" then
@@ -1417,8 +1428,12 @@ function BBB:LiveResettle(kinds)
         run("TasksViewRefresh")
         ran[#ran + 1] = "WORKFLOW_PLAN"
     end
+    local newer = false
     if want.PRICES then
+        local before = residentStamp(self)
         run("SettlePrices")
+        local after = residentStamp(self)
+        newer = after ~= nil and (before == nil or after > before)
         run("NotifyPriceSourcesChanged")
         ran[#ran + 1] = "PRICES"
     elseif want.WORKFLOW_PLAN or want.APP_INFO then
@@ -1429,7 +1444,7 @@ function BBB:LiveResettle(kinds)
             pcall(shell.RepaintOpenSection)
         end
     end
-    return ran
+    return ran, newer
 end
 
 -- Residency of the price index, a test seam: whether `key` is resident, the Lua type of

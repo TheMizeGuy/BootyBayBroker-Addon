@@ -739,10 +739,10 @@ L["CMD_STATUS_PRICES_NONE"] = "in-game prices: none right now — a scan here pr
 L["CMD_STATUS_PRICES_NONE_DELIVERED"] = "in-game prices: none right now — the desktop"
     .. " app delivers them; /reload picks them up"
 -- The delivered form where the desktop app offers live updates and this session has one
--- left: a delivery also loads when the auction house or the BootyBayBroker window (/bbb)
--- opens, so the /reload is one of three ways, not the only one.
+-- left: the live-slot timer loads a delivery on its own, so the /reload is the quick way,
+-- not the only one.
 L["CMD_STATUS_PRICES_NONE_DELIVERED_LIVE"] = "in-game prices: none right now; the desktop app"
-    .. " delivers them, and they load when you open the auction house or /bbb, or on /reload"
+    .. " delivers them, and they load on their own within minutes, or at once on /reload"
 -- The delivered form for a realm the desktop app does not plan yet: its saved registry
 -- row was last seen too long ago (a returning player), and this login's fresh stamp
 -- reaches the app only at the next /reload or logout. Names no number of days.
@@ -788,8 +788,8 @@ L["CMD_STATUS_PRICES_OWN_SCANS_FOREVER_REGION"] = "in-game prices: from your own
 -- the desktop app was signed in, outliving a sign-out. The other three apply everywhere.
 L["CMD_STATUS_PRICES_EMPTY"] = " — nothing yet; /reload when it lands"
 -- EMPTY where a live update can still load the delivery (as NONE_DELIVERED_LIVE).
-L["CMD_STATUS_PRICES_EMPTY_LIVE"] = " — nothing yet; it loads when you open the auction house"
-    .. " or /bbb, or on /reload"
+L["CMD_STATUS_PRICES_EMPTY_LIVE"] = " — nothing yet; it loads on its own within minutes, or at"
+    .. " once on /reload"
 L["CMD_STATUS_PRICES_UNREADABLE"] = " — this installation's tooltip preference is unreadable"
 L["CMD_STATUS_PRICES_HIDDEN"] = " — the tooltip price line is hidden — /bbb tooltip"
 L["CMD_STATUS_PRICES_REVOKED"] = " — from a scan you ran while signed in"
@@ -4909,20 +4909,19 @@ L["PEER_GETTING"] = "Getting %s's scan of this auction house, about %s."
 -- game restart (not a /reload), and a session loads each of its slots once.
 L["LIVE_RESTART_NEEDED"] = "Live updates from the desktop app start after you restart the game."
 L["LIVE_SLOTS_EXHAUSTED"] = "Live updates are used up for this session; /reload resets them."
--- `/bbb status`'s slot row, a fragment of a " · " report. An update loads only while
--- the auction house or the BootyBayBroker window is open, so the row names both rather
--- than promising a time alone. LIVE_STATUS: how long ago the newest one loaded (a
--- STATUS_AGE form, "12 m ago"), how many the session has left (%d), and how long until
--- the next may load ("3 m"), in that order. LIVE_STATUS_WAITING is the same row before
--- any has loaded (the count, then the wait). Keep "/bbb" and the window's name as
--- written.
-L["LIVE_STATUS"] = "live updates: last loaded %s, %d left this session; the next in %s with the auction house or the BootyBayBroker window (/bbb) open"
-L["LIVE_STATUS_WAITING"] = "live updates: none loaded yet, %d left this session; the first in %s with the auction house or the BootyBayBroker window (/bbb) open"
+-- `/bbb status`'s slot row, a fragment of a " · " report. An update loads on its own
+-- timer, so the row names when the next one loads. LIVE_STATUS: how long ago the newest
+-- one loaded (a STATUS_AGE form, "12 m ago"), how many the session has left (%d), and
+-- how long until the next loads ("3 m"), in that order. LIVE_STATUS_WAITING is the same
+-- row before any has loaded (the count, then the wait).
+L["LIVE_STATUS"] = "live updates: last loaded %s, %d left this session; the next in %s"
+L["LIVE_STATUS_WAITING"] = "live updates: none loaded yet, %d left this session; the first in %s"
 -- `/bbb sync`'s line when it loaded a slot, printed before the reload's own line.
 L["LIVE_SYNC_LOADED"] = "Loaded the desktop app's newest data."
--- LIVE_STATUS and LIVE_STATUS_WAITING once the next update is due: it loads the moment
--- the player opens either one. The first: how long ago the newest loaded, then how many
--- are left; the second: how many are left.
+-- LIVE_STATUS and LIVE_STATUS_WAITING on a client that runs no timer: an update loads
+-- only when the player opens either one. The first: how long ago the newest loaded, then
+-- how many are left; the second: how many are left. Keep "/bbb" and the window's name as
+-- written.
 L["LIVE_STATUS_DUE"] = "live updates: last loaded %s, %d left this session; the next loads when you open the auction house or the BootyBayBroker window (/bbb)"
 L["LIVE_STATUS_WAITING_DUE"] = "live updates: none loaded yet, %d left this session; the first loads when you open the auction house or the BootyBayBroker window (/bbb)"
 -- The paste window (PasteImport.lua): its title, the one instruction under it (the

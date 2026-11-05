@@ -690,7 +690,7 @@ end
 local function emptyDeliveryText(self)
     if liveSlotsLoad(self) then
         return BBB.LocaleLabel("CMD_STATUS_PRICES_EMPTY_LIVE",
-            " — nothing yet; it loads when you open the auction house or /bbb, or on /reload")
+            " — nothing yet; it loads on its own within minutes, or at once on /reload")
     end
     return BBB.LocaleLabel("CMD_STATUS_PRICES_EMPTY", " — nothing yet; /reload when it lands")
 end
@@ -2700,8 +2700,7 @@ function slash.statusReport(self)
                 elseif not self.StartScan and liveSlotsLoad(self) then
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_DELIVERED_LIVE",
                         "in-game prices: none right now; the desktop app delivers them,"
-                        .. " and they load when you open the auction house or /bbb, or"
-                        .. " on /reload")
+                        .. " and they load on their own within minutes, or at once on /reload")
                 elseif not self.StartScan and not slash.standalone(self) then
                     -- A standalone install has no app to deliver: the verdict above
                     -- already says where Retail's prices come from.

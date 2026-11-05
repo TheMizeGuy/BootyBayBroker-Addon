@@ -3621,9 +3621,9 @@ end
 
 -- ── The addon-facing surface ────────────────────────────────────────────────
 
--- The four edges the shell listens on, and the method each one runs. A table
--- because the wiring below is four identical lines otherwise, and a divergence
--- between four copies is exactly the kind nobody reads.
+-- The edges the shell listens on, and the method each one runs. A table because the
+-- wiring below is identical lines otherwise, and a divergence between copies is
+-- exactly the kind nobody reads.
 local SHELL_EVENTS = {
     { "PLAYER_REGEN_DISABLED", "OnUIWindowCombatStart" },
     { "PLAYER_REGEN_ENABLED", "OnUIWindowCombatEnd" },
@@ -3631,7 +3631,7 @@ local SHELL_EVENTS = {
     { "DISPLAY_SIZE_CHANGED", "OnUIWindowDisplayChanged" },
 }
 
--- Called once from Core:OnEnable. It wires the four edges and NOTHING else: the
+-- Called once from Core:OnEnable. It wires those edges and NOTHING else: the
 -- frame tree is built on the first open, because a player who never opens the
 -- window should not pay for one.
 function BBB:InitUIWindow()
@@ -3643,10 +3643,14 @@ function BBB:InitUIWindow()
     if type(self.AddEventListener) ~= "function" then return false end
     -- Through the fan-out, never a bare RegisterEvent (rule 5), and each in its own
     -- pcall: AddEventListener ends in a bare AceEvent registration, which RAISES on
-    -- an event the client does not publish — and a client missing one of the four
-    -- must not cost the other three.
+    -- an event the client does not publish — and a client missing one of them must
+    -- not cost the others.
     for i = 1, #SHELL_EVENTS do
         pcall(self.AddEventListener, self, SHELL_EVENTS[i][1], SHELL_EVENTS[i][2])
+    end
+    -- Only while LibDBIcon holds the button: the native button persists its own drag.
+    if UI.LauncherBorrowed() then
+        pcall(self.AddEventListener, self, "PLAYER_LOGOUT", "OnUIWindowLogout")
     end
     return true
 end
@@ -3699,17 +3703,23 @@ end
 
 -- ── The minimap launcher ────────────────────────────────────────────────────
 --
--- A NATIVE BUTTON, not LibDBIcon-1.0: that library has no immutable canonical source, and
--- every `.pkgmeta` external is shipped and executed, so pinned to an immutable commit.
---   1. UNNAMED (`nil`), so the window stays the one `^BootyBayBroker` global.
---   2. No `Minimap` (probed by name and the methods read through it): nothing is built and
---      Settings names the difference; `/bbb`, the binding and the compartment remain.
+-- SHIPS NO LIBRARY: LibDBIcon-1.0 has no immutable canonical source, and every `.pkgmeta`
+-- external is shipped and executed. Where another addon already loaded LibDataBroker-1.1
+-- and LibDBIcon-1.0, the launcher registers through those copies, because collectors such
+-- as SexyMap adopt only LibDBIcon buttons; otherwise it is a native button.
+--   1. The native button is NAMED `BootyBayBrokerMinimapButton`: collectors such as
+--      MinimapButtonButton gather Minimap children by name and skip a trailing digit.
+--      With the window it is one of the shell's two `^BootyBayBroker` globals.
+--   2. No `Minimap` (probed by name and the methods read through it): no button is built
+--      and Settings names the difference; `/bbb`, the binding and the compartment remain.
 --   3. The ring centre is DERIVED (`cursor - offset`, the grab point kept), never read
 --      off `Minimap:GetCenter()`.
 --   4. ONE OnUpdate, installed in OnDragStart and cleared in OnDragStop, never armed where
 --      GetCursorPosition cannot answer.
 --   5. The angle is the only persisted cell (`db.profile.ui.minimapAngle`, bounded on
---      read), written on the drag's END.
+--      read), written on the drag's END by either kind of button.
+--   6. Every call into another addon's library is pcall'd, and a refusal (a taken name,
+--      a registration that raises) leaves the native button.
 -- Each is pinned by a case in test_ui_launcher.lua.
 
 -- 31 x 31 is the footprint the client's own minimap buttons occupy, so ours does not read
@@ -3722,6 +3732,10 @@ UI.LAUNCHER_SIZE = 31
 -- width at all.
 UI.LAUNCHER_RING_MARGIN = 5
 UI.LAUNCHER_FALLBACK_RADIUS = 80
+
+UI.LAUNCHER_FRAME_NAME = "BootyBayBrokerMinimapButton"
+-- The data-broker object's name; LibDBIcon names its button `LibDBIcon10_` .. this.
+UI.LAUNCHER_BROKER_NAME = "BootyBayBroker"
 
 -- Keep the client's tracking border around the shipped BB brand texture.
 local LAUNCHER_BORDER = "Interface\\Minimap\\MiniMap-TrackingBorder"
@@ -3743,11 +3757,16 @@ local LAUNCHER_TEXT = {
 
 local launcher = nil
 local launcherUnavailable = false
+-- The registration through other addons' libraries: its functions and, once LibDBIcon
+-- holds the button, that library, the db table handed to it and the last persisted angle.
+local broker = {}
 
 -- Every hint in one region, newline-joined, through UI.AttachTooltip's BODY resolver (what
 -- a click does is body, never the reason slot).
-local function launcherHints()
-    return LAUNCHER_TEXT.open() .. "\n" .. LAUNCHER_TEXT.more() .. "\n" .. LAUNCHER_TEXT.drag()
+local function launcherHints(noDrag)
+    local hints = LAUNCHER_TEXT.open() .. "\n" .. LAUNCHER_TEXT.more()
+    if noDrag then return hints end
+    return hints .. "\n" .. LAUNCHER_TEXT.drag()
 end
 
 -- What the Settings section says about a client with no minimap. Published rather
@@ -3878,6 +3897,8 @@ end
 -- go through the addon's own published entry points rather than through `window`
 -- directly, so a severed shell answers false here exactly as it does everywhere.
 local function launcherClick(self, button)
+    -- A broker display forwards every mouse button; nil is a display that names none.
+    if button ~= nil and button ~= "LeftButton" and button ~= "RightButton" then return false end
     if button == "RightButton" then
         if type(BBB.ShowUIWindow) ~= "function" then return false end
         local ok, shown = pcall(BBB.ShowUIWindow, BBB)
@@ -3901,9 +3922,9 @@ end
 
 local function buildLauncherButton(map)
     if type(_G.CreateFrame) ~= "function" then return nil end
-    -- UNNAMED (rule 1), and pcall'd like every create in this toolkit: the real one
+    -- NAMED (rule 1), and pcall'd like every create in this toolkit: the real one
     -- RAISES on a frame type the client does not know.
-    local ok, button = pcall(_G.CreateFrame, "Button", nil, map)
+    local ok, button = pcall(_G.CreateFrame, "Button", UI.LAUNCHER_FRAME_NAME, map)
     if not ok or type(button) ~= "table" then return nil end
     button._ring = map
     call(button, "SetSize", UI.LAUNCHER_SIZE, UI.LAUNCHER_SIZE)
@@ -3944,26 +3965,104 @@ local function buildLauncherButton(map)
     -- like every other cross-file read here: a build whose UI files failed to load
     -- keeps the button and the two clicks, and loses only the hover.
     if type(UI.AttachTooltip) == "function" then
-        UI.AttachTooltip(button, { captionFn = TEXT.title, bodyFn = launcherHints })
+        UI.AttachTooltip(button, { captionFn = TEXT.title,
+            bodyFn = function() return launcherHints(not broker.canDrag(button)) end })
     end
+    return button
+end
+
+-- A collector that adopts the button clears its drag scripts; the hint follows them.
+function broker.canDrag(button)
+    return type(call(button, "GetScript", "OnDragStart")) == "function"
+end
+
+-- A copy of a library another addon loaded, or nil. Only the `LibStub(name, true)` form:
+-- the client's LibStub is a callable table, and the silent flag answers nil, not a raise.
+function broker.library(name)
+    local stub = _G.LibStub
+    if stub == nil then return nil end
+    local ok, lib = pcall(stub, name, true)
+    if ok and type(lib) == "table" then return lib end
+    return nil
+end
+
+-- The broker's tooltip: the display that owns `tip` has already anchored it and shows it.
+-- The drag hint only on our own minimap button, since a broker bar's drag is its own.
+function broker.tooltip(tip)
+    if type(tip) ~= "table" or type(tip.AddLine) ~= "function" then return end
+    pcall(tip.AddLine, tip, TEXT.title(), tipColor("tip.head", 1, 0.82, 0))
+    local onRing = launcher ~= nil and call(tip, "GetOwner") == launcher
+        and broker.canDrag(launcher)
+    local r, g, b = tipColor("tip.body", 1, 1, 1)
+    pcall(tip.AddLine, tip, launcherHints(not onRing), r, g, b, true)
+end
+
+-- NewDataObject answers nil for a name already taken.
+function broker.object(ldb)
+    local ok, object = pcall(ldb.NewDataObject, ldb, UI.LAUNCHER_BROKER_NAME, {
+        type = "launcher",
+        icon = LAUNCHER_ICON,
+        label = TEXT.title(),
+        OnClick = launcherClick,
+        OnTooltipShow = broker.tooltip,
+    })
+    if ok and type(object) == "table" then return object end
+    return nil
+end
+
+-- LibDBIcon writes `db.minimapPos` on every frame of its drag; the profile takes it once,
+-- at the end, and a drag that moved nothing writes nothing.
+function broker.dragStop()
+    local angle = normalizeAngle(broker.db and broker.db.minimapPos)
+    if angle == nil or angle == broker.angle then return end
+    if UI.SaveWindowState({ minimapAngle = angle }, true) then broker.angle = angle end
+end
+
+-- Another addon's Lock, Unlock or Refresh re-sets the drag scripts and drops the hook
+-- above, so the angle is taken once more before SavedVariables are written.
+function BBB:OnUIWindowLogout()
+    broker.dragStop()
+end
+
+-- LibDBIcon's button for our broker object, or nil. Register RAISES on a name already
+-- registered and on an object without an icon.
+function broker.register(object)
+    local icon = broker.library("LibDBIcon-1.0")
+    if icon == nil then return nil end
+    local state = UI.WindowState()
+    local db = { hide = state.minimapHide == true, minimapPos = state.minimapAngle }
+    if not pcall(icon.Register, icon, UI.LAUNCHER_BROKER_NAME, object, db) then return nil end
+    local button = call(icon, "GetMinimapButton", UI.LAUNCHER_BROKER_NAME)
+    if type(button) ~= "table" then return nil end
+    broker.icon, broker.db, broker.angle = icon, db, state.minimapAngle
+    call(button, "HookScript", "OnDragStop", broker.dragStop)
     return button
 end
 
 -- Whether the player asked for it, re-read rather than remembered: the Settings row
 -- writes the preference and calls this, and a launcher built while the preference
--- said hide must start hidden.
+-- said hide must start hidden. LibDBIcon's Show and Hide leave its `db.hide` alone.
 function UI.ApplyLauncherVisibility()
     if launcher == nil then return nil end
     local shown = UI.WindowState().minimapHide ~= true
-    call(launcher, shown and "Show" or "Hide")
+    if broker.icon == nil then
+        call(launcher, shown and "Show" or "Hide")
+    else
+        broker.db.hide = not shown
+        call(broker.icon, shown and "Show" or "Hide", UI.LAUNCHER_BROKER_NAME)
+    end
     return shown
 end
 
--- Built ONCE per session and latched, because WoW frames cannot be destroyed and a
--- second button would be a second door onto the same window.
+-- Built ONCE per session and latched, because WoW frames cannot be destroyed, a broker
+-- name cannot be taken back, and a second button would be a second door onto the same
+-- window. The broker object needs no minimap: a broker bar shows it on a client without one.
 function UI.BuildLauncher()
     if not UI.ShellEnabled() then return nil end
-    if launcher ~= nil then return launcher end
+    if broker.built then return launcher end
+    broker.built = true
+    local ldb = broker.library("LibDataBroker-1.1")
+    local object = ldb and broker.object(ldb)
     local map = minimapFrame()
     if map == nil then
         -- STATED, NOT SILENT — the same rule the Escape registration follows: a
@@ -3971,18 +4070,23 @@ function UI.BuildLauncher()
         launcherUnavailable = true
         return nil
     end
-    local button = buildLauncherButton(map)
-    if button == nil then
-        launcherUnavailable = true
-        return nil
+    local button = object and broker.register(object)
+    if not button then
+        button = buildLauncherButton(map)
+        if button == nil then
+            launcherUnavailable = true
+            return nil
+        end
+        placeLauncher(button, UI.WindowState().minimapAngle)
     end
     launcher = button
-    placeLauncher(button, UI.WindowState().minimapAngle)
     UI.ApplyLauncherVisibility()
     return button
 end
 
 function UI.LauncherFrame() return launcher end
+
+function UI.LauncherBorrowed() return broker.icon ~= nil end
 
 -- TRUE ONLY WHERE THE CLIENT IS THE REASON. A severed shell builds no launcher
 -- either, and the Settings line must not tell the player their client cannot do

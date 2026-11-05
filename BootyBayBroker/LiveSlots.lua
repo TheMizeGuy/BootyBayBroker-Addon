@@ -2,21 +2,27 @@
 -- without a /reload (docs/addon-design.md decision 22). The helper keeps
 -- BBB.LIVE_SLOT_COUNT LoadOnDemand copies (`BootyBayBroker_Live01`..) and refreshes the
 -- slots of the previous, current and next window on every pass; this file loads the
--- current window's slot (`floor(now / window) mod count + 1`) through C_AddOns.LoadAddOn.
+-- current window's slot (`floor(now / window) mod count + 1`) through C_AddOns.LoadAddOn,
+-- on a trigger or on its own timer.
 -- Invariants: a slot loads at most once a session and at most one a window (/reload
 -- resets them); never in combat, never standalone, never unless APP_INFO advertises the
 -- slots; Bridge's sequence floors refuse an older or placeholder slot.
 local _, BBB = ...
 
+-- A timer load that brought no newer prices holds the timer's next load this many
+-- windows instead of one, so the session's slots outlast a stretch with nothing new.
+local LIVE_TIMER_BACKOFF_WINDOWS = 2
+
 -- Session state, ONE table. `attempted[index]` is a slot this session has spent and
 -- `burnt` how many are, empty ones included (the session ends when all are);
 -- `used` the loads that landed or were refused; `lastAt` the server instant of the last
 -- such load (the login seeds it); `lastSlot` / `loadedAt` the last slot that loaded;
--- `pending` a trigger combat held.
+-- `pending` a trigger combat held; `timerDue` the server instant before which the timer
+-- loads nothing (nil: a window after the last load, as for a trigger).
 local state = {
     attempted = {}, burnt = 0, used = 0, lastAt = nil, lastSlot = nil, loadedAt = nil,
     restartNeeded = false, restartSaid = false, exhaustedSaid = false,
-    pending = nil, tickArmed = false,
+    pending = nil, tickArmed = false, timerDue = nil,
 }
 
 -- A `C_AddOns` member, or the pre-namespaced global of the same name, or nil. Both
@@ -71,10 +77,12 @@ local function slotIndex(now, count, window)
     return math.floor(now / window) % count + 1
 end
 
--- The first instant a trigger can load a slot: a window after the last consumption,
--- and past every window whose slot is spent (at most `count` of them).
-local function nextDueAt(now, count, window)
+-- The first instant a trigger can load a slot: a window after the last consumption, or
+-- `notBefore` when that is later, and past every window whose slot is spent (at most
+-- `count` of them).
+local function nextDueAt(now, count, window, notBefore)
     local due = state.lastAt and (state.lastAt + window) or now
+    if notBefore and notBefore > due then due = notBefore end
     for _ = 1, count do
         local at = math.max(due, now)
         if not state.attempted[slotIndex(at, count, window)] then break end
@@ -119,13 +127,30 @@ local function reportExhausted(self)
         "Live updates are used up for this session; /reload resets them."))
 end
 
+-- The auction house or a BBB window is open: the player is reading prices there, so the
+-- timer keeps every window and backs off only in the open world.
+local function watched(self)
+    if type(self.AHVisitOpen) == "function" then
+        local ok, open = pcall(self.AHVisitOpen, self)
+        if ok and open == true then return true end
+    end
+    local shell = self.UI
+    if type(shell) ~= "table" or type(shell.WindowFrame) ~= "function" then return false end
+    local ok, win = pcall(shell.WindowFrame)
+    if not ok or type(win) ~= "table" or type(win.IsShown) ~= "function" then return false end
+    local okShown, shown = pcall(win.IsShown, win)
+    return okShown and shown == true
+end
+
 -- Load the current window's slot when every gate holds. Answers true and the slot's
 -- index when a slot landed data, else false and one word: kill_switch, standalone,
 -- not_offered, restart_needed, combat (the attempt waits for the fight to end),
--- clockless, not_due, spent (this window's slot was tried already), exhausted,
--- load_failed, refused (the slot was older than what the session holds) or empty (the
--- slot held nothing: its index is burnt, but it is not one of the session's loads and
--- starts no wait).
+-- clockless, not_due (for the timer, also inside its back-off), spent (this window's
+-- slot was tried already), exhausted, load_failed, refused (the slot was older than
+-- what the session holds) or empty (the slot held nothing: its index is burnt, but it is
+-- not one of the session's loads and starts no trigger's wait). `reason` "timer" is the
+-- lane's own timer; every other reason is a trigger and ignores the back-off, as the
+-- timer itself does while the auction house or a BBB window is open.
 function BBB:ConsumeLiveSlot(reason)
     local count, window, why = offered(self)
     if not count then return false, why end
@@ -133,12 +158,15 @@ function BBB:ConsumeLiveSlot(reason)
     -- A client that cannot say it is in a fight has not said so ("open"), the reading
     -- Core.lua's RequestSync takes for the same probe.
     if BBB.ActionKit.inCombat("open") then
-        state.pending = reason or "combat"
+        -- A held trigger keeps its own reason: the timer's would put the back-off on it.
+        if not (reason == "timer" and state.pending) then state.pending = reason or "combat" end
         return false, "combat"
     end
     local now = serverNow(self)
     if not now then return false, "clockless" end
     if state.lastAt and now - state.lastAt < window then return false, "not_due" end
+    local paced = reason == "timer" and not watched(self)
+    if paced and state.timerDue and now < state.timerDue then return false, "not_due" end
     local index = slotIndex(now, count, window)
     if state.attempted[index] then
         if state.burnt >= count then
@@ -161,6 +189,9 @@ function BBB:ConsumeLiveSlot(reason)
     state.burnt = state.burnt + 1
     state.used = state.used + 1
     state.lastAt = now
+    -- Backed off until this load proves newer prices: an empty, refused or failed slot
+    -- proves none.
+    if paced then state.timerDue = now + LIVE_TIMER_BACKOFF_WINDOWS * window end
     if clientLoaded(name) then return false, "spent" end
     local enable = addOnsApi("EnableAddOn")
     if enable ~= nil then pcall(enable, name) end
@@ -179,46 +210,47 @@ function BBB:ConsumeLiveSlot(reason)
     end
     if refusal then return false, "refused" end
     state.lastSlot, state.loadedAt = index, now
-    if type(self.LiveResettle) == "function" then pcall(self.LiveResettle, self, kinds) end
+    if type(self.LiveResettle) == "function" then
+        local ok, _, newer = pcall(self.LiveResettle, self, kinds)
+        if ok and newer == true then state.timerDue = nil end
+    end
     return true, index
 end
 
--- ── Triggers ────────────────────────────────────────────────────────────────
+-- ── The timer and the triggers ──────────────────────────────────────────────
 
-local function windowShown(self)
-    local shell = self.UI
-    if type(shell) ~= "table" or type(shell.WindowFrame) ~= "function" then return false end
-    local ok, win = pcall(shell.WindowFrame)
-    if not ok or type(win) ~= "table" or type(win.IsShown) ~= "function" then return false end
-    local okShown, shown = pcall(win.IsShown, win)
-    return okShown and shown == true
+-- The timer's next load: a trigger's next due instant, held to the back-off in the open
+-- world.
+local function timerDueAt(now, count, window)
+    return nextDueAt(now, count, window, not watched(BBB) and state.timerDue or nil)
 end
 
-local function auctionHouseOpen(self)
-    if type(self.AHVisitOpen) ~= "function" then return false end
-    local ok, open = pcall(self.AHVisitOpen, self)
-    return ok and open == true
-end
-
--- The timer behind "a ticker every window while the auction house or a BBB window is
--- open": ONE timer, armed for the next due instant, re-armed by its own fire only
--- while one of the two is still open. Never at less than five seconds.
+-- ONE timer, whatever is open: armed for the timer's next load and re-armed by its own
+-- fire until the session's slots are spent, a restart is needed or the slots stop being
+-- offered. Never at less than five seconds.
 local armTick
 local function tick()
     state.tickArmed = false
-    if not (auctionHouseOpen(BBB) or windowShown(BBB)) then return end
-    if offered(BBB) == nil then return end
-    BBB:ConsumeLiveSlot("tick")
-    armTick(BBB)
+    local count, window = offered(BBB)
+    if not count then return end
+    local ok, _, why = pcall(BBB.ConsumeLiveSlot, BBB, "timer")
+    -- A fight's end loads what it held (OnLiveSlotCombatEnded); a raise, or a client with
+    -- no way to load a slot, is not retried sooner than a window.
+    armTick(BBB, (not ok or why == "combat" or why == "load_failed") and window or nil)
 end
 
-armTick = function(self)
+armTick = function(self, wait)
     if state.tickArmed then return false end
     local count, window = offered(self)
-    if not count then return false end
+    if not count or state.restartNeeded then return false end
+    if state.burnt >= count then
+        reportExhausted(self)
+        return false
+    end
     local now = serverNow(self)
-    if not now then return false end
-    local delay = nextDueAt(now, count, window) - now
+    local delay = wait or window
+    -- At most a window, so a trigger load that ends the back-off is honoured within one.
+    if now and not wait then delay = math.min(timerDueAt(now, count, window) - now, window) end
     if delay < 5 then delay = 5 end
     state.tickArmed = BBB.ClientAfter and BBB.ClientAfter(delay, tick) and true or false
     return state.tickArmed
@@ -240,15 +272,17 @@ function BBB:OnLiveSlotCombatEnded()
     if reason == nil then return end
     state.pending = nil
     self:ConsumeLiveSlot(reason)
+    armTick(self)
 end
 
--- Called once from Core:OnEnable. The listeners join the fan-out only where slots are
+-- Called once from Core:OnEnable. The timer and the listeners start only where slots are
 -- offered; priority 38 loads before the dock paints at 40. The login counts as the first
 -- consumption.
 function BBB:InitLiveSlots()
     if type(self.TakeLiveArrivals) == "function" then pcall(self.TakeLiveArrivals, self) end
     if state.lastAt == nil then state.lastAt = serverNow(self) end
     if offered(self) == nil then return false end
+    armTick(self)
     if type(self.AddEventListener) ~= "function" then return false end
     pcall(self.AddEventListener, self, "AUCTION_HOUSE_SHOW", "OnLiveSlotAuctionHouseShow", 38)
     pcall(self.AddEventListener, self, "PLAYER_REGEN_ENABLED", "OnLiveSlotCombatEnded")
@@ -257,8 +291,9 @@ end
 
 -- What the lane has done this session, as a fresh table: the offered count and window,
 -- the loads that landed (`used`) and the slots still unspent (`left`), the last slot that
--- loaded and when, the next due instant, and the two once-per-session states. Nil where
--- no slot is offered.
+-- loaded and when, the next instant a trigger can load (`nextAt`) and the timer's next
+-- load (`timerAt`, nil while no timer runs), and the two once-per-session states. Nil
+-- where no slot is offered.
 function BBB:LiveSlotState()
     local count, window = offered(self)
     if not count then return nil end
@@ -268,6 +303,7 @@ function BBB:LiveSlotState()
         left = math.max(0, count - state.burnt),
         lastSlot = state.lastSlot, loadedAt = state.loadedAt,
         nextAt = now and nextDueAt(now, count, window) or nil,
+        timerAt = now and state.tickArmed and timerDueAt(now, count, window) or nil,
         restartNeeded = state.restartNeeded, exhausted = state.burnt >= count,
     }
 end
@@ -283,8 +319,9 @@ local function untilText(now, at)
     return unit("hour", hours) .. " " .. unit("minute", rest)
 end
 
--- The `/bbb status` slot line, or nil where no slot is offered. A slot loads only on a
--- trigger, so the row names the two that load one rather than promising a time alone.
+-- The `/bbb status` slot line, or nil where no slot is offered. It names when the timer
+-- loads the next slot, back-off included; where the client runs no timer only a trigger
+-- loads one, so the row names the two that do.
 function BBB:LiveStatusText()
     local live = self:LiveSlotState()
     if live == nil then return nil end
@@ -299,25 +336,23 @@ function BBB:LiveStatusText()
     local now = serverNow(self)
     if not now or not live.nextAt then return nil end
     local left = live.left
-    local due = live.nextAt <= now
-    if live.lastSlot then
-        local age = self:AgeSinceText(live.loadedAt)
-            or BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown")
-        if due then
-            return BBB.FormatLabel("LIVE_STATUS_DUE", "live updates: last loaded %s, %d left"
-                .. " this session; the next loads when you open the auction house or the"
-                .. " BootyBayBroker window (/bbb)", age, left)
+    local age = live.lastSlot and (self:AgeSinceText(live.loadedAt)
+        or BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown"))
+    if live.timerAt then
+        local wait = untilText(now, live.timerAt)
+        if age then
+            return BBB.FormatLabel("LIVE_STATUS", "live updates: last loaded %s, %d left this"
+                .. " session; the next in %s", age, left, wait)
         end
-        return BBB.FormatLabel("LIVE_STATUS", "live updates: last loaded %s, %d left this"
-            .. " session; the next in %s with the auction house or the BootyBayBroker window"
-            .. " (/bbb) open", age, left, untilText(now, live.nextAt))
+        return BBB.FormatLabel("LIVE_STATUS_WAITING", "live updates: none loaded yet, %d left"
+            .. " this session; the first in %s", left, wait)
     end
-    if due then
-        return BBB.FormatLabel("LIVE_STATUS_WAITING_DUE", "live updates: none loaded yet, %d"
-            .. " left this session; the first loads when you open the auction house or the"
-            .. " BootyBayBroker window (/bbb)", left)
+    if age then
+        return BBB.FormatLabel("LIVE_STATUS_DUE", "live updates: last loaded %s, %d left"
+            .. " this session; the next loads when you open the auction house or the"
+            .. " BootyBayBroker window (/bbb)", age, left)
     end
-    return BBB.FormatLabel("LIVE_STATUS_WAITING", "live updates: none loaded yet, %d left this"
-        .. " session; the first in %s with the auction house or the BootyBayBroker window"
-        .. " (/bbb) open", left, untilText(now, live.nextAt))
+    return BBB.FormatLabel("LIVE_STATUS_WAITING_DUE", "live updates: none loaded yet, %d"
+        .. " left this session; the first loads when you open the auction house or the"
+        .. " BootyBayBroker window (/bbb)", left)
 end
