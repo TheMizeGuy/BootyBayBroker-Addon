@@ -1987,11 +1987,29 @@ local function buildPanel(af)
 
     -- ── The two rules and the state badge ───────────────────────────────────
     -- A line down the gutter, a line above the button row, and the state pill: no
-    -- string of the panel's and no digit. Each rule gets a HOST frame: UI.Divider pins
-    -- both ends of its line to its parent's edges, so the host decides where it lands.
-    -- Skipped whole without a catalog (decoration only).
+    -- string of the panel's and no digit. Each rule gets a HOST frame and is pinned
+    -- through its middle at both ends, so the host decides where it lands. One physical
+    -- pixel thick through the theme's hairline where it has one, else the catalog's
+    -- divider. Skipped whole without a catalog (decoration only).
+    local theme = shell and type(shell.Theme) == "table" and shell.Theme or nil
+    local hairline = theme and type(theme.hairline) == "function" and theme.hairline or nil
+    local function rule(strip, vertical)
+        if hairline ~= nil then
+            local drawn, line = pcall(hairline, strip, {
+                layer = "OVERLAY", token = "line.soft", axis = vertical and "w" or "h",
+                points = vertical and { { "TOP" }, { "BOTTOM" } }
+                    or { { "LEFT" }, { "RIGHT" } },
+            })
+            if drawn and type(line) == "table" then return line end
+        end
+        if type(shell.Divider) ~= "function" then return nil end
+        local drawn, line = pcall(shell.Divider, strip,
+            { orientation = vertical and "V" or "H", color = "line.soft" })
+        if drawn and type(line) == "table" then return line end
+        return nil
+    end
     if status and shell and type(shell.Frame) == "function"
-        and type(shell.Divider) == "function" then
+        and (hairline ~= nil or type(shell.Divider) == "function") then
         local gutter = nil
         local built, made = pcall(shell.Frame, status, {
             width = COLUMN_GUTTER,
@@ -2002,11 +2020,7 @@ local function buildPanel(af)
             },
         })
         if built and type(made) == "table" then gutter = made end
-        if gutter then
-            local drawn, rule = pcall(shell.Divider, gutter,
-                { orientation = "V", color = "line.soft" })
-            if drawn and type(rule) == "table" then gutter.rule = rule end
-        end
+        if gutter then gutter.rule = rule(gutter, true) end
         frame.statusGutter = gutter
 
         -- A two-pixel strip whose CENTRE is the rule: a horizontal divider lands on
@@ -2020,11 +2034,7 @@ local function buildPanel(af)
             },
         })
         if madeFooter and type(footerFrame) == "table" then footer = footerFrame end
-        if footer then
-            local drawn, rule = pcall(shell.Divider, footer,
-                { orientation = "H", color = "line.soft" })
-            if drawn and type(rule) == "table" then footer.rule = rule end
-        end
+        if footer then footer.rule = rule(footer, false) end
         frame.statusFooter = footer
     end
 

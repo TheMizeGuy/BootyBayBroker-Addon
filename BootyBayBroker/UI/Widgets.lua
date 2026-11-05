@@ -135,11 +135,28 @@ end
 -- RULE 1's mechanical half. Every string this file renders passes through here and
 -- nothing else in the file names SetText, so "which call sites can draw a hyperlink
 -- into our frame" has exactly one answer and a source guard can hold it.
+-- Lead bytes of the scripts the shipped face has no glyphs for: Greek, Cyrillic, Hebrew
+-- and Arabic, and every three-byte block but the Vietnamese letters and the general
+-- punctuation it carries. A region whose text holds one is set in the client's own face
+-- (Theme.SetClientFace), and back in the theme's when its text no longer does.
+local FOREIGN_SCRIPT = "[\206-\223\224\227-\239]"
+
 local function applyText(region, text)
     if type(region) ~= "table" then return false end
     local setter = region.SetText
     if type(setter) ~= "function" then return false end
-    return (pcall(setter, region, text))
+    local ok = pcall(setter, region, text)
+    if ok then
+        local foreign = type(text) == "string" and text:find(FOREIGN_SCRIPT) ~= nil
+        if (region._clientFace == true) ~= foreign then
+            region._clientFace = foreign or nil
+            local theme = themeTable()
+            if theme and type(theme.SetClientFace) == "function" then
+                pcall(theme.SetClientFace, region, foreign)
+            end
+        end
+    end
+    return ok
 end
 
 -- The default admission bound for an untrusted string: it MIRRORS WorkflowPlan.lua's
@@ -344,10 +361,95 @@ local function call(object, method, ...)
     return true, result
 end
 
+-- THE PAINT REGISTRY: every texture this kit painted from a token, with the token and
+-- the alpha it asked for, so UI.RepaintAll can re-read the palette under a live host
+-- theme. Weak-keyed, and an entry is made once per texture and rewritten in place, so
+-- a repaint on an update path allocates nothing. `vertex` marks a glyph, which is
+-- tinted rather than filled; `state` a glyph in a state's hue rather than a token's.
+ctl.paints = setmetatable({}, { __mode = "k" })
+UI._paints = ctl.paints
+
+function ctl.recordPaint(texture, token, alpha, vertex, state)
+    local entry = ctl.paints[texture]
+    if entry == nil then
+        entry = {}
+        ctl.paints[texture] = entry
+    end
+    entry.token, entry.alpha, entry.vertex, entry.state = token, alpha, vertex, state
+end
+
 local function paintTexture(texture, token, alpha)
     local r, g, b, a = themeColor(token)
     if r == nil then return false end
-    return (call(texture, "SetColorTexture", r, g, b, alpha or a))
+    local ok = call(texture, "SetColorTexture", r, g, b, alpha or a)
+    if ok then ctl.recordPaint(texture, token, alpha) end
+    return ok
+end
+
+-- A painted mark put away (transparent), and out of the registry, so a repaint cannot
+-- light it again.
+function ctl.clearPaint(texture)
+    ctl.paints[texture] = nil
+    return (call(texture, "SetColorTexture", 0, 0, 0, 0))
+end
+
+-- Re-read every registered texture's token and repaint it. Answers how many repainted.
+function UI.RepaintAll()
+    local count = 0
+    for texture, entry in pairs(ctl.paints) do
+        local r, g, b, a
+        if entry.state ~= nil then
+            local hue = themeState(entry.state)
+            if hue ~= nil then r, g, b, a = hue.r, hue.g, hue.b, 1 end
+        else
+            r, g, b, a = themeColor(entry.token)
+        end
+        if r ~= nil then
+            local method = entry.vertex and "SetVertexColor" or "SetColorTexture"
+            if call(texture, method, r, g, b, entry.alpha or a) then count = count + 1 end
+        end
+    end
+    return count
+end
+
+-- Held here, since the broadcast's registry is weak.
+ctl.paintListener = {
+    OnThemeChanged = function(_, kind)
+        if kind == nil or kind == "colour" then UI.RepaintAll() end
+    end,
+}
+if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(ctl.paintListener) end
+
+-- `pixels` physical pixels on `axis` ("h", the default, or "w") through the theme's grid:
+-- snapping off on a texture, and re-sized on every re-snap. A build without the grid
+-- keeps the same count in units.
+function ctl.pixelSize(region, pixels, axis)
+    local theme = themeTable()
+    if theme and type(theme.SetPixelSize) == "function" then
+        local ok, size = pcall(theme.SetPixelSize, region, pixels, axis)
+        if ok and size ~= nil then return size end
+    end
+    call(region, axis == "w" and "SetWidth" or "SetHeight", pixels)
+    return pixels
+end
+
+-- One physical pixel of `frame` in its own units (1 without the grid).
+function ctl.onePixel(frame)
+    local theme = themeTable()
+    if theme and type(theme.px) == "function" then
+        local ok, size = pcall(theme.px, frame, 1)
+        if ok and type(size) == "number" and size > 0 then return size end
+    end
+    return 1
+end
+
+-- A rule `pixels` (1) physical pixels thick on `axis`, in a token; the caller anchors it.
+function ctl.rule(parent, layer, token, axis, pixels)
+    local texture = createTexture(parent, layer)
+    if not texture then return nil end
+    if token ~= nil then paintTexture(texture, token) end
+    ctl.pixelSize(texture, pixels or 1, axis)
+    return texture
 end
 
 local function paintText(region, token)
@@ -1080,6 +1182,7 @@ local function drawTooltip(tip, owner, caption, body, reasonFn)
     tip:Show()
 end
 
+-- The client's own fade where the tooltip has one (D5): it ends hidden.
 local function hideOurTooltip(owner)
     local tip = _G.GameTooltip
     if type(tip) ~= "table" or type(tip.Hide) ~= "function" then return end
@@ -1087,6 +1190,7 @@ local function hideOurTooltip(owner)
         local ok, current = pcall(tip.GetOwner, tip)
         if ok and current ~= nil and current ~= owner then return end
     end
+    if type(tip.FadeOut) == "function" and pcall(tip.FadeOut, tip) then return end
     pcall(tip.Hide, tip)
 end
 
@@ -1149,10 +1253,12 @@ end
 -- The five kinds are FILLS AND EDGES, not behaviours: primary the accent, danger the
 -- danger fill, secondary the raised ground, ghost an outline, flat neither (a row or a
 -- word that shows only the hover ground). `danger.fill`, not the `danger` state hue,
--- which fails the caption's contrast floor.
+-- which fails the caption's contrast floor. The secondary's ground is bg.hover, a step
+-- under bg.active, so a pressable block and a SELECTED one (bg.active and its accent
+-- mark) never wear the same fill.
 local BUTTON_FILL = {
     primary = "accent",
-    secondary = "bg.active",
+    secondary = "bg.hover",
     danger = "danger.fill",
     ghost = nil,
     flat = nil,
@@ -1171,15 +1277,16 @@ local BUTTON_TEXT = {
 ctl.KINDS = { primary = true, secondary = true, danger = true, ghost = true,
     flat = true }
 
--- THE EDGE, per kind, at rest and greyed. Only a press that stands alone keeps a
--- visible outline (ghost); a filled kind is read by its fill; flat has none. Greyed,
--- every filled kind steps down to `fill.disabled` with `text.disabled` (rule L1's
--- floor); the primary keeps a muted gold edge so its slot stays recognisable.
+-- THE EDGE, per kind, at rest and greyed: one pixel on every kind but flat, the
+-- primary's in the pressed accent and the secondary's and ghost's in `edge.press`, an
+-- edge that still shows on the secondary's own ground. Greyed, every filled kind steps
+-- down to `fill.disabled` with `text.disabled` (rule L1's floor); the primary keeps a
+-- muted gold edge so its slot stays recognisable.
 ctl.EDGE = {
-    primary = "accent.dim",
-    secondary = "line.hard",
+    primary = "edge.primary",
+    secondary = "edge.press",
     danger = "line.hard",
-    ghost = "line.hard",
+    ghost = "edge.press",
 }
 
 ctl.EDGE_OFF = {
@@ -1193,53 +1300,136 @@ ctl.EDGE_OFF = {
 
 ctl.OFF_FILL = "fill.disabled"
 ctl.OFF_TEXT = "text.disabled"
+ctl.OFF_ALPHA = 0.7
 
 -- THE HOVER GROUND, per kind: a texture on BACKGROUND (the client's HIGHLIGHT layer
--- would draw over the caption). ghost and flat take bg.hover, primary accent.dim,
--- secondary and danger a text.hi veil over the fill. `sublevel`: a filled kind's veil
--- sits over its fill (1); a ghost's goes UNDER (-1) the selection marks its callers
--- draw at 0, so a selected row under the pointer keeps both.
+-- would draw over the caption). Every hover LIFTS: the hue fills take a text.hi veil,
+-- the secondary steps up to bg.active, ghost and flat take bg.hover. `sublevel`: a
+-- filled kind's hover sits over its fill (1); a ghost's goes UNDER (-2) the selection
+-- marks its callers draw at 0, so a selected row under the pointer keeps both.
 local BUTTON_HOVER = {
-    primary = { token = "accent.dim", sublevel = 1 },
-    secondary = { token = "text.hi", alpha = 0.08, sublevel = 1 },
-    danger = { token = "text.hi", alpha = 0.08, sublevel = 1 },
-    ghost = { token = "bg.hover", sublevel = -1 },
-    flat = { token = "bg.hover", sublevel = -1 },
+    primary = { token = "text.hi", alpha = 0.20, sublevel = 1 },
+    secondary = { token = "bg.active", sublevel = 1 },
+    danger = { token = "text.hi", alpha = 0.20, sublevel = 1 },
+    ghost = { token = "bg.hover", sublevel = -2 },
+    flat = { token = "bg.hover", sublevel = -2 },
 }
 
--- Shared by every button. A button that answers no click offers neither hover nor
--- press (a declared-unsortable list header); read here, not at build, since a click can
--- be bound or taken away later. The press offset is written only when it changes.
+-- THE PRESSED GROUND, shown only while the mouse is down on an offered press: the
+-- primary's pressed accent over its hover, and bg.active under a ghost's or flat's
+-- marks. The secondary's hover is already bg.active, and the danger fill keeps its hue;
+-- both press with the caption's offset alone.
+ctl.PRESS = {
+    primary = { token = "accent.dim", sublevel = 2 },
+    ghost = { token = "bg.active", sublevel = -1 },
+    flat = { token = "bg.active", sublevel = -1 },
+}
+
+-- A press's hover ground comes up over this long (D5) and goes at once on the way out;
+-- a list or a state view opening comes up over the second.
+ctl.HOVER_FADE_SECONDS = 0.10
+ctl.OPEN_FADE_SECONDS = 0.12
+
+-- An alpha fade-in from 0 for `region`, built once and played by the caller; nil where
+-- the client makes no animation group, which leaves the region to appear at once.
+function ctl.fadeIn(region, seconds)
+    local ok, group = call(region, "CreateAnimationGroup")
+    if not ok or type(group) ~= "table" then return nil end
+    local made, alpha = call(group, "CreateAnimation", "Alpha")
+    if not made or type(alpha) ~= "table" then return nil end
+    call(alpha, "SetFromAlpha", 0)
+    call(alpha, "SetToAlpha", 1)
+    call(alpha, "SetDuration", seconds)
+    call(alpha, "SetSmoothing", "OUT")
+    call(group, "SetToFinalAlpha", true)
+    return group
+end
+
+-- Play `region`'s fade from the start where it has one, without showing it.
+function ctl.playFade(region)
+    local fade = region._fade
+    if fade == nil then return end
+    call(fade, "Stop")
+    call(fade, "Play")
+end
+
+-- Show `region` through its fade where it has one.
+function ctl.showFaded(region)
+    call(region, "Show")
+    ctl.playFade(region)
+end
+
+function ctl.hideFaded(region)
+    local fade = region._fade
+    if fade ~= nil then call(fade, "Stop") end
+    call(region, "Hide")
+end
+
+-- Whether a press answers a click now: one that does not offers neither hover nor
+-- press (a declared-unsortable list header). Read at the pointer, not at build, since a
+-- click can be bound or taken away later.
+function ctl.clickable(button)
+    local ok, click = call(button, "GetScript", "OnClick")
+    return ok and click ~= nil
+end
+
+-- Shared by every button. The press offset is written only when it changes.
 local function buttonHoverEnter(self)
-    local ok, click = call(self, "GetScript", "OnClick")
-    local clickable = ok and click ~= nil
+    local clickable = ctl.clickable(self)
     if self._pressMoves ~= clickable then
         self._pressMoves = clickable
         call(self, "SetPushedTextOffset", clickable and 1 or 0, clickable and -1 or 0)
     end
     local ground = self.hoverTexture
-    if ground ~= nil and clickable and self:IsUIEnabled() then call(ground, "Show") end
+    if ground ~= nil and clickable and self:IsUIEnabled() then ctl.showFaded(ground) end
 end
 
 local function buttonHoverLeave(self)
     local ground = self.hoverTexture
-    if ground ~= nil then call(ground, "Hide") end
+    if ground ~= nil then ctl.hideFaded(ground) end
+    if self.pressTexture ~= nil then call(self.pressTexture, "Hide") end
+end
+
+function ctl.pressDown(self)
+    local ground = self.pressTexture
+    if ground == nil or self._pressToken == nil then return end
+    if ctl.clickable(self) and self:IsUIEnabled() then call(ground, "Show") end
+end
+
+function ctl.pressUp(self)
+    if self.pressTexture ~= nil then call(self.pressTexture, "Hide") end
+end
+
+-- A ground of the button's own on BACKGROUND at `sublevel`, hidden. Where a client
+-- drew by creation order instead, the order agrees: made after the fill and before any
+-- mark a caller adds.
+function ctl.stateGround(frame, token, alpha, sublevel)
+    local texture = createTexture(frame, "BACKGROUND")
+    if not texture then return nil end
+    call(texture, "SetDrawLayer", "BACKGROUND", sublevel)
+    call(texture, "SetAllPoints", frame)
+    if token ~= nil then paintTexture(texture, token, alpha) end
+    call(texture, "Hide")
+    return texture
 end
 
 local function hoverGround(frame, kind)
     local shape = BUTTON_HOVER[kind]
     if shape == nil then return nil end
-    local texture = createTexture(frame, "BACKGROUND")
+    local texture = ctl.stateGround(frame, shape.token, shape.alpha, shape.sublevel)
     if not texture then return nil end
-    -- Where a client drew by creation order instead, the order agrees: the hover is
-    -- made after the fill and before any mark a caller adds.
-    call(texture, "SetDrawLayer", "BACKGROUND", shape.sublevel)
-    call(texture, "SetAllPoints", frame)
-    paintTexture(texture, shape.token, shape.alpha)
-    call(texture, "Hide")
+    texture._fade = ctl.fadeIn(texture, ctl.HOVER_FADE_SECONDS)
+    -- Every kind gets a pressed ground, so a press re-kinded to the primary has one; a
+    -- kind with none leaves it unpainted and never shows it.
+    local press = ctl.PRESS[kind]
+    frame._pressToken = press and press.token or nil
+    frame.pressTexture = ctl.stateGround(frame, frame._pressToken, nil,
+        press and press.sublevel or ctl.PRESS.primary.sublevel)
     local wire = type(frame.HookScript) == "function" and "HookScript" or "SetScript"
     call(frame, wire, "OnEnter", buttonHoverEnter)
     call(frame, wire, "OnLeave", buttonHoverLeave)
+    call(frame, wire, "OnMouseDown", ctl.pressDown)
+    call(frame, wire, "OnMouseUp", ctl.pressUp)
     return texture
 end
 
@@ -1249,13 +1439,19 @@ local DEFAULT_BUTTON_HEIGHT = 22
 -- each side, never under the floor.
 UI.BUTTON_FIT_FLOOR = 64
 
+-- THE ONE TEXT INSET of every field and every off-centre caption (A3): an edit box's,
+-- a search box's, a money box's, a dropdown's and a press's words all start `md` in.
+function ctl.fieldInset()
+    return themeSpace("md", 8)
+end
+
 -- A caption aligned off the centre (`opts.justify`), kept inside the press by the
--- `sm` inset on both sides, plus `opts.captionRight` on the right where something
+-- field inset on both sides, plus `opts.captionRight` on the right where something
 -- else of the button's own sits there (a dropdown's disclosure mark).
 function ctl.placeCaption(frame, region)
     local justify = frame._justify
     if justify ~= "LEFT" and justify ~= "RIGHT" then return false end
-    local inset = themeSpace("sm", 4)
+    local inset = ctl.fieldInset()
     call(region, "ClearAllPoints")
     call(region, "SetPoint", "LEFT", frame, "LEFT", frame._captionLeft or inset, 0)
     local right = inset + (frame._captionRight or 0)
@@ -1518,8 +1714,9 @@ function UI.Button(parent, opts)
             self._reasonId, self._reasonKey = nil, nil
         else
             call(self, "Disable")
-            -- Greyed under the pointer: the hover ground goes with the offer.
-            if self.hoverTexture ~= nil then call(self.hoverTexture, "Hide") end
+            -- Greyed under the pointer: the hover and press grounds go with the offer.
+            if self.hoverTexture ~= nil then ctl.hideFaded(self.hoverTexture) end
+            if self.pressTexture ~= nil then call(self.pressTexture, "Hide") end
         end
         -- A NATIVE button greys itself (its template's disabled font and textures,
         -- swapped in by Disable): the theme's greys would paint over the client's art.
@@ -1532,7 +1729,7 @@ function UI.Button(parent, opts)
         local marks = self._marks
         if marks ~= nil then
             local token = enabled and (self._markToken or self._textToken) or ctl.OFF_TEXT
-            for i = 1, #marks do paintTexture(marks[i], token) end
+            for i = 1, #marks do ctl.inkMark(marks[i], token) end
         end
         -- The ground and the edge follow the state (ctl.EDGE). Latched: the confirm
         -- machinery calls this on every stage.
@@ -1542,6 +1739,10 @@ function UI.Button(parent, opts)
             if self.bgTexture ~= nil and fill ~= nil then
                 paintTexture(self.bgTexture, enabled and fill or ctl.OFF_FILL)
             end
+            -- A dead ghost or flat press has no ground to step down to, so the whole
+            -- press recedes: its text.disabled caption alone sits too near its live
+            -- text.mid.
+            if fill == nil then call(self, "SetAlpha", enabled and 1 or ctl.OFF_ALPHA) end
             if self._edge ~= nil then
                 ctl.paintBorder(self, enabled and self._edge
                     or (ctl.EDGE_OFF[self._kind] or self._edge))
@@ -1571,6 +1772,16 @@ function UI.Button(parent, opts)
         if self.hoverTexture ~= nil and hover ~= nil then
             paintTexture(self.hoverTexture, hover.token, hover.alpha)
         end
+        local press = ctl.PRESS[nextKind]
+        self._pressToken = press and press.token or nil
+        if self.pressTexture ~= nil then
+            call(self.pressTexture, "Hide")
+            if press ~= nil then
+                paintTexture(self.pressTexture, press.token)
+            else
+                ctl.clearPaint(self.pressTexture)
+            end
+        end
         if self._edge ~= nil then
             self._edge = ctl.EDGE[nextKind] or self._edge
             ctl.paintBorder(self, enabled and self._edge
@@ -1586,7 +1797,7 @@ function UI.Button(parent, opts)
         local marks = self._marks
         if marks ~= nil and self._markToken == nil then
             local token = enabled and self._textToken or ctl.OFF_TEXT
-            for i = 1, #marks do paintTexture(marks[i], token) end
+            for i = 1, #marks do ctl.inkMark(marks[i], token) end
         end
         return true
     end
@@ -1629,9 +1840,173 @@ function UI.Button(parent, opts)
     return frame
 end
 
+-- ── UI.Glyph — one mark from the addon's own atlas (D6) ─────────────────────
+--
+-- A texture showing `name` (Theme.glyph) `size` units square at a whole number of the
+-- parent's pixels, tinted with a palette token and registered for the live repaint.
+-- nil where the atlas has no such name or the client refused the file: every caller
+-- keeps the text or the palette bars it drew before as its fallback.
+-- opts: size (12), token, alpha, layer ("ARTWORK"), point.
+ctl.GLYPH_UNITS = 12
+ctl.glyphCells = {}
+
+-- The atlas cell for `name`, read once per name: Theme.glyph builds a table per call,
+-- and a list rebinding a status must not.
+function ctl.glyphCell(name)
+    if type(name) ~= "string" then return nil end
+    local cell = ctl.glyphCells[name]
+    if cell ~= nil then return cell or nil end
+    local theme = themeTable()
+    local ok, found = false, nil
+    if theme and type(theme.glyph) == "function" then ok, found = pcall(theme.glyph, name) end
+    cell = (ok and type(found) == "table" and type(found.path) == "string") and found or false
+    ctl.glyphCells[name] = cell
+    return cell or nil
+end
+
+-- Point `texture` at `name`'s cell and show it, or hide it where there is none; latched
+-- on the name, so a rebind to the same mark costs one comparison. Answers whether a
+-- glyph shows.
+function ctl.setGlyph(texture, name)
+    if texture._glyphName == name then return texture._glyphShown == true end
+    texture._glyphName = name
+    local cell = ctl.glyphCell(name)
+    local shown = false
+    if cell ~= nil then
+        if texture._glyphPath ~= cell.path then
+            local ok, result = call(texture, "SetTexture", cell.path)
+            if ok and result ~= false then texture._glyphPath = cell.path end
+        end
+        shown = texture._glyphPath == cell.path
+            and call(texture, "SetTexCoord", cell.left, cell.right, cell.top, cell.bottom)
+            or false
+    end
+    texture._glyphShown = shown
+    call(texture, shown and "Show" or "Hide")
+    return shown
+end
+
+function ctl.tintGlyph(texture, token, alpha)
+    local r, g, b, a = themeColor(token)
+    if r == nil then return false end
+    local ok = call(texture, "SetVertexColor", r, g, b, alpha or a)
+    if ok then ctl.recordPaint(texture, token, alpha, true) end
+    return ok
+end
+
+-- A glyph in a state's own hue (Theme.state, or the descriptor a caller already read),
+-- which a colour-vision change repaints.
+function ctl.tintState(texture, state, hue)
+    hue = hue or themeState(state)
+    if hue == nil then return false end
+    local ok = call(texture, "SetVertexColor", hue.r, hue.g, hue.b, 1)
+    if ok then ctl.recordPaint(texture, nil, nil, true, state) end
+    return ok
+end
+
+-- `units` cut to a whole number of `parent`'s pixels, never past the slot it was given.
+function ctl.wholePixels(parent, units)
+    local theme = themeTable()
+    if theme and type(theme.pixelRatio) == "function" and type(theme.px) == "function" then
+        local ok, ratio = pcall(theme.pixelRatio, parent)
+        if ok and type(ratio) == "number" and ratio > 0 then
+            local pixels = math.max(1, math.floor(units * ratio + 1e-6))
+            local fine, size = pcall(theme.px, parent, pixels)
+            if fine and type(size) == "number" and size > 0 then return size end
+        end
+    end
+    return units
+end
+
+function UI.Glyph(parent, name, opts)
+    opts = options(opts) or {}
+    if ctl.glyphCell(name) == nil then return nil end
+    local texture = createTexture(parent, opts.layer or "ARTWORK")
+    if not texture then return nil end
+    if not ctl.setGlyph(texture, name) then return nil end
+    local size = ctl.wholePixels(parent, tonumber(opts.size) or ctl.GLYPH_UNITS)
+    call(texture, "SetWidth", size)
+    call(texture, "SetHeight", size)
+    if opts.token ~= nil then ctl.tintGlyph(texture, opts.token, opts.alpha) end
+    anchor(texture, opts.point)
+    return texture
+end
+
+-- THE STATE MARKS (D6): each state's glyph in the atlas. The ASCII marks stay beside
+-- them as the fallback and in every string a chat line or tooltip carries.
+ctl.STATE_GLYPHS = { ok = "plus", warn = "warn", danger = "close", info = "info",
+    muted = "minus" }
+
+-- The atlas glyph a state's mark draws, or nil for a state that has none.
+function UI.StateGlyphName(state)
+    return type(state) == "string" and ctl.STATE_GLYPHS[state] or nil
+end
+
+-- A STATE MARK's cell for a line in `token`'s face: the art fills about two thirds of
+-- its cell, so a cell a tenth over the type size draws the mark at the cap height.
+function ctl.markUnits(token)
+    local size = 12
+    local theme = themeTable()
+    if theme and type(theme.font) == "function" then
+        local ok, d = pcall(theme.font, token)
+        if ok and type(d) == "table" and type(d.size) == "number" then size = d.size end
+    end
+    return size * 1.1
+end
+
+-- The texture a state mark draws in, centred on `region`, the ASCII mark it stands in
+-- for (which stays the fallback and keeps its text), never wider than `slot`. Hidden
+-- until ctl.showStateMark names a glyph; nil where the atlas or the texture is not there.
+function ctl.stateMark(parent, region, token, slot)
+    if region == nil or ctl.glyphCell("check") == nil then return nil end
+    local texture = createTexture(parent, "ARTWORK")
+    if not texture then return nil end
+    local units = ctl.markUnits(token)
+    if type(slot) == "number" and units > slot then units = slot end
+    local size = ctl.wholePixels(parent, units)
+    call(texture, "SetWidth", size)
+    call(texture, "SetHeight", size)
+    call(texture, "SetPoint", "CENTER", region, "CENTER", 0, 0)
+    call(texture, "Hide")
+    return texture
+end
+
+-- Draw glyph `name` over `region` while `shown`, and fade the ASCII mark under it out
+-- (alpha, so it stays laid out and readable); where no glyph draws, the ASCII shows.
+function ctl.showStateMark(texture, region, name, shown)
+    local drawn = false
+    if texture ~= nil then
+        if shown ~= false then drawn = ctl.setGlyph(texture, name) end
+        call(texture, drawn and "Show" or "Hide")
+    end
+    if region ~= nil and region._markDrawn ~= drawn then
+        region._markDrawn = drawn
+        call(region, "SetAlpha", drawn and 0 or 1)
+    end
+    return drawn
+end
+
+-- A press's mark from the atlas, inked and greyed with its caption like a palette mark.
+function ctl.glyphMark(button, name, size)
+    local glyph = UI.Glyph(button, name, { size = size })
+    if glyph == nil then return nil end
+    button._marks = button._marks or {}
+    button._marks[#button._marks + 1] = glyph
+    ctl.inkMark(glyph, button._uiEnabled == false and ctl.OFF_TEXT
+        or (button._markToken or button._textToken or "text.hi"))
+    return glyph
+end
+
+-- A mark's ink: a glyph is tinted, a palette bar filled.
+function ctl.inkMark(texture, token)
+    if texture._glyphPath ~= nil then return ctl.tintGlyph(texture, token) end
+    return paintTexture(texture, token)
+end
+
 -- A MARK DRAWN FROM THE PALETTE on a press: a flat texture in the caption's ink that
--- greys with it (SetUIEnabled paints `_marks`), so the stepper's minus and plus and
--- the dropdown's disclosure need no font glyph or art path. The caller sizes it.
+-- greys with it (SetUIEnabled paints `_marks`): the fallback for the stepper's minus
+-- and plus and the dropdown's disclosure where the atlas draws nothing. The caller
+-- sizes it.
 function ctl.pressMark(button, layer)
     local texture = createTexture(button, layer or "ARTWORK")
     if not texture then return nil end
@@ -1643,12 +2018,20 @@ function ctl.pressMark(button, layer)
     return texture
 end
 
--- THE DISCLOSURE MARK: a small down-pointing wedge of four flat bars (8, 6, 4, 2
--- units wide, one unit each), centred on one x, at a press's right edge. Answers the
--- bars, top first.
+-- THE DISCLOSURE MARK: the atlas's chevronDown, its art centred `inset + 4` in from a
+-- press's right edge; where the atlas draws nothing, a down-pointing wedge of four flat
+-- bars (8, 6, 4, 2 units wide, one unit each) centred there. Answers the marks, top
+-- first.
 ctl.DISCLOSURE_WIDTHS = { 8, 6, 4, 2 }
+ctl.DISCLOSURE_GLYPH = 14
 
 function ctl.disclosureMark(button, inset)
+    local glyph = ctl.glyphMark(button, "chevronDown", ctl.DISCLOSURE_GLYPH)
+    if glyph ~= nil then
+        call(glyph, "SetPoint", "CENTER", button, "RIGHT",
+            -(inset + ctl.DISCLOSURE_WIDTHS[1] / 2), 0)
+        return { glyph }
+    end
     local bars = {}
     local previous = nil
     for i = 1, #ctl.DISCLOSURE_WIDTHS do
@@ -1824,12 +2207,11 @@ end
 ctl.TAB_FIT_FLOOR = 48
 
 function ctl.tabUnderline(button)
-    local mark = createTexture(button, "ARTWORK")
+    local mark = ctl.rule(button, "ARTWORK", nil, "h", ctl.mark(2))
     if not mark then return nil end
-    call(mark, "SetHeight", ctl.mark(2))
     call(mark, "SetPoint", "BOTTOMLEFT", button, "BOTTOMLEFT", 0, 0)
     call(mark, "SetPoint", "BOTTOMRIGHT", button, "BOTTOMRIGHT", 0, 0)
-    call(mark, "SetColorTexture", 0, 0, 0, 0)
+    ctl.clearPaint(mark)
     return mark
 end
 
@@ -1842,7 +2224,7 @@ function ctl.paintTab(button)
         if button._tabActive then
             paintTexture(button.selection, "select.mark")
         else
-            call(button.selection, "SetColorTexture", 0, 0, 0, 0)
+            ctl.clearPaint(button.selection)
         end
     end
     if button.caption then
@@ -1874,17 +2256,20 @@ end
 -- what buttonHoverEnter shows and SetUIEnabled hides, and the word's lift rides the
 -- same two scripts. Greying repaints the marks.
 function ctl.tabHover(button)
-    local line = createTexture(button, "ARTWORK")
+    local line = ctl.rule(button, "ARTWORK", nil, "h")
     if line then
         call(line, "SetDrawLayer", "ARTWORK", -1)
-        call(line, "SetHeight", 1)
         call(line, "SetPoint", "BOTTOMLEFT", button, "BOTTOMLEFT", 0, 0)
         call(line, "SetPoint", "BOTTOMRIGHT", button, "BOTTOMRIGHT", 0, 0)
         paintTexture(line, "text.low")
         call(line, "Hide")
+        line._fade = ctl.fadeIn(line, ctl.HOVER_FADE_SECONDS)
     end
     if button.hoverTexture ~= nil then call(button.hoverTexture, "Hide") end
     button.hoverTexture = line
+    -- A tab is a word, never a block, pressed or not.
+    if button.pressTexture ~= nil then call(button.pressTexture, "Hide") end
+    button.pressTexture = nil
     ctl.hookScript(button, "OnEnter", tabHoverEnter)
     ctl.hookScript(button, "OnLeave", tabHoverLeave)
     local greyCaption = button.SetUIEnabled
@@ -1958,10 +2343,8 @@ function UI.TabBar(parent, opts)
     -- The rule the themed tabs stand on, the bar's full width, under the tabs (a
     -- child frame draws over its parent's textures).
     if themed then
-        frame.rule = createTexture(frame, "BORDER")
+        frame.rule = ctl.rule(frame, "BORDER", "line.hard", "h")
         if frame.rule then
-            paintTexture(frame.rule, "line.hard")
-            call(frame.rule, "SetHeight", 1)
             call(frame.rule, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
             call(frame.rule, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
         end
@@ -2061,7 +2444,7 @@ function UI.TabBar(parent, opts)
                 if active then
                     paintTexture(button.selection, "select.mark")
                 else
-                    call(button.selection, "SetColorTexture", 0, 0, 0, 0)
+                    ctl.clearPaint(button.selection)
                 end
             end
         end
@@ -2115,14 +2498,14 @@ function ctl.paintChip(chip)
         if chip._chipActive then
             paintTexture(chip.selection, enabled and "bg.active" or ctl.OFF_FILL)
         else
-            call(chip.selection, "SetColorTexture", 0, 0, 0, 0)
+            ctl.clearPaint(chip.selection)
         end
     end
     if chip.mark then
         if chip._chipActive then
             paintTexture(chip.mark, "select.mark")
         else
-            call(chip.mark, "SetColorTexture", 0, 0, 0, 0)
+            ctl.clearPaint(chip.mark)
         end
     end
     if chip.caption then
@@ -2139,7 +2522,9 @@ function UI.ChipGroup(parent, opts)
     if not frame then return nil end
     frame.borderArm = applyThemeBorder(frame, "line.hard")
     frame.buttons, frame.order, frame.dividers = {}, {}, {}
-    local inner = height - 2
+    -- The members sit inside the one-pixel outline and between one-pixel dividers, so
+    -- the group's insets are physical pixels too (Layout re-reads them).
+    local inner = height - 2 * ctl.onePixel(frame)
     for i = 1, #specs do
         local spec = specs[i]
         if type(spec) == "table" and spec.id ~= nil then
@@ -2163,7 +2548,7 @@ function UI.ChipGroup(parent, opts)
                 chip.selection = createTexture(chip, "BACKGROUND")
                 if chip.selection then
                     call(chip.selection, "SetAllPoints", chip)
-                    call(chip.selection, "SetColorTexture", 0, 0, 0, 0)
+                    ctl.clearPaint(chip.selection)
                 end
                 chip.mark = ctl.tabUnderline(chip)
                 -- Greying a member repaints its selection marks too (ctl.paintChip).
@@ -2186,11 +2571,8 @@ function UI.ChipGroup(parent, opts)
     local function divider(index)
         local line = frame.dividers[index]
         if line == nil then
-            line = createTexture(frame, "BORDER")
+            line = ctl.rule(frame, "BORDER", "line.soft", "w")
             if line == nil then return nil end
-            paintTexture(line, "line.soft")
-            call(line, "SetWidth", 1)
-            call(line, "SetHeight", inner)
             frame.dividers[index] = line
         end
         return line
@@ -2204,7 +2586,9 @@ function UI.ChipGroup(parent, opts)
     function frame:Layout()
         local pad = themeSpace("md", 8)
         local floor = tonumber(opts.minWidth) or UI.CHIP_MIN_WIDTH
-        local x = 1
+        local one = ctl.onePixel(self)
+        inner = height - 2 * one
+        local x = one
         local shown = 0
         for i = 1, #self.order do
             local chip = self.buttons[self.order[i]]
@@ -2213,11 +2597,12 @@ function UI.ChipGroup(parent, opts)
                 if shown > 0 then
                     local line = divider(shown)
                     if line then
+                        call(line, "SetHeight", inner)
                         call(line, "ClearAllPoints")
-                        call(line, "SetPoint", "TOPLEFT", self, "TOPLEFT", x, -1)
+                        call(line, "SetPoint", "TOPLEFT", self, "TOPLEFT", x, -one)
                         call(line, "Show")
                     end
-                    x = x + 1
+                    x = x + one
                 end
                 local width = tonumber(opts.chipWidth)
                 if width == nil then
@@ -2225,8 +2610,9 @@ function UI.ChipGroup(parent, opts)
                     width = math.max(floor, math.ceil(ink + 2 * pad))
                 end
                 call(chip, "SetWidth", width)
+                call(chip, "SetHeight", inner)
                 call(chip, "ClearAllPoints")
-                call(chip, "SetPoint", "TOPLEFT", self, "TOPLEFT", x, -1)
+                call(chip, "SetPoint", "TOPLEFT", self, "TOPLEFT", x, -one)
                 x = x + width
                 shown = shown + 1
             end
@@ -2234,7 +2620,7 @@ function UI.ChipGroup(parent, opts)
         for i = math.max(shown, 1), #self.dividers do
             call(self.dividers[i], "Hide")
         end
-        x = x + 1
+        x = x + one
         call(self, "SetWidth", x)
         self._width = x
         return x
@@ -2274,6 +2660,12 @@ function UI.ChipGroup(parent, opts)
         return self:Layout()
     end
 
+    -- A new scale moves the pixel the insets are made of.
+    function frame:OnThemeChanged(kind)
+        if kind == nil or kind == "scale" then self:Layout() end
+    end
+    if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(frame) end
+
     frame:Layout()
     -- The same fallback the tab bar keeps: a stored choice this build no longer
     -- offers leaves the first member selected, never a group with none.
@@ -2285,8 +2677,8 @@ end
 --
 -- OUR flag is the source of truth and the client's checked state is MIRRORED from it:
 -- CheckButton's own setter is not on every client shape.
--- The client's own check mark; the ok glyph "+" is the fallback for a frame that
--- cannot make a texture.
+-- The tick is the atlas's check in the accent; the client's own check art where the
+-- atlas draws nothing, and the ok glyph "+" for a frame that cannot make a texture.
 local CHECK_ART = "Interface\\Buttons\\UI-CheckBox-Check"
 
 -- ── 11b. The check ROW — a box and its words as one press ───────────────────
@@ -2350,18 +2742,22 @@ function ctl.checkRow(parent, opts)
     end
 
     -- The width the row needs: the box, the gap, the caption as it measures now,
-    -- and the gap again.
+    -- and the caption's own right inset.
     function row:Measure()
         local caption = self.caption and UI.TextWidth(self.caption, 0) or 0
-        return math.ceil(boxSize + gap + caption + gap)
+        return math.ceil(boxSize + gap + caption + ctl.fieldInset())
     end
 
-    -- Greyed, the box fades with the words, so a box that cannot be changed does not
-    -- look as live as one that can.
+    -- Greyed, the box steps down with the words, so a box that cannot be changed does
+    -- not look as live as one that can.
     local setEnabled = row.SetUIEnabled
     function row:SetUIEnabled(enabled)
         local result = setEnabled(self, enabled)
-        if self.box then call(self.box, "SetAlpha", result and 1 or 0.5) end
+        -- The box greys itself and the caption takes the greyed ink, so the row does not
+        -- also recede the way a dead flat press does: faded on top of greyed, the box's
+        -- edge all but vanished.
+        call(self, "SetAlpha", 1)
+        if self.box then self.box:SetGreyed(not result) end
         return result
     end
     if opts.enabled == false then row:SetUIEnabled(false) end
@@ -2380,12 +2776,16 @@ function UI.CheckBox(parent, opts)
     anchor(frame, opts.point)
     frame.box = fillBackground(frame, "bg.row")
     frame.borderArm = applyThemeBorder(frame, "line.control")
-    frame.check = createTexture(frame, "ARTWORK")
-    if frame.check then
-        call(frame.check, "SetAllPoints", frame)
-        call(frame.check, "SetTexture", CHECK_ART)
-        call(frame.check, "Hide")
+    frame.check = UI.Glyph(frame, "check", { size = size - 2, token = "accent",
+        point = { "CENTER", frame, "CENTER", 0, 0 } })
+    if frame.check == nil then
+        frame.check = createTexture(frame, "ARTWORK")
+        if frame.check then
+            call(frame.check, "SetAllPoints", frame)
+            call(frame.check, "SetTexture", CHECK_ART)
+        end
     end
+    if frame.check then call(frame.check, "Hide") end
     frame.mark = UI.Label(frame, {
         font = "body", color = "accent",
         point = { "CENTER", frame, "CENTER", 0, 0 },
@@ -2414,6 +2814,22 @@ function UI.CheckBox(parent, opts)
     end
 
     function frame:GetChecked() return self._checked == true end
+
+    -- The greyed press's own ground under a soft edge, rather than the live box faded:
+    -- a box that cannot be changed reads as one. Answers the state.
+    function frame:SetGreyed(greyed)
+        greyed = greyed and true or false
+        if self._greyed == greyed then return greyed end
+        self._greyed = greyed
+        if self.box then paintTexture(self.box, greyed and ctl.OFF_FILL or "bg.row") end
+        ctl.paintBorder(self, greyed and "line.soft" or "line.control")
+        if self.check and self.check._glyphPath ~= nil then
+            ctl.tintGlyph(self.check, greyed and ctl.OFF_TEXT or "accent")
+        end
+        return greyed
+    end
+
+    function frame:IsGreyed() return self._greyed == true end
 
     function frame:Refresh()
         if self.text then self.text:Refresh() end
@@ -2503,7 +2919,7 @@ function UI.EditBox(parent, opts)
     -- ran past a narrow box's right edge, and one that does not fit is cut short
     -- inside the box instead. What the player types starts where the hint does, not
     -- on the box's own edge.
-    local inset = themeSpace("sm", 4)
+    local inset = ctl.fieldInset()
     call(frame, "SetTextInsets", inset, inset, 0, 0)
     frame.placeholder = UI.Label(frame, {
         key = opts.placeholderKey, fallback = opts.placeholderFallback,
@@ -2611,10 +3027,11 @@ end
 -- ISSUES NO QUERY, it filters rows already in the list.
 UI.SEARCH_DEBOUNCE_SECONDS = 0.18
 
--- FrameXML's own search glyph. DOCUMENTED rather than verified per flavor, like
--- every path in Theme.icon: a client that does not resolve it draws nothing and the
--- box still takes text, which is the only degradation an icon can honestly have.
+-- FrameXML's own search glyph, the atlas's fallback. DOCUMENTED rather than verified
+-- per flavor, like every path in Theme.icon: a client that does not resolve it draws
+-- nothing and the box still takes text, the only degradation an icon can honestly have.
 local SEARCH_ICON = "Interface\\Common\\UI-Searchbox-Icon"
+ctl.SEARCH_GLYPH = 14
 
 -- The item NAME out of a client hyperlink, or the string unchanged. `%b[]` would
 -- balance brackets in a name that contains one, but item names cannot, and the
@@ -2643,15 +3060,22 @@ function UI.SearchBox(parent, opts)
         box.placeholder:SetResolver(UI.SearchPlaceholder)
     end
 
-    -- The magnifier is the CLIENT's own file, and a client that does not ship it
-    -- draws nothing: an ASCII stand-in would put a character in the corner of the
-    -- box that reads as content the player typed.
-    box.icon = createTexture(box, "OVERLAY")
+    -- The magnifier is the atlas's glass in text.low, else the CLIENT's own file, and a
+    -- client that has neither draws nothing: an ASCII stand-in would put a character in
+    -- the corner of the box that reads as content the player typed.
+    box.icon = UI.Glyph(box, "search", { size = ctl.SEARCH_GLYPH, token = "text.low",
+        layer = "OVERLAY" })
+    box._iconSize = box.icon and ctl.SEARCH_GLYPH or DEFAULT_ICON_SIZE
+    if box.icon == nil then
+        box.icon = createTexture(box, "OVERLAY")
+        if box.icon then
+            call(box.icon, "SetTexture", SEARCH_ICON)
+            call(box.icon, "SetWidth", DEFAULT_ICON_SIZE)
+            call(box.icon, "SetHeight", DEFAULT_ICON_SIZE)
+        end
+    end
     if box.icon then
-        local inset = themeSpace("sm", 4)
-        call(box.icon, "SetTexture", SEARCH_ICON)
-        call(box.icon, "SetWidth", DEFAULT_ICON_SIZE)
-        call(box.icon, "SetHeight", DEFAULT_ICON_SIZE)
+        local inset = ctl.fieldInset()
         call(box.icon, "SetPoint", "RIGHT", box, "RIGHT", -inset, 0)
         -- Both the hint and the typed query stop short of the magnifier: the hint's
         -- right edge is the glyph's left, and the text insets keep what the player
@@ -2661,7 +3085,7 @@ function UI.SearchBox(parent, opts)
             call(box.placeholder, "SetPoint", "LEFT", box, "LEFT", inset, 0)
             call(box.placeholder, "SetPoint", "RIGHT", box.icon, "LEFT", -themeSpace("xs", 2), 0)
         end
-        call(box, "SetTextInsets", inset, DEFAULT_ICON_SIZE + 2 * inset, 0, 0)
+        call(box, "SetTextInsets", inset, box._iconSize + 2 * inset, 0, 0)
     end
 
     -- The hint fits its box or steps down to one word ("Search", with the sentence on
@@ -2680,9 +3104,9 @@ function UI.SearchBox(parent, opts)
         end
         -- The hint's room: the box less its two insets, and less the magnifier and
         -- the gap before it where the box draws one (the hint's own anchors).
-        local inset = themeSpace("sm", 4)
+        local inset = ctl.fieldInset()
         local room = width - 2 * inset
-        if self.icon then room = room - DEFAULT_ICON_SIZE - themeSpace("xs", 2) end
+        if self.icon then room = room - self._iconSize - themeSpace("xs", 2) end
         if current ~= UI.SearchPlaceholder then hint:SetResolver(UI.SearchPlaceholder) end
         -- The WHOLE sentence: the hint is bounded on both edges, and a modern client
         -- answers GetStringWidth with the width it already cut it to, which is never
@@ -2761,10 +3185,11 @@ end
 --
 -- A field plus a pooled popup list, NOT UIDropDownMenu: Blizzard's is a global-state
 -- singleton every addon shares, a taint vector. The closed control wears an edit box's
--- ground and edge with a palette-drawn disclosure wedge; the popup's rows are
--- borderless with the current choice marked by the accent leading bar and bg.active.
--- The list is drawn on bg.row with a line.hard edge and a shadow, a layer above the
--- page.
+-- ground and edge with the atlas's disclosure chevron; the popup's rows are nav rows
+-- high and borderless, the current choice marked by the accent leading bar and
+-- bg.active. The list lifts off the page by its ground, bg.hover one step over the
+-- field's bg.row, inside a one-pixel line.hard edge (no shadow slab), and fades in
+-- over 0.12 s as it opens.
 --
 -- SetItems replaces the list; the row pool GROWS ONCE and holds only the rows shown
 -- (at most UI.DROPDOWN_MAX_ROWS, fewer where the screen has less room, never under
@@ -2910,24 +3335,26 @@ function UI.Dropdown(parent, opts)
     if #items == 0 and opts.dynamic ~= true then return nil end
     local width = type(opts.width) == "number" and opts.width or 140
     local popupWidth = math.max(width, tonumber(opts.popupWidth) or 0)
-    local rowHeight = themeRow("regular", 20)
+    local rowHeight = themeRow("nav", 24)
     local inset = themeSpace("md", 8)
     local wedge = ctl.DISCLOSURE_WIDTHS[1]
+    -- The list's edge is one physical pixel, and its rows sit inside it.
+    local edge = ctl.onePixel(parent)
 
     local frame = UI.Button(parent, {
         kind = "flat", justify = "LEFT", captionLeft = inset,
-        captionRight = wedge + inset, textColor = "text.hi",
+        captionRight = wedge + themeSpace("sm", 4), textColor = "text.hi",
         width = width, height = opts.height or ctl.control("md", 22),
         point = opts.point,
         onClick = function(self) self:Toggle() end,
     })
     if not frame then return nil end
     frame.items = items
-    -- The field: an edit box's ground under the hover (sublevel -2, the hover is -1)
-    -- and its edge, which fades to line.soft while the field is greyed.
+    -- The field: an edit box's ground under the hover and the press (sublevel -3, they
+    -- are -2 and -1) and its edge, which fades to line.soft while the field is greyed.
     frame.field = createTexture(frame, "BACKGROUND")
     if frame.field then
-        call(frame.field, "SetDrawLayer", "BACKGROUND", -2)
+        call(frame.field, "SetDrawLayer", "BACKGROUND", -3)
         call(frame.field, "SetAllPoints", frame)
         paintTexture(frame.field, "bg.row")
     end
@@ -2943,34 +3370,20 @@ function UI.Dropdown(parent, opts)
     frame._rowCap = maxRows
 
     local popup = UI.Frame(frame, {
-        width = popupWidth, height = rowHeight * math.max(frame._visible, 1) + 2,
-        point = { "TOPLEFT", frame, "BOTTOMLEFT", 0, -1 },
-        bg = "bg.row", border = "line.hard", strata = "DIALOG",
+        width = popupWidth, height = rowHeight * math.max(frame._visible, 1) + 2 * edge,
+        point = { "TOPLEFT", frame, "BOTTOMLEFT", 0, -edge },
+        bg = "bg.hover", border = "line.hard", strata = "DIALOG",
     })
     frame.popup = popup
     if popup then
         call(popup, "Hide")
         popup.rows = {}
-        -- A level the shadow and the catcher can both sit under.
+        -- A level the catcher can sit under.
         local okLevel, level = call(popup, "GetFrameLevel")
-        if not okLevel or type(level) ~= "number" or level < 3 then
-            call(popup, "SetFrameLevel", 3)
-            level = 3
+        if not okLevel or type(level) ~= "number" or level < 2 then
+            call(popup, "SetFrameLevel", 2)
         end
-        -- The shadow: a sibling one level down, 3 units right and down of the list,
-        -- shown and hidden with it.
-        local shadow = UI.Frame(frame, { strata = "DIALOG", level = level - 1 })
-        if shadow then
-            shadow.ground = createTexture(shadow, "BACKGROUND")
-            if shadow.ground then
-                call(shadow.ground, "SetAllPoints", shadow)
-                paintTexture(shadow.ground, "shadow")
-            end
-            call(shadow, "SetPoint", "TOPLEFT", popup, "TOPLEFT", 3, -3)
-            call(shadow, "SetPoint", "BOTTOMRIGHT", popup, "BOTTOMRIGHT", 3, -3)
-            call(shadow, "Hide")
-            popup.shadow = shadow
-        end
+        popup._fade = ctl.fadeIn(popup, ctl.OPEN_FADE_SECONDS)
     end
 
     local placePopup
@@ -2980,7 +3393,7 @@ function UI.Dropdown(parent, opts)
     -- there is more than it shows.
     local function rowWidth(self, wide)
         local band = (#self.items > self._visible) and (UI.SCROLLBAR_WIDTH or 12) or 0
-        return (wide or self._popupWidth or popupWidth) - 2 - band
+        return (wide or self._popupWidth or popupWidth) - 2 * edge - band
     end
 
     local function ensureRow(index)
@@ -2989,13 +3402,15 @@ function UI.Dropdown(parent, opts)
         row = UI.Button(popup, {
             kind = "flat", justify = "LEFT", captionLeft = inset, textColor = "text.hi",
             width = rowWidth(frame), height = rowHeight,
-            point = { "TOPLEFT", popup, "TOPLEFT", 1, -1 - (index - 1) * rowHeight },
+            point = { "TOPLEFT", popup, "TOPLEFT", edge, -edge - (index - 1) * rowHeight },
             onClick = function(self)
                 frame:Select(self._itemId)
                 frame:Close()
             end,
         })
         if row == nil then return nil end
+        -- The list's ground is already bg.hover, so a row under the pointer steps on.
+        if row.hoverTexture then paintTexture(row.hoverTexture, "bg.active") end
         -- The current choice's marks: the selected nav row's own pair, the bg.active
         -- ground over the hover and the accent bar at the leading edge.
         row.selection = createTexture(row, "BACKGROUND")
@@ -3004,12 +3419,10 @@ function UI.Dropdown(parent, opts)
             paintTexture(row.selection, "bg.active")
             call(row.selection, "Hide")
         end
-        row.mark = createTexture(row, "ARTWORK")
+        row.mark = ctl.rule(row, "ARTWORK", "select.mark", "w", ctl.mark(2))
         if row.mark then
-            call(row.mark, "SetWidth", ctl.mark(2))
             call(row.mark, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, 0)
             call(row.mark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
-            paintTexture(row.mark, "select.mark")
             call(row.mark, "Hide")
         end
         popup.rows[index] = row
@@ -3064,12 +3477,12 @@ function UI.Dropdown(parent, opts)
             popup.rows[i]._itemId = nil
             call(popup.rows[i], "Hide")
         end
-        call(popup, "SetHeight", rowHeight * math.max(visible, 1) + 2)
+        call(popup, "SetHeight", rowHeight * math.max(visible, 1) + 2 * edge)
         local bar = popup.scrollBar
         if bar == nil and count > visible and type(UI.ScrollBar) == "function" then
             bar = UI.ScrollBar(popup, {
-                point = { { "TOPRIGHT", popup, "TOPRIGHT", -1, -1 },
-                    { "BOTTOMRIGHT", popup, "BOTTOMRIGHT", -1, 1 } },
+                point = { { "TOPRIGHT", popup, "TOPRIGHT", -edge, -edge },
+                    { "BOTTOMRIGHT", popup, "BOTTOMRIGHT", -edge, edge } },
                 onChange = function(offset) frame:ScrollTo(offset) end,
             })
             popup.scrollBar = bar
@@ -3093,10 +3506,30 @@ function UI.Dropdown(parent, opts)
         self._popupSide = side
         call(popup, "ClearAllPoints")
         if side == "left" then
-            call(popup, "SetPoint", "TOPRIGHT", self, "BOTTOMRIGHT", 0, -1)
+            call(popup, "SetPoint", "TOPRIGHT", self, "BOTTOMRIGHT", 0, -edge)
         else
-            call(popup, "SetPoint", "TOPLEFT", self, "BOTTOMLEFT", 0, -1)
+            call(popup, "SetPoint", "TOPLEFT", self, "BOTTOMLEFT", 0, -edge)
         end
+    end
+
+    -- A new scale moves the pixel the list's insets are made of: re-placed as it opens.
+    local function placeEdges(self)
+        local unit = ctl.onePixel(self)
+        if unit == edge then return end
+        edge = unit
+        for i = 1, #popup.rows do
+            call(popup.rows[i], "ClearAllPoints")
+            call(popup.rows[i], "SetPoint", "TOPLEFT", popup, "TOPLEFT", edge,
+                -edge - (i - 1) * rowHeight)
+        end
+        local bar = popup.scrollBar
+        if bar ~= nil then
+            call(bar, "ClearAllPoints")
+            call(bar, "SetPoint", "TOPRIGHT", popup, "TOPRIGHT", -edge, -edge)
+            call(bar, "SetPoint", "BOTTOMRIGHT", popup, "BOTTOMRIGHT", -edge, edge)
+        end
+        call(popup, "SetHeight", rowHeight * math.max(self._visible, 1) + 2 * edge)
+        self._rowWidth, self._popupSide = nil, nil
     end
 
     local function bindRows(self)
@@ -3206,10 +3639,9 @@ function UI.Dropdown(parent, opts)
         return ok and shown == true
     end
 
-    -- The list, its shadow and the catcher go together, whichever way the list went
-    -- (a press on a row, the field, the catcher, or the field's own window hiding).
+    -- The list and the catcher go together, whichever way the list went (a press on a
+    -- row, the field, the catcher, or the field's own window hiding).
     local function standDown(self)
-        if popup and popup.shadow then call(popup.shadow, "Hide") end
         if ctl.openDropdown == self then
             ctl.openDropdown = nil
             if ctl.catcher ~= nil then call(ctl.catcher, "Hide") end
@@ -3219,7 +3651,8 @@ function UI.Dropdown(parent, opts)
     function frame:Close()
         if not self.popup then return false end
         standDown(self)
-        return (call(self.popup, "Hide"))
+        ctl.hideFaded(self.popup)
+        return true
     end
 
     function frame:Open()
@@ -3242,6 +3675,7 @@ function UI.Dropdown(parent, opts)
                 break
             end
         end
+        placeEdges(self)
         if cap ~= self._rowCap or visible ~= self._visible then
             self._rowCap, self._first = cap, first
             bindRows(self)
@@ -3249,16 +3683,16 @@ function UI.Dropdown(parent, opts)
             markRows(self)
         end
         placePopup(self)
-        local shown = call(self.popup, "Show")
+        ctl.showFaded(self.popup)
+        local shown = self:IsOpen()
         if shown then
-            if popup.shadow then call(popup.shadow, "Show") end
             ctl.openDropdown = self
             local catcher = ctl.dropCatcher()
             if catcher then
-                -- Under the shadow, which is under the list.
+                -- Under the list.
                 local okLevel, level = call(self.popup, "GetFrameLevel")
-                if okLevel and type(level) == "number" and level >= 3 then
-                    call(catcher, "SetFrameLevel", level - 2)
+                if okLevel and type(level) == "number" and level >= 2 then
+                    call(catcher, "SetFrameLevel", level - 1)
                 end
                 call(catcher, "Show")
             end
@@ -3287,8 +3721,8 @@ function UI.Dropdown(parent, opts)
     -- next time the field is shown.
     ctl.hookScript(frame, "OnHide", function(self) self:Close() end)
     -- And a list that went with something above it (its window closed under it) takes
-    -- its shadow and the catcher along: the catcher is the screen's child, and left
-    -- up it would swallow the next click anywhere.
+    -- the catcher along: the catcher is the screen's child, and left up it would
+    -- swallow the next click anywhere.
     if popup then ctl.hookScript(popup, "OnHide", function() standDown(frame) end) end
 
     bindRows(frame)
@@ -3391,23 +3825,26 @@ function UI.ProgressBar(parent, opts)
 end
 
 -- ── 16. UI.Divider ──────────────────────────────────────────────────────────
+--
+-- `thickness` is in physical pixels (1). The caller's own `point` REPLACES the default
+-- pair rather than adding to it: a rule pinned on its own two corners and also on the
+-- parent's midline takes its thickness from the anchors, not from the grid.
 function UI.Divider(parent, opts)
     opts = options(opts) or {}
-    local texture = createTexture(parent, "OVERLAY")
+    local vertical = opts.orientation == "V"
+    local texture = ctl.rule(parent, "OVERLAY", opts.color or "line.soft",
+        vertical and "w" or "h",
+        type(opts.thickness) == "number" and opts.thickness or 1)
     if not texture then return nil end
-    paintTexture(texture, opts.color or "line.soft")
+    if anchor(texture, opts.point) > 0 then return texture end
     local inset = type(opts.inset) == "number" and opts.inset or 0
-    local thickness = type(opts.thickness) == "number" and opts.thickness or 1
-    if opts.orientation == "V" then
-        call(texture, "SetWidth", thickness)
+    if vertical then
         call(texture, "SetPoint", "TOP", parent, "TOP", 0, -inset)
         call(texture, "SetPoint", "BOTTOM", parent, "BOTTOM", 0, inset)
     else
-        call(texture, "SetHeight", thickness)
         call(texture, "SetPoint", "LEFT", parent, "LEFT", inset, 0)
         call(texture, "SetPoint", "RIGHT", parent, "RIGHT", -inset, 0)
     end
-    anchor(texture, opts.point)
     return texture
 end
 
@@ -3448,9 +3885,9 @@ local STATUS = {
         word = function() return label("UI_STATUS_BLOCKED", "Blocked") end },
     attention = { state = "danger",
         word = function() return label("UI_STATUS_ATTENTION", "Needs a look") end },
-    done = { state = "ok", glyph = "v",
+    done = { state = "ok", glyph = "v", glyphName = "check",
         word = function() return label("UI_STATUS_DONE", "Done") end },
-    skipped = { state = "muted", glyph = ">",
+    skipped = { state = "muted", glyph = ">", glyphName = "chevronRight",
         word = function() return label("UI_STATUS_SKIPPED", "Skipped") end },
 }
 
@@ -3480,6 +3917,13 @@ function UI.StatusGlyph(id)
     return entry.glyph or stateGlyph(entry.state)
 end
 
+-- The atlas glyph a status id's mark draws: its own where it has one, else its tone's.
+function UI.StatusGlyphName(id)
+    local entry = type(id) == "string" and STATUS[id] or nil
+    if not entry then return nil end
+    return entry.glyphName or UI.StateGlyphName(entry.state)
+end
+
 function UI.Badge(parent, opts)
     opts = options(opts) or {}
     local frame = UI.Frame(parent, {
@@ -3492,6 +3936,9 @@ function UI.Badge(parent, opts)
         font = "body", width = UI.BADGE_GLYPH_SLOT, justify = "CENTER",
         point = { "LEFT", frame, "LEFT", 0, 0 },
     })
+    -- The mark the slot shows: the atlas's glyph in the state's hue, over the ASCII
+    -- mark it stands in for.
+    frame.glyphMark = ctl.stateMark(frame, frame.glyph, "body", UI.BADGE_GLYPH_SLOT)
     frame.text = UI.Label(frame, {
         font = "small",
         point = { "LEFT", frame.glyph or frame, frame.glyph and "RIGHT" or "LEFT", xs, 0 },
@@ -3511,6 +3958,9 @@ function UI.Badge(parent, opts)
         local descriptor = themeState(self._state)
         if self.glyph and descriptor then
             call(self.glyph, "SetTextColor", descriptor.r, descriptor.g, descriptor.b, 1)
+        end
+        if self.glyphMark and descriptor then
+            ctl.tintState(self.glyphMark, self._state, descriptor)
         end
         if self.text then
             if self._wordColor == "text" then
@@ -3616,6 +4066,8 @@ function UI.Badge(parent, opts)
         self._status, self._statusReason = nil, nil
         self._state, self._key, self._statusId = state, key, statusId
         if self.glyph then applyText(self.glyph, statusId and UI.StatusGlyph(statusId) or stateGlyph(state)) end
+        ctl.showStateMark(self.glyphMark, self.glyph,
+            statusId and UI.StatusGlyphName(statusId) or UI.StateGlyphName(state))
         if self.text then
             -- No word CLEARS the word region and leaves it shown: a caller that writes
             -- its own word afterwards (the Tasks State column) must find it visible, and
@@ -3653,6 +4105,7 @@ function UI.Badge(parent, opts)
         self._status, self._statusReason = id, reason
         self._state, self._key, self._statusId = entry.state, nil, id
         if self.glyph then applyText(self.glyph, UI.StatusGlyph(id)) end
+        ctl.showStateMark(self.glyphMark, self.glyph, UI.StatusGlyphName(id))
         if self.text then
             call(self.text, "Show")
             self.text:SetResolver(entry.word)
@@ -4231,6 +4684,11 @@ function UI.StateView(parent, opts)
     frame.glyph = UI.Label(frame, {
         font = "head", width = UI.STATE_GLYPH_SLOT, justify = "CENTER",
     })
+    frame.glyphMark = ctl.stateMark(frame, frame.glyph, "head", UI.STATE_GLYPH_SLOT)
+    -- The view comes up over 0.12 s as it appears and when its variant changes (D5);
+    -- the same variant set again, a refresh, does not flicker.
+    frame._fade = ctl.fadeIn(frame, ctl.OPEN_FADE_SECONDS)
+    ctl.hookScript(frame, "OnShow", ctl.playFade)
     frame.title = UI.Label(frame, { font = "head", color = "text.hi" })
     -- BOUNDED on both edges to the block's width: two lines at most for the reason,
     -- three for the next step (the longest sentence a view says, in German).
@@ -4295,6 +4753,8 @@ function UI.StateView(parent, opts)
         local titled = hasText(self.title)
         local glyphShown = shape.glyph == true and self.glyph ~= nil
         if self.glyph then call(self.glyph, glyphShown and "Show" or "Hide") end
+        ctl.showStateMark(self.glyphMark, self.glyph, UI.StateGlyphName(shape.state),
+            glyphShown)
         local progressShown = self.progress ~= nil and self._progressShown == true
         local actionShown = self.action ~= nil and self._actionShown == true
 
@@ -4484,6 +4944,9 @@ function UI.StateView(parent, opts)
                     descriptor.b, 1)
             end
         end
+        if self.glyphMark and descriptor then
+            ctl.tintState(self.glyphMark, shape.state, descriptor)
+        end
         -- The title at full strength in EVERY variant: the register is the mark's job.
         if self.title then paintText(self.title, "text.hi") end
     end
@@ -4507,7 +4970,9 @@ function UI.StateView(parent, opts)
         if STATE_VARIANTS[variant] == nil then return false end
         model = type(model) == "table" and model or nil
         self._generation = self._generation + 1
+        local changed = self._variant ~= nil and self._variant ~= variant
         self._variant = variant
+        if changed then ctl.playFade(self) end
         self._model = model
         paintVariant(self, variant)
         setRow(self.title, model and model.titleResolver,
@@ -4688,12 +5153,31 @@ local WHITE_TEXTURE = "Interface\\Buttons\\WHITE8X8"
 
 UI.SCROLLBAR_WIDTH = 12
 UI.SCROLLBAR_MIN_THUMB = 20
--- The thumb's width inside the 12-unit band: a slim bar centred in a gutter, the
--- way the rows beside it read, rather than a box filling the band edge to edge.
-UI.SCROLLBAR_THUMB_WIDTH = 6
--- The thumb is a GRAPHIC a player has to find and grab, so it clears the 3:1 non-text
--- floor on the gutter's ground (text.low at 0.7 over bg.panel is 3.24:1).
-UI.SCROLLBAR_THUMB_ALPHA = 0.7
+-- The thumb's width inside the 12-unit band, which stays the hit area: a slim strip
+-- centred in a gutter, the way the rows beside it read, rather than a box filling the
+-- band edge to edge. It is a GRAPHIC a player has to find and grab, so its tokens
+-- (`thumb`, `thumb.hover` under the pointer, `thumb.drag` while held) clear the 3:1
+-- non-text floor on the gutter's ground.
+UI.SCROLLBAR_THUMB_WIDTH = 4
+
+-- The thumb in the token for its state: held, under the pointer, or at rest. A build
+-- without a drag token holds it at the hover's.
+function ctl.paintThumb(bar)
+    local thumb = bar.thumb
+    if thumb == nil then return end
+    local token = (bar._thumbDrag and "thumb.drag") or (bar._thumbHover and "thumb.hover")
+        or "thumb"
+    if bar._thumbToken == token then return end
+    bar._thumbToken = token
+    if not paintTexture(thumb, token) and token == "thumb.drag" then
+        paintTexture(thumb, "thumb.hover")
+    end
+end
+
+function ctl.thumbEnter(bar) bar._thumbHover = true; ctl.paintThumb(bar) end
+function ctl.thumbLeave(bar) bar._thumbHover = nil; ctl.paintThumb(bar) end
+function ctl.thumbDown(bar) bar._thumbDrag = true; ctl.paintThumb(bar) end
+function ctl.thumbUp(bar) bar._thumbDrag = nil; ctl.paintThumb(bar) end
 
 -- ── UI.ScrollBar ────────────────────────────────────────────────────────────
 --
@@ -4709,17 +5193,10 @@ function UI.ScrollBar(parent, opts)
     frame._onChange = type(opts.onChange) == "function" and opts.onChange or nil
     call(frame, "SetOrientation", "VERTICAL")
     call(frame, "SetWidth", width)
-    -- THE GUTTER: the panel ground over the band and one soft rule down its left
-    -- edge, where it meets the rows. No box around it: a table's scrollbar is a lane
-    -- beside the rows, and four edges drew it as one more field on a form.
+    -- THE GUTTER: the panel ground over the band, and nothing drawn round it: a
+    -- table's scrollbar is a lane beside the rows, the thumb its only mark, and the
+    -- whole band goes while there is nothing to scroll.
     frame.track = fillBackground(frame, "bg.panel")
-    frame.rule = createTexture(frame, "BORDER")
-    if frame.rule then
-        paintTexture(frame.rule, "line.soft")
-        call(frame.rule, "SetWidth", 1)
-        call(frame.rule, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, 0)
-        call(frame.rule, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
-    end
     call(frame, "SetValueStep", 1)
     call(frame, "SetObeyStepOnDrag", true)
     call(frame, "SetMinMaxValues", 0, 0)
@@ -4733,11 +5210,16 @@ function UI.ScrollBar(parent, opts)
         if ok and type(thumb) == "table" then
             frame.thumb = thumb
             call(thumb, "SetDrawLayer", "ARTWORK")
-            paintTexture(thumb, "text.low", UI.SCROLLBAR_THUMB_ALPHA)
+            ctl.paintThumb(frame)
             local thumbWidth = UI.SCROLLBAR_THUMB_WIDTH
             if thumbWidth > width - 2 then thumbWidth = width - 2 end
-            call(thumb, "SetWidth", thumbWidth)
+            -- A whole number of pixels, so its two edges draw alike.
+            call(thumb, "SetWidth", ctl.wholePixels(frame, thumbWidth))
             call(thumb, "SetHeight", UI.SCROLLBAR_MIN_THUMB)
+            ctl.hookScript(frame, "OnEnter", ctl.thumbEnter)
+            ctl.hookScript(frame, "OnLeave", ctl.thumbLeave)
+            ctl.hookScript(frame, "OnMouseDown", ctl.thumbDown)
+            ctl.hookScript(frame, "OnMouseUp", ctl.thumbUp)
         end
     end
 
@@ -5358,7 +5840,8 @@ function UI.TextBlock(parent, opts)
         local text = self:GetText()
         if type(text) ~= "string" or text == "" then return end
         pcall(tip.SetOwner, tip, self, "ANCHOR_TOP")
-        pcall(tip.AddLine, tip, text, 1, 1, 1, true)
+        local r, g, b = ctl.tipColor("tip.body", ctl.TIP_BODY)
+        pcall(tip.AddLine, tip, text, r, g, b, true)
         if type(tip.Show) == "function" then pcall(tip.Show, tip) end
     end)
     call(frame, "SetScript", "OnLeave", hideOurTooltip)
@@ -5665,8 +6148,9 @@ end
 --
 -- A numeric box between two presses, ALWAYS inside [min, max]: a typed value is clamped
 -- when committed (Enter, or leaving the box), and a press past either end is NOT
--- OFFERED (it greys and says why on hover). The minus and plus are drawn from the
--- palette (ctl.pressMark), so they match on every locale and grey with the press.
+-- OFFERED (it greys and says why on hover). The minus and plus are the atlas's glyphs
+-- in the caption's ink (ctl.glyphMark; the palette's bars where the atlas draws
+-- nothing), so they match on every locale and grey with the press.
 --
 -- opts: min (1), max, step (1), value, width (96), height (Theme.control "md"), point,
 -- onChange(value), format(value) -> string (the read-out's words, for a value that is
@@ -5674,6 +6158,7 @@ end
 -- parses back), editable (true; false shows the read-out as a label between the
 -- presses, for a value the player only steps).
 ctl.STEPPER_MARK_LONG, ctl.STEPPER_MARK_THICK = 8, 2
+ctl.STEPPER_GLYPH = 12
 
 function UI.Stepper(parent, opts)
     opts = options(opts) or {}
@@ -5705,12 +6190,22 @@ function UI.Stepper(parent, opts)
         call(mark, "SetPoint", "CENTER", button, "CENTER", 0, 0)
         return mark
     end
+    -- The atlas's minus and plus, the palette bars where it draws nothing.
+    local function glyph(button, name)
+        local mark = button and ctl.glyphMark(button, name, ctl.STEPPER_GLYPH)
+        if mark then call(mark, "SetPoint", "CENTER", button, "CENTER", 0, 0) end
+        return mark
+    end
     if frame.minus then
-        frame.minus.markH = bar(frame.minus, ctl.STEPPER_MARK_LONG, ctl.STEPPER_MARK_THICK)
+        frame.minus.markH = glyph(frame.minus, "minus")
+            or bar(frame.minus, ctl.STEPPER_MARK_LONG, ctl.STEPPER_MARK_THICK)
     end
     if frame.plus then
-        frame.plus.markH = bar(frame.plus, ctl.STEPPER_MARK_LONG, ctl.STEPPER_MARK_THICK)
-        frame.plus.markV = bar(frame.plus, ctl.STEPPER_MARK_THICK, ctl.STEPPER_MARK_LONG)
+        frame.plus.markH = glyph(frame.plus, "plus")
+        if frame.plus.markH == nil then
+            frame.plus.markH = bar(frame.plus, ctl.STEPPER_MARK_LONG, ctl.STEPPER_MARK_THICK)
+            frame.plus.markV = bar(frame.plus, ctl.STEPPER_MARK_THICK, ctl.STEPPER_MARK_LONG)
+        end
     end
     -- The value between them: a box the player may type into, or a read-out.
     local between = { { "LEFT", frame, "LEFT", press + 2, 0 },
@@ -6108,10 +6603,8 @@ function UI.SectionHeader(parent, opts)
     }
     frame._mounted = {}
     if opts.rule then
-        frame.rule = createTexture(frame, "BORDER")
+        frame.rule = ctl.rule(frame, "BORDER", "line.soft", "h")
         if frame.rule then
-            paintTexture(frame.rule, "line.soft")
-            call(frame.rule, "SetHeight", 1)
             call(frame.rule, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
             call(frame.rule, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
         end

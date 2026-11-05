@@ -195,6 +195,7 @@ L["AH_TAB_SYNC_RUNNING"] = "Перезагрузить (прервет скан)
 L["CMD_STATUS_IDENTITY"] = "v%s · %s · мир %s"
 L["CMD_STATUS_RELEASE_OFF"] = "отключено в этой версии модификации: %s"
 L["CMD_STATUS_UPDATE_RESTART"] = "Перезапустите игру, чтобы завершить обновление до v%s"
+L["CMD_STATUS_HOST_SKIN_MATCHING"] = "Повторяет облик EllesmereUI"
 L["UPDATE_RESTART_NEEDED"] = "Обновлено до %s, пока World of Warcraft был запущен. Перезапустите игру, чтобы завершить обновление; /reload недостаточно."
 L["GAME_VERSION_UNMAPPED"] = "%s (интерфейс %s)"
 L["GAME_VERSION_FOREVER"] = "WoW Forever"

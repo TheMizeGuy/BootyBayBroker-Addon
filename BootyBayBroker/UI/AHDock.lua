@@ -43,6 +43,10 @@ UI.DOCK_TOGGLE_LEVEL_LIFT = 2
 -- `DefaultPanelBaseTemplate`'s TitleContainer is 20 tall at y = -1 and every real
 -- `Inset` starts at y = -26. A body starting at 0 is drawn through the title.
 UI.DOCK_TITLE_BAR = 26
+-- Where those templates lay their own ground inside the metal (`DefaultPanelBaseTemplate`'s
+-- `Bg` anchors): the companion's well ground stands on exactly that rect, so the kit reads
+-- as a panel set into a Blizzard window rather than flat controls on its rock.
+UI.DOCK_TEMPLATE_GROUND = { left = 6, top = -21, right = -2, bottom = 2 }
 -- The breathing room between the panel's own edge (or its inset's) and our content.
 UI.DOCK_BODY_PAD = 12
 -- The legacy well's inset: inside the panel's 736 x 332 well the dock is ONE ground with
@@ -1476,6 +1480,35 @@ end
 -- be reachable from up here.
 local paintPanelTitle
 
+-- Which ground stands under the row and the panes. EMBEDDED: the well's, always. A
+-- COMPANION in a Blizzard panel template: the chrome's, on the template's own ground
+-- rect; in the theme's own panel (the ladder's last rung) none, since that panel already
+-- is one; under a host skin (`skinDock`) the window's, over the whole chrome. A template
+-- with an inset keeps its inset, which is already a recessed well.
+local function groundsFor(dock)
+    if dock.mode == "embedded" then return "well" end
+    local panel = dock.panel
+    if panel == nil then return nil end
+    if type(UI.NativeTemplate) ~= "function" or UI.NativeTemplate(panel) == nil then
+        return nil
+    end
+    if dock.skinned then return "skin" end
+    if frameOrNil(field(panel, "Inset")) ~= nil then return nil end
+    return "template"
+end
+
+local function showGrounds(dock)
+    local which = groundsFor(dock)
+    if dock.ground ~= nil then call(dock.ground, which == "well" and "Show" or "Hide") end
+    if dock.chromeGround ~= nil then
+        call(dock.chromeGround, which == "template" and "Show" or "Hide")
+    end
+    if dock.skinGround ~= nil then
+        call(dock.skinGround, which == "skin" and "Show" or "Hide")
+    end
+    return which
+end
+
 local function selectTab(dock, id)
     if dock.content == nil or dock.frames == nil then return false end
     dock.selected = id
@@ -1496,13 +1529,9 @@ local function selectTab(dock, id)
         if id == "status" then call(dock.statusFrame, "Show")
         else call(dock.statusFrame, "Hide") end
     end
-    -- The embedded well's ground is up under EVERY tab, Status included: the tab row
-    -- and the pane stand on one ground (see `buildContent`). The companion's chrome is
-    -- its own ground, so there it stays down.
-    if dock.ground ~= nil then
-        if dock.mode == "embedded" then call(dock.ground, "Show")
-        else call(dock.ground, "Hide") end
-    end
+    -- The ground is up under EVERY tab, Status included: the tab row and the pane stand
+    -- on one ground (`groundsFor`).
+    showGrounds(dock)
     if type(paintPanelTitle) == "function" then paintPanelTitle(dock) end
     -- Lazy-built tabs publish their sizing contract through the surface entry.
     -- Refit after painting so the selected surface's container is available.
@@ -1576,8 +1605,8 @@ local function buildContent(dock)
     dock.frames = {}
 
     -- THE EMBEDDED WELL'S GROUND, under the tab row and every pane alike, on the
-    -- EMBEDDED mount only (the companion's chrome is its own ground). Created FIRST so
-    -- the bar and the section frames draw over it by creation order.
+    -- EMBEDDED mount only (the companion's chrome holds its own, `ensurePanel`). Created
+    -- FIRST so the bar and the section frames draw over it by creation order.
     if type(UI.Panel) == "function" then
         dock.ground = UI.Panel(content, {
             bg = "bg.panel", border = "line.hard",
@@ -1896,6 +1925,38 @@ local function ensurePanel(dock)
         end)
     end
     dock.panel = panel
+    -- THE CHROME'S OWN GROUNDS (`groundsFor`), built with it and before its close
+    -- button, at the chrome's own level as its nine-slice is: the title, the close button
+    -- and the content tree all stand a level over them.
+    local level = call(panel, "GetFrameLevel")
+    if type(level) ~= "number" then level = nil end
+    if type(UI.Panel) == "function" then
+        local rect = UI.DOCK_TEMPLATE_GROUND
+        dock.chromeGround = UI.Panel(panel, {
+            bg = "bg.panel", border = "line.hard", level = level,
+            point = {
+                { "TOPLEFT", panel, "TOPLEFT", rect.left, rect.top },
+                { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", rect.right, rect.bottom },
+            },
+        })
+        if dock.chromeGround ~= nil then
+            call(dock.chromeGround, "Hide")
+            panel.ground = dock.chromeGround
+        end
+    end
+    if dock.spec.hostSkin and type(UI.Frame) == "function" then
+        dock.skinGround = UI.Frame(panel, {
+            bg = "bg.window", border = "line.hard", level = level,
+            point = {
+                { "TOPLEFT", panel, "TOPLEFT", 0, 0 },
+                { "BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0 },
+            },
+        })
+        if dock.skinGround ~= nil then
+            call(dock.skinGround, "Hide")
+            panel.skinGround = dock.skinGround
+        end
+    end
     ensureClose(dock)
     return panel
 end
@@ -2169,6 +2230,32 @@ local function columnOffset(host, left, right, height)
     return -drop
 end
 
+-- THE DOCK'S EDGES ON THE PIXEL GRID, applied and never stored: the offset that puts
+-- the dock's own corner (`from` + `offset`, in UIParent's units) on a whole physical
+-- pixel. The host sits at whatever phase its own anchor gives it, so an offset snapped
+-- on its own would carry that phase over; the corner is what is snapped. Unchanged
+-- where the theme or a reading is missing.
+local function gridOffset(frame, from, offset)
+    local t = theme()
+    if t == nil or type(t.snap) ~= "function" or type(from) ~= "number"
+        or type(offset) ~= "number" then
+        return offset
+    end
+    local ok, edge = pcall(t.snap, frame, from + offset)
+    if not ok or type(edge) ~= "number" or edge ~= edge then return offset end
+    return edge - from
+end
+
+local function gridSize(frame, units)
+    local t = theme()
+    if t == nil or type(t.snap) ~= "function" or type(units) ~= "number" then
+        return units
+    end
+    local ok, size = pcall(t.snap, frame, units)
+    if not ok or type(size) ~= "number" or size ~= size or size <= 0 then return units end
+    return size
+end
+
 -- Place the companion: lay the selected surface out COMPACT, measure it, climb the
 -- ladder, and anchor. Called by every mount and every `Refit`.
 local function anchorCompanion(dock, host)
@@ -2208,8 +2295,11 @@ local function anchorCompanion(dock, host)
     -- own clamp keeps it on screen. With nothing stored the ladder runs as it always has.
     local moved = dock.moved
     if moved ~= nil and hostEdges(host) ~= nil then
+        local _, right, _, top = hostEdges(host)
+        width, height = gridSize(frame, width), gridSize(frame, height)
         call(frame, "ClearAllPoints")
-        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", moved.x, moved.y)
+        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", gridOffset(frame, right, moved.x),
+            gridOffset(frame, top, moved.y))
         call(frame, "SetWidth", width)
         call(frame, "SetHeight", height)
         dock.height, dock.width, dock.side = height, width, "moved"
@@ -2217,36 +2307,42 @@ local function anchorCompanion(dock, host)
     end
     -- A band has to hold what a hard minimum measured, never merely the floor.
     local side = UI.DockSide(host, width, hardMinimum and need or nil) or "right"
+    local left, right, bottom, top = hostEdges(host)
     call(frame, "ClearAllPoints")
     if side == "below" or side == "above" then
         -- The HOST'S width and the band's own height: the dock stands under (or over)
         -- the window it serves and hides none of it.
-        local left, right, bottom, top = hostEdges(host)
         local _, screenHeight = screenSize()
         local below, above = bandRooms(bottom, top, screenHeight)
         width = right - left
         height = math.min(height, side == "below" and below or above)
         if side == "below" then
-            call(frame, "SetPoint", "TOPLEFT", host, "BOTTOMLEFT", 0, -gap)
+            call(frame, "SetPoint", "TOPLEFT", host, "BOTTOMLEFT", gridOffset(frame, left, 0),
+                gridOffset(frame, bottom, -gap))
         else
-            call(frame, "SetPoint", "BOTTOMLEFT", host, "TOPLEFT", 0, gap)
+            call(frame, "SetPoint", "BOTTOMLEFT", host, "TOPLEFT", gridOffset(frame, left, 0),
+                gridOffset(frame, top, gap))
         end
     elseif side == "right" then
-        local _, right = hostEdges(host)
-        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", gap,
-            columnOffset(host, right and (right + gap), right and (right + gap + width),
-                height))
+        local offset = columnOffset(host, right and (right + gap),
+            right and (right + gap + width), height)
+        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", gridOffset(frame, right, gap),
+            gridOffset(frame, top, offset))
     elseif side == "left" then
-        local left = hostEdges(host)
-        call(frame, "SetPoint", "TOPRIGHT", host, "TOPLEFT", -gap,
-            columnOffset(host, left and (left - gap - width), left and (left - gap), height))
+        local offset = columnOffset(host, left and (left - gap - width),
+            left and (left - gap), height)
+        call(frame, "SetPoint", "TOPRIGHT", host, "TOPLEFT", gridOffset(frame, left, -gap),
+            gridOffset(frame, top, offset))
     else
         -- None fits: overlap, inside UIParent's right edge, toplevel and raised. A hard
         -- minimum is held at its own measure, since every extra row hides the house.
         if hardMinimum then height = need end
-        call(frame, "SetPoint", "TOPRIGHT", _G.UIParent, "TOPRIGHT", -gap,
-            clampOffset(dock, host, width, height))
+        local screenWidth, screenHeight = screenSize()
+        call(frame, "SetPoint", "TOPRIGHT", _G.UIParent, "TOPRIGHT",
+            gridOffset(frame, screenWidth, -gap),
+            gridOffset(frame, screenHeight, clampOffset(dock, host, width, height)))
     end
+    width, height = gridSize(frame, width), gridSize(frame, height)
     call(frame, "SetWidth", width)
     call(frame, "SetHeight", height)
     dock.height, dock.width, dock.side = height, width, side
@@ -2412,9 +2508,39 @@ local function ensureToggleHolder(dock)
     return holder
 end
 
+-- ── Under a host skin ───────────────────────────────────────────────────────
+--
+-- Where the player's skinning suite has flattened the auction house AND installed its
+-- look as our host theme (UI/HostSkin.lua), the dock's gold-trimmed template would be
+-- the one Blizzard-art panel on screen. Then the template's art is faded (alpha only,
+-- never hidden), the window's own ground and edge stand in, and the close button and
+-- the toggle go to the suite's own primitives: `S.Tab` is the only one that honours the
+-- player's accent-bar setting, and it empties the tab's art until a reload, hence the
+-- gate. The host's skinned state is READ, never written. No other primitive touches a
+-- frame of ours; each call is type-checked, pcall'd and gated on the suite's own switch,
+-- read at the call.
+local function hostSkinFacade()
+    local skin = UI.HostSkin
+    if type(skin) ~= "table" or type(skin.facade) ~= "function" then return nil end
+    local ok, facade = pcall(skin.facade)
+    if not ok or type(facade) ~= "table" then return nil end
+    local enabled = field(facade, "IsEnabled")
+    if type(enabled) ~= "function" then return nil end
+    local okOn, on = pcall(enabled)
+    if not okOn or not on then return nil end
+    return facade
+end
+
+local function skinCall(facade, name, ...)
+    local fn = field(facade, name)
+    if type(fn) ~= "function" then return false end
+    return (pcall(fn, ...))
+end
+
 -- Blizzard's own selected art on the toggle where the rung ships a pair: a tab that never
 -- looks selected while its window is open reads as inert. Both sets are on a button we
--- created (the same writes `UI.TabBar` makes for the nav row).
+-- created (the same writes `UI.TabBar` makes for the nav row). Under a host skin the
+-- suite draws the selection: its tab reads our own button's `isSelected`.
 local function paintToggleState(dock, open)
     if dock.toggle == nil or type(UI.SetNativeTabSelected) ~= "function" then
         return false
@@ -2422,7 +2548,24 @@ local function paintToggleState(dock, open)
     if type(UI.NativeTemplate) ~= "function" or UI.NativeTemplate(dock.toggle) == nil then
         return false
     end
+    if dock.skinned then
+        local facade = hostSkinFacade()
+        if facade ~= nil then
+            dock.toggle.isSelected = open and true or false
+            skinCall(facade, "Tab", dock.toggle)
+        end
+    end
     return UI.SetNativeTabSelected(dock.toggle, open) and true or false
+end
+
+-- Under a host skin the toggle takes its neighbour's MEASURED height (the suite trims
+-- its own row), so it neither overhangs the row nor stands short of it.
+local function matchRowHeight(dock, last)
+    if not dock.skinned or dock.toggle == nil or last == nil then return nil end
+    local height = call(last, "GetHeight")
+    if type(height) ~= "number" or height ~= height or height <= 0 then return nil end
+    call(dock.toggle, "SetHeight", height)
+    return height
 end
 
 -- The tab-shaped toggle, the reason the modern mount is safe: a button of OURS, on a
@@ -2484,9 +2627,58 @@ local function ensureToggle(dock, host)
         call(dock.toggle, "SetPoint", "TOPRIGHT", host, "BOTTOMRIGHT", -pad, 0)
     end
     liftToggle(dock, host, last)
+    matchRowHeight(dock, last)
     call(dock.toggle, "Show")
     paintToggleState(dock, dock.open == true)
     return dock.toggle
+end
+
+-- The host is skinned where its own nine-slice stands at alpha 0: the suite fades it and
+-- re-asserts that on every show. A read of the host; nothing is written to it.
+local function hostShowsSkin(host)
+    local nine = frameOrNil(field(host, "NineSlice"))
+    if nine == nil then return false end
+    return call(nine, "GetAlpha") == 0
+end
+
+local function hostThemed()
+    local t = theme()
+    if t == nil or type(t.HostTheme) ~= "function" then return false end
+    local ok, spec = pcall(t.HostTheme)
+    return ok and spec ~= nil
+end
+
+-- Hand the dock to the host skin, ONCE per dock, the first time a mount or a refit finds
+-- every condition (see the section above); answers whether the dock is skinned. The
+-- cheap reads go first, since a refit asks on every scan event.
+local function skinDock(dock, host)
+    if dock.skinned then return true end
+    if not dock.spec.hostSkin or dock.mode ~= "companion" or dock.panel == nil then
+        return false
+    end
+    if not hostShowsSkin(host) or not hostThemed() then return false end
+    local facade = hostSkinFacade()
+    if facade == nil then return false end
+    local panel = dock.panel
+    -- The template's art only: the theme's own panel (the ladder's last rung) carries
+    -- our ground and edge as its direct regions, which a fade would take.
+    if type(UI.NativeTemplate) == "function" and UI.NativeTemplate(panel) ~= nil then
+        local nine = frameOrNil(field(panel, "NineSlice"))
+        if nine ~= nil then skinCall(facade, "FadeNineSlice", nine) end
+        skinCall(facade, "FadeRegions", panel)
+    end
+    local close = dock.closeButton
+    if close ~= nil and (close == field(panel, "CloseButton")
+        or (type(UI.NativeTemplate) == "function" and UI.NativeTemplate(close) ~= nil)) then
+        skinCall(facade, "CloseButton", close)
+    end
+    dock.skinned = true
+    showGrounds(dock)
+    if dock.toggle ~= nil then
+        matchRowHeight(dock, lastHostTab(host))
+        paintToggleState(dock, dock.open == true)
+    end
+    return true
 end
 
 -- Tell the shell which of its sections are open over here, so the sidebar row shows
@@ -2600,6 +2792,8 @@ local function mount(dock, host)
         end
         relayoutTabs(content.tabBar, { status = true })
         placeWell(dock)
+        -- Ahead of the toggle, which takes the skinned row's height and selection.
+        skinDock(dock, host)
         ensureToggle(dock, host)
         local first = dock.spec.sections[1]
         local wanted = (dock.selected ~= nil and dock.selected ~= "status")
@@ -2666,6 +2860,8 @@ function Dock:Panel() return self.panel end
 -- no-op for the embedded mount, which is sized by the panel's reserved region.
 function Dock:Refit()
     if self.mode ~= "companion" or self.host == nil then return false end
+    -- The suite may skin the house a frame after the show this dock mounted on.
+    skinDock(self, self.host)
     return anchorCompanion(self, self.host) ~= nil
 end
 function Dock:Height() return self.height end
@@ -2876,6 +3072,7 @@ function UI.Dock(id, spec)
             statusTab = spec.statusTab == true,
             ownSurfaces = spec.ownSurfaces == true,
             privateEvents = spec.privateEvents == true,
+            hostSkin = spec.hostSkin == true,
         },
         surfaces = {},
         -- The layout mode each built section was last handed (`applyLayout`).
@@ -2920,6 +3117,8 @@ function UI.AHDock()
         sections = ahSections(),
         sectionsAt = ahSections,
         statusTab = true,
+        -- The one host a skinning suite is known to flatten beside us (`skinDock`).
+        hostSkin = true,
     })
 end
 

@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: on supported realms, scan the auction house for item prices in your tooltips; then shopping lists, posting, mail, a ledger and more. Type /bbb.
 ## Author: mize
-## Version: 0.46.6
+## Version: 0.47.0
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -69,6 +69,7 @@ UI\Shopping.lua
 UI\ShoppingFrames.lua
 UI\Auctioning.lua
 UI\CancelScan.lua
+UI\HostSkin.lua
 Locales\enUS.lua
 # Immediately after Locales\enUS.lua, which assigns unconditionally.
 Locales\deDE.lua

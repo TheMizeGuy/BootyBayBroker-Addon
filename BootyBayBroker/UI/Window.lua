@@ -211,6 +211,8 @@ end
 -- reads); every widget below is fed a RESOLVER, never a (key, fallback) pair.
 local TEXT = {
     title = function() return label("UI_WINDOW_TITLE", "BootyBayBroker") end,
+    -- The title bar's close glyph says its word on hover (the kit's own Close caption).
+    close = function() return label("UI_BTN_CLOSE", "Close") end,
     -- The footer's right-hand fact: the build a player names when they report a
     -- problem, shown nowhere else in the window.
     version = function()
@@ -798,6 +800,213 @@ local function paintWord(region, token)
     local ok, r, g, b, a = pcall(t.color, token)
     if not ok or type(r) ~= "number" then return false end
     return call(region, "SetTextColor", r, g, b, a) and true or false
+end
+
+-- ── The pixel grid ──────────────────────────────────────────────────────────
+--
+-- SNAPPED ON APPLY, NEVER ON STORE: `db.profile.ui` keeps whole units, and the live frame
+-- shows them moved to the nearest physical pixel at the window's own effective scale, so
+-- its outer edges sit on pixel boundaries. What was asked for rides on the frame (`_geom`),
+-- so a re-snap after a scale or display change starts from the asked place, never from a
+-- value already rounded once, and a store after a move the player did not make writes back
+-- exactly what was read. No timer: the edges are the scale broadcast and the two display
+-- events. One table because the chunk is near Lua 5.1's local ceiling.
+local grid = {}
+
+-- Theme.snap, or the value itself where the theme cannot answer. A value already on the
+-- grid keeps its exact spelling, so a whole unit that is a whole pixel reads back as typed.
+function grid.snap(frame, units)
+    local v = tonumber(units) or 0
+    local t = theme()
+    if not (t and type(t.snap) == "function") then return v end
+    local ok, snapped = pcall(t.snap, frame, v)
+    if not ok or type(snapped) ~= "number" or snapped ~= snapped then return v end
+    if math.abs(snapped - v) < 1e-6 then return v end
+    return snapped
+end
+
+-- An EVEN number of pixels: a length centred on its anchor keeps both its edges on whole
+-- pixels only when half of it is a whole number of them.
+function grid.even(frame, units)
+    return 2 * grid.snap(frame, (tonumber(units) or 0) / 2)
+end
+
+-- An OFFSET on the grid. Theme.snap never answers 0 for a nonzero length (a hairline that
+-- rounded away would be a missing edge), which for a place would jump a whole pixel; an
+-- offset under half a pixel is the anchor itself.
+function grid.offset(frame, units)
+    local v = tonumber(units) or 0
+    if math.abs(v * grid.ratio(frame)) < 0.5 then return 0 end
+    return grid.snap(frame, v)
+end
+
+-- The axes a point centres its frame on (LEFT holds the vertical middle, TOP the
+-- horizontal one), where the size along that axis is snapped even.
+grid.CENTRED_W = { CENTER = true, TOP = true, BOTTOM = true }
+grid.CENTRED_H = { CENTER = true, LEFT = true, RIGHT = true }
+
+-- Physical pixels per unit of `frame`, or 1 where the theme cannot say.
+function grid.ratio(frame)
+    local t = theme()
+    if t and type(t.pixelRatio) == "function" then
+        local ok, ratio = pcall(t.pixelRatio, frame)
+        if ok and type(ratio) == "number" then return ratio end
+    end
+    return 1
+end
+
+function grid.resnap()
+    local t = theme()
+    if t and type(t.ResnapHairlines) == "function" then pcall(t.ResnapHairlines) end
+end
+
+-- A hairline from the theme (opts as Theme.hairline's), or nil where the theme cannot
+-- draw one: a missing rule is a missing line, never a raise.
+function grid.rule(parent, opts)
+    local t = theme()
+    if not (t and type(t.hairline) == "function") then return nil end
+    local ok, texture = pcall(t.hairline, parent, opts)
+    if ok and type(texture) == "table" then return texture end
+    return nil
+end
+
+-- A palette token as a region's ink: a glyph (a file texture) is tinted, a colour texture
+-- repainted. `alpha` overrides the token's own.
+function grid.ink(region, token, tinted, alpha)
+    local t = theme()
+    if region == nil or not (t and type(t.color) == "function") then return false end
+    local ok, r, g, b, a = pcall(t.color, token)
+    if not ok or type(r) ~= "number" then return false end
+    if alpha ~= nil then a = alpha end
+    return call(region, tinted and "SetVertexColor" or "SetColorTexture", r, g, b, a)
+        and true or false
+end
+
+-- A chrome press's ink lifts to text.hi under the pointer and rests in text.mid; its
+-- ground is the flat kind's own hover.
+function grid.lift(press, regions, tinted)
+    local wire = type(press.HookScript) == "function" and "HookScript" or "SetScript"
+    local function paint(token)
+        for i = 1, #regions do grid.ink(regions[i], token, tinted) end
+    end
+    call(press, wire, "OnEnter", function() paint("text.hi") end)
+    call(press, wire, "OnLeave", function() paint("text.mid") end)
+end
+
+-- One glyph of the theme's atlas centred on a press, tinted text.mid, or nil where the
+-- theme names no such glyph or the texture is refused (the caller keeps its word).
+grid.GLYPH_UNITS = 12
+
+function grid.glyph(press, name)
+    local t = theme()
+    if not (t and type(t.glyph) == "function") then return nil end
+    local ok, spec = pcall(t.glyph, name)
+    if not ok or type(spec) ~= "table" or type(press.CreateTexture) ~= "function" then
+        return nil
+    end
+    local made, texture = pcall(press.CreateTexture, press, nil, "ARTWORK")
+    if not made or type(texture) ~= "table" then return nil end
+    if call(texture, "SetTexture", spec.path) == false then return nil end
+    call(texture, "SetTexCoord", spec.left, spec.right, spec.top, spec.bottom)
+    call(texture, "SetPoint", "CENTER", press, "CENTER", 0, 0)
+    local size = grid.snap(press, grid.GLYPH_UNITS)
+    call(texture, "SetSize", size, size)
+    grid.ink(texture, "text.mid", true)
+    return texture
+end
+
+-- The menu bars' length and pitch, in units, before the grid moves them to whole pixels.
+grid.BAR_LENGTH, grid.BAR_PITCH = 10, 4
+
+-- The chrome measured in whole pixels beyond a hairline's thickness (which
+-- Theme.ResnapHairlines keeps): the close glyph's square, the menu bars' length and their
+-- pitch, so the three bars share one phase and their gaps match.
+function grid.chrome(win)
+    local close = win.close
+    if close ~= nil and close.glyph ~= nil then
+        local size = grid.snap(close, grid.GLYPH_UNITS)
+        call(close.glyph, "SetSize", size, size)
+    end
+    local toggle = win.sidebarToggle
+    if toggle == nil or type(toggle.bars) ~= "table" then return end
+    local pitch = grid.snap(toggle, grid.BAR_PITCH)
+    local length = grid.snap(toggle, grid.BAR_LENGTH)
+    for i = 1, 3 do
+        local bar = toggle.bars[i]
+        if bar ~= nil then
+            call(bar, "ClearAllPoints")
+            call(bar, "SetPoint", "CENTER", toggle, "CENTER", 0, (2 - i) * pitch)
+            call(bar, "SetWidth", length)
+        end
+    end
+end
+
+-- The shell's own marks take the palette again on a colour broadcast (a colour-vision
+-- choice, a host theme's accent or ground): the kit's paint registry repaints the kit's
+-- grounds, and these are drawn here, outside it.
+function grid.repaint(win)
+    grid.ink(win.titleBar and win.titleBar.rule, "line.hard")
+    grid.ink(win.statusBar and win.statusBar.rule, "line.hard")
+    grid.ink(win.sidebar and win.sidebar.rule, "line.hard")
+    grid.ink(win.website and win.website.underline, "text.low")
+    grid.ink(win.close and win.close.glyph, "text.mid", true)
+    local toggle = win.sidebarToggle
+    if toggle ~= nil and type(toggle.bars) == "table" then
+        for i = 1, 3 do grid.ink(toggle.bars[i], "text.mid") end
+    end
+    if type(win.navRows) == "table" then
+        for _, row in pairs(win.navRows) do
+            grid.ink(row.accent, "accent")
+            grid.ink(row.fill, "bg.active")
+        end
+    end
+end
+
+-- Put the window where `_geom` asks (plus a slide off the house), on the grid. Answers
+-- true when its pixel ratio moved since the last apply, so the caller re-snaps hairlines.
+function grid.apply(win)
+    local g = win._geom
+    if g == nil then return false end
+    local x = grid.offset(win, g.x + (tonumber(win._slidDx) or 0))
+    local y = grid.offset(win, g.y)
+    local w = (grid.CENTRED_W[g.point] and grid.even or grid.snap)(win, g.width)
+    local h = (grid.CENTRED_H[g.point] and grid.even or grid.snap)(win, g.height)
+    call(win, "ClearAllPoints")
+    call(win, "SetPoint", g.point, _G.UIParent, g.relPoint, x, y)
+    call(win, "SetSize", w, h)
+    g.setX, g.setY, g.setW, g.setH = x, y, w, h
+    grid.chrome(win)
+    local ratio = grid.ratio(win)
+    local moved = win._gridRatio ~= ratio
+    win._gridRatio = ratio
+    return moved
+end
+
+-- A move or a size the client made (a drag, a resize) becomes what is asked for; a value
+-- still where grid.apply put it keeps the asked one. The slide is never part of the ask.
+function grid.adopt(win)
+    local g = win._geom
+    if g == nil then return nil end
+    local near = 1e-4
+    local w = tonumber(call(win, "GetWidth"))
+    local h = tonumber(call(win, "GetHeight"))
+    if w ~= nil and math.abs(w - (g.setW or w)) > near then g.width = w end
+    if h ~= nil and math.abs(h - (g.setH or h)) > near then g.height = h end
+    if type(win.GetPoint) ~= "function" or (tonumber(call(win, "GetNumPoints")) or 0) < 1 then
+        return g
+    end
+    local ok, point, _, relPoint, x, y = pcall(win.GetPoint, win, 1)
+    if not ok or not ANCHOR_POINTS[point] then return g end
+    x, y = tonumber(x) or 0, tonumber(y) or 0
+    local slid = tonumber(win._slidDx) or 0
+    relPoint = ANCHOR_POINTS[relPoint] and relPoint or point
+    if point ~= g.point or relPoint ~= g.relPoint then
+        g.point, g.relPoint, g.x, g.y = point, relPoint, x - slid, y
+        return g
+    end
+    if math.abs(x - (g.setX or x)) > near then g.x = x - slid end
+    if math.abs(y - (g.setY or y)) > near then g.y = y end
+    return g
 end
 
 -- ── The window ──────────────────────────────────────────────────────────────
@@ -1520,6 +1729,24 @@ end
 -- count shows only while expanded. One badge, the mark first then the count ("! 2"), every
 -- mark NAV_BADGE_SLOT in from the row's right edge so the marks form one column.
 local NAV_BADGE_SLOT = 32
+local NAV_INSET = 4
+
+-- The label's right edge: before the badge's column while a badge is up beside it,
+-- else the row's inset, so a long localized word is cut with the client's ellipsis and
+-- never drawn under the mark. The left anchor is re-laid as it was.
+local function boundNavLabel(row, beforeBadge)
+    local text = row.text
+    if type(text) ~= "table" or type(text.GetPoint) ~= "function" then return end
+    local ok, point, relativeTo, relativePoint, x, y = pcall(text.GetPoint, text, 1)
+    if not ok or point == nil then return end
+    call(text, "ClearAllPoints")
+    call(text, "SetPoint", point, relativeTo, relativePoint, x, y)
+    if beforeBadge and row.badge ~= nil then
+        call(text, "SetPoint", "RIGHT", row.badge, "LEFT", -NAV_INSET, 0)
+    else
+        call(text, "SetPoint", "RIGHT", row, "RIGHT", -NAV_INSET, 0)
+    end
+end
 
 local function placeBadge(row)
     local badge = row.badge
@@ -1527,10 +1754,11 @@ local function placeBadge(row)
     local expanded = sidebarExpanded(row._window)
     call(badge, "ClearAllPoints")
     if expanded then
-        call(badge, "SetPoint", "LEFT", row, "RIGHT", -(4 + NAV_BADGE_SLOT), 0)
+        call(badge, "SetPoint", "LEFT", row, "RIGHT", -(NAV_INSET + NAV_BADGE_SLOT), 0)
     else
         call(badge, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", -2, -2)
     end
+    boundNavLabel(row, expanded)
     local counted = expanded and row._badgeCount ~= nil
     if type(badge.SetCount) == "function" then
         badge:SetCount(counted and row._badgeCount or nil)
@@ -1580,6 +1808,7 @@ local function refreshBadge(win, id)
     if state == nil then
         if row.badge then call(row.badge, "Hide") end
         if row.badgeCount then call(row.badgeCount, "Hide") end
+        boundNavLabel(row, false)
         return nil
     end
     local badge = ensureBadge(row)
@@ -1740,18 +1969,13 @@ local function buildTitleBar(win)
     })
     local toggle = win.sidebarToggle
     if toggle then
+        -- Three 2-px hairlines; grid.chrome sets their length and a whole-pixel pitch.
         toggle.bars = {}
         for i = 1, 3 do
-            local bar = cueTexture(toggle, "text.mid",
-                { { "CENTER", toggle, "CENTER", 0, (2 - i) * 4 } })
-            if bar then
-                call(bar, "SetDrawLayer", "ARTWORK")
-                call(bar, "SetWidth", 10)
-                call(bar, "SetHeight", 2)
-                call(bar, "Show")
-                toggle.bars[i] = bar
-            end
+            toggle.bars[i] = grid.rule(toggle, { layer = "ARTWORK", token = "text.mid",
+                pixels = 2, axis = "h", points = { { "CENTER", toggle, "CENTER", 0, 0 } } })
         end
+        grid.lift(toggle, toggle.bars, false)
         if type(UI.AttachTooltip) == "function" then
             UI.AttachTooltip(toggle, { captionFn = function()
                 if sidebarExpanded(win) then
@@ -1767,17 +1991,28 @@ local function buildTitleBar(win)
             or { "LEFT", win.titleBar, "LEFT", pad, 0 },
     })
     if win.title then win.title:SetResolver(TEXT.title) end
-    -- At the hit-target floor, and sized to its word (never under 60), so a translated
-    -- "Close" is not cut.
+    -- The close press mirrors the toggle: the atlas's X at the hit-target floor, its word
+    -- on hover. Where no glyph can be drawn the press carries the word itself, fitted to
+    -- it (`fit` sizes nothing until there is a word), so a translated "Close" is not cut.
     win.close = UI.Button(win.titleBar, {
-        kind = "ghost", caption = "CLOSE", fit = true, minWidth = 60,
-        height = UI.WINDOW_HIT_TARGET,
-        point = { "RIGHT", win.titleBar, "RIGHT", -pad, 0 },
+        kind = "flat", border = false, fit = true, minWidth = UI.WINDOW_HIT_TARGET,
+        width = UI.WINDOW_HIT_TARGET, height = UI.WINDOW_HIT_TARGET,
+        point = { "RIGHT", win.titleBar, "RIGHT", -(pad - 4), 0 },
         onClick = function() BBB:HideUIWindow() end,
     })
-    UI.Divider(win.titleBar, { color = "line.hard",
-        point = { { "BOTTOMLEFT", win.titleBar, "BOTTOMLEFT", 0, 0 },
-                  { "BOTTOMRIGHT", win.titleBar, "BOTTOMRIGHT", 0, 0 } } })
+    if win.close then
+        win.close.glyph = grid.glyph(win.close, "close")
+        if win.close.glyph ~= nil then
+            grid.lift(win.close, { win.close.glyph }, true)
+            if type(UI.AttachTooltip) == "function" then
+                UI.AttachTooltip(win.close, { captionFn = TEXT.close })
+            end
+        else
+            win.close:SetCaption("CLOSE")
+        end
+    end
+    win.titleBar.rule = grid.rule(win.titleBar, { layer = "OVERLAY", token = "line.hard",
+        points = { { "BOTTOMLEFT" }, { "BOTTOMRIGHT" } } })
 end
 
 -- The character the window reads, "Name · Realm": a Forever name kept whole
@@ -1821,26 +2056,42 @@ local function buildStatusBar(win)
         },
     })
     if not win.statusBar then return end
-    UI.Divider(win.statusBar, { color = "line.hard",
-        point = { { "TOPLEFT", win.statusBar, "TOPLEFT", 0, 0 },
-                  { "TOPRIGHT", win.statusBar, "TOPRIGHT", 0, 0 } } })
+    win.statusBar.rule = grid.rule(win.statusBar, { layer = "OVERLAY", token = "line.hard",
+        points = { { "TOPLEFT" }, { "TOPRIGHT" } } })
     -- Short of the resize grip (UI.WINDOW_HIT_TARGET wide at the bar's right edge).
     win.version = UI.Label(win.statusBar, {
         font = "small", color = "text.low", justify = "RIGHT",
         point = { "RIGHT", win.statusBar, "RIGHT", -(UI.WINDOW_HIT_TARGET + pad), 0 },
     })
     if win.version then win.version:SetResolver(TEXT.version) end
-    -- The site's address as a link, in the accent: a click opens it ready to copy
-    -- (UI.ShowWebsiteAddress), because an addon cannot open a browser.
+    -- The site's address as a link: a click opens it ready to copy (UI.ShowWebsiteAddress),
+    -- because an addon cannot open a browser. It rests in text.mid like the bar's other
+    -- words under a quiet underline that says it is a link; under the pointer the word
+    -- lifts and the underline takes the accent.
     local gap = themeSpace("sm", 4)
     win.website = UI.Button(win.statusBar, {
-        kind = "flat", border = false, font = "small", textColor = "accent", fit = true,
+        kind = "flat", border = false, font = "small", fit = true,
         height = UI.WINDOW_HIT_TARGET,
         point = { "RIGHT", win.version or win.statusBar, win.version and "LEFT" or "RIGHT",
                   -gap, 0 },
         onClick = function() UI.ShowWebsiteAddress() end,
     })
-    if win.website then win.website:SetWords(TEXT.websiteHost) end
+    local link = win.website
+    if link then
+        link:SetWords(TEXT.websiteHost)
+        local word = link.caption or link
+        link.underline = grid.rule(link, { layer = "ARTWORK", token = "text.low",
+            points = { { "TOPLEFT", word, "BOTTOMLEFT" }, { "TOPRIGHT", word, "BOTTOMRIGHT" } } })
+        local wire = type(link.HookScript) == "function" and "HookScript" or "SetScript"
+        call(link, wire, "OnEnter", function(self)
+            grid.ink(self.underline, "accent")
+            if self.caption then paintWord(self.caption, "text.hi") end
+        end)
+        call(link, wire, "OnLeave", function(self)
+            grid.ink(self.underline, "text.low")
+            if self.caption then paintWord(self.caption, "text.mid") end
+        end)
+    end
     -- BOUNDED ON BOTH EDGES: the name is the client's, of any length, so it is cut
     -- short of the link (or the version) rather than drawn under it.
     local bound = win.website or win.version
@@ -2175,24 +2426,26 @@ local function buildSidebar(win)
                     or "SetScript"
                 call(row, hook, "OnEnter", navHoverEnter)
                 call(row, hook, "OnLeave", navHoverLeave)
-                -- TWO cues on the active row, never colour alone: a 3 px accent bar
+                -- TWO cues on the active row, never colour alone: a 3-px accent bar
                 -- on the leading edge AND a fill, because the state colours in this
                 -- toolkit are held to exactly that rule. Both are textures on the
                 -- row itself — see cueTexture for why a child frame is the wrong
-                -- shape here, and what it cost in game.
-                row.accent = cueTexture(row, "accent", {
-                    { "TOPLEFT", row, "TOPLEFT", 0, 0 },
-                    { "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0 },
-                    { "TOPRIGHT", row, "TOPLEFT", 3, 0 },
-                })
+                -- shape here, and what it cost in game. The fill spans the row and
+                -- the bar is a hairline one sublevel over it, so no rounding of the
+                -- bar's edge can open a seam between the two.
                 row.fill = cueTexture(row, "bg.active", {
-                    { "TOPLEFT", row, "TOPLEFT", 3, 0 },
+                    { "TOPLEFT", row, "TOPLEFT", 0, 0 },
                     { "BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0 },
                 })
+                row.accent = grid.rule(row, { layer = "BACKGROUND", sublevel = 1,
+                    token = "accent", pixels = 3, axis = "w",
+                    points = { { "TOPLEFT" }, { "BOTTOMLEFT" } } })
+                if row.accent then call(row.accent, "Hide") end
                 -- text.mid at rest; the selected row's word is text.hi (paintNavRow).
                 row.text = UI.Label(row, {
                     font = "body", color = "text.mid",
-                    point = { "LEFT", row, "LEFT", rowHeight, 0 },
+                    point = { { "LEFT", row, "LEFT", rowHeight, 0 },
+                        { "RIGHT", row, "RIGHT", -NAV_INSET, 0 } },
                 })
                 if row.text then row.text:SetResolver(entry.text) end
                 -- The icon is the CLIENT'S own atlas path behind a theme token, and
@@ -2226,9 +2479,8 @@ local function buildSidebar(win)
     call(win.sidebar, hook, "OnSizeChanged", function(_, _, height)
         placeNavFoot(win, height)
     end)
-    UI.Divider(win.sidebar, { orientation = "V", color = "line.hard",
-        point = { { "TOPRIGHT", win.sidebar, "TOPRIGHT", 0, 0 },
-                  { "BOTTOMRIGHT", win.sidebar, "BOTTOMRIGHT", 0, 0 } } })
+    win.sidebar.rule = grid.rule(win.sidebar, { layer = "OVERLAY", token = "line.hard",
+        axis = "w", points = { { "TOPRIGHT" }, { "BOTTOMRIGHT" } } })
     -- The stored state, applied at build, so a /reload restores it.
     applySidebar(win, UI.WindowState().sidebar)
 end
@@ -2320,10 +2572,13 @@ local function buildGrip(win)
     call(grip, "SetScript", "OnDragStart", function()
         pcall(win.StartSizing, win, "BOTTOMRIGHT")
     end)
+    -- The client leaves a resize at whatever fraction the pointer stopped on: the stored
+    -- size is re-applied on the grid, a slide off the house kept.
     call(grip, "SetScript", "OnDragStop", function()
         pressed(false)
         pcall(win.StopMovingOrSizing, win)
         win:PersistGeometry(true)
+        win:ApplyGeometry(true)
     end)
 end
 
@@ -3063,7 +3318,9 @@ end
 
 -- Move the window by however far `region` drifted from the screen point (x0, y0).
 -- An anchor offset is in the window's own units, so the screen distance is divided
--- by its effective scale; the anchor points stay the ones the window already had.
+-- by its effective scale; the anchor points stay the ones the window already had. The
+-- asked place moves by the exact distance and the frame lands on the grid, within half
+-- a pixel of it.
 local function keepOnScreen(win, region, x0, y0)
     local x1, y1 = screenCenter(region)
     if x1 == nil then return false end
@@ -3072,12 +3329,11 @@ local function keepOnScreen(win, region, x0, y0)
     if type(win.GetPoint) ~= "function" or (tonumber(call(win, "GetNumPoints")) or 0) < 1 then
         return false
     end
-    local ok, point, _, relPoint, x, y = pcall(win.GetPoint, win, 1)
-    if not ok or not ANCHOR_POINTS[point] then return false end
+    local g = grid.adopt(win)
+    if g == nil then return false end
     local scale = effectiveScaleOf(win)
-    call(win, "ClearAllPoints")
-    call(win, "SetPoint", point, _G.UIParent, ANCHOR_POINTS[relPoint] and relPoint or point,
-        (tonumber(x) or 0) + dx / scale, (tonumber(y) or 0) + dy / scale)
+    g.x, g.y = g.x + dx / scale, g.y + dy / scale
+    grid.apply(win)
     return win:PersistGeometry(true)
 end
 
@@ -3134,13 +3390,12 @@ function UI.SlideWindowOffHouse()
     local dx = hr + gap - wl
     if screenW ~= nil then dx = math.min(dx, screenW - wr) end
     if dx <= 0.5 or (tonumber(call(win, "GetNumPoints")) or 0) < 1 then return false end
-    local ok, point, _, relPoint, x, y = pcall(win.GetPoint, win, 1)
+    local ok, point = pcall(win.GetPoint, win, 1)
     if not ok or not ANCHOR_POINTS[point] then return false end
+    if grid.adopt(win) == nil then return false end
     local ratio = effectiveScaleOf(win) / effectiveScaleOf(_G.UIParent)
-    call(win, "ClearAllPoints")
-    call(win, "SetPoint", point, _G.UIParent, ANCHOR_POINTS[relPoint] and relPoint or point,
-        (tonumber(x) or 0) + dx / ratio, tonumber(y) or 0)
     win._slidDx = (tonumber(win._slidDx) or 0) + dx / ratio
+    grid.apply(win)
     return true
 end
 
@@ -3157,6 +3412,9 @@ local function buildWindow()
         bg = "bg.window", border = "line.hard", strata = "MEDIUM",
     })
     if not win then return nil end
+    -- The ratio the chrome's hairlines are about to be drawn at; ApplyGeometry re-snaps
+    -- them only when the stored scale moves it.
+    win._gridRatio = grid.ratio(win)
     call(win, "Hide")
     call(win, "EnableMouse", true)
     call(win, "SetMovable", true)
@@ -3168,10 +3426,13 @@ local function buildWindow()
     call(win, "SetScript", "OnDragStart", function(self)
         pcall(self.StartMoving, self)
     end)
+    -- The client leaves a drag at whatever fraction the pointer stopped on: the stored
+    -- place is re-applied on the grid, where a /reload will put it.
     call(win, "SetScript", "OnDragStop", function(self)
         pcall(self.StopMovingOrSizing, self)
         self._slidDx = nil
         self:PersistGeometry(true)
+        self:ApplyGeometry()
     end)
 
     win._sections = {}
@@ -3189,25 +3450,30 @@ local function buildWindow()
     function win:Section() return self._section end
     function win:NavRow(id) return self.navRows and self.navRows[id] or nil end
 
-    function win:ApplyGeometry()
+    -- The stored geometry, on the grid at the stored scale (SetScale first, so the grid is
+    -- the scale's). `keepSlide`: a resize while slid off the house stays beside it.
+    function win:ApplyGeometry(keepSlide)
         local st = UI.WindowState()
         call(self, "SetScale", st.scale)
-        call(self, "ClearAllPoints")
         -- ANCHORED TO UIParent ONLY. A saved anchor naming a foreign frame — an
         -- addon the player has since uninstalled — would leave this window
         -- unreachable, so the relative frame is never persisted and never read.
-        call(self, "SetPoint", st.point, _G.UIParent, st.relPoint, st.x, st.y)
-        self._slidDx = nil
-        call(self, "SetSize", st.width, st.height)
+        self._geom = { point = st.point, relPoint = st.relPoint, x = st.x, y = st.y,
+            width = st.width, height = st.height }
+        if not keepSlide then self._slidDx = nil end
+        if grid.apply(self) then grid.resnap() end
         return st
     end
 
+    -- Whole units, from what is ASKED (grid.adopt takes in a drag or a resize first), so a
+    -- store after a change the player did not make writes back what was read.
     function win:PersistGeometry(player)
         local fields = {}
-        local width = BBB.StoredBound(call(self, "GetWidth"), nil)
-        local height = BBB.StoredBound(call(self, "GetHeight"), nil)
+        local g = grid.adopt(self)
         local st = UI.WindowState()
         local maxW, maxH = sizeCeiling(st.scale)
+        local width = BBB.StoredBound(g and g.width or call(self, "GetWidth"), nil)
+        local height = BBB.StoredBound(g and g.height or call(self, "GetHeight"), nil)
         if width then
             fields.width = clampSize(math.floor(width + 0.5),
                 UI.WINDOW_MIN_WIDTH, maxW)
@@ -3216,7 +3482,10 @@ local function buildWindow()
             fields.height = clampSize(math.floor(height + 0.5),
                 UI.WINDOW_MIN_HEIGHT, maxH)
         end
-        if type(self.GetPoint) == "function" and (call(self, "GetNumPoints") or 0) > 0 then
+        if g ~= nil then
+            fields.point, fields.relPoint = g.point, g.relPoint
+            fields.x, fields.y = clampOffset(g.x), clampOffset(g.y)
+        elseif type(self.GetPoint) == "function" and (call(self, "GetNumPoints") or 0) > 0 then
             local ok, point, _, relPoint, x, y = pcall(self.GetPoint, self, 1)
             if ok and ANCHOR_POINTS[point] then
                 fields.point = point
@@ -3342,15 +3611,25 @@ local function buildWindow()
     -- made and the future-build latch must yield to it.
     function win:SetWindowScale(value)
         local scale = clampScale(value)
+        local g = grid.adopt(self)
         call(self, "SetScale", scale)
         -- RE-CLAMPED IN THE SAME CALL. A scale that pushes the frame past the
         -- screen bound would otherwise strand it, and the drag handle goes with it.
+        -- Whole units are stored; the frame takes them, and its place, on the new
+        -- scale's grid (a slide off the house kept).
         local maxW, maxH = sizeCeiling(scale)
-        local width = clampSize(BBB.StoredBound(call(self, "GetWidth"),
-            UI.WINDOW_DEFAULT_WIDTH), UI.WINDOW_MIN_WIDTH, maxW)
-        local height = clampSize(BBB.StoredBound(call(self, "GetHeight"),
-            UI.WINDOW_DEFAULT_HEIGHT), UI.WINDOW_MIN_HEIGHT, maxH)
-        call(self, "SetSize", width, height)
+        local width = clampSize(math.floor(BBB.StoredBound(g and g.width
+            or call(self, "GetWidth"), UI.WINDOW_DEFAULT_WIDTH) + 0.5),
+            UI.WINDOW_MIN_WIDTH, maxW)
+        local height = clampSize(math.floor(BBB.StoredBound(g and g.height
+            or call(self, "GetHeight"), UI.WINDOW_DEFAULT_HEIGHT) + 0.5),
+            UI.WINDOW_MIN_HEIGHT, maxH)
+        if g ~= nil then
+            g.width, g.height = width, height
+            grid.apply(self)
+        else
+            call(self, "SetSize", width, height)
+        end
         UI.SaveWindowState({ scale = scale, width = width, height = height }, true)
         -- The legibility floor is measured against this scale, so a step can rise or
         -- fall with it: every dressed region is re-dressed before anything re-measures.
@@ -3499,6 +3778,11 @@ local function buildWindow()
     buildSidebar(win)
     buildContent(win)
     buildGrip(win)
+    -- A theme listener (held weakly by the theme; `window` holds the frame).
+    function win:OnThemeChanged(kind)
+        if kind == nil or kind == "colour" then grid.repaint(self) end
+    end
+    if type(UI.OnThemeChange) == "function" then pcall(UI.OnThemeChange, win) end
     win:ApplyGeometry()
     -- BEFORE the first selection: a restored Settings section builds inside it and
     -- states whether Escape works, which is this registration's answer.
@@ -3613,8 +3897,27 @@ end
 
 -- The client changed the size of the world the window is anchored in: geometry is re-read
 -- (bounded against UIParent on READ), so the window and its drag handle stay on screen.
+-- Where the pixel grid moved with it, every hairline the theme drew is re-snapped first,
+-- the docks' and the tooltip's with the window's, built or not.
 function BBB:OnUIWindowDisplayChanged()
+    -- The one broadcast: fonts re-dressed, every hairline re-sized and every listener
+    -- (a list re-pools its pitch and marks) on the new grid, not the hairlines alone. Only
+    -- when UIParent's grid really moved: a windowed client's drag-resize repeats the edge
+    -- and a resolution change fires both events. The first edge always broadcasts.
+    local ratio = grid.ratio(_G.UIParent)
+    local moved = ratio ~= grid.displayRatio
+    if moved then
+        grid.displayRatio = ratio
+        if type(UI.BroadcastThemeChange) == "function" then
+            pcall(UI.BroadcastThemeChange, "scale")
+        else
+            grid.resnap()
+        end
+    end
     if not window then return false end
+    -- Re-snapped just now at the window's present scale: ApplyGeometry re-snaps again
+    -- only when the stored scale moves it.
+    if moved then window._gridRatio = grid.ratio(window) end
     window:ApplyGeometry()
     return true
 end
@@ -3882,6 +4185,7 @@ end
 
 local function dragStop(self)
     call(self, "SetScript", "OnUpdate", nil)
+    broker.press(self, false)
     local armed = self._ringX ~= nil
     self._ringX, self._ringY = nil, nil
     -- A drag that never armed moved nothing, so it writes nothing: a write here
@@ -3920,6 +4224,36 @@ local function launcherTexture(button, layer)
     return texture
 end
 
+-- The held look: the icon a shade darker while `down`, its own tint again otherwise. Only
+-- the tint moves: a collector that adopted the button re-anchors and re-sizes the icon to
+-- its slot, and a press leaves that layout as it found it. The tint it had is kept while
+-- held, so a second down keeps it and a drag's end and the release both give it back.
+broker.HELD_SHADE = 0.8
+
+function broker.press(button, down)
+    local icon = type(button) == "table" and button.icon or nil
+    if icon == nil or type(icon.SetVertexColor) ~= "function" then return end
+    local held = button._heldTint
+    if not down then
+        if held == nil then return end
+        button._heldTint = nil
+        pcall(icon.SetVertexColor, icon, held[1], held[2], held[3], held[4])
+        return
+    end
+    if held ~= nil then return end
+    local ok, r, g, b, a = false, nil, nil, nil, nil
+    if type(icon.GetVertexColor) == "function" then
+        ok, r, g, b, a = pcall(icon.GetVertexColor, icon)
+    end
+    if not ok or type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then
+        r, g, b, a = 1, 1, 1, 1
+    end
+    a = tonumber(a) or 1
+    button._heldTint = { r, g, b, a }
+    local k = broker.HELD_SHADE
+    pcall(icon.SetVertexColor, icon, r * k, g * k, b * k, a)
+end
+
 local function buildLauncherButton(map)
     if type(_G.CreateFrame) ~= "function" then return nil end
     -- NAMED (rule 1), and pcall'd like every create in this toolkit: the real one
@@ -3942,6 +4276,15 @@ local function buildLauncherButton(map)
     call(button, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
     call(button, "RegisterForDrag", "LeftButton")
 
+    -- The client's own minimap-button disc under the icon, darkened to the window's ground,
+    -- so the logo reads off the map's terrain as the client's own buttons do.
+    button.disc = launcherTexture(button, "BACKGROUND")
+    if button.disc then
+        call(button.disc, "SetSize", 20, 20)
+        call(button.disc, "SetPoint", "CENTER", button, "CENTER", 0, 0)
+        call(button.disc, "SetTexture", "Interface\\Minimap\\UI-Minimap-Background")
+        grid.ink(button.disc, "bg.window", true, 0.85)
+    end
     -- The icon first, the ring over it: 17 x 17 centred in the 31 x 31 button, the border
     -- art at 53 x 53 offset (11, -12), where its 64 x 64 texture's circle lands. Pixels are
     -- the owner's in-client check.
@@ -3957,6 +4300,12 @@ local function buildLauncherButton(map)
         call(button.ring, "SetPoint", "CENTER", button, "CENTER", 11, -12)
         call(button.ring, "SetTexture", LAUNCHER_BORDER)
     end
+    -- Feedback the client's own minimap buttons give: their glow under the pointer, and
+    -- the icon darkening while the button is held (broker.press).
+    call(button, "SetHighlightTexture", "Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight",
+        "ADD")
+    call(button, "SetScript", "OnMouseDown", function(self) broker.press(self, true) end)
+    call(button, "SetScript", "OnMouseUp", function(self) broker.press(self, false) end)
 
     call(button, "SetScript", "OnClick", launcherClick)
     call(button, "SetScript", "OnDragStart", dragStart)

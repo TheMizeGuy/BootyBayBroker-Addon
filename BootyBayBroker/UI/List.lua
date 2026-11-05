@@ -356,6 +356,56 @@ local function themeBorder(frame, token)
     return arm
 end
 
+-- A line exactly `opts.pixels` physical pixels thick (Theme.hairline), or nil.
+local function themeHairline(parent, opts)
+    local theme = themeTable()
+    if not theme or type(theme.hairline) ~= "function" then return nil end
+    local ok, texture = pcall(theme.hairline, parent, opts)
+    if not ok or type(texture) ~= "table" then return nil end
+    return texture
+end
+
+-- `units` on `frame`'s pixel grid (Theme.snap), or `units` on a build without it.
+local function themeSnap(frame, units)
+    local theme = themeTable()
+    if not theme or type(theme.snap) ~= "function" then return units end
+    local ok, snapped = pcall(theme.snap, frame, units)
+    if not ok or type(snapped) ~= "number" or snapped <= 0 then return units end
+    return snapped
+end
+
+-- `units` moved DOWN to a whole physical pixel of `frame`, never under one pixel, or
+-- `units` on a build without the theme's pixel grid. The epsilon keeps a product that is
+-- a whole pixel but for float noise from losing that pixel.
+local function themeSnapDown(frame, units)
+    local theme = themeTable()
+    if not theme or type(theme.pixelRatio) ~= "function" then return units end
+    local ok, ratio = pcall(theme.pixelRatio, frame)
+    if not ok or type(ratio) ~= "number" or ratio <= 0 then return units end
+    local pixels = floor(units * ratio + 1e-6)
+    if pixels < 1 then return 1 / ratio end
+    local snapped = pixels / ratio
+    if snapped > units then return units end
+    return snapped
+end
+
+-- The units `frame` draws as `pixels` physical pixels (Theme.px), or `fallback`.
+local function themePx(frame, pixels, fallback)
+    local theme = themeTable()
+    if not theme or type(theme.px) ~= "function" then return fallback end
+    local ok, units = pcall(theme.px, frame, pixels)
+    if not ok or type(units) ~= "number" or units <= 0 then return fallback end
+    return units
+end
+
+local function themeGlyph(name)
+    local theme = themeTable()
+    if not theme or type(theme.glyph) ~= "function" then return nil end
+    local ok, glyph = pcall(theme.glyph, name)
+    if not ok or type(glyph) ~= "table" or type(glyph.path) ~= "string" then return nil end
+    return glyph
+end
+
 -- ── Client construction, feature-detected and pcall'd ───────────────────────
 
 local function createFrame(kind, parent, template)
@@ -389,7 +439,20 @@ end
 local function paintTexture(texture, token, alpha)
     local r, g, b, a = themeColor(token)
     if r == nil then return false end
-    return call(texture, "SetColorTexture", r, g, b, alpha or a)
+    local ok = call(texture, "SetColorTexture", r, g, b, alpha or a)
+    -- The kit's paint registry, so UI.RepaintAll reaches the rows under a live host
+    -- theme. An entry is made once per texture and rewritten in place after that, so a
+    -- paint on the bind path allocates nothing once the pool has painted once.
+    local paints = ok and UI._paints or nil
+    if paints ~= nil then
+        local entry = paints[texture]
+        if entry == nil then
+            entry = {}
+            paints[texture] = entry
+        end
+        entry.token, entry.alpha = token, alpha
+    end
+    return ok
 end
 
 -- ── The structural allocation counter ───────────────────────────────────────
@@ -731,8 +794,36 @@ end
 -- Nothing is built: both scripts are the list's hoisted ones.
 local function rehover(list, row)
     if not row._hovered or row._hoverId == row._id then return end
+    -- The pointer did not move, so the hover ground comes back at once rather than
+    -- fading in again under it on every wheel notch.
+    row._rehover = true
     list._onRowLeave(row)
     if row._visible ~= false then list._onRowEnter(row) end
+    row._rehover = false
+end
+
+-- THE HOVER FADE: one alpha group per pooled row, made with the row and only played or
+-- stopped after, so a scroll builds nothing. The ground fades in under the pointer and
+-- goes at once when it leaves.
+local HOVER_FADE_SECONDS = 0.10
+
+local function buildFade(texture)
+    if type(texture) ~= "table" or type(texture.CreateAnimationGroup) ~= "function" then
+        return nil
+    end
+    local ok, group = pcall(texture.CreateAnimationGroup, texture)
+    if not ok or type(group) ~= "table" or type(group.CreateAnimation) ~= "function" then
+        return nil
+    end
+    local made, alpha = pcall(group.CreateAnimation, group, "Alpha")
+    if not made or type(alpha) ~= "table" then return nil end
+    call(alpha, "SetFromAlpha", 0)
+    call(alpha, "SetToAlpha", 1)
+    call(alpha, "SetDuration", HOVER_FADE_SECONDS)
+    -- No SetToFinalAlpha: the ground's own alpha is the fade's end, so the client
+    -- putting it back when the group ends changes nothing.
+    call(alpha, "SetSmoothing", "OUT")
+    return group
 end
 
 local function blankRow(list, row)
@@ -839,6 +930,21 @@ end
 
 -- ── The pool ────────────────────────────────────────────────────────────────
 
+local SELECT_MARK_PIXELS = 2
+
+-- The mark starts where the card's edge (one physical pixel, lifted over the rows) ends,
+-- so it is re-placed whenever the pixel grid moves. Latched per row.
+local function placeSelectMark(list, row)
+    local mark = row.selectMark
+    if mark == nil then return end
+    local inset = list._edged and themePx(list, 1, 1) or 0
+    if mark._inset == inset then return end
+    mark._inset = inset
+    call(mark, "ClearAllPoints")
+    call(mark, "SetPoint", "TOPLEFT", row, "TOPLEFT", inset, 0)
+    call(mark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", inset, 0)
+end
+
 -- A row runs the body's whole width while the scrollbar is not needed, and stops at the
 -- bar's band (`_rowInset`) while it is. The COLUMNS never move (their layout always
 -- reserves the band); only the grounds reach across it.
@@ -859,6 +965,8 @@ local function iconSizeFor(list)
     return size
 end
 
+local ICON_CROP_LOW, ICON_CROP_HIGH = 0.08, 0.92
+
 local function acquireCell(list, row, kind, column)
     local pool = row._cellPool[kind]
     if pool == nil then
@@ -870,6 +978,12 @@ local function acquireCell(list, row, kind, column)
     if cell == nil then
         cell = buildCell(row, kind, column, iconSizeFor(list))
         pool[pool.used] = cell
+        -- The client's icon art carries a baked bevel at its edge; a row shows the art
+        -- inside it. Once, here: SetTexture keeps a texture's coordinates.
+        if kind == "item" and cell ~= nil and cell.icon ~= nil then
+            call(cell.icon, "SetTexCoord", ICON_CROP_LOW, ICON_CROP_HIGH,
+                ICON_CROP_LOW, ICON_CROP_HIGH)
+        end
         if cell ~= nil then
             -- A numbered handle beside the by-key map, so a frame walk over a row
             -- reaches a FRAME-shaped cell too: the harness records the regions a
@@ -1027,6 +1141,7 @@ local function buildRow(list, slot)
             call(row.hover, "SetAllPoints", row)
             paintTexture(row.hover, "bg.hover")
             call(row.hover, "Hide")
+            row.hoverFade = buildFade(row.hover)
         end
     end
     row.selection = createTexture(row, "ARTWORK")
@@ -1038,15 +1153,19 @@ local function buildRow(list, slot)
     end
     -- THE SELECTION MARK: the accent bar at the row's leading edge (as a dropdown's
     -- current row and the selected nav row wear) over the bg.active ground, in the left
-    -- gutter clear of every cell.
-    row.selectMark = createTexture(row, "ARTWORK")
+    -- gutter clear of every cell; SELECT_MARK_PIXELS physical pixels wide.
+    row.selectMark = themeHairline(row, { layer = "ARTWORK", sublevel = 2,
+        token = "select.mark", pixels = SELECT_MARK_PIXELS, axis = "w" })
+    if row.selectMark == nil then
+        row.selectMark = createTexture(row, "ARTWORK")
+        if row.selectMark ~= nil then
+            call(row.selectMark, "SetDrawLayer", "ARTWORK", 2)
+            call(row.selectMark, "SetWidth", themeMark(2))
+            paintTexture(row.selectMark, "select.mark")
+        end
+    end
     if row.selectMark ~= nil then
-        call(row.selectMark, "SetDrawLayer", "ARTWORK", 2)
-        call(row.selectMark, "SetWidth", themeMark(2))
-        local inset = list._edgeInset or 0
-        call(row.selectMark, "SetPoint", "TOPLEFT", row, "TOPLEFT", inset, 0)
-        call(row.selectMark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", inset, 0)
-        paintTexture(row.selectMark, "select.mark")
+        placeSelectMark(list, row)
         call(row.selectMark, "Hide")
     end
 
@@ -1078,10 +1197,18 @@ local function buildRow(list, slot)
     return row
 end
 
-local function resizePool(list)
+-- The row pitch on the list's pixel grid, so every zebra band is the same whole number of
+-- pixels. Rounded DOWN: the surfaces size a body as N rows of the theme's pitch, and a
+-- pitch rounded up would hold one row fewer there. The icon and the subline keep the
+-- unsnapped row.
+local function rowPitch(list)
     local base = themeRow(list._density, 20)
+    return base, themeSnapDown(list, base + (list._subline and UI.LIST_SUBLINE_HEIGHT or 0))
+end
+
+local function resizePool(list)
+    local base, rowHeight = rowPitch(list)
     list._baseRowHeight = base
-    local rowHeight = base + (list._subline and UI.LIST_SUBLINE_HEIGHT or 0)
     list._rowHeight = rowHeight
     local body = list.body
     local height = list._bodyHeight or 0
@@ -1101,13 +1228,18 @@ local function resizePool(list)
         end
     end
     -- The pool NEVER shrinks: frames cannot be destroyed, so a window that grew and
-    -- shrank again keeps the rows it built and simply stops using them.
+    -- shrank again keeps the rows it built and simply stops using them. A spare still
+    -- takes the new pitch, as every other re-place in this file moves every pooled row.
     list._pool = 0
     for slot = 1, wanted do
         if list._rows[slot] == nil then break end
         list._pool = slot
     end
-    for slot = list._pool + 1, #list._rows do hideRow(list._rows[slot]) end
+    for slot = list._pool + 1, #list._rows do
+        local spare = list._rows[slot]
+        positionRow(list, spare, slot)
+        hideRow(spare)
+    end
     call(body, "SetHeight", height)
     if list.scrollBar ~= nil then list.scrollBar:SetTrackHeight(height) end
     -- An item icon is the row less four (16 regular, 12 compact), so a density change
@@ -1132,8 +1264,8 @@ end
 -- ── The state view ──────────────────────────────────────────────────────────
 
 -- THE STATE STANDS IN FOR THE TABLE: while it shows, the column heads step aside and the
--- view is CENTRED in the card, across the whole card, or under the header bar where the
--- bar carries the list's search box (which must stay reachable).
+-- view is CENTRED across the card near its top (placeStateView), clear of the header bar
+-- where the bar carries the list's search box (which must stay reachable).
 local function headerKept(list)
     return list.search ~= nil and list._searchInHeader == true
         and list._filterable ~= false
@@ -1158,22 +1290,80 @@ local function showHeaderRow(list, shown)
     end
 end
 
+-- THE CARD ENDS AT ITS CONTENT: its ground and edge reach `height` units under its top
+-- (the header and the rows, or the state standing in for them), the whole frame for nil
+-- or a height the frame cannot hold; the frame itself keeps its layout size. LATCHED, so
+-- a scroll moves nothing.
+local function fitCard(list, height)
+    local total = (list._headerHeight or 0) + (list._bodyHeight or 0)
+    if height ~= nil and height >= total then height = nil end
+    if list._cardHeight == height then return end
+    list._cardHeight = height
+    for i = 1, 2 do
+        local target = i == 1 and list.bgTexture or list.edge
+        if target ~= nil then
+            call(target, "ClearAllPoints")
+            call(target, "SetPoint", "TOPLEFT", list, "TOPLEFT", 0, 0)
+            if height == nil then
+                call(target, "SetPoint", "BOTTOMRIGHT", list, "BOTTOMRIGHT", 0, 0)
+            else
+                call(target, "SetPoint", "TOPRIGHT", list, "TOPRIGHT", 0, 0)
+                call(target, "SetHeight", height)
+            end
+        end
+    end
+end
+
+-- A centred state's first line sits this far under the card's top, and the card ends as
+-- far under its last: a card round the sentence, never an outlined void.
+UI.LIST_STATE_MARGIN = 48
+
+-- Where the state stands. A centred one is sized to what it says and placed
+-- UI.LIST_STATE_MARGIN down; in a card too short for both margins it fills the card and
+-- centres itself there, as it always did. A top-placed one stays at the top of the card
+-- (or under the kept bar) and the card ends under it. Pinned on BOTH sides: a view
+-- anchored at one corner has no width, and its wrapping sentences would have nothing to
+-- wrap against. Latched.
 local function placeStateView(list)
     local view = list.stateView
-    if view == nil then return end
-    local under = headerKept(list) and list.header or nil
-    if list._stateAnchor == (under or list) then return end
-    list._stateAnchor = under or list
-    -- Pinned on BOTH corners: a view anchored at one corner has no width, and its
-    -- wrapping sentences would have nothing to wrap against.
+    if view == nil or list._stateVariant == nil then return end
+    -- The view's own inset is this step too (UI.StateView's default).
     local pad = themeSpace("md", 8)
-    call(view, "ClearAllPoints")
-    if under ~= nil then
-        call(view, "SetPoint", "TOPLEFT", under, "BOTTOMLEFT", pad, -pad)
-    else
-        call(view, "SetPoint", "TOPLEFT", list, "TOPLEFT", pad, -pad)
+    local floorTop = (headerKept(list) and list._headerHeight or 0) + pad
+    local content = 0
+    if type(view.ContentHeight) == "function" then
+        local ok, h = pcall(view.ContentHeight, view)
+        if ok and type(h) == "number" and h > 0 then content = h end
     end
-    call(view, "SetPoint", "BOTTOMRIGHT", list.body, "BOTTOMRIGHT", -pad, pad)
+    local margin = UI.LIST_STATE_MARGIN - pad
+    -- A view that cannot say its height (a loading view with its bar) fills the card
+    -- and centres itself, as it always did: a card sized round an unknown is a void
+    -- with the sentence adrift below it.
+    local fixed = list._statePlacement ~= "top" and content > 0 and margin >= floorTop
+        and content + 2 * margin <= list._headerHeight + list._bodyHeight
+    local top = fixed and margin or floorTop
+    if list._stateTop ~= top or list._stateFixed ~= fixed then
+        list._stateTop, list._stateFixed = top, fixed
+        list._stateHeight = nil
+        call(view, "ClearAllPoints")
+        call(view, "SetPoint", "TOPLEFT", list, "TOPLEFT", pad, -top)
+        if fixed then
+            call(view, "SetPoint", "TOPRIGHT", list, "TOPRIGHT", -pad, -top)
+        else
+            call(view, "SetPoint", "BOTTOMRIGHT", list.body, "BOTTOMRIGHT", -pad, pad)
+        end
+    end
+    if fixed and content > 0 and list._stateHeight ~= content then
+        list._stateHeight = content
+        call(view, "SetHeight", content)
+    end
+    local card = nil
+    if fixed then
+        card = content + 2 * margin
+    elseif list._statePlacement == "top" then
+        card = floorTop + content + pad
+    end
+    fitCard(list, card)
 end
 
 -- The loading model, ONE per list: its timed-out press reads THIS list again. Its
@@ -1223,12 +1413,24 @@ end
 
 local function showState(list, variant, model)
     if list.stateView == nil then
-        list.stateView = UI.StateView(list, { placement = list._statePlacement or "center" })
-        if list.stateView == nil then return false end
+        local view = UI.StateView(list, { placement = list._statePlacement or "center" })
+        if view == nil then return false end
+        list.stateView = view
+        -- The view re-measures itself without the list (a wait that timed out grows a
+        -- press, a scale step folds its sentences anew), so its own layout re-places it
+        -- and the card that ends under it.
+        local layout = view.Layout
+        if type(layout) == "function" then
+            view.Layout = function(self, ...)
+                local height = layout(self, ...)
+                placeStateView(list)
+                return height
+            end
+        end
     end
     showHeaderRow(list, false)
-    placeStateView(list)
     list._stateVariant = variant
+    placeStateView(list)
     list.stateView:Set(variant, model)
     call(list.stateView, "Show")
     return true
@@ -1274,21 +1476,77 @@ end
 
 -- ── Headers ─────────────────────────────────────────────────────────────────
 
+-- THE SORT MARK is the atlas's sortUp / sortDown glyph, tinted as the caption is. A build
+-- without the atlas draws Blizzard's own arrow instead: Blizzard_AuctionUITemplates.xml's
+-- 9 x 8 at TexCoords (0, 0.5625, 0, 1), its vertical pair flipped for a reversed sort
+-- (SortButton_UpdateArrow). Either way the caption leaves it the client arrow's room.
 local SORT_ARROW = "Interface\\Buttons\\UI-SortArrow"
--- Blizzard's own sort arrow: Blizzard_AuctionUITemplates.xml's 9 x 8 at TexCoords (0,
--- 0.5625, 0, 1), its vertical pair flipped for a reversed sort (SortButton_UpdateArrow).
 local SORT_ARROW_WIDTH, SORT_ARROW_HEIGHT = 9, 8
 local SORT_ARROW_RIGHT = 0.5625
+-- The two sort glyphs are drawn in the middle half of their cell
+-- (scripts/make-glyph-atlas.mjs), so the mark samples that half and is the ink's size.
+local SORT_GLYPH_SIZE = 8
+local SORT_GLYPH_MARGIN = 0.25
 
 -- Defined with the caption's placement below; paintHeader re-bounds the caption
 -- whenever its arrow comes or goes.
 local boundCaption
 
+-- The middle of one atlas cell, as SetTexCoord's four numbers; nil for a malformed one.
+local function glyphCrop(glyph)
+    local l, r, t, b = glyph.left, glyph.right, glyph.top, glyph.bottom
+    if type(l) ~= "number" or type(r) ~= "number" or type(t) ~= "number"
+        or type(b) ~= "number" then
+        return nil
+    end
+    local w, h = (r - l) * SORT_GLYPH_MARGIN, (b - t) * SORT_GLYPH_MARGIN
+    return { l + w, r - w, t + h, b - h }
+end
+
+-- The glyph's size on the header's pixel grid: at its build and on a scale broadcast.
+local function sizeSortMark(header)
+    local mark = header.sortMark
+    if mark == nil or header._sortGlyphs == nil then return end
+    local size = themeSnap(header, SORT_GLYPH_SIZE)
+    if header._sortGlyphSize == size then return end
+    header._sortGlyphSize = size
+    call(mark, "SetWidth", size)
+    call(mark, "SetHeight", size)
+end
+
+-- Once per header, when its mark is made: the glyph pair where the atlas answers and
+-- the texture takes its file, else the client arrow.
+local function dressSortMark(header)
+    local mark = header.sortMark
+    local up, down = themeGlyph("sortUp"), themeGlyph("sortDown")
+    local asc = up ~= nil and glyphCrop(up) or nil
+    local desc = down ~= nil and glyphCrop(down) or nil
+    if asc ~= nil and desc ~= nil and up.path == down.path
+        and type(mark.SetTexture) == "function" then
+        local ok, accepted = pcall(mark.SetTexture, mark, up.path)
+        if ok and accepted ~= false then
+            header._sortGlyphs = { asc = asc, desc = desc }
+            local r, g, b = themeColor("text.mid")
+            if r ~= nil then call(mark, "SetVertexColor", r, g, b, 1) end
+            sizeSortMark(header)
+            return
+        end
+    end
+    header._sortGlyphs = nil
+    call(mark, "SetTexture", SORT_ARROW)
+    call(mark, "SetWidth", SORT_ARROW_WIDTH)
+    call(mark, "SetHeight", SORT_ARROW_HEIGHT)
+end
+
 local function paintSortArrow(header, direction)
     local mark = header.sortMark
     if mark == nil or header._arrowDirection == direction then return end
     header._arrowDirection = direction
-    if direction == "desc" then
+    local glyphs = header._sortGlyphs
+    if glyphs ~= nil then
+        local c = direction == "desc" and glyphs.desc or glyphs.asc
+        call(mark, "SetTexCoord", c[1], c[2], c[3], c[4])
+    elseif direction == "desc" then
         call(mark, "SetTexCoord", 0, SORT_ARROW_RIGHT, 1, 0)
     else
         call(mark, "SetTexCoord", 0, SORT_ARROW_RIGHT, 0, 1)
@@ -1565,11 +1823,7 @@ local function configureHeader(list, header, column)
     end
     if sortable and header.sortMark == nil then
         header.sortMark = createTexture(header, "OVERLAY")
-        if header.sortMark ~= nil then
-            call(header.sortMark, "SetTexture", SORT_ARROW)
-            call(header.sortMark, "SetWidth", SORT_ARROW_WIDTH)
-            call(header.sortMark, "SetHeight", SORT_ARROW_HEIGHT)
-        end
+        if header.sortMark ~= nil then dressSortMark(header) end
     end
     if header.sortMark ~= nil then
         header._arrowDirection = nil
@@ -1650,6 +1904,13 @@ refresh = function(list)
     if list._offsetRow < 0 then list._offsetRow = 0 end
     updateSlider(list, count)
     paintState(list, count)
+    if count > 0 then
+        fitCard(list, list._headerHeight + count * list._rowHeight)
+    elseif list._stateVariant == nil then
+        -- No row and no state view standing in for them (no provider, or no view to
+        -- build): the card the last rows cut is the whole frame again.
+        fitCard(list, nil)
+    end
 
     if list._probeOpen then list._probeTicks = list._probeTicks + 1 end
 
@@ -2376,6 +2637,22 @@ local function emptyStateFor(opts)
     return nil
 end
 
+-- A scale broadcast moved the pixel grid (the theme already re-sized every hairline): the
+-- select marks and sort glyphs follow it, and the pool is re-sized only where the row
+-- pitch moved with it.
+local function followPixelGrid(list)
+    for slot = 1, #list._rows do placeSelectMark(list, list._rows[slot]) end
+    for _, header in pairs(list._headerPool) do sizeSortMark(header) end
+    local _, pitch = rowPitch(list)
+    if pitch == list._rowHeight then return false end
+    resizePool(list)
+    for slot = 1, #list._rows do positionCells(list, list._rows[slot]) end
+    list._generation = list._generation + 1
+    list._resumeAt = nil
+    refreshGuarded(list)
+    return true
+end
+
 local function setAnchors(frame, point)
     if type(point) ~= "table" then return end
     if type(point[1]) == "string" then
@@ -2408,8 +2685,8 @@ function UI.List(parent, opts)
     local frame = UI.Frame(parent, { bg = ground })
     if frame == nil then return nil end
     -- The card's edge is lifted over the rows, so a row's leading mark starts inside
-    -- it rather than half under it.
-    frame._edgeInset = edgeToken ~= nil and 1 or 0
+    -- it rather than half under it (placeSelectMark).
+    frame._edged = edgeToken ~= nil
 
     frame._rows = {}
     frame._headers = {}
@@ -2503,7 +2780,16 @@ function UI.List(parent, opts)
         -- Which row the hover was said for, so a rebind under a still pointer can
         -- tell it has to be said again (rehover).
         row._hoverId = row._id
-        if row.hover ~= nil and not row._blank then call(row.hover, "Show") end
+        -- Read and cleared first, so a raise further down cannot leave it set.
+        local quiet = row._rehover
+        row._rehover = false
+        if row.hover ~= nil and not row._blank then
+            call(row.hover, "Show")
+            if row.hoverFade ~= nil and not quiet then
+                call(row.hoverFade, "Stop")
+                call(row.hoverFade, "Play")
+            end
+        end
         paintLowCells(list, row)
         if row._blank then return end
         local tip = _G.GameTooltip
@@ -2542,6 +2828,7 @@ function UI.List(parent, opts)
     frame._onRowLeave = function(row)
         local list = row._list
         row._hovered = false
+        if row.hoverFade ~= nil then call(row.hoverFade, "Stop") end
         if row.hover ~= nil then call(row.hover, "Hide") end
         if list ~= nil then paintLowCells(list, row) end
         -- Dismiss only a tooltip THIS row opened, and only while it is still ours.
@@ -2577,21 +2864,18 @@ function UI.List(parent, opts)
     })
     -- THE HEADER BAR: one ground the card's width, the captions on the rows' column grid
     -- (positionHeaders), a rule under it all. bg.window: a resting ground no row uses (one
-    -- step darker than the card's body). The rule is a texture, not UI.Divider, whose own
-    -- LEFT/RIGHT pins would over-constrain the y axis here.
+    -- step darker than the card's body). The rule is one physical pixel, a hairline of
+    -- the theme's rather than UI.Divider, whose own LEFT/RIGHT pins would over-constrain
+    -- the y axis here.
     if headers and frame.header ~= nil then
         frame.headerGround = createTexture(frame.header, "BACKGROUND")
         if frame.headerGround ~= nil then
             call(frame.headerGround, "SetAllPoints", frame.header)
             paintTexture(frame.headerGround, "bg.window")
         end
-        frame.headerRule = createTexture(frame.header, "OVERLAY")
-        if frame.headerRule ~= nil then
-            call(frame.headerRule, "SetHeight", 1)
-            call(frame.headerRule, "SetPoint", "BOTTOMLEFT", frame.header, "BOTTOMLEFT", 0, 0)
-            call(frame.headerRule, "SetPoint", "BOTTOMRIGHT", frame.header, "BOTTOMRIGHT", 0, 0)
-            paintTexture(frame.headerRule, "line.hard")
-        end
+        frame.headerRule = themeHairline(frame.header, { layer = "OVERLAY",
+            token = "line.hard", axis = "h",
+            points = { { "BOTTOMLEFT" }, { "BOTTOMRIGHT" } } })
     end
 
     -- The body runs the header's whole width. The scrollbar's band at its right is
@@ -3018,7 +3302,11 @@ function UI.List(parent, opts)
         self:Layout()
         self._generation = self._generation + 1
         self._resumeAt = nil
-        return refreshGuarded(self)
+        local done = refreshGuarded(self)
+        -- A wait kept on screen is not repainted by the refresh, and its place and its
+        -- card follow the new height all the same.
+        placeStateView(self)
+        return done
     end
 
     -- The pixel remainder, applied to every row at once and ONLY when it moved. It
@@ -3210,6 +3498,7 @@ function UI.List(parent, opts)
         if kind == nil or kind == "scale" then
             followMeasuredWidths(self)
             paintHeaders(self)
+            followPixelGrid(self)
         end
         if kind ~= nil and kind ~= "density" then return end
         if not self._densityFollows then return end

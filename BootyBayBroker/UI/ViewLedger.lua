@@ -2841,7 +2841,11 @@ local function buildBanner(host)
         if ok and type(d) == "table" then
             pcall(edge.SetColorTexture, edge, d.r, d.g, d.b, 1)
         end
-        pcall(edge.SetWidth, edge, 3)
+        -- Three physical pixels at any scale, the nav rail's own leading bar.
+        if type(t) ~= "table" or type(t.SetPixelSize) ~= "function"
+            or not pcall(t.SetPixelSize, edge, 3, "w") then
+            pcall(edge.SetWidth, edge, 3)
+        end
         pcall(edge.SetPoint, edge, "TOPLEFT", banner, "TOPLEFT", 0, 0)
         pcall(edge.SetPoint, edge, "BOTTOMLEFT", banner, "BOTTOMLEFT", 0, 0)
         banner._edge = edge

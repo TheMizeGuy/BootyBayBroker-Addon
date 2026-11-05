@@ -443,6 +443,7 @@ function BBB:OnEnable()
     -- The auction-house dock (UI/AHDock.lua): after the shell it registers into and the
     -- post lane above; one fan-out listener, no frame until an auction house opens.
     step(self, "ahdock", self.InitAHDock)           -- UI/AHDock.lua
+    step(self, "host skin", self.InitHostSkin)      -- UI/HostSkin.lua
     -- The auction-house coordinator: the QueryAuctionItems post-hook that keeps a
     -- targeted search's page out of the crawl's export lane, plus its listeners.
     step(self, "ah coordinator", self.InitAHCoordinator)  -- AHCoordinator.lua
@@ -2788,6 +2789,11 @@ function slash.statusReport(self)
     if self.LiveStatusText then
         local okLive, liveLine = pcall(self.LiveStatusText, self)
         if okLive and type(liveLine) == "string" then report({ liveLine }) end
+    end
+    -- The host-skin row (UI/HostSkin.lua), only while a UI suite's look is matched.
+    if self.HostSkinStatusText then
+        local okHost, hostLine = pcall(self.HostSkinStatusText, self)
+        if okHost and type(hostLine) == "string" then report({ hostLine }) end
     end
     report(scan)
     for _, text in ipairs(said) do self:Print(text) end

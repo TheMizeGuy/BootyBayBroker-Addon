@@ -631,6 +631,9 @@ L["CMD_STATUS_RELEASE_OFF"] = "switched off for this addon release: %s"
 -- CMD_STATUS_UPDATE_RESTART is the same fact appended to the identity line above, where
 -- "v%s" is that version.
 L["CMD_STATUS_UPDATE_RESTART"] = "Restart the game to finish the update to v%s"
+-- The one row a UI suite's skin earns: the addon took the suite's font, accent and ground
+-- (UI/HostSkin.lua). Absent otherwise, so a standalone or Forever status says nothing of it.
+L["CMD_STATUS_HOST_SKIN_MATCHING"] = "Matching EllesmereUI's look"
 L["UPDATE_RESTART_NEEDED"] = "Updated to %s while World of Warcraft was running. Restart the game to finish the update; /reload is not enough."
 -- That middle field on a client the version map cannot place (an interface major with no
 -- row): the slug stays classic-era there, so the reading rides with it and an unmapped

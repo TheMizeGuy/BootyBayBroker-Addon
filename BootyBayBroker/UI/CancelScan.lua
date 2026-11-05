@@ -844,7 +844,9 @@ end
 -- word columns are as wide as their widest word (`sample`, measured over EVERY word so
 -- they do not move between refreshes), the declared width their floor.
 local COLUMNS = {
-    { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 100,
+    -- The name's floor is what keeps Qty from coming back into the dock's 356 units
+    -- at the name's expense: under it, "Bolt of Woolen Cloth" is cut for a count.
+    { key = "item", cell = "item", titleId = "ITEM", flex = true, min = 112,
       sortable = false },
     { key = "qty", cell = "num", titleId = "QTY", width = 40, priority = 2,
       sortable = false, justify = "RIGHT" },

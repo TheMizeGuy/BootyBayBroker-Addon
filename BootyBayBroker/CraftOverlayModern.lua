@@ -377,6 +377,32 @@ local function shelfTexture(holder, color, layer)
     return texture
 end
 
+-- One edge one physical pixel thick through the theme's hairline where the addon's
+-- window kit is loaded, in the shelf's own colour; one unit where it is not.
+local function shelfEdge(holder, from, to, axis)
+    local ui = BBB.UI
+    local theme = type(ui) == "table" and type(ui.Theme) == "table" and ui.Theme or nil
+    local edge = nil
+    if theme ~= nil and callable(theme.hairline) then
+        local ok, made = pcall(theme.hairline, holder, { layer = "BORDER", axis = axis,
+            points = { { from, holder, from }, { to, holder, to } } })
+        if ok and type(made) == "table" then
+            edge = made
+            call(edge, "SetColorTexture", SHELF_EDGE[1], SHELF_EDGE[2], SHELF_EDGE[3],
+                SHELF_EDGE[4])
+            call(edge, "Hide")
+        end
+    end
+    if edge == nil then
+        edge = shelfTexture(holder, SHELF_EDGE, "BORDER")
+        if edge == nil then return nil end
+        call(edge, "SetPoint", from, holder, from, 0, 0)
+        call(edge, "SetPoint", to, holder, to, 0, 0)
+        call(edge, axis == "w" and "SetWidth" or "SetHeight", 1)
+    end
+    return edge
+end
+
 local function buildShelf(holder)
     local shelf = {}
     local bg = shelfTexture(holder, SHELF_BG, "BACKGROUND")
@@ -385,18 +411,12 @@ local function buildShelf(holder)
         shelf[#shelf + 1] = bg
     end
     local edges = {
-        { "TOPLEFT", "TOPRIGHT", nil, 1 }, { "BOTTOMLEFT", "BOTTOMRIGHT", nil, 1 },
-        { "TOPLEFT", "BOTTOMLEFT", 1, nil }, { "TOPRIGHT", "BOTTOMRIGHT", 1, nil },
+        { "TOPLEFT", "TOPRIGHT", "h" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "h" },
+        { "TOPLEFT", "BOTTOMLEFT", "w" }, { "TOPRIGHT", "BOTTOMRIGHT", "w" },
     }
     for _, spec in ipairs(edges) do
-        local edge = shelfTexture(holder, SHELF_EDGE, "BORDER")
-        if edge then
-            call(edge, "SetPoint", spec[1], holder, spec[1], 0, 0)
-            call(edge, "SetPoint", spec[2], holder, spec[2], 0, 0)
-            if spec[3] then call(edge, "SetWidth", spec[3]) end
-            if spec[4] then call(edge, "SetHeight", spec[4]) end
-            shelf[#shelf + 1] = edge
-        end
+        local edge = shelfEdge(holder, spec[1], spec[2], spec[3])
+        if edge then shelf[#shelf + 1] = edge end
     end
     return shelf
 end

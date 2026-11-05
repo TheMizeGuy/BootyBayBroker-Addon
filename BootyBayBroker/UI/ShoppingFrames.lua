@@ -733,12 +733,47 @@ function own.cue(row, token, points)
     return texture
 end
 
--- The disclosure wedge a dropdown field carries at its right end: four one-unit bars
--- narrowing downward, centred on the field's middle, in text.mid. Textures rather
--- than a glyph, so no client face has to draw a triangle.
+-- The disclosure wedge a dropdown field carries at its right end, centred on the
+-- field's middle, in text.mid: the atlas's chevron, whose stroke spans half its cell,
+-- so a cell of WEDGE_CELL units draws a WEDGE_WIDTH-wide mark. Where the atlas cannot
+-- draw, four one-unit bars narrowing downward. Never a font glyph, so no client face
+-- has to draw a triangle.
 own.WEDGE_WIDTH = 8
+own.WEDGE_CELL = 16
+
+-- One cell of the theme's glyph atlas as a texture on `parent`, `size` units square on
+-- the pixel grid, tinted with `token`; nil where the theme names no such cell or the
+-- client refused the file.
+function own.glyph(parent, name, size, token)
+    local theme = UI.Theme
+    if type(parent) ~= "table" or type(parent.CreateTexture) ~= "function"
+        or type(theme) ~= "table" or type(theme.glyph) ~= "function" then
+        return nil
+    end
+    local okCell, cell = pcall(theme.glyph, name)
+    if not okCell or type(cell) ~= "table" or type(cell.path) ~= "string" then return nil end
+    local ok, texture = pcall(parent.CreateTexture, parent, nil, "ARTWORK")
+    if not ok or type(texture) ~= "table" then return nil end
+    if call(texture, "SetTexture", cell.path) == false then
+        call(texture, "Hide")
+        return nil
+    end
+    call(texture, "SetTexCoord", cell.left, cell.right, cell.top, cell.bottom)
+    if type(theme.snap) == "function" then
+        local okSize, snapped = pcall(theme.snap, parent, size)
+        if okSize and type(snapped) == "number" and snapped > 0 then size = snapped end
+    end
+    call(texture, "SetSize", size, size)
+    if type(UI.TintIcon) == "function" then pcall(UI.TintIcon, texture, token) end
+    return texture
+end
 
 function own.wedge(button, inset)
+    local chevron = own.glyph(button, "chevronDown", own.WEDGE_CELL, "text.mid")
+    if chevron ~= nil then
+        call(chevron, "SetPoint", "CENTER", button, "RIGHT", -(inset + own.WEDGE_WIDTH / 2), 0)
+        return { chevron }
+    end
     local bars, previous = {}, nil
     for _, width in ipairs({ 8, 6, 4, 2 }) do
         local points
@@ -790,10 +825,17 @@ function own.pickerRow(view, index)
     call(row.word, "SetPoint", "LEFT", row, "LEFT", LAYOUT.PRESS_PADDING, 0)
     call(row.word, "SetPoint", "RIGHT", row, "RIGHT", -LAYOUT.PRESS_PADDING, 0)
     -- The list showing is marked by TWO cues, never colour alone: an accent bar on
-    -- the leading edge and a fill, the nav rail's own pair.
+    -- the leading edge, a dropdown's select mark two physical pixels wide, and a fill
+    -- from the bar's edge.
     row.accent = own.cue(row, "accent", { { "TOPLEFT", row, "TOPLEFT", 0, 0 },
-        { "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0 }, { "TOPRIGHT", row, "TOPLEFT", 3, 0 } })
-    row.fill = own.cue(row, "bg.active", { { "TOPLEFT", row, "TOPLEFT", 3, 0 },
+        { "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0 } })
+    local theme = UI.Theme
+    if row.accent ~= nil and (type(theme) ~= "table" or type(theme.SetPixelSize) ~= "function"
+        or not pcall(theme.SetPixelSize, row.accent, 2, "w")) then
+        call(row.accent, "SetWidth", 2)
+    end
+    row.fill = own.cue(row, "bg.active", { row.accent ~= nil
+        and { "TOPLEFT", row.accent, "TOPRIGHT", 0, 0 } or { "TOPLEFT", row, "TOPLEFT", 0, 0 },
         { "BOTTOMRIGHT", row, "BOTTOMRIGHT", 0, 0 } })
     popup.rows[index] = row
     return row

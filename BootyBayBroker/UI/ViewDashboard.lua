@@ -1063,9 +1063,14 @@ local function buildHeader(container)
                 call(row.selection, "SetAllPoints", row)
                 paint(row.selection, themeColor("bg.active"))
                 row.mark = newTexture(row, "ARTWORK")
-                call(row.mark, "SetWidth", 2)
                 call(row.mark, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, 0)
                 call(row.mark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+                -- A select mark is two physical pixels at any scale.
+                local theme = UI.Theme
+                if row.mark == nil or type(theme) ~= "table" or type(theme.SetPixelSize) ~= "function"
+                    or not pcall(theme.SetPixelSize, row.mark, 2, "w") then
+                    call(row.mark, "SetWidth", 2)
+                end
                 paint(row.mark, themeColor("select.mark"))
                 row.text = newLabel(row, "body", "text.hi", "LEFT", { width = POPUP_MIN_W - 22 })
                 call(row.text, "SetPoint", "LEFT", row, "LEFT", 8, 0)
@@ -1115,8 +1120,9 @@ end
 
 -- ── The gold chart ──────────────────────────────────────────────────────────
 
--- The gold chart's own measures and helpers, in one table: this file's main chunk
--- sits near Lua 5.1's 200-local ceiling.
+-- The gold chart's own measures and helpers, and the pixel and glyph helpers every line
+-- and mark this page draws goes through, in one table: this file's main chunk sits near
+-- Lua 5.1's 200-local ceiling.
 local chart = {
     -- Rules down the plot where a character joins or leaves the total, newest first.
     EVENT_MARKS = 8,
@@ -1126,7 +1132,108 @@ local chart = {
     BAND = 14,
     -- How near, in plot units, the cursor snaps to a bucket whose roster changed.
     SNAP = 6,
+    -- The area's accent under the line where the client draws a vertical gradient (to
+    -- nothing at the foot), and the flat fill where it cannot.
+    FILL_TOP = 0.22,
+    FILL_FLAT = 0.28,
+    -- The edge line's thickness, in physical pixels.
+    EDGE_PIXELS = 2,
+    -- The hover ground's fade-in, in seconds.
+    HOVER_FADE = 0.10,
+    -- The atlas glyph each state wears (the kit's state mapping).
+    STATE_GLYPHS = { ok = "check", done = "check", warn = "warn", danger = "close",
+        info = "info", muted = "minus", skipped = "chevronRight" },
 }
+
+-- Physical pixels per unit of `frame`; 1 where the theme cannot say.
+function chart.ratio(frame)
+    local t = UI.Theme
+    if type(t) == "table" and type(t.pixelRatio) == "function" then
+        local ok, ratio = pcall(t.pixelRatio, frame)
+        if ok and type(ratio) == "number" and ratio > 0 and ratio < math.huge then return ratio end
+    end
+    return 1
+end
+
+-- `units` on the nearest pixel boundary at `ratio`. Not Theme.snap: an edge may round
+-- to 0, where a size never does.
+function chart.edge(units, ratio)
+    return math.floor(units * ratio + 0.5) / ratio
+end
+
+-- A line this page draws, `pixels` physical pixels thick on `axis` ("h" or "w") and
+-- kept on the grid through every re-snap; that many units where the theme has no grid.
+function chart.hairline(texture, pixels, axis)
+    if type(texture) ~= "table" then return nil end
+    local t = UI.Theme
+    if type(t) == "table" and type(t.SetPixelSize) == "function" then
+        local ok, size = pcall(t.SetPixelSize, texture, pixels, axis)
+        if ok and type(size) == "number" then return size end
+    end
+    call(texture, axis == "w" and "SetWidth" or "SetHeight", pixels)
+    return pixels
+end
+
+-- The gold area's fill: the accent fading from FILL_TOP under the line to nothing at the
+-- column's foot, through the colour-object gradient call or the older alpha one, each on
+-- a white ground the gradient tints; the flat fill where neither draws.
+function chart.fill(column, r, g, b)
+    if r == nil or type(column) ~= "table" then return false end
+    -- A column is a whole number of pixels wide between two snapped edges; drawn by
+    -- coverage rather than re-snapped by the client, it keeps that count wherever the
+    -- plot's own origin falls.
+    call(column, "SetSnapToPixelGrid", false)
+    call(column, "SetTexelSnappingBias", 0)
+    local create = _G.CreateColor
+    if type(column.SetGradient) == "function" and type(create) == "function" then
+        local okFoot, foot = pcall(create, r, g, b, 0)
+        local okTop, top = pcall(create, r, g, b, chart.FILL_TOP)
+        if okFoot and okTop and foot ~= nil and top ~= nil and paint(column, 1, 1, 1, 1)
+            and call(column, "SetGradient", "VERTICAL", foot, top) then
+            return true
+        end
+    end
+    if type(column.SetGradientAlpha) == "function" and paint(column, 1, 1, 1, 1)
+        and call(column, "SetGradientAlpha", "VERTICAL", r, g, b, 0, r, g, b, chart.FILL_TOP) then
+        return true
+    end
+    return paint(column, r, g, b, chart.FILL_FLAT)
+end
+
+-- One glyph cell of the shipped atlas as a texture on `parent`, `size` units square on
+-- the pixel grid, hidden; nil where the theme has no atlas or the client refused it.
+function chart.glyphTexture(parent, size)
+    local t = UI.Theme
+    if type(t) ~= "table" or type(t.glyph) ~= "function" then return nil end
+    local okCell, cell = pcall(t.glyph, "check")
+    if not okCell or type(cell) ~= "table" or type(cell.path) ~= "string" then return nil end
+    local texture = newTexture(parent, "ARTWORK")
+    if texture == nil then return nil end
+    local okSet, set = call(texture, "SetTexture", cell.path)
+    if not okSet or set == false then return nil end
+    if type(t.snap) == "function" then
+        local okSize, snapped = pcall(t.snap, parent, size)
+        if okSize and type(snapped) == "number" and snapped > 0 then size = snapped end
+    end
+    call(texture, "SetSize", size, size)
+    return texture
+end
+
+-- An alpha fade-in on `region` built once: 0 to 1 over `seconds`, easing out, ending at
+-- full alpha. nil where the client has no animation groups.
+function chart.fadeIn(region, seconds)
+    if type(region) ~= "table" or type(region.CreateAnimationGroup) ~= "function" then return nil end
+    local ok, group = pcall(region.CreateAnimationGroup, region)
+    if not ok or type(group) ~= "table" or type(group.CreateAnimation) ~= "function" then return nil end
+    local okAlpha, alpha = pcall(group.CreateAnimation, group, "Alpha")
+    if not okAlpha or type(alpha) ~= "table" then return nil end
+    call(alpha, "SetFromAlpha", 0)
+    call(alpha, "SetToAlpha", 1)
+    call(alpha, "SetDuration", seconds)
+    call(alpha, "SetSmoothing", "OUT")
+    call(group, "SetToFinalAlpha", true)
+    return group
+end
 
 -- The names of one bucket's joins or leaves as one clause: the first name and how many
 -- more. Names came off disk.
@@ -1223,6 +1330,7 @@ local function buildGoldCard(surface)
     for i = 1, GRID_LINES do
         local line = newTexture(plot, "BACKGROUND")
         paint(line, sr, sg, sb, 1)
+        chart.hairline(line, 1, "h")
         plot.grid[i] = line
         local mark = newLabel(card, "small", "text.low", "RIGHT", { width = 60 })
         place(mark, card, PAD, PAD)
@@ -1231,18 +1339,19 @@ local function buildGoldCard(surface)
     end
     for i = 1, GOLD_COLUMNS do
         local column = newTexture(plot, "ARTWORK")
-        paint(column, ar, ag, ab, 0.28)
+        chart.fill(column, ar, ag, ab)
         plot.columns[i] = column
     end
-    -- The top edge: segments where the client publishes CreateLine, and a two-unit
-    -- cap on each column where it does not. Either way the pool is built here.
+    -- The top edge, EDGE_PIXELS thick: segments where the client publishes CreateLine,
+    -- and a cap on each column where it does not. Either way the pool is built here.
     plot.segments = nil
     if type(plot.CreateLine) == "function" then
         local segments = {}
+        plot._lineRatio = chart.ratio(plot)
         for i = 1, GOLD_COLUMNS - 1 do
             local ok, line = pcall(plot.CreateLine, plot, nil, "OVERLAY")
             if not ok or type(line) ~= "table" then break end
-            call(line, "SetThickness", 2)
+            call(line, "SetThickness", chart.EDGE_PIXELS / plot._lineRatio)
             paint(line, ar, ag, ab, 1)
             call(line, "Hide")
             segments[i] = line
@@ -1256,21 +1365,25 @@ local function buildGoldCard(surface)
         for i = 1, GOLD_COLUMNS do
             local cap = newTexture(plot, "OVERLAY")
             paint(cap, ar, ag, ab, 1)
+            chart.hairline(cap, chart.EDGE_PIXELS, "h")
             plot.caps[i] = cap
             if i < GOLD_COLUMNS then
                 local riser = newTexture(plot, "OVERLAY")
                 paint(riser, ar, ag, ab, 1)
+                chart.hairline(riser, chart.EDGE_PIXELS, "w")
                 plot.risers[i] = riser
             end
         end
     end
     plot.cursor = newTexture(plot, "OVERLAY")
     paint(plot.cursor, themeColor("text.mid"))
+    chart.hairline(plot.cursor, 1, "w")
     plot.events = {}
     local lr, lg, lb = themeColor("text.low")
     for i = 1, chart.EVENT_MARKS do
         local rule = newTexture(plot, "ARTWORK")
         paint(rule, lr, lg, lb, 0.8)
+        chart.hairline(rule, 1, "w")
         plot.events[i] = rule
     end
     -- Who joins or leaves the total at the hovered bucket, beside the readout.
@@ -1318,8 +1431,10 @@ local function buildFlowCard(surface)
         end
         plot.zero = newTexture(plot, "OVERLAY")
         paint(plot.zero, themeColor("line.hard"))
+        chart.hairline(plot.zero, 1, "h")
         plot.cursor = newTexture(plot, "BACKGROUND")
         paint(plot.cursor, themeColor("bg.hover"))
+        plot.cursorFade = chart.fadeIn(plot.cursor, chart.HOVER_FADE)
     end
     card.markUp = newLabel(card, "small", "text.low", "RIGHT", { width = 44 })
     card.markDown = newLabel(card, "small", "text.low", "RIGHT", { width = 44 })
@@ -1451,6 +1566,13 @@ function band.build(card, specs)
     paint(card.headGround, themeColor("bg.window"))
     card.rule = newTexture(card, "ARTWORK")
     paint(card.rule, themeColor("line.hard"))
+    -- Held to the band's foot rather than placed, so a re-snap that changes its unit
+    -- height leaves it on the foot.
+    if card.headGround ~= nil then
+        call(card.rule, "SetPoint", "BOTTOMLEFT", card.headGround, "BOTTOMLEFT", 0, 0)
+        call(card.rule, "SetPoint", "BOTTOMRIGHT", card.headGround, "BOTTOMRIGHT", 0, 0)
+    end
+    chart.hairline(card.rule, 1, "h")
     card.heads = {}
     for _, spec in ipairs(specs) do
         local head = newLabel(card, "small", "text.mid", spec[3] or "LEFT")
@@ -1462,7 +1584,6 @@ end
 
 function band.place(card, y, inner, shown)
     place(card.headGround, card, PAD - 4, y, inner + 8, HEAD_H)
-    place(card.rule, card, PAD - 4, y + HEAD_H - 1, inner + 8, 1)
     show(card.headGround, shown)
     show(card.rule, shown)
     for _, head in pairs(card.heads) do show(head, shown) end
@@ -1586,6 +1707,10 @@ local function buildTodoCard(surface)
         if row ~= nil then
             row.glyph = newLabel(row, "small", "text.hi", "LEFT", { width = 14 })
             call(row.glyph, "SetPoint", "LEFT", row, "LEFT", 4, 0)
+            -- The state's mark from the glyph atlas, tinted at paint; the label above
+            -- is its fallback where the atlas cannot draw.
+            row.mark = chart.glyphTexture(row, 12)
+            call(row.mark, "SetPoint", "LEFT", row, "LEFT", 4, 0)
             row.name = newLabel(row, "body", "text.mid", "LEFT")
             call(row.name, "SetPoint", "LEFT", row, "LEFT", 20, 0)
             row.count = newLabel(row, "num", "text.hi", "RIGHT", { width = 40 })
@@ -1613,7 +1738,7 @@ local function buildStartCard(surface)
     card.steps = {}
     for i = 1, 3 do
         local step = {}
-        step.number = newLabel(card, "num", "accent", "LEFT", { width = 14 })
+        step.number = newLabel(card, "num", "text.low", "LEFT", { width = 14 })
         setValue(step.number, tostring(i))
         step.text = newLabel(card, "body", "text.hi", "LEFT", { wrap = true, maxLines = 4 })
         -- Not `fit`: the layout gives every press the widest one's width (lay.start),
@@ -1647,6 +1772,7 @@ local function buildCharsCard(surface)
     -- ground under it, so it never reads as one more character.
     card.totalRule = newTexture(card, "ARTWORK")
     paint(card.totalRule, themeColor("line.hard"))
+    chart.hairline(card.totalRule, 1, "h")
     card.rows = {}
     for i = 1, CHAR_ROWS + 1 do
         local row = {}
@@ -1675,6 +1801,13 @@ local function buildCharsCard(surface)
         card["name" .. i], card["gold" .. i], card["mail" .. i] = row.name, row.gold, row.mail
         card["items" .. i], card["updated" .. i] = row.items, row.updated
         card["pick" .. i] = row.button
+    end
+    -- Held to the foot's top edge rather than placed, so a re-snap that changes its unit
+    -- height leaves it on the foot.
+    local foot = card.rows[CHAR_ROWS + 1].stripe
+    if foot ~= nil then
+        call(card.totalRule, "SetPoint", "BOTTOMLEFT", foot, "TOPLEFT", 0, 0)
+        call(card.totalRule, "SetPoint", "BOTTOMRIGHT", foot, "TOPRIGHT", 0, 0)
     end
     card.more = newLabel(card, "small", "text.low", "LEFT")
     return card
@@ -2202,16 +2335,19 @@ local function paintGold(model)
     for i = 1, marks do
         local y = math.floor(height - (floor + (i - 1) * step - floor) * scale + 0.5)
         if y > height - 1 then y = height - 1 end
-        place(plot.grid[i], plot, 0, y, width, 1)
+        place(plot.grid[i], plot, 0, y, width)
         show(plot.grid[i], true)
         place(plot.marks[i], card, PAD, card._plotTop + y - 7, (card._axisW or 56) - 6)
     end
 
-    -- The columns, one per bucket, EACH FROM ONE WHOLE UNIT TO THE NEXT (its share rounded
-    -- at both edges), so neighbours meet on one line at any width with no seam and no
-    -- overlap in the translucent fill.
+    -- The columns, one per bucket, EACH FROM ONE WHOLE PHYSICAL PIXEL TO THE NEXT (its
+    -- share rounded to the pixel grid at both edges), so neighbours meet on one line at
+    -- any width and scale with no seam and no overlap in the translucent fill.
     local colW = width / n
     record.columnWidth = colW
+    local ratio = chart.ratio(plot)
+    local edgeLine = chart.EDGE_PIXELS / ratio
+    record.ratio = ratio
     local tops = record.tops or {}
     record.tops = tops
     for i = 1, #plot.columns do
@@ -2229,15 +2365,15 @@ local function paintGold(model)
         local column = plot.columns[i]
         local h = tops[i]
         if h ~= nil then
-            local x = math.floor((i - 1) * colW + 0.5)
-            local w = ((i < n) and math.floor(i * colW + 0.5) or width) - x
+            local x = chart.edge((i - 1) * colW, ratio)
+            local w = ((i < n) and chart.edge(i * colW, ratio) or width) - x
             local bottom = 0
             if banded then
                 local under = math.min(h, tops[i - 1] or h, tops[i + 1] or h)
                 bottom = math.max(0, under - chart.BAND)
             end
             edges[i] = x
-            -- A plot narrower than its buckets gives some no unit of their own: the
+            -- A plot narrower than its buckets gives some no pixel of their own: the
             -- edge line still passes through them (a zero width is no size at all to
             -- the client, which would draw the texture at its file's own).
             local drawn = w > 0
@@ -2248,12 +2384,13 @@ local function paintGold(model)
             end
             show(column, drawn)
             shown = shown + 1
+            -- The cap's height is its hairline's own; only its run and place move.
             local cap = plot.caps[i]
             if cap ~= nil then
                 if drawn then
                     call(cap, "ClearAllPoints")
-                    call(cap, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", x, math.max(0, h - 2))
-                    call(cap, "SetSize", w, math.min(2, h))
+                    call(cap, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", x, math.max(0, h - edgeLine))
+                    call(cap, "SetWidth", w)
                 end
                 show(cap, drawn)
             end
@@ -2263,18 +2400,20 @@ local function paintGold(model)
         end
     end
     for i = n + 1, #plot.caps do show(plot.caps[i], false) end
-    -- Each riser stands on the edge between two drawn buckets whose balances differ,
-    -- from the lower cap's foot to the higher cap's top.
+    -- Each riser stands centred on the edge between two drawn buckets whose balances
+    -- differ, from the lower cap's foot to the higher cap's top; its width is its
+    -- hairline's own.
     local risen = 0
     for i = 1, #(plot.risers or {}) do
         local riser = plot.risers[i]
         local a, b = tops[i], tops[i + 1]
         if i < n and a ~= nil and b ~= nil and math.abs(a - b) >= 1 then
             local lo, hi = math.min(a, b), math.max(a, b)
+            local foot = math.max(0, lo - edgeLine)
             call(riser, "ClearAllPoints")
-            call(riser, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", math.max(0, edges[i + 1] - 1),
-                math.max(0, lo - 2))
-            call(riser, "SetSize", 2, hi - math.max(0, lo - 2))
+            call(riser, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT",
+                math.max(0, edges[i + 1] - edgeLine / 2), foot)
+            call(riser, "SetHeight", hi - foot)
             show(riser, true)
             risen = risen + 1
         else
@@ -2285,6 +2424,11 @@ local function paintGold(model)
     local segments = plot.segments
     local drawn = 0
     if segments ~= nil then
+        -- The line's thickness follows the pixel grid it was built on.
+        if plot._lineRatio ~= ratio then
+            plot._lineRatio = ratio
+            for i = 1, #segments do call(segments[i], "SetThickness", edgeLine) end
+        end
         for i = 1, #segments do
             local a, b = tops[i], tops[i + 1]
             local line = segments[i]
@@ -2308,7 +2452,7 @@ local function paintGold(model)
         if marked >= #plot.events then break end
         if events[i] ~= nil then
             marked = marked + 1
-            place(plot.events[marked], plot, math.floor((i - 1) * colW + 0.5), 0, 1, height)
+            place(plot.events[marked], plot, chart.edge((i - 1) * colW, ratio), 0, nil, height)
             show(plot.events[marked], true)
         end
     end
@@ -2380,10 +2524,16 @@ local function paintFlow(model)
     local stretched = (maxUp > 0 and zeroY < 6) or (maxDown > 0 and zeroY > height - 6)
     if maxUp > 0 and zeroY < 6 then zeroY = 6 end
     if maxDown > 0 and zeroY > height - 6 then zeroY = height - 6 end
-    -- The line is one unit tall and stays inside the plot, on its floor at the most.
+    -- The line stays inside the plot, on its floor at the most. It is drawn on the
+    -- plot's pixel grid one physical pixel tall (its hairline's own height): the up bars
+    -- stand on it and the down bars hang straight under it, each a whole number of
+    -- pixels tall, so a one-unit bar draws at one height wherever it stands.
     if zeroY > height - 1 then zeroY = height - 1 end
+    local ratio = chart.ratio(plot)
+    local lineY = chart.edge(zeroY, ratio)
+    local underLine = lineY + 1 / ratio
     local upRoom, downRoom = zeroY, height - zeroY - 1
-    place(plot.zero, plot, 0, zeroY, width, 1)
+    place(plot.zero, plot, 0, lineY, width)
     show(plot.zero, true)
     record.zeroY = zeroY
     -- "0" beside the zero line: with it the marks read as a scale around the line, not
@@ -2424,15 +2574,19 @@ local function paintFlow(model)
             local span = (flow.spans and flow.spans[i]) or per
             local offset = (flow.starts and flow.starts[i] or (first + (i - 1) * per)) - first
             local slotW = span * colW
-            local barW = math.max(1, math.floor(slotW * 0.7))
-            local x = offset * colW + (slotW - barW) / 2
+            -- A whole number of pixels wide from a left edge on the grid, so every bar
+            -- of one width draws at one width.
+            local barUnits = math.max(1, math.floor(slotW * 0.7))
+            local barW = math.max(1, math.floor(barUnits * ratio + 0.5)) / ratio
+            local x = chart.edge(offset * colW + (slotW - barW) / 2, ratio)
             edges[i] = edges[i] or {}
             edges[i].x, edges[i].w = offset * colW, slotW
             local s = sales[i] or 0
             if s > 0 and maxUp > 0 then
-                local h = math.max(1, s / maxUp * upRoom)
+                local h = math.max(1, math.floor(math.max(1, s / maxUp * upRoom) * ratio + 0.5))
+                    / ratio
                 call(up, "ClearAllPoints")
-                call(up, "SetPoint", "TOPLEFT", plot, "TOPLEFT", x, -(zeroY - h))
+                call(up, "SetPoint", "TOPLEFT", plot, "TOPLEFT", x, -(lineY - h))
                 call(up, "SetSize", barW, h)
                 show(up, true)
                 shown = shown + 1
@@ -2441,9 +2595,10 @@ local function paintFlow(model)
             end
             local d = spent[i] or 0
             if d > 0 and maxDown > 0 then
-                local h = math.max(1, d / maxDown * downRoom)
+                local h = math.max(1, math.floor(math.max(1, d / maxDown * downRoom) * ratio + 0.5))
+                    / ratio
                 call(down, "ClearAllPoints")
-                call(down, "SetPoint", "TOPLEFT", plot, "TOPLEFT", x, -(zeroY + 1))
+                call(down, "SetPoint", "TOPLEFT", plot, "TOPLEFT", x, -underLine)
                 call(down, "SetSize", barW, h)
                 show(down, true)
                 shown = shown + 1
@@ -2656,6 +2811,38 @@ local function stateGlyph(state)
     return "|cff" .. (d.hex or "#ffffff"):gsub("#", "") .. glyph .. "|r"
 end
 
+-- A To do row's mark: the state's atlas glyph in the state's hue, set only when the
+-- state or its hue changed; the coloured text glyph where the row has no atlas texture
+-- or the theme names no cell. `state` nil clears both.
+function chart.stateMark(row, state)
+    local t = UI.Theme
+    local d = nil
+    if state ~= nil and row.mark ~= nil and type(t) == "table" and type(t.state) == "function"
+        and type(t.glyph) == "function" then
+        local okState, entry = pcall(t.state, state)
+        if okState and type(entry) == "table" then d = entry end
+    end
+    if d ~= nil and (row._markState ~= state or row._markHex ~= d.hex) then
+        local okCell, cell = pcall(t.glyph, chart.STATE_GLYPHS[state] or "minus")
+        if okCell and type(cell) == "table" then
+            row._markState, row._markHex = state, d.hex
+            call(row.mark, "SetTexCoord", cell.left, cell.right, cell.top, cell.bottom)
+            call(row.mark, "SetVertexColor", d.r, d.g, d.b, 1)
+        else
+            d = nil
+        end
+    end
+    if d == nil then
+        show(row.mark, false)
+        row._markState, row._markHex = nil, nil
+        if state == nil then return setText(row.glyph, nil) end
+        return setValue(row.glyph, stateGlyph(state))
+    end
+    setText(row.glyph, nil)
+    show(row.mark, true)
+    return true
+end
+
 local function paintTodo(model)
     local card = view.todo
     if card == nil then return end
@@ -2671,14 +2858,14 @@ local function paintTodo(model)
             if overflow > 0 and i == TODO_ROWS then
                 shown = shown + 1
                 row.section = nil
-                setText(row.glyph, nil)
+                chart.stateMark(row, nil)
                 setValue(row.name, todoMoreText(overflow))
                 setText(row.count, nil)
                 show(row, true)
             elseif item ~= nil then
                 shown = shown + 1
                 row.section = item.section
-                setValue(row.glyph, stateGlyph(item.state))
+                chart.stateMark(row, item.state)
                 setValue(row.name, UI.SectionLabel and UI.SectionLabel(item.section) or item.section)
                 setValue(row.count, item.count and tostring(item.count) or nil)
                 show(row, true)
@@ -3355,9 +3542,8 @@ local function layoutChars(card, width, narrow)
         local row = card.rows[i]
         local rowY = y + (i - 1) * rowH
         if i == CHAR_ROWS + 1 then
-            -- The foot, a unit under the last character for its rule.
+            -- The foot, a unit under the last character for its rule (held to the foot).
             rowY = y + shownRows * rowH + 1
-            place(card.totalRule, card, PAD - 4, rowY - 1, inner + 8, 1)
         end
         place(row.stripe, card, PAD - 4, rowY, inner + 8, rowH)
         if row.button then place(row.button, card, PAD - 4, rowY, inner + 8, rowH) end
@@ -3793,7 +3979,7 @@ local function hoverGold(index)
     end
     local event = chart.eventText(type(series.events) == "table" and series.events[bucket] or nil)
     view.hover = { chart = "gold", index = index, bucket = bucket, copper = value, event = event }
-    place(plot.cursor, plot, math.floor((bucket - 0.5) * colW), 0, 1, plot._ph or GOLD_PLOT_H)
+    place(plot.cursor, plot, math.floor((bucket - 0.5) * colW), 0, nil, plot._ph or GOLD_PLOT_H)
     show(plot.cursor, true)
     local stamp = bucketStamp(series, series.firstBucket + bucket - 1)
     local money = moneyString(value, numberSize("small"))
@@ -3831,7 +4017,10 @@ local function hoverFlow(index)
     if edge ~= nil then x, w = edge.x, edge.w end
     view.hover = { chart = "flow", index = index }
     place(plot.cursor, plot, math.floor(x), 0, math.max(1, math.floor(w)), plot._ph or FLOW_PLOT_H)
+    -- The hover ground fades in when it appears, and moves from bar to bar at once.
+    local _, wasShown = call(plot.cursor, "IsShown")
     show(plot.cursor, true)
+    if not wasShown and plot.cursorFade ~= nil then call(plot.cursorFade, "Play") end
     -- The bar is read in the tooltip at the cursor, its figures named; a bar's spent is
     -- purchases and fees together, and says so.
     local tip = _G.GameTooltip

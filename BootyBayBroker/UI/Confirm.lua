@@ -1525,6 +1525,8 @@ function UI.ActionBar(parent, opts)
     frame.progress = UI.ProgressBar(frame, { height = 2,
         width = 1, color = "accent" })
     if frame.progress then
+        -- Whole pixels, so its track and fill draw two wherever the strip lands.
+        ctl.pixelSize(frame.progress, 2, "h")
         call(frame.progress, "ClearAllPoints")
         call(frame.progress, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
         call(frame.progress, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
