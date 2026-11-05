@@ -18,11 +18,12 @@ local LIVE_TIMER_BACKOFF_WINDOWS = 2
 -- `used` the loads that landed or were refused; `lastAt` the server instant of the last
 -- such load (the login seeds it); `lastSlot` / `loadedAt` the last slot that loaded;
 -- `pending` a trigger combat held; `timerDue` the server instant before which the timer
--- loads nothing (nil: a window after the last load, as for a trigger).
+-- loads nothing (nil: a window after the last load, as for a trigger); `heldUntil` the
+-- timer's next try after an arena or a battleground held it.
 local state = {
     attempted = {}, burnt = 0, used = 0, lastAt = nil, lastSlot = nil, loadedAt = nil,
     restartNeeded = false, restartSaid = false, exhaustedSaid = false,
-    pending = nil, tickArmed = false, timerDue = nil,
+    pending = nil, tickArmed = false, timerDue = nil, heldUntil = nil,
 }
 
 -- A `C_AddOns` member, or the pre-namespaced global of the same name, or nil. Both
@@ -142,19 +143,29 @@ local function watched(self)
     return okShown and shown == true
 end
 
+-- An arena or a battleground, where the timer holds a load that can outlast a frame
+-- (decision 22): the client's own answer, and no API, a raise or any other kind is neither.
+local function pvpInstance()
+    local ok, _, kind = BBB.ClientCallAll(rawget(_G, "IsInInstance"))
+    return ok and (kind == "arena" or kind == "pvp")
+end
+
 -- Load the current window's slot when every gate holds. Answers true and the slot's
 -- index when a slot landed data, else false and one word: kill_switch, standalone,
--- not_offered, restart_needed, combat (the attempt waits for the fight to end),
--- clockless, not_due (for the timer, also inside its back-off), spent (this window's
--- slot was tried already), exhausted, load_failed, refused (the slot was older than
--- what the session holds) or empty (the slot held nothing: its index is burnt, but it is
--- not one of the session's loads and starts no trigger's wait). `reason` "timer" is the
--- lane's own timer; every other reason is a trigger and ignores the back-off, as the
--- timer itself does while the auction house or a BBB window is open.
+-- not_offered, restart_needed, instance (the timer only, in an arena or a battleground:
+-- nothing is spent and it tries again a window later), combat (the attempt waits for
+-- the fight to end), clockless, not_due (for the timer, also inside its back-off), spent
+-- (this window's slot was tried already), exhausted, load_failed, refused (the slot was
+-- older than what the session holds) or empty (the slot held nothing: its index is burnt,
+-- but it is not one of the session's loads and starts no trigger's wait). `reason`
+-- "timer" is the lane's own timer; every other reason is a trigger and ignores the
+-- back-off, as the timer itself does while the auction house or a BBB window is open.
 function BBB:ConsumeLiveSlot(reason)
     local count, window, why = offered(self)
     if not count then return false, why end
     if state.restartNeeded then return false, "restart_needed" end
+    -- Before the combat probe, so a fight there leaves no held load for its end.
+    if reason == "timer" and pvpInstance() then return false, "instance" end
     -- A client that cannot say it is in a fight has not said so ("open"), the reading
     -- Core.lua's RequestSync takes for the same probe.
     if BBB.ActionKit.inCombat("open") then
@@ -230,13 +241,19 @@ end
 -- offered. Never at less than five seconds.
 local armTick
 local function tick()
-    state.tickArmed = false
+    state.tickArmed, state.heldUntil = false, nil
     local count, window = offered(BBB)
     if not count then return end
     local ok, _, why = pcall(BBB.ConsumeLiveSlot, BBB, "timer")
-    -- A fight's end loads what it held (OnLiveSlotCombatEnded); a raise, or a client with
-    -- no way to load a slot, is not retried sooner than a window.
-    armTick(BBB, (not ok or why == "combat" or why == "load_failed") and window or nil)
+    local held = ok and why == "instance"
+    if held then
+        local now = serverNow(BBB)
+        state.heldUntil = now and now + window or nil
+    end
+    -- A fight's end loads what it held (OnLiveSlotCombatEnded); a raise, a client with
+    -- no way to load a slot, or an arena or a battleground is not retried sooner than a
+    -- window.
+    armTick(BBB, (not ok or held or why == "combat" or why == "load_failed") and window or nil)
 end
 
 armTick = function(self, wait)
@@ -292,8 +309,9 @@ end
 -- What the lane has done this session, as a fresh table: the offered count and window,
 -- the loads that landed (`used`) and the slots still unspent (`left`), the last slot that
 -- loaded and when, the next instant a trigger can load (`nextAt`) and the timer's next
--- load (`timerAt`, nil while no timer runs), and the two once-per-session states. Nil
--- where no slot is offered.
+-- load (`timerAt`, nil while no timer runs, never before now: a load a fight or a failed
+-- attempt held is due now, and one an arena or a battleground held is the timer's next
+-- try), and the two once-per-session states. Nil where no slot is offered.
 function BBB:LiveSlotState()
     local count, window = offered(self)
     if not count then return nil end
@@ -303,7 +321,8 @@ function BBB:LiveSlotState()
         left = math.max(0, count - state.burnt),
         lastSlot = state.lastSlot, loadedAt = state.loadedAt,
         nextAt = now and nextDueAt(now, count, window) or nil,
-        timerAt = now and state.tickArmed and timerDueAt(now, count, window) or nil,
+        timerAt = now and state.tickArmed
+            and math.max(timerDueAt(now, count, window), state.heldUntil or now, now) or nil,
         restartNeeded = state.restartNeeded, exhausted = state.burnt >= count,
     }
 end
@@ -321,7 +340,7 @@ end
 
 -- The `/bbb status` slot line, or nil where no slot is offered. It names when the timer
 -- loads the next slot, back-off included; where the client runs no timer only a trigger
--- loads one, so the row names the two that do.
+-- loads one, so the row names when one can and, once one can, the two that do.
 function BBB:LiveStatusText()
     local live = self:LiveSlotState()
     if live == nil then return nil end
@@ -338,8 +357,9 @@ function BBB:LiveStatusText()
     local left = live.left
     local age = live.lastSlot and (self:AgeSinceText(live.loadedAt)
         or BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown"))
-    if live.timerAt then
-        local wait = untilText(now, live.timerAt)
+    local at = live.timerAt or (live.nextAt > now and live.nextAt or nil)
+    if at then
+        local wait = untilText(now, at)
         if age then
             return BBB.FormatLabel("LIVE_STATUS", "live updates: last loaded %s, %d left this"
                 .. " session; the next in %s", age, left, wait)

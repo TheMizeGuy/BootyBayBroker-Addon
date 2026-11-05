@@ -2421,9 +2421,7 @@ end
 -- read names as another listing are left out; otherwise by the post's exact figures over
 -- its baseline (`ownedBefore`, which holds the earlier posts' auctions no read showed).
 function steps.shownOf(post, snapshot)
-    if type(snapshot) ~= "table" or snapshot.truncated or snapshot.incomplete then
-        return nil
-    end
+    if type(snapshot) ~= "table" then return nil end
     local copper = post.listingCopper or post.totalCopper
     local ids = post.auctionIds
     local matches, ours, others = 0, 0, 0
@@ -2434,7 +2432,10 @@ function steps.shownOf(post, snapshot)
             if same then ours = ours + 1 else others = others + 1 end
         end
     end
+    -- An auction the read names by id is shown whatever else the read lacks; a count
+    -- over the baseline needs the whole list, so a slice shows nothing that way.
     if ids ~= nil and ids.n - others >= steps.covers(post) then return ours end
+    if snapshot.truncated or snapshot.incomplete then return nil end
     return math.max(0, matches - (tonumber(post.ownedBefore) or 0))
 end
 
@@ -2472,12 +2473,10 @@ end
 -- posts it is the whole answer again and may raise the figure. Nil where there is no
 -- read of this visit (listedQuantity).
 local function capLeft(self, row, capQty)
+    -- A slice (a row the client left out of its own count, a transient its own list
+    -- tolerates) is still this visit's read: what it lists is a lower bound, and a row
+    -- that waited for a whole list could wait the visit out.
     local snapshot = steps.ownedRead(self)
-    -- A modern read with a row the client could not give is a slice: what it lists of the
-    -- item is not all of it, so the row waits for the read the asker owes.
-    if type(snapshot) == "table" and snapshot.incomplete and snapshot.generation == "modern" then
-        return nil
-    end
     local listed = listedQuantity(snapshot, row.itemId)
     if listed == nil then return nil end
     local remaining = capQty - listed - heldByOwnPosts(row, snapshot)

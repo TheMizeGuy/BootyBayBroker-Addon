@@ -252,9 +252,11 @@ function BBB.ReadModernOwnedList(cap)
             list, complete = walk(0)
         end
     end
-    if #list == 0 then
+    if #list < total or total == 0 then
+        -- A nil row inside the count is a transient Blizzard's own list tolerates; the
+        -- table getter is the fuller documented answer when it holds more rows.
         local rows, whole = ownedTableRows(walkMax)
-        if rows ~= nil and #rows > 0 then
+        if rows ~= nil and #rows > #list then
             local held = math.max(total, #rows)
             return rows, held, whole and #rows >= held
         end

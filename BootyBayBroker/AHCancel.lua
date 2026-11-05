@@ -614,17 +614,47 @@ end
 -- proven at age zero (`AH_OWNED_REVALIDATE_MAX_AGE`, met where it matters). Answers
 -- whether a read was stored; a client that cannot read now, a modern set still
 -- assembling, an empty slice, or an empty read of a shut frame stores nothing.
+-- After a read the lane skipped (the client not yet calling its set full, or an empty
+-- slice), one follow-up ask on the clock, so an idle visit spends the budget and reaches
+-- its stored read without a player's click. One armed at a time, guarded by the visit,
+-- and never more than the budget allows, since each follow-up's answer is a skip or a
+-- store.
+local function armSkipFollowUp(self)
+    if lane.followUpArmed then return end
+    local visit = lane.visit
+    lane.followUpArmed = true
+    local armed = BBB.ClientAfter(math.max(0, tonumber(BBB.AH_OWNED_DEBOUNCE) or 2), function()
+        lane.followUpArmed = false
+        if visit ~= lane.visit or self:AHVisitOpen() == false then return end
+        pcall(self.AHOwnedRead, self, { force = true })
+    end)
+    if not armed then lane.followUpArmed = false end
+end
+
 local function readOwnedNow(self)
     local generation = generationOf(self)
     local rows, _, incomplete
     if generation == "legacy" then
         rows, _, incomplete = readLegacyOwned()
     elseif generation == "modern" then
-        if not modernOwnedReady() then return false end
+        -- The same budget as the event path, spent here as well: a visit with no
+        -- completion event would otherwise never spend it.
+        if not modernOwnedReady()
+            and ownedSkips < math.max(0, tonumber(BBB.AH_OWNED_PENDING_SKIP_MAX) or 3) then
+            ownedSkips = ownedSkips + 1
+            armSkipFollowUp(self)
+            return false
+        end
         rows, _, incomplete = readModernOwned()
     end
     if not rows then return false end
-    if #rows == 0 and (incomplete or self:AHVisitOpen() == false) then return false end
+    if #rows == 0 and self:AHVisitOpen() == false then return false end
+    if #rows == 0 and incomplete
+        and ownedSkips < math.max(0, tonumber(BBB.AH_OWNED_PENDING_SKIP_MAX) or 3) then
+        ownedSkips = ownedSkips + 1
+        armSkipFollowUp(self)
+        return false
+    end
     storeOwned(generation, rows, incomplete)
     return true
 end
@@ -647,6 +677,7 @@ function BBB:OnAHCancelOwnedUpdate(_event)
         -- error, which is a worse failure than one early capture.
         if ownedSkips < math.max(0, tonumber(BBB.AH_OWNED_PENDING_SKIP_MAX) or 3) then
             ownedSkips = ownedSkips + 1
+            armSkipFollowUp(self)
             return
         end
     end
@@ -665,11 +696,20 @@ function BBB:OnAHCancelOwnedUpdate(_event)
     -- A zero-row read against a SHUT frame is indistinguishable from "the client
     -- dropped the list", and storing it erases a live ledger. Refused on both edges,
     -- exactly as the collector refuses it — and counted, so the surface can say the
-    -- read did not happen rather than showing an empty one. So is a zero-row read the
-    -- reader or the client declared a slice: no rows of an unfinished list is no answer.
-    local slice = incomplete or (generation == "modern" and not modernOwnedReady())
-    if #rows == 0 and (slice or self:AHVisitOpen() == false) then
+    -- read did not happen rather than showing an empty one.
+    if #rows == 0 and self:AHVisitOpen() == false then
         ownedRefusals = ownedRefusals + 1
+        return
+    end
+    -- So is a zero-row read the reader declared a slice (every row inside the client's
+    -- count still missing), up to the same budget: past it the empty slice is stored as
+    -- what it is, so the visit has a read at all. A client that never calls its set full
+    -- is past the budget here too, and its zero rows are stored.
+    if #rows == 0 and incomplete
+        and ownedSkips < math.max(0, tonumber(BBB.AH_OWNED_PENDING_SKIP_MAX) or 3) then
+        ownedSkips = ownedSkips + 1
+        ownedRefusals = ownedRefusals + 1
+        armSkipFollowUp(self)
         return
     end
     ownedSkips = 0
@@ -1684,6 +1724,7 @@ function BBB:OnAHCancelShow()
     -- that would clear the flag (OnAHCancelVisitClosed), so one read cut short by the
     -- player walking away refused every read of every later visit.
     ownedInFlight = false
+    lane.followUpArmed = false
     -- The collector queries once per visit, ahead of us at priority 10, and the lane
     -- waits for that answer rather than paying for a second query (the flag
     -- `AHOwnedRead` refuses on), but only where Core wired the collector with an API
