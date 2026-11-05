@@ -737,6 +737,16 @@ function BBB:EndLiveReceive(discard)
         pendingPrices[key] = chunk
         anyPrices = true
     end
+    -- The same holds for prices: the desktop app takes a realm's delivery out (a withdrawn
+    -- feed, a refused read) only by leaving its line out, so a slot with no line for this
+    -- realm takes its delivered prices out of the session.
+    local current = sessionDataKey or primeDataKey(self)
+    if current and held.prices[current] == nil
+        and (priceIndex[current] ~= nil or pendingPrices[current] ~= nil) then
+        priceIndex[current] = nil
+        pendingPrices[current] = nil
+        anyPrices = true
+    end
     if anyPrices then kinds[#kinds + 1] = "PRICES" end
     for _, kind in ipairs(kinds) do live.arrivals[kind] = true end
     return kinds, nil
@@ -825,6 +835,15 @@ end
 function BBB:HelperScreenCapture()
     local p = policy(self)
     return p ~= nil and p.screenCapture == true
+end
+
+--- Whether the desktop app uploads a WoW Forever sweep of a neutral goblin auction house
+--- as a market of its own (`APP_INFO.neutralHouseScans`). Only an explicit `true` counts:
+--- an older desktop app writes none, and the scan lane then stands down at that house. A
+--- capability, outside the semantic tuple.
+function BBB:HelperNeutralHouseScans()
+    local p = policy(self)
+    return p ~= nil and p.neutralHouseScans == true
 end
 
 --- The newest scan stamp the desktop app has received off the game window for market

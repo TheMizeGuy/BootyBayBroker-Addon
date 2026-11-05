@@ -1393,11 +1393,58 @@ end
 -- `<Realm>-<playerFaction>` key, so the lane stands down there. The reading: a deposit
 -- rate of 25 (5 at a faction house) and an auctioneer not of the player's faction. Only a
 -- positive reading stands down. Scoped in a block for the main chunk's local ceiling.
+-- WoW Forever publishes no deposit rate, so there the reading is the auctioneer's own
+-- faction: the player's is "faction"; neither faction is "neutral" only beside a goblin
+-- auctioneer's NPC id or one of the three zones (docs/game-versions.md names the ids).
 local readAuctionHouseKind
 do
     local FACTION_HOUSE_DEPOSIT_RATE = 5
     local NEUTRAL_HOUSE_DEPOSIT_RATE = 25
+    -- Read-only: the values sit on `__index`, so a write to the shared set raises.
+    local function frozen(set)
+        return setmetatable({}, {
+            __index = set,
+            __newindex = function() error("a frozen goblin-house set", 2) end,
+            __metatable = false,
+        })
+    end
+    local GOBLIN_AUCTIONEER_NPC_IDS = frozen({
+        [9858] = true, [15677] = true, [15681] = true, [8661] = true, [9857] = true,
+    })
+    local GOBLIN_HOUSE_MAP_IDS = frozen({ [1434] = true, [1446] = true, [1452] = true })
+    local function sideOf(faction)
+        if faction == "Alliance" or faction == "Horde" then return faction end
+        return nil
+    end
+    local function auctioneerNpcId()
+        local guid = BBB.ClientCall(_G.UnitGUID, "npc")
+        if type(guid) ~= "string" then return nil end
+        return tonumber(guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-"))
+    end
+    -- Two steps, as ReplicateScan's houseCall: indexing an absent namespace raises.
+    local function playerMapId()
+        local maps = rawget(_G, "C_Map")
+        if type(maps) ~= "table" then return nil end
+        local read, best = pcall(function() return maps.GetBestMapForUnit end)
+        if not read then return nil end
+        return BBB.ClientCall(best, "player")
+    end
+    local function foreverHouseKind()
+        local mine = sideOf(BBB:GetUploadFaction())
+        if not mine then return nil end
+        local theirs = BBB.ClientCall(_G.UnitFactionGroup, "npc")
+        if theirs == mine then return "faction" end
+        if sideOf(theirs) then return nil end
+        local npcId, mapId = auctioneerNpcId(), playerMapId()
+        if (npcId and GOBLIN_AUCTIONEER_NPC_IDS[npcId])
+            or (type(mapId) == "number" and GOBLIN_HOUSE_MAP_IDS[mapId]) then
+            return "neutral"
+        end
+        return nil
+    end
     readAuctionHouseKind = function()
+        -- By edition first: a deposit-rate global on Forever is another addon's.
+        if foreverClient() then return foreverHouseKind() end
         local ok, rate = BBB.ClientCallAll(_G.GetAuctionHouseDepositRate)
         if not ok or type(rate) ~= "number" then return nil end
         if rate == FACTION_HOUSE_DEPOSIT_RATE then return "faction" end

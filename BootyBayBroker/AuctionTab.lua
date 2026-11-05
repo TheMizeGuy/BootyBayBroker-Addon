@@ -503,11 +503,16 @@ local function keptLocally()
     return standalone() or grants(BBB.LocalSweepOnlyMarket, false)
 end
 
--- A NEUTRAL auction house is a market no export key holds, so the scanner stands down
--- there; the panel says so instead of offering a press. The scanner's own fail-safe
--- reading: true only on a positive neutral reading, false for an absent or raising one.
+-- A NEUTRAL auction house the scan lane does not key as its own market
+-- (`BBB:NeutralHouseKeyed`) is one the scanner stands down at; the panel says so instead
+-- of offering a press. The scanner's own fail-safe reading: true only on a positive
+-- neutral reading, false for an absent or raising one.
+local function neutralKeyed()
+    return grants(BBB.NeutralHouseKeyed, false)
+end
+
 local function neutralHouse()
-    return grants(BBB.IsNeutralAuctionHouse, false)
+    return grants(BBB.IsNeutralAuctionHouse, false) and not neutralKeyed()
 end
 
 local function neutralText()
@@ -634,6 +639,11 @@ local function verdictLine()
         verdictBadgeState = "muted"
         return label("AH_TAB_NEUTRAL", "Neutral auction house: its market is its own,"
             .. " so it is not scanned. Scan at your faction's auction house.")
+    end
+    if neutralKeyed() then
+        verdictBadgeState = "muted"
+        return label("SCANMSG_NEUTRAL_HOUSE_KEYED", "This is a neutral auction house. Its"
+            .. " scan is saved as a market of its own, apart from your faction's.")
     end
     -- On a standalone install the green arm names what runs there (the player's scans
     -- and their guild's, nothing uploaded): Core's StandaloneStatusText.

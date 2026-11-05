@@ -570,6 +570,8 @@ function BBB:GetLastScanOutcome()
         seen      = lastOutcome.seen,
         pages     = lastOutcome.pages,
         manual    = lastOutcome.manual,
+        -- "Neutral" where the rows went to a neutral goblin house's own market.
+        house     = lastOutcome.house,
     }
 end
 
@@ -578,12 +580,12 @@ end
 -- every refusal stays manual-only. The formatters are feature-detected: a raise in a
 -- timer closure would cost the capture rather than the sentence.
 local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, manual,
-                                  seen, listingsTotal)
+                                  seen, listingsTotal, house)
     if stored then
         if not (manual or (count and count > 0)) then return end
         -- Chat names the action the player still owes; the panel names a status. `seen`
         -- and `listingsTotal` (raw listings walked, the house's advertised total) let a
-        -- stopped sweep say how much of the house it read.
+        -- stopped sweep say how much of the house it read; `house` the market it went to.
         local captured = BBB.ScanCaptureText and BBB:ScanCaptureText({
             complete = complete and true or false,
             stored = true,
@@ -591,6 +593,7 @@ local function reportStoreOutcome(complete, stored, reason, count, uniqueCount, 
             uniqueCount = uniqueCount,
             seen = seen,
             total = listingsTotal,
+            house = house,
         })
         -- Only a capture is announced; an unmeasurable count answers nil.
         if captured then BBB:Print(captured) end
@@ -626,8 +629,8 @@ end
 
 -- The scan-fresh price source (ScanPrices.lua) loads after this file and registers its
 -- half of the shared seam; these reach it at call time.
-local function adoptScanPrices(holder, stored)
-    return shared.adoptScanPrices(holder, stored)
+local function adoptScanPrices(holder, stored, key)
+    return shared.adoptScanPrices(holder, stored, key)
 end
 local function notifyScanSnapshotChanged(key, envelope)
     return shared.notifyScanSnapshotChanged(key, envelope)
@@ -859,11 +862,13 @@ function BBB:ScanWindowNote(outcome)
 end
 
 -- Write a protocol-shaped export keyed by data key; a re-scan replaces the prior export
--- unless a fragment would replace a larger, still-fresh one. Returns stored, plus the
--- refusal ("identity", "ruleset", "no-clock", "kept-better"). `stats.complete` is the
--- wire label, `stats.walked` retention-only (never written); a proven hole clears both.
--- `stats.takenFrameOnly` selects the shorter keep-better window. `stats.scanType` and
--- `stats.startedAt` are the producer's own: the mechanism and the capture-window start.
+-- unless a fragment would replace a larger, still-fresh one. Returns false and the
+-- refusal ("identity", "ruleset", "no-clock", "kept-better"), or true, nil and the key
+-- written. `stats.house` "Neutral" names a neutral goblin house's own market.
+-- `stats.complete` is the wire label, `stats.walked` retention-only (never written); a
+-- proven hole clears both. `stats.takenFrameOnly` selects the shorter keep-better window.
+-- `stats.scanType` and `stats.startedAt` are the producer's own: the mechanism and the
+-- capture-window start.
 function BBB:StoreExport(rows, region, stats)
     region = region or BBB:GetUploadRegionKey()
     if not region then return false, "identity" end
@@ -875,14 +880,29 @@ function BBB:StoreExport(rows, region, stats)
     -- Fail closed on identity: the realm is part of the export key and an uploaded field.
     local realm = BBB:GetUploadRealmName()
     if not realm then return false, "identity" end
-    -- The wire enum is {Alliance, Horde}; the desktop drops a Neutral envelope, which would
-    -- only spend retention budget here.
+    -- GetFactionKey's Neutral is an unreadable faction, never a market: the desktop drops
+    -- it off WoW Forever and would misfile it on Forever. A neutral house's own market
+    -- comes only through `stats.house` below.
     local faction = BBB:GetFactionKey()
     if faction ~= "Alliance" and faction ~= "Horde" then return false, "identity" end
     local localOnly = localStoreOnly(region)
     local exports = self:GlobalTable(localOnly and LOCAL_SCAN_STORE or "exports")
     if not exports then return false, "identity" end
     local key = region .. "/" .. BBB:GetRealmKey()
+    -- A neutral goblin house's own market, named only by the caller's tag (the visit's
+    -- positive reading): WoW Forever, the player's own faction readable, and never the
+    -- local store, which prices this client's faction market alone. The faction gate
+    -- above still refuses an unreadable player faction.
+    local house = stats and stats.house
+    if house ~= nil then
+        if house ~= "Neutral" or localOnly or BBB:GetGameVersion() ~= "forever" then
+            return false, "identity"
+        end
+        local upload = BBB:GetUploadFaction()
+        if upload ~= "Alliance" and upload ~= "Horde" then return false, "identity" end
+        faction = "Neutral"
+        key = region .. "/" .. realm .. "-Neutral"
+    end
     local now = BBB:ServerNow()
     -- Fail closed on the clock: the desktop rejects an envelope without scannedAt, and the
     -- write would still evict the prior export and skip the keep-better guard.
@@ -979,7 +999,7 @@ function BBB:StoreExport(rows, region, stats)
             end)
             for i = 1, #held - (LOCAL_SCAN_KEEP - 1) do exports[held[i].key] = nil end
         end
-        return true
+        return true, nil, key
     end
     -- Packed when this install's helper advertised the parser, flat otherwise. The flat
     -- envelope keeps the exact field set every helper since svSchema 2 reads.
@@ -1049,7 +1069,7 @@ function BBB:StoreExport(rows, region, stats)
     if type(held) == "table" then held[key] = nil end
     self:PruneExports(key)
     for i = 1, #exportStoredListeners do pcall(exportStoredListeners[i], key, envelope) end
-    return true
+    return true, nil, key
 end
 
 -- ── THE RECORD-WRITER SEAM (ReplicateScan.lua's only route to disk) ─────────
@@ -1084,9 +1104,10 @@ function BBB.ScanRecords.newPacker()
 end
 
 -- Store `rows` as this market's export (not `commit`: the action contract treats a
--- shipped `commit` as a player-confirmed act). opts: region, scanType ("getAll" |
--- "partial"), startedAt, manual (whether a refusal reaches chat), priceMap, uniqueCount,
--- packer (used only where its count matches `rows`), stats. Returns (stored, refusal).
+-- shipped `commit` as a player-confirmed act). opts: region, house ("Neutral" for a
+-- neutral goblin house's own market, else nil), scanType ("getAll" | "partial"),
+-- startedAt, manual (whether a refusal reaches chat), priceMap, uniqueCount, packer (used
+-- only where its count matches `rows`), stats. Returns (stored, refusal).
 function BBB.ScanRecords.store(rows, opts)
     opts = opts or {}
     if type(rows) ~= "table" then return false, "identity" end
@@ -1094,15 +1115,16 @@ function BBB.ScanRecords.store(rows, opts)
     local stats = opts.stats or {}
     stats.scanType = opts.scanType == "partial" and "partial" or "getAll"
     stats.startedAt = tonumber(opts.startedAt) or nil
+    stats.house = opts.house
     -- The visit's own map and packer stand in, so the rows are walked once.
     if stats.priceSummary == nil then stats.priceSummary = opts.priceMap end
     if stats.packer == nil then stats.packer = opts.packer end
-    local stored, reason = BBB:StoreExport(rows, opts.region, stats)
-    -- Adopt prices only where the write landed: a refusal leaves the snapshot describing
-    -- the incumbent.
-    adoptScanPrices({ priceMap = opts.priceMap }, stored)
+    local stored, reason, key = BBB:StoreExport(rows, opts.region, stats)
+    -- Adopt prices only where the write landed, and only under the key it landed at: a
+    -- refusal leaves the snapshot describing the incumbent.
+    adoptScanPrices({ priceMap = opts.priceMap }, stored, key)
     reportStoreOutcome(stats.complete and true or false, stored, reason, #rows,
-        opts.uniqueCount, manual)
+        opts.uniqueCount, manual, nil, nil, opts.house)
     -- The verdict GetLastScanOutcome serves, in the shape the legacy finishers write.
     lastOutcome = {
         complete = stats.complete and true or false,
@@ -1115,6 +1137,8 @@ function BBB.ScanRecords.store(rows, opts)
         seen = tonumber(stats.seen) or #rows,
         pages = tonumber(stats.pagesSeen) or 0,
         manual = manual,
+        -- The market the rows went to: "Neutral" never prices this client's tooltips.
+        house = opts.house,
     }
     notifyScanState()
     return stored, reason

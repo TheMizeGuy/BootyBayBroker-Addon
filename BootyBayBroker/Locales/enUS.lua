@@ -488,6 +488,11 @@ L["SCANMSG_NEEDS_AUCTION_HOUSE"] = "Open the auction house first. A scan reads t
 -- readAuctionHouseKind) and names where it does run.
 L["SCANMSG_NEUTRAL_HOUSE"] = "This is a neutral auction house, a market of its own that this addon does not scan. Use"
     .. " your faction's auction house."
+-- The same house where the WoW Forever scan lane keys it as a market of its own
+-- (ReplicateScan.lua's NeutralHouseKeyed): its sweep is saved apart from the faction
+-- market and prices none of this client's tooltips, so it must not read as the faction's.
+L["SCANMSG_NEUTRAL_HOUSE_KEYED"] = "This is a neutral auction house. Its scan is saved as a market of its own, apart"
+    .. " from your faction's."
 L["SCANMSG_ALREADY_RUNNING"] = "A scan is already running. It will report when it finishes."
 L["SCANMSG_THROTTLE_BUSY"] = "Can't query the auction house right now. Wait a few seconds."
 L["SCANMSG_QUERY_REFUSED"] = "The game refused the auction-house query. Try /reload."
@@ -882,6 +887,7 @@ L["SV_BUDGET_LOGIN_FAULT"] = "The saved-data check failed at your last logout: %
 -- (Scanner.lua's readAuctionHouseKind), and the rows a replicate visit could not read,
 -- the first three by item id.
 L["CMD_STATUS_NEUTRAL_HOUSE"] = "neutral auction house — not scanned"
+L["CMD_STATUS_NEUTRAL_HOUSE_KEYED"] = "neutral auction house — scanned as its own market"
 L["CMD_STATUS_REPLICATE_UNRESOLVED"] = "%s unresolved"
 L["CMD_STATUS_REPLICATE_UNRESOLVED_ITEMS"] = "%s unresolved (items %s)"
 L["CMD_STATUS_REPLICATE_UNRESOLVED_MORE"] = "%s unresolved (items %s and %d more)"

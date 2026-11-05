@@ -1001,7 +1001,7 @@ local function replicateVisitText(self, visit)
     elseif reason == "replicate-timeout" or reason == "throttle-dropped" then
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_NO_ANSWER", "not answered")
     elseif reason == "replicate-refused" or reason == "no-replicate-api"
-        or reason == "no-consent" then
+        or reason == "no-consent" or reason == "neutral-house" then
         word = BBB.LocaleLabel("CMD_STATUS_REPLICATE_NOT_SENT", "not sent")
     elseif reason == "ruleset" then
         -- The ruleset moved under the visit or could not be read at its write.
@@ -1485,12 +1485,13 @@ function BBB:ScanCaptureText(outcome)
     local items = itemPhrase(outcome.uniqueCount)
     if capturedEverything(outcome) then
         -- What the player got, only where this sweep opened the scan-fresh source (not
-        -- Retail, a neutral house or a refused write) and both lines the
+        -- Retail, a neutral house's own market or a refused write) and both lines the
         -- sentence names draw it: the kill switch and the two display switches are
         -- enforced only at draw time, and the dock's twin reads them the same way.
         local hint = captureHint(self, rows, true)
         local okOpen, open = pcall(self.ScanPriceSourceOpen, self)
-        if okOpen and open == true and BBB.IN_GAME_PRICE_DELIVERY_ENABLED
+        if okOpen and open == true and outcome.house == nil
+            and BBB.IN_GAME_PRICE_DELIVERY_ENABLED
             and displayLineOn(self, "tooltip") and displayLineOn(self, "bags") then
             hint = BBB.LocaleLabel("SCANMSG_CAPTURE_PRICED",
                 "Your item tooltips and bags now use its prices.") .. " " .. hint
@@ -2569,13 +2570,23 @@ function slash.statusReport(self)
         scan[#scan + 1] = self:AutoscanStateText(scannerPref.enabled)
     end
     -- A NEUTRAL auction house in front of the player (Booty Bay, Gadgetzan,
-    -- Everlook) is a market no export key can hold, so the lane stands down for the
-    -- visit; said only on a positive reading. Scanner.lua does not load on Retail.
+    -- Everlook) is a market of its own: scanned under its own key where the replicate
+    -- lane keys it (NeutralHouseKeyed), else the lane stands down for the visit; said
+    -- only on a positive reading. Scanner.lua does not load on Retail.
     if self.IsNeutralAuctionHouse then
         local okNeutral, neutral = pcall(self.IsNeutralAuctionHouse, self)
         if okNeutral and neutral == true then
-            scan[#scan + 1] = BBB.LocaleLabel("CMD_STATUS_NEUTRAL_HOUSE",
-                "neutral auction house — not scanned")
+            local okKeyed, keyed = false, false
+            if self.NeutralHouseKeyed then
+                okKeyed, keyed = pcall(self.NeutralHouseKeyed, self)
+            end
+            if okKeyed and keyed == true then
+                scan[#scan + 1] = BBB.LocaleLabel("CMD_STATUS_NEUTRAL_HOUSE_KEYED",
+                    "neutral auction house — scanned as its own market")
+            else
+                scan[#scan + 1] = BBB.LocaleLabel("CMD_STATUS_NEUTRAL_HOUSE",
+                    "neutral auction house — not scanned")
+            end
         end
     end
     -- A sweep in flight needs no flush to report, so a player told "last scan:

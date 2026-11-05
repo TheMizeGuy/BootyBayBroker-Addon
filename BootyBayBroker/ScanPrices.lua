@@ -126,10 +126,13 @@ end
 
 -- Take the sweep's map as the live source only where StoreExport wrote, reading the
 -- stamp back off the envelope, from the store the write chose (standalone or export).
-local function adoptScanPrices(holder, stored)
+-- `writtenKey`, where the caller has it, must be this client's own market: a neutral
+-- goblin house's sweep (`<Realm>-Neutral`) prices no tooltip, bag line, menu or peer.
+local function adoptScanPrices(holder, stored, writtenKey)
     if not stored then return end
     local key = scanExportKey()
     if not key then return end
+    if writtenKey ~= nil and writtenKey ~= key then return end
     local store = localStoreOnly() and LOCAL_SCAN_STORE or nil
     local envelope = currentEnvelope(key, store)
     installScanPrices(holder and holder.priceMap, key, envelope)

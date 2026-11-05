@@ -1258,12 +1258,17 @@ end
 
 --- The auction house's cut this surface assumes, in basis points: the neutral
 --- house's where the open house positively reads as neutral, the faction/modern
---- house's otherwise. The row says which rate it used.
+--- house's otherwise. The row says which rate it used. WoW Forever's goblin-house cut
+--- is unconfirmed, so it keeps the faction cut there.
 function BBB:CraftCutBps()
     local neutral = false
     if callable(self.IsNeutralAuctionHouse) then
         local ok, answer = pcall(self.IsNeutralAuctionHouse, self)
         neutral = ok and answer == true
+    end
+    if neutral and callable(self.GetGameVersion) then
+        local ok, version = pcall(self.GetGameVersion, self)
+        if ok and version == "forever" then neutral = false end
     end
     if neutral then return cap("CRAFT_AH_CUT_NEUTRAL_BPS", 1500) end
     return cap("CRAFT_AH_CUT_BPS", 500)

@@ -487,18 +487,29 @@ local function scanLaneShut()
     return nil
 end
 
--- Is the house a NEUTRAL one? The scanner's fail-safe reading
--- (`BBB:IsNeutralAuctionHouse`), never re-derived: no export key holds that market, so
--- both lanes stand down and the section says so. Always false on Forever (no deposit
--- rate published).
+-- Is the house a neutral one the replicate lane scans as its own market
+-- (`BBB:NeutralHouseKeyed`, WoW Forever under the desktop app's capability)?
+local function neutralKeyed()
+    return ask("NeutralHouseKeyed") == true
+end
+
+-- Is the house a NEUTRAL one this client does not scan? The scanner's fail-safe reading
+-- (`BBB:IsNeutralAuctionHouse`), never re-derived, where the lane does not key that
+-- market: both lanes stand down and the section says so.
 local function neutralHouse()
-    return ask("IsNeutralAuctionHouse") == true
+    return ask("IsNeutralAuctionHouse") == true and not neutralKeyed()
 end
 
 -- The scanner's refusal sentence at a neutral house, the one `/bbb scan` prints there.
 local function neutralText()
     return label("SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of its own that this"
         .. " addon does not scan. Use your faction's auction house.")
+end
+
+-- And where that house is scanned as its own market.
+local function neutralKeyedText()
+    return label("SCANMSG_NEUTRAL_HOUSE_KEYED", "This is a neutral auction house. Its scan is"
+        .. " saved as a market of its own, apart from your faction's.")
 end
 
 -- The server-clock instant THIS visit began, stamped at the dock's show edge. The lane's
@@ -528,7 +539,13 @@ end
 local function recordIsThisHouses(last)
     if type(last) ~= "table" then return false end
     local region = ask("GetUploadRegionKey")
-    local realm = ask("GetRealmKey")
+    local realm
+    if neutralKeyed() then
+        realm = ask("GetUploadRealmName")
+        if type(realm) == "string" then realm = realm .. "-Neutral" end
+    else
+        realm = ask("GetRealmKey")
+    end
     if type(region) ~= "string" or type(realm) ~= "string" then return false end
     return last.key == region .. "/" .. realm
 end
@@ -595,6 +612,8 @@ local function scanPricesHere()
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
     local outcome = ask("GetLastScanOutcome")
     if type(outcome) ~= "table" or outcome.stored ~= true then return false end
+    -- A neutral house's own market prices nothing on this client.
+    if outcome.house ~= nil then return false end
     if not (priceLineShown("tooltip") and priceLineShown("bags")) then return false end
     return ask("ScanPriceSourceOpen") == true
 end
@@ -882,7 +901,14 @@ local function paintScan(view)
     local neutral = shutKey == nil and not live and neutralHouse()
     -- The last scan banked is the faction house's, and a neutral house is never
     -- scanned: under its verdict the line could only promise a scan that cannot come.
-    showCell(view.last, scanLastText, not neutral)
+    -- Where the neutral house IS scanned as its own market, the row says that instead,
+    -- since the faction house's last scan does not describe this one.
+    local keyed = shutKey == nil and neutralKeyed()
+    if keyed then
+        showCell(view.last, neutralKeyedText, true)
+    else
+        showCell(view.last, scanLastText, not neutral)
+    end
     local wait = nil
     if shutKey == nil and not live and not neutral then wait = replicateWait() end
     showCell(view.wait, SCAN_TEXT.wait, wait ~= nil)
@@ -902,7 +928,7 @@ local function paintScan(view)
     -- and IDLE ONLY (it promises the next press). Off Forever the window it opens is
     -- FINITE and the sentence says so; on Forever it names no window.
     local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not neutral
-        and not live and not settledThisVisit()
+        and not keyed and not live and not settledThisVisit()
     showCell(view.reward, foreverClient() and SCAN_TEXT.rewardForever or SCAN_TEXT.reward,
         earns and true or false)
     -- THE SAVE SENTENCE AND ITS PRESS, only over a sweep this session reached and has

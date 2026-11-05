@@ -120,6 +120,59 @@ local function throttleReady()
     return ready and true or false
 end
 
+-- Whether `method` answers exactly true; absent or raising is false.
+local function answersTrue(method, ...)
+    local f = BBB[method]
+    if type(f) ~= "function" then return false end
+    local ok, answer = pcall(f, BBB, ...)
+    return ok and answer == true
+end
+
+-- Whether a sweep of the open auction house is banked as a neutral goblin house's own
+-- market, `<Realm>-Neutral`: WoW Forever only, on the scanner's positive reading
+-- (IsNeutralAuctionHouse), with the player's own faction readable, the desktop app's
+-- capability (HelperNeutralHouseScans), and a market whose sweeps are uploaded rather
+-- than kept on this computer (ScanStore.lua's localStoreOnly refuses the key).
+local function neutralHouseKeyed()
+    if not replicateLaneSupported() then return false end
+    local ok, version = pcall(BBB.GetGameVersion, BBB)
+    if not ok or version ~= "forever" then return false end
+    if not answersTrue("IsNeutralAuctionHouse") then return false end
+    if not answersTrue("HelperNeutralHouseScans") then return false end
+    local faction = BBB.ClientCall(BBB.GetUploadFaction, BBB)
+    if faction ~= "Alliance" and faction ~= "Horde" then return false end
+    if answersTrue("IsStandalone") then return false end
+    local region = BBB.ClientCall(BBB.GetUploadRegionKey, BBB)
+    if type(region) ~= "string" or answersTrue("LocalSweepOnlyMarket", region) then
+        return false
+    end
+    return true
+end
+
+-- The house tag a visit carries to its store: "Neutral", or nil for the player's faction.
+local function houseTag()
+    if neutralHouseKeyed() then return "Neutral" end
+    return nil
+end
+
+-- The market key the visit in flight banks under, or nil; pcall'd, since the realm and
+-- region APIs can raise and a diagnostic may never stop a scan.
+local function recordKey()
+    local keyed, key = pcall(function()
+        local region = BBB:GetUploadRegionKey()
+        if not region then return nil end
+        -- GetRealmKey spells an unreadable faction "Neutral", the goblin market's key.
+        local faction = BBB:GetUploadFaction()
+        if faction ~= "Alliance" and faction ~= "Horde" then return nil end
+        if visit and visit.house == "Neutral" then
+            local realm = BBB:GetUploadRealmName()
+            return realm and (region .. "/" .. realm .. "-Neutral") or nil
+        end
+        return region .. "/" .. BBB:GetRealmKey()
+    end)
+    return keyed and key or nil
+end
+
 -- The durable visit record (scanner.lastVisit), as Scanner.lua writes it: shared fields
 -- are spelled the same so one reader serves both lanes; `lane`, `listingsSeen`,
 -- `unresolved`, `unresolvedItemIds` and `loadRefusedItems` are this lane's. Not read by
@@ -133,20 +186,13 @@ local function beginVisitRecord()
         visitStartedAt = BBB:ServerNow(),
         -- Stamped by OnReplicateAuctionHouseClosed; nil while the house is open.
         ahClosedAt = nil,
-        key = nil,
+        key = recordKey(),
         listingsSeen = nil,
         rowsBanked = nil,
         unresolved = nil,
         stopReason = nil,
         addonVersion = BBB.version,
     }
-    -- pcall'd: the realm and region APIs can raise, and a diagnostic may never stop a scan.
-    local keyed, key = pcall(function()
-        local region = BBB:GetUploadRegionKey()
-        if not region then return nil end
-        return region .. "/" .. BBB:GetRealmKey()
-    end)
-    record.key = keyed and key or nil
     scanner.lastVisit = record
     return record
 end
@@ -439,6 +485,8 @@ end
 --   "replicate-refused"     the client raised on the request itself
 --   "no-replicate-api"      the client publishes no ReplicateItems
 --   "no-consent"            the gate had closed by the write
+--   "neutral-house"         a parked request would have gone out at a goblin house this
+--                           lane does not key (requestMarket)
 --   "ruleset"               the WoW Forever ruleset reading moved under the visit
 -- A visit with no rows writes no export (the one on disk stands) but still leaves a
 -- verdict, so a surface never shows its pre-scan sentence over a visit the player watched.
@@ -498,6 +546,8 @@ local function settle(stopReason, complete)
     end
     local _, refused = BBB.ScanRecords.store(rows, {
         region = region,
+        -- The visit's own tag, never re-read here: the house may have closed long since.
+        house = current.house,
         -- A whole-market replicate is one bulk download, the wire enum's `getAll` (the
         -- enum is closed).
         scanType = "getAll",
@@ -963,11 +1013,27 @@ end
 
 -- ── Asking for the market ───────────────────────────────────────────────────
 
+-- StartScan's sentence at a goblin house this lane does not key.
+local function sayNeutralHouse()
+    BBB:Print(BBB.LocaleLabel("SCANMSG_NEUTRAL_HOUSE",
+        "This is a neutral auction house, a market of its own that this"
+            .. " addon does not scan. Use your faction's auction house."))
+end
+
 -- Put the visit's one whole-market request on the wire, or park on the throttle. Answers
 -- whether anything is now in flight. `announce` is a player waiting on this call; the
 -- automatic path never passes it.
 local function requestMarket(announce)
     if not visit or visit.requested then return true end
+    -- Every send passes here, so a visit parked elsewhere and carried to a goblin house
+    -- this lane does not key (beginVisit's stand-down) settles unsent, its allowance
+    -- unspent.
+    if not visit.house and answersTrue("IsNeutralAuctionHouse") then
+        local manual = visit.manual
+        settle("neutral-house", false)
+        if manual then sayNeutralHouse() end
+        return false
+    end
     local replicate = houseCall("ReplicateItems")
     if not replicate then
         -- No ReplicateItems and nothing to fall back to (the search family may not scan):
@@ -1052,20 +1118,14 @@ local function beginVisit(manual)
             "Open the auction house first. A scan reads the auctioneer's listing."))
         return nil
     end
-    -- A neutral house is a market of its own that no key here can hold: stand the visit
-    -- down, by Scanner.lua's reading (IsNeutralAuctionHouse), positive only. Forever
-    -- publishes no deposit rate, so it never reads neutral there. Said only to a player
-    -- who asked, in StartScan's words.
-    if type(BBB.IsNeutralAuctionHouse) == "function" then
-        local read, neutral = pcall(BBB.IsNeutralAuctionHouse, BBB)
-        if read and neutral then
-            if manual then
-                BBB:Print(BBB.LocaleLabel("SCANMSG_NEUTRAL_HOUSE",
-                    "This is a neutral auction house, a market of its own that this"
-                        .. " addon does not scan. Use your faction's auction house."))
-            end
-            return nil
-        end
+    -- A neutral house is a market of its own: banked under its own key where this client
+    -- may (houseTag), else the visit stands down, by Scanner.lua's reading
+    -- (IsNeutralAuctionHouse), positive only. Said only to a player who asked, in
+    -- StartScan's words.
+    local house = houseTag()
+    if not house and answersTrue("IsNeutralAuctionHouse") then
+        if manual then sayNeutralHouse() end
+        return nil
     end
     -- Inside the allowance window nothing is asked or written: the last answer is still
     -- the freshest reading. Said only to a player who asked, with the wait.
@@ -1090,6 +1150,9 @@ local function beginVisit(manual)
     visit = {
         generation = generation,
         region = region,
+        -- "Neutral" for a goblin house keyed as its own market, else nil; carried to the
+        -- record's key and the store, and re-read only while the request is unsent.
+        house = house,
         manual = manual and true or false,
         startedAt = BBB:ServerNow(),
         requested = false,
@@ -1144,6 +1207,12 @@ function BBB:OnReplicateAuctionHouseShow()
     -- Before every gate: a manual visit sent before this opening stands when autoscan is
     -- off or nothing new may be asked, and from here it is at an auctioneer.
     houseOpen = true
+    -- A visit whose request has not gone out will ask THIS house, so it takes this
+    -- house's tag (and its record the matching key) before the record opens.
+    if visit and not visit.requested then
+        visit.house = houseTag()
+        if visit.record then visit.record.key = recordKey() end
+    end
     noteHouseSeen()
     -- The autoscan switch, read here because Scanner.lua's reader sits behind the
     -- legacy-client stand-down. Through ProfileTable: unreadable is not consent. The
@@ -1226,9 +1295,10 @@ function BBB:OnReplicatePlayerLogout()
 end
 
 -- The market arrived. Read it once: the client may fire this again for the same result
--- set.
+-- set. Only into a visit whose own request went out: a parked visit's tag names the house
+-- it will ask, and a late answer is another house's listing.
 function BBB:OnReplicateListUpdate()
-    if not visit or visit.read then return end
+    if not visit or visit.read or not visit.requested then return end
     visit.read = true
     -- An answer is the auction house heard from, so a banked market gets its own record;
     -- opened before the read, which notes its count there.
@@ -1317,6 +1387,13 @@ end
 -- Whether this client's scan lane is this one, for Scanner.lua's routing.
 function BBB:ReplicateLaneSupported()
     return replicateLaneSupported()
+end
+
+-- Whether the open auction house is a neutral goblin house this lane scans as its own
+-- market (neutralHouseKeyed), for the surfaces that would otherwise say it is not scanned.
+-- IsNeutralAuctionHouse keeps its own meaning for the refusals that read it.
+function BBB:NeutralHouseKeyed()
+    return neutralHouseKeyed()
 end
 
 -- Clear the region of the visit in flight when it no longer agrees with the live WoW

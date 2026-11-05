@@ -2103,9 +2103,10 @@ function BBB:WorkflowActionTask(taskUid)
             return refuseAction("wrong_character")
         end
     end
-    -- A neutral goblin house (Booty Bay, Gadgetzan, Everlook) is a market with no wire
-    -- key, so an auction task would post, buy or cancel against the wrong market. Only
-    -- a POSITIVE reading (BBB:IsNeutralAuctionHouse) refuses; absent or raising does not.
+    -- A neutral goblin house (Booty Bay, Gadgetzan, Everlook) is not the market any task
+    -- is scoped to (a task names a faction market), so an auction task there would post,
+    -- buy or cancel against the wrong market. Only a POSITIVE reading
+    -- (BBB:IsNeutralAuctionHouse) refuses; absent or raising does not.
     if WORKFLOW_AH_FAMILIES[family] and type(self.IsNeutralAuctionHouse) == "function" then
         local neutralOk, neutral = pcall(self.IsNeutralAuctionHouse, self)
         if neutralOk and neutral == true then

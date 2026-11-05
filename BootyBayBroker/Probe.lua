@@ -476,6 +476,24 @@ local PROBES = {
         global = "GetAuctionHouseDepositRate", args = NO_ARGS },
     { system = "auction", kind = "call", name = "UnitFactionGroup(npc)",
         global = "UnitFactionGroup", args = { "npc", n = 1 } },
+    -- WoW Forever publishes no deposit rate, so there the reading is the auctioneer
+    -- itself: its GUID (the NPC id is the sixth field), name and presence, and where the
+    -- player stands. Pure local reads; the deposit calculators' presence rows sit above.
+    -- UnitName answers a Forever name in two parts, so both returns print.
+    { system = "auction", kind = "call", name = "UnitGUID(npc)",
+        global = "UnitGUID", args = { "npc", n = 1 } },
+    { system = "auction", kind = "call", name = "UnitName(npc)",
+        global = "UnitName", args = { "npc", n = 1 }, pair = true },
+    { system = "auction", kind = "call", name = "UnitExists(npc)",
+        global = "UnitExists", args = { "npc", n = 1 } },
+    { system = "auction", kind = "call", name = "C_Map.GetBestMapForUnit(player)",
+        ns = "C_Map", member = "GetBestMapForUnit", args = { "player", n = 1 } },
+    { system = "auction", kind = "call", name = "GetSubZoneText()",
+        global = "GetSubZoneText", args = NO_ARGS },
+    -- What the addon made of those readings: a positive neutral reading, and whether the
+    -- scan lane keys that house as its own market.
+    { system = "auction", kind = "readout", name = "neutralHouse",
+        method = "neutralHouse" },
 
     -- Mail. GetInboxInvoiceInfo is the ledger's backbone, so its arity is the most
     -- valuable mail row.
@@ -710,6 +728,13 @@ local READOUTS = {
             cells[#cells + 1] = code:sub(1, 1) .. "=" .. token(ok and hours or nil)
         end
         return table.concat(cells, "/")
+    end,
+    -- The scanner's neutral-house reading (IsNeutralAuctionHouse) beside the scan lane's
+    -- keying of it (NeutralHouseKeyed); `absent` where this client loads neither.
+    neutralHouse = function(self)
+        local neutral = guardedAccessor(self, "IsNeutralAuctionHouse")
+        local keyed = guardedAccessor(self, "NeutralHouseKeyed")
+        return ("neutral=%s/keyed=%s"):format(token(neutral), token(keyed))
     end,
     -- The mail attachment ceiling the send lane stages against (a client constant).
     attachmentsMaxSend = function()
