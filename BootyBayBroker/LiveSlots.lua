@@ -2,26 +2,39 @@
 -- without a /reload (docs/addon-design.md decision 22). The helper keeps
 -- BBB.LIVE_SLOT_COUNT LoadOnDemand copies (`BootyBayBroker_Live01`..) and refreshes the
 -- slots of the previous, current and next window on every pass; this file loads the
--- current window's slot (`floor(now / window) mod count + 1`) through C_AddOns.LoadAddOn,
--- on a trigger or on its own timer.
--- Invariants: a slot loads at most once a session and at most one a window (/reload
--- resets them); never in combat, never standalone, never unless APP_INFO advertises the
--- slots; Bridge's sequence floors refuse an older or placeholder slot.
+-- previous window's slot or, once that is spent, the current window's (`floor(now /
+-- window) mod count + 1`), the two every pass rewrites with its newest bytes, through
+-- C_AddOns.LoadAddOn, on a trigger or on its own timer.
+-- Invariants: a slot loads at most once a session (/reload resets them), so a window loads
+-- at most two; the timer loads at most one a window and the triggers at most one a minute,
+-- none in the login's window or in a window whose load found the empty file; never in
+-- combat, never standalone, never unless APP_INFO advertises the slots; Bridge's sequence
+-- floors refuse an older or placeholder slot.
 local _, BBB = ...
 
 -- A timer load that brought no newer prices holds the timer's next load this many
 -- windows instead of one, so the session's slots outlast a stretch with nothing new.
 local LIVE_TIMER_BACKOFF_WINDOWS = 2
 
--- Session state, ONE table. `attempted[index]` is a slot this session has spent and
--- `burnt` how many are, empty ones included (the session ends when all are);
--- `used` the loads that landed or were refused; `lastAt` the server instant of the last
--- such load (the login seeds it); `lastSlot` / `loadedAt` the last slot that loaded;
--- `pending` a trigger combat held; `timerDue` the server instant before which the timer
--- loads nothing (nil: a window after the last load, as for a trigger); `heldUntil` the
--- timer's next try after an arena or a battleground held it.
+-- The least time between two trigger loads, so toggling a window cannot spend the slots.
+local LIVE_TRIGGER_SPACING_SECS = 60
+
+-- Session state, ONE table. `attempted[index]` is a slot this session has spent, empty
+-- ones included (a slot the client already reports loaded is passed over, and the session
+-- ends when every slot is one or the other); `spentWindow` the window (`floor(now /
+-- window)`) the last spend fell in, so the timer spends one a window; `emptyWindow` the
+-- window whose load last found the empty file, where triggers load nothing more (its
+-- other slot is empty too until a pass lands, which leaves it the next window's
+-- previous); `used` the loads that landed or were refused; `lastAt` the server instant
+-- of the last such load and `triggerAt` of the last trigger spend, empty ones included
+-- (the login seeds both); `loginAt` the login's, in whose window triggers load nothing
+-- (the login read that window's bytes); `lastSlot` / `loadedAt` the last slot that
+-- loaded; `pending` a trigger combat held; `timerDue` the server instant before which
+-- the timer loads nothing (nil: a window after the last load); `heldUntil` the timer's
+-- next try after an arena or a battleground held it.
 local state = {
-    attempted = {}, burnt = 0, used = 0, lastAt = nil, lastSlot = nil, loadedAt = nil,
+    attempted = {}, spentWindow = nil, emptyWindow = nil, used = 0, lastAt = nil,
+    triggerAt = nil, loginAt = nil, lastSlot = nil, loadedAt = nil,
     restartNeeded = false, restartSaid = false, exhaustedSaid = false,
     pending = nil, tickArmed = false, timerDue = nil, heldUntil = nil,
 }
@@ -74,21 +87,13 @@ local function offered(self)
     return count, window
 end
 
-local function slotIndex(now, count, window)
-    return math.floor(now / window) % count + 1
-end
-
--- The first instant a trigger can load a slot: a window after the last consumption, or
--- `notBefore` when that is later, and past every window whose slot is spent (at most
--- `count` of them).
-local function nextDueAt(now, count, window, notBefore)
-    local due = state.lastAt and (state.lastAt + window) or now
-    if notBefore and notBefore > due then due = notBefore end
-    for _ = 1, count do
-        local at = math.max(due, now)
-        if not state.attempted[slotIndex(at, count, window)] then break end
-        due = (math.floor(at / window) + 1) * window
-    end
+-- The first instant a trigger can load a slot: a minute after the last trigger spend and
+-- past the login's window.
+local function triggerDueAt(now, window)
+    local due = state.triggerAt and (state.triggerAt + LIVE_TRIGGER_SPACING_SECS) or now
+    due = math.max(due, now)
+    local login = state.loginAt and math.floor(state.loginAt / window)
+    if math.floor(due / window) == login then due = (login + 1) * window end
     return due
 end
 
@@ -107,6 +112,41 @@ local function clientLoaded(name)
     if loaded == nil then return false end
     local ok, answer = pcall(loaded, name)
     return ok and answer == true
+end
+
+-- A slot this session can still load: not spent, and not one the client reports loaded.
+local function unspent(index)
+    return not state.attempted[index] and not clientLoaded(slotName(index))
+end
+
+local function slotsLeft(count)
+    local left = 0
+    for index = 1, count do
+        if unspent(index) then left = left + 1 end
+    end
+    return left
+end
+
+-- The slot window `w` loads: the previous window's while unspent (a window on, it is out
+-- of reach, and this one is then the previous), else its own, else nil. Never another:
+-- every helper pass rewrites these two with its newest bytes, and most others hold the
+-- empty file.
+local function windowSlot(w, count)
+    local previous, own = (w - 1) % count + 1, w % count + 1
+    if unspent(previous) then return previous end
+    if unspent(own) then return own end
+    return nil
+end
+
+-- `due`, or the start of the first window after it with a slot to load, at most `count`
+-- windows on.
+local function nextLoadAt(due, now, count, window)
+    for _ = 1, count + 1 do
+        local w = math.floor(math.max(due, now) / window)
+        if windowSlot(w, count) then break end
+        due = (w + 1) * window
+    end
+    return due
 end
 
 local function say(self, text)
@@ -150,45 +190,55 @@ local function pvpInstance()
     return ok and (kind == "arena" or kind == "pvp")
 end
 
--- Load the current window's slot when every gate holds. Answers true and the slot's
--- index when a slot landed data, else false and one word: kill_switch, standalone,
--- not_offered, restart_needed, instance (the timer only, in an arena or a battleground:
--- nothing is spent and it tries again a window later), combat (the attempt waits for
--- the fight to end), clockless, not_due (for the timer, also inside its back-off), spent
--- (this window's slot was tried already), exhausted, load_failed, refused (the slot was
--- older than what the session holds) or empty (the slot held nothing: its index is burnt,
--- but it is not one of the session's loads and starts no trigger's wait). `reason`
--- "timer" is the lane's own timer; every other reason is a trigger and ignores the
--- back-off, as the timer itself does while the auction house or a BBB window is open.
+-- Load this window's slot (windowSlot; passing over one the client reports loaded spends
+-- nothing) when every gate holds. Answers true and the slot's index when a slot landed
+-- data, else false and one word: kill_switch, standalone, not_offered, restart_needed,
+-- instance (the timer only, in an arena or a battleground: nothing is spent and it tries
+-- again a window later), combat (the attempt waits for the fight to end), clockless,
+-- not_due (the timer inside a window of the last load or inside its back-off, a trigger
+-- inside a minute of the last trigger spend or in the login's window), spent (both of
+-- this window's two slots are spent, or for the timer this window spent one already, or
+-- for a trigger this window's load found the empty file: nothing is burnt), exhausted,
+-- load_failed, refused (the slot was older than what the session holds) or empty (the
+-- slot held nothing: its index is burnt, but it is not one of the session's loads and
+-- starts no window's wait). `reason` "timer" is the lane's own timer; every other reason
+-- is a trigger, which keeps only the minute between trigger spends, and the timer ignores
+-- its back-off while the auction house or a BBB window is open.
 function BBB:ConsumeLiveSlot(reason)
     local count, window, why = offered(self)
     if not count then return false, why end
     if state.restartNeeded then return false, "restart_needed" end
+    local timer = reason == "timer"
     -- Before the combat probe, so a fight there leaves no held load for its end.
-    if reason == "timer" and pvpInstance() then return false, "instance" end
+    if timer and pvpInstance() then return false, "instance" end
     -- A client that cannot say it is in a fight has not said so ("open"), the reading
     -- Core.lua's RequestSync takes for the same probe.
     if BBB.ActionKit.inCombat("open") then
         -- A held trigger keeps its own reason: the timer's would put the back-off on it.
-        if not (reason == "timer" and state.pending) then state.pending = reason or "combat" end
+        if not (timer and state.pending) then state.pending = reason or "combat" end
         return false, "combat"
     end
     local now = serverNow(self)
     if not now then return false, "clockless" end
-    if state.lastAt and now - state.lastAt < window then return false, "not_due" end
-    local paced = reason == "timer" and not watched(self)
-    if paced and state.timerDue and now < state.timerDue then return false, "not_due" end
-    local index = slotIndex(now, count, window)
-    if state.attempted[index] then
-        if state.burnt >= count then
-            reportExhausted(self)
-            return false, "exhausted"
-        end
+    local windowAt = math.floor(now / window)
+    local paced = timer and not watched(self)
+    if timer then
+        if state.lastAt and now - state.lastAt < window then return false, "not_due" end
+        if paced and state.timerDue and now < state.timerDue then return false, "not_due" end
+        if windowAt == state.spentWindow then return false, "spent" end
+    elseif now < triggerDueAt(now, window) then
+        return false, "not_due"
+    elseif windowAt == state.emptyWindow then
         return false, "spent"
     end
+    local index = windowSlot(windowAt, count)
+    if index == nil then
+        if slotsLeft(count) > 0 then return false, "spent" end
+        reportExhausted(self)
+        return false, "exhausted"
+    end
     local name = slotName(index)
-    local known = clientKnows(name)
-    if known == false then
+    if clientKnows(name) == false then
         reportRestart(self)
         return false, "restart_needed"
     end
@@ -197,13 +247,13 @@ function BBB:ConsumeLiveSlot(reason)
     -- Spent from here on, whatever the client answers: it loads a slot once.
     local priorUsed, priorAt = state.used, state.lastAt
     state.attempted[index] = true
-    state.burnt = state.burnt + 1
+    state.spentWindow = windowAt
     state.used = state.used + 1
     state.lastAt = now
+    if not timer then state.triggerAt = now end
     -- Backed off until this load proves newer prices: an empty, refused or failed slot
     -- proves none.
     if paced then state.timerDue = now + LIVE_TIMER_BACKOFF_WINDOWS * window end
-    if clientLoaded(name) then return false, "spent" end
     local enable = addOnsApi("EnableAddOn")
     if enable ~= nil then pcall(enable, name) end
     if type(self.BeginLiveReceive) ~= "function" then return false, "load_failed" end
@@ -217,6 +267,7 @@ function BBB:ConsumeLiveSlot(reason)
     end
     if refusal and empty then
         state.used, state.lastAt = priorUsed, priorAt
+        state.emptyWindow = windowAt
         return false, "empty"
     end
     if refusal then return false, "refused" end
@@ -230,10 +281,26 @@ end
 
 -- ── The timer and the triggers ──────────────────────────────────────────────
 
--- The timer's next load: a trigger's next due instant, held to the back-off in the open
--- world.
+-- The timer's next load: a window after the last load, held to the back-off in the open
+-- world, past the window that spent the last slot and past every window with none left.
 local function timerDueAt(now, count, window)
-    return nextDueAt(now, count, window, not watched(BBB) and state.timerDue or nil)
+    local due = state.lastAt and (state.lastAt + window) or now
+    local backOff = not watched(BBB) and state.timerDue or nil
+    if backOff and backOff > due then due = backOff end
+    if math.floor(math.max(due, now) / window) == state.spentWindow then
+        due = (state.spentWindow + 1) * window
+    end
+    return nextLoadAt(due, now, count, window)
+end
+
+-- A trigger's next load: past a window whose load found the empty file and past every
+-- window with neither slot left.
+local function triggerNextAt(now, count, window)
+    local due = triggerDueAt(now, window)
+    if math.floor(due / window) == state.emptyWindow then
+        due = (state.emptyWindow + 1) * window
+    end
+    return nextLoadAt(due, now, count, window)
 end
 
 -- ONE timer, whatever is open: armed for the timer's next load and re-armed by its own
@@ -260,14 +327,16 @@ armTick = function(self, wait)
     if state.tickArmed then return false end
     local count, window = offered(self)
     if not count or state.restartNeeded then return false end
-    if state.burnt >= count then
+    if slotsLeft(count) == 0 then
         reportExhausted(self)
         return false
     end
     local now = serverNow(self)
     local delay = wait or window
     -- At most a window, so a trigger load that ends the back-off is honoured within one.
-    if now and not wait then delay = math.min(timerDueAt(now, count, window) - now, window) end
+    if now and not wait then
+        delay = math.min(timerDueAt(now, count, window) - now, window)
+    end
     if delay < 5 then delay = 5 end
     state.tickArmed = BBB.ClientAfter and BBB.ClientAfter(delay, tick) and true or false
     return state.tickArmed
@@ -294,10 +363,14 @@ end
 
 -- Called once from Core:OnEnable. The timer and the listeners start only where slots are
 -- offered; priority 38 loads before the dock paints at 40. The login counts as the first
--- consumption.
+-- consumption, for the timer's window and the triggers' minute alike.
 function BBB:InitLiveSlots()
     if type(self.TakeLiveArrivals) == "function" then pcall(self.TakeLiveArrivals, self) end
-    if state.lastAt == nil then state.lastAt = serverNow(self) end
+    if state.lastAt == nil then
+        state.lastAt = serverNow(self)
+        state.triggerAt = state.lastAt
+        state.loginAt = state.lastAt
+    end
     if offered(self) == nil then return false end
     armTick(self)
     if type(self.AddEventListener) ~= "function" then return false end
@@ -316,14 +389,14 @@ function BBB:LiveSlotState()
     local count, window = offered(self)
     if not count then return nil end
     local now = serverNow(self)
+    local left = slotsLeft(count)
     return {
-        count = count, window = window, used = state.used,
-        left = math.max(0, count - state.burnt),
+        count = count, window = window, used = state.used, left = left,
         lastSlot = state.lastSlot, loadedAt = state.loadedAt,
-        nextAt = now and nextDueAt(now, count, window) or nil,
+        nextAt = now and triggerNextAt(now, count, window) or nil,
         timerAt = now and state.tickArmed
             and math.max(timerDueAt(now, count, window), state.heldUntil or now, now) or nil,
-        restartNeeded = state.restartNeeded, exhausted = state.burnt >= count,
+        restartNeeded = state.restartNeeded, exhausted = left == 0,
     }
 end
 
