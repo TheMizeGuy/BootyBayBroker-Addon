@@ -4869,6 +4869,14 @@ L["SCREEN_NO_SCAN_LANE"] = "screen export: not used, since auction scan sharing 
 -- narrow display, or a client that could not compress it): the strip skipped it, and the
 -- player's next /reload is what carries it out. Same lowercase form as SCREEN_NOT_READ.
 L["SCREEN_LEFT_TO_RELOAD"] = "screen export: on, but the last scan is too large to draw; /reload sends it"
+-- /bbb screen send (a support command off the help list) when no scan is stored yet.
+L["CMD_SCREEN_SEND_NONE"] = "No scan to send yet; scan the auction house first."
+-- Its answer as the scan is drawn again for the desktop app: %d the frames, then the seconds.
+L["CMD_SCREEN_SEND_DRAWING"] = "Drawing the last scan along the top edge for the desktop app: %d frames, about %d seconds."
+-- Printed once that pass's last frame has shown; the acknowledgement reaches /bbb screen later.
+L["CMD_SCREEN_SEND_DONE"] = "Drawn. If the desktop app read it, /bbb screen says so within a minute."
+-- Printed instead when the desktop app acknowledged the scan while it was drawing.
+L["CMD_SCREEN_SEND_READ"] = "The desktop app read the scan from the game window."
 -- ── Peer prices (lane B) ────────────────────────────────────────────────────
 --
 -- PeerPrices.lua: a guildmate's or groupmate's own scan, carried over addon messages.

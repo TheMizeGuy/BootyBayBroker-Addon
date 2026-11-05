@@ -2491,6 +2491,10 @@ L["SCREEN_NOT_READ"] = "exportação na tela: ligada, mas o aplicativo de deskto
 L["SCREEN_STANDALONE"] = "exportação na tela: sem uso, pois esta instalação funciona sem o aplicativo de desktop"
 L["SCREEN_NO_SCAN_LANE"] = "exportação na tela: sem uso, pois o compartilhamento de varreduras de leilões não está disponível para esta versão do jogo ou região"
 L["SCREEN_LEFT_TO_RELOAD"] = "exportação na tela: ligada, mas a última varredura é grande demais para desenhar; /reload a envia"
+L["CMD_SCREEN_SEND_NONE"] = "Ainda não há varredura para enviar; faça antes uma varredura da Casa de Leilões."
+L["CMD_SCREEN_SEND_DRAWING"] = "Desenhando a última varredura na borda superior para o aplicativo de desktop: %d quadros, cerca de %d segundos."
+L["CMD_SCREEN_SEND_DONE"] = "Desenhada. Se o aplicativo de desktop a leu, /bbb screen informa isso em até um minuto."
+L["CMD_SCREEN_SEND_READ"] = "O aplicativo de desktop leu a varredura da janela do jogo."
 
 L["PEER_STATUS"] = "O compartilhamento de varreduras de leilão com sua guilda e grupo está ativado."
 L["PEER_STATUS_OFF"] = "O compartilhamento de varreduras de leilão com sua guilda e grupo está desativado."

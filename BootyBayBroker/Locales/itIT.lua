@@ -2491,6 +2491,10 @@ L["SCREEN_NOT_READ"] = "esportazione a schermo: attiva, ma l'app desktop non leg
 L["SCREEN_STANDALONE"] = "esportazione a schermo: non usata, perché questa installazione funziona senza l'app desktop"
 L["SCREEN_NO_SCAN_LANE"] = "esportazione a schermo: non usata, perché la condivisione delle scansioni non è disponibile in questa regione o versione del gioco"
 L["SCREEN_LEFT_TO_RELOAD"] = "esportazione a schermo: attiva, ma l'ultima scansione è troppo grande da disegnare; /reload la invia"
+L["CMD_SCREEN_SEND_NONE"] = "Ancora nessuna scansione da inviare; scansiona prima la casa d'aste."
+L["CMD_SCREEN_SEND_DRAWING"] = "Disegno dell'ultima scansione lungo il bordo superiore per l'app desktop: %d fotogrammi, circa %d secondi."
+L["CMD_SCREEN_SEND_DONE"] = "Disegnata. Se l'app desktop l'ha letta, /bbb screen lo indica entro un minuto."
+L["CMD_SCREEN_SEND_READ"] = "L'app desktop ha letto la scansione dalla finestra di gioco."
 
 L["PEER_STATUS"] = "La condivisione delle scansioni d'asta con gilda e gruppo è attiva."
 L["PEER_STATUS_OFF"] = "La condivisione delle scansioni d'asta con gilda e gruppo è disattivata."

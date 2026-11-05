@@ -3738,8 +3738,14 @@ end
 
 -- The screen export (ScreenExport.lua), gated on its own published reader; `on`/`off`
 -- SET the player toggle, then every form prints the state, which still says what
--- holds when the set raised.
+-- holds when the set raised. `send`, off the help list like `record`, is a support
+-- form: it draws the newest stored export again to test the desktop app's read.
 function slash.arms.screen(self, arg)
+    if arg == "send" and self.ScreenExportSendNow then
+        local line = self:ScreenExportSendNow()
+        if type(line) == "string" then self:Print(line) end
+        return true
+    end
     if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
     if not (self.ScreenExportStatusText and self.SetScreenExportEnabled) then
         return false

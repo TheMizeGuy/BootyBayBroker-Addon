@@ -2491,6 +2491,10 @@ L["SCREEN_NOT_READ"] = "Bildschirmexport: an, aber die Desktop-App liest das Spi
 L["SCREEN_STANDALONE"] = "Bildschirmexport: nicht genutzt, da diese Installation ohne die Desktop-App läuft"
 L["SCREEN_NO_SCAN_LANE"] = "Bildschirmexport: nicht genutzt, da die Freigabe von Auktionsscans für diese Spielversion oder Region nicht verfügbar ist"
 L["SCREEN_LEFT_TO_RELOAD"] = "Bildschirmexport: an, aber der letzte Scan ist zu groß zum Zeichnen; /reload sendet ihn"
+L["CMD_SCREEN_SEND_NONE"] = "Noch kein Scan zum Senden; scanne zuerst das Auktionshaus."
+L["CMD_SCREEN_SEND_DRAWING"] = "Der letzte Scan wird für die Desktop-App am oberen Rand gezeichnet: %d Frames, etwa %d Sekunden."
+L["CMD_SCREEN_SEND_DONE"] = "Gezeichnet. Hat die Desktop-App ihn gelesen, zeigt /bbb screen das innerhalb einer Minute."
+L["CMD_SCREEN_SEND_READ"] = "Die Desktop-App hat den Scan aus dem Spielfenster gelesen."
 
 L["PEER_STATUS"] = "Das Teilen von Auktionsscans mit deiner Gilde und Gruppe ist an."
 L["PEER_STATUS_OFF"] = "Das Teilen von Auktionsscans mit deiner Gilde und Gruppe ist aus."

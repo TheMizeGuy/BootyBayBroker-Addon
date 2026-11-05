@@ -532,18 +532,28 @@ local function arm(tx)
     end
 end
 
-local function finish(tx)
+-- `read` when the desktop app's acknowledgement ended the pass; only a forced pass
+-- says how it ended.
+local function finish(tx, read)
     markSent(tx.key, tx.stamp)
     stop()
+    if tx.forced then
+        BBB:Print(read and BBB.LocaleLabel("CMD_SCREEN_SEND_READ",
+            "The desktop app read the scan from the game window.")
+            or BBB.LocaleLabel("CMD_SCREEN_SEND_DONE",
+            "Drawn. If the desktop app read it, /bbb screen says so within a minute."))
+    end
     startNext()
 end
 
 -- The UI scale to draw `tx` at, or nil once it should end: the desktop app has
 -- acknowledged it (finished), or a gate closed or its envelope left the upload store
--- (stopped; the queue behind it re-asks its own gates).
+-- (stopped; the queue behind it re-asks its own gates). A forced pass of a stamp
+-- acknowledged before it began runs whole: reading it again leaves the acknowledgement
+-- where it was.
 local function stillWanted(tx)
-    if confirmed(tx.key, tx.stamp) then
-        finish(tx)
+    if not tx.confirmedAtStart and confirmed(tx.key, tx.stamp) then
+        finish(tx, true)
         return nil
     end
     local ui = uiParentScale()
@@ -604,17 +614,23 @@ end
 
 -- Begin a pass over `request.key`'s upload envelope, re-asking every gate. A stamp
 -- already drawn this session is drawn again only on a retry, and never past MAX_PASSES.
+-- A forced pass (/bbb screen send) skips those and the sent and acknowledged refusals,
+-- replaces the pass in flight only once every other gate has passed, and is not
+-- counted. Answers the transmission, or false and "large" when the size limit refused.
 local function start(request)
     if not exportOpen() then return false end
-    local key = request.key
+    local key, forced = request.key, request.forced == true
     local envelope = uploadEnvelope(key)
     if not envelope or not validStamp(envelope.scannedAt) then return false end
     local stamp = envelope.scannedAt
-    if confirmed(key, stamp) then return false end
+    local acknowledged = confirmed(key, stamp)
     local record = passes[key]
     local drawn = record and record.stamp == stamp and record.count or 0
-    if drawn >= MAX_PASSES or (drawn > 0 and not request.retry) then return false end
-    if drawn == 0 and sentStamp(key) == stamp then return false end
+    if not forced then
+        if acknowledged then return false end
+        if drawn >= MAX_PASSES or (drawn > 0 and not request.retry) then return false end
+        if drawn == 0 and sentStamp(key) == stamp then return false end
+    end
     local gameVersion = BBB:GetGameVersion()
     if type(gameVersion) ~= "string" then return false end
     if envelope.gameVersion ~= nil and envelope.gameVersion ~= gameVersion then return false end
@@ -636,26 +652,31 @@ local function start(request)
     local frameCount = math.ceil(#payload / geom.capacity)
     if frameCount > MAX_FRAMES
         or frameCount * CYCLES_PER_PASS * FRAME_HOLD_SECONDS > MAX_PASS_SECONDS then
-        leftToReload[key] = stamp
-        return false
+        -- A forced refusal leaves the status line alone: that stamp may have gone out
+        -- whole at an earlier display size.
+        if not forced then leftToReload[key] = stamp end
+        return false, "large"
     end
     if not ensureStrip() then return false end
+    if forced and active then stop() end
     layout(geom)
     generation = generation + 1
-    notePass(key, stamp, drawn + 1)
-    active = {
+    if not forced then notePass(key, stamp, drawn + 1) end
+    local tx = {
         key = key, stamp = stamp, envelope = envelope, payload = payload,
         encoding = encoding, geom = geom,
         physicalHeight = tonumber(h), frameCount = frameCount,
         steps = frameCount * CYCLES_PER_PASS, step = 0, frameIndex = 0,
-        messageId = newMessageId(), pass = drawn + 1,
+        messageId = newMessageId(), pass = forced and drawn or drawn + 1,
+        forced = forced, confirmedAtStart = acknowledged,
     }
+    active = tx
     if holding() then
-        hold(active, true)
+        hold(tx, true)
     else
-        draw(active, 0, ui)
+        draw(tx, 0, ui)
     end
-    return true
+    return tx
 end
 
 startNext = function()
@@ -849,4 +870,43 @@ function BBB:ScreenExportStatusText(forStatus)
     end
     if forStatus then return nil end
     return BBB.LocaleLabel("SCREEN_NOTHING", "screen export: on, nothing to send yet")
+end
+
+-- `/bbb screen send`, off the help list: the newest export in the upload store drawn
+-- again as a forced pass, for testing the desktop app's read. Answers the one line the
+-- arm prints; a gate that holds is named the way `/bbb screen` names it.
+function BBB:ScreenExportSendNow()
+    if not exportOpen() or not self:ScreenExportOffered() then
+        return self:ScreenExportStatusText(false)
+    end
+    local exports = globalRead("exports")
+    local newestKey, newestAt
+    if type(exports) == "table" then
+        for key, envelope in pairs(exports) do
+            local at = type(envelope) == "table" and envelope.scannedAt or nil
+            if type(key) == "string" and validStamp(at) and (not newestAt or at > newestAt
+                or (at == newestAt and key < newestKey)) then
+                newestKey, newestAt = key, at
+            end
+        end
+    end
+    if not newestKey then
+        return BBB.LocaleLabel("CMD_SCREEN_SEND_NONE",
+            "No scan to send yet; scan the auction house first.")
+    end
+    -- Contained as the queue's own start is: a raise must not leave `active` standing.
+    local ok, tx, why = pcall(start, { key = newestKey, forced = true })
+    if not ok then
+        pending = {}
+        stop()
+    elseif tx and rawequal(active, tx) then
+        return BBB.FormatLabel("CMD_SCREEN_SEND_DRAWING",
+            "Drawing the last scan along the top edge for the desktop app: %d frames,"
+                .. " about %d seconds.",
+            tx.frameCount, math.ceil(tx.frameCount * CYCLES_PER_PASS * FRAME_HOLD_SECONDS))
+    elseif why == "large" then
+        return BBB.LocaleLabel("SCREEN_LEFT_TO_RELOAD",
+            "screen export: on, but the last scan is too large to draw; /reload sends it")
+    end
+    return self:ScreenExportStatusText(false)
 end

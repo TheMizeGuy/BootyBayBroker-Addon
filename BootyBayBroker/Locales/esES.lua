@@ -2491,6 +2491,10 @@ L["SCREEN_NOT_READ"] = "exportación en pantalla: activada, pero la aplicación 
 L["SCREEN_STANDALONE"] = "exportación en pantalla: sin uso, ya que esta instalación funciona sin la aplicación de escritorio"
 L["SCREEN_NO_SCAN_LANE"] = "exportación en pantalla: sin uso, ya que compartir escaneos de subastas no está disponible en esta versión del juego o región"
 L["SCREEN_LEFT_TO_RELOAD"] = "exportación en pantalla: activada, pero el último escaneo es demasiado grande para dibujarlo; /reload lo envía"
+L["CMD_SCREEN_SEND_NONE"] = "Aún no hay ningún escaneo que enviar; escanea primero la casa de subastas."
+L["CMD_SCREEN_SEND_DRAWING"] = "Dibujando el último escaneo en el borde superior para la aplicación de escritorio: %d fotogramas, unos %d segundos."
+L["CMD_SCREEN_SEND_DONE"] = "Dibujado. Si la aplicación de escritorio lo leyó, /bbb screen lo indicará en menos de un minuto."
+L["CMD_SCREEN_SEND_READ"] = "La aplicación de escritorio leyó el escaneo de la ventana del juego."
 
 L["PEER_STATUS"] = "Compartir escaneos de subasta con tu hermandad y grupo está activado."
 L["PEER_STATUS_OFF"] = "Compartir escaneos de subasta con tu hermandad y grupo está desactivado."

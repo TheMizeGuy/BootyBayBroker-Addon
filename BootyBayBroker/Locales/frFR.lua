@@ -2491,6 +2491,10 @@ L["SCREEN_NOT_READ"] = "export à l'écran : activé, mais l'application de bure
 L["SCREEN_STANDALONE"] = "export à l'écran : inutilisé, car cette installation fonctionne sans l'application de bureau"
 L["SCREEN_NO_SCAN_LANE"] = "export à l'écran : inutilisé, car le partage des scans d'enchères n'est pas disponible pour cette version du jeu ou cette région"
 L["SCREEN_LEFT_TO_RELOAD"] = "export à l'écran : activé, mais le dernier scan est trop volumineux pour être dessiné ; /reload l'envoie"
+L["CMD_SCREEN_SEND_NONE"] = "Aucun scan à envoyer pour l'instant ; scannez d'abord l'hôtel des ventes."
+L["CMD_SCREEN_SEND_DRAWING"] = "Dessin du dernier scan le long du bord supérieur pour l'application de bureau : %d images, environ %d secondes."
+L["CMD_SCREEN_SEND_DONE"] = "Dessiné. Si l'application de bureau l'a lu, /bbb screen l'indiquera d'ici une minute."
+L["CMD_SCREEN_SEND_READ"] = "L'application de bureau a lu le scan dans la fenêtre du jeu."
 
 L["PEER_STATUS"] = "Le partage des scans d'enchères avec votre guilde et votre groupe est activé."
 L["PEER_STATUS_OFF"] = "Le partage des scans d'enchères avec votre guilde et votre groupe est désactivé."
