@@ -1726,12 +1726,6 @@ local postCalls = 0
 -- stamped with (OnAHPostShow): a read stamped before it is an earlier visit's, and the
 -- posting cap is never measured against one (listedQuantity).
 local visitStartedAt = nil
--- The owned reads this lane has been told were stored (OnAHPostOwnedRefreshed), in
--- order: a row's own post holds its cap until a read counted after the post lands
--- (capLeft). `inCall` is true while one of our post calls is out, and a read the client
--- hands over inside that call is not counted: nothing orders it after the listings it
--- would have to name, so the holds wait for the next read instead.
-local ownedReads = { seq = 0, inCall = false }
 -- A post whose window closed while the client's multisell for it was still counting
 -- (settleAttempt's `unfinished`): its own events are followed to the end the client
 -- names (observeTail), and the lane posts nothing meanwhile (multisellListing).
@@ -1741,9 +1735,8 @@ local multisellTail = nil
 -- showing it, reopens it as the attempt (steps.reopenLate), which books it once. Unlike
 -- multisellTail it holds no press back; a new press ends it.
 local errorTail = nil
--- The settled multisold posts with auctions the stored owned read does not show yet,
--- each carrying how many (`unshownCount`) and the read it was measured at
--- (`unshownSeq`). A later post of the same listing counts them as another post's
+-- This visit's posts whose auctions the stored owned read does not all show yet
+-- (steps.shownOf). A later post of the same listing counts them as another post's
 -- (unshownOf), because the read its press measures from cannot.
 local unshownPosts = {}
 -- What each plan task was SEEN to list, at one revision: `uid@revision` ->
@@ -2331,14 +2324,20 @@ local function sweepRunning(self)
     return progress.running == true
 end
 
+-- The cancel lane's shared owned read, as a fresh copy, or nil where there is none.
+function steps.ownedRead(self)
+    if not callable(self.AHOwnedSnapshot) then return nil end
+    local ok, snapshot = pcall(self.AHOwnedSnapshot, self)
+    if not ok or type(snapshot) ~= "table" then return nil end
+    return snapshot
+end
+
 -- This character's own listed quantity of one item, from the cancel lane's shared owned
 -- read (§9.2 step 2). Nil where there is no read of this visit (none yet, or one stamped
 -- before the visit began), and nil is never zero: both callers wait for the read
 -- (awaitOwnedRead).
-local function listedQuantity(self, itemId)
-    if not callable(self.AHOwnedSnapshot) then return nil end
-    local ok, snapshot = pcall(self.AHOwnedSnapshot, self)
-    if not ok or type(snapshot) ~= "table" then return nil end
+local function listedQuantity(snapshot, itemId)
+    if type(snapshot) ~= "table" then return nil end
     if type(visitStartedAt) == "number" and type(snapshot.at) == "number"
         and snapshot.at < visitStartedAt then
         return nil
@@ -2366,17 +2365,17 @@ local function awaitOwnedRead(self, row)
     if callable(self.AHOwnedRead) then pcall(self.AHOwnedRead, self, {}) end
 end
 
--- What the row's own posts hold of its cap that no owned read counts yet: each post
--- whose call went out holds its quantity (notePosted) until a read stored after it
--- settles it, and a post the client refused releases it (settleAttempt). The settled
--- and released holds are dropped as they are found.
+-- What the row's own posts hold of its cap that the stored owned read does not count:
+-- each post whose call went out holds its quantity (notePosted), less the units of its
+-- auctions that read shows (steps.shownOf), since those the read counts itself. A read
+-- that predates the post, or that the reader declared truncated or incomplete, shows
+-- none of it, so it holds in full. A post the client refused releases its hold
+-- (settleAttempt), and a hold the read shows whole is dropped as it is found.
 --
--- Except a post the client is still listing as several auctions: a read stored while
--- its multisell runs shows only the auctions up by then, so no read settles its hold
--- until the post itself has (settleAttempt stamps it again at the read it closed on).
---
--- And a post whose window closed while its multisell was still counting keeps the hold
--- until the client says the multisell ended (observeTail), for the same reason.
+-- Except a post the client is still listing as several auctions, which holds in full
+-- until the post itself has settled, and a post whose window closed while its
+-- multisell was still counting, until the client says the multisell ended
+-- (observeTail): no read taken meanwhile can show what is still to come.
 local function stillListing(hold)
     if multisellTail ~= nil and multisellTail.capHold == hold then return true end
     return attempt ~= nil and not attempt.done and attempt.capHold == hold
@@ -2402,14 +2401,65 @@ function BBB:AHPostListingItem()
     return attempt and attempt.itemId or nil
 end
 
-local function heldByOwnPosts(row)
+-- How many auctions a post stands for: the ones it lists, or what its settle believed
+-- listed or still to list (settleAttempt, endTail), and none of a post that failed.
+function steps.covers(post)
+    if post.outcome == "failed" then return 0 end
+    return tonumber(post.believed) or tonumber(post.listings) or 1
+end
+
+-- Whether an owned row is, by item and quantity, one listing of the post: the test
+-- `createdIsAnother` puts an announced auction to.
+function steps.sameListing(owned, post)
+    return owned.itemId == post.itemId
+        and (tonumber(owned.count) or 0) == (post.listingQty or post.quantity)
+end
+
+-- How many of one post's auctions a stored read shows, or nil where the read cannot say
+-- (none, or one its reader declared truncated or incomplete). By the auction ids the
+-- client announced, where they name every auction the post stands for once the ids the
+-- read names as another listing are left out; otherwise by the post's exact figures over
+-- its baseline (`ownedBefore`, which holds the earlier posts' auctions no read showed).
+function steps.shownOf(post, snapshot)
+    if type(snapshot) ~= "table" or snapshot.truncated or snapshot.incomplete then
+        return nil
+    end
+    local copper = post.listingCopper or post.totalCopper
+    local ids = post.auctionIds
+    local matches, ours, others = 0, 0, 0
+    for _, owned in ipairs(snapshot.rows or {}) do
+        local same = steps.sameListing(owned, post)
+        if same and (tonumber(owned.buyoutCopper) or 0) == copper then matches = matches + 1 end
+        if ids ~= nil and owned.auctionId ~= nil and ids[owned.auctionId] then
+            if same then ours = ours + 1 else others = others + 1 end
+        end
+    end
+    if ids ~= nil and ids.n - others >= steps.covers(post) then return ours end
+    return math.max(0, matches - (tonumber(post.ownedBefore) or 0))
+end
+
+-- The units a hold still holds against this read. A hold with no post behind it (a
+-- second press the lane was no longer watching) holds until the visit ends.
+function steps.heldUnits(hold, snapshot)
+    if hold.released then return 0 end
+    local qty = tonumber(hold.qty) or 0
+    local post = hold.post
+    if post == nil or stillListing(hold) then return qty end
+    local per = tonumber(post.listingQty) or qty
+    if per < 1 then return qty end
+    local shown = math.min(steps.shownOf(post, snapshot) or 0, math.floor(qty / per))
+    return math.max(0, qty - shown * per)
+end
+
+local function heldByOwnPosts(row, snapshot)
     local holds = row.capHolds
     if type(holds) ~= "table" then return 0 end
     local kept, total = {}, 0
     for _, hold in ipairs(holds) do
-        if not hold.released and (hold.seq >= ownedReads.seq or stillListing(hold)) then
+        local held = steps.heldUnits(hold, snapshot)
+        if held > 0 then
             kept[#kept + 1] = hold
-            total = total + hold.qty
+            total = total + held
         end
     end
     row.capHolds = (#kept > 0) and kept or nil
@@ -2422,9 +2472,15 @@ end
 -- posts it is the whole answer again and may raise the figure. Nil where there is no
 -- read of this visit (listedQuantity).
 local function capLeft(self, row, capQty)
-    local listed = listedQuantity(self, row.itemId)
+    local snapshot = steps.ownedRead(self)
+    -- A modern read with a row the client could not give is a slice: what it lists of the
+    -- item is not all of it, so the row waits for the read the asker owes.
+    if type(snapshot) == "table" and snapshot.incomplete and snapshot.generation == "modern" then
+        return nil
+    end
+    local listed = listedQuantity(snapshot, row.itemId)
     if listed == nil then return nil end
-    local remaining = capQty - listed - heldByOwnPosts(row)
+    local remaining = capQty - listed - heldByOwnPosts(row, snapshot)
     if remaining < 0 then remaining = 0 end
     return remaining
 end
@@ -4356,24 +4412,61 @@ local function matchingOwned(self, row)
     return matches, snapshot.at
 end
 
--- How many auctions of ONE listing `(itemId, listingQty, listingCopper)` this lane's
--- settled posts listed that the stored read does not show: the read a press takes its
--- baseline from (`ownedBefore`) may predate an earlier post's last auctions, which must
--- not be counted as the next post's. A read stored after a post settled shows it, so its
--- count goes, except for a multisell the client is still counting (observeTail).
-local function unshownOf(itemId, listingQty, listingCopper)
+-- How many auctions of ONE listing `(itemId, listingQty, listingCopper)` this visit's
+-- posts listed that the stored read does not show: the read a press takes its baseline
+-- from (`ownedBefore`) may predate an earlier post's auctions, which must not be counted
+-- as the next post's. A post leaves the list once a read shows every auction it stands
+-- for (steps.shownOf), and never on a read that does not.
+local function unshownOf(self, itemId, listingQty, listingCopper)
+    local snapshot = steps.ownedRead(self)
     local kept, total = {}, 0
     for _, post in ipairs(unshownPosts) do
-        if post == multisellTail or (tonumber(post.unshownSeq) or -1) >= ownedReads.seq then
+        local covers = steps.covers(post)
+        local unshown = covers - math.min(steps.shownOf(post, snapshot) or 0, covers)
+        if unshown > 0 then
             kept[#kept + 1] = post
             if post.itemId == itemId and post.listingQty == listingQty
                 and post.listingCopper == listingCopper then
-                total = total + (tonumber(post.unshownCount) or 0)
+                total = total + unshown
             end
         end
     end
     unshownPosts = kept
     return total
+end
+
+-- The auction a created event named for a post, at most one per auction the post lists.
+function steps.noteCreatedId(row, auctionID)
+    if type(auctionID) ~= "number" then return end
+    local ids = row.auctionIds
+    if type(ids) ~= "table" then
+        ids = { n = 0 }
+        row.auctionIds = ids
+    end
+    if ids[auctionID] or ids.n >= (tonumber(row.listings) or 1) then return end
+    ids[auctionID] = true
+    ids.n = ids.n + 1
+end
+
+-- A created event counted as the open post's own because the client's owned list could
+-- not yet say what its auction was (createdIsAnother) is taken back once a stored read
+-- names that auction as another item or quantity.
+function steps.dropOtherIds(row, snapshot)
+    local ids = row.auctionIds
+    if type(ids) ~= "table" or ids.n < 1 or type(snapshot) ~= "table" then return end
+    local dropped = 0
+    for _, owned in ipairs(snapshot.rows or {}) do
+        local id = owned.auctionId
+        if id ~= nil and ids[id] and not steps.sameListing(owned, row) then
+            ids[id] = nil
+            ids.n = ids.n - 1
+            dropped = dropped + 1
+        end
+    end
+    if dropped < 1 then return end
+    row.createdEvents = math.max(0, (tonumber(row.createdEvents) or 0) - dropped)
+    row.createdCount = math.max(row.createdEvents, tonumber(row.multisellCount) or 0)
+    if row.createdCount < 1 then row.created = nil end
 end
 
 -- The most owned rows one created event walks. The owned list is the character's own
@@ -4467,9 +4560,8 @@ end
 -- multisell began, or a whole window passed with no word). A failure gives the auctions
 -- it never created back to the task, as the settle gives back an unfinished post's; a
 -- quiet end keeps them counted, as an unknown keeps its count. The task's running total
--- takes the auctions the client counted since the settle, and the cap hold is stamped
--- again at the stored read for what that read does not show, so only a read stored after
--- this end releases it.
+-- takes the auctions the client counted since the settle, and the cap hold stands for
+-- what the post now believes listed, until a read shows those auctions (heldByOwnPosts).
 local function endTail(self, how)
     local row = multisellTail
     if row == nil then return end
@@ -4501,13 +4593,9 @@ local function endTail(self, how)
         tally.qty = (tonumber(tally.qty) or 0) + added
         row.tallied = counted * per
     end
-    local matches = matchingOwned(self, row)
-    local shown = matches ~= nil and math.max(0, matches - (tonumber(row.ownedBefore) or 0)) or 0
-    if shown > believed then shown = believed end
-    row.unshownCount, row.unshownSeq = believed - shown, ownedReads.seq
     local hold = row.capHold
     if hold ~= nil and not hold.released then
-        hold.qty, hold.seq = row.unshownCount * per, ownedReads.seq
+        hold.qty = believed * per
         if hold.qty <= 0 then
             hold.released = true
             row.capHold = nil
@@ -4558,6 +4646,7 @@ local function observeTail(self, event, first, second)
     elseif event == "AUCTION_HOUSE_AUCTION_CREATED" then
         if createdIsAnother(first, row) then return end
         row.createdEvents = (tonumber(row.createdEvents) or 0) + 1
+        steps.noteCreatedId(row, first)
     else
         return
     end
@@ -4652,6 +4741,7 @@ local function observeHandler(self, event, first, second)
         -- A post the client lists as several auctions (a modern item post of twenty
         -- is twenty auctions of one) is settled by its LAST (advanceCreated).
         attempt.createdEvents = (attempt.createdEvents or 0) + 1
+        steps.noteCreatedId(attempt, first)
         return advanceCreated(self, attempt)
     end
     if event == "AUCTION_MULTISELL_START" or event == "AUCTION_MULTISELL_UPDATE"
@@ -4742,6 +4832,7 @@ local function observeOwnedRead(self)
         -- here is somebody else's fact and is never read as our listing.
         return
     end
+    steps.dropOtherIds(attempt, steps.ownedRead(self))
     local matches = matchingOwned(self, attempt)
     local seen = (matches or 0) - (attempt.ownedBefore or 0)
     if matches ~= nil and seen > 0 then
@@ -4758,12 +4849,12 @@ local function observeOwnedRead(self)
 end
 
 --- The cancel lane's owned read was just STORED (`AHCancel.lua`'s completion
---- handler calls this after it keeps a read): it is counted, so it settles the cap
---- holds of the posts made before it (capLeft), the watched post is matched against
---- it, then the rows that were waiting for it to measure their cap are gated again.
+--- handler calls this after it keeps a read): the watched post is matched against it
+--- (the cap holds measure against it on their own, heldByOwnPosts), then the rows that
+--- were waiting for it to measure their cap are gated again.
 function BBB:OnAHPostOwnedRefreshed()
     -- A post closed failed on the red error alone that this read shows was listed after
-    -- all is the attempt again, reopened before the read is counted so the read counts
+    -- all is the attempt again, reopened before the read is matched so the read counts
     -- what the reopening noted.
     local late = errorTail
     if late ~= nil and (attempt == nil or attempt.done) then
@@ -4772,7 +4863,6 @@ function BBB:OnAHPostOwnedRefreshed()
             steps.reopenLate(self, late)
         end
     end
-    if not ownedReads.inCall then ownedReads.seq = ownedReads.seq + 1 end
     observeOwnedRead(self)
     -- A read showing every auction a multisell the window closed on set out to create is
     -- the end of it, as that read would have settled it inside the window.
@@ -4858,15 +4948,12 @@ settleAttempt = function(self)
     -- A post the client lists as several auctions looks again whatever it has seen,
     -- because what it records is how many of them are up.
     local listings = tonumber(row.listings) or 1
-    -- How many of the post's auctions the stored read shows (the cap hold, below).
-    local readSeen = 0
     if not row.awaiting and ((not row.listed and not row.created) or listings > 1) then
         local matches = matchingOwned(self, row)
         local seen = (matches or 0) - (row.ownedBefore or 0)
         if matches ~= nil and seen > 0 then
             row.listed = true
             row.listedCount = math.max(tonumber(row.listedCount) or 0, seen)
-            readSeen = seen
         end
     end
     row.done = true
@@ -4943,7 +5030,7 @@ settleAttempt = function(self)
     if giveBack > 0 then
         local owner = rowsByUid[row.taskUid]
         local hold = row.capHold
-        local standing = hold ~= nil and not hold.released and hold.seq >= ownedReads.seq
+        local standing = hold ~= nil and not hold.released
         local freed = 0
         if hold ~= nil then
             freed = math.min(tonumber(hold.qty) or 0, giveBack)
@@ -4971,36 +5058,22 @@ settleAttempt = function(self)
         row.notedQty = (noted - giveBack > 0) and (noted - giveBack) or nil
     end
 
-    -- A post the client lists as several auctions holds the cap until a read stored
-    -- after it settled counts it: a read stored mid-listing counted only the auctions up
-    -- by then. So the hold is stamped again here, at the stored read, for exactly what
-    -- that read does not show (none: the hold is released), and the cap measured again.
+    -- What the post now stands for (steps.covers): the auctions it believes listed or
+    -- still to list, which a read must show before its hold and its share of a later
+    -- post's baseline (unshownOf) go.
+    if outcome == "failed" or row.awaiting then believed = 0 end
+    if listings > 1 then row.believed = believed end
+
+    -- A post the client lists as several auctions may have listed fewer than it set out
+    -- to, and a read may already show some: its cap is measured again on both.
     local hold = row.capHold
     if listings > 1 and hold ~= nil and not hold.released then
-        local left = (tonumber(hold.qty) or 0) - readSeen * (tonumber(row.listingQty) or 1)
         local owner = rowsByUid[row.taskUid]
-        if left <= 0 then
-            hold.released = true
-            row.capHold = nil
-        else
-            hold.qty = left
-            hold.seq = ownedReads.seq
-        end
         local action = owner ~= nil and owner.action or nil
         if type(action) == "table" and action.postCapQty ~= nil then
             local measured = capLeft(self, owner, action.postCapQty)
             if measured ~= nil then owner.capRemaining = measured end
         end
-    end
-
-    -- And the auctions of it that read does not show are this post's to a later post of
-    -- the same listing (unshownOf), until a read stored after the settle shows them.
-    if outcome == "failed" or row.awaiting then believed = 0 end
-    if listings > 1 then
-        row.believed = believed
-        row.unshownCount = believed - math.min(readSeen, believed)
-        row.unshownSeq = ownedReads.seq
-        if row.unshownCount > 0 then unshownPosts[#unshownPosts + 1] = row end
     end
 
     -- Progress is what the task has listed in all, never this one post: the server keeps
@@ -5159,6 +5232,15 @@ end
 
 -- ── The confirmation ────────────────────────────────────────────────────────
 
+-- A post whose call went out joins this visit's posts a read has yet to show
+-- (unshownOf), once.
+function steps.trackPost(post)
+    for _, held in ipairs(unshownPosts) do
+        if held == post then return end
+    end
+    unshownPosts[#unshownPosts + 1] = post
+end
+
 -- A post call went out for this row: what it listed no longer waits in the bags for
 -- the row, and the bags' own rows are re-derived on the next read — the plan's hold
 -- on its item shrank by exactly what the call listed. The attempt watching the call
@@ -5173,15 +5255,19 @@ local function notePosted(self, row, quantity, pending)
     if type(row.capRemaining) == "number" then
         row.capRemaining = math.max(0, row.capRemaining - quantity)
     end
-    -- And the listing holds the cap down until a read stored after it counts it
-    -- (capLeft): the next press may come before the client's owned-list refresh does.
+    -- And the listing holds the cap down until a read shows it (heldByOwnPosts): the next
+    -- press may come before the client's owned-list refresh does, and a refresh that lands
+    -- may predate the listing. The hold reads its evidence off the post itself.
     local hold = nil
     if quantity > 0 and type(row.action) == "table" and row.action.postCapQty ~= nil then
-        hold = { qty = quantity, seq = ownedReads.seq }
+        hold = { qty = quantity, post = pending }
         row.capHolds = row.capHolds or {}
         row.capHolds[#row.capHolds + 1] = hold
     end
-    if pending ~= nil then pending.notedQty, pending.capHold = quantity, hold end
+    if pending ~= nil then
+        pending.notedQty, pending.capHold = quantity, hold
+        steps.trackPost(pending)
+    end
     syncDirty = true
     if listedInFull(row) then setState(self, row, "done", "task_listed") end
 end
@@ -5196,6 +5282,7 @@ function steps.reopenLate(self, row)
     row.done, row.outcome, row.errorFailed = false, nil, nil
     row.showError, row.errorCode = nil, nil
     attempt = row
+    steps.trackPost(row)
     local owner = rowsByUid[row.taskUid]
     if owner ~= nil and not isLocalUid(owner.taskUid) then
         notePosted(self, owner, row.quantity, row)
@@ -5631,7 +5718,7 @@ function BBB:AHPostConfirm(taskUid, opts)
     })
     -- With the auctions of the lane's earlier posts that read does not show yet.
     if ownedBefore ~= nil then
-        ownedBefore = ownedBefore + unshownOf(row.itemId, listingQty,
+        ownedBefore = ownedBefore + unshownOf(self, row.itemId, listingQty,
             prepared.unitCopper * listingQty)
     end
     local serverNow = callable(self.ServerNow) and self:ServerNow() or nil
@@ -5675,10 +5762,7 @@ function BBB:AHPostConfirm(taskUid, opts)
     local function stillOpen()
         return attempt ~= nil and attempt == pending and not attempt.done
     end
-    -- CommitAction contains the call (pcall), so the flag always comes back down.
-    ownedReads.inCall = true
     local ok, result = self:CommitAction("post", token)
-    ownedReads.inCall = false
     if not ok then
         local reason = type(result) == "string" and result or "client_refused"
         if stillOpen() then
@@ -5845,9 +5929,7 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
         return false, stop
     end
 
-    ownedReads.inCall = true
     local ok = pcall(fn, unpack(tuple, 1, tuple.n))
-    ownedReads.inCall = false
     if not ok then
         if pending ~= nil and attempt == pending and not attempt.done then
             attempt.refusal = true
@@ -5884,7 +5966,12 @@ end
 --- The visit's start. A queue is session-scoped and rebuilt on every dock open:
 --- a stale queue is exactly the wrong thing to keep.
 function BBB:OnAHPostShow()
+    -- The rows go, and their cap holds with them: a listing that sold or ended before
+    -- any read showed it holds no cap past the visit it was posted in. So do the
+    -- earlier posts a press's baseline counts (unshownOf), but a multisell the client
+    -- is still counting.
     queue, rowsByUid, reservations = {}, {}, {}
+    unshownPosts = multisellTail ~= nil and { multisellTail } or {}
     buildRun, focusedUid = nil, nil
     commodityVerdicts = {}
     -- An owned read stamped before this moment is the last visit's, and the cap waits
@@ -5926,7 +6013,7 @@ function BBB:AHPostVisitClosed()
         row.throttled = nil
         if isLocalUid(row.taskUid) then
             row.snap, row.pricing, row.diff, row.armSpent = nil, nil, nil, nil
-            row.refKey, row.suggest = nil, nil
+            row.refKey, row.suggest, row.capHolds = nil, nil, nil
             if row.state ~= "blocked" then setState(self, row, "deferred", "not_priced") end
             row.live = nil
             kept[#kept + 1] = row

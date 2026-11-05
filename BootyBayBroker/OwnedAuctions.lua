@@ -1,23 +1,49 @@
 -- OwnedAuctions.lua — captures the character's own auction listings into
 -- entry.auctions, replaced wholesale each capture. Two paths, one predicate
 -- (useLegacyOwnedApi) choosing both the query and its completion event:
---   modern: C_AuctionHouse.QueryOwnedAuctions -> OWNED_AUCTIONS_UPDATED -> GetOwnedAuctions
+--   modern: C_AuctionHouse.QueryOwnedAuctions -> OWNED_AUCTIONS_UPDATED -> the owned getters
 --   legacy: GetOwnerAuctionItems -> AUCTION_OWNED_LIST_UPDATE -> GetAuctionItemInfo("owner")
 -- A row is {itemId, quantity, buyoutCopper, bidCopper, timeLeftBand 1..4, status 0|1}.
 -- `at`, `listingsTotal` and `truncated` cross the wire (protocol.rs AuctionCapture), whose
 -- schema is strict: an undeclared field rejects the whole chunk.
+--
+-- The modern arm's asking is consent-free (InitOwnedAuctionAsker, every install) and
+-- separate from the store (InitOwnedAuctions, the characters grant): the Dashboard and the
+-- cancel lane read the same answers on an install that stores nothing.
 
 local _, BBB = ...
 
 BBB.OWNED_AUCTIONS_MAX = BBB.OWNED_AUCTIONS_MAX or 500
 
--- Seconds a completed owner-list capture suppresses further re-reads (see coalesce).
+-- Seconds a completed owner-list capture suppresses further re-reads (see coalesce), and
+-- the least spacing between two immediate asks.
 BBB.OWNED_AUCTIONS_DEBOUNCE = BBB.OWNED_AUCTIONS_DEBOUNCE or 2
 
 -- How many "results still assembling" reads one visit may refuse before reading anyway,
 -- on either arm (the modern readiness predicate, the legacy hasAllInfo): a "not yet" that
 -- never ends would otherwise silence the lane. Not a paging budget.
 BBB.OWNED_AUCTIONS_PENDING_SKIP_MAX = BBB.OWNED_AUCTIONS_PENDING_SKIP_MAX or 3
+
+-- The asker's bounds. A parked ask re-reads the gate every GATE_RECHECK seconds because the
+-- ready event may never fire; after GATE_RECHECK_MAX reads the timer stops and the park
+-- waits on the ready event alone (never sent blind). A query unanswered after
+-- QUERY_DEADLINE seconds is lost and re-sent at most RESEND_MAX times. SETTLE_SECONDS after
+-- the last change of a burst one more ask goes out; CONFIRM_MAX more follow while a read
+-- contradicts what the client's own events said, then one every TAIL_SECONDS, TAIL_MAX
+-- times, while an auction the client announced as created is still missing. At most
+-- WINDOW_CALLS asks per WINDOW seconds; an ask over it is deferred, never dropped.
+-- EXPECT_MAX bounds the auction ids remembered per visit.
+BBB.OWNED_AUCTIONS_GATE_RECHECK = BBB.OWNED_AUCTIONS_GATE_RECHECK or 1
+BBB.OWNED_AUCTIONS_GATE_RECHECK_MAX = BBB.OWNED_AUCTIONS_GATE_RECHECK_MAX or 30
+BBB.OWNED_AUCTIONS_QUERY_DEADLINE = BBB.OWNED_AUCTIONS_QUERY_DEADLINE or 8
+BBB.OWNED_AUCTIONS_RESEND_MAX = BBB.OWNED_AUCTIONS_RESEND_MAX or 1
+BBB.OWNED_AUCTIONS_SETTLE_SECONDS = BBB.OWNED_AUCTIONS_SETTLE_SECONDS or 3
+BBB.OWNED_AUCTIONS_CONFIRM_MAX = BBB.OWNED_AUCTIONS_CONFIRM_MAX or 2
+BBB.OWNED_AUCTIONS_WINDOW = BBB.OWNED_AUCTIONS_WINDOW or 60
+BBB.OWNED_AUCTIONS_WINDOW_CALLS = BBB.OWNED_AUCTIONS_WINDOW_CALLS or 20
+BBB.OWNED_AUCTIONS_EXPECT_MAX = BBB.OWNED_AUCTIONS_EXPECT_MAX or 64
+BBB.OWNED_AUCTIONS_TAIL_SECONDS = BBB.OWNED_AUCTIONS_TAIL_SECONDS or 30
+BBB.OWNED_AUCTIONS_TAIL_MAX = BBB.OWNED_AUCTIONS_TAIL_MAX or 10
 
 local function clampBand(v)
     v = tonumber(v) or 1
@@ -152,8 +178,8 @@ local function useLegacyOwnedApi()
 end
 
 -- Blizzard's own auction frame per generation: the owner-list getters answer only while
--- it is up, so the frame is the readability signal (this file hears AUCTION_HOUSE_CLOSED
--- only where no scanner ships; see InitOwnedAuctions).
+-- it is up, so the frame is the readability signal (the asker's frame hears
+-- AUCTION_HOUSE_CLOSED on the modern arm; the fan-out only where no scanner ships).
 local AUCTION_FRAMES = { "AuctionHouseFrame", "AuctionFrame" }
 
 -- true = open, false = closed, nil = no recognised frame ("cannot tell", never "closed").
@@ -168,24 +194,92 @@ local function auctionHouseVisible()
     return nil
 end
 
+-- The table getter's rows, from index 0 when the client keys them from 0, at most `walkMax`;
+-- nil when it gives no table. rawget: the rows are the client's plain table.
+local function ownedTableRows(walkMax)
+    local getter = auctionHouseMember("GetOwnedAuctions")
+    if getter == nil then return nil end
+    local ok, answer = pcall(getter)
+    if not ok or type(answer) ~= "table" then return nil end
+    local rows, whole = {}, true
+    local index = rawget(answer, 0) ~= nil and 0 or 1
+    while true do
+        local row = rawget(answer, index)
+        if row == nil then break end
+        if #rows >= walkMax then
+            whole = false
+            break
+        end
+        if type(row) == "table" then rows[#rows + 1] = row else whole = false end
+        index = index + 1
+    end
+    return rows, whole
+end
+
+-- The player's own modern listings as the client holds them: `list, total, complete`, or nil
+-- when the client gave no answer. Blizzard's own Auctions tab reads the indexed pair
+-- (GetNumOwnedAuctions, GetOwnedAuctionInfo), so that is read first; a row missing inside
+-- the count makes the list a slice. The table getter answers when the pair is absent, and
+-- when the pair decoded nothing beside a table that holds rows. Shared by every modern
+-- owned-list reader; the raw rows keep every OwnedAuctionInfo field.
+function BBB.ReadModernOwnedList(cap)
+    local bound = tonumber(cap)
+    if bound == nil or bound ~= bound or bound < 1 or bound >= math.huge then bound = 500 end
+    local walkMax = math.floor(bound) * 4
+    local countOf = auctionHouseMember("GetNumOwnedAuctions")
+    local infoAt = auctionHouseMember("GetOwnedAuctionInfo")
+    if countOf == nil or infoAt == nil then
+        local rows, whole = ownedTableRows(walkMax)
+        if rows == nil then return nil end
+        return rows, #rows, whole
+    end
+    local okCount, rawCount = pcall(countOf)
+    local total = okCount and ownedCount(rawCount) or nil
+    if total == nil then return nil end
+    local function walk(first)
+        local rows, whole = {}, total <= walkMax
+        for index = first, first + math.min(total, walkMax) - 1 do
+            local ok, row = pcall(infoAt, index)
+            if ok and type(row) == "table" then rows[#rows + 1] = row else whole = false end
+        end
+        return rows, whole
+    end
+    local list, complete = walk(1)
+    if total > 0 and #list == 0 then
+        -- A client indexing from 0, as GetReplicateItemInfo does, answers nothing at 1.
+        local ok, row = pcall(infoAt, 0)
+        if ok and type(row) == "table" and row.auctionID ~= nil then
+            list, complete = walk(0)
+        end
+    end
+    if #list == 0 then
+        local rows, whole = ownedTableRows(walkMax)
+        if rows ~= nil and #rows > 0 then
+            local held = math.max(total, #rows)
+            return rows, held, whole and #rows >= held
+        end
+    end
+    return list, total, complete
+end
+
 -- ── Burst coalescing ────────────────────────────────────────────────────────
 -- The owner-list events re-fire on every post, cancel, buyout and expiry, each a full
 -- N-row re-read. The list is readable only while the frame is open, so the capture runs
--- on the leading edge and suppresses the rest of the burst; one trailing re-read catches
--- dropped events. An empty read against a shut frame is refused on both edges.
+-- on the leading edge and suppresses the rest of the burst; a read dropped into the
+-- window owes one trailing re-read. Only the readers come here: a post or a cancel asks
+-- the client instead (the asker below), so a re-read never stands in for a query.
+-- An empty read against a shut frame is refused on both edges.
 local suppressing = false
 local droppedDuringWindow = false
--- The readers walk and store; requeryOwnedAuctions only asks the server. Within a window,
--- `windowCaptured` says a reader has run and `pendingRead` holds the strongest dropped one.
-local windowCaptured = false
-local pendingRead = nil
 -- Bumped on every reset and captured by each trailing timer: C_Timer.After cannot be
 -- cancelled, so a stale timer must not touch the next visit's window.
 local coalesceGeneration = 0
--- Readiness refusals this visit (the modern arm's gate).
+-- Readiness refusals (the modern arm's gate), reset by a send and by a complete store.
 local pendingSkips = 0
 -- The legacy arm's twin (hasAllInfo refusals), on its own counter.
 local incompleteSkips = 0
+-- The legacy arm's own re-read after a refusal is armed (one at a time).
+local legacyRereadArmed = false
 -- One fault report per session: a client that throws on a row throws on every re-read.
 local readFaultReported = false
 
@@ -193,49 +287,38 @@ local readFaultReported = false
 local function resetCoalescer()
     suppressing = false
     droppedDuringWindow = false
-    windowCaptured = false
-    pendingRead = nil
     pendingSkips = 0
     incompleteSkips = 0
+    legacyRereadArmed = false
     coalesceGeneration = coalesceGeneration + 1
+end
+
+-- `self`, not the BBB upvalue (they coincide only because Core registers BBB as the
+-- AceAddon object), and a next action for the player.
+local function reportOwnerFault(self, err)
+    if readFaultReported or type(self.Print) ~= "function" then return end
+    readFaultReported = true
+    self:Print(BBB.FormatLabel("CMD_FAULT_OWNER_READ",
+        "Owner list read failed (reported once): %s", tostring(err))
+        .. BBB.LocaleLabel("CMD_FAULT_REPORT",
+            " — please report it at bootybaybroker.com."))
 end
 
 -- Run a read without letting a throw escape or latch the window: one throwing row must not
 -- cost the rest of the visit.
 local function protectedRead(self, read, trailing)
     local ok, err = pcall(read, self, trailing)
-    if not ok and not readFaultReported then
-        readFaultReported = true
-        -- `self`, not the BBB upvalue (they coincide only because Core registers BBB as
-        -- the AceAddon object), and a next action for the player.
-        self:Print(BBB.FormatLabel("CMD_FAULT_OWNER_READ",
-            "Owner list read failed (reported once): %s", tostring(err))
-            .. BBB.LocaleLabel("CMD_FAULT_REPORT",
-                " — please report it at bootybaybroker.com."))
-    end
+    if not ok then reportOwnerFault(self, err) end
     return ok
 end
 
--- `capturing` says whether `read` is one of the two readers rather than the re-query.
-local function coalesce(self, read, capturing)
+local function coalesce(self, read)
     if suppressing then
-        -- A window the re-query opened has read nothing, so the first reader inside it
-        -- becomes the leading edge; deferring it would lose the capture if the frame
-        -- closed within the window.
-        if capturing and not windowCaptured then
-            windowCaptured = true
-            protectedRead(self, read, false)
-            return
-        end
         droppedDuringWindow = true
-        -- A read supersedes a queued re-query.
-        if capturing then pendingRead = read end
         return
     end
     suppressing = true
     droppedDuringWindow = false
-    windowCaptured = capturing and true or false
-    pendingRead = nil
     local generation = coalesceGeneration
     protectedRead(self, read, false)
     -- The shipped window when unreadable, never 0 (which removes the debounce); an
@@ -251,20 +334,608 @@ local function coalesce(self, read, capturing)
         suppressing = false
         if droppedDuringWindow then
             droppedDuringWindow = false
-            local trailingRead = pendingRead or read
-            pendingRead = nil
-            protectedRead(self, trailingRead, true)
+            protectedRead(self, read, true)
         end
     end)
     -- No timer armed, no window: an unarmed timer would leave `suppressing` latched.
     if not scheduled then suppressing = false end
 end
 
+-- ── The owned-list asker (modern house) ─────────────────────────────────────
+-- One sender for C_AuctionHouse.QueryOwnedAuctions. Blizzard's own sell frame sends
+-- nothing while IsThrottledMessageSystemReady() is false, and a message sent then can be
+-- queued or dropped, so an ask waits for the gate; a query that is never answered is
+-- asked again; and an answer that contradicts the client's own post and cancel events is
+-- read again a bounded number of times. Every timer carries the visit's generation.
+-- Session memory only: nothing here reaches entry.auctions.
+local asker = {
+    arm = nil, frame = nil, houseOpen = false, gen = 0,
+    parked = false, parkedReason = nil, rechecks = 0, recheckArmed = false,
+    sentAt = nil, answered = true, resends = 0, sendSerial = 0, deadlineArmed = false,
+    lastAskAt = nil, settleToken = 0, settleArmed = false,
+    spend = {}, windowArmed = false, deferredReason = nil,
+    created = {}, createdOrder = {}, cancelled = {}, cancelledOrder = {},
+    confirms = 0, confirmArmed = false, tails = 0, tailArmed = false, lateArmed = false,
+    lastStoredRows = 0, removalSeen = false, emptyHeld = false, emptyHeldSerial = 0,
+    -- Created ids a close interrupted, with the frame clock of that close.
+    carried = nil,
+    lastReason = nil, heard = false,
+}
+
+-- `carried` is left alone: the close sets it and the next show consumes it.
+local function resetAsker(open)
+    asker.houseOpen = open and true or false
+    asker.gen = asker.gen + 1
+    asker.parked, asker.parkedReason, asker.rechecks, asker.recheckArmed = false, nil, 0, false
+    asker.sentAt, asker.answered, asker.resends, asker.deadlineArmed = nil, true, 0, false
+    asker.lastAskAt, asker.settleArmed = nil, false
+    asker.settleToken = asker.settleToken + 1
+    asker.spend, asker.windowArmed, asker.deferredReason = {}, false, nil
+    asker.created, asker.createdOrder = {}, {}
+    asker.cancelled, asker.cancelledOrder = {}, {}
+    asker.confirms, asker.confirmArmed, asker.tails = 0, false, 0
+    asker.tailArmed, asker.lateArmed = false, false
+    asker.lastStoredRows, asker.removalSeen, asker.emptyHeld = 0, false, false
+    asker.emptyHeldSerial = 0
+    asker.lastReason, asker.heard = nil, false
+end
+
+-- The frame clock, or nil where the client publishes none.
+local function frameNow()
+    local get = _G.GetTime
+    if type(get) ~= "function" then return nil end
+    local ok, value = pcall(get)
+    value = ok and tonumber(value) or nil
+    if value == nil or value ~= value or value == math.huge or value == -math.huge then
+        return nil
+    end
+    return value
+end
+
+-- Only a positive `false` is shut: an absent or raising gate reads open, as in
+-- ReplicateScan.lua and AHCoordinator.lua.
+local function gateShut()
+    local ready = auctionHouseMember("IsThrottledMessageSystemReady")
+    if ready == nil then return false end
+    local ok, open = pcall(ready)
+    return ok and open == false
+end
+
+-- A query of ours on the wire: its deadline timer decides while it is armed, the clock
+-- otherwise, and nothing is held where neither exists.
+local function queryOutstanding(now)
+    if asker.sentAt == nil or asker.answered then return false end
+    if asker.deadlineArmed then return true end
+    return now ~= nil
+        and now - asker.sentAt < BBB.StoredBound(BBB.OWNED_AUCTIONS_QUERY_DEADLINE, 8)
+end
+
+-- Seconds until the rolling window admits another ask, or nil when it admits one now.
+local function windowWait(now)
+    if now == nil then return nil end
+    local span = BBB.StoredBound(BBB.OWNED_AUCTIONS_WINDOW, 60)
+    local calls = BBB.StoredBound(BBB.OWNED_AUCTIONS_WINDOW_CALLS, 20)
+    if span <= 0 or calls <= 0 then return nil end
+    local kept = {}
+    for _, at in ipairs(asker.spend) do
+        if now - at < span then kept[#kept + 1] = at end
+    end
+    asker.spend = kept
+    if #kept < calls then return nil end
+    return math.max(0, kept[1] + span - now)
+end
+
+local ask
+
+-- A re-send keeps its name through a park or a deferral, so it never earns another.
+local function heldReason(current, reason)
+    if current == nil or reason == "resend" then return reason end
+    return current
+end
+
+-- The fallback re-read of a shut gate. Its count is spent only while parked; past
+-- GATE_RECHECK_MAX the timer stops and the park waits on the ready edge alone, never sent
+-- blind (a lane that sends on every edge can hold the gate for a long time).
+local function armRecheck(self)
+    if asker.recheckArmed then return end
+    local gen = asker.gen
+    asker.recheckArmed = true
+    local armed = BBB.ClientAfter(BBB.StoredBound(BBB.OWNED_AUCTIONS_GATE_RECHECK, 1), function()
+        if gen ~= asker.gen then return end
+        asker.recheckArmed = false
+        if not asker.houseOpen or not asker.parked then return end
+        asker.rechecks = asker.rechecks + 1
+        if not gateShut() then
+            ask(self, asker.parkedReason or "recheck", false)
+            return
+        end
+        if asker.rechecks >= BBB.StoredBudget(BBB.OWNED_AUCTIONS_GATE_RECHECK_MAX) then
+            return
+        end
+        armRecheck(self)
+    end)
+    -- Without a timer the park stands on the ready event alone.
+    if not armed then asker.recheckArmed = false end
+end
+
+-- One late ask, once per visit, when every re-send is spent and the visit has heard no
+-- answer at all: half the rolling window later, so whatever held the gate has had time.
+local function armLateAsk(self)
+    if asker.lateArmed or not asker.houseOpen then return end
+    asker.lateArmed = true
+    local gen = asker.gen
+    local armed = BBB.ClientAfter(BBB.StoredBound(BBB.OWNED_AUCTIONS_WINDOW, 60) / 2, function()
+        if gen ~= asker.gen or asker.heard then return end
+        ask(self, "late", false)
+    end)
+    if not armed then asker.lateArmed = false end
+end
+
+local function deferAsk(self, reason, wait)
+    asker.deferredReason = heldReason(asker.deferredReason, reason)
+    if asker.windowArmed then return end
+    local gen = asker.gen
+    asker.windowArmed = true
+    local function release()
+        if gen ~= asker.gen then return end
+        asker.windowArmed = false
+        local why = asker.deferredReason or "window"
+        asker.deferredReason = nil
+        -- The timer stands for the window having passed: a clock that did not move must
+        -- not re-defer forever.
+        ask(self, why, true)
+    end
+    if not BBB.ClientAfter(wait, release) then release() end
+end
+
+local function sendQuery(self, query, now, reason)
+    asker.parked, asker.parkedReason, asker.rechecks = false, nil, 0
+    if now ~= nil then asker.spend[#asker.spend + 1] = now end
+    asker.lastAskAt = now
+    pendingSkips = 0
+    -- A re-send and the visit's late ask spend the budget; any other ask starts it afresh.
+    if reason ~= "resend" and reason ~= "late" then asker.resends = 0 end
+    -- Outstanding from before the call: the client can announce a drop inside it.
+    asker.sendSerial = asker.sendSerial + 1
+    asker.sentAt = now or 0
+    asker.answered = false
+    asker.deadlineArmed = false
+    local serial, gen = asker.sendSerial, asker.gen
+    local ok, err = pcall(query, {})
+    if not ok then
+        asker.sentAt, asker.answered = nil, true
+        reportOwnerFault(self, err)
+        return "unsupported"
+    end
+    -- A drop announced inside the call already parked the re-send and cleared sentAt.
+    if asker.sentAt == nil or asker.answered or serial ~= asker.sendSerial then
+        return "sent"
+    end
+    asker.deadlineArmed = true
+    local armed = BBB.ClientAfter(BBB.StoredBound(BBB.OWNED_AUCTIONS_QUERY_DEADLINE, 8), function()
+        if gen ~= asker.gen or serial ~= asker.sendSerial then return end
+        asker.deadlineArmed = false
+        if asker.answered or asker.sentAt == nil then return end
+        asker.sentAt = nil
+        if asker.resends < BBB.StoredBudget(BBB.OWNED_AUCTIONS_RESEND_MAX) then
+            asker.resends = asker.resends + 1
+            ask(self, "resend", false)
+        elseif not asker.heard then
+            armLateAsk(self)
+        end
+    end)
+    if not armed and serial == asker.sendSerial then asker.deadlineArmed = false end
+    return "sent"
+end
+
+ask = function(self, reason, pastWindow)
+    local query = auctionHouseMember("QueryOwnedAuctions")
+    if query == nil then return "unsupported" end
+    if not asker.houseOpen then return "closed" end
+    asker.lastReason = reason
+    local now = frameNow()
+    if queryOutstanding(now) then return "outstanding" end
+    if not pastWindow then
+        local wait = windowWait(now)
+        if wait ~= nil then
+            deferAsk(self, reason, wait)
+            return "deferred"
+        end
+    end
+    if gateShut() then
+        asker.parked = true
+        asker.parkedReason = heldReason(asker.parkedReason, reason)
+        armRecheck(self)
+        return "parked"
+    end
+    return sendQuery(self, query, now, reason)
+end
+
+--- Ask the client for the owned list (modern house), consent-free: "sent", "parked" (the
+--- gate is shut; it goes out when it opens), "outstanding" (one of ours is unanswered),
+--- "deferred" (over the rolling window; it goes out when the window admits it), "closed"
+--- (no visit) or "unsupported" (no query, or it raised).
+function BBB:OwnedAuctionsAsk(reason)
+    return ask(self, reason, false)
+end
+
+-- A parked ask goes out on the next frame once the gate reads open, so every lane woken by
+-- the same edge re-reads the gate rather than all sending inside it.
+local function resumeParked(self)
+    if not asker.parked or not asker.houseOpen or gateShut() then return end
+    local gen = asker.gen
+    local function go()
+        if gen ~= asker.gen or not asker.parked then return end
+        ask(self, asker.parkedReason or "ready", false)
+    end
+    if not BBB.ClientAfter(0, go) then go() end
+end
+
+-- AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED names no message, so it re-asks only while a
+-- query of ours is unanswered and still has a re-send to spend.
+local function onThrottleDropped(self)
+    if not queryOutstanding(frameNow()) then return end
+    if asker.resends >= BBB.StoredBudget(BBB.OWNED_AUCTIONS_RESEND_MAX) then return end
+    asker.resends = asker.resends + 1
+    asker.sentAt = nil
+    asker.parked = true
+    asker.parkedReason = "resend"
+    armRecheck(self)
+end
+
+-- One more ask SETTLE_SECONDS after the last change of a burst; the last event wins. A query
+-- still outstanding then buys one wait of DEBOUNCE, so the settle's answer is a fresh one.
+local function armSettle(self)
+    asker.settleToken = asker.settleToken + 1
+    local token, gen = asker.settleToken, asker.gen
+    local waited = false
+    local function fire()
+        if token ~= asker.settleToken or gen ~= asker.gen then return end
+        if not waited and queryOutstanding(frameNow()) then
+            waited = true
+            if BBB.ClientAfter(BBB.StoredBound(BBB.OWNED_AUCTIONS_DEBOUNCE, 2), fire) then
+                return
+            end
+        end
+        asker.settleArmed = false
+        ask(self, "settle", false)
+    end
+    asker.settleArmed = true
+    if not BBB.ClientAfter(BBB.StoredBound(BBB.OWNED_AUCTIONS_SETTLE_SECONDS, 3), fire) then
+        asker.settleArmed = false
+        ask(self, "settle", false)
+    end
+end
+
+-- One follow-up ask at SETTLE * 2^confirms while confirms < CONFIRM_MAX; false once spent.
+local function armConfirm(self)
+    if asker.confirmArmed then return true end
+    if asker.confirms >= BBB.StoredBudget(BBB.OWNED_AUCTIONS_CONFIRM_MAX) then return false end
+    local delay = BBB.StoredBound(BBB.OWNED_AUCTIONS_SETTLE_SECONDS, 3) * 2 ^ asker.confirms
+    asker.confirms = asker.confirms + 1
+    local gen = asker.gen
+    asker.confirmArmed = true
+    local function fire()
+        if gen ~= asker.gen then return end
+        asker.confirmArmed = false
+        ask(self, "confirm", false)
+    end
+    if not BBB.ClientAfter(delay, fire) then fire() end
+    return true
+end
+
+-- The auction ids the client's own events named, a bounded insertion-ordered set each.
+local function forgetId(set, order, id)
+    if not set[id] then return end
+    set[id] = nil
+    for index = #order, 1, -1 do
+        if order[index] == id then table.remove(order, index) end
+    end
+end
+
+local function rememberId(set, order, id)
+    if set[id] then return end
+    set[id] = true
+    order[#order + 1] = id
+    local bound = BBB.StoredBound(BBB.OWNED_AUCTIONS_EXPECT_MAX, 64)
+    while #order > bound and #order > 0 do
+        set[table.remove(order, 1)] = nil
+    end
+end
+
+local function copyList(list)
+    local out = {}
+    for index, value in ipairs(list) do out[index] = value end
+    return out
+end
+
+local function clearExpectations()
+    asker.created, asker.createdOrder = {}, {}
+    asker.cancelled, asker.cancelledOrder = {}, {}
+end
+
+-- The slow ask while a created id stays unmet after the confirms: one at a time, every
+-- TAIL_SECONDS, at most TAIL_MAX per expectation, until the listing shows or the visit
+-- ends. Never sent synchronously when no timer can be armed, or a drain would loop.
+local function armTail(self)
+    if asker.tailArmed or not asker.houseOpen then return end
+    if asker.tails >= BBB.StoredBudget(BBB.OWNED_AUCTIONS_TAIL_MAX) then return end
+    asker.tails = asker.tails + 1
+    asker.tailArmed = true
+    local gen = asker.gen
+    local armed = BBB.ClientAfter(BBB.StoredBound(BBB.OWNED_AUCTIONS_TAIL_SECONDS, 30), function()
+        if gen ~= asker.gen then return end
+        asker.tailArmed = false
+        if next(asker.created) == nil then return end
+        ask(self, "tail", false)
+    end)
+    if not armed then asker.tailArmed = false end
+end
+
+-- An auction id from an event payload, or nil.
+local function auctionIdOf(value)
+    local id = tonumber(value)
+    if id == nil or id ~= id or id <= 0 or id >= math.huge or id ~= math.floor(id) then
+        return nil
+    end
+    return id
+end
+
+local REMOVAL_EVENTS = { AUCTION_CANCELED = true, AUCTION_HOUSE_AUCTIONS_EXPIRED = true }
+
+-- A complete, ready read against what the visit's events said: a created id the raw rows
+-- lack, a cancelled or expired id they still hold, or an empty list right after a stored
+-- read with rows and no removal since. True means "read it as a slice and ask again";
+-- once the confirms are spent a cancelled id and an empty list are believed, while a
+-- created id still missing keeps the read a slice (below).
+local function contradicted(self, list)
+    if not asker.houseOpen then return false end
+    local ids, named = {}, false
+    for _, row in ipairs(list) do
+        local id = auctionIdOf(row.auctionID)
+        if id then
+            ids[id] = true
+            named = true
+        end
+    end
+    if named or #list == 0 then
+        for _, id in ipairs(copyList(asker.createdOrder)) do
+            if ids[id] then forgetId(asker.created, asker.createdOrder, id) end
+        end
+        for _, id in ipairs(copyList(asker.cancelledOrder)) do
+            if not ids[id] then forgetId(asker.cancelled, asker.cancelledOrder, id) end
+        end
+    else
+        -- Rows that name no auction cannot confirm or refute an id.
+        clearExpectations()
+    end
+    local unmet = next(asker.created) ~= nil or next(asker.cancelled) ~= nil
+    -- A held empty stays held until a send made after the hold has been answered: the
+    -- coalescer's trailing re-read of the same unrefreshed list is not that answer.
+    if asker.emptyHeld and asker.sendSerial == asker.emptyHeldSerial and #list == 0
+        and not asker.removalSeen then
+        return true
+    end
+    local emptyAfterRows = #list == 0 and asker.lastStoredRows > 0
+        and not asker.removalSeen and not asker.emptyHeld
+    if not unmet and not emptyAfterRows then
+        asker.confirms, asker.tails = 0, 0
+        return false
+    end
+    if armConfirm(self) then
+        if emptyAfterRows then
+            asker.emptyHeld = true
+            asker.emptyHeldSerial = asker.sendSerial
+        end
+        return true
+    end
+    -- The confirms are spent. A cancelled id and an empty list are believed now; an id the
+    -- client announced as created never leaves a complete answer without its own removal
+    -- event, so while one is still missing the read stays a slice (the store keeps the
+    -- prior ledger and marks a fuller one partial) and the slow tail asks on.
+    asker.cancelled, asker.cancelledOrder = {}, {}
+    if next(asker.created) ~= nil then
+        armTail(self)
+        return true
+    end
+    asker.confirms = 0
+    return false
+end
+
+local CHANGE_EVENTS = {
+    "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_CANCELED",
+    "AUCTION_HOUSE_AUCTIONS_EXPIRED", "AUCTION_HOUSE_NEW_BID_RECEIVED",
+}
+
+-- Heard on the asker's own frame: AceEvent binds one handler per event, and several of
+-- these are already held by other modules' frames.
+local ASKER_FRAME_EVENTS = {
+    -- Heard here too: without the characters grant nothing registers it on AceEvent.
+    "OWNED_AUCTIONS_UPDATED",
+    -- A sale while the house is open arrives only as this notification; the sold row
+    -- stays listed until its money is mailed, so the list is asked for again.
+    "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION",
+    "AUCTION_HOUSE_THROTTLED_SYSTEM_READY",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
+    "AUCTION_HOUSE_CLOSED",
+    "AUCTION_MULTISELL_START", "AUCTION_MULTISELL_UPDATE", "AUCTION_MULTISELL_FAILURE",
+}
+
+local MULTISELL_EVENTS = {
+    AUCTION_MULTISELL_START = true, AUCTION_MULTISELL_UPDATE = true,
+    AUCTION_MULTISELL_FAILURE = true,
+}
+
+-- Any answer ends "outstanding", whoever asked and whether or not anything stores it, and
+-- a re-send parked for a drop somebody else's message suffered is no longer owed.
+local function noteAnswered()
+    asker.answered = true
+    asker.resends = 0
+    if asker.parked and asker.parkedReason == "resend" then
+        asker.parked, asker.parkedReason = false, nil
+    end
+    if asker.houseOpen then asker.heard = true end
+end
+
+-- The sold notification, by the client's own enum name, never by its number.
+local function soldNotification(kind)
+    local enum = _G.Enum
+    local names = type(enum) == "table" and enum.AuctionHouseNotification or nil
+    if type(names) ~= "table" or names.AuctionSold == nil then return false end
+    return kind == names.AuctionSold
+end
+
+-- Reads an answer the store will not (no characters grant), so the visit's expectations
+-- and their bounded confirms are kept on every install. Assigned below readModern.
+local checkUnstoredAnswer
+
+-- The visit ends: the created ids it still owed are carried to a show that follows within
+-- SETTLE_SECONDS * 4, so a close and reopen inside the server's listing lag keeps them.
+local function closeVisit()
+    -- Both the fan-out and the asker's frame can hear one close; the second changes nothing.
+    if not asker.houseOpen then return end
+    local owed = copyList(asker.createdOrder)
+    resetCoalescer()
+    resetAsker(false)
+    if #owed > 0 then
+        asker.carried = { at = frameNow(), ids = owed }
+    else
+        asker.carried = nil
+    end
+end
+
+local function onAskerEvent(self, event, first, _, third)
+    if event == "OWNED_AUCTIONS_UPDATED" then
+        noteAnswered()
+        if self._ownedApi ~= "modern" and checkUnstoredAnswer then
+            checkUnstoredAnswer(self)
+        end
+    elseif event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION" then
+        if asker.houseOpen and soldNotification(first) then
+            -- The sold row stays listed, so its id is met, not removed.
+            local id = auctionIdOf(third)
+            if id then forgetId(asker.created, asker.createdOrder, id) end
+            self:OnOwnedAuctionChanged(event, nil)
+        end
+    elseif event == "AUCTION_HOUSE_CLOSED" then
+        -- Every flavor: where Scanner.lua ships it holds the AceEvent close.
+        closeVisit()
+    elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+        onThrottleDropped(self)
+    elseif MULTISELL_EVENTS[event] then
+        if asker.houseOpen then armSettle(self) end
+    else
+        resumeParked(self)
+    end
+end
+
+local function ensureAskerFrame(self)
+    if asker.frame ~= nil then return end
+    local create = _G.CreateFrame
+    if type(create) ~= "function" then return end
+    local ok, frame = pcall(create, "Frame")
+    if not ok or type(frame) ~= "table" or type(frame.RegisterEvent) ~= "function"
+        or type(frame.SetScript) ~= "function" then
+        return
+    end
+    -- The script runs in the client's own frame dispatch, so each turn is contained.
+    if not pcall(frame.SetScript, frame, "OnEvent", function(_, event, first, second, third)
+        pcall(onAskerEvent, self, event, first, second, third)
+    end) then
+        return
+    end
+    asker.frame = frame
+    for _, event in ipairs(ASKER_FRAME_EVENTS) do
+        pcall(frame.RegisterEvent, frame, event)
+    end
+end
+
+--- A copy of the asker's state, for the cancel lane, `/bbb status` and tests.
+function BBB:OwnedAuctionsState()
+    local function copySet(set)
+        local out = {}
+        for key, value in pairs(set) do out[key] = value end
+        return out
+    end
+    local created, cancelled = copySet(asker.created), copySet(asker.cancelled)
+    local pendingCreated, pendingCancelled = 0, 0
+    for _ in pairs(created) do pendingCreated = pendingCreated + 1 end
+    for _ in pairs(cancelled) do pendingCancelled = pendingCancelled + 1 end
+    local spend = {}
+    for index, at in ipairs(asker.spend) do spend[index] = at end
+    return {
+        arm = asker.arm,
+        houseOpen = asker.houseOpen,
+        gen = asker.gen,
+        parked = asker.parked,
+        rechecks = asker.rechecks,
+        sentAt = asker.sentAt,
+        answered = asker.answered,
+        outstanding = queryOutstanding(frameNow()),
+        resends = asker.resends,
+        lastAskAt = asker.lastAskAt,
+        settleToken = asker.settleToken,
+        settling = asker.settleArmed,
+        confirming = asker.confirmArmed,
+        deferred = asker.windowArmed,
+        spend = spend,
+        created = created,
+        cancelled = cancelled,
+        pendingCreated = pendingCreated,
+        pendingCancelled = pendingCancelled,
+        expecting = pendingCreated > 0 or pendingCancelled > 0 or asker.emptyHeld,
+        confirms = asker.confirms,
+        lastStoredRows = asker.lastStoredRows,
+        lastReason = asker.lastReason,
+        heard = asker.heard,
+    }
+end
+
+--- The asker's `/bbb status` row while a visit is open, or nil when it has nothing to say
+--- (no visit, or nothing waiting).
+function BBB:OwnedAuctionsStatusText()
+    if asker.arm ~= "modern" or not asker.houseOpen then return nil end
+    if asker.parked then
+        return BBB.LocaleLabel("CMD_STATUS_OWNED_ASKER_WAITING",
+            "your auctions: waiting for the auction house")
+    end
+    if next(asker.created) ~= nil or next(asker.cancelled) ~= nil or asker.emptyHeld then
+        return BBB.LocaleLabel("CMD_STATUS_OWNED_ASKER_CHECKING",
+            "your auctions: checking a recent change")
+    end
+    if queryOutstanding(frameNow()) or asker.settleArmed or asker.confirmArmed
+        or asker.windowArmed then
+        return BBB.LocaleLabel("CMD_STATUS_OWNED_ASKER_REFRESHING",
+            "your auctions: refreshing")
+    end
+    return nil
+end
+
+--- The consent-free half (modern house only): the show ask, the client's change events and
+--- the asker's own frame. Idempotent and stateless, so a re-run mid-visit keeps the visit.
+function BBB:InitOwnedAuctionAsker()
+    if useLegacyOwnedApi() or auctionHouseMember("QueryOwnedAuctions") == nil then return end
+    asker.arm = "modern"
+    -- Priority 10, behind the scanner (0): the scanner's first query slot is
+    -- time-critical, the owner list is not.
+    self:AddEventListener("AUCTION_HOUSE_SHOW", "OnOwnedAuctionsShow", 10)
+    -- pcall'd separately: AddEventListener raises on an event the client does not publish,
+    -- and one unknown name must not cost the others.
+    for _, event in ipairs(CHANGE_EVENTS) do
+        pcall(self.AddEventListener, self, event, "OnOwnedAuctionChanged")
+    end
+    ensureAskerFrame(self)
+end
+
+--- The consent-gated half: the completion events that store, and the legacy show query.
 function BBB:InitOwnedAuctions()
     -- A fresh Init is not inside a visit, so no window may survive it.
     resetCoalescer()
-    -- Priority 10, behind the scanner (0): the scanner's first query slot is
-    -- time-critical, the owner list is not.
+    if type(self.InitOwnedAuctionAsker) == "function" then
+        pcall(self.InitOwnedAuctionAsker, self)
+    end
     self:AddEventListener("AUCTION_HOUSE_SHOW", "OnOwnedAuctionsShow", 10)
     -- Register only the chosen path's completion event, keyed off the same predicate:
     -- RegisterEvent raises on an event the client does not publish (Retail has no
@@ -286,44 +957,92 @@ function BBB:InitOwnedAuctions()
         if not self.OnAuctionHouseClosed then
             self:AddEventListener("AUCTION_HOUSE_CLOSED", "OnOwnedAuctionsClosed")
         end
-        -- The client's own post and cancel events, a second way for a visit's changes to
-        -- reach the ledger in case OWNED_AUCTIONS_UPDATED does not re-fire; through the
-        -- coalescer they cost one query per burst. `AUCTION_CANCELED` is Blizzard's
-        -- spelling. pcall'd separately: one unknown name must not cost the other.
-        pcall(self.AddEventListener, self, "AUCTION_HOUSE_AUCTION_CREATED",
-            "OnOwnedAuctionChanged")
-        pcall(self.AddEventListener, self, "AUCTION_CANCELED", "OnOwnedAuctionChanged")
     end
 end
 
--- Retail only, where no scanner ships — see InitOwnedAuctions.
+-- Retail only, where no scanner ships — see InitOwnedAuctions. The asker's own frame
+-- hears the same close; both are idempotent.
 function BBB:OnOwnedAuctionsClosed()
-    resetCoalescer()
+    closeVisit()
+end
+
+-- The owned block the account file still holds for this character, or nil. Read, never
+-- created.
+local function storedLedgerBlock(self)
+    if type(self.GetCharacterKey) ~= "function" or type(self.GlobalTable) ~= "function" then
+        return nil
+    end
+    local okKey, key = pcall(self.GetCharacterKey, self)
+    if not okKey or key == nil then return nil end
+    local okChars, characters = pcall(self.GlobalTable, self, "characters")
+    if not okChars or type(characters) ~= "table" then return nil end
+    local entry = characters[key]
+    local auctions = type(entry) == "table" and entry.auctions or nil
+    if type(auctions) ~= "table" or type(auctions.entries) ~= "table" then return nil end
+    return auctions
+end
+
+-- The rows that block holds from an earlier visit, or 0: a visit's first empty answer over
+-- a ledger that had rows is the same shape as an emptied owned cache, so it earns the one
+-- confirming ask too.
+local function storedLedgerRows(self)
+    local block = storedLedgerBlock(self)
+    return block and #block.entries or 0
 end
 
 function BBB:OnOwnedAuctionsShow()
-    -- A new visit ends the previous visit's window.
+    -- A new visit ends the previous visit's window and asks.
+    local carry = asker.carried
+    asker.carried = nil
     resetCoalescer()
+    resetAsker(true)
     if useLegacyOwnedApi() then
-        if _G.GetOwnerAuctionItems then GetOwnerAuctionItems() end
-    else
-        local query = auctionHouseMember("QueryOwnedAuctions")
-        if query then query({}) end
+        -- Only where the store is wired: the legacy arm has no consent-free asker.
+        if self._ownedApi ~= nil and type(_G.GetOwnerAuctionItems) == "function" then
+            pcall(_G.GetOwnerAuctionItems)
+        end
+        return
     end
+    local now = frameNow()
+    if carry and now ~= nil and carry.at ~= nil
+        and now - carry.at <= BBB.StoredBound(BBB.OWNED_AUCTIONS_SETTLE_SECONDS, 3) * 4 then
+        for _, id in ipairs(carry.ids) do
+            rememberId(asker.created, asker.createdOrder, id)
+        end
+    end
+    asker.lastStoredRows = storedLedgerRows(self)
+    ask(self, "show", false)
 end
 
--- Ask the client for the owner list again (modern only). Its own pcall: a declined query
--- loses nothing, so it is not reported as a read fault.
-local function requeryOwnedAuctions()
-    local query = auctionHouseMember("QueryOwnedAuctions")
-    if type(query) ~= "function" then return end
-    pcall(query, {})
-end
-
--- A post or cancellation the client reported (modern). Through the coalescer, which
--- ranks callers: this one asks and stores nothing, so it can open a window but never own it.
-function BBB:OnOwnedAuctionChanged()
-    coalesce(self, requeryOwnedAuctions, false)
+-- A post, cancel, expiry or bid the client reported (modern), with its auction id. Asked
+-- on the next frame, so Blizzard's own same-event query goes first, unless an ask went out
+-- under DEBOUNCE ago; the settle ask after the burst covers that one.
+function BBB:OnOwnedAuctionChanged(event, auctionID)
+    if not asker.houseOpen then return end
+    local id = auctionIdOf(auctionID)
+    if REMOVAL_EVENTS[event] then
+        asker.removalSeen = true
+        if id then
+            forgetId(asker.created, asker.createdOrder, id)
+            rememberId(asker.cancelled, asker.cancelledOrder, id)
+        end
+    elseif event == "AUCTION_HOUSE_AUCTION_CREATED" and id then
+        rememberId(asker.created, asker.createdOrder, id)
+    end
+    -- A new expectation earns its own confirms and tail.
+    if id then asker.confirms, asker.tails = 0, 0 end
+    armSettle(self)
+    local now = frameNow()
+    if asker.lastAskAt ~= nil and now ~= nil
+        and now - asker.lastAskAt < BBB.StoredBound(BBB.OWNED_AUCTIONS_DEBOUNCE, 2) then
+        return
+    end
+    local gen = asker.gen
+    local reason = type(event) == "string" and event or "change"
+    local function go()
+        if gen == asker.gen then ask(self, reason, false) end
+    end
+    if not BBB.ClientAfter(0, go) then go() end
 end
 
 -- Feed the item-name index from a capture's rows, once per unique id, so an owned listing
@@ -352,18 +1071,24 @@ local function ownedResultsReady()
 end
 
 local function readModern(self, trailing)
-    if auctionHouseMember("GetOwnedAuctions") == nil then return end
-    -- Asked by the read itself: a trailing or forced read runs after the gate's answer.
-    local ready = ownedResultsReady()
     -- The cap through StoredBound: AppData.lua loads after this file and can leave a
     -- non-numeric value.
     local cap = BBB.StoredBound(BBB.OWNED_AUCTIONS_MAX, 500)
-    local list = C_AuctionHouse.GetOwnedAuctions() or {}
+    -- No answer at all stores nothing: an empty list in its place would erase a live ledger.
+    local list, total, complete = BBB.ReadModernOwnedList(cap)
+    if list == nil then return end
+    -- Asked by the read itself: a trailing or forced read runs after the gate's answer.
+    local ready = ownedResultsReady()
+    -- A list cut only by the walk's bound still carries the client's own count.
+    local walkMax = math.floor(cap) * 4
+    local boundCut = (not complete) and total ~= nil and total > walkMax and #list == walkMax
+    local agreed = ready and (complete or boundCut) and not contradicted(self, list)
+    local whole = agreed and complete
     local entries = {}
     for _, a in ipairs(list) do
         if #entries >= cap then break end
         -- A caged battle pet keys to the Pet Cage item (82800): the wire has one id cell.
-        local itemId = a.itemKey and tonumber(a.itemKey.itemID)
+        local itemId = type(a.itemKey) == "table" and tonumber(a.itemKey.itemID) or nil
         -- A zero or missing quantity (a lingering sold row) would fail the upload schema.
         local qty = tonumber(a.quantity)
         if itemId and itemId > 0 and qty and qty > 0 then
@@ -382,12 +1107,39 @@ local function readModern(self, trailing)
     end
     recordEntryNames(self, entries)
     self:StoreOwnedAuctions("modern", entries, trailing, {
-        -- A ledger total only while the client says the set is complete: a page count
-        -- would override `truncated` in both completeness ladders, which prefer an exact
-        -- covered total.
-        listingsTotal = ready and #list or nil,
-        truncated = (not ready) or (#entries >= cap),
+        -- A ledger total only while the client says the set is complete and the visit's
+        -- own events agree: a page count would override `truncated` in both completeness
+        -- ladders, which prefer an exact covered total. A contradicted empty read is a
+        -- slice, which the store refuses.
+        listingsTotal = agreed and total or nil,
+        truncated = (not whole) or (#entries >= cap),
     })
+end
+
+checkUnstoredAnswer = function(self)
+    if not ownedResultsReady() then return end
+    local list, _, complete = BBB.ReadModernOwnedList(BBB.StoredBound(BBB.OWNED_AUCTIONS_MAX, 500))
+    if list == nil or not complete then return end
+    -- A read nothing stores still settles what a store would have: the next empty answer
+    -- over these rows is held once, and a hold or a removal does not outlive them.
+    if not contradicted(self, list) then
+        asker.lastStoredRows = #list
+        asker.removalSeen, asker.emptyHeld = false, false
+    end
+end
+
+-- One re-read at a time, stranded by the next reset; none against a shut frame.
+local function armLegacyReread(self, read)
+    if legacyRereadArmed then return end
+    local generation = coalesceGeneration
+    legacyRereadArmed = true
+    local armed = BBB.ClientAfter(BBB.StoredBound(BBB.OWNED_AUCTIONS_DEBOUNCE, 2), function()
+        if generation ~= coalesceGeneration then return end
+        legacyRereadArmed = false
+        if auctionHouseVisible() == false then return end
+        protectedRead(self, read, true)
+    end)
+    if not armed then legacyRereadArmed = false end
 end
 
 local function readLegacy(self, trailing)
@@ -467,13 +1219,15 @@ local function readLegacy(self, trailing)
             unattributable = (unattributable or 0) + 1
         end
     end
-    -- Keep the prior complete capture rather than store a partial read: the event
-    -- re-fires as rows resolve. Bounded by OWNED_AUCTIONS_PENDING_SKIP_MAX per visit (a
-    -- row that never resolves must not refuse every capture); past it, store what resolved
-    -- as a slice. StoredBudget: an unreadable budget is 0.
+    -- Keep the prior complete capture rather than store a partial read, and read again
+    -- once rows have had time to resolve: Blizzard's owner tab re-renders on a timer and
+    -- the client owes no second event. Bounded by OWNED_AUCTIONS_PENDING_SKIP_MAX (a row
+    -- that never resolves must not refuse every capture); past it, store what resolved as
+    -- a slice. StoredBudget: an unreadable budget is 0.
     if incomplete then
         incompleteSkips = incompleteSkips + 1
         if incompleteSkips <= BBB.StoredBudget(BBB.OWNED_AUCTIONS_PENDING_SKIP_MAX) then
+            armLegacyReread(self, readLegacy)
             return
         end
     end
@@ -502,9 +1256,11 @@ local function readLegacy(self, trailing)
 end
 
 function BBB:OnOwnedAuctionsModernUpdate()
+    -- Before the gate below: a not-ready answer is still an answer.
+    noteAnswered()
     -- Gate before the coalescer: an event fired while the result set assembles would
     -- store a partial or empty ledger over a real one, and gating inside the read would
-    -- spend the window on a read that stored nothing. Bounded per visit by
+    -- spend the window on a read that stored nothing. Bounded by
     -- OWNED_AUCTIONS_PENDING_SKIP_MAX; the forced read records no total and sets truncated.
     if not ownedResultsReady() then
         -- No paging request: no client publishes one for the owned list (only browse,
@@ -514,11 +1270,11 @@ function BBB:OnOwnedAuctionsModernUpdate()
             return
         end
     end
-    coalesce(self, readModern, true)
+    coalesce(self, readModern)
 end
 
 function BBB:OnOwnedAuctionsLegacyUpdate()
-    coalesce(self, readLegacy, true)
+    coalesce(self, readLegacy)
 end
 
 -- `stats` is optional {listingsTotal, truncated, unattributable} from the reader that
@@ -528,9 +1284,14 @@ function BBB:StoreOwnedAuctions(api, entries, trailing, stats)
     -- (real data) or the frame shut and the list dropped (no answer, which would erase a
     -- live ledger). Refuse only the second, on a positive reading of "closed", either edge.
     if #entries == 0 and auctionHouseVisible() == false then return end
-    -- Nor store an empty capture its reader declared a slice: that is no answer, and the
-    -- completeness flags describe rows, they cannot restore them.
-    if #entries == 0 and stats and stats.truncated then return end
+    -- Nor store an empty capture its reader declared a slice over rows: that is no answer,
+    -- and the completeness flags describe rows, they cannot restore them. Over a stored
+    -- block that is itself empty the slice loses no row and withdraws the block's claim
+    -- of being whole, so it is stored.
+    if #entries == 0 and stats and stats.truncated then
+        local held = storedLedgerBlock(self)
+        if held == nil or #held.entries > 0 then return end
+    end
     local entry = self:EnsureCharacterEntry()
     if not entry then return end
     entry.auctions = {
@@ -551,4 +1312,16 @@ function BBB:StoreOwnedAuctions(api, entries, trailing, stats)
     if type(self.OnLocationsOwnedAuctions) == "function" then
         pcall(self.OnLocationsOwnedAuctions, self)
     end
+    -- The open Dashboard reads this ledger under the grant and hears nothing else.
+    if type(self.NotifyDashboardItems) == "function" then
+        pcall(self.NotifyDashboardItems, self)
+    end
+    -- A whole ledger ends any wait the skip budgets were counting.
+    if not entry.auctions.truncated then
+        pendingSkips = 0
+        incompleteSkips = 0
+    end
+    asker.lastStoredRows = #entries
+    asker.removalSeen = false
+    asker.emptyHeld = false
 end

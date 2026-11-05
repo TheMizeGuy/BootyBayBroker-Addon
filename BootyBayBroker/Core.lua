@@ -266,6 +266,9 @@ end
 -- takes the local-gold arm first, and when it names its build the fuller arm adds
 -- Inventory and OwnedAuctions beside the gold collectors already wired.
 function BBB:WireVersionGatedCollectors()
+    -- The owned-auction asker on every install, ahead of the store it also serves: the
+    -- Dashboard and the cancel lane read its answers without the characters grant.
+    wireOnce(self, "owned asker", "owned auction asker", self.InitOwnedAuctionAsker)
     -- Character collection wires all four collectors; local-only gold capture wires
     -- Gold and Mail only (mail gold is gold: a copper amount and a stamp, no item,
     -- sender or subject).
@@ -2508,6 +2511,14 @@ function slash.statusReport(self)
                     or BBB.FormatLabel("CMD_STATUS_BMAH_MANY",
                         "Black Market: %d markets", markets)
             end
+        end
+    end
+    -- The owned-list asker's row, only while a visit has an ask waiting or a recent
+    -- change still to confirm (OwnedAuctions.lua); nil otherwise, so it is no noise.
+    if type(self.OwnedAuctionsStatusText) == "function" then
+        local okOwned, ownedLine = pcall(self.OwnedAuctionsStatusText, self)
+        if okOwned and type(ownedLine) == "string" then
+            collection[#collection + 1] = ownedLine
         end
     end
     report(collection)

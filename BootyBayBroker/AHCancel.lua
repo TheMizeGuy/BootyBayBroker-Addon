@@ -4,10 +4,12 @@
 -- the WRITE half (the `cancel` family's revalidation, one protected call and its
 -- observation window). The halves share this file because they share the owned read.
 --
--- The lane calls the generation's own owned query itself and never edits
--- OwnedAuctions.lua's registrations (AceEvent binds one callback per (addon, event), so
--- its list events live on a private frame). It re-derives nothing the program decided:
--- generation, search permission, cursor, action block and search come from their owners.
+-- The lane asks for the owned list itself: on the modern house through
+-- OwnedAuctions.lua's one gate-aware asker (BBB:OwnedAuctionsAsk), on the legacy house
+-- with the owner query. It never edits OwnedAuctions.lua's registrations (AceEvent binds
+-- one callback per (addon, event), so its list events live on a private frame). It
+-- re-derives nothing the program decided: generation, search permission, cursor, action
+-- block and search come from their owners.
 
 local _, BBB = ...
 
@@ -23,9 +25,10 @@ BBB.AH_CANCEL_ENABLED = BBB.AH_CANCEL_ENABLED ~= false
 -- It bounds the CONFIRMATION only: a sweep starts from any read of this visit.
 BBB.AH_OWNED_REVALIDATE_MAX_AGE = BBB.AH_OWNED_REVALIDATE_MAX_AGE or 2
 
--- How long an owned query may stand unanswered before a player's press asks again: the
--- throttled-message system can drop an answer, and an unbounded wait would refuse every
--- press for the rest of the visit.
+-- How long the lane waits on an unanswered owned query before any caller may ask again:
+-- the throttled-message system can drop an answer, and an unbounded wait would refuse
+-- every read for the rest of the visit. On the modern house the asker still holds a
+-- query of its own until its deadline, so asking again there sends nothing twice.
 BBB.AH_OWNED_QUERY_GRACE = BBB.AH_OWNED_QUERY_GRACE or 4
 
 -- Seconds one completed owned read suppresses another. LEADING edge, like the
@@ -374,17 +377,28 @@ local function readLegacyOwned()
     return rows, nil, incomplete
 end
 
--- The modern owned list. Each row's buyout is its STACK TOTAL, the figure `ownedEntry`
--- and every reader of this snapshot take (spec 02 §5.9 fact 1), while the modern
--- client's `buyoutAmount` is a unit price (`OwnedAuctions.lua` OwnedAuctionStackTotal).
+-- The modern owned list, through the reader every modern owned-list reader shares
+-- (`OwnedAuctions.lua` ReadModernOwnedList: the indexed getters Blizzard's own Auctions
+-- tab reads, a missing row inside the count making the read `incomplete`). Each row's
+-- buyout is its STACK TOTAL, the figure `ownedEntry` and every reader of this snapshot
+-- take (spec 02 §5.9 fact 1), while the modern client's `buyoutAmount` is a unit price
+-- (`OwnedAuctions.lua` OwnedAuctionStackTotal).
 local function readModernOwned()
-    local ns = _G.C_AuctionHouse
-    if type(ns) ~= "table" or not callable(ns.GetOwnedAuctions) then
-        return nil, "owned_unreadable"
-    end
-    local ok, list = pcall(ns.GetOwnedAuctions)
-    if not ok or type(list) ~= "table" then return nil, "owned_unreadable" end
     local cap = BBB.StoredBound(BBB.AH_OWNED_MAX_ROWS, 500)
+    local list, complete
+    if callable(BBB.ReadModernOwnedList) then
+        local ok, read, _, whole = pcall(BBB.ReadModernOwnedList, cap)
+        if not ok or type(read) ~= "table" then return nil, "owned_unreadable" end
+        list, complete = read, whole == true
+    else
+        local ns = _G.C_AuctionHouse
+        if type(ns) ~= "table" or not callable(ns.GetOwnedAuctions) then
+            return nil, "owned_unreadable"
+        end
+        local ok, read = pcall(ns.GetOwnedAuctions)
+        if not ok or type(read) ~= "table" then return nil, "owned_unreadable" end
+        list, complete = read, true
+    end
     local rows = {}
     for index, row in ipairs(list) do
         if #rows >= cap then break end
@@ -407,13 +421,32 @@ local function readModernOwned()
                 auctionId = row.auctionID })
         end
     end
-    return rows, nil, false
+    return rows, nil, not complete
+end
+
+-- Whether the lane's own wait on an owned query still stands: past AH_OWNED_QUERY_GRACE it
+-- is a query the client dropped. Unstamped, it stands.
+local function waitStanding(now)
+    if not (ownedInFlight or visitQueryOutstanding) then return false end
+    if now == nil or lane.queryAt == nil then return true end
+    return now - lane.queryAt < math.max(0, tonumber(BBB.AH_OWNED_QUERY_GRACE) or 4)
+end
+
+-- The modern house's one owned-list asker (`OwnedAuctions.lua` OwnedAuctionsState), or
+-- nil where none serves the modern house on this client.
+local function modernAsker(self)
+    if not callable(self.OwnedAuctionsAsk) then return nil end
+    local ok, state = guarded(self.OwnedAuctionsState, self)
+    if not ok or type(state) ~= "table" or state.arm ~= "modern" then return nil end
+    return state
 end
 
 -- Ask the client for this character's own listings. Refuses rather than queues, and arms
--- no timer. `opts.force` skips only the coalescer: the visit-start deferral and the
--- in-flight guard keep one visit to one query. Answers whether a read started, and the
--- refusal (a `BBB.AH_CANCEL_REFUSALS` member or a choke word) where none did.
+-- no timer: on the modern house the asker re-asks a query that is lost or held by the
+-- gate. `opts.force` skips only the coalescer: the visit-start deferral and the in-flight
+-- guard keep one visit to one query. Answers whether a read started, and the refusal (a
+-- `BBB.AH_CANCEL_REFUSALS` member or a choke word) where none did; `in_flight` is a read
+-- already coming.
 function BBB:AHOwnedRead(opts)
     opts = opts or {}
     if BBB.AH_CANCEL_ENABLED ~= true then return false, "adapter_disabled" end
@@ -430,13 +463,10 @@ function BBB:AHOwnedRead(opts)
     -- probe.
     if self:AHVisitOpen() == false then return false, "house_closed" end
     local now = frameClock()
-    -- A query standing unanswered past the grace was dropped, as far as a player's
-    -- press is concerned: it asks again rather than waiting on an answer that is not
-    -- coming. Nothing else does — no timer re-asks.
-    if (ownedInFlight or visitQueryOutstanding) and opts.force and now and lane.queryAt
-        and now - lane.queryAt >= math.max(0, tonumber(BBB.AH_OWNED_QUERY_GRACE) or 4) then
-        ownedInFlight, visitQueryOutstanding = false, false
-    end
+    -- A query standing unanswered past the grace was dropped, as far as this lane is
+    -- concerned: whoever asks next asks again rather than waiting on an answer that is
+    -- not coming, a section's activation as much as a press.
+    if not waitStanding(now) then ownedInFlight, visitQueryOutstanding = false, false end
     if ownedInFlight then return false, "in_flight" end
     if visitQueryOutstanding then return false, "visit_query" end
     -- An unstamped read (a client publishing no clock at all) is never coalesced:
@@ -463,6 +493,26 @@ function BBB:AHOwnedRead(opts)
         -- it is not an index the answer will honour.
         pageEpoch = pageEpoch + 1
     else
+        local asker = modernAsker(self)
+        if asker ~= nil then
+            -- Read before asking: an ask on the wire, behind the gate or over the rolling
+            -- window is the read this lane waits on, and keeps the reason it went out for.
+            local said = "outstanding"
+            if not (asker.parked or asker.outstanding or asker.deferred) then
+                local ok, answer = guarded(self.OwnedAuctionsAsk, self, "cancel-lane")
+                said = ok and answer or "unsupported"
+            end
+            if said == "closed" then return false, "house_closed" end
+            if said ~= "sent" and said ~= "parked" and said ~= "outstanding"
+                and said ~= "deferred" then
+                return false, "adapter_unsupported"
+            end
+            ownedInFlight = true
+            lane.queryAt = now
+            if said ~= "sent" then return false, "in_flight" end
+            pageEpoch = pageEpoch + 1
+            return true, nil
+        end
         local ns = _G.C_AuctionHouse
         local query = type(ns) == "table" and ns.QueryOwnedAuctions or nil
         if not callable(query) then return false, "adapter_unsupported" end
@@ -475,8 +525,35 @@ function BBB:AHOwnedRead(opts)
     return true, nil
 end
 
+-- Whether a fresher read of the list is on its way, so the stored one may be behind: the
+-- lane's own wait, or the asker's (a query on the wire, behind the gate or the window, the
+-- ask that follows a post or a cancel, a confirming ask). The asker also bounds what the
+-- client's own events named on every install, so a created auction this read lacks or a
+-- cancelled one it still holds counts too.
+local function ownedPending(self, rows)
+    if waitStanding(frameClock()) then return true end
+    local asker = modernAsker(self)
+    if asker == nil then return false end
+    if asker.parked or asker.outstanding or asker.deferred or asker.settling
+        or asker.confirming then
+        return true
+    end
+    local held = {}
+    for _, row in ipairs(rows) do
+        if row.auctionId ~= nil then held[row.auctionId] = true end
+    end
+    for id in pairs(type(asker.created) == "table" and asker.created or {}) do
+        if not held[id] then return true end
+    end
+    for id in pairs(type(asker.cancelled) == "table" and asker.cancelled or {}) do
+        if held[id] then return true end
+    end
+    return false
+end
+
 --- What the lane last read, as a fresh per-call copy so no caller can reach the
---- lane's own table, or nil where nothing has been read this session.
+--- lane's own table, or nil where nothing has been read this session. `current` says it
+--- was read on this visit; `pending` that a fresher read is coming (ownedPending).
 function BBB:AHOwnedSnapshot()
     if type(ownedSnapshot) ~= "table" then return nil end
     local rows = {}
@@ -493,6 +570,8 @@ function BBB:AHOwnedSnapshot()
         rows = rows,
         truncated = ownedSnapshot.truncated,
         incomplete = ownedSnapshot.incomplete,
+        current = ownedSnapshot.visit == lane.visit,
+        pending = ownedPending(self, ownedSnapshot.rows),
     }
 end
 
@@ -534,19 +613,18 @@ end
 -- client's own copy, so read inside the player's click it is the list the call acts on,
 -- proven at age zero (`AH_OWNED_REVALIDATE_MAX_AGE`, met where it matters). Answers
 -- whether a read was stored; a client that cannot read now, a modern set still
--- assembling, or an empty read of a shut frame stores nothing.
+-- assembling, an empty slice, or an empty read of a shut frame stores nothing.
 local function readOwnedNow(self)
     local generation = generationOf(self)
-    local rows, incomplete
+    local rows, _, incomplete
     if generation == "legacy" then
-        local read, _, partial = readLegacyOwned()
-        rows, incomplete = read, partial
+        rows, _, incomplete = readLegacyOwned()
     elseif generation == "modern" then
         if not modernOwnedReady() then return false end
-        rows = readModernOwned()
+        rows, _, incomplete = readModernOwned()
     end
     if not rows then return false end
-    if #rows == 0 and self:AHVisitOpen() == false then return false end
+    if #rows == 0 and (incomplete or self:AHVisitOpen() == false) then return false end
     storeOwned(generation, rows, incomplete)
     return true
 end
@@ -587,8 +665,10 @@ function BBB:OnAHCancelOwnedUpdate(_event)
     -- A zero-row read against a SHUT frame is indistinguishable from "the client
     -- dropped the list", and storing it erases a live ledger. Refused on both edges,
     -- exactly as the collector refuses it — and counted, so the surface can say the
-    -- read did not happen rather than showing an empty one.
-    if #rows == 0 and self:AHVisitOpen() == false then
+    -- read did not happen rather than showing an empty one. So is a zero-row read the
+    -- reader or the client declared a slice: no rows of an unfinished list is no answer.
+    local slice = incomplete or (generation == "modern" and not modernOwnedReady())
+    if #rows == 0 and (slice or self:AHVisitOpen() == false) then
         ownedRefusals = ownedRefusals + 1
         return
     end
@@ -1608,8 +1688,11 @@ function BBB:OnAHCancelShow()
     -- waits for that answer rather than paying for a second query (the flag
     -- `AHOwnedRead` refuses on), but only where Core wired the collector with an API
     -- (`_ownedApi`, set by `InitOwnedAuctions` under the characters lane's grant): a
-    -- query nobody sent would refuse every read of the visit.
-    visitQueryOutstanding = callable(self.OnOwnedAuctionsShow)
+    -- query nobody sent would refuse every read of the visit. On the modern house the
+    -- asker's own show ask is that query on every install, and the lane's read below
+    -- finds it in the asker's state.
+    local asked = generationOf(self) == "modern" and modernAsker(self) ~= nil
+    visitQueryOutstanding = not asked and callable(self.OnOwnedAuctionsShow)
         and (self._ownedApi == "legacy" or self._ownedApi == "modern")
     lane.queryAt = frameClock()
     -- The generation can only settle once a client has published its auction API, so
@@ -2091,14 +2174,15 @@ end
 -- how the sweep skips a listing that left before its turn.
 reconcileQueue = function(self, row)
     local complete = type(ownedSnapshot) == "table" and not ownedSnapshot.truncated
-    -- A legacy read proves a listing gone only where it describes every row: a row the
-    -- client has not finished describing may be that listing.
+    -- A read proves a listing gone only where it describes every row: a row the client
+    -- has not finished describing (legacy) or did not hand over (modern) may be that
+    -- listing.
     local whole = complete and not ownedSnapshot.incomplete
     local function modernListed(entry)
         local live = liveOwned(entry)
         if live ~= nil then return live.saleStatus ~= 1 end
         -- Absent from a read the client had not finished assembling proves nothing.
-        return not complete
+        return not whole
     end
     if row ~= nil then
         if row.auctionId == nil then return true end

@@ -226,6 +226,18 @@ local WATCHED_EVENTS = {
     "AUCTION_MULTISELL_UPDATE",
     "AUCTION_MULTISELL_FAILURE",
     "AUCTION_OWNED_LIST_UPDATE",
+    -- The owned list's round trip and the throttle traffic around it, which tell a lost
+    -- query from an early answer.
+    "OWNED_AUCTIONS_UPDATED",
+    "AUCTION_CANCELED",
+    "AUCTION_HOUSE_AUCTIONS_EXPIRED",
+    "AUCTION_HOUSE_NEW_BID_RECEIVED",
+    "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION",
+    "AUCTION_HOUSE_THROTTLED_SYSTEM_READY",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED",
+    "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
     "MAIL_SEND_SUCCESS",
     "MAIL_FAILED",
     "MAIL_INBOX_UPDATE",
@@ -359,6 +371,9 @@ local function installModernAuctionHooks()
     end
     if hookableMember(house, "CancelAuction") then
         hooksecurefunc(house, "CancelAuction", noteFor("C_AuctionHouse.CancelAuction"))
+    end
+    if hookableMember(house, "QueryOwnedAuctions") then
+        hooksecurefunc(house, "QueryOwnedAuctions", noteFor("C_AuctionHouse.QueryOwnedAuctions"))
     end
     -- The legacy client's bare-global spellings too: the generation is a RUNTIME
     -- property, so both are hooked rather than picked by flavor.

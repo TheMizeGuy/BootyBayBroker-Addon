@@ -591,13 +591,19 @@ local function currentTaskUid()
 end
 
 -- How many of the player's own listings the owned read holds (a sold row is money in
--- the mail, not a listing), or nil where the read has not answered.
+-- the mail, not a listing), or nil where this visit's read has not answered. None is
+-- said only over a whole read with nothing newer coming, as pane 1 says it
+-- (UI/Auctioning.lua MyAuctionsState).
 local function listedCount()
     local snapshot = ask("AHOwnedSnapshot")
     if type(snapshot) ~= "table" or type(snapshot.rows) ~= "table" then return nil end
+    if snapshot.current == false then return nil end
     local count = 0
     for _, row in ipairs(snapshot.rows) do
         if row.saleStatus ~= 1 then count = count + 1 end
+    end
+    if count == 0 and (snapshot.truncated or snapshot.incomplete or snapshot.pending) then
+        return nil
     end
     return count
 end

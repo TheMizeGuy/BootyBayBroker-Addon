@@ -434,14 +434,14 @@ local function ownedResultsReady()
 end
 
 -- A reading's `partial` says it may not be the whole list: the modern client still
--- assembling it, a legacy row whose item the client has not resolved (`hasAllInfo`
--- false: "we could read 40 of them" and not "you have 40"), or a batch short of the
--- server's total.
+-- assembling it or leaving a row out of its count, a legacy row whose item the client
+-- has not resolved (`hasAllInfo` false: "we could read 40 of them" and not "you have
+-- 40"), or a batch short of the server's total. The modern list comes through the reader
+-- every modern owned-list reader shares (OwnedAuctions.lua ReadModernOwnedList).
 local function readOwnedModern()
-    local getter = auctionHouseMember("GetOwnedAuctions")
-    if not getter then return nil end
+    if type(BBB.ReadModernOwnedList) ~= "function" then return nil end
     local ready = ownedResultsReady()
-    local ok, list = pcall(getter)
+    local ok, list, held, complete = pcall(BBB.ReadModernOwnedList, MAX_OWNED_ROWS)
     if not ok or type(list) ~= "table" then return nil end
     local rows = {}
     for i = 1, math.min(#list, MAX_OWNED_ROWS) do
@@ -467,7 +467,8 @@ local function readOwnedModern()
             end
         end
     end
-    local partial = (not ready) or #list > MAX_OWNED_ROWS
+    local partial = (not ready) or complete ~= true or (tonumber(held) or 0) > MAX_OWNED_ROWS
+        or #list > MAX_OWNED_ROWS
     return { at = serverNow(), rows = rows, partial = partial or nil }
 end
 
@@ -2227,6 +2228,14 @@ local function auctionsBlock(chars, ledger)
             end
             -- A reading that may be short of the whole list says so beside its count.
             if reading.partial then block.partial = true end
+        end
+    end
+    -- A listing the client's own events announced and no read has shown yet: the count
+    -- may be short while the asker is still chasing it, on every install.
+    if type(BBB.OwnedAuctionsState) == "function" then
+        local fine, state = pcall(BBB.OwnedAuctionsState, BBB)
+        if fine and type(state) == "table" and (tonumber(state.pendingCreated) or 0) > 0 then
+            block.partial = true
         end
     end
     if read then

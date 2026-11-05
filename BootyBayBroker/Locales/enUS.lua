@@ -882,6 +882,12 @@ L["CMD_STATUS_NEUTRAL_HOUSE"] = "neutral auction house — not scanned"
 L["CMD_STATUS_REPLICATE_UNRESOLVED"] = "%s unresolved"
 L["CMD_STATUS_REPLICATE_UNRESOLVED_ITEMS"] = "%s unresolved (items %s)"
 L["CMD_STATUS_REPLICATE_UNRESOLVED_MORE"] = "%s unresolved (items %s and %d more)"
+-- The owned-auction asker's state during a visit (OwnedAuctions.lua's
+-- OwnedAuctionsStatusText): an ask parked behind the auction house's own message
+-- gate, one in flight, or a recent post or cancel the owned list has not shown yet.
+L["CMD_STATUS_OWNED_ASKER_WAITING"] = "your auctions: waiting for the auction house"
+L["CMD_STATUS_OWNED_ASKER_REFRESHING"] = "your auctions: refreshing"
+L["CMD_STATUS_OWNED_ASKER_CHECKING"] = "your auctions: checking a recent change"
 
 -- ── The command list, and why the player is looking at it ───────────────────
 --

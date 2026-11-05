@@ -968,12 +968,16 @@ function BBB:MyAuctionRowModels()
     return out
 end
 
---- Pane 1's own state: the auction house being open and the read having answered,
---- and nothing else.
+--- Pane 1's own state: the auction house being open and this visit's read having
+--- answered, and nothing else. Rows of this visit's read are shown while a fresher one
+--- is coming; an empty read says "nothing posted" only once it is whole and nothing
+--- newer is on its way (AHCancel.lua AHOwnedSnapshot's `current` and `pending`).
 function BBB:MyAuctionsState()
     if not visitOpen then return "ah_closed" end
     local snapshot = ask("AHOwnedSnapshot")
-    if type(snapshot) ~= "table" then return "reading" end
+    if type(snapshot) ~= "table" or snapshot.current == false then return "reading" end
+    if type(snapshot.rows) == "table" and #snapshot.rows > 0 then return "ready" end
+    if snapshot.truncated or snapshot.incomplete or snapshot.pending then return "reading" end
     return "ready"
 end
 
