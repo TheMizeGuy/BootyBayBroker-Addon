@@ -4886,6 +4886,19 @@ L["CMD_SCREEN_SEND_DRAWING"] = "Drawing the last scan along the top edge for the
 L["CMD_SCREEN_SEND_DONE"] = "Drawn. If the desktop app read it, /bbb screen says so within a minute."
 -- Printed instead when the desktop app acknowledged the scan while it was drawing.
 L["CMD_SCREEN_SEND_READ"] = "The desktop app read the scan from the game window."
+-- The scanner's chat after a sweep the strip will carry: it replaces SCANMSG_SYNC_HINT
+-- there, a whole sentence with its stops like its twin, "it" the scan just captured. The
+-- strip draws for up to a minute while the game window is in front; a /reload writes the
+-- scan out at once instead.
+L["SCANMSG_SCREEN_SEND_HINT"] = "Sending it to the desktop app from the game window; keep the game in front for up to a minute. /reload sends it at once."
+-- Printed instead of a reload by the first press of /bbb sync or of any press that
+-- reloads (Sync now, Reload to save, a section's Reload) while that scan is still
+-- drawing, %d the seconds left; repeating that same press or command reloads. It names
+-- no press, since any of them can print it.
+L["CMD_SYNC_SCREEN_SENDING"] = "Still sending this scan to the desktop app from the game window, about %d s left. Repeat the same press or command to reload now; the reload sends it instead."
+-- The hover of the auction house's save press while that scan is still drawing, %d the
+-- seconds left. The press stays live: its first press only prints the line above.
+L["AH_TAB_SYNC_TIP_SENDING"] = "Sending this scan from the game window, about %d s left. Reloading now cuts it short; press twice to reload anyway."
 -- ── Peer prices (lane B) ────────────────────────────────────────────────────
 --
 -- PeerPrices.lua: a guildmate's or groupmate's own scan, carried over addon messages.

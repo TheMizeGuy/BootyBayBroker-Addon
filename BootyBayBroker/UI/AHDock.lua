@@ -1236,6 +1236,26 @@ local SCAN_SURFACE = {
             end,
         })
         if view.save then call(view.save, "Hide") end
+        -- WHILE A STRIP PASS DRAWS (ScreenExport.lua) the press stays live, since
+        -- RequestSync's first press only says so, and SetReason would grey it. So the
+        -- warning rides a hover of its own, which replaces the press's (its SetOwner
+        -- wipes those lines) and so carries the caption, the body and the greyed reason.
+        if view.save and type(UI.AttachTooltip) == "function" then
+            local save = view.save
+            UI.AttachTooltip(save, {
+                captionFn = function() return save:GetText() end,
+                bodyFn = SCAN_TEXT.saveTip,
+                reasonFn = function()
+                    if not save:IsUIEnabled() then return save:Reason() end
+                    local pass = ask("ScreenExportSending")
+                    if type(pass) ~= "table" then return nil end
+                    return BBB.FormatLabel("AH_TAB_SYNC_TIP_SENDING",
+                        "Sending this scan from the game window, about %d s left. Reloading"
+                            .. " now cuts it short; press twice to reload anyway.",
+                        tonumber(pass.secondsLeft) or 1)
+                end,
+            })
+        end
 
         -- RELOAD, beside a shut lane whose sentence names it: the same reload, from the
         -- player's own click, refused in a fight.

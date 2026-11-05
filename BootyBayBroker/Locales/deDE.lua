@@ -2498,6 +2498,9 @@ L["CMD_SCREEN_SEND_NONE"] = "Noch kein Scan zum Senden; scanne zuerst das Auktio
 L["CMD_SCREEN_SEND_DRAWING"] = "Der letzte Scan wird für die Desktop-App am oberen Rand gezeichnet: %d Frames, etwa %d Sekunden."
 L["CMD_SCREEN_SEND_DONE"] = "Gezeichnet. Hat die Desktop-App ihn gelesen, zeigt /bbb screen das innerhalb einer Minute."
 L["CMD_SCREEN_SEND_READ"] = "Die Desktop-App hat den Scan aus dem Spielfenster gelesen."
+L["SCANMSG_SCREEN_SEND_HINT"] = "Er wird aus dem Spielfenster an die Desktop-App gesendet; lass das Spiel bis zu einer Minute im Vordergrund. /reload sendet ihn sofort."
+L["CMD_SYNC_SCREEN_SENDING"] = "Dieser Scan wird noch aus dem Spielfenster an die Desktop-App gesendet, noch etwa %d s. Wiederhole denselben Klick oder Befehl, um jetzt neu zu laden; dann sendet ihn das Neuladen."
+L["AH_TAB_SYNC_TIP_SENDING"] = "Dieser Scan wird aus dem Spielfenster gesendet, noch etwa %d s. Neu laden bricht das ab; zweimal drücken lädt trotzdem neu."
 
 L["PEER_STATUS"] = "Das Teilen von Auktionsscans mit deiner Gilde und Gruppe ist an."
 L["PEER_STATUS_OFF"] = "Das Teilen von Auktionsscans mit deiner Gilde und Gruppe ist aus."

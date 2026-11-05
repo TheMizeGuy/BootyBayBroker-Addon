@@ -291,6 +291,9 @@ local watcher
 -- Bumped on every start and stop, so a hold timer armed for a transmission that has
 -- since ended finds a different number and does nothing.
 local generation = 0
+-- Numbers every transmission this session, so a stamp drawn again is told apart from
+-- the pass that drew it first.
+local passSerial = 0
 
 local function globalRead(name)
     if not BBB.db then return nil end
@@ -661,8 +664,10 @@ local function start(request)
     if forced and active then stop() end
     layout(geom)
     generation = generation + 1
+    passSerial = passSerial + 1
     if not forced then notePass(key, stamp, drawn + 1) end
     local tx = {
+        serial = passSerial,
         key = key, stamp = stamp, envelope = envelope, payload = payload,
         encoding = encoding, geom = geom,
         physicalHeight = tonumber(h), frameCount = frameCount,
@@ -807,6 +812,26 @@ function BBB:ScreenExportOffered()
     if not ok or standalone ~= false then return false end
     local okLane, lane = pcall(self.IsScanUploadSupported, self)
     return okLane and lane == true
+end
+
+-- Whether a sweep stored now would be drawn and read: every gate a pass opens on except
+-- the ones its own stamp decides (sent, acknowledged, too large to draw). The capture
+-- line and the sync presses ask it before telling the player to reload.
+function BBB:ScreenExportCarriesScans()
+    if type(rawget(_G, "GetPhysicalScreenSize")) ~= "function" then return false end
+    return exportOpen() and self:ScreenExportOffered()
+end
+
+-- The pass drawing now while the desktop app has not acknowledged its stamp, as
+-- `{ pass, key, stamp, secondsLeft }`, `pass` unique to that pass this session and the
+-- seconds rounded up, or nil. The seconds leave out any hold still to come (combat, a
+-- loading screen).
+function BBB:ScreenExportSending()
+    local tx = active
+    if not tx or confirmed(tx.key, tx.stamp) then return nil end
+    local left = math.ceil((tx.steps - tx.step) * FRAME_HOLD_SECONDS)
+    return { pass = tx.serial, key = tx.key, stamp = tx.stamp,
+        secondsLeft = math.max(1, left) }
 end
 
 -- The one line `/bbb screen` prints, or with `forStatus`, the `/bbb status` row, which

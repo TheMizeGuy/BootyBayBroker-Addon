@@ -535,6 +535,10 @@ local function reloadUi()
     return false
 end
 
+-- The strip pass (ScreenExport.lua) a sync press last held back for, by its session
+-- number: the next press for that pass reloads, and a later pass is held again.
+local syncHeldPass
+
 -- The player asking for their collected data to be written now (`/bbb sync` and the
 -- auction-house tab's Sync now button). C_UI.Reload/ReloadUI are restricted: they need
 -- the hardware event of the caller's own keypress or click and fail SILENTLY outside
@@ -547,6 +551,22 @@ function BBB:RequestSync()
         self:Print(BBB.LocaleLabel("CMD_SYNC_COMBAT",
             "Not while you're in combat. Try again after the fight."))
         return
+    end
+    -- A strip pass still drawing sends the sweep without a reload, and a reload now
+    -- would cut it short: the first press for that pass says so and reloads nothing.
+    -- The second press is the player's own answer, and its own hardware event.
+    if type(self.ScreenExportSending) == "function" then
+        local okPass, pass = pcall(self.ScreenExportSending, self)
+        if okPass and type(pass) == "table" and pass.pass ~= nil
+            and pass.pass ~= syncHeldPass then
+            syncHeldPass = pass.pass
+            self:Print(BBB.FormatLabel("CMD_SYNC_SCREEN_SENDING",
+                "Still sending this scan to the desktop app from the game window, about %d s"
+                    .. " left. Repeat the same press or command to reload now; the reload"
+                    .. " sends it instead.",
+                tonumber(pass.secondsLeft) or 1))
+            return
+        end
     end
     -- Announced before the call: a successful reload never returns. Not refused while
     -- a scan runs: every finished sweep is already banked by StoreExport.
@@ -1428,23 +1448,44 @@ function BBB:ScanOutcomeText(outcome)
     return BBB.FormatLabel("OUTCOME_STOPPED", "scan stopped early: %s captured", captured)
 end
 
--- The one save-now instruction: WoW flushes SavedVariables only on /reload, logout and
--- quit. A whole chat sentence (callers embedding it add their own separator). A
--- standalone install, and a market whose sweeps stay local (LocalSweepOnlyMarket), sync
--- nothing, so it says the reading is kept instead. Contained: the scanner's capture line
--- calls this from a bare C_Timer closure.
-function BBB:SyncHintText()
+-- Whether what this install collects is kept rather than synced: a standalone install,
+-- or a market whose sweeps stay local (LocalSweepOnlyMarket). A raising accessor is a no.
+local function keptLocally(self)
     for _, name in ipairs({ "IsStandalone", "LocalSweepOnlyMarket" }) do
         local fn = self[name]
         if type(fn) == "function" then
             local ok, kept = pcall(fn, self)
-            if ok and kept == true then
-                return BBB.LocaleLabel("SCANMSG_SAVE_HINT_STANDALONE",
-                    "/reload or log out to keep it.")
-            end
+            if ok and kept == true then return true end
         end
     end
+    return false
+end
+
+-- The one save-now instruction: WoW flushes SavedVariables only on /reload, logout and
+-- quit. A whole chat sentence (callers embedding it add their own separator). Where
+-- nothing syncs (keptLocally) it says the reading is kept instead. Contained: the
+-- scanner's capture line calls this from a bare C_Timer closure.
+function BBB:SyncHintText()
+    if keptLocally(self) then
+        return BBB.LocaleLabel("SCANMSG_SAVE_HINT_STANDALONE",
+            "/reload or log out to keep it.")
+    end
     return BBB.LocaleLabel("SCANMSG_SYNC_HINT", "/reload or log out to sync.")
+end
+
+-- The capture line's save instruction, and true when it is the screen lane's. Where the
+-- strip carries a sweep out (ScreenExport.lua), a reload in the next minute only cuts
+-- its pass short, so the line says the scan is on its way; elsewhere SyncHintText.
+function BBB:ScanSyncHintText()
+    if not keptLocally(self) and type(self.ScreenExportCarriesScans) == "function" then
+        local ok, carries = pcall(self.ScreenExportCarriesScans, self)
+        if ok and carries == true then
+            return BBB.LocaleLabel("SCANMSG_SCREEN_SEND_HINT",
+                "Sending it to the desktop app from the game window; keep the game in front"
+                    .. " for up to a minute. /reload sends it at once."), true
+        end
+    end
+    return self:SyncHintText(), false
 end
 
 -- Whether the player's `tooltip` or `bags` price line is switched on, read as the line
@@ -1459,13 +1500,16 @@ end
 -- The capture line's save instruction, then what the sweep can earn on a consented TBC,
 -- MoP or SoD install (ScanStore.lua ScanWindowNote): sync soon, or a short scan may
 -- not open the window. `outcome` carries the walk's `seen` and `total`, so a walk of the
--- whole house is not called short. Contained like the rest of the capture line.
+-- whole house is not called short. Contained like the rest of the capture line. The
+-- strip already sends within the minute, and "do it soon" after its sentence would read
+-- as "reload soon", the press that cuts the pass short.
 local function captureHint(self, rows, whole, outcome)
-    local hint = self:SyncHintText()
+    local hint, screen = self:ScanSyncHintText()
     if type(self.ScanWindowNote) ~= "function" then return hint end
     local walk = type(outcome) == "table" and outcome or {}
-    local ok, note = pcall(self.ScanWindowNote, self,
+    local ok, note, kind = pcall(self.ScanWindowNote, self,
         { rows = rows, complete = whole, seen = walk.seen, total = walk.total })
+    if screen and kind == "soon" then return hint end
     if ok and type(note) == "string" then return hint .. " " .. note end
     return hint
 end

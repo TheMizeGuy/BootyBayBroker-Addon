@@ -2498,6 +2498,9 @@ L["CMD_SCREEN_SEND_NONE"] = "Ainda não há varredura para enviar; faça antes u
 L["CMD_SCREEN_SEND_DRAWING"] = "Desenhando a última varredura na borda superior para o aplicativo de desktop: %d quadros, cerca de %d segundos."
 L["CMD_SCREEN_SEND_DONE"] = "Desenhada. Se o aplicativo de desktop a leu, /bbb screen informa isso em até um minuto."
 L["CMD_SCREEN_SEND_READ"] = "O aplicativo de desktop leu a varredura da janela do jogo."
+L["SCANMSG_SCREEN_SEND_HINT"] = "A varredura está sendo enviada ao aplicativo de desktop pela janela do jogo; mantenha o jogo em primeiro plano por até um minuto. /reload a envia na hora."
+L["CMD_SYNC_SCREEN_SENDING"] = "Esta varredura ainda está sendo enviada ao aplicativo de desktop pela janela do jogo, faltam cerca de %d s. Repita o mesmo clique ou comando para recarregar já; a recarga a envia no lugar."
+L["AH_TAB_SYNC_TIP_SENDING"] = "Enviando esta varredura pela janela do jogo, faltam cerca de %d s. Recarregar agora a interrompe; pressione duas vezes para recarregar mesmo assim."
 
 L["PEER_STATUS"] = "O compartilhamento de varreduras de leilão com sua guilda e grupo está ativado."
 L["PEER_STATUS_OFF"] = "O compartilhamento de varreduras de leilão com sua guilda e grupo está desativado."

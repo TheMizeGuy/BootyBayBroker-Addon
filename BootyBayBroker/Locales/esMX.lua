@@ -2498,6 +2498,9 @@ L["CMD_SCREEN_SEND_NONE"] = "Aún no hay ningún escaneo que enviar; escanea pri
 L["CMD_SCREEN_SEND_DRAWING"] = "Dibujando el último escaneo en el borde superior para la aplicación de escritorio: %d cuadros, unos %d segundos."
 L["CMD_SCREEN_SEND_DONE"] = "Dibujado. Si la aplicación de escritorio lo leyó, /bbb screen lo indicará en menos de un minuto."
 L["CMD_SCREEN_SEND_READ"] = "La aplicación de escritorio leyó el escaneo de la ventana del juego."
+L["SCANMSG_SCREEN_SEND_HINT"] = "Se está enviando a la aplicación de escritorio desde la ventana del juego; mantén el juego en primer plano hasta un minuto. /reload lo envía de inmediato."
+L["CMD_SYNC_SCREEN_SENDING"] = "Este escaneo todavía se está enviando a la aplicación de escritorio desde la ventana del juego, quedan unos %d s. Repite el mismo clic o el mismo comando para recargar ahora; la recarga lo enviará en su lugar."
+L["AH_TAB_SYNC_TIP_SENDING"] = "Enviando este escaneo desde la ventana del juego, quedan unos %d s. Recargar ahora lo interrumpe; presiona dos veces para recargar de todos modos."
 
 L["PEER_STATUS"] = "Compartir escaneos de subasta con tu hermandad y grupo está activado."
 L["PEER_STATUS_OFF"] = "Compartir escaneos de subasta con tu hermandad y grupo está desactivado."

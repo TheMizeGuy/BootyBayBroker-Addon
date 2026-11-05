@@ -2498,6 +2498,9 @@ L["CMD_SCREEN_SEND_NONE"] = "Ancora nessuna scansione da inviare; scansiona prim
 L["CMD_SCREEN_SEND_DRAWING"] = "Disegno dell'ultima scansione lungo il bordo superiore per l'app desktop: %d fotogrammi, circa %d secondi."
 L["CMD_SCREEN_SEND_DONE"] = "Disegnata. Se l'app desktop l'ha letta, /bbb screen lo indica entro un minuto."
 L["CMD_SCREEN_SEND_READ"] = "L'app desktop ha letto la scansione dalla finestra di gioco."
+L["SCANMSG_SCREEN_SEND_HINT"] = "La scansione viene inviata all'app desktop dalla finestra di gioco; tieni il gioco in primo piano per al massimo un minuto. /reload la invia subito."
+L["CMD_SYNC_SCREEN_SENDING"] = "Questa scansione è ancora in invio all'app desktop dalla finestra di gioco, mancano circa %d s. Ripeti lo stesso clic o lo stesso comando per ricaricare ora; sarà il ricaricamento a inviarla."
+L["AH_TAB_SYNC_TIP_SENDING"] = "Invio di questa scansione dalla finestra di gioco, mancano circa %d s. Ricaricare ora lo interrompe; premi due volte per ricaricare comunque."
 
 L["PEER_STATUS"] = "La condivisione delle scansioni d'asta con gilda e gruppo è attiva."
 L["PEER_STATUS_OFF"] = "La condivisione delle scansioni d'asta con gilda e gruppo è disattivata."

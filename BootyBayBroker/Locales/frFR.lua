@@ -2498,6 +2498,9 @@ L["CMD_SCREEN_SEND_NONE"] = "Aucun scan à envoyer pour l'instant ; scannez d'ab
 L["CMD_SCREEN_SEND_DRAWING"] = "Dessin du dernier scan le long du bord supérieur pour l'application de bureau : %d images, environ %d secondes."
 L["CMD_SCREEN_SEND_DONE"] = "Dessiné. Si l'application de bureau l'a lu, /bbb screen l'indiquera d'ici une minute."
 L["CMD_SCREEN_SEND_READ"] = "L'application de bureau a lu le scan dans la fenêtre du jeu."
+L["SCANMSG_SCREEN_SEND_HINT"] = "Le scan est envoyé à l'application de bureau depuis la fenêtre du jeu ; gardez le jeu au premier plan jusqu'à une minute. /reload l'envoie tout de suite."
+L["CMD_SYNC_SCREEN_SENDING"] = "Ce scan est encore en cours d'envoi à l'application de bureau depuis la fenêtre du jeu, environ %d s restantes. Refaites le même clic ou la même commande pour recharger maintenant ; le rechargement l'enverra à la place."
+L["AH_TAB_SYNC_TIP_SENDING"] = "Envoi de ce scan depuis la fenêtre du jeu, environ %d s restantes. Recharger maintenant l'interrompt ; appuyez deux fois pour recharger quand même."
 
 L["PEER_STATUS"] = "Le partage des scans d'enchères avec votre guilde et votre groupe est activé."
 L["PEER_STATUS_OFF"] = "Le partage des scans d'enchères avec votre guilde et votre groupe est désactivé."
