@@ -39,8 +39,8 @@ local RESOLVE_TICK_SECONDS = 1
 local ANSWER_DEADLINE_SECONDS = 120
 
 -- How long after an answered replicate the server answers another: a fifteen-minute
--- account-wide throttle (docs/research/wow-api-capability-matrix-20260825.md). A request
--- inside it is ignored, not refused (see allowanceWait).
+-- throttle per character, by the owner's reading in game, which overrides the research
+-- matrix's "account-wide". A request inside it is ignored, not refused (see allowanceWait).
 local REPLICATE_ALLOWANCE_SECONDS = 900
 
 -- Hot-loop escape: the extract resolves this once per row.
@@ -86,7 +86,7 @@ local LANE_VERSIONS = { forever = true, mists = true }
 -- BBB:ReplicateLaneSupported). The edition, through the version accessor (Constants
 -- re-reads the interface number until the client answers), and the house, through
 -- BBB:AuctionGeneration(), the sole discriminator. Only a positive "modern" opens the lane:
--- a whole-market request spends the account's allowance whether or not the house answers.
+-- a whole-market request spends the character's allowance whether or not the house answers.
 local function replicateLaneSupported()
     local f = BBB.GetGameVersion
     if type(f) ~= "function" then return false end
@@ -176,8 +176,8 @@ local function noteHouseSeen()
     visit.record = beginVisitRecord()
 end
 
--- The scanner section, which holds the account-wide lastReplicateAt (the last answered
--- request).
+-- The scanner section, which holds lastReplicateBy: each character's last answered
+-- request, keyed "<Name>-<Realm>".
 local function scannerSection()
     if type(BBB.GlobalTable) ~= "function" then return nil end
     local ok, scanner = pcall(BBB.GlobalTable, BBB, "scanner")
@@ -185,17 +185,59 @@ local function scannerSection()
     return scanner
 end
 
--- Seconds until the allowance the last answer spent refills, or nil when a request would
--- be answered or that cannot be told (the permissive reading; the answer deadline bounds
--- the rest).
-local function allowanceWait()
-    local scanner = scannerSection()
-    local last = scanner and tonumber(scanner.lastReplicateAt)
-    local now = BBB:ServerNow()
+-- This character's key in lastReplicateBy, or nil while the client cannot name it.
+local function characterKey()
+    local named, name = pcall(BBB.GetPlayerName, BBB)
+    local realmed, realm = pcall(BBB.GetUploadRealmName, BBB)
+    if not named or not realmed or type(name) ~= "string" or type(realm) ~= "string" then
+        return nil
+    end
+    return name .. "-" .. realm
+end
+
+-- How long ago a stamp was taken, or nil for an unreadable stamp or clock, or one in the
+-- future.
+local function stampAge(stamp, now)
+    local last = tonumber(stamp)
     if not last or type(now) ~= "number" or last ~= last or now ~= now then return nil end
     local age = now - last
-    if age < 0 or age >= REPLICATE_ALLOWANCE_SECONDS then return nil end
+    if age < 0 then return nil end
+    return age
+end
+
+-- Seconds until the allowance this character's last answer spent refills, or nil when a
+-- request would be answered or that cannot be told (the permissive reading; the answer
+-- deadline bounds the rest).
+local function allowanceWait()
+    local scanner = scannerSection()
+    local stamps = scanner and scanner.lastReplicateBy
+    local key = characterKey()
+    if type(stamps) ~= "table" or not key then return nil end
+    local age = stampAge(stamps[key], BBB:ServerNow())
+    if not age or age >= REPLICATE_ALLOWANCE_SECONDS then return nil end
     return REPLICATE_ALLOWANCE_SECONDS - age
+end
+
+-- Stamp this character's answered request. Every stamp whose window has passed, or that
+-- allowanceWait could not read, goes, and so does the one account-wide stamp earlier
+-- builds kept (lastReplicateAt).
+local function stampAllowance()
+    local scanner = scannerSection()
+    if not scanner then return end
+    scanner.lastReplicateAt = nil
+    local now = BBB:ServerNow()
+    if type(now) ~= "number" or now ~= now then return end
+    local stamps = scanner.lastReplicateBy
+    if type(stamps) ~= "table" then
+        stamps = {}
+        scanner.lastReplicateBy = stamps
+    end
+    for who, stamp in pairs(stamps) do
+        local age = stampAge(stamp, now)
+        if not age or age >= REPLICATE_ALLOWANCE_SECONDS then stamps[who] = nil end
+    end
+    local key = characterKey()
+    if key then stamps[key] = now end
 end
 
 -- Tell surfaces this lane's state moved (Scanner.lua's hook), on every progress turn too,
@@ -970,7 +1012,7 @@ local function beginVisit(manual)
     -- The ruleset checkpoint (ConfirmRulesetKey), asked whatever the gate answers: a
     -- contradiction re-keys the session here. A refusal re-reads the region, and a
     -- region that still cannot be confirmed opens nothing, since the visit would spend the
-    -- account's allowance on a market the store then refuses.
+    -- character's allowance on a market the store then refuses.
     if region and type(BBB.ConfirmRulesetKey) == "function"
         and not BBB:ConfirmRulesetKey(region) then
         region = BBB:GetUploadRegionKey()
@@ -1192,8 +1234,7 @@ function BBB:OnReplicateListUpdate()
     -- opened before the read, which notes its count there.
     noteHouseSeen()
     -- The allowance is spent the moment the server answers, so the window is stamped here.
-    local scanner = scannerSection()
-    if scanner then scanner.lastReplicateAt = BBB:ServerNow() end
+    stampAllowance()
     readMarket()
 end
 
@@ -1292,7 +1333,7 @@ function BBB:ResetReplicateVisitRegion()
     if not agrees then visit.region = nil end
 end
 
--- Seconds until this account's replicate allowance refills, or nil (allowanceWait), for
+-- Seconds until this character's replicate allowance refills, or nil (allowanceWait), for
 -- Scanner.lua's OnAuctionHouseShow.
 function BBB:ReplicateThrottleWait()
     if not replicateLaneSupported() then return nil end
