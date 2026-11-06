@@ -1782,17 +1782,26 @@ local function hostEdges(host)
     return left * ratio, right * ratio, bottom and bottom * ratio, top and top * ratio
 end
 
--- The frame the right-hand column stands past and a dragged dock is kept against: the
--- window the host opens flush with its own right edge where the spec names one and the
--- client can measure it (the mailbox's letter, `OpenMailFrame`, which otherwise opens
--- under the dock), else the host. Read only.
+-- The frame the right-hand column stands past and a dropped dock is measured from: the
+-- window the host opens flush with its own right edge where the spec names one, while
+-- it is SHOWN and the client can measure it (the mailbox's letter, `OpenMailFrame`,
+-- which otherwise opens under the dock), else the host. A hidden letter still answers
+-- its edges, and a column kept past it stands a letter's width off the mailbox. Read
+-- only; an unreadable `IsShown` is a closed letter. The second answer is the spec's
+-- frame, shown or not.
 local function besideFrame(dock, host)
     local read = dock.spec.beside
-    if type(read) ~= "function" then return host end
+    if type(read) ~= "function" then return host, nil end
     local ok, frame = pcall(read)
     frame = ok and frameOrNil(frame) or nil
-    if frame == nil or hostEdges(frame) == nil then return host end
-    return frame
+    local isShown = field(frame, "IsShown")
+    local shown = false
+    if type(isShown) == "function" then
+        ok, shown = pcall(isShown, frame)
+        shown = ok and shown
+    end
+    if not shown or hostEdges(frame) == nil then return host, frame end
+    return frame, frame
 end
 
 local function screenSize()
@@ -1963,8 +1972,9 @@ local function ensurePanel(dock)
     -- THE PLAYER CAN MOVE IT: at a narrow UI no rung fits beside the house and the dock
     -- overlaps its right column. A drag on the dock's ground moves it (moving a frame is
     -- not protected), and the drop is kept as an offset from the top-right corner of the
-    -- frame the column stands past (`besideFrame`) for the session, in memory only, so a
-    -- refit or the next auctioneer honours it.
+    -- frame the column stood past at the drop (`besideFrame`), with that frame, for the
+    -- session, in memory only, so a refit or the next auctioneer honours it and the
+    -- mailbox's letter opening or closing does not move it.
     if call(panel, "SetMovable", true) and type(panel.RegisterForDrag) == "function" then
         -- Called with its one argument and no trailing nils: the client rejects a nil
         -- mouse button, which `call`'s fixed arity would hand it.
@@ -1979,11 +1989,12 @@ local function ensurePanel(dock)
             if type(self.SetUserPlaced) == "function" then
                 pcall(self.SetUserPlaced, self, false)
             end
-            local _, right, _, top = hostEdges(besideFrame(dock, dock.host))
+            local against = besideFrame(dock, dock.host)
+            local _, right, _, top = hostEdges(against)
             local left, panelTop = call(self, "GetLeft"), call(self, "GetTop")
             if type(right) == "number" and type(top) == "number"
                 and type(left) == "number" and type(panelTop) == "number" then
-                dock.moved = { x = left - right, y = panelTop - top }
+                dock.moved = { x = left - right, y = panelTop - top, against = against }
             end
             pcall(dock.Refit, dock)
         end)
@@ -2355,17 +2366,22 @@ local function anchorCompanion(dock, host)
         end
     end
     -- WHERE THE PLAYER PUT IT, ahead of the ladder: a dock dragged this session keeps
-    -- its offset from the corner it was dropped against (see `ensurePanel`), and the
+    -- its offset from the corner of the frame it was dropped against (see `ensurePanel`)
+    -- while that frame is still this host or its spec's frame, shown or not, and the
     -- client's own clamp keeps it on screen. With nothing stored the ladder runs as it
     -- always has.
     local moved = dock.moved
-    local beside = besideFrame(dock, host)
-    if moved ~= nil and hostEdges(beside) ~= nil then
-        local _, right, _, top = hostEdges(beside)
+    local beside, named = besideFrame(dock, host)
+    local against = moved ~= nil and moved.against or nil
+    if (against ~= host and against ~= named) or hostEdges(against) == nil then
+        against = beside
+    end
+    if moved ~= nil and hostEdges(against) ~= nil then
+        local _, right, _, top = hostEdges(against)
         width, height = gridSize(frame, width), gridSize(frame, height)
         call(frame, "ClearAllPoints")
-        call(frame, "SetPoint", "TOPLEFT", beside, "TOPRIGHT", gridOffset(frame, right, moved.x),
-            gridOffset(frame, top, moved.y))
+        call(frame, "SetPoint", "TOPLEFT", against, "TOPRIGHT",
+            gridOffset(frame, right, moved.x), gridOffset(frame, top, moved.y))
         call(frame, "SetWidth", width)
         call(frame, "SetHeight", height)
         dock.height, dock.width, dock.side = height, width, "moved"
@@ -2892,8 +2908,23 @@ local function mount(dock, host)
 end
 
 -- The host's own hide, the edge beside the hide event (`Dock:Init`): the hooked handler
--- reads and writes NOTHING on the Blizzard frame; it hides OUR frame and returns.
+-- reads and writes NOTHING on the Blizzard frame; it hides OUR frame and returns. The
+-- spec's beside frame (`besideFrame`) is hooked as well, once per frame object: its
+-- show and hide refit an open companion dock, which reads that frame and writes nothing
+-- on it, so the column steps past the mailbox's letter while it is open and back beside
+-- the mailbox when it closes. A letter that cannot be hooked leaves the column where the
+-- last fit put it.
 local function hookHost(dock, host)
+    local _, beside = besideFrame(dock, host)
+    local wireBeside = field(beside, "HookScript")
+    if beside ~= nil and dock.besideHooked ~= beside and type(wireBeside) == "function" then
+        dock.besideHooked = beside
+        local function refit()
+            if dock.open == true and dock.mode == "companion" then pcall(dock.Refit, dock) end
+        end
+        pcall(wireBeside, beside, "OnShow", refit)
+        pcall(wireBeside, beside, "OnHide", refit)
+    end
     if dock.hooked == host then return true end
     local wire = host.HookScript
     if type(wire) ~= "function" then
