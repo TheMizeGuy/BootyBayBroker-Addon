@@ -920,13 +920,17 @@ function BBB:VendorSellRecord(prepared)
             taskRevision = prepared.taskRevision,
         })
     end
-    prepared.ledgered = ledgerRow(self, "vendor_sale_observed", {
-        itemId = prepared.itemId,
-        itemName = prepared.itemName,
-        qty = sold,
-        unitCopper = detail.unitCopper,
-        totalCopper = detail.proceeds,
-    })
+    -- VendorHistory.lua books every sale it proves, this one included, so the press books
+    -- the money only where that history is switched off: one sale, one row.
+    prepared.ledgered = BBB.VENDOR_HISTORY_ENABLED == false
+        and ledgerRow(self, "vendor_sale_observed", {
+            itemId = prepared.itemId,
+            itemName = prepared.itemName,
+            qty = sold,
+            unitCopper = detail.unitCopper,
+            totalCopper = detail.proceeds,
+        })
+        or false
     prepared.recorded, prepared.recordedDetail = outcome, detail
     return outcome, detail
 end

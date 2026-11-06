@@ -306,12 +306,15 @@ end
 
 -- The semantic tuple recorded beside the policy floor, VERSIONED by the payload's shape:
 -- "v1" the four original fields, "v2" adds the tasks lane (`taskSyncEnabled` present
--- in any state), "v3" the ledger and professions lanes (either key present). At an
+-- in any state), "v3" the ledger and professions lanes (either key present), "v4" the
+-- item-history lane (`itemHistorySyncEnabled` present). At an
 -- equal sequence a payload of another version is a fingerprint mismatch that refuses
 -- the whole payload (every lane disarms until the next sequence advance), never a
 -- per-lane guess. The upload watermarks are deliberately NOT in the tuple: they are
 -- evidence of what was sent, not policy, and the helper's own fingerprint cannot see
 -- them either, so an acknowledgement at an equal sequence must not read as new policy.
+-- `rule = 4` marks a tuple recorded by a build that reads the v4 key; a tuple without it
+-- was recorded by an older build that could not see that key (sameAsOlderRecording).
 local function appInfoSemanticTuple(payload)
     local tuple = {
         marketCollectionEnabled = payload.marketCollectionEnabled,
@@ -320,6 +323,7 @@ local function appInfoSemanticTuple(payload)
         collectionGeneration = validSafeInteger(payload.collectionGeneration)
             and payload.collectionGeneration or nil,
         tupleVersion = "v1",
+        rule = 4,
     }
     if payload.taskSyncEnabled ~= nil then
         tuple.tupleVersion = "v2"
@@ -330,6 +334,13 @@ local function appInfoSemanticTuple(payload)
         tuple.taskSyncEnabled = payload.taskSyncEnabled
         tuple.ledgerSyncEnabled = payload.ledgerSyncEnabled
         tuple.professionsSyncEnabled = payload.professionsSyncEnabled
+    end
+    if payload.itemHistorySyncEnabled ~= nil then
+        tuple.tupleVersion = "v4"
+        tuple.taskSyncEnabled = payload.taskSyncEnabled
+        tuple.ledgerSyncEnabled = payload.ledgerSyncEnabled
+        tuple.professionsSyncEnabled = payload.professionsSyncEnabled
+        tuple.itemHistorySyncEnabled = payload.itemHistorySyncEnabled
     end
     return tuple
 end
@@ -347,6 +358,23 @@ local function sameAppInfoTuple(a, b)
         and a.taskSyncEnabled == b.taskSyncEnabled
         and a.ledgerSyncEnabled == b.ledgerSyncEnabled
         and a.professionsSyncEnabled == b.professionsSyncEnabled
+        and a.itemHistorySyncEnabled == b.itemHistorySyncEnabled
+end
+
+-- An addon build that predates the v4 key may have recorded this very sequence from the
+-- same payload (an addon swapped in while the game ran, the sequence carried in by a live
+-- slot): it saw the payload without that key. Equal to what that build would have
+-- recorded is the same policy, since the helper mints one tuple per sequence. Forward
+-- only: a tuple this build recorded carries `rule`, and is never compared this way.
+local function sameAsOlderRecording(payload, stored)
+    if type(stored) ~= "table" or stored.rule ~= nil
+        or payload.itemHistorySyncEnabled == nil then
+        return false
+    end
+    local older = {}
+    for key, value in pairs(payload) do older[key] = value end
+    older.itemHistorySyncEnabled = nil
+    return sameAppInfoTuple(appInfoSemanticTuple(older), stored)
 end
 
 local function queueAppInfo(payload)
@@ -517,6 +545,13 @@ function BBB:AppInfoRefusal()
     return appInfoRefusal
 end
 
+-- An accepted policy may arm or disarm the item-flow producers (ItemFlow.lua), which
+-- listen for their events only while armed.
+local function appInfoAccepted(self)
+    local changed = self.ItemFlowPolicyChanged
+    if type(changed) == "function" then pcall(changed, self) end
+end
+
 local function applyAppInfo(self, payload)
     local sequence = payload.policySequence
     if sequence ~= nil and not validSafeInteger(sequence) then
@@ -538,14 +573,19 @@ local function applyAppInfo(self, payload)
         self.appInfo = payload
         applyAppInfoWatermarks(payload)
         appInfoRefusal = nil
+        appInfoAccepted(self)
         return true
     end
 
     local tuple = appInfoSemanticTuple(payload)
+    local rerecord = false
     if hasFloor then
         if sequence < floor then return refuseAppInfo("sequence_regression") end
         if sequence == floor and not sameAppInfoTuple(tuple, g.appDataPolicySemanticTuple) then
-            return refuseAppInfo("sequence_conflict")
+            if not sameAsOlderRecording(payload, g.appDataPolicySemanticTuple) then
+                return refuseAppInfo("sequence_conflict")
+            end
+            rerecord = true
         end
     end
 
@@ -554,10 +594,11 @@ local function applyAppInfo(self, payload)
     -- AFTER the floor comparison, so a refused payload never moves a queue's
     -- prune point; the watermarks ride an ACCEPTED payload only.
     applyAppInfoWatermarks(payload)
-    if not hasFloor or sequence > floor then
+    if not hasFloor or sequence > floor or rerecord then
         g.appDataPolicySequenceFloor = sequence
         g.appDataPolicySemanticTuple = tuple
     end
+    appInfoAccepted(self)
     return true
 end
 
@@ -837,6 +878,18 @@ function BBB:HelperScreenCapture()
     return p ~= nil and p.screenCapture == true
 end
 
+--- The highest ledger wire schema the helper composes (`APP_INFO.maxLedgerSchema`), or 1.
+--- Item-flow capture (Ledger.lua BBB:ItemFlowArmed) needs 2, so an older helper that
+--- would skip the item store never meets a row of it. A capability, outside
+--- appInfoSemanticTuple and the helper's fingerprint, read at call time so a live slot's
+--- APP_INFO switches it without a /reload.
+function BBB:HelperMaxLedgerSchema()
+    local p = policy(self)
+    local advertised = p and p.maxLedgerSchema
+    if validSafeInteger(advertised) then return advertised end
+    return 1
+end
+
 --- Whether the desktop app uploads a WoW Forever sweep of a neutral goblin auction house
 --- as a market of its own (`APP_INFO.neutralHouseScans`). Only an explicit `true` counts:
 --- an older desktop app writes none, and the scan lane then stands down at that house. A
@@ -1062,6 +1115,25 @@ end
 function BBB:LedgerCaptureFloor()
     local p = policy(self)
     local floor = p and p.ledgerCaptureFloor
+    if validSafeInteger(floor) then return floor end
+    return 0
+end
+
+-- The `item_history` consent lane: its own key, never `ledgerSyncEnabled` reused. Unlike
+-- the money ledger it gates CAPTURE: item-flow rows are written only while it reads
+-- granted (Ledger.lua BBB:ItemFlowArmed). Flavor-agnostic.
+function BBB:ItemHistorySyncAllowed()
+    local p = policy(self)
+    return p ~= nil
+        and p.itemHistorySyncEnabled == true
+        and validGeneration(p.collectionGeneration)
+end
+
+-- The `item_history` lane's capture floor, the ledger floor's contract: item rows stamped
+-- at or below it never drain, so the item store drops them. Not in appInfoSemanticTuple.
+function BBB:ItemHistoryCaptureFloor()
+    local p = policy(self)
+    local floor = p and p.itemHistoryCaptureFloor
     if validSafeInteger(floor) then return floor end
     return 0
 end

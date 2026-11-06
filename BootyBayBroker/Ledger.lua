@@ -455,12 +455,12 @@ BBB.CharacterDb = characterDb
 --
 -- An install no desktop app has written (Bridge.lua BBB:IsStandalone) has no collection
 -- generation, so it records into `BootyBayBrokerCharDB.localLedger`, which nothing uploads:
--- the helper's reader (savedvars.rs parse_character_db_cursor) takes only the `ledger` and
--- `professions` fields and skips every sibling whole, a match test_ledger.lua holds. It is
--- the player's own history: never evicted by the budget, refused and counted past its cap,
--- emptied only by age (`maintainLocal`) or the player's clear; a refused MAIL sale waits
--- in `refusedInvoices` to be offered again. Once a desktop app connects, new rows go to the
--- generation store and this one stays readable as history. Rows are packed like the
+-- the helper's reader (savedvars.rs parse_character_db_cursor) takes only the `ledger`,
+-- `professions` and `itemFlow` fields and skips every sibling whole, a match test_ledger.lua
+-- holds. It is the player's own history: never evicted by the budget, refused and counted
+-- past its cap, emptied only by age (`maintainLocal`) or the player's clear; a refused MAIL
+-- sale waits in `refusedInvoices` to be offered again. Once a desktop app connects, new rows
+-- go to the generation store and this one stays readable as history. Rows are packed like the
 -- generation store's; nothing for the upload (identity, watermark, floor, market) is kept.
 local LOCAL_LEDGER_KEY = "localLedger"
 
@@ -2390,4 +2390,478 @@ function BBB:LedgerLocalClear(before)
         pcall(self.NotifyLedgerView, self)
     end
     return true, removed
+end
+
+-- ── Item flow: where an item came from and where it went ────────────────────
+--
+-- A SIBLING store, `BootyBayBrokerCharDB.itemFlow`, with its own identity, ordinals,
+-- watermark, cap and eviction: an older helper skips the table whole, and no item row can
+-- evict a money row. Unlike the money store it is written only while the helper has the
+-- `item_history` lane granted and reads ledger schema 2 (BBB:ItemFlowArmed), and a row
+-- leaves as soon as it is acknowledged or falls at or below the lane's capture floor:
+-- nothing in game reads these rows, so the file keeps only what is still to be sent.
+--
+-- A row is `{ ordinal, at, "<twelve cells>" }`, three constant slots like a money row:
+-- kind, basis, character, item, name, quantity, sub-code (the loot source, the hand-off
+-- channel or the removal reason), the source's or quest's id, the counterparty kind, the
+-- copper, and a merged loot row's count and last stamp. Cells 1 to 6 keep the money row's
+-- prefix, so the name compactor reads both. An empty cell is absent.
+
+if BBB.ITEM_FLOW_ENABLED == nil then BBB.ITEM_FLOW_ENABLED = true end
+
+-- The shipped cap; the structural ceiling below bounds any override.
+BBB.ITEM_FLOW_QUEUE_MAX = BBB.ITEM_FLOW_QUEUE_MAX or 1500
+
+local MAX_ITEM_FLOW_ROWS = 2000
+
+-- ON-DISK CODES, declared rather than derived for LEDGER_KIND_CODES' reason; the helper's
+-- savedvars/character_db/ledger.rs holds the same tables. Codes 1 to 8 belong to the money
+-- store and are never reused here.
+local IF = {
+    KEY = "itemFlow",
+    KIND_CODES = {
+        loot_observed = 9,
+        item_received_observed = 10,
+        item_given_observed = 11,
+        item_removed_observed = 12,
+    },
+    -- Cell 7's vocabulary per kind.
+    SUBS = {
+        loot_observed = {
+            creature = 1, object = 2, item = 3, fishing = 4, quest = 5, unknown = 6,
+            salvage = 7,
+        },
+        item_received_observed = { mail = 1, trade = 2 },
+        item_given_observed = { mail = 1, trade = 2 },
+        item_removed_observed = {
+            destroy = 1, quest = 2, disenchant = 3, mill = 4, prospect = 5, open = 6,
+            other = 7,
+        },
+    },
+    COUNTERPARTY_CODES = { own_character = 1, player = 2, npc = 3, unknown = 4 },
+    BASIS = { client_event = true, bag_diff = true },
+    -- The loot sources a game id and a name can describe; fishing and unknown carry neither.
+    NAMED_SOURCES = { creature = true, object = true, item = true, quest = true, salvage = true },
+    CELLS = 12,
+    MAX_ITEM_FLOW_NAMES = 256,
+    MAX_QTY = 1000000,
+    MAX_LOOT_COUNT = 100000,
+    -- How long one source's loot of one item keeps folding into the same row.
+    MERGE_SECONDS = 3600,
+    -- This Lua state's open loot rows by merge key, and the store they belong to. Rows on
+    -- disk at load are frozen: SavedVariables flush only at a reload, logout or quit, so
+    -- the helper never reads a row before its last merge.
+    merges = {},
+    mergeStore = nil,
+}
+
+IF.KIND_BY_CODE = {}
+for kind, code in pairs(IF.KIND_CODES) do IF.KIND_BY_CODE[code] = kind end
+IF.SUB_BY_CODE = {}
+for kind, codes in pairs(IF.SUBS) do
+    local byCode = {}
+    for word, code in pairs(codes) do byCode[code] = word end
+    IF.SUB_BY_CODE[kind] = byCode
+end
+IF.COUNTERPARTY_BY_CODE = {}
+for word, code in pairs(IF.COUNTERPARTY_CODES) do IF.COUNTERPARTY_BY_CODE[code] = word end
+
+function IF.cap()
+    local cap = BBB.StoredBound(BBB.ITEM_FLOW_QUEUE_MAX, 1500)
+    if cap > MAX_ITEM_FLOW_ROWS then cap = MAX_ITEM_FLOW_ROWS end
+    if cap < 1 then cap = 1 end
+    return cap
+end
+
+-- Any row leaving the store takes the open merges with it, so a merge never writes into a
+-- row that is no longer there.
+function IF.forget(store)
+    IF.merges = {}
+    IF.mergeStore = store
+end
+
+-- The `item_history` lane's capture floor from the validated APP_INFO policy, read like
+-- captureFloor: 0 for an absent accessor or an out-of-contract value.
+function IF.floor(self)
+    if type(self.ItemHistoryCaptureFloor) ~= "function" then return 0 end
+    local ok, floor = pcall(self.ItemHistoryCaptureFloor, self)
+    if not ok or type(floor) ~= "number" or floor < 0 or floor ~= math.floor(floor) then
+        return 0
+    end
+    return floor
+end
+
+-- The writable store, created on first use. A generation change DROPS the rows rather
+-- than carrying them as a previous era: no view reads them and a past era never drains.
+-- `nextOrdinal` and `rows` corrupt fail closed, as in ledgerStore; the rest heals.
+function IF.store(self)
+    if not laneEnabled() then return nil end
+    local generation = self:CollectionGeneration()
+    if not generation then return nil end
+    local db = characterDb(true)
+    local store = db[IF.KEY]
+    if type(store) ~= "table" then
+        store = {}
+        db[IF.KEY] = store
+    end
+    if store.generation ~= generation then
+        store.generation = generation
+        store.nextOrdinal = 1
+        store.uploadedThru = 0
+        store.overflowSent = 0
+        store.overflowLost = 0
+        store.rows = {}
+        store.chars = {}
+        store.names = {}
+        store.market = nil
+        store.storeRef = nil
+        store.legacyUploadedThru = nil
+        IF.forget(store)
+    end
+    if not validSafeInteger(store.nextOrdinal) then return nil end
+    if type(store.rows) ~= "table" then return nil end
+    if type(store.chars) ~= "table" then store.chars = {} end
+    if type(store.names) ~= "table" then store.names = {} end
+    healCounter(store, "uploadedThru")
+    healCounter(store, "overflowSent")
+    healCounter(store, "overflowLost")
+    refreshMarket(self, store)
+    return store
+end
+
+-- The store for a read, scoped to the current generation, or nil.
+function IF.peek(self)
+    if not laneEnabled() then return nil end
+    local generation = self:CollectionGeneration()
+    if not generation then return nil end
+    local db = characterDb()
+    local store = db and db[IF.KEY]
+    if type(store) ~= "table" or store.generation ~= generation then return nil end
+    if type(store.rows) ~= "table" or type(store.chars) ~= "table"
+        or type(store.names) ~= "table" then
+        return nil
+    end
+    return store
+end
+
+-- Whether a row has nothing left to do here: the helper acknowledged it, or it was
+-- captured at or below the capture floor and so will never drain.
+function IF.spent(store, row, floor)
+    if type(row) ~= "table" then return true end
+    local ordinal, at = row[1], row[2]
+    if not validSafeInteger(ordinal) or not validSafeInteger(at) then return true end
+    return ordinal <= (tonumber(store.uploadedThru) or 0) or at <= floor
+end
+
+-- Identity, the acknowledgement and the prune, on every touch. The prune scans only when
+-- the oldest row is spent, which is where an acknowledgement or a floor lands first.
+function IF.maintain(self, store)
+    ensureStoreIdentity(self, store)
+    local stamp = storeStamp(self, store)
+    if stamp then applyStamp(self, store, stamp) end
+    local floor = IF.floor(self)
+    if #store.rows == 0 or not IF.spent(store, store.rows[1], floor) then return end
+    local kept = {}
+    for i = 1, #store.rows do
+        local row = store.rows[i]
+        if not IF.spent(store, row, floor) then kept[#kept + 1] = row end
+    end
+    rowsRemoved = rowsRemoved + (#store.rows - #kept)
+    store.rows = kept
+    IF.forget(store)
+end
+
+-- Admit one row against the cap, evicting the oldest row (an unacknowledged one, since
+-- acknowledged rows have already gone) and counting it lost; refused and counted past the
+-- per-admission budget.
+function IF.admit(store, row)
+    local cap = IF.cap()
+    local budget = MAX_LEDGER_EVICTIONS_PER_ADMISSION
+    while #store.rows >= cap and budget > 0 do
+        table.remove(store.rows, 1)
+        rowsRemoved = rowsRemoved + 1
+        bumpCounter(store, "overflowLost")
+        IF.forget(store)
+        budget = budget - 1
+    end
+    if #store.rows >= cap then
+        bumpCounter(store, "overflowLost")
+        return false
+    end
+    store.rows[#store.rows + 1] = row
+    return true
+end
+
+-- One kind's details as the row's cells, or nil when the shape is not one the wire
+-- carries. A name the wire cannot carry is dropped by the caller, never the row.
+function IF.cells(kind, d)
+    if not validItemId(d.itemId) then return nil end
+    if not validCount(d.qty, IF.MAX_QTY) or d.qty < 1 then return nil end
+    local subs = IF.SUBS[kind]
+    local cells = { itemId = d.itemId, qty = d.qty }
+    if kind == "loot_observed" then
+        local source = d.source
+        if type(source) ~= "table" then return nil end
+        cells.sub = subs[source.kind]
+        if not cells.sub then return nil end
+        if not IF.NAMED_SOURCES[source.kind] and (source.id ~= nil or source.name ~= nil) then
+            return nil
+        end
+        if source.id ~= nil and not validItemId(source.id) then return nil end
+        cells.refId, cells.name = source.id, source.name
+        -- An object is named by its id alone: no producer can prove a free-text object
+        -- name is not another player's.
+        if source.kind == "object" then cells.name = nil end
+    elseif kind == "item_removed_observed" then
+        cells.sub = subs[d.reason]
+        if not cells.sub then return nil end
+        local quest = d.quest
+        if quest ~= nil then
+            if d.reason ~= "quest" or type(quest) ~= "table" then return nil end
+            if quest.id ~= nil and not validItemId(quest.id) then return nil end
+            cells.refId, cells.name = quest.id, quest.name
+        end
+    else
+        cells.sub = subs[d.via]
+        if not cells.sub then return nil end
+        local received = kind == "item_received_observed"
+        local who = received and d.from or d.to
+        cells.counterparty = IF.COUNTERPARTY_CODES[who]
+        if not cells.counterparty then return nil end
+        -- An NPC takes an item only by vendor sale or quest turn-in, each a kind of its own.
+        if not received and who == "npc" then return nil end
+        local copper = d.proceedsCopper
+        if received then copper = d.costCopper end
+        if copper ~= nil then
+            -- A move between the account's own characters carries no copper.
+            if who == "own_character" or not validCopper(copper) then return nil end
+            cells.copper = copper
+        end
+    end
+    return cells
+end
+
+function IF.join(cells)
+    local packed = {}
+    for i = 1, IF.CELLS do packed[i] = token(cells[i]) end
+    return table.concat(packed, ",")
+end
+
+-- The twelve cells of a packed string as numbers (nil where empty), or nil for a string
+-- of any other width or with a cell no reader parses.
+function IF.split(packed)
+    if type(packed) ~= "string" then return nil end
+    local cells, n = {}, 0
+    for raw in (packed .. ","):gmatch("([^,]*),") do
+        n = n + 1
+        if n > IF.CELLS then return nil end
+        if raw ~= "" then
+            if not raw:find("^%d+$") then return nil end
+            local value = tonumber(raw)
+            if not validCopper(value) then return nil end
+            cells[n] = value
+        end
+    end
+    if n ~= IF.CELLS then return nil end
+    return cells
+end
+
+-- One stored row decoded, or nil where any cell breaks the shape the helper's reader holds
+-- it to: the same drop-never-repair rule.
+function IF.decode(store, row)
+    if type(row) ~= "table" then return nil end
+    local ordinal, at = row[1], row[2]
+    if not validSafeInteger(ordinal) or not validSafeInteger(at) then return nil end
+    local c = IF.split(row[3])
+    if not c then return nil end
+    local kind = c[1] and IF.KIND_BY_CODE[c[1]]
+    local basis = c[2] and LEDGER_BASIS_BY_CODE[c[2]]
+    if not kind or not basis or not IF.BASIS[basis] then return nil end
+    local character = c[3] and store.chars[c[3]]
+    if type(character) ~= "string" then return nil end
+    if not validItemId(c[4]) or c[6] == nil or c[6] < 1 or c[6] > IF.MAX_QTY then return nil end
+    local sub = c[7] and IF.SUB_BY_CODE[kind][c[7]]
+    if not sub then return nil end
+    local name = nil
+    if c[5] ~= nil then
+        name = store.names[c[5]]
+        if type(name) ~= "string" then return nil end
+    end
+    local record = {
+        ordinal = ordinal, at = at, kind = kind, basis = basis, character = character,
+        itemId = c[4], qty = c[6], name = name, refId = c[8],
+        market = copyMarket(store.market),
+        uploaded = ordinal <= (tonumber(store.uploadedThru) or 0),
+    }
+    local named = kind == "loot_observed" and IF.NAMED_SOURCES[sub]
+        or (kind == "item_removed_observed" and sub == "quest")
+    if not named and (c[5] ~= nil or c[8] ~= nil) then return nil end
+    if c[8] ~= nil and not validItemId(c[8]) then return nil end
+    local handoff = kind == "item_received_observed" or kind == "item_given_observed"
+    if handoff then
+        local who = c[9] and IF.COUNTERPARTY_BY_CODE[c[9]]
+        if not who or (kind == "item_given_observed" and who == "npc") then return nil end
+        if c[10] ~= nil and who == "own_character" then return nil end
+        record.via, record.counterparty, record.copper = sub, who, c[10]
+    elseif c[9] ~= nil or c[10] ~= nil then
+        return nil
+    end
+    if kind == "loot_observed" then
+        record.source = sub
+        if (c[11] == nil) ~= (c[12] == nil) then return nil end
+        if c[11] ~= nil then
+            if c[11] < 2 or c[11] > IF.MAX_LOOT_COUNT then return nil end
+            if c[12] < at or c[12] > at + 86400 then return nil end
+        end
+        record.lootCount, record.lastObservedAt = c[11], c[12]
+    else
+        if c[11] ~= nil or c[12] ~= nil then return nil end
+        if kind == "item_removed_observed" then record.reason = sub end
+    end
+    return record
+end
+
+-- Fold a loot observation into this session's open row for the same source and item,
+-- inside the merge window, or answer nil and the key a new row opens under. The row keeps
+-- its ordinal, stamp and kind; its quantity, count and last stamp move.
+function IF.merge(store, basis, cells, now)
+    if IF.mergeStore ~= store then IF.forget(store) end
+    local key = table.concat({
+        basis, cells.itemId, cells.sub, cells.refId or "", cells.name or "",
+    }, "\031")
+    local row = IF.merges[key]
+    if row == nil then return nil, key end
+    local held = IF.split(row[3])
+    local fresh = held ~= nil and validSafeInteger(row[2]) and now >= row[2]
+        and now - row[2] <= IF.MERGE_SECONDS
+        and row[1] > (tonumber(store.uploadedThru) or 0)
+    local qty = held and held[6] and held[6] + cells.qty
+    local count = held and (held[11] or 1) + 1
+    if not fresh or not qty or qty > IF.MAX_QTY or count > IF.MAX_LOOT_COUNT then
+        IF.merges[key] = nil
+        return nil, key
+    end
+    held[6], held[11], held[12] = qty, count, now
+    row[3] = IF.join(held)
+    return true, key
+end
+
+-- The `item_history` grant from the validated APP_INFO policy; an absent accessor is a lane
+-- nobody granted.
+function IF.granted(self)
+    if type(self.ItemHistorySyncAllowed) ~= "function" then return false end
+    local ok, allowed = pcall(self.ItemHistorySyncAllowed, self)
+    return ok and allowed == true
+end
+
+function IF.helperSchema(self)
+    local value = guardedSelf(self, "HelperMaxLedgerSchema")
+    if type(value) ~= "number" then return 1 end
+    return value
+end
+
+--- Whether an item-flow producer may record now: the ledger and item-flow switches on, a
+--- collection generation, the `item_history` lane granted, and a helper that reads ledger
+--- schema 2. A standalone install and an older helper record nothing.
+function BBB:ItemFlowArmed()
+    return laneEnabled() and switchOn(BBB.ITEM_FLOW_ENABLED)
+        and self:CollectionGeneration() ~= nil
+        and IF.granted(self)
+        and IF.helperSchema(self) >= 2
+end
+
+--- The item-flow chokepoint. `details` carries `basis`, `itemId` and `qty`, plus per kind:
+--- loot `source = { kind, id?, name? }`; received `via`, `from`, `costCopper?`; given
+--- `via`, `to`, `proceedsCopper?`; removed `reason`, `quest = { id?, name? }?`. Answers true
+--- (and "merged" when a loot observation folded into an open row), or false and one of
+--- `not_armed`, `unsupported_kind`, `invalid_basis`, `invalid_details`, `no_server_clock`,
+--- `store_unreadable`, `no_market`, `overflow`. No name of another character is ever
+--- passed here: the counterparty is a kind.
+function BBB:RecordItemFlowObservation(kind, details)
+    if not self:ItemFlowArmed() then return false, "not_armed" end
+    local kindCode = IF.KIND_CODES[kind]
+    if not kindCode then return false, "unsupported_kind" end
+    if type(details) ~= "table" then return false, "invalid_details" end
+    local basis = details.basis
+    if not IF.BASIS[basis] then return false, "invalid_basis" end
+    local cells = IF.cells(kind, details)
+    if not cells then return false, "invalid_details" end
+    if cells.name ~= nil and not wireText(cells.name, MAX_LEDGER_ITEM_NAME_UNITS) then
+        cells.name = nil
+    end
+    local now = addonClock(self)
+    if not now then return false, "no_server_clock" end
+    now = math.floor(now)
+    local store = IF.store(self)
+    if not store then return false, "store_unreadable" end
+    local character = playerName()
+    if not character then return false, "store_unreadable" end
+    IF.maintain(self, store)
+    -- A market the wire cannot name (a Hardcore Forever or CN character) would be held by
+    -- the helper for good, so nothing is written.
+    if type(store.market) ~= "table" then return false, "no_market" end
+
+    local mergeKey = nil
+    if kind == "loot_observed" then
+        local merged
+        merged, mergeKey = IF.merge(store, basis, cells, now)
+        if merged then return true, "merged" end
+    end
+    local charIdx = intern(store.chars, character, MAX_LEDGER_CHARACTERS)
+    if not charIdx then return false, "store_unreadable" end
+    local nameIdx = nil
+    if cells.name then
+        nameIdx = intern(store.names, cells.name, IF.MAX_ITEM_FLOW_NAMES)
+        if nameIdx == nil and compactNames(store) then
+            nameIdx = intern(store.names, cells.name, IF.MAX_ITEM_FLOW_NAMES)
+        end
+    end
+    local ordinal = store.nextOrdinal
+    local row = { ordinal, now, IF.join({
+        kindCode, LEDGER_BASIS_CODES[basis], charIdx, cells.itemId, nameIdx, cells.qty,
+        cells.sub, cells.refId, cells.counterparty, cells.copper,
+    }) }
+    if not IF.admit(store, row) then return false, "overflow" end
+    store.nextOrdinal = ordinal + 1
+    if mergeKey then
+        if IF.mergeStore ~= store then IF.forget(store) end
+        IF.merges[mergeKey] = row
+    end
+    return true
+end
+
+-- The current generation's item rows, decoded, oldest first (BBB._introspect.ItemFlowRows).
+-- `filter` accepts `kind`, `character` and `limit`.
+BBB._seams.ItemFlowRows = function(filter)
+    local out = {}
+    local store = IF.peek(BBB)
+    if not store then return out end
+    if type(filter) ~= "table" then filter = nil end
+    local limit = filter and tonumber(filter.limit) or nil
+    for i = 1, #store.rows do
+        local record = IF.decode(store, store.rows[i])
+        if record
+            and (not filter or not filter.kind or record.kind == filter.kind)
+            and (not filter or not filter.character or record.character == filter.character) then
+            out[#out + 1] = record
+            if limit and #out >= limit then break end
+        end
+    end
+    return out
+end
+
+-- The item store's counts and switches (BBB._introspect.ItemFlowState).
+BBB._seams.ItemFlowState = function()
+    local store = IF.peek(BBB)
+    return {
+        armed = BBB:ItemFlowArmed() == true,
+        rows = store and #store.rows or 0,
+        names = store and #store.names or 0,
+        capacity = IF.cap(),
+        nextOrdinal = store and store.nextOrdinal or nil,
+        uploadedThru = store and tonumber(store.uploadedThru) or 0,
+        overflowLost = store and tonumber(store.overflowLost) or 0,
+        storeRef = store and store.storeRef or nil,
+        market = store and copyMarket(store.market) or nil,
+    }
 end

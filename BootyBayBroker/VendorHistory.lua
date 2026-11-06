@@ -6,7 +6,10 @@
 -- source guards ban those tokens here). A sale is inferred per merchant visit from the
 -- buyback list, the carried bags and the money, and is never recorded at zero or guessed.
 -- `vendorHistory` (BootyBayBrokerCharDB) is player history, never evicted: at the cap a
--- sale is refused and counted. Local only; it books no ledger row and is never uploaded.
+-- sale is refused and counted, and never uploaded. What each visit sold is also booked in
+-- the money ledger (Ledger.lua) when the visit ends, one row per item net of the visit's
+-- own buybacks, and a later buyback of a sale this session booked books the purchase: the
+-- one booking point for a sale to a merchant.
 
 local _, BBB = ...
 
@@ -534,15 +537,28 @@ local function writeRow(self, sale)
     return #store.rows
 end
 
--- One proved sale. The visit's bookkeeping and the warning never hang on the store, so a
--- full history still warns and the dock still says what this visit sold. Answers the
--- row's index, or nil where the store refused it.
+-- One ledger row through the money chokepoint, contained: a producer never pays for the
+-- ledger's fault.
+local function bookLedger(self, kind, itemId, name, qty, total)
+    if not callable(self.RecordLedgerObservation) then return end
+    pcall(self.RecordLedgerObservation, self, kind, {
+        basis = "bag_diff", itemId = itemId, itemName = name, qty = qty,
+        unitCopper = math.floor(total / qty), totalCopper = total,
+    })
+end
+
+-- One proved sale. The visit's bookkeeping, the warning and the ledger row never hang on
+-- the store, so a full history still warns, still books the money and the dock still says
+-- what this visit sold. Answers the row's index, or nil where the store refused it.
 local function recordSale(self, sale)
     if BBB.VENDOR_HISTORY_ENABLED == false then return nil end
+    if visit == nil then
+        bookLedger(self, "vendor_sale_observed", sale.itemId, sale.name, sale.qty, sale.total)
+    end
     local index, why = writeRow(self, sale)
     if index ~= nil then
         session[#session + 1] = { index = index, itemId = sale.itemId, name = sale.name,
-            entryName = sale.entryName, qty = sale.qty, total = sale.total }
+            entryName = sale.entryName, qty = sale.qty, total = sale.total, visit = visit }
         while #session > BUYBACK_WINDOW do table.remove(session, 1) end
     end
     if visit ~= nil then
@@ -630,14 +646,21 @@ end
 -- Mark the sale a buyback took back: the newest of this session's recorded sales the
 -- entry names, or — for a sale made before a /reload, which the client's list kept —
 -- the newest stored row it names. A sale this session made and never recorded is
--- never matched to an older row that merely looks like it.
-local function markBoughtBack(entry)
+-- never matched to an older row that merely looks like it. A buyback of this visit's own
+-- sale nets out of what the visit books at its end; one of an earlier visit's sale this
+-- session books the purchase back; one of an inherited sale books nothing, since the
+-- session that made the sale booked it and this one cannot tell it was not already.
+local function markBoughtBack(self, entry)
     local store = historyStore(false)
     if store == nil then return false end
     for i = #session, 1, -1 do
         local sale = session[i]
         if entryNamesSale(entry, sale) and flagBoughtBack(store, sale.index) then
             table.remove(session, i)
+            if sale.visit ~= visit then
+                bookLedger(self, "vendor_purchase_observed", sale.itemId, sale.name,
+                    entry.qty, entry.price)
+            end
             return true
         end
     end
@@ -833,7 +856,7 @@ local function settle(self, final)
                 end
                 -- An entry still waiting on its drop was never recorded: it simply
                 -- goes. Anything else is a recorded sale bought back.
-                if not takeFrom(visit.candidates, entry) then markBoughtBack(entry) end
+                if not takeFrom(visit.candidates, entry) then markBoughtBack(self, entry) end
             end
         end
         listed = true
@@ -890,10 +913,34 @@ local function openVisit(self)
     announce()
 end
 
+-- What the visit sold, net of its own buybacks, as one money-ledger row per item: a
+-- merchant pays one price per unit of an item, so nothing is lost by the sum, and a vendor
+-- run of many stacks costs the ledger one row per item rather than one per stack.
+local function bookVisit(self)
+    local totals, order = {}, {}
+    for _, sale in ipairs(visit.sales) do
+        if not sale.boughtBack then
+            local held = totals[sale.itemId]
+            if held == nil then
+                held = { name = sale.name, qty = 0, total = 0 }
+                totals[sale.itemId] = held
+                order[#order + 1] = sale.itemId
+            end
+            held.qty = held.qty + sale.qty
+            held.total = held.total + sale.total
+        end
+    end
+    for _, itemId in ipairs(order) do
+        local held = totals[itemId]
+        bookLedger(self, "vendor_sale_observed", itemId, held.name, held.qty, held.total)
+    end
+end
+
 local function closeVisit(self)
     if visit == nil or not visit.open then return end
     settle(self, true)
     visit.open = false
+    bookVisit(self)
     announce()
 end
 
@@ -975,15 +1022,17 @@ end
 -- The private frame. Created at load so capture needs no Init of its own and no
 -- slot in Core's wiring; each registration is its own pcall, because RegisterEvent
 -- raises on an event the client does not publish.
+-- PLAYER_LOGOUT ends a visit still open at a /reload or logout, before the flush, so its
+-- sales are booked.
 local CAPTURE_EVENTS = { "MERCHANT_SHOW", "MERCHANT_CLOSED", "MERCHANT_UPDATE",
-    "BAG_UPDATE_DELAYED", "PLAYER_MONEY" }
+    "BAG_UPDATE_DELAYED", "PLAYER_MONEY", "PLAYER_LOGOUT" }
 
 local function onCaptureEvent(event)
     if event == "MERCHANT_SHOW" then
         openVisit(BBB)
         looked = {}
         pcall(warnBefore, BBB, true)
-    elseif event == "MERCHANT_CLOSED" then
+    elseif event == "MERCHANT_CLOSED" or event == "PLAYER_LOGOUT" then
         looked = nil
         closeVisit(BBB)
     else

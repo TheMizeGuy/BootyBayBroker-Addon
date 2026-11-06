@@ -2,7 +2,7 @@
 ## Title: BootyBayBroker
 ## Notes: Auction house companion: on Classic Era, Hardcore and Season of Discovery realms, scan the auction house for item prices in your tooltips; shopping lists, posting, mail, a ledger and more on every realm. Type /bbb.
 ## Author: mize
-## Version: 0.47.3
+## Version: 0.48.1
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -110,6 +110,7 @@ VendorAdapter.lua
 VendorHistory.lua
 CraftAdapter.lua
 DestroyAdapter.lua
+ItemFlow.lua
 LiveSlots.lua
 PasteImport.lua
 # LAST of the addon's own sources (it takes every file's readers); the helper's
