@@ -38,6 +38,11 @@ local RESOLVE_TICK_SECONDS = 1
 -- is not the fifteen-minute allowance, which is a different wait.
 local ANSWER_DEADLINE_SECONDS = 120
 
+-- How long a dropped-message report waits for our own answer before the request is sent
+-- again: the report names no message, and a second request while ours is in flight
+-- could replace the list part-way through the read.
+local REPLICATE_RESEND_GRACE_SECONDS = 15
+
 -- How long after an answered replicate the server answers another: a fifteen-minute
 -- throttle per character, by the owner's reading in game, which overrides the research
 -- matrix's "account-wide". A request inside it is ignored, not refused (see allowanceWait).
@@ -608,14 +613,36 @@ end
 
 -- ── The answer deadline ─────────────────────────────────────────────────────
 --
+-- The frame clock the deadline's timer runs on, or nil.
+local function frameNow()
+    local now = BBB.ClientCall(rawget(_G, "GetTime"))
+    if type(now) ~= "number" or now ~= now or now == math.huge or now == -math.huge then
+        return nil
+    end
+    return now
+end
+
+-- How long the visit has waited since the deadline was armed: the larger reading of the
+-- server clock and the frame clock, so a server clock that lags the timer cannot hold a
+-- visit past it. nil when neither clock reads.
+local function answerWaited()
+    local waited
+    local armedAt, now = visit.answerArmedAt, BBB:ServerNow()
+    if type(armedAt) == "number" and type(now) == "number" then waited = now - armedAt end
+    local armedFrame, frame = visit.answerArmedFrame, frameNow()
+    if armedFrame and frame and (not waited or frame - armedFrame > waited) then
+        waited = frame - armedFrame
+    end
+    return waited
+end
+
 -- Has the server owed this visit an answer for longer than the bound? Once a list update
 -- landed (`visit.read`) the resolve retry's own bounds take over. No recorded arm answers
 -- false: a missing measurement is no licence to settle a visit.
 local function answerOverdue()
     if not visit or visit.read then return false end
-    local armedAt, now = visit.answerArmedAt, BBB:ServerNow()
-    if type(armedAt) ~= "number" or type(now) ~= "number" then return false end
-    return (now - armedAt) >= ANSWER_DEADLINE_SECONDS
+    local waited = answerWaited()
+    return waited ~= nil and waited >= ANSWER_DEADLINE_SECONDS
 end
 
 -- Give up on a visit the server never answered. `announce` is the timer's: `/bbb scan`
@@ -652,9 +679,10 @@ end
 -- Arm, or re-arm, the deadline on the answer this visit waits for. Two arm sites (the
 -- park and the request); the last arm wins, since the wait it bounds moves. `answerArm`
 -- supersedes an earlier timer of the same visit, beside the generation counter (C_Timer
--- has no cancel). The clock decides, not the timer: an early callback re-arms for the
--- remainder once. A client that refuses the arm loses only the deadline; StartReplicateScan's
--- staleness check is the half that needs no timer.
+-- has no cancel). The clocks decide, not the timer: a callback both call early re-arms
+-- for the remainder, and one with no clock to read is trusted. A client that refuses the
+-- arm loses only the deadline; StartReplicateScan's staleness check is the half that
+-- needs no timer.
 local armAnswerDeadline
 
 local function answerDeadlineReached(forGeneration, forArm)
@@ -662,15 +690,13 @@ local function answerDeadlineReached(forGeneration, forArm)
     if visit.generation ~= forGeneration then return end
     if visit.answerArm ~= forArm then return end
     -- Once a list update has landed the resolve retry's bounds carry the visit.
-    if answerOverdue() then
+    if visit.read then return end
+    local waited = answerWaited()
+    if waited == nil or waited >= ANSWER_DEADLINE_SECONDS then
         settleAnswerTimeout(true)
         return
     end
-    if visit.answerRearmed then return end
-    visit.answerRearmed = true
-    local armedAt, now = visit.answerArmedAt, BBB:ServerNow()
-    if type(armedAt) ~= "number" or type(now) ~= "number" then return end
-    armAnswerDeadline(ANSWER_DEADLINE_SECONDS - (now - armedAt), true)
+    armAnswerDeadline(math.max(1, ANSWER_DEADLINE_SECONDS - waited), true)
 end
 
 armAnswerDeadline = function(seconds, rearm)
@@ -678,7 +704,7 @@ armAnswerDeadline = function(seconds, rearm)
     if not rearm then
         visit.answerArm = (visit.answerArm or 0) + 1
         visit.answerArmedAt = BBB:ServerNow()
-        visit.answerRearmed = nil
+        visit.answerArmedFrame = frameNow()
     end
     local forGeneration, forArm = visit.generation, visit.answerArm
     local armed = BBB.ClientAfter
@@ -953,9 +979,17 @@ local function finishRead()
     finishOrWait()
 end
 
+-- A read that raised would leave a visit that never settles, so it settles with what it
+-- banked (never complete).
+local function settleRaisedRead(forGeneration)
+    if not visit or visit.generation ~= forGeneration then return end
+    visit.unresolved = math.max(0, (tonumber(visit.listingsSeen) or 0) - #visit.rows)
+    if visit.tailPendingCount > 0 then visit.tailUnread = true end
+    settle("replicate-unresolved", false)
+end
+
 -- One turn of the read for the visit of `forGeneration`, and the arm of the next.
--- Contained: a raising turn would leave a visit that never settles, so it settles with
--- what it banked (never complete). A client that refuses the timer gets the rest of the
+-- Contained (settleRaisedRead). A client that refuses the timer gets the rest of the
 -- read now, unbounded.
 local readTurn
 readTurn = function(forGeneration)
@@ -970,11 +1004,7 @@ readTurn = function(forGeneration)
         return true
     end)
     if not ok then
-        if visit and visit.generation == forGeneration then
-            visit.unresolved = math.max(0, (tonumber(visit.listingsSeen) or 0) - #visit.rows)
-            if visit.tailPendingCount > 0 then visit.tailUnread = true end
-            settle("replicate-unresolved", false)
-        end
+        settleRaisedRead(forGeneration)
         return
     end
     if finished or not visit or visit.generation ~= forGeneration then return end
@@ -1020,6 +1050,42 @@ local function sayNeutralHouse()
             .. " addon does not scan. Use your faction's auction house."))
 end
 
+-- The private frame (see the header) and its events, wired once by the first request
+-- rather than at InitScanner: the house the lane serves can be named after login, and a
+-- request must never go out with nobody listening for its answer.
+local function wireEvents()
+    if eventFrame or type(_G.CreateFrame) ~= "function" then return end
+    local ok, frame = pcall(_G.CreateFrame, "Frame")
+    if not ok or type(frame) ~= "table" or type(frame.RegisterEvent) ~= "function"
+        or type(frame.SetScript) ~= "function"
+    then
+        return
+    end
+    frame:SetScript("OnEvent", function(_, event, ...)
+        -- Every turn runs inside a pcall: a raw OnEvent script runs in the client's own
+        -- frame dispatch.
+        if event == "REPLICATE_ITEM_LIST_UPDATE" then
+            pcall(BBB.OnReplicateListUpdate, BBB)
+        elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+            pcall(BBB.OnReplicateThrottleReady, BBB)
+        elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+            pcall(BBB.OnReplicateThrottleDropped, BBB)
+        elseif event == "ITEM_DATA_LOAD_RESULT" then
+            pcall(BBB.OnReplicateItemDataLoaded, BBB, event, ...)
+        end
+    end)
+    eventFrame = frame
+    -- One pcall per registration: RegisterEvent raises on an unknown event.
+    for _, event in ipairs({
+        "REPLICATE_ITEM_LIST_UPDATE",
+        "AUCTION_HOUSE_THROTTLED_SYSTEM_READY",
+        "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
+        "ITEM_DATA_LOAD_RESULT",
+    }) do
+        pcall(frame.RegisterEvent, frame, event)
+    end
+end
+
 -- Put the visit's one whole-market request on the wire, or park on the throttle. Answers
 -- whether anything is now in flight. `announce` is a player waiting on this call; the
 -- automatic path never passes it.
@@ -1041,6 +1107,8 @@ local function requestMarket(announce)
         settle("no-replicate-api", false)
         return false
     end
+    -- Before the park as well: the throttle's reopening is heard on the same frame.
+    wireEvents()
     if throttleReady() == false then
         -- The server is busy: park on AUCTION_HOUSE_THROTTLED_SYSTEM_READY, no polling.
         visit.waitingForThrottle = true
@@ -1253,18 +1321,46 @@ end
 -- The throttled message window reopened: the parked request goes out; a second ready
 -- edge asks for nothing (`requested` is set).
 function BBB:OnReplicateThrottleReady()
-    if not visit or not visit.waitingForThrottle then return end
+    if not visit or not visit.waitingForThrottle or visit.read then return end
     -- A player who asked hears the start; a still-shut gate parks again silently.
     if throttleReady() == false then return end
+    -- A re-send parked by a drop goes out as a first request does.
+    visit.requested = false
     requestMarket(visit.manual)
+    notifyScanState()
+end
+
+-- The re-send a drop owes, if the request is still unanswered: sent now, or parked for
+-- the ready edge on a shut gate.
+local function resendAfterDrop()
+    if not visit or not visit.requested or visit.read then return end
+    if throttleReady() == false then
+        -- `requested` stays set: the first request may still be answered while parked.
+        visit.waitingForThrottle = true
+    else
+        visit.requested = false
+        requestMarket(false)
+    end
+    notifyScanState()
 end
 
 -- A throttled message was dropped. Evidence, never a verdict: the event is global to the
--- throttled message system and names no message. Recorded only while our request is
--- sent and unread; the answer deadline still decides (settleAnswerTimeout names it).
+-- throttled message system and names no message. While our request is sent and unread
+-- it is noted and, once per visit, sent again if no answer has come by the end of the
+-- grace; the answer deadline still decides (settleAnswerTimeout names the drop).
 function BBB:OnReplicateThrottleDropped()
     if not visit or not visit.requested or visit.read then return end
     visit.dropSeen = true
+    if visit.resent then return end
+    visit.resent = true
+    local forGeneration, forArm = visit.generation, visit.answerArm
+    local armed = BBB.ClientAfter
+        and BBB.ClientAfter(REPLICATE_RESEND_GRACE_SECONDS, function()
+            if visit and visit.generation == forGeneration and visit.answerArm == forArm then
+                resendAfterDrop()
+            end
+        end)
+    if not armed then resendAfterDrop() end
 end
 
 -- The auction house closed, so this lane's visit record is dated (/bbb status reads an
@@ -1300,12 +1396,19 @@ end
 function BBB:OnReplicateListUpdate()
     if not visit or visit.read or not visit.requested then return end
     visit.read = true
-    -- An answer is the auction house heard from, so a banked market gets its own record;
-    -- opened before the read, which notes its count there.
-    noteHouseSeen()
-    -- The allowance is spent the moment the server answers, so the window is stamped here.
-    stampAllowance()
-    readMarket()
+    local forGeneration = visit.generation
+    -- Contained like a read turn: once `read` is set the answer deadline no longer
+    -- reaches the visit.
+    local ok = pcall(function()
+        -- An answer is the auction house heard from, so a banked market gets its own
+        -- record; opened before the read, which notes its count there.
+        noteHouseSeen()
+        -- The allowance is spent the moment the server answers, so the window is stamped
+        -- here.
+        stampAllowance()
+        readMarket()
+    end)
+    if not ok then settleRaisedRead(forGeneration) end
 end
 
 -- A row's item finished loading: re-read only the rows waiting on that item, and settle
@@ -1339,42 +1442,10 @@ end
 -- ── Wiring ──────────────────────────────────────────────────────────────────
 
 -- Reached from Scanner.lua's InitScanner, under ScanSweepAllowed like this lane's visits.
--- Inert elsewhere: nothing is registered on a client without the modern house.
+-- Both listeners ask replicateLaneSupported themselves, so they are registered whatever
+-- it answers at login (a house named later is still this lane's); the private frame is
+-- wired by the first request (wireEvents).
 function BBB:InitReplicateScan()
-    if not replicateLaneSupported() then return end
-    -- The colliding events ride a private, unnamed frame, created once.
-    if not eventFrame and type(_G.CreateFrame) == "function" then
-        local ok, frame = pcall(_G.CreateFrame, "Frame")
-        if ok and type(frame) == "table" and type(frame.RegisterEvent) == "function"
-            and type(frame.SetScript) == "function"
-        then
-            frame:SetScript("OnEvent", function(_, event, ...)
-                -- Every turn runs inside a pcall: a raw OnEvent script runs in the
-                -- client's own frame dispatch.
-                if event == "REPLICATE_ITEM_LIST_UPDATE" then
-                    pcall(BBB.OnReplicateListUpdate, BBB)
-                elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
-                    pcall(BBB.OnReplicateThrottleReady, BBB)
-                elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
-                    pcall(BBB.OnReplicateThrottleDropped, BBB)
-                elseif event == "ITEM_DATA_LOAD_RESULT" then
-                    pcall(BBB.OnReplicateItemDataLoaded, BBB, event, ...)
-                end
-            end)
-            eventFrame = frame
-        end
-    end
-    if eventFrame then
-        -- One pcall per registration: RegisterEvent raises on an unknown event.
-        for _, event in ipairs({
-            "REPLICATE_ITEM_LIST_UPDATE",
-            "AUCTION_HOUSE_THROTTLED_SYSTEM_READY",
-            "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
-            "ITEM_DATA_LOAD_RESULT",
-        }) do
-            pcall(eventFrame.RegisterEvent, eventFrame, event)
-        end
-    end
     -- Through the fan-out, never RegisterEvent (AceEvent binds one handler per event),
     -- at priority 10 beside the owned-auction request.
     if type(self.AddEventListener) == "function" then

@@ -1779,6 +1779,19 @@ local function hostEdges(host)
     return left * ratio, right * ratio, bottom and bottom * ratio, top and top * ratio
 end
 
+-- The frame the right-hand column stands past and a dragged dock is kept against: the
+-- window the host opens flush with its own right edge where the spec names one and the
+-- client can measure it (the mailbox's letter, `OpenMailFrame`, which otherwise opens
+-- under the dock), else the host. Read only.
+local function besideFrame(dock, host)
+    local read = dock.spec.beside
+    if type(read) ~= "function" then return host end
+    local ok, frame = pcall(read)
+    frame = ok and frameOrNil(frame) or nil
+    if frame == nil or hostEdges(frame) == nil then return host end
+    return frame
+end
+
 local function screenSize()
     local width, height = call(_G.UIParent, "GetWidth"), call(_G.UIParent, "GetHeight")
     return type(width) == "number" and width or nil,
@@ -1801,16 +1814,18 @@ end
 -- "right" | "left" | "below" | "above" | "clamp", and nil where the host cannot be
 -- measured. `width` is the dock's own (the companion's 380 unless a surface declared
 -- more); `minHeight` is what a band has to hold, never less than
--- UI.DOCK_COMPACT_MIN_HEIGHT. A band takes the HOST's width, so a dock wider than its
--- host is never offered one.
-function UI.DockSide(host, width, minHeight)
+-- UI.DOCK_COMPACT_MIN_HEIGHT; `beside` is the frame the right column stands past
+-- (`besideFrame`). A band takes the HOST's width, so a dock wider than its host is never
+-- offered one.
+function UI.DockSide(host, width, minHeight, beside)
     local left, right, bottom, top = hostEdges(host)
     if left == nil then return nil end
     local screenWidth, screenHeight = screenSize()
     if screenWidth == nil then return nil end
     local wanted = type(width) == "number" and width or UI.DOCK_COMPANION_WIDTH
     local span = wanted + UI.DOCK_COMPANION_GAP
-    if right + span <= screenWidth then return "right" end
+    local _, past = hostEdges(beside or host)
+    if math.max(right, past or right) + span <= screenWidth then return "right" end
     if left - span >= 0 then return "left" end
     if wanted <= right - left then
         local need = math.max(UI.DOCK_COMPACT_MIN_HEIGHT, tonumber(minHeight) or 0)
@@ -1944,8 +1959,9 @@ local function ensurePanel(dock)
     call(panel, "SetClampedToScreen", true)
     -- THE PLAYER CAN MOVE IT: at a narrow UI no rung fits beside the house and the dock
     -- overlaps its right column. A drag on the dock's ground moves it (moving a frame is
-    -- not protected), and the drop is kept as an offset from the HOST's top-right corner
-    -- for the session, in memory only, so a refit or the next auctioneer honours it.
+    -- not protected), and the drop is kept as an offset from the top-right corner of the
+    -- frame the column stands past (`besideFrame`) for the session, in memory only, so a
+    -- refit or the next auctioneer honours it.
     if call(panel, "SetMovable", true) and type(panel.RegisterForDrag) == "function" then
         -- Called with its one argument and no trailing nils: the client rejects a nil
         -- mouse button, which `call`'s fixed arity would hand it.
@@ -1960,8 +1976,7 @@ local function ensurePanel(dock)
             if type(self.SetUserPlaced) == "function" then
                 pcall(self.SetUserPlaced, self, false)
             end
-            local host = dock.host
-            local _, right, _, top = hostEdges(host)
+            local _, right, _, top = hostEdges(besideFrame(dock, dock.host))
             local left, panelTop = call(self, "GetLeft"), call(self, "GetTop")
             if type(right) == "number" and type(top) == "number"
                 and type(left) == "number" and type(panelTop) == "number" then
@@ -2337,14 +2352,16 @@ local function anchorCompanion(dock, host)
         end
     end
     -- WHERE THE PLAYER PUT IT, ahead of the ladder: a dock dragged this session keeps
-    -- its offset from the host's top-right corner (see `ensurePanel`), and the client's
-    -- own clamp keeps it on screen. With nothing stored the ladder runs as it always has.
+    -- its offset from the corner it was dropped against (see `ensurePanel`), and the
+    -- client's own clamp keeps it on screen. With nothing stored the ladder runs as it
+    -- always has.
     local moved = dock.moved
-    if moved ~= nil and hostEdges(host) ~= nil then
-        local _, right, _, top = hostEdges(host)
+    local beside = besideFrame(dock, host)
+    if moved ~= nil and hostEdges(beside) ~= nil then
+        local _, right, _, top = hostEdges(beside)
         width, height = gridSize(frame, width), gridSize(frame, height)
         call(frame, "ClearAllPoints")
-        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", gridOffset(frame, right, moved.x),
+        call(frame, "SetPoint", "TOPLEFT", beside, "TOPRIGHT", gridOffset(frame, right, moved.x),
             gridOffset(frame, top, moved.y))
         call(frame, "SetWidth", width)
         call(frame, "SetHeight", height)
@@ -2352,7 +2369,7 @@ local function anchorCompanion(dock, host)
         return "moved"
     end
     -- A band has to hold what a hard minimum measured, never merely the floor.
-    local side = UI.DockSide(host, width, hardMinimum and need or nil) or "right"
+    local side = UI.DockSide(host, width, hardMinimum and need or nil, beside) or "right"
     local left, right, bottom, top = hostEdges(host)
     call(frame, "ClearAllPoints")
     if side == "below" or side == "above" then
@@ -2370,10 +2387,11 @@ local function anchorCompanion(dock, host)
                 gridOffset(frame, top, gap))
         end
     elseif side == "right" then
-        local offset = columnOffset(host, right and (right + gap),
-            right and (right + gap + width), height)
-        call(frame, "SetPoint", "TOPLEFT", host, "TOPRIGHT", gridOffset(frame, right, gap),
-            gridOffset(frame, top, offset))
+        local _, past, _, pastTop = hostEdges(beside)
+        local offset = columnOffset(beside, past and (past + gap),
+            past and (past + gap + width), height)
+        call(frame, "SetPoint", "TOPLEFT", beside, "TOPRIGHT", gridOffset(frame, past, gap),
+            gridOffset(frame, pastTop, offset))
     elseif side == "left" then
         local offset = columnOffset(host, left and (left - gap - width),
             left and (left - gap), height)
@@ -3119,6 +3137,7 @@ function UI.Dock(id, spec)
             ownSurfaces = spec.ownSurfaces == true,
             privateEvents = spec.privateEvents == true,
             hostSkin = spec.hostSkin == true,
+            beside = type(spec.beside) == "function" and spec.beside or nil,
         },
         surfaces = {},
         -- The layout mode each built section was last handed (`applyLayout`).
@@ -3178,6 +3197,10 @@ function UI.MailDock()
         priority = UI.DOCK_PRIORITY,
         sections = { "mail" },
         ownSurfaces = true,
+        -- The letter a click on the inbox opens is toplevel and anchored flush with the
+        -- inbox's right edge on every client; a dock in that slot covers the letter, or
+        -- is covered by it, with each click.
+        beside = function() return _G.OpenMailFrame end,
         -- On a private frame, like the merchant's and the bank's: MAIL_SHOW is heard
         -- by files that hold it already (the Dashboard's mailbox reading among them),
         -- and a fan-out registration would take it from whichever holds it bare.
