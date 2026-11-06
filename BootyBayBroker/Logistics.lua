@@ -3344,7 +3344,8 @@ function BBB:RefreshMailCollect()
 end
 
 -- ── The mailbox's companion dock ────────────────────────────────────────────
--- UI/AHDock.lua mounts the inbox pane beside the mailbox (`UI.MailDock`, on MAIL_SHOW):
+-- UI/AHDock.lua mounts the inbox pane beside the mailbox (`UI.MailDock`, a frame after
+-- MAIL_SHOW, over a MailFrame the client has shown: `BBB:OnMailDockShow`):
 -- the window pane's own build and paint over the same lane. It reads no price.
 
 -- Repaint after a press in the dock, or a mailbox event while it shows: the dock's pane,

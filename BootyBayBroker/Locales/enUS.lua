@@ -1028,6 +1028,13 @@ L["CMD_BAGS_OFF"] = "Bag value line off."
 L["CMD_BAGS_NO_WINDOW"] = "Your bag addon replaces the game's bag window, so the bag value line"
     .. " has nowhere to show."
 
+-- /bbb maildock, the switch for the panel this addon opens beside the game's mailbox
+-- window. Two whole sentences, as above. The command is not on the /bbb help list, so
+-- the "off" sentence says how to turn it back on; keep "/bbb maildock on" as typed.
+L["CMD_MAILDOCK_ON"] = "The BootyBayBroker panel beside the mailbox is on."
+L["CMD_MAILDOCK_OFF"] = "The BootyBayBroker panel beside the mailbox is off. Type"
+    .. " /bbb maildock on to bring it back."
+
 -- /bbb tasks, the task list (WorkflowPlan.lua owns the phrasing, so every surface states a
 -- plan's state the same way). Every no-content arm names what the player can do next, and
 -- the two delivery sentences carry the /reload half: AppData.lua is read only at addon

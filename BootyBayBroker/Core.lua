@@ -26,6 +26,9 @@ local DB_DEFAULTS = {
         -- Toggled by `/bbb bags` (Bags.lua). Its own sub-table: a corrupt scalar in one
         -- surface's settings must not close the other.
         bags = { enabled = true },
+        -- Toggled by `/bbb maildock` (UI/AHDock.lua's mail dock), its own sub-table for
+        -- the same reason.
+        maildock = { enabled = true },
         -- Scanning is automatic while the auction house is open, gated by market
         -- consent; `enabled` is the local kill switch (`/bbb autoscan`). `getAll` is an
         -- internal preference with no toggle. `pace` (`/bbb pace`) is a plain string
@@ -3700,6 +3703,27 @@ function slash.arms.bags(self, arg, ctx)
     return true
 end
 
+-- The panel beside the mailbox (UI/AHDock.lua's mail dock), off the help list like
+-- `record`. `on` and `off` SET and the bare form only reports, so a press typed to find
+-- out cannot change it. Off also takes down a panel already standing beside an open
+-- mailbox; on waits for the next mailbox.
+function slash.arms.maildock(self, arg, ctx)
+    if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
+    local pref = ctx.maildockPref
+    if not pref then return false end
+    if arg ~= "" then slash.setDisplay(pref, arg) end
+    if arg == "off" and type(self.OnMailDockClosed) == "function" then
+        pcall(self.OnMailDockClosed, self)
+    end
+    self:Print(pref.enabled ~= false
+        and BBB.LocaleLabel("CMD_MAILDOCK_ON",
+            "The BootyBayBroker panel beside the mailbox is on.")
+        or BBB.LocaleLabel("CMD_MAILDOCK_OFF",
+            "The BootyBayBroker panel beside the mailbox is off. Type /bbb maildock on"
+            .. " to bring it back."))
+    return true
+end
+
 -- Capability, not consent (HasSweepLane): InitScanner never runs where no sweep can,
 -- so the switch would confirm a change that cannot happen, and a revoked consent must
 -- not hide the switch. `/bbb scan` stays offered everywhere: its refusal explains.
@@ -3863,6 +3887,7 @@ function slash.context(self, input)
         scannerPref = self.ProfileTable and self:ProfileTable("scanner"),
         tooltipPref = self.ProfileTable and self:ProfileTable("tooltip"),
         bagsPref = self.ProfileTable and self:ProfileTable("bags"),
+        maildockPref = self.ProfileTable and self:ProfileTable("maildock"),
         -- `shopping` is created on first write and outside DB_DEFAULTS, so absence is a
         -- fresh install's normal state; only a truthy non-table closes the command.
         shoppingReadable = profileSectionReadable(self, "shopping"),

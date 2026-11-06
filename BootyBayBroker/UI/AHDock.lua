@@ -69,6 +69,9 @@ UI.DOCK_COMPACT_CONTENT_WIDTH = UI.DOCK_COMPANION_WIDTH - (2 * UI.DOCK_BODY_PAD)
 -- ladder's third and fourth rungs, `UI.DockSide`). A shorter band holds the chrome,
 -- the tab row and a sentence; the overlap rung serves the player better than a strip.
 UI.DOCK_COMPACT_MIN_HEIGHT = 300
+-- How many frames after MAIL_SHOW the mail dock looks for a MailFrame on screen before it
+-- leaves the visit without a dock (`BBB:OnMailDockShow`).
+UI.DOCK_MAIL_LOOKS = 2
 
 -- ── The dock's own vocabulary ───────────────────────────────────────────────
 --
@@ -3268,15 +3271,48 @@ function BBB:OnAuctionDockClosed()
     return hostGone(dock)
 end
 
+-- The player's `/bbb maildock` switch (Core.lua's `maildock` profile cell). An unreadable
+-- cell is not "off".
+local function mailDockSwitchedOff()
+    if type(BBB.ProfileTable) ~= "function" then return false end
+    local ok, pref = pcall(BBB.ProfileTable, BBB, "maildock")
+    return ok and type(pref) == "table" and pref.enabled == false
+end
+
+-- The mailbox opens through the client's interaction manager, which closes the mail
+-- session when MailFrame is not shown after its own show call, and MAIL_SHOW can be
+-- heard before that call. So nothing of the mail dock runs inside MAIL_SHOW: a frame
+-- later it mounts over a MailFrame the client has shown, looks once more if not, and then
+-- leaves this visit alone. `visit` is the show the look belongs to; a later show or
+-- MAIL_CLOSED replaces `dock.mailVisit` and the look does nothing.
+local function lookForMailbox(dock, visit, left)
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
+    return (pcall(timer.After, 0, function()
+        if dock.mailVisit ~= visit or mailDockSwitchedOff() then return end
+        local ok, host = pcall(dock.spec.host)
+        if ok and host ~= nil and hostOnScreen(host) then
+            dock.mailVisit = nil
+            pcall(dock.Open, dock, true)
+        elseif left > 1 then
+            lookForMailbox(dock, visit, left - 1)
+        end
+    end))
+end
+
 function BBB:OnMailDockShow()
+    if mailDockSwitchedOff() then return false end
     local dock = UI.DockById("mail")
     if dock == nil then return false end
-    return dock:Open() ~= nil
+    local visit = {}
+    dock.mailVisit = visit
+    return lookForMailbox(dock, visit, UI.DOCK_MAIL_LOOKS)
 end
 
 function BBB:OnMailDockClosed()
     local dock = UI.DockById("mail")
     if dock == nil then return false end
+    dock.mailVisit = nil
     return hostGone(dock)
 end
 
