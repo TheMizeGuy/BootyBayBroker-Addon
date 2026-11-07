@@ -100,14 +100,21 @@ end
 -- One ASCII string per schematic, `<resultItemId>:<resultQty>|<id>:<q>,<id>:<q>`, so the
 -- store costs two PUC 5.1 constants per row (a numeric form would crowd the 262,143-slot
 -- limit past which the whole saved file fails to compile). An empty field is unknown,
--- never zero; a quality slot is `<id>/<id>/<id>:<q>`, every accepted tier, first first.
+-- never zero; a quality slot is `<id>/<id>/<id>:<q>`, every accepted tier, first first,
+-- and a tier with a count of its own (`tierQty`) is `<id>*<count>`.
 local function encodeSchematic(row)
     local parts = {}
     for i = 1, #row.reagents do
         local reagent = row.reagents[i]
-        local ids = { ("%d"):format(reagent.itemId) }
+        local counts = type(reagent.tierQty) == "table" and reagent.tierQty or {}
+        local function field(id)
+            local own = counts[id]
+            if own ~= nil and own ~= reagent.qty then return ("%d*%d"):format(id, own) end
+            return ("%d"):format(id)
+        end
+        local ids = { field(reagent.itemId) }
         for _, alternative in ipairs(reagent.alternatives or {}) do
-            ids[#ids + 1] = ("%d"):format(alternative)
+            ids[#ids + 1] = field(alternative)
         end
         parts[i] = ("%s:%d"):format(table.concat(ids, "/"), reagent.qty)
     end
@@ -140,13 +147,20 @@ local function decodeSchematic(text)
     if tail ~= "" then
         local ceiling = reagentCap()
         for pair in (tail .. ","):gmatch("([^,]*),") do
-            local idField, qtyPart = pair:match("^([%d/]+):(%d+)$")
+            local idField, qtyPart = pair:match("^([%d/%*]+):(%d+)$")
             if not idField then return nil end
-            local ids = {}
+            local ids, counts = {}, nil
             for field in (idField .. "/"):gmatch("([^/]*)/") do
-                local id = readItemId(field)
+                local idPart, countPart = field:match("^(%d+)%*(%d+)$")
+                local id = readItemId(idPart or field)
                 if not id then return nil end
                 ids[#ids + 1] = id
+                if countPart ~= nil then
+                    local count = readQty(countPart)
+                    if not count then return nil end
+                    counts = counts or {}
+                    counts[id] = count
+                end
             end
             if #ids > MAX_SLOT_ALTERNATIVES + 1 then return nil end
             local qty = readQty(qtyPart)
@@ -157,7 +171,7 @@ local function decodeSchematic(text)
                 for i = 2, #ids do alternatives[#alternatives + 1] = ids[i] end
             end
             reagents[#reagents + 1] = { itemId = ids[1], qty = qty,
-                alternatives = alternatives }
+                alternatives = alternatives, tierQty = alternatives and counts or nil }
             if #reagents > ceiling then return nil end
         end
     end
@@ -428,6 +442,35 @@ local function readLegacyRows(result, ceiling, first)
     end
 end
 
+-- A slot's per-reagent quantities (`variableQuantities`, both modern clients'
+-- CraftingReagentSlotSchematic): Blizzard's form reads a tier's own count through
+-- ProfessionsUtil GetQuantityRequired, the slot's `quantityRequired` where the reagent is
+-- not named. One tier alone fills the slot at its own count. A one-reagent slot takes its
+-- count as the slot's; a tier slot whose counts differ keeps `tierQty` [itemId] = count.
+local function variableQuantities(entry, slot)
+    local list = type(slot) == "table" and slot.variableQuantities or nil
+    if type(list) ~= "table" or entry.itemId == nil or entry.qty == nil then return end
+    local allowed = { [entry.itemId] = true }
+    for _, other in ipairs(entry.alternatives or {}) do allowed[other] = true end
+    local counts, differs = nil, false
+    for _, pair in ipairs(list) do
+        local reagent = type(pair) == "table" and pair.reagent or nil
+        local id = type(reagent) == "table" and readItemId(reagent.itemID) or nil
+        local qty = type(pair) == "table" and readQty(pair.quantity) or nil
+        if id ~= nil and qty ~= nil and allowed[id] then
+            counts = counts or {}
+            counts[id] = qty
+            if qty ~= entry.qty then differs = true end
+        end
+    end
+    if not differs then return end
+    if entry.alternatives == nil then
+        entry.qty = counts[entry.itemId]
+        return
+    end
+    entry.tierQty = counts
+end
+
 -- A slot is pinned when its allowed set is exactly one item id; anything else makes the
 -- recipe several costs, and the flag stops a compiler emitting an executable task for it.
 -- A quality slot enters the material list as its first tier with the rest as
@@ -477,9 +520,10 @@ local function readModernSchematic(row, schematic)
                     end
                 end
             end
-            row.reagents[#row.reagents + 1] =
-                { itemId = itemId, qty = qty, alternatives = alternatives }
-            if not itemId or not qty then row.reagentsUnreadable = true end
+            local entry = { itemId = itemId, qty = qty, alternatives = alternatives }
+            variableQuantities(entry, slot)
+            row.reagents[#row.reagents + 1] = entry
+            if not entry.itemId or not entry.qty then row.reagentsUnreadable = true end
             if #row.reagents > reagentCap() then
                 row.tooManyReagents = true
                 return
@@ -828,11 +872,19 @@ local function copyAlternatives(list)
     return out
 end
 
+local function copyCounts(counts)
+    if type(counts) ~= "table" then return nil end
+    local out = {}
+    for id, count in pairs(counts) do out[id] = count end
+    return out
+end
+
 local function recordFrom(row, ref)
     local reagents = {}
     for index, entry in ipairs(row.reagents or {}) do
         reagents[index] = { itemId = entry.itemId, qty = entry.qty,
-            alternatives = copyAlternatives(entry.alternatives), name = entry.name }
+            alternatives = copyAlternatives(entry.alternatives),
+            tierQty = copyCounts(entry.tierQty), name = entry.name }
     end
     return {
         family = row.family, ref = ref, name = row.name, recipeID = row.recipeID,

@@ -274,11 +274,14 @@ do
     end
 
     -- A packer formats each row as banked and closes a chunk every EXPORT_PACK_ROWS rows,
-    -- folding it into rule d1 as it closes (`;` between chunks). One sweep's; `finish` is
-    -- idempotent.
+    -- folding it into rule d1 as it closes (`;` between chunks). `finish` closes the
+    -- partial chunk into a copy, so a crawl stored at a close keeps banking into the same
+    -- packer when it resumes; it answers the same table until another row is added.
     newExportPacker = function()
         local chunks, pending, n, count = {}, {}, 0, 0
         local h1, h2 = 0, 0
+        -- Rule d1's state over the chunks the last `finish` answered, and those chunks.
+        local d1, d2, finished, finishedCount = 0, 0, nil, nil
         local packer = {}
         local function close()
             local chunk = concat(pending, ";", 1, n)
@@ -308,17 +311,30 @@ do
             return count
         end
         function packer:finish()
-            if n > 0 then close() end
-            return chunks, count
+            if finished and finishedCount == count then return finished, count end
+            local out = {}
+            for i = 1, #chunks do out[i] = chunks[i] end
+            d1, d2 = h1, h2
+            if n > 0 then
+                local tail = concat(pending, ";", 1, n)
+                if #chunks > 0 then
+                    d1 = (d1 * 31 + 59) % 2147483647
+                    d2 = (d2 * 131 + 59) % 2147483629
+                end
+                d1, d2 = foldBytes(d1, d2, tail)
+                out[#out + 1] = tail
+            end
+            finished, finishedCount = out, count
+            return out, count
         end
         -- Rule d1's state over the finished chunks; read it after `finish`.
         function packer:digestState()
-            return h1, h2
+            return d1, d2
         end
-        -- The rowsDigest of an envelope holding these chunks; the state does not move.
+        -- The rowsDigest of an envelope holding the finished chunks; the state does not move.
         function packer:digest(envelope)
-            local d1, d2 = foldBytes(h1, h2, headerText(envelope))
-            return format("d1:%.0f:%.0f", d1, d2)
+            local e1, e2 = foldBytes(d1, d2, headerText(envelope))
+            return format("d1:%.0f:%.0f", e1, e2)
         end
         return packer
     end
@@ -572,6 +588,10 @@ function BBB:GetLastScanOutcome()
         manual    = lastOutcome.manual,
         -- "Neutral" where the rows went to a neutral goblin house's own market.
         house     = lastOutcome.house,
+        -- The sweep's longest single piece of work and the time its store took, in ms
+        -- off debugprofilestop; nil where the client has no profiler (/bbb perf).
+        worstTurnMs = lastOutcome.worstTurnMs,
+        packMs    = lastOutcome.packMs,
     }
 end
 
@@ -1155,6 +1175,14 @@ function BBB.ScanRecords.settleEmpty(manual, reason, seen)
         pages = 0, manual = manual and true or false,
     }
     notifyScanState()
+end
+
+-- The replicate lane's work figures for the verdict its store just wrote.
+function BBB.ScanRecords.noteTiming(worstTurnMs, packMs)
+    if not lastOutcome or type(worstTurnMs) ~= "number" or type(packMs) ~= "number" then
+        return
+    end
+    lastOutcome.worstTurnMs, lastOutcome.packMs = worstTurnMs, packMs
 end
 
 -- This file's half of the shared seam.

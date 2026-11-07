@@ -244,6 +244,14 @@ local function storedMount()
     return "auto"
 end
 
+-- The stored field that holds whether THIS dock is open (Window.lua `UI.DOCK_OPEN_FIELD`),
+-- or nil for a dock that keeps no answer: one dock's close is never another's.
+local function openField(dock)
+    local fields = UI.DOCK_OPEN_FIELD
+    if type(fields) ~= "table" or type(dock) ~= "table" then return nil end
+    return fields[dock.id]
+end
+
 local function shellEnabled()
     if type(UI.ShellEnabled) ~= "function" then return false end
     local ok, enabled = pcall(UI.ShellEnabled)
@@ -503,8 +511,37 @@ local function neutralHouse()
     return ask("IsNeutralAuctionHouse") == true and not neutralKeyed()
 end
 
--- The scanner's refusal sentence at a neutral house, the one `/bbb scan` prints there.
+-- Would the desktop app's capability alone key this neutral house? WoW Forever, a
+-- helper-written install whose desktop app does not yet upload a neutral house
+-- (`HelperNeutralHouseScans`), and every other condition the lane keys it on
+-- (ReplicateScan.lua `neutralHouseKeyed`): the player's faction readable and a market
+-- whose sweeps are uploaded. Only then is updating the desktop app the way to the scan.
+local function neutralWantsNewerApp()
+    if not foreverClient() or ask("HelperNeutralHouseScans") == true then return false end
+    if ask("IsStandalone") ~= false then return false end
+    local faction = ask("GetUploadFaction")
+    if faction ~= "Alliance" and faction ~= "Horde" then return false end
+    local region = ask("GetUploadRegionKey")
+    return type(region) == "string" and ask("LocalSweepOnlyMarket", region) == false
+end
+
+-- The scanner's refusal sentence at a neutral house, the one `/bbb scan` prints there, as
+-- a (key, fallback) pair for the state line and the greyed press alike; where a newer
+-- desktop app would scan the house, the dock says so instead.
+local function neutralPair()
+    if neutralWantsNewerApp() then
+        return "UI_DOCK_SCAN_NEUTRAL_UPDATE", "Update the BootyBayBroker desktop app to scan"
+            .. " this house; until then, use your faction's auction house."
+    end
+    return "SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of its own"
+        .. " that this addon does not scan. Use your faction's auction house."
+end
+
 local function neutralText()
+    if neutralWantsNewerApp() then
+        return label("UI_DOCK_SCAN_NEUTRAL_UPDATE", "Update the BootyBayBroker desktop app"
+            .. " to scan this house; until then, use your faction's auction house.")
+    end
     return label("SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of its own that this"
         .. " addon does not scan. Use your faction's auction house.")
 end
@@ -581,14 +618,6 @@ local function scanCaptured()
     return started >= sessionSince
 end
 
--- Did THIS visit settle on a sweep (the state line's own reading)? Then the section is
--- reporting a result, and the promise of what a scan earns stands down under it, as
--- the legacy panel's reward line shows only while idle.
-local function settledThisVisit()
-    local last = ask("ReplicateLastVisit")
-    return verdictIsThisVisits(last) and CAPTURED[last.stopReason] == true
-end
-
 -- Is the player in combat? `BBB:RequestSync` refuses a reload there (into chat, behind
 -- the window), so Save now greys. THE EDGE FIRST, then the lockdown:
 -- PLAYER_REGEN_DISABLED fires BEFORE InCombatLockdown answers true, so `fighting` is the
@@ -609,16 +638,24 @@ end
 
 -- Did the sweep that just settled become what this realm's tooltips and bag line read?
 -- The store took it (a refusal keeps the older export), and the scan-fresh source is
--- open on it; never with in-game prices switched off, and never while the player has
--- the tooltip or the bag line switched off, which the sentence names.
-local function scanPricesHere()
-    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return false end
+-- open on it; never with in-game prices switched off. Answers the sentence naming the
+-- lines the player has switched on (chat's SCANMSG_CAPTURE_PRICED family), or nil.
+local function scanPricedText()
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
     local outcome = ask("GetLastScanOutcome")
-    if type(outcome) ~= "table" or outcome.stored ~= true then return false end
+    if type(outcome) ~= "table" or outcome.stored ~= true then return nil end
     -- A neutral house's own market prices nothing on this client.
-    if outcome.house ~= nil then return false end
-    if not (priceLineShown("tooltip") and priceLineShown("bags")) then return false end
-    return ask("ScanPriceSourceOpen") == true
+    if outcome.house ~= nil then return nil end
+    local tooltip, bags = priceLineShown("tooltip"), priceLineShown("bags")
+    if not (tooltip or bags) or ask("ScanPriceSourceOpen") ~= true then return nil end
+    if tooltip and bags then
+        return label("UI_DOCK_SCAN_PRICED",
+            "Your item tooltips and bags now use this scan's prices.")
+    elseif tooltip then
+        return label("UI_DOCK_SCAN_PRICED_TOOLTIPS",
+            "Your item tooltips now use this scan's prices.")
+    end
+    return label("UI_DOCK_SCAN_PRICED_BAGS", "Your bags now use this scan's prices.")
 end
 
 -- The state line: the lane's own sentence for what this house is doing (or last did),
@@ -666,14 +703,15 @@ local function scanVerdict()
     if reason == "replicate-complete" then
         -- The saved line under the title carries the count. Where the store took the
         -- sweep, it is what the tooltips and the bag line read now, and the line says
-        -- so; a sweep the store refused (a larger recent one kept) leaves them on the
-        -- older one, and the title stands alone.
-        if scanPricesHere() then
-            return label("UI_DOCK_SCAN_PRICED",
-                "Your item tooltips and bags now use this scan's prices."), "ok",
-                SCAN_STATE.done
-        end
-        return nil, "ok", SCAN_STATE.done
+        -- so (naming only the lines switched on); a sweep the store refused (a larger
+        -- recent one kept) leaves them on the older one, and the title stands alone.
+        return scanPricedText(), "ok", SCAN_STATE.done
+    elseif reason == "replicate-empty" then
+        -- The house answered with no listings: nothing was read, so never "complete".
+        -- The allowance is spent all the same, which the countdown under it says.
+        return label("UI_DOCK_SCAN_EMPTY", "The auction house answered with no listings."
+            .. " It may not have been ready; scan again when the wait ends."),
+            "warn", SCAN_STATE.partial
     elseif reason == "replicate-refused" then
         return label("UI_DOCK_SCAN_REFUSED",
             "The game refused the scan request. Try again after a reload."),
@@ -928,10 +966,11 @@ local function paintScan(view)
         end
     end
     -- What a scan earns: never with the kill switch off, never where no scan can run,
-    -- and IDLE ONLY (it promises the next press). Off Forever the window it opens is
-    -- FINITE and the sentence says so; on Forever it names no window.
+    -- and IDLE ONLY (it promises the next press): under the "Ready to scan" title alone,
+    -- never beside a wait, a stop or a result. Off Forever the window it opens is FINITE
+    -- and the sentence says so; on Forever it names no window.
     local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not neutral
-        and not keyed and not live and not settledThisVisit()
+        and not keyed and not live and title == SCAN_STATE.ready
     showCell(view.reward, foreverClient() and SCAN_TEXT.rewardForever or SCAN_TEXT.reward,
         earns and true or false)
     -- THE SAVE SENTENCE AND ITS PRESS, only over a sweep this session reached and has
@@ -990,9 +1029,7 @@ local function paintScan(view)
             pcall(button.SetReason, button, "AH_TAB_SCAN_TIP_BUSY",
                 "A scan is already running.")
         elseif neutral then
-            pcall(button.SetReason, button, "SCANMSG_NEUTRAL_HOUSE", "This is a neutral auction house, a market of"
-                .. " its own that this addon does not scan."
-                .. " Use your faction's auction house.")
+            pcall(button.SetReason, button, neutralPair())
         elseif wait then
             pcall(button.SetReason, button, SCAN_PAIR.waitReason[1],
                 SCAN_PAIR.waitReason[2])
@@ -2453,10 +2490,11 @@ local function rightmostShownTab(tabs)
     return best
 end
 
--- The LEGACY row, by name: the legacy `AuctionFrame` publishes no `Tabs` array and no
--- `AuctionsTab`; its tabs are the globals `<name>Tab1..n` (ours among them), contiguous
--- from 1, the first gap ending the row — the walk `tabRowReaches` already takes. READ
--- ONLY, like every other reading of the host's row. Answers the row as a list.
+-- A NAMED row: a host whose tab template carries no `parentArray` publishes no `Tabs`
+-- array, only the globals `<name>Tab1..n` (the legacy `AuctionFrame`, ours among them;
+-- the Classic mailbox and merchant), contiguous from 1, the first gap ending the row — the
+-- walk `tabRowReaches` already takes. READ ONLY, like every other reading of the host's
+-- row. Answers the row as a list.
 local function namedHostTabs(host)
     local name = call(host, "GetName")
     if type(name) ~= "string" then return nil end
@@ -2480,6 +2518,14 @@ local function hostTabRow(host)
     return namedHostTabs(host) or tabs
 end
 
+-- The legacy auction house's named row, whose last tab is our own (AuctionTab.lua's). Asked
+-- of the DOCK as well as the row: the Classic mailbox and merchant rows are named too, and
+-- their last tab is Blizzard's.
+local function legacyAuctionRow(dock, host)
+    return type(dock) == "table" and dock.id == "auction"
+        and hostTabRow(host) ~= field(host, "Tabs")
+end
+
 local function lastHostTab(host)
     local tabs = hostTabRow(host)
     if type(tabs) == "table" then
@@ -2500,7 +2546,7 @@ end
 -- x offset a fourth tab takes off the last one's RIGHT edge (negative where the caps
 -- overlap, Blizzard's Classic -15; positive on the modern family, gapped by 3). A
 -- reading wider than a tab is refused, so the declared fallback stands.
-local function tabRowGap(host, last)
+local function tabRowGap(dock, host, last)
     local tabs = hostTabRow(host)
     if type(tabs) ~= "table" then return nil end
     local index = nil
@@ -2517,10 +2563,10 @@ local function tabRowGap(host, last)
     local width = call(last, "GetWidth")
     if type(width) ~= "number" or width <= 0 then return nil end
     if gap < -width or gap > width then return nil end
-    -- ON THE LEGACY ROW THE LAST TAB IS OUR OWN (AuctionTab.lua's), so a toggle laid
-    -- over its cap at the row's overlapping rhythm would take the clicks of a tab of
+    -- ON THE LEGACY AUCTION ROW THE LAST TAB IS OUR OWN (AuctionTab.lua's), so a toggle
+    -- laid over its cap at the row's overlapping rhythm would take the clicks of a tab of
     -- ours for nothing: it stands at the tab's edge instead.
-    if gap < 0 and tabs ~= field(host, "Tabs") then return 0 end
+    if gap < 0 and legacyAuctionRow(dock, host) then return 0 end
     return gap
 end
 
@@ -2681,10 +2727,11 @@ local function ensureToggle(dock, host)
             call(dock.toggle, "SetHeight", drop)
         end
     end
-    -- The caption for the row it joins: on the legacy row the last tab is our own
-    -- "BootyBay", so the toggle is named for what it opens (`TEXT.toggleLegacy`); on the
-    -- modern row it keeps the product name. Chosen on every mount.
-    local captionId = hostTabRow(host) ~= field(host, "Tabs") and "toggleLegacy" or "toggle"
+    -- The caption for the row it joins: on the legacy auction row the last tab is our own
+    -- "BootyBay", so the toggle is named for what it opens (`TEXT.toggleLegacy`); on every
+    -- other row it keeps the product name. Chosen on every mount.
+    local legacyRow = legacyAuctionRow(dock, host)
+    local captionId = legacyRow and "toggleLegacy" or "toggle"
     if dock.toggleCaption ~= captionId and type(dock.toggle.SetKey) == "function" then
         local pair = CAPTION[captionId]
         if pcall(dock.toggle.SetKey, dock.toggle, pair[1], pair[2]) then
@@ -2698,12 +2745,11 @@ local function ensureToggle(dock, host)
     dock.toggleAfterTab = last ~= nil
     if last ~= nil then
         -- MEASURED: the two families lay their rows out differently (`tabRowGap`).
-        local gap = tabRowGap(host, last)
+        local gap = tabRowGap(dock, host, last)
         if type(gap) ~= "number" then
-            -- The legacy named row's last tab is our own (see `tabRowGap`), so an
+            -- The legacy auction row's last tab is our own (see `tabRowGap`), so an
             -- unmeasured row there gets the tab's edge rather than the overlap.
-            local named = hostTabRow(host) ~= field(host, "Tabs")
-            gap = named and 0 or -UI.DOCK_TAB_OVERLAP
+            gap = legacyRow and 0 or -UI.DOCK_TAB_OVERLAP
         end
         call(dock.toggle, "SetPoint", "LEFT", last, "RIGHT", gap, 0)
     else
@@ -2888,11 +2934,13 @@ local function mount(dock, host)
         -- section answers its floor rather than its measured content.
         anchorCompanion(dock, host)
         deferFirstRefit(dock)
-        -- The player's own last answer about this dock, and the reason the stored
+        -- The player's own last answer about THIS dock, and the reason the stored
         -- field exists: a companion frame the player closed stays closed on the next
-        -- visit, with the toggle still there to open it.
+        -- visit, with the toggle still there to open it. A visit with nothing to show
+        -- (`dock.quiet`) mounts closed too, and stores nothing.
         local state = windowState()
-        if state ~= nil and state.dockOpen == false then
+        local key = openField(dock)
+        if dock.quiet or (state ~= nil and key ~= nil and state[key] == false) then
             showSurface(dock, false)
             dock.host, dock.mode = host, "companion"
             dock.open = false
@@ -3029,18 +3077,21 @@ end
 function Dock:Show()
     local ok, host = pcall(self.spec.host)
     if not ok or host == nil then return false end
+    -- Opened by hand: a visit that mounted quiet opens all the same.
+    self.quiet = nil
     local mounted = mount(self, host) ~= nil
     -- Opened by hand: bring the scan section current and start its countdown.
     if mounted then UI.ScanSurfaceRefresh() end
     return mounted
 end
 
--- The player's own toggle, and the ONE place the stored preference is written: a
--- restore is not a change the player made, so nothing else in this file writes it.
+-- The player's own toggle, and the ONE place in this file a dock's stored preference is
+-- written, its own field alone: a restore is not a change the player made.
 function Dock:Toggle()
     local opening = not self:IsOpen()
-    if type(UI.SaveWindowState) == "function" then
-        pcall(UI.SaveWindowState, { dockOpen = opening }, true)
+    local key = openField(self)
+    if key ~= nil and type(UI.SaveWindowState) == "function" then
+        pcall(UI.SaveWindowState, { [key] = opening }, true)
     end
     if opening then return self:Show() end
     return self:Hide()
@@ -3347,9 +3398,22 @@ function BBB:OnMailDockClosed()
     return hostGone(dock)
 end
 
+-- Whether this merchant visit has nothing for the dock to list: VendorHistory.lua's own
+-- answer (`BBB:VendorDockShouldShow`), feature-detected. Only a plain `false` keeps the
+-- panel shut; a build without the answer, or one that raises, shows it as before.
+local function merchantQuiet()
+    local fn = BBB.VendorDockShouldShow
+    if type(fn) ~= "function" then return false end
+    local ok, show = pcall(fn, BBB)
+    return ok and show == false
+end
+
+-- The panel beside a vendor appears only when a carried stack is worth more at auction;
+-- otherwise the visit mounts it closed, the toggle still there to open it by hand.
 function BBB:OnMerchantDockShow()
     local dock = UI.DockById("merchant")
     if dock == nil then return false end
+    dock.quiet = merchantQuiet() or nil
     return dock:Open() ~= nil
 end
 

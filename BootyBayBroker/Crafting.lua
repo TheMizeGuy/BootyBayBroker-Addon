@@ -39,6 +39,16 @@ local view = { reveal = {}, empty = {}, emptyModels = {},
     },
 }
 
+-- Whether the Professions window is on screen with no profession open in it: WoW
+-- Forever's Professions key opens it on its overview the first time each session, and
+-- "open a profession window" would ask for a window already shown. Feature-detected.
+function view.overviewShown()
+    local frame = rawget(_G, "ProfessionsFrame")
+    if type(frame) ~= "table" or type(frame.IsShown) ~= "function" then return false end
+    local ok, shown = pcall(frame.IsShown, frame)
+    return ok and shown == true
+end
+
 -- ── The kill switch ─────────────────────────────────────────────────────────
 -- This file's master under `BBB.ACTION_ADAPTERS_ENABLED` and the `craft` family's vote:
 -- fail-visible (a switched-off surface still lists its tasks and says why), in the stored
@@ -96,7 +106,12 @@ local STATUS_TEXT = {
     ["wrong-profession"] = function()
         return label("CRAFT_STATUS_WRONG_PROFESSION", "Wrong profession")
     end,
-    ["no-window"] = function() return label("CRAFT_STATUS_NO_WINDOW", "Window closed") end,
+    ["no-window"] = function()
+        if view.overviewShown() then
+            return label("CRAFT_STATUS_PICK_PROFESSION", "Pick a profession")
+        end
+        return label("CRAFT_STATUS_NO_WINDOW", "Window closed")
+    end,
     blocked = function() return label("CRAFT_STATUS_BLOCKED", "Blocked") end,
     disabled = function() return label("CRAFT_STATUS_SWITCHED_OFF", "Switched off") end,
     done = function() return label("CRAFT_STATUS_DONE", "Done") end,
@@ -624,21 +639,24 @@ end
 -- The columns the queue carries, headed from `UI.ColumnLabel` where it has the word. A
 -- table: the recipe flexes, everything after it right-aligned. Profit is one craft's
 -- market profit for the player's own rows, blank on a plan task's (whose margin is the
--- pane's, beside its legend). Age shares Profit's priority and sits before it, so a
--- narrowing window drops the two together: a figure never stands without its source and
--- age. Queued counts the crafts still queued (the Recipes tab's Make is what bags make);
--- Materials, how many of the recipe's materials the bags hold for every one of them (the
--- Status cell counts the crafts the bags cover, or the materials short).
+-- pane's, beside its legend). Age shares Profit's priority and sits before it, and a list
+-- too narrow for Profit drops Age with it (`view.queueFit`): a figure never stands without
+-- its source and age, nor an age beside no figure. Queued counts the crafts still queued
+-- (the Recipes tab's Make is what bags make); Materials, how many of the recipe's
+-- materials the bags hold for every one of them (the Status cell counts the crafts the
+-- bags cover, or the materials short).
+-- A narrowing list drops From, then Materials, then Queued (the Status cell says both:
+-- "ready 2/5", "2 materials short") before the one money column and its age.
 local COLUMNS = {
     { key = "recipe", titleId = "RECIPE", flex = true, min = 140, cell = "text",
         sortable = true },
-    { key = "origin", titleId = "FROM", width = 76, cell = "text", priority = 6 },
+    { key = "origin", titleId = "FROM", width = 76, cell = "text", priority = 7 },
     { key = "age", titleKey = "CRAFT_COL_AGE", titleFallback = "Age", width = 116,
         cell = "text", priority = 4, color = "text.mid" },
     { key = "make", titleKey = "CRAFT_COL_QUEUED", titleFallback = "Queued", width = 56,
-        cell = "num", justify = "RIGHT", priority = 3 },
+        cell = "num", justify = "RIGHT", priority = 5 },
     { key = "mats", titleKey = "CRAFT_COL_MATS_ALL", titleFallback = "Materials",
-        width = 92, cell = "text", justify = "RIGHT", priority = 2 },
+        width = 92, cell = "text", justify = "RIGHT", priority = 6 },
     { key = "profit", titleKey = "CRAFT_COL_PROFIT", titleFallback = "Profit each",
         cell = "money", priority = 4 },
     -- A badge, led so its caption does not run on from "Have mats". 122 is its floor:
@@ -649,13 +667,132 @@ local COLUMNS = {
 -- The figure columns of the queue: what a paint that drew no figure leaves out.
 COLUMNS.figureKeys = { age = true, profit = true }
 
+-- The narrowest a flex name column's floor is lowered to when its names are short
+-- (`view.listColumns`).
+view.FLEX_NAME_MIN = 96
+
+--- The queue list's figure and the age that dates it stand or go together: laid out from
+--- the provider's whole set (`laid`), a list too narrow for Profit each hands back the set
+--- without both, never Age alone, and without every column the list drops before them,
+--- so the room they leave is not handed to a column of less worth. A width no wider than
+--- the one that dropped them keeps the dropped set without laying it twice. While a resize
+--- waits for the list to lay its new size out (`view.fitPending`), the layout is the old
+--- size's and decides nothing: the fit after it does.
+function view.queueFit(list, provider, width)
+    if type(list) ~= "table" or type(provider) ~= "table" or type(provider.laid) ~= "table" then
+        return
+    end
+    if view.fitPending then return end
+    width = tonumber(width) or tonumber(call(list, "GetWidth"))
+    if provider.columns ~= provider.laid then
+        if width ~= nil and provider.fitWidth ~= nil and width <= provider.fitWidth then return end
+        provider.columns = provider.laid
+        call(list, "SetProvider", provider)
+    end
+    provider.fitWidth, provider.fitLaid = nil, nil
+    if call(list, "ColumnShown", "profit") ~= false
+        or call(list, "ColumnShown", "age") ~= true then
+        return
+    end
+    provider.fitWidth, provider.fitLaid = width, provider.laid
+    provider.columns = view.queueKept(provider.laid)
+    call(list, "SetProvider", provider)
+end
+
+--- The queue's set without Profit each and its Age, and without every column the list
+--- drops before them (`view.queueFit`).
+function view.queueKept(laid)
+    local rank = 1
+    for _, column in ipairs(laid) do
+        if COLUMNS.figureKeys[column.key] and (tonumber(column.priority) or 1) > rank then
+            rank = tonumber(column.priority)
+        end
+    end
+    local kept = {}
+    for _, column in ipairs(laid) do
+        if not COLUMNS.figureKeys[column.key] and (tonumber(column.priority) or 1) <= rank then
+            kept[#kept + 1] = column
+        end
+    end
+    return kept
+end
+
+--- A paint's fresh fill handed to the queue list in one call where the answer is known:
+--- at a width no wider than the one that dropped Profit each and its Age, over columns
+--- that leave no more room than the ones dropped there, the list would drop them again,
+--- so the dropped set goes straight in. Otherwise the whole set, and `view.queueFit`
+--- decides from the list's own layout.
+function view.queueHand(list, provider)
+    local width = tonumber(call(list, "GetWidth"))
+    if not view.fitPending and width ~= nil and provider.fitWidth ~= nil
+        and width <= provider.fitWidth and view.noRoomier(provider.laid, provider.fitLaid) then
+        provider.columns = view.queueKept(provider.laid)
+        list:SetProvider(provider)
+        return
+    end
+    list:SetProvider(provider)
+    view.queueFit(list, provider, width)
+end
+
+--- Whether `laid` is `before`'s columns, in order, none on a lower floor. The list fits a
+--- set by its columns' floors alone (each shrinks to its floor before one is dropped), so
+--- a set whose floors are no lower drops what `before` dropped at the same width or less.
+function view.noRoomier(laid, before)
+    if type(laid) ~= "table" or type(before) ~= "table" or #laid ~= #before then return false end
+    for index = 1, #laid do
+        local now, was = laid[index], before[index]
+        if now ~= was and (now.key ~= was.key
+            or view.columnFloor(now) < view.columnFloor(was)) then
+            return false
+        end
+    end
+    return true
+end
+
+--- A declared column's floor as the list settles it: a flex column's `minWidth` or `min`,
+--- a fixed one's `minWidth` where it is under the width, else the width.
+function view.columnFloor(column)
+    local width = tonumber(column.width) or 0
+    local floor = tonumber(column.minWidth)
+    if column.flex then return floor or tonumber(column.min) or width end
+    if floor ~= nil and floor < width then return floor end
+    return width
+end
+
+--- What a column's caption needs by the list's own measure (the header's face, and the
+--- sort arrow's room where it sorts): a set of that caption alone, less an empty set.
+--- nil where the list cannot say.
+function view.captionNeed(column)
+    if not callable(UI.ListDeclaredWidth) then return nil end
+    local okBare, bare = pcall(UI.ListDeclaredWidth, {})
+    local okOne, one = pcall(UI.ListDeclaredWidth, { { key = column.key,
+        titleId = column.titleId, titleKey = column.titleKey,
+        titleFallback = column.titleFallback, sortable = column.sortable, sample = "" } })
+    if not okBare or not okOne or type(bare) ~= "number" or type(one) ~= "number" then
+        return nil
+    end
+    return one - bare
+end
+
+--- The blank a fixed word column leaves past its widest written string (`widest`, with the
+--- widening's four units over it) and past its caption: what it may give a flex name
+--- without cutting either. 0 for any other column.
+function view.wordSlack(column, widest)
+    local width = tonumber(column.width) or 0
+    if column.flex or column.cell ~= "text" or width <= 0 then return 0 end
+    local caption = view.captionNeed(column)
+    if caption == nil then return 0 end
+    local need = math.max(math.ceil(widest(column.key)) + 4, math.ceil(caption))
+    return width > need and width - need or 0
+end
+
 -- ── The columns one paint shows ─────────────────────────────────────────────
 -- Fits the declared set to what a paint drew: a paint with no figure leaves its figure
 -- columns out (`figureKeys`); the age column (and other `fitKeys`, or `fitBareKeys` on a
 -- bare paint) widens to the widest string written, up to twice its width; a badge column
 -- to `badge`'s measure. A widened column gives room back to the flex name first (its
--- `minWidth`), never more than it took. Answers the set to hand the list (the declared
--- one where nothing changes).
+-- `minWidth`), never more than it took, and a word column its blank (`view.wordSlack`).
+-- Answers the set to hand the list (the declared one where nothing changes).
 function view.listColumns(self, columns, figures, cache, count, badge)
     local drop = type(columns.figureKeys) == "table" and columns.figureKeys or {}
     local fit = type(columns.fitKeys) == "table" and columns.fitKeys or { age = true }
@@ -681,9 +818,9 @@ function view.listColumns(self, columns, figures, cache, count, badge)
         probe:Clear()
         return most
     end
-    -- What the age and sentence columns took past their declared widths: each one's
-    -- place in `out` and its extra (see THE NAME BEFORE THE SENTENCE above).
-    local widened, extra = {}, 0
+    -- What each column in `out` may give the flex name, by its place: a widened column
+    -- what it took past its declared width (`extra` sums them), a word column its blank.
+    local room, extra = {}, 0
     local out, changed = {}, false
     for index = 1, #columns do
         local column = columns[index]
@@ -713,46 +850,79 @@ function view.listColumns(self, columns, figures, cache, count, badge)
                     wider.width = need
                     column = wider
                     changed = true
-                    widened[#widened + 1] = { at = #out + 1, extra = need - declared }
+                    room[#out + 1] = need - declared
                     extra = extra + need - declared
                 end
             end
             out[#out + 1] = column
         end
     end
-    if not changed then return columns end
-    -- The name before the sentence: where the widening covers the rise, the flex column's
-    -- floor rises to its widest name and the widened columns may give that much back
-    -- (rightmost first); a rise the widening cannot cover is not made.
     local flexAt = nil
     for index = 1, #out do
         if out[index].flex and flexAt == nil then flexAt = index end
     end
-    if flexAt ~= nil and extra > 0 then
+    -- The figure before blank: a flex name column whose every name this fill wrote is
+    -- narrower than its floor lowers the floor to the widest (never under FLEX_NAME_MIN),
+    -- so a short deficit is paid from blank rather than by dropping a column.
+    local floor, tallest = 0, 0
+    if flexAt ~= nil then
         local flex = out[flexAt]
-        local floor = tonumber(flex.minWidth) or tonumber(flex.min) or 0
-        local raise = math.ceil(widest(flex.key, floor + extra)) + 1 - floor
-        if raise > extra then raise = 0 end
+        floor = tonumber(flex.minWidth) or tonumber(flex.min) or 0
+        tallest = math.ceil(widest(flex.key, floor))
+        if tallest > 0 then
+            local names = math.max(tallest + 4, view.FLEX_NAME_MIN)
+            if names < floor then
+                local lowered = {}
+                for key, value in pairs(flex) do lowered[key] = value end
+                lowered.minWidth = names
+                out[flexAt] = lowered
+                changed = true
+            end
+        end
+    end
+    -- The name before the sentence: where what the widened columns took and the blank the
+    -- word columns leave cover the rise, the flex column's floor rises to its widest name
+    -- and those columns give that much back. A rise they cannot cover is not made: the
+    -- floors never sum wider, so no column drops for it.
+    if flexAt ~= nil and tallest + 1 > floor then
+        local nameKey, cover = out[flexAt].key, extra
+        if cover > 0 then tallest = math.ceil(widest(nameKey, floor + cover)) end
+        if tallest + 1 - floor > cover then
+            local before = cover
+            for index = 1, #out do
+                if room[index] == nil and index ~= flexAt then
+                    room[index] = view.wordSlack(out[index], widest)
+                    cover = cover + room[index]
+                end
+            end
+            if cover > before then tallest = math.ceil(widest(nameKey, floor + cover)) end
+        end
+        local raise = tallest + 1 - floor
+        if raise > cover then raise = 0 end
         if raise > 0 then
             local named = {}
-            for key, value in pairs(flex) do named[key] = value end
+            for key, value in pairs(out[flexAt]) do named[key] = value end
             named.minWidth = floor + raise
             out[flexAt] = named
+            changed = true
             -- Rightmost first, a sentence before the age that dates a figure: a Status cell
             -- that gives way (`view.bomFit`) takes its share with it, never the age's.
             for pass = 1, 2 do
-                for index = #widened, 1, -1 do
-                    local entry = widened[index]
-                    local aged = drop[out[entry.at].key] == true
-                    if raise > 0 and aged == (pass == 2) then
-                        local give = math.min(entry.extra, raise)
-                        out[entry.at].minWidth = out[entry.at].width - give
+                for index = #out, 1, -1 do
+                    local aged = drop[out[index].key] == true
+                    if raise > 0 and (room[index] or 0) > 0 and aged == (pass == 2) then
+                        local give = math.min(room[index], raise)
+                        local given = {}
+                        for key, value in pairs(out[index]) do given[key] = value end
+                        given.minWidth = given.width - give
+                        out[index] = given
                         raise = raise - give
                     end
                 end
             end
         end
     end
+    if not changed then return columns end
     return out
 end
 
@@ -830,6 +1000,10 @@ local function rowRecord(self, task, carried, open, openChild)
         displayOrder = tonumber(task.displayOrder) or 0,
         reason = reason,
         blocked = action == nil,
+        -- Whose task it is, where the plan names a character: another character's row
+        -- says whose (`CRAFT_BLOCKED_WRONG_CHARACTER_NAMED`).
+        assigned = type(task.assignedCharacter) == "string" and task.assignedCharacter
+            or nil,
         need = 0,
         met = 0,
         short = 0,
@@ -1062,6 +1236,12 @@ function BBB:CraftStateText(state, detail, total, why)
         return (BBB.ActionFamilyReleaseOffText and BBB:ActionFamilyReleaseOffText("craft", true))
             or label("CRAFT_STATE_ADAPTER_OFF", "Crafting is switched off in the addon.")
     elseif state == "window-closed" then
+        -- Only "no profession open": the window may be on screen on its overview.
+        if view.overviewShown() then
+            return label("CRAFT_STATE_PICK_PROFESSION",
+                "In the Professions window, click one of your professions to craft from"
+                    .. " this list.")
+        end
         return label("CRAFT_STATE_WINDOW_CLOSED",
             "Open a profession window to craft from this list.")
     elseif state == "blocked" then
@@ -1329,8 +1509,9 @@ local function makeProvider()
             self.index[i] = i
         end
         for i = #self.rows + 1, #self.index do self.index[i] = nil end
-        self.columns = view.listColumns(owner, COLUMNS, figures, cache, #self.rows,
+        self.laid = view.listColumns(owner, COLUMNS, figures, cache, #self.rows,
             view.badgeWidth(owner, said))
+        self.columns = self.laid
         return true
     end
 
@@ -1812,7 +1993,13 @@ local function paintPane(self, row)
         -- The reason word, and nothing else. No figure is written at all, so the
         -- pane cannot be carrying one from the last selection either.
         if panel.because then
-            panel.because:SetUntrusted(self:CraftBlockedText(reason)
+            local because = nil
+            if (reason == "wrong_character" or row.why == "wrong_character")
+                and type(row.assigned) == "string" and row.assigned ~= "" then
+                because = BBB.FormatLabel("CRAFT_BLOCKED_WRONG_CHARACTER_NAMED",
+                    "that task belongs to %s.", row.assigned)
+            end
+            panel.because:SetUntrusted(because or self:CraftBlockedText(reason)
                 or self:CraftBlockedText("validation_failed"))
         end
         return false
@@ -2653,23 +2840,32 @@ local function bomRecord(key, source, carried, line)
             local itemKey = ("i:%d"):format(itemId)
             local have, banked = view.haveFor(carried, itemKey)
             -- A quality slot takes any of its tiers (`alternatives`), so every tier the
-            -- player carries counts toward it.
+            -- player carries counts toward it. Where the tiers take counts of their own
+            -- (`tierQty`), one tier fills the slot alone: what is held is the crafts each
+            -- tier's stock fills, said in the slot's own count.
+            local counts = type(entry.tierQty) == "table" and entry.tierQty or nil
+            local crafts = counts and math.floor(have / (tonumber(counts[itemId]) or qty)) or 0
             local alternatives = type(entry.alternatives) == "table" and entry.alternatives or {}
             local tiers = nil
             for tier = 1, #alternatives do
                 local other = tonumber(alternatives[tier])
                 if other ~= nil then
-                    have = have + view.haveFor(carried, ("i:%d"):format(other))
+                    local held = view.haveFor(carried, ("i:%d"):format(other))
+                    have = have + held
+                    if counts then
+                        crafts = crafts + math.floor(held / (tonumber(counts[other]) or qty))
+                    end
                     tiers = tiers or {}
                     tiers[#tiers + 1] = other
                 end
             end
+            if counts then have = crafts * qty end
             local missing = qty - have
             if missing < 0 then missing = 0 end
             row.reagents[#row.reagents + 1] = {
                 itemKey = itemKey, itemId = itemId, need = qty, have = have,
                 missing = missing, name = professionName(entry.name),
-                alternatives = tiers, banked = banked,
+                alternatives = tiers, tierQty = counts, banked = banked,
             }
             row.need = row.need + 1
             if missing == 0 then
@@ -2722,7 +2918,8 @@ local function mathInput(row)
     for index = 1, #(row.reagents or {}) do
         local entry = row.reagents[index]
         reagents[index] = { itemId = entry.itemId, qty = entry.perCraft or entry.need,
-            alternatives = entry.alternatives, optional = entry.optional }
+            alternatives = entry.alternatives, tierQty = entry.tierQty,
+            optional = entry.optional }
     end
     -- An unknown made count leaves the product out of the input, as
     -- `CraftMathForRecord` does for the overlay: cost only, never a value.
@@ -2779,9 +2976,9 @@ local function oldestFigure(sums)
 end
 
 -- A list cell's source and age for one figure, in the tooltip's own words shortened for
--- a column (`BBB:ScanAgeText`'s ladder): "last scanned 16m ago", "your scan · 3h ago",
--- "<Name>'s scan · 20m ago", "vendor · 3h ago", "updated 30m ago". Each form is its own
--- key so a translation can pick a short spelling. No age in the pane, none here.
+-- a column (`BBB:ScanAgeText`'s ladder): "updated 30m ago", "your scan · 3h ago",
+-- "<Name>'s scan · 20m ago", "vendor · 3h ago". Each form is its own key so a
+-- translation can pick a short spelling. No age in the pane, none here.
 local function shortAgeText(self, figure)
     if type(figure) ~= "table" then return nil end
     local whole = self:CraftFigureText(figure, true)
@@ -2821,7 +3018,7 @@ local function shortAgeText(self, figure)
     elseif form == "scan" then
         return BBB.FormatLabel("CRAFT_AGE_SCAN", "your scan · %s", age)
     elseif form == "continuous" then
-        return BBB.FormatLabel("CRAFT_AGE_LAST_SCANNED", "last scanned %s", age)
+        return BBB.FormatLabel("CRAFT_AGE_LAST_SCANNED", "updated %s", age)
     end
     return BBB.FormatLabel("CRAFT_AGE_UPDATED", "updated %s", age)
 end
@@ -3494,8 +3691,10 @@ end
 
 -- Open the Shopping section on the list the crafting menu just wrote, selecting the
 -- first line it added where the section can be asked to. The player's own
--- navigation, recorded as one: the same call a sidebar click makes.
-local function openShoppingOn(self, listId)
+-- navigation, recorded as one: the same call a sidebar click makes. `lines` are the
+-- shortfall handed over, in order: the line selected is the first of their items the
+-- list holds (added now, or already there), never an older material's.
+local function openShoppingOn(self, listId, lines)
     local navigated = false
     if callable(UI.WindowFrame) then
         local ok, win = pcall(UI.WindowFrame)
@@ -3509,7 +3708,16 @@ local function openShoppingOn(self, listId)
         if ok and type(lists) == "table" then
             for _, list in ipairs(lists) do
                 if list.id == listId and type(list.lines) == "table" and list.lines[1] then
-                    pcall(self.ShoppingSelect, self, list.lines[1].key)
+                    local keyOf = {}
+                    for _, line in ipairs(list.lines) do
+                        local id = tonumber(line.itemId)
+                        if id ~= nil and keyOf[id] == nil then keyOf[id] = line.key end
+                    end
+                    local key = nil
+                    for _, short in ipairs(type(lines) == "table" and lines or {}) do
+                        key = key or keyOf[tonumber(short.itemId) or 0]
+                    end
+                    pcall(self.ShoppingSelect, self, key or list.lines[1].key)
                 end
             end
         end
@@ -3547,12 +3755,16 @@ function BBB:CraftBomShopThis()
     local lines = rowShortfall(self, row, bomCraft.qty)
     if #lines == 0 or not callable(self.CraftShopShortfall) then return false end
     local listId, added, sentence = self:CraftShopShortfall(lines)
-    view.recipesSaid = shopSaid(self, listId, added, added, sentence)
+    local said = shopSaid(self, listId, added, added, sentence)
+    view.recipesSaid = said
     if listId == nil then
         self:RefreshCraftingSection()
         return false
     end
-    openShoppingOn(self, listId)
+    openShoppingOn(self, listId, lines)
+    -- After the hand-off: leaving the section drops what it said, and this sentence is
+    -- for the player's return.
+    view.recipesSaid = said
     return true
 end
 
@@ -4067,7 +4279,13 @@ local function paintBomDetail(self, rows)
     local said = view.recipesSaid
     if said == nil then said = view.figureNote(self, row) end
     if panel.said then panel.said:SetUntrusted(said) end
+    view.withBarHeld(view.bomBar, view.paintBomBar, self, row)
+    return row
+end
 
+--- The Recipes tab's bar over the selected row: its presses, the stepper and the press's
+--- arm or stand-down, laid out once (`view.withBarHeld`).
+function view.paintBomBar(self, row)
     -- A recipe this lane cannot craft (the separate enchanting window, or an enchant cast
     -- on gear: `view.rowTargetBound`): no stepper and no live press, and the bar says
     -- where it is made.
@@ -4113,19 +4331,24 @@ local function paintBomDetail(self, rows)
         -- Under pcall, as the queue tab's twin: a raise inside a paint would leave the
         -- pane half drawn. On a raise the pane writes the generic blocked sentence, so the
         -- dead control still has a reason beside it.
-        if not pcall(self.CraftArmLocalConfirm, self, request, "recipes") then
+        local okArm, armed, refusal, diff =
+            pcall(self.CraftArmLocalConfirm, self, request, "recipes")
+        if not okArm then
             setLocalCraftReason(view.bomBar,
                 label("CRAFT_BLOCKED_GENERIC", "this craft cannot start yet."))
         end
         -- A recipe of a profession whose window is not the open one: the bar names it.
         local open, openChild = openProfession()
         local needs = row.profession
-        sayAgain("recipes", request.key, (needs ~= nil and needs ~= open and needs ~= openChild)
+        local because = (needs ~= nil and needs ~= open and needs ~= openChild)
             and function()
                 return BBB.FormatLabel("CRAFT_QUEUE_OPEN_LINE", "Open %s to craft this.", needs)
-            end or nil)
+            end or nil
+        if not (okArm and armed == false
+            and view.standDownRefused(self, "recipes", because, refusal, diff)) then
+            sayAgain("recipes", request.key, because)
+        end
     end
-    return row
 end
 
 
@@ -4569,8 +4792,10 @@ function BBB:CraftNeedsRows(carried, memo, queueRows)
         and self:CraftQuotesUsable(memo) or false
     local rows = {}
     for _, line in ipairs(needs.lines or {}) do
+        -- By the needs line, never the item: a tier slot's line and a plain slot's can
+        -- name one item.
         rows[#rows + 1] = {
-            key = ("m:%d"):format(line.itemId), itemId = line.itemId,
+            key = "m:" .. tostring(line.key or line.itemId), itemId = line.itemId,
             pricedId = line.figure and line.pricedId or nil,
             need = line.need, bags = line.bags, bank = line.bank, alts = line.alts,
             short = line.short, figure = line.figure, shortCost = line.shortCost,
@@ -4579,12 +4804,13 @@ function BBB:CraftNeedsRows(carried, memo, queueRows)
     end
     needs.figures = usable
     -- What is short first, the largest shortfall leading; then the rest by need. The
-    -- item id is unique, so the order is total.
+    -- row key is unique, so the order is total.
     table.sort(rows, function(a, b)
         if (a.short > 0) ~= (b.short > 0) then return a.short > 0 end
         if a.short ~= b.short then return a.short > b.short end
         if a.need ~= b.need then return a.need > b.need end
-        return a.itemId < b.itemId
+        if a.itemId ~= b.itemId then return a.itemId < b.itemId end
+        return a.key < b.key
     end)
     return rows, needs
 end
@@ -4672,12 +4898,14 @@ function view.needsShopThis(self)
     end
     if #lines == 0 or not callable(self.CraftShopShortfall) then return false end
     local listId, second, sentence = self:CraftShopShortfall(lines)
-    view.needsSaid = shopSaid(self, listId, second, second, sentence)
+    local said = shopSaid(self, listId, second, second, sentence)
+    view.needsSaid = said
     if listId == nil then
         self:RefreshCraftingSection()
         return false
     end
-    openShoppingOn(self, listId)
+    openShoppingOn(self, listId, lines)
+    view.needsSaid = said
     return true
 end
 
@@ -5086,7 +5314,7 @@ local function laneNote(lane)
         local ctx = pressContext(lanePress(BBB, lane))
         local casts = view.requestBatch(BBB, ctx and ctx.request or nil)
         if casts ~= nil then
-            batch = BBB.FormatLabel("CRAFT_QUEUE_PRESS_MAKES", "This makes %d.", casts)
+            batch = BBB.FormatLabel("CRAFT_QUEUE_PRESS_MAKES", "Each press makes %d.", casts)
         end
     end
     local kind = callable(bar.State) and bar:State() or nil
@@ -5278,6 +5506,51 @@ sayAgain = function(lane, key, because)
         -- (the profession window by name).
         pcall(bar.SetState, bar, "guided",
             { becauseResolver = because or function() return reason end })
+    end
+end
+
+--- A local lane whose arm the adapter refused because its own check already fails
+--- (`BBB:CraftArmLocalConfirm` answered false over a reason line): the press stands down
+--- greyed under that sentence, or `because` where the caller names more (the profession
+--- window by name), rather than resting armed over a click certain to stop. Answers
+--- false where the adapter wrote no reason, which leaves the lane to `sayAgain`.
+--- `refusal` and `diff` are the arm's own; a cooldown waits for its end
+--- (`view.repaintAfterCooldown`).
+function view.standDownRefused(self, lane, because, refusal, diff)
+    view.repaintAfterCooldown(refusal, diff)
+    local bar = laneBar(lane)
+    local reason = bar and adapterLine(bar.adapterHost, LANE_PRESS[lane].reason) or nil
+    if reason == nil then return false end
+    local stood = standDownLane(self, lane, "guided", because or function() return reason end)
+    -- The stand-down's disarm clears the adapter's reason line; the greyed press keeps it.
+    if stood then setLaneReason(lane, reason) end
+    return stood
+end
+
+--- A press greyed on a recipe cooldown: the cooldown's end is no event the section hears,
+--- so one repaint is armed for the seconds the check said were left. It repaints and
+--- nothing more; the press it arms still waits for the player. One wait at a time, the
+--- soonest kept; a repaint that finds the cooldown still running waits again.
+function view.repaintAfterCooldown(refusal, diff)
+    if refusal ~= "on_cooldown" or type(diff) ~= "table" then return end
+    local left = tonumber(diff.now)
+    local now = tonumber(BBB.ClientCall(rawget(_G, "GetTime")))
+    if left == nil or left <= 0 or now == nil then return end
+    local due = now + left
+    -- A wait already due no later is the same cooldown read on another frame (the second
+    -- of slack absorbs the rounding), or a sooner one whose repaint asks again.
+    local waiting = view.cooldownDue
+    if waiting ~= nil and waiting > now and waiting <= due + 1 then return end
+    view.cooldownDue = due
+    if not BBB.ClientAfter(left, function()
+        -- A wait superseded by a sooner one repaints nothing, nor does a timer run before
+        -- its time: the client fires none early, and one that did would only wait again.
+        local at = tonumber(BBB.ClientCall(rawget(_G, "GetTime")))
+        if view.cooldownDue ~= due or (at ~= nil and at + 0.25 < due) then return end
+        view.cooldownDue = nil
+        scheduleRefresh()
+    end) then
+        view.cooldownDue = nil
     end
 end
 
@@ -5873,9 +6146,25 @@ local function paintQueueBars(self, rows, queueRow)
     end
 
     -- The plan lane: exactly as it always was, over a selected task only.
-    local armable, held = false, false
+    local armable = planRow ~= nil and paintPane(self, planRow) or false
+    view.withBarHeld(view.bar, view.paintPlanBar, self, planRow, armable)
+    view.withBarHeld(view.queueLocalBar, view.paintLocalBar, self, localRow, planRow, queueRow)
+    -- The pane over the player's own row, where it is the one selected.
+    if queueRow ~= nil and queueRow.origin == "local" then paintLocalPane(self, queueRow) end
+    if planRow == nil and (queueRow == nil or queueRow.origin ~= "local") then
+        local panel = view.pane
+        if panel ~= nil then
+            clearPaneRegions(panel)
+            setShown(panel, false)
+        end
+    end
+end
+
+--- The plan lane's bar over a selected task (`armable`: its pane has an action), laid
+--- out once (`view.withBarHeld`).
+function view.paintPlanBar(self, planRow, armable)
+    local held = false
     if planRow ~= nil then
-        armable = paintPane(self, planRow)
         if not armable then
             disarmLane(self, "queue")
         elseif planRow.status == "done" then
@@ -5907,8 +6196,11 @@ local function paintQueueBars(self, rows, queueRow)
     -- No item on the bar over a selected row: the pane above already titles it.
     paintBar(self, view.bar, "queue", armable or laneInFlight(self, "queue"), nil, queueNote)
     paintCheck(view.bar, held, view.checkQueue, nil)
+end
 
-    -- The local lane, over the player's own row.
+--- The local lane's bar over the player's own row (selected, or the next ready one),
+--- with its Remove and Clear queue presses, laid out once (`view.withBarHeld`).
+function view.paintLocalBar(self, localRow, planRow, queueRow)
     local localHeld, localShown = false, false
     view.queueLocalKey = localRow and localRow.recipeKey or nil
     if localRow ~= nil then
@@ -5932,14 +6224,20 @@ local function paintQueueBars(self, rows, queueRow)
             localHeld = standDownLane(self, "queueLocal", "unknown", unknownText)
         elseif callable(self.CraftArmLocalConfirm)
             and armableLane(self, "queueLocal", request.key, request) then
-            if not pcall(self.CraftArmLocalConfirm, self, request, "queue") then
+            local okArm, armed, refusal, diff =
+                pcall(self.CraftArmLocalConfirm, self, request, "queue")
+            if not okArm then
                 setLocalCraftReason(view.queueLocalBar,
                     label("CRAFT_BLOCKED_GENERIC", "this craft cannot start yet."))
             end
-            sayAgain("queueLocal", request.key, (localRow.status == "wrong-profession"
+            local because = (localRow.status == "wrong-profession"
                 or localRow.status == "no-window") and function()
                     return localBecause(self, localRow)
-                end or nil)
+                end or nil
+            if not (okArm and armed == false
+                and view.standDownRefused(self, "queueLocal", because, refusal, diff)) then
+                sayAgain("queueLocal", request.key, because)
+            end
         end
     else
         said.queueLocal = nil
@@ -5974,15 +6272,22 @@ local function paintQueueBars(self, rows, queueRow)
         (queueRow == nil and localRow and view.clearArmed == nil) and localRow.outputItemId
             or nil, queueLocalNote)
     paintCheck(view.queueLocalBar, localHeld, view.checkQueueLocal, view.queueRemove)
-    -- The pane over the player's own row, where it is the one selected.
-    if queueRow ~= nil and queueRow.origin == "local" then paintLocalPane(self, queueRow) end
-    if planRow == nil and (queueRow == nil or queueRow.origin ~= "local") then
-        local panel = view.pane
-        if panel ~= nil then
-            clearPaneRegions(panel)
-            setShown(panel, false)
-        end
+end
+
+--- Run `paint(...)` with `bar`'s layout held and released once, whatever `paint` does:
+--- each of a bar's setters re-lays it whole (UI.ActionBar HoldLayout). Around one bar's
+--- own setters only, never a pane or list paint, which would size itself against a bar
+--- height not yet laid. Answers `paint`'s first answer.
+function view.withBarHeld(bar, paint, a, b, c, d)
+    if type(bar) ~= "table" or not callable(bar.HoldLayout)
+        or not callable(bar.ReleaseLayout) then
+        return paint(a, b, c, d)
     end
+    bar:HoldLayout()
+    local ok, result = pcall(paint, a, b, c, d)
+    bar:ReleaseLayout()
+    if not ok then error(result, 0) end
+    return result
 end
 
 --- Repaint the section from what it reads RIGHT NOW. Safe to call on any build: a
@@ -6105,7 +6410,7 @@ function BBB:RefreshCraftingSection()
             view.needList:SetProvider(view.needProvider)
         end
         paintNeedsDetail(self, needRows)
-        paintNeedsFooter(self, needRows, needs)
+        view.withBarHeld(view.needFooter, paintNeedsFooter, self, needRows, needs)
         mirrorSelection(view.needList, view.needProvider, needSelection.key, "materials")
     else
         view.needRows = nil
@@ -6140,7 +6445,7 @@ function BBB:RefreshCraftingSection()
         local target = (view.tab == "queue" and chosen == nil) and nextLocalRow(rows) or nil
         view.provider.nextKey = target and target.key or nil
         view.provider:Fill(rows, self)
-        view.list:SetProvider(view.provider)
+        view.queueHand(view.list, view.provider)
     end
     if view.gatherProvider and view.gatherList then
         view.gatherProvider:Fill(gathered, self)
@@ -6518,7 +6823,7 @@ local function buildSection(self, container, win)
             listOpts(onGatherPick, quietEmptyState("gather")))
         view.gatherList = gatherPane.list
         if gatherPane.list then
-            gatherPane:Add(gatherPane.list, { fill = true, min = METRICS.LIST_MIN })
+            gatherPane:Add(gatherPane.list, { fill = true, fit = true, min = METRICS.LIST_MIN })
         end
         -- The tick at the action bar's right end: a plain press, never the commit slot (a
         -- tick is a checklist mark), with its sentence as the context.
@@ -6546,7 +6851,7 @@ local function buildSection(self, container, win)
             listOpts(onBomPick, quietEmptyState("recipes")))
         view.bomList = recipesPane.list
         if recipesPane.list then
-            recipesPane:Add(recipesPane.list, { fill = true, min = METRICS.LIST_MIN })
+            recipesPane:Add(recipesPane.list, { fill = true, fit = true, min = METRICS.LIST_MIN })
             -- A resize can carry the list across the width the Status cell needs.
             call(recipesPane.list, "HookScript", "OnSizeChanged", function(list, width)
                 local provider = view.bomProvider
@@ -6565,7 +6870,7 @@ local function buildSection(self, container, win)
         local bar = UI.ActionBar(recipesHost, { family = QUEUE_FAMILY })
         recipesPane.bar, view.bomBar = bar, bar
         if bar ~= nil then
-            recipesPane:Add(bar, { measure = true })
+            recipesPane:Add(bar, { measure = true, pin = "bottom" })
             mountPress(bar, function(addon, frame)
                 return addon:CraftMountLocalConfirm(frame, nil, "recipes")
             end, LANE_PRESS.recipes.key)
@@ -6628,7 +6933,7 @@ local function buildSection(self, container, win)
             listOpts(onNeedPick, quietEmptyState("materials")))
         view.needList = materialsPane.list
         if materialsPane.list then
-            materialsPane:Add(materialsPane.list, { fill = true, min = METRICS.LIST_MIN })
+            materialsPane:Add(materialsPane.list, { fill = true, fit = true, min = METRICS.LIST_MIN })
         end
         materialsPane.detail = buildNeedsDetail(materialsHost)
         view.needDetail = materialsPane.detail
@@ -6660,10 +6965,29 @@ local function buildSection(self, container, win)
     view.list = container.list
     if queuePane ~= nil then
         queuePane.list = container.list
-        if container.list then queuePane:Add(container.list, { fill = true, min = METRICS.LIST_MIN }) end
+        if container.list then
+            queuePane:Add(container.list, { fill = true, fit = true, min = METRICS.LIST_MIN })
+        end
     end
+    -- A resize can carry the list across the width Profit each needs; Age goes with it.
+    -- UI.List lays a new size out a frame after it hears it, so the fit asks the list
+    -- then, once per resize, over the layout at the new width.
+    call(container.list, "HookScript", "OnSizeChanged", function(list)
+        if view.fitPending then return end
+        view.fitPending = true
+        if not BBB.ClientAfter(0, function()
+            view.fitPending = nil
+            -- A section rebuilt since has a list of its own.
+            if list == view.list then view.queueFit(list, view.provider) end
+        end) then
+            view.fitPending = nil
+            view.queueFit(list, view.provider)
+        end
+    end)
     container.pane = buildPane(queueHost)
     view.pane = container.pane
+    -- The selected row's detail follows the card as one block, with or without a bar; the
+    -- bars alone are pinned, so a short queue's room sits between the detail and them.
     if queuePane ~= nil and container.pane then
         queuePane:Add(container.pane, { measure = true })
     end
@@ -6672,7 +6996,7 @@ local function buildSection(self, container, win)
     if bar ~= nil then
         if queuePane ~= nil then
             queuePane.bar = bar
-            queuePane:Add(bar, { measure = true })
+            queuePane:Add(bar, { measure = true, pin = "bottom" })
         end
         mountPress(bar, BBB.CraftMountConfirm, LANE_PRESS.queue.key)
         voiceBar(bar, "queue")
@@ -6693,7 +7017,7 @@ local function buildSection(self, container, win)
     if localBar ~= nil then
         if queuePane ~= nil then
             queuePane.localBar = localBar
-            queuePane:Add(localBar, { measure = true })
+            queuePane:Add(localBar, { measure = true, pin = "bottom" })
         end
         local remove = UI.Button(localBar.slots.secondary, {
             width = 90, key = "CRAFT_QUEUE_REMOVE", fallback = "Remove",
@@ -6729,10 +7053,14 @@ local function buildSection(self, container, win)
     call(container, "SetScript", "OnShow", onContainerShow)
     -- A text scale that changes under the section: the fitted column widths (the ages,
     -- the Status words) were measured in the old face, so one repaint measures them
-    -- again. Held on the view, because the broadcast keeps its listeners weakly.
+    -- again, and the width that dropped Profit each is asked of the list again too.
+    -- Held on the view, because the broadcast keeps its listeners weakly.
     if view.themeListener == nil and callable(UI.OnThemeChange) then
         view.themeListener = { OnThemeChanged = function(_, kind)
-            if kind == nil or kind == "scale" then scheduleRefresh() end
+            if kind == nil or kind == "scale" then
+                if view.provider ~= nil then view.provider.fitWidth = nil end
+                scheduleRefresh()
+            end
         end }
         pcall(UI.OnThemeChange, view.themeListener)
     end
@@ -6745,11 +7073,13 @@ end
 -- The have/need counters are read in client so a bag change shows at once: one repaint
 -- per BAG_UPDATE_DELAYED (the client's own debounce). The cast events are heard only
 -- while a press is in flight, and each schedules the repaint, so a cast and its bag
--- change are one paint. On a private unnamed frame, armed only while the section is
--- active: AceEvent keeps one callback per (addon, event), and Inventory.lua holds this one.
-local CAST_EVENTS = {
+-- change are one paint. A fight's end repaints too: a press greyed in combat
+-- (`view.standDownRefused`) has no bag change to wait for. On a private unnamed frame,
+-- armed only while the section is active: AceEvent keeps one callback per (addon,
+-- event), and Inventory.lua holds this one.
+local HEARD_EVENTS = {
     "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_FAILED",
-    "UPDATE_TRADESKILL_CAST_STOPPED",
+    "UPDATE_TRADESKILL_CAST_STOPPED", "PLAYER_REGEN_ENABLED",
 }
 local UNIT_CAST_EVENTS = {
     UNIT_SPELLCAST_SUCCEEDED = true, UNIT_SPELLCAST_INTERRUPTED = true,
@@ -6759,7 +7089,10 @@ local UNIT_CAST_EVENTS = {
 local eventFrame, eventsArmed = nil, false
 
 local function onViewEvent(_, event)
-    if event == "BAG_UPDATE_DELAYED" or anyPressInFlight() then scheduleRefresh() end
+    if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_REGEN_ENABLED"
+        or anyPressInFlight() then
+        scheduleRefresh()
+    end
 end
 
 local function armBagRepaint()
@@ -6778,8 +7111,8 @@ local function armBagRepaint()
     if pcall(eventFrame.RegisterEvent, eventFrame, "BAG_UPDATE_DELAYED") then
         eventsArmed = true
     end
-    for i = 1, #CAST_EVENTS do
-        local name = CAST_EVENTS[i]
+    for i = 1, #HEARD_EVENTS do
+        local name = HEARD_EVENTS[i]
         if UNIT_CAST_EVENTS[name] and callable(eventFrame.RegisterUnitEvent) then
             pcall(eventFrame.RegisterUnitEvent, eventFrame, name, "player")
         else
@@ -6792,8 +7125,8 @@ local function disarmBagRepaint()
     if not eventsArmed or eventFrame == nil then return end
     if callable(eventFrame.UnregisterEvent) then
         pcall(eventFrame.UnregisterEvent, eventFrame, "BAG_UPDATE_DELAYED")
-        for i = 1, #CAST_EVENTS do
-            pcall(eventFrame.UnregisterEvent, eventFrame, CAST_EVENTS[i])
+        for i = 1, #HEARD_EVENTS do
+            pcall(eventFrame.UnregisterEvent, eventFrame, HEARD_EVENTS[i])
         end
     end
     eventsArmed = false

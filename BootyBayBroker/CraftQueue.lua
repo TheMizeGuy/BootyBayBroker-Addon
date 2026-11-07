@@ -191,7 +191,13 @@ local function guarded(fn, ...)
     return a, b, c
 end
 
-local armCastWatch
+local armCastWatch, castIndexNow
+
+-- What a cast can name in the queue (the cast watch below): spell id -> row key for the
+-- spell-keyed rows, and whether an item-keyed row waits on a cast name. Every write marks
+-- it `dirty` and the next cast rebuilds it, so the casts the queue names nothing for (most
+-- of them, combat's included) are turned away on one table read.
+local castIndex = { dirty = true, spells = {}, named = false }
 
 --- The player's queue, in their order, as fresh copies:
 --- `{ key, qty, line, at, position }`. An empty array when there is none.
@@ -229,6 +235,7 @@ function BBB:CraftQueueAdd(key, qty, line, castName)
         if qty == nil then return refuse("qty_invalid") end
         local store = writableQueue()
         if store == nil then return refuse("store_unreadable") end
+        castIndex.dirty = true
         local named = key:match("^i:") and validLine(castName) and castName or nil
         local index, row = rowIndex(store, key)
         if index ~= nil then
@@ -281,6 +288,7 @@ function BBB:CraftQueueRemove(key)
         local index = rowIndex(store, key)
         if index == nil then return refuse("not_queued") end
         table.remove(store.rows, index)
+        castIndex.dirty = true
         return true
     end)
 end
@@ -301,6 +309,7 @@ function BBB:CraftQueueClear()
             end
         end
         store.rows = kept
+        castIndex.dirty = true
         return removed
     end)
 end
@@ -318,6 +327,7 @@ function BBB:CraftQueueRecordCrafted(key, crafts)
         local remaining = row.qty - made
         if remaining <= 0 then
             table.remove(store.rows, index)
+            castIndex.dirty = true
             remaining = 0
         else
             store.rows[index].q = remaining
@@ -337,6 +347,22 @@ end
 -- game casts it under, cast with that window open (no press here makes those, so no
 -- settlement counts them).
 local castFrame, castArmed = nil, false
+
+castIndexNow = function()
+    if not castIndex.dirty then return castIndex end
+    local spells, named = {}, false
+    local store = storedQueue()
+    for index = 1, store and #store.rows or 0 do
+        local row = readableRow(store.rows[index])
+        if row ~= nil then
+            local id = tonumber(row.key:match("^s:(%d+)$"))
+            if id ~= nil then spells[id] = row.key end
+            if row.castName ~= nil then named = true end
+        end
+    end
+    castIndex.spells, castIndex.named, castIndex.dirty = spells, named, false
+    return castIndex
+end
 
 local function castSpellName(id)
     local ns = rawget(_G, "C_Spell")
@@ -385,8 +411,10 @@ end
 local function queuedSpell(spellId)
     local id = tonumber(spellId)
     if id == nil then return nil end
-    local key = "s:" .. ("%d"):format(id)
-    if BBB:CraftQueueQty(key) > 0 then return key end
+    local casts = castIndexNow()
+    local key = casts.spells[id]
+    if key ~= nil then return key end
+    if not casts.named then return nil end
     local store = storedQueue()
     local name = store ~= nil and castSpellName(id) or nil
     if name == nil then return nil end
@@ -407,8 +435,17 @@ local function planLaneCast(spellId, castGUID)
     return ok and answer == true
 end
 
-local function onCastEvent(_, event, unit, castGUID, spellId)
+local function onCastEvent(frame, event, unit, castGUID, spellId)
     if event ~= "UNIT_SPELLCAST_SUCCEEDED" then return end
+    local index = castIndexNow()
+    if next(index.spells) == nil and not index.named then
+        -- Nothing queued a cast can name: the watch stands down until a queue write arms it.
+        if callable(frame.UnregisterEvent) then
+            pcall(frame.UnregisterEvent, frame, "UNIT_SPELLCAST_SUCCEEDED")
+        end
+        castArmed = false
+        return
+    end
     if unit ~= "player" or type(spellId) ~= "number" then return end
     local key = queuedSpell(spellId)
     if key == nil then return end
@@ -731,7 +768,7 @@ end
 -- `families` keep every line walked this session.
 local live = { line = nil, named = false, rows = nil, cursor = 1, done = false,
     pending = false, epoch = 0, family = nil, startView = nil, collapsed = false,
-    viewUnknown = false, child = nil }
+    viewUnknown = false, child = nil, learnt = false }
 local seen = {}
 local families = {}
 
@@ -1044,10 +1081,15 @@ function BBB:CraftLiveRow(key)
 end
 
 --- The profession-window hook (Professions.lua's panel listener, whatever the consent):
---- an open starts a fresh walk; a list update only where the line changed or the last
---- walk found nothing yet; a close keeps what was read.
+--- an open or a learn starts a fresh walk; a list update only where the line changed, the
+--- last walk found nothing yet or a learn came before it; a close keeps what was read. A
+--- learn with no window naming its line waits for the next open.
 function BBB:CraftKnownCapture(event)
     if event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then return false end
+    local learnt = event == "NEW_RECIPE_LEARNED"
+    -- The modern enumeration outlives the window, so a learn at a trainer would otherwise
+    -- walk every recipe of a window no longer showing, filed under no line.
+    if learnt and openLine(self) == nil then return false end
     armCastWatch(self)
     local foreign = self:CraftForeignRead()
     if foreign ~= nil then
@@ -1055,10 +1097,13 @@ function BBB:CraftKnownCapture(event)
         return false
     end
     refusal = nil
-    local restart = event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW"
+    local restart = learnt or event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW"
     if not restart and live.done and type(live.rows) == "table" and #live.rows == 0 then
         restart = true
     end
+    -- The client may answer the recipe as learnt only by the list update after the learn.
+    if not learnt and live.learnt then restart = true end
+    live.learnt = learnt
     self:CraftEnsureLive(restart)
     return true
 end
@@ -1274,21 +1319,30 @@ function BBB:CraftCutBps()
     return cap("CRAFT_AH_CUT_BPS", 500)
 end
 
--- The cheapest priced tier of one reagent slot: the slot's own item and every
--- quality tier it accepts. Answers the figure and the item it priced.
-local function slotFigure(self, memo, reagent)
-    local best, bestId = nil, nil
+-- One tier's own count in a slot: its `tierQty` where the slot's tiers take different
+-- counts (CraftSchematics.lua's variableQuantities), else the slot's `qty`.
+local function tierCount(reagent, id, qty)
+    local counts = type(reagent.tierQty) == "table" and reagent.tierQty or nil
+    return counts and positiveInt(counts[id]) or qty
+end
+
+-- The cheapest priced tier of one reagent slot: the slot's own item and every quality
+-- tier it accepts, each at its own count (`qty` the slot's). Answers the figure, the item
+-- it priced and that item's count; with equal counts, the cheapest unit price.
+local function slotFigure(self, memo, reagent, qty)
+    local best, bestId, bestQty = nil, nil, nil
     local ids = { reagent.itemId }
     if type(reagent.alternatives) == "table" then
         for _, other in ipairs(reagent.alternatives) do ids[#ids + 1] = other end
     end
     for _, id in ipairs(ids) do
         local figure = self:CraftQuote(id, memo, true)
-        if figure ~= nil and (best == nil or figure.copper < best.copper) then
-            best, bestId = figure, id
+        local count = tierCount(reagent, id, qty or 1)
+        if figure ~= nil and (best == nil or figure.copper * count < best.copper * bestQty) then
+            best, bestId, bestQty = figure, id, count
         end
     end
-    return best, bestId
+    return best, bestId, bestQty
 end
 
 --- One recipe's money in integer copper for one craft: `recipe` = { reagents = { { itemId,
@@ -1306,14 +1360,14 @@ function BBB:CraftRowMath(recipe, memo)
         local qty = type(reagent) == "table" and positiveInt(reagent.qty) or nil
         local itemId = type(reagent) == "table" and positiveInt(reagent.itemId) or nil
         if qty ~= nil and itemId ~= nil and reagent.optional ~= true then
-            local figure, pricedId = slotFigure(self, memo, reagent)
-            out.parts[#out.parts + 1] = { itemId = itemId, pricedId = pricedId, qty = qty,
-                figure = figure }
+            local figure, pricedId, pricedQty = slotFigure(self, memo, reagent, qty)
+            out.parts[#out.parts + 1] = { itemId = itemId, pricedId = pricedId,
+                qty = pricedQty or qty, figure = figure }
             if figure == nil then
                 complete = false
                 if out.missing == nil then out.missing = itemId end
             else
-                cost = cost + figure.copper * qty
+                cost = cost + figure.copper * (pricedQty or qty)
             end
         elseif reagent == nil or reagent.optional ~= true then
             complete = false
@@ -1347,7 +1401,8 @@ function BBB:CraftMathForRecord(record, memo)
     for index, entry in ipairs(type(record.reagents) == "table" and record.reagents or {}) do
         if type(entry) == "table" then
             reagents[index] = { itemId = entry.itemId, qty = entry.qty,
-                alternatives = entry.alternatives, optional = entry.optional }
+                alternatives = entry.alternatives, tierQty = entry.tierQty,
+                optional = entry.optional }
         else
             reagents[index] = {}
         end
@@ -1373,10 +1428,52 @@ end
 
 -- ── The queue's bill of materials ───────────────────────────────────────────
 
+-- What `units` of tier `id` held in one place count toward a needs line: themselves, or
+-- on a line counted in crafts (`per` the priced tier's count), the crafts they fill at
+-- the tier's own count, in the priced tier's units.
+local function heldUnits(line, per, id, units)
+    units = tonumber(units) or 0
+    if per == nil then return units end
+    local count = positiveInt(line.tierQty[id]) or line.qty
+    return math.floor(units / count) * per
+end
+
+local HELD_PLACES = { "bags", "bank", "alts" }
+
+-- One line against the stock the lines before it left: what each place holds for it (in
+-- its own units, `per` as `heldUnits`), then what it takes, so a stack two lines name is
+-- counted once. A line takes its own item first in every place, then its other tiers,
+-- which may be another line's own item; a line counted in crafts takes whole crafts.
+local function drawLine(line, per, heldOf)
+    local held = { bags = 0, bank = 0, alts = 0 }
+    for _, id in ipairs(line.tiers) do
+        local stock = heldOf(id)
+        for _, place in ipairs(HELD_PLACES) do
+            held[place] = held[place] + heldUnits(line, per, id, stock[place])
+        end
+    end
+    local left = per ~= nil and line.crafts or line.need
+    for _, id in ipairs(line.tiers) do
+        local stock = heldOf(id)
+        local count = per ~= nil and (positiveInt(line.tierQty[id]) or line.qty) or 1
+        for _, place in ipairs(HELD_PLACES) do
+            local fill = math.floor(stock[place] / count)
+            if fill > left then fill = left end
+            if fill > 0 then
+                stock[place] = stock[place] - fill * count
+                left = left - fill
+            end
+        end
+    end
+    return held
+end
+
 --- What the whole queue needs, item by item, against what the player holds. `opts`:
 --- rows ({ recipe, crafts }), carried (`BBB:CraftCarried()`), stored ([itemId] = { bank,
 --- alts }), memo. A quality slot's other tiers count as held; `short` is what the account
---- holds nowhere, what a shopping list should buy.
+--- holds nowhere, what a shopping list should buy. Held stock is counted once across the
+--- lines: plain lines take it first (their slot has no other tier), then the lines counted
+--- in crafts take from what is left. Each line keeps its `key`.
 function BBB:CraftNeeds(opts)
     opts = type(opts) == "table" and opts or {}
     local memo = type(opts.memo) == "table" and opts.memo or self:CraftQuoteMemo()
@@ -1391,56 +1488,80 @@ function BBB:CraftNeeds(opts)
                 local itemId = type(reagent) == "table" and positiveInt(reagent.itemId) or nil
                 local qty = type(reagent) == "table" and positiveInt(reagent.qty) or nil
                 if itemId ~= nil and qty ~= nil and reagent.optional ~= true then
-                    local line = byId[itemId]
+                    -- A slot whose tiers take counts of their own is a line of its own,
+                    -- counted in crafts: one tier fills the slot alone at its count.
+                    local variable = type(reagent.tierQty) == "table"
+                    local key = variable and ("v%d:%d"):format(itemId, qty) or itemId
+                    local line = byId[key]
                     if line == nil then
-                        line = { itemId = itemId, need = 0, tiers = { itemId } }
-                        byId[itemId] = line
+                        line = { key = key, itemId = itemId, need = 0, crafts = 0, qty = qty,
+                            tiers = { itemId }, listed = { [itemId] = true },
+                            tierQty = variable and reagent.tierQty or nil }
+                        byId[key] = line
                         order[#order + 1] = line
                     end
                     line.need = line.need + qty * crafts
+                    line.crafts = line.crafts + crafts
                     for _, other in ipairs(type(reagent.alternatives) == "table"
                         and reagent.alternatives or {}) do
                         local id = positiveInt(other)
-                        if id ~= nil then line.tiers[#line.tiers + 1] = id end
+                        if id ~= nil and not line.listed[id] then
+                            line.listed[id] = true
+                            line.tiers[#line.tiers + 1] = id
+                        end
                     end
                 end
             end
         end
     end
-    local out = { lines = {}, total = 0, unpriced = 0, short = 0 }
-    local counted = {}
-    for _, line in ipairs(order) do
-        local bags, bank, alts = 0, 0, 0
-        for _, id in ipairs(line.tiers) do
-            if not counted[id .. ":" .. line.itemId] then
-                counted[id .. ":" .. line.itemId] = true
-                bags = bags + (tonumber(carried.byId and carried.byId[id]) or 0)
-                local held = stored[id]
-                if type(held) == "table" then
-                    bank = bank + (tonumber(held.bank) or 0)
-                    alts = alts + (tonumber(held.alts) or 0)
-                end
-            end
+    local pool = {}
+    local function heldOf(id)
+        local stock = pool[id]
+        if stock == nil then
+            local place = type(stored[id]) == "table" and stored[id] or {}
+            stock = { bags = tonumber(carried.byId and carried.byId[id]) or 0,
+                bank = tonumber(place.bank) or 0, alts = tonumber(place.alts) or 0 }
+            pool[id] = stock
         end
-        local short = line.need - bags - bank - alts
+        return stock
+    end
+    local entries = {}
+    local function count(index, line)
+        local figure, pricedId, pricedQty = slotFigure(self, memo, { itemId = line.itemId,
+            alternatives = { unpack(line.tiers, 2) }, tierQty = line.tierQty }, line.qty)
+        -- A line counted in crafts states what it holds in the priced tier's count: the
+        -- crafts each place's stock of each tier fills, at the tier the cost priced.
+        local per = line.tierQty and (pricedQty or line.qty) or nil
+        if per ~= nil then line.need = per * line.crafts end
+        local held = drawLine(line, per, heldOf)
+        local short = line.need - held.bags - held.bank - held.alts
         if short < 0 then short = 0 end
-        local figure, pricedId = slotFigure(self, memo, { itemId = line.itemId,
-            alternatives = { unpack(line.tiers, 2) } })
         -- `pricedId` is the tier the figure priced (the cheapest of a quality slot's),
         -- so a shopping hand-off buys the item "To buy" costed rather than the slot's
         -- first tier at another price.
-        local entry = { itemId = line.itemId, pricedId = pricedId, need = line.need,
-            bags = bags, bank = bank, alts = alts, short = short, figure = figure }
-        if short > 0 then
+        entries[index] = { key = line.key, itemId = line.itemId, pricedId = pricedId,
+            need = line.need, bags = held.bags, bank = held.bank, alts = held.alts,
+            short = short, figure = figure }
+    end
+    for index, line in ipairs(order) do
+        if line.tierQty == nil then count(index, line) end
+    end
+    for index, line in ipairs(order) do
+        if line.tierQty ~= nil then count(index, line) end
+    end
+    local out = { lines = {}, total = 0, unpriced = 0, short = 0 }
+    for index = 1, #order do
+        local entry = entries[index]
+        if entry.short > 0 then
             out.short = out.short + 1
-            if figure ~= nil then
-                entry.shortCost = figure.copper * short
+            if entry.figure ~= nil then
+                entry.shortCost = entry.figure.copper * entry.short
                 out.total = out.total + entry.shortCost
             else
                 out.unpriced = out.unpriced + 1
             end
         end
-        out.lines[#out.lines + 1] = entry
+        out.lines[index] = entry
     end
     return out
 end
@@ -1476,14 +1597,21 @@ function BBB:CraftShopShortfall(lines)
             end
         end
     end
-    local rows = {}
+    -- Two needs lines can be short of one item (a tier slot and a plain slot); the list
+    -- is measured against their sum, once.
+    local shortOf, ids = {}, {}
     for _, line in ipairs(type(lines) == "table" and lines or {}) do
         local id = type(line) == "table" and positiveInt(line.itemId) or nil
         local short = type(line) == "table" and positiveInt(line.short) or nil
         if id ~= nil and short ~= nil then
-            local wanted = short - (onList[id] or 0)
-            if wanted > 0 then rows[#rows + 1] = { itemId = id, qty = wanted } end
+            if shortOf[id] == nil then ids[#ids + 1] = id end
+            shortOf[id] = (shortOf[id] or 0) + short
         end
+    end
+    local rows = {}
+    for _, id in ipairs(ids) do
+        local wanted = shortOf[id] - (onList[id] or 0)
+        if wanted > 0 then rows[#rows + 1] = { itemId = id, qty = wanted } end
     end
     if #rows == 0 then return listId, 0 end
     local ok, id, count, sentence = pcall(self.ShoppingLocalAddItems, self, name, rows)

@@ -978,65 +978,84 @@ local function rowAcknowledged(store, ordinal, at, floor)
     return at > (floor or 0)
 end
 
--- The reverse. A row this build cannot spell is DROPPED, never repaired: a defaulted cell
--- is a claim nobody made. `floor` is the capture floor `uploaded` is read against.
-local function unpackRow(store, row, floor)
+-- The reverse, into `decoded` (cells 1 to 14, nil for an absent token), a scratch array
+-- the caller reads before the next decode: a paint reads every row, and a table per row
+-- here was garbage the summary's own table copied. A row this build cannot spell is
+-- DROPPED, never repaired: a defaulted cell is a claim nobody made. Answers the ordinal,
+-- the stamp and the four interned fields, or nil.
+local decoded = {}
+
+local function decodeRow(store, row)
     if type(row) ~= "table" then return nil end
     local ordinal, at, packed = row[1], row[2], row[3]
     if not validSafeInteger(ordinal) then return nil end
     if not validSafeInteger(at) then return nil end
     if type(packed) ~= "string" then return nil end
-    local cells, n = {}, 0
-    for raw in (packed .. ","):gmatch("([^,]*),") do
+    local n, pos, len = 0, 1, #packed
+    while true do
         n = n + 1
         if n > 14 then return nil end
-        if raw == "" then
-            cells[n] = nil
+        local stop = packed:find(",", pos, true)
+        local last = (stop or (len + 1)) - 1
+        if last < pos then
+            decoded[n] = nil
         else
-            if not raw:find("^%d+$") then return nil end
-            local value = tonumber(raw)
+            local _, digits = packed:find("^%d+", pos)
+            if digits ~= last then return nil end
+            local value = tonumber(packed:sub(pos, last))
             if not validCopper(value) then return nil end
-            cells[n] = value
+            decoded[n] = value
         end
+        if stop == nil then break end
+        pos = stop + 1
     end
+    for i = n + 1, 14 do decoded[i] = nil end
     -- Thirteen cells, or fourteen with the recipe; anything else is unreadable.
     if n ~= 13 and n ~= 14 then return nil end
-    local kind = cells[1] and LEDGER_KIND_BY_CODE[cells[1]]
-    local basis = cells[2] and LEDGER_BASIS_BY_CODE[cells[2]]
+    local kind = decoded[1] and LEDGER_KIND_BY_CODE[decoded[1]]
+    local basis = decoded[2] and LEDGER_BASIS_BY_CODE[decoded[2]]
     if not kind or not basis then return nil end
     if not LEDGER_BASIS_BY_KIND[kind][basis] then return nil end
-    local character = cells[3] and store.chars[cells[3]]
+    local character = decoded[3] and store.chars[decoded[3]]
     if type(character) ~= "string" then return nil end
     local itemName = nil
-    if cells[5] ~= nil then
-        itemName = store.names[cells[5]]
+    if decoded[5] ~= nil then
+        itemName = store.names[decoded[5]]
         if type(itemName) ~= "string" then return nil end
     end
-    if cells[7] == nil or cells[11] == nil then return nil end
+    if decoded[7] == nil or decoded[11] == nil then return nil end
     -- Each frozen cell is present exactly on the kind that requires it, and the
     -- reader drops a row on either half of that biconditional. Refusing the same
     -- rows here keeps the in-game view and the drain reading one store.
-    if (cells[12] ~= nil) ~= (LEDGER_EXPIRY_EPOCH_KINDS[kind] == true) then return nil end
-    if (cells[13] ~= nil) ~= (LEDGER_OUTPUT_QTY_KINDS[kind] == true) then return nil end
+    if (decoded[12] ~= nil) ~= (LEDGER_EXPIRY_EPOCH_KINDS[kind] == true) then return nil end
+    if (decoded[13] ~= nil) ~= (LEDGER_OUTPUT_QTY_KINDS[kind] == true) then return nil end
     -- The fourteenth is a craft's alone, and optional only on a craft.
-    if cells[14] ~= nil and not LEDGER_RECIPE_SPELL_KINDS[kind] then return nil end
+    if decoded[14] ~= nil and not LEDGER_RECIPE_SPELL_KINDS[kind] then return nil end
+    return ordinal, at, kind, basis, character, itemName
+end
+
+-- The full-fidelity record of one row, for the drain's and the producers' reads. `floor`
+-- is the capture floor `uploaded` is read against.
+local function unpackRow(store, row, floor)
+    local ordinal, at, kind, basis, character, itemName = decodeRow(store, row)
+    if ordinal == nil then return nil end
     return {
         ordinal = ordinal,
         at = at,
         kind = kind,
         basis = basis,
         character = character,
-        itemId = cells[4],
+        itemId = decoded[4],
         itemName = itemName,
-        qty = cells[6],
-        grossCopper = cells[7],
-        feeCopper = cells[8],
-        depositCopper = cells[9],
-        attachedCopper = cells[10],
-        flags = cells[11],
-        expiryEpoch = cells[12],
-        outputQty = cells[13],
-        recipeSpellId = cells[14],
+        qty = decoded[6],
+        grossCopper = decoded[7],
+        feeCopper = decoded[8],
+        depositCopper = decoded[9],
+        attachedCopper = decoded[10],
+        flags = decoded[11],
+        expiryEpoch = decoded[12],
+        outputQty = decoded[13],
+        recipeSpellId = decoded[14],
         -- A copy: a view holding the live market could rewrite every row's.
         market = copyMarket(store.market),
         preImage = store.keys[ordinal],
@@ -1891,15 +1910,14 @@ function BBB:LedgerHoldsBuyerInvoice(invoice)
     if not store or type(store.rows) ~= "table" then return false end
     local expiry = tonumber(invoice.expiryEpoch)
     local tolerance = math.max(0, tonumber(invoice.expiryTolerance) or 0)
-    local floor = captureFloor(self)
     for i = 1, #store.rows do
-        local record = unpackRow(store, store.rows[i], floor)
-        if record and record.kind == "sale_invoice_observed"
-            and math.floor((tonumber(record.flags) or 0) / LEDGER_FLAG_BUYER) % 2 == 1
-            and record.itemName == invoice.itemName
-            and record.qty == count and record.grossCopper == paid
-            and (expiry == nil or record.expiryEpoch == nil
-                or math.abs(record.expiryEpoch - expiry) <= tolerance) then
+        local ordinal, _, kind, _, _, itemName = decodeRow(store, store.rows[i])
+        local held = decoded[12]
+        if ordinal ~= nil and kind == "sale_invoice_observed"
+            and math.floor((tonumber(decoded[11]) or 0) / LEDGER_FLAG_BUYER) % 2 == 1
+            and itemName == invoice.itemName
+            and decoded[6] == count and decoded[7] == paid
+            and (expiry == nil or held == nil or math.abs(held - expiry) <= tolerance) then
             return true
         end
     end
@@ -1942,26 +1960,25 @@ end
 --- A post's and a cancel's gross is the listing's asking total, which nobody paid, so they
 --- contribute through fee and deposit alone. A seller invoice credits the deposit the mail
 --- brought back (its money beyond bid less the cut, capped at the invoice's deposit cell),
---- as the website does.
-local function rowMoney(record)
-    local kind = record.kind
-    local gross = summableCopper(record.grossCopper)
-    local fee = summableCopper(record.feeCopper)
-    local deposit = summableCopper(record.depositCopper)
-    local attached = summableCopper(record.attachedCopper)
+--- as the website does. Read off one row's four money cells and its flags.
+local function rowMoney(kind, grossCell, feeCell, depositCell, attachedCell, flags)
+    local gross = summableCopper(grossCell)
+    local fee = summableCopper(feeCell)
+    local deposit = summableCopper(depositCell)
+    local attached = summableCopper(attachedCell)
     local sale, purchase, cost, mailed = 0, 0, 0, 0
     local shown, feeShown, netShown = gross, 0, 0
     -- The deposit this row brought back, which `cost` is net of.
     local returned = 0
     if kind == "sale_invoice_observed" then
-        if hasFlag(record.flags, LEDGER_FLAG_BUYER) then
+        if hasFlag(flags, LEDGER_FLAG_BUYER) then
             purchase = gross
             netShown = gross
         else
             sale = gross
             -- The auction house's cut, reported by the invoice as the consignment,
             -- net of the deposit the mail brought back (see above).
-            if not hasFlag(record.flags, LEDGER_FLAG_ATTACHED_MONEY_UNREPORTED) then
+            if not hasFlag(flags, LEDGER_FLAG_ATTACHED_MONEY_UNREPORTED) then
                 returned = attached - (gross - fee)
                 if returned < 0 then returned = 0 end
                 if returned > deposit then returned = deposit end
@@ -2009,31 +2026,34 @@ end
 --- What a row is filed under in the per-item rollup: the name where the store has
 --- one, and the id where it does not. A row with neither is not an item trade and
 --- joins no bucket — folding them all under one nil key would invent an item.
-local function itemKeyOf(record)
-    if type(record.itemName) == "string" and record.itemName ~= "" then
-        return record.itemName
-    end
-    if record.itemId ~= nil then return "i:" .. record.itemId end
+local function itemKeyOf(itemName, itemId)
+    if type(itemName) == "string" and itemName ~= "" then return itemName end
+    if itemId ~= nil then return "i:" .. itemId end
     return nil
 end
 
---- The classified record both surfaces consume: the store's own identity cells plus
---- the seven money figures and the buyer bit resolved once, so no consumer transcribes
---- a flag constant this file keeps deliberately file-local.
-local function summaryRow(record)
-    local sale, purchase, cost, mailed, gross, fee, net, returned = rowMoney(record)
+--- The classified record both surfaces consume, ONE table per row, straight off the
+--- packed cells: the store's own identity cells plus the seven money figures and the
+--- buyer bit resolved once, so no consumer transcribes a flag constant this file keeps
+--- deliberately file-local. nil for a row this build cannot spell.
+local function summaryRowOf(store, held)
+    local ordinal, at, kind, basis, character, itemName = decodeRow(store, held)
+    if ordinal == nil then return nil end
+    local itemId, flags = decoded[4], decoded[11]
+    local sale, purchase, cost, mailed, gross, fee, net, returned =
+        rowMoney(kind, decoded[7], decoded[8], decoded[9], decoded[10], flags)
     return {
-        ordinal = record.ordinal,
-        at = tonumber(record.at) or 0,
-        kind = record.kind,
-        basis = record.basis,
-        flags = record.flags,
-        buyer = hasFlag(record.flags, LEDGER_FLAG_BUYER),
-        character = record.character,
-        itemId = record.itemId,
-        itemName = record.itemName,
-        itemKey = itemKeyOf(record),
-        qty = tonumber(record.qty),
+        ordinal = ordinal,
+        at = at,
+        kind = kind,
+        basis = basis,
+        flags = flags,
+        buyer = hasFlag(flags, LEDGER_FLAG_BUYER),
+        character = character,
+        itemId = itemId,
+        itemName = itemName,
+        itemKey = itemKeyOf(itemName, itemId),
+        qty = decoded[6],
         gross = gross, fee = fee, net = net,
         sale = sale, purchase = purchase, cost = cost, mailed = mailed,
         returned = returned,
@@ -2046,12 +2066,29 @@ end
 --- exactly -1 copper collides with the renderer's sentinel and draws no column. Days are
 --- the player's LOCAL day through GoldSeries' BBB.LocalDayIndex (read at call time), so the
 --- two graphs agree; `labelUtc` is false where it fell back to the UTC day.
+---
+--- The client's offset is read once per UTC hour a row falls in (BBB.LocalBlockIndex of
+--- one second is the instant plus its offset), not once per row: a day's offset steps
+--- only at a daylight change, on a UTC hour everywhere but a half-hour zone, whose step
+--- falls hours from its midnight and so moves no row's day.
 local function dailyNetSeries(rows, anchor)
     if type(anchor) ~= "number" or anchor ~= anchor or anchor <= 0 then return nil end
-    local localDayOf = BBB.LocalDayIndex
+    local localDayOf, blockOf = BBB.LocalDayIndex, BBB.LocalBlockIndex
     local labelUtc = type(localDayOf) == "function"
+    local offsets = {}
     local function dayOf(at)
         if labelUtc then
+            if type(blockOf) == "function" then
+                local whole = math.floor(at)
+                local hour = math.floor(whole / 3600)
+                local offset = offsets[hour]
+                if offset == nil then
+                    local ok, shifted = pcall(blockOf, whole, 1)
+                    offset = ok and type(shifted) == "number" and shifted - whole or false
+                    offsets[hour] = offset
+                end
+                if offset then return math.floor((at + offset) / LEDGER_DAY_SECONDS) end
+            end
             local ok, index = pcall(localDayOf, at)
             if ok and type(index) == "number" then return index end
         end
@@ -2103,34 +2140,13 @@ function BBB:LedgerSummary(filter)
         sales = 0, purchases = 0, fees = 0, mailed = 0, net = 0, depositsBack = 0,
         classes = {}, items = {}, itemsByKey = {}, characters = {},
     }
-    -- Every row this file holds, eras in order (standalone history, the previous era, this
-    -- one); each row carries its store for interning, and the local history is read after
-    -- its age window.
-    local held, from = {}, {}
-    local function hold(store, rows)
-        for i = 1, #rows do
-            held[#held + 1] = rows[i]
-            from[#held] = store
-        end
-    end
-    local localHeld = readLocal(self, false)
-    if localHeld then hold(localHeld, localHeld.rows) end
-    local store = readableStore(self)
-    if store then
-        local prior = priorList(store)
-        if prior then hold(store, prior) end
-        hold(store, store.rows)
-    end
-    if #held == 0 then return out end
-
     local itemOrder, charNet, charOrder = {}, {}, {}
     local newestAt = nil
 
-    for i = 1, #held do
-        local record = unpackRow(from[i], held[i])
-        if record then
+    local function take(from, held)
+        local row = summaryRowOf(from, held)
+        if row then
             out.storedRows = out.storedRows + 1
-            local row = summaryRow(record)
             if row.sale > 0 then out.classes.sales = true end
             if row.purchase > 0 then out.classes.purchases = true end
             if row.fee > 0 then out.classes.fees = true end
@@ -2190,6 +2206,23 @@ function BBB:LedgerSummary(filter)
             end
         end
     end
+
+    -- Every row this file holds, eras in order (standalone history, the previous era, this
+    -- one), each read through the store that interns its names; the local history is read
+    -- after its age window.
+    local localHeld = readLocal(self, false)
+    if localHeld then
+        for i = 1, #localHeld.rows do take(localHeld, localHeld.rows[i]) end
+    end
+    local store = readableStore(self)
+    if store then
+        local prior = priorList(store)
+        if prior then
+            for i = 1, #prior do take(store, prior[i]) end
+        end
+        for i = 1, #store.rows do take(store, store.rows[i]) end
+    end
+    if out.storedRows == 0 then return out end
     out.net = out.sales - out.purchases - out.fees - out.mailed
 
     for i = 1, #itemOrder do

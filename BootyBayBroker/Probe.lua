@@ -599,6 +599,7 @@ local PROBES = {
     -- open/close pair (bounds a sweep) and the cast family (the completion signal).
     { system = "craft", kind = "event", name = "TRADE_SKILL_LIST_UPDATE" },
     { system = "craft", kind = "event", name = "TRADE_SKILL_UPDATE" },
+    { system = "craft", kind = "event", name = "NEW_RECIPE_LEARNED" },
     { system = "craft", kind = "event", name = "TRADE_SKILL_SHOW" },
     { system = "craft", kind = "event", name = "TRADE_SKILL_CLOSE" },
     { system = "craft", kind = "event", name = "CRAFT_SHOW" },

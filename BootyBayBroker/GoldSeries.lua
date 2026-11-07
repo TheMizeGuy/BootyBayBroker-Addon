@@ -86,7 +86,14 @@ local RANGES = {
 -- wherever the client cannot say, or for an offset no real zone has (beyond ±14 h).
 local MAX_UTC_OFFSET = 14 * HOUR_SECONDS
 
-local function utcOffset(at)
+local function wallDifference(wall, utc)
+    local days = wall.yday - utc.yday
+    if wall.year ~= utc.year then days = (wall.year > utc.year) and 1 or -1 end
+    return days * DAY_SECONDS + (wall.hour - utc.hour) * HOUR_SECONDS
+        + (wall.min - utc.min) * 60 + (wall.sec - utc.sec)
+end
+
+local function readOffset(at)
     local date = rawget(_G, "date")
     if type(date) ~= "function" then return 0 end
     local okLocal, wall = pcall(date, "*t", at)
@@ -94,16 +101,37 @@ local function utcOffset(at)
     if not okLocal or not okUtc or type(wall) ~= "table" or type(utc) ~= "table" then
         return 0
     end
-    local ok, offset = pcall(function()
-        local days = wall.yday - utc.yday
-        if wall.year ~= utc.year then days = (wall.year > utc.year) and 1 or -1 end
-        return days * DAY_SECONDS + (wall.hour - utc.hour) * HOUR_SECONDS
-            + (wall.min - utc.min) * 60 + (wall.sec - utc.sec)
-    end)
+    local ok, offset = pcall(wallDifference, wall, utc)
     if not ok or type(offset) ~= "number" or offset ~= offset
         or offset > MAX_UTC_OFFSET or offset < -MAX_UTC_OFFSET then
         return 0
     end
+    return offset
+end
+
+-- AN OFFSET HOLDS FOR RUNS OF QUARTER-HOURS: every zone's daylight change falls on a
+-- quarter-hour of UTC, and no zone changes twice inside OFFSET_REACH. So two readings
+-- that far apart with one offset prove every quarter between them, and an instant inside
+-- a known run is answered without date(): a repaint re-reads the same hundreds of
+-- stamps, two date tables each. A few runs, never a table per stamp.
+local OFFSET_QUARTER = 900
+local OFFSET_REACH = 3 * 24 * 4
+local OFFSET_RUNS = 4
+local offsetRuns = { next = 1 }
+
+local function utcOffset(at)
+    local q = math.floor(at / OFFSET_QUARTER)
+    for i = 1, OFFSET_RUNS do
+        local run = offsetRuns[i]
+        if run ~= nil and q >= run.lo and q <= run.hi then return run.offset end
+    end
+    local offset = readOffset(at)
+    local lo, hi = q, q
+    if readOffset((q - OFFSET_REACH) * OFFSET_QUARTER) == offset then lo = q - OFFSET_REACH end
+    if readOffset((q + OFFSET_REACH) * OFFSET_QUARTER) == offset then hi = q + OFFSET_REACH end
+    local slot = offsetRuns.next
+    offsetRuns[slot] = { lo = lo, hi = hi, offset = offset }
+    offsetRuns.next = slot % OFFSET_RUNS + 1
     return offset
 end
 

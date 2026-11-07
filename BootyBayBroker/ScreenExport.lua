@@ -23,8 +23,15 @@ local FRAME_HOLD_SECONDS = 0.125
 local CYCLES_PER_PASS = 2
 local MAX_PASSES = 3
 local HOLD_RESTART_SECONDS = 30
--- A pass longer than this is not drawn: the SavedVariables flush carries that sweep.
-local MAX_PASS_SECONDS = 60
+-- A pass longer than this is not drawn: the SavedVariables flush carries that sweep. The
+-- helper keeps a message until no frame of it has shown for minutes, so the bound is the
+-- strip's own time on screen, sized so a whole WoW Forever sweep fits a laptop display.
+local MAX_PASS_SECONDS = 120
+-- A pass's first preparation runs over frames, never inside one: this many bytes of the
+-- statement are written a turn, and the cell pool grows by CELLS_PER_TURN; the client's
+-- compression and its read-back then take a turn each.
+local PREP_BYTES_PER_TURN = 131072
+local CELLS_PER_TURN = 1024
 local WRAPPER_SCHEMA = 1
 local MAGIC = "BBS2"
 -- magic 4 + cellPx 1 + rows 1 + cols 2 + encoding 1 + messageId 4 + frameIndex 2
@@ -58,6 +65,8 @@ ScreenExport.CYCLES_PER_PASS = CYCLES_PER_PASS
 ScreenExport.MAX_PASSES = MAX_PASSES
 ScreenExport.HOLD_RESTART_SECONDS = HOLD_RESTART_SECONDS
 ScreenExport.MAX_PASS_SECONDS = MAX_PASS_SECONDS
+ScreenExport.PREP_BYTES_PER_TURN = PREP_BYTES_PER_TURN
+ScreenExport.CELLS_PER_TURN = CELLS_PER_TURN
 ScreenExport.HEADER_BYTES = HEADER_BYTES
 ScreenExport.TRAILER_BYTES = TRAILER_BYTES
 ScreenExport.PREAMBLE = PREAMBLE
@@ -76,8 +85,32 @@ local function escapeByte(c)
     return ("\\%03d"):format(c:byte())
 end
 
+local ESCAPED = "[%z\1-\31\"\\\127]"
+
 local function quoteString(s)
-    return "\"" .. (s:gsub("[%z\1-\31\"\\\127]", escapeByte)) .. "\""
+    return "\"" .. (s:gsub(ESCAPED, escapeByte)) .. "\""
+end
+
+-- A string value as three pieces, the text itself uncopied where nothing in it needs an
+-- escape (a packed export chunk never does).
+local function writeString(s, out)
+    out[#out + 1] = "\""
+    if s:find(ESCAPED) then
+        out[#out + 1] = (s:gsub(ESCAPED, escapeByte))
+    else
+        out[#out + 1] = s
+    end
+    out[#out + 1] = "\""
+end
+
+-- A paced write (`pace`, from a pass's preparation) yields its coroutine once it has
+-- written its turn's bytes; nil writes the whole value at once.
+local function spend(pace, bytes)
+    pace.spent = pace.spent + bytes
+    if pace.spent >= pace.budget then
+        pace.spent = 0
+        coroutine.yield()
+    end
 end
 
 local function formatNumber(n)
@@ -98,7 +131,7 @@ end
 
 local writeValue
 
-local function writeTable(t, out, depth, seen)
+local function writeTable(t, out, depth, seen, pace)
     if depth >= MAX_DEPTH or seen[t] then return false end
     seen[t] = true
     out[#out + 1] = "{"
@@ -106,7 +139,7 @@ local function writeTable(t, out, depth, seen)
     while rawget(t, n + 1) ~= nil do
         n = n + 1
         if n > 1 then out[#out + 1] = "," end
-        if not writeValue(rawget(t, n), out, depth + 1, seen) then return false end
+        if not writeValue(rawget(t, n), out, depth + 1, seen, pace) then return false end
     end
     local keys = {}
     local k = next(t)
@@ -129,25 +162,27 @@ local function writeTable(t, out, depth, seen)
         out[#out + 1] = "["
         out[#out + 1] = type(key) == "string" and quoteString(key) or formatNumber(key)
         out[#out + 1] = "]="
-        if not writeValue(rawget(t, key), out, depth + 1, seen) then return false end
+        if not writeValue(rawget(t, key), out, depth + 1, seen, pace) then return false end
     end
     out[#out + 1] = "}"
     seen[t] = nil
     return true
 end
 
-writeValue = function(v, out, depth, seen)
+writeValue = function(v, out, depth, seen, pace)
     local tv = type(v)
     if tv == "string" then
-        out[#out + 1] = quoteString(v)
+        writeString(v, out)
+        if pace then spend(pace, #v) end
     elseif tv == "number" then
         local text = formatNumber(v)
         if not text then return false end
         out[#out + 1] = text
+        if pace then spend(pace, #text) end
     elseif tv == "boolean" then
         out[#out + 1] = v and "true" or "false"
     elseif tv == "table" then
-        return writeTable(v, out, depth, seen)
+        return writeTable(v, out, depth, seen, pace)
     else
         return false
     end
@@ -178,23 +213,42 @@ local function zlibHeader(s)
         and (cmf * 256 + flg) % 31 == 0
 end
 
--- `text` as the frames carry it, and its encoding: the client's zlib stream of it when
--- the client has one that reads back to the same text, else the text itself.
-function ScreenExport.encodePayload(text)
+local function encodingUtil()
     local util = rawget(_G, "C_EncodingUtil")
     if type(util) ~= "table" or type(rawget(util, "CompressString")) ~= "function"
         or type(rawget(util, "DecompressString")) ~= "function" then
-        return text, ENCODING_PLAIN
+        return nil
     end
-    local method = enumValue("CompressionMethod", "Zlib", 1)
-    local ok, packed = pcall(util.CompressString, text, method,
-        enumValue("CompressionLevel", "OptimizeForSize", 2))
+    return util
+end
+
+-- The client's zlib stream of `text`, or nil. The default level: the size-optimized one
+-- buys a few percent of stream for several times the time inside one frame.
+local function compressText(text)
+    local util = encodingUtil()
+    if not util then return nil end
+    local ok, packed = pcall(util.CompressString, text, enumValue("CompressionMethod", "Zlib", 1),
+        enumValue("CompressionLevel", "Default", 0))
     if not ok or type(packed) ~= "string" or #packed < 6 or not zlibHeader(packed) then
-        return text, ENCODING_PLAIN
+        return nil
     end
-    local okBack, back = pcall(util.DecompressString, packed, method)
-    if not okBack or back ~= text then return text, ENCODING_PLAIN end
-    return packed, ENCODING_ZLIB
+    return packed
+end
+
+-- Whether the client's reader turns `packed` back into exactly `text`.
+local function readsBack(text, packed)
+    local util = encodingUtil()
+    if not util then return false end
+    local ok, back = pcall(util.DecompressString, packed, enumValue("CompressionMethod", "Zlib", 1))
+    return ok and back == text
+end
+
+-- `text` as the frames carry it, and its encoding: the client's zlib stream of it when
+-- the client has one that reads back to the same text, else the text itself.
+function ScreenExport.encodePayload(text)
+    local packed = compressText(text)
+    if packed and readsBack(text, packed) then return packed, ENCODING_ZLIB end
+    return text, ENCODING_PLAIN
 end
 
 -- ── Framing ─────────────────────────────────────────────────────────────────
@@ -275,9 +329,14 @@ end
 
 local strip
 local cellTextures, cellPainted, cellBuffer = {}, {}, {}
-local layoutCols
+-- The pool's layout: the columns it is anchored for, how many of its cells are anchored
+-- so, and how many from the first are shown.
+local pool = { cols = nil, laid = 0, shown = 0 }
 local active
--- Queued requests, `{ key, retry }`, one per market.
+-- The capture being prepared for its first pass, one at a time; no pass starts beside it.
+local preparing
+-- Queued requests, `{ key, retry, prepared }`, one per market; `prepared` is what a
+-- preparation a forced pass stopped had already encoded.
 local pending = {}
 -- Passes drawn this session, by market: `{ stamp, count }` for the stamp last drawn.
 local passes = {}
@@ -294,6 +353,9 @@ local generation = 0
 -- Numbers every transmission this session, so a stamp drawn again is told apart from
 -- the pass that drew it first.
 local passSerial = 0
+-- The last capture serialized and encoded, so a retry pass of the same envelope does not
+-- pay the whole-sweep serialize and the client's compression again inside one frame.
+local encoded = {}
 
 local function globalRead(name)
     if not BBB.db then return nil end
@@ -442,28 +504,38 @@ local function ensureStrip()
     return true
 end
 
--- Anchor the pool at `geom`, growing it only when a wider display needs more cells.
-local function layout(geom)
+-- Anchor up to `limit` more of the pool's cells for `geom`, creating them only when a
+-- wider display needs more; a change of columns anchors the pool again from the first.
+local function growPool(geom, limit)
     local cols, cells = geom.cols, geom.cells
-    if layoutCols ~= cols then
-        for i = 1, cells do
-            local tex = cellTextures[i]
-            if not tex then
-                tex = strip:CreateTexture(nil, "ARTWORK")
-                tex:SetSize(CELL_PX, CELL_PX)
-                cellTextures[i] = tex
-            end
-            local index = i - 1
-            tex:ClearAllPoints()
-            tex:SetPoint("TOPLEFT", strip, "TOPLEFT", (index % cols) * CELL_PX,
-                -math.floor(index / cols) * CELL_PX)
-            cellPainted[i] = nil
+    if pool.cols ~= cols then pool.cols, pool.laid = cols, 0 end
+    local last = math.min(cells, pool.laid + limit)
+    for i = pool.laid + 1, last do
+        local tex = cellTextures[i]
+        if not tex then
+            tex = strip:CreateTexture(nil, "ARTWORK")
+            tex:SetSize(CELL_PX, CELL_PX)
+            cellTextures[i] = tex
         end
-        layoutCols = cols
+        local index = i - 1
+        tex:ClearAllPoints()
+        tex:SetPoint("TOPLEFT", strip, "TOPLEFT", (index % cols) * CELL_PX,
+            -math.floor(index / cols) * CELL_PX)
+        if i > pool.shown then tex:Show() end
+        cellPainted[i] = nil
     end
-    for i = 1, cells do cellTextures[i]:Show() end
-    for i = cells + 1, #cellTextures do cellTextures[i]:Hide() end
-    strip:SetSize(cols * CELL_PX, geom.rows * CELL_PX)
+    if last > pool.laid then pool.laid = last end
+    if last > pool.shown then pool.shown = last end
+end
+
+-- Anchor the pool at `geom` and show exactly its cells; a cell already shown is left be.
+local function layout(geom)
+    local cells = geom.cells
+    growPool(geom, cells)
+    for i = pool.shown + 1, cells do cellTextures[i]:Show() end
+    for i = cells + 1, math.max(pool.shown, #cellTextures) do cellTextures[i]:Hide() end
+    pool.shown = cells
+    strip:SetSize(geom.cols * CELL_PX, geom.rows * CELL_PX)
 end
 
 local function paint(cells)
@@ -482,6 +554,7 @@ end
 local function stop()
     generation = generation + 1
     active = nil
+    preparing = nil
     hideStrip()
 end
 
@@ -518,6 +591,132 @@ end
 
 local startNext, tick
 
+local STATEMENT = "BootyBayBrokerScreenExport = "
+
+local function wrapperOf(key, gameVersion, character, envelope)
+    return { schema = WRAPPER_SCHEMA, key = key, gameVersion = gameVersion,
+        character = character, envelope = envelope }
+end
+
+local function holdEncoding(key, envelope, gameVersion, character, payload, encoding)
+    encoded = { envelope = envelope, key = key, gameVersion = gameVersion,
+        character = character, payload = payload, encoding = encoding }
+end
+
+-- ── A capture's first preparation, over frames ──────────────────────────────
+
+local prepTurn
+
+-- Whether `prep` is still the preparation in hand, of what the upload store holds, on a
+-- lane that may draw.
+local function prepWanted(prep)
+    return preparing == prep and exportOpen()
+        and rawequal(uploadEnvelope(prep.key), prep.envelope)
+end
+
+-- Put `request` at the head of the queue, in place of any later request for its market.
+local function requeueFirst(request)
+    for i = #pending, 1, -1 do
+        if pending[i].key == request.key then
+            request.retry = request.retry or pending[i].retry
+            table.remove(pending, i)
+        end
+    end
+    table.insert(pending, 1, request)
+end
+
+-- The encoding is held and the request goes back to the head of the queue, where the
+-- pass start finds it.
+local function prepDone(prep, payload, encoding)
+    holdEncoding(prep.key, prep.envelope, prep.gameVersion, prep.character, payload, encoding)
+    preparing = nil
+    requeueFirst(prep.request)
+    startNext()
+end
+
+-- The next turn of `prep`, contained: a raise would leave `preparing` standing and block
+-- every later message until a reload. A client that refuses the timer gets the rest now.
+local function armPrep(prep)
+    local armed = BBB.ClientAfter(0, function()
+        if preparing ~= prep then return end
+        if not pcall(prepTurn, prep) then
+            pending = {}
+            stop()
+        end
+    end)
+    if not armed then prepTurn(prep, true) end
+end
+
+-- One turn: PREP_BYTES_PER_TURN of the statement and CELLS_PER_TURN of the cell pool;
+-- once written, the client's compression; then its read-back, and the pass. `unbounded`
+-- runs every step left in this call.
+prepTurn = function(prep, unbounded)
+    repeat
+        if not prepWanted(prep) then
+            if preparing == prep then preparing = nil end
+            return startNext()
+        end
+        if prep.stage == "write" then
+            if strip then growPool(prep.geom, CELLS_PER_TURN) end
+            local ok, whole = coroutine.resume(prep.writer)
+            local over = coroutine.status(prep.writer) == "dead"
+            if not ok or (over and not whole) then
+                preparing = nil
+                return startNext()
+            end
+            if over then
+                prep.text = table.concat(prep.out)
+                prep.out, prep.writer, prep.stage = nil, nil, "compress"
+            end
+        elseif prep.stage == "compress" then
+            prep.packed = compressText(prep.text)
+            if not prep.packed then return prepDone(prep, prep.text, ENCODING_PLAIN) end
+            prep.stage = "check"
+        elseif readsBack(prep.text, prep.packed) then
+            return prepDone(prep, prep.packed, ENCODING_ZLIB)
+        else
+            return prepDone(prep, prep.text, ENCODING_PLAIN)
+        end
+    until not unbounded
+    armPrep(prep)
+end
+
+-- Begin preparing `request`'s capture; its first turn runs now. What a stopped
+-- preparation of the same capture had already encoded is taken up where it stood.
+local function beginPrep(request, key, envelope, gameVersion, character, geom)
+    ensureStrip()
+    local prep = { request = request, key = key, envelope = envelope,
+        gameVersion = gameVersion, character = character, geom = geom }
+    local held = request.prepared
+    request.prepared = nil
+    if held and rawequal(held.envelope, envelope) and held.gameVersion == gameVersion
+        and held.character == character then
+        prep.text, prep.packed = held.text, held.packed
+        prep.stage = held.packed and "check" or "compress"
+    else
+        local out = { STATEMENT }
+        local pace = { spent = 0, budget = PREP_BYTES_PER_TURN }
+        local wrapper = wrapperOf(key, gameVersion, character, envelope)
+        prep.out, prep.stage = out, "write"
+        prep.writer = coroutine.create(function()
+            return writeValue(wrapper, out, 0, {}, pace)
+        end)
+    end
+    preparing = prep
+    prepTurn(prep)
+end
+
+-- A forced pass is taking the strip from `prep`: its request goes back to the head of the
+-- queue, with the statement and stream it holds once its statement is whole (a partly
+-- written one is begun again), so the forced pass loses no capture.
+local function requeuePrep(prep)
+    local request = prep.request
+    request.prepared = prep.text and { envelope = prep.envelope,
+        gameVersion = prep.gameVersion, character = prep.character, text = prep.text,
+        packed = prep.packed } or nil
+    requeueFirst(request)
+end
+
 -- Arm the next tick of `tx`. Contained, because a raise inside a timer would leave
 -- `active` standing and block every later message until a reload.
 local function arm(tx)
@@ -540,6 +739,12 @@ end
 local function finish(tx, read)
     markSent(tx.key, tx.stamp)
     stop()
+    -- No retry pass follows an acknowledged stamp or its last pass: release the encoding.
+    local record = passes[tx.key]
+    if rawequal(encoded.envelope, tx.envelope)
+        and (read or not record or record.count >= MAX_PASSES) then
+        encoded = {}
+    end
     if tx.forced then
         BBB:Print(read and BBB.LocaleLabel("CMD_SCREEN_SEND_READ",
             "The desktop app read the scan from the game window.")
@@ -618,8 +823,9 @@ end
 -- Begin a pass over `request.key`'s upload envelope, re-asking every gate. A stamp
 -- already drawn this session is drawn again only on a retry, and never past MAX_PASSES.
 -- A forced pass (/bbb screen send) skips those and the sent and acknowledged refusals,
--- replaces the pass in flight only once every other gate has passed, and is not
--- counted. Answers the transmission, or false and "large" when the size limit refused.
+-- replaces the pass in flight only once every other gate has passed (a preparation it
+-- stops goes back in line, requeuePrep), and is not counted. Answers the transmission,
+-- or false and "large" when the size limit refused.
 local function start(request)
     if not exportOpen() then return false end
     local key, forced = request.key, request.forced == true
@@ -630,7 +836,10 @@ local function start(request)
     local record = passes[key]
     local drawn = record and record.stamp == stamp and record.count or 0
     if not forced then
-        if acknowledged then return false end
+        if acknowledged then
+            if rawequal(encoded.envelope, envelope) then encoded = {} end
+            return false
+        end
         if drawn >= MAX_PASSES or (drawn > 0 and not request.retry) then return false end
         if drawn == 0 and sentStamp(key) == stamp then return false end
     end
@@ -639,29 +848,43 @@ local function start(request)
     if envelope.gameVersion ~= nil and envelope.gameVersion ~= gameVersion then return false end
     local name, realm = BBB:GetPlayerName(), BBB:GetUploadRealmName()
     if type(name) ~= "string" or type(realm) ~= "string" then return false end
-    local body = ScreenExport.serialize({
-        schema = WRAPPER_SCHEMA,
-        key = key,
-        gameVersion = gameVersion,
-        character = name .. "-" .. realm,
-        envelope = envelope,
-    })
-    if not body then return false end
+    local character = name .. "-" .. realm
     local w, h = physicalSize()
     local ui = uiParentScale()
     local geom = ScreenExport.geometry(w, h, ui)
     if not geom then return false end
-    local payload, encoding = ScreenExport.encodePayload("BootyBayBrokerScreenExport = " .. body)
+    local payload, encoding = encoded.payload, encoded.encoding
+    if not (rawequal(encoded.envelope, envelope) and encoded.key == key
+        and encoded.gameVersion == gameVersion and encoded.character == character) then
+        -- A queued pass prepares over frames and comes back here; the forced one the
+        -- player typed answers now.
+        if not forced then
+            beginPrep(request, key, envelope, gameVersion, character, geom)
+            return false
+        end
+        local body = ScreenExport.serialize(wrapperOf(key, gameVersion, character, envelope))
+        if not body then return false end
+        payload, encoding = ScreenExport.encodePayload(STATEMENT .. body)
+        holdEncoding(key, envelope, gameVersion, character, payload, encoding)
+    end
     local frameCount = math.ceil(#payload / geom.capacity)
     if frameCount > MAX_FRAMES
         or frameCount * CYCLES_PER_PASS * FRAME_HOLD_SECONDS > MAX_PASS_SECONDS then
         -- A forced refusal leaves the status line alone: that stamp may have gone out
-        -- whole at an earlier display size.
-        if not forced then leftToReload[key] = stamp end
+        -- whole at an earlier display size. No retry follows a refused stamp, so its
+        -- encoding goes.
+        if not forced then
+            leftToReload[key] = stamp
+            encoded = {}
+        end
         return false, "large"
     end
     if not ensureStrip() then return false end
-    if forced and active then stop() end
+    if forced and (active or preparing) then
+        local stopped = preparing
+        stop()
+        if stopped then requeuePrep(stopped) end
+    end
     layout(geom)
     generation = generation + 1
     passSerial = passSerial + 1
@@ -685,7 +908,7 @@ local function start(request)
 end
 
 startNext = function()
-    while not active and #pending > 0 do
+    while not active and not preparing and #pending > 0 do
         start(table.remove(pending, 1))
     end
 end
@@ -701,7 +924,7 @@ local function queue(key, retry)
     -- Started on the next frame rather than inside the sweep's own store turn, which
     -- already carries the row packing.
     local mine = generation
-    if active then return end
+    if active or preparing then return end
     if not BBB.ClientAfter(0, function()
         if mine == generation and not active and not pcall(startNext) then
             pending = {}
@@ -716,6 +939,7 @@ end
 -- capture, whatever was drawn of the one it replaced.
 local function onStored(key, envelope)
     if type(key) ~= "string" or type(envelope) ~= "table" then return end
+    if encoded.key == key then encoded = {} end
     passes[key] = nil
     leftToReload[key] = nil
     if not exportOpen() then return end
@@ -727,13 +951,17 @@ local function onStored(key, envelope)
     queue(key, false)
 end
 
--- Each stamp drawn this session and not yet acknowledged gets one more pass.
+-- Each stamp drawn this session and not yet acknowledged gets one more pass; one the
+-- desktop app has acknowledged since lets its held encoding go.
 local function retryUnconfirmed()
     if not exportOpen() then return end
     for key, record in pairs(passes) do
         local envelope = uploadEnvelope(key)
-        if record.count < MAX_PASSES and envelope and envelope.scannedAt == record.stamp
-            and not confirmed(key, record.stamp) and not (active and active.key == key)
+        local current = envelope and envelope.scannedAt == record.stamp
+        if current and confirmed(key, record.stamp) then
+            if rawequal(encoded.envelope, envelope) then encoded = {} end
+        elseif current and record.count < MAX_PASSES and not (active and active.key == key)
+            and not (preparing and preparing.key == key)
         then
             queue(key, true)
         end
@@ -767,20 +995,23 @@ if type(BBB.RegisterExportStoredListener) == "function" then
         if key ~= nil then return onStored(key, envelope) end
         pending = {}
         leftToReload = {}
+        encoded = {}
         stop()
     end)
 end
 
 -- ── The player's surface ────────────────────────────────────────────────────
 
--- The strip frame, the transmission in flight, the queue's length and the
--- passes drawn this session, for the frame-walking suite.
+-- The strip frame, the transmission in flight, the queue's length, the passes drawn this
+-- session, whether a capture is being prepared and whether an encoding is held, for the
+-- frame-walking suite.
 function ScreenExport.state()
     local drawn = {}
     for key, record in pairs(passes) do
         drawn[key] = { stamp = record.stamp, count = record.count }
     end
-    return { strip = strip, textures = cellTextures, active = active, pending = #pending, passes = drawn,
+    return { strip = strip, textures = cellTextures, active = active, pending = #pending,
+        passes = drawn, preparing = preparing ~= nil, encodingHeld = encoded.payload ~= nil,
         pauses = { combat = pauses.combat, loading = pauses.loading } }
 end
 
@@ -789,6 +1020,7 @@ function BBB:SetScreenExportEnabled(on)
     local ok = pcall(function() self.db.global.screenExportEnabled = on and true or false end)
     if not on then
         pending = {}
+        encoded = {}
         stop()
     elseif okWas and not was then
         -- A sweep stored while the lane was off is still in the upload store, and the
@@ -832,6 +1064,19 @@ function BBB:ScreenExportSending()
     local left = math.ceil((tx.steps - tx.step) * FRAME_HOLD_SECONDS)
     return { pass = tx.serial, key = tx.key, stamp = tx.stamp,
         secondsLeft = math.max(1, left) }
+end
+
+-- A market key as the player reads it: this character's own realm in the client's display
+-- spelling (the key holds the space-stripped one), "US/CAMWOW US2 Realm 6 PvP-Alliance"
+-- as /bbb status's identity row has it; another realm's key as stored.
+local function spelledKey(self, key)
+    local region, realm, suffix = key:match("^(.-/)(.+)(%-[^%-/]+)$")
+    if not region then return key end
+    local okOwn, own = pcall(self.GetRealmName, self)
+    if not okOwn or realm ~= own then return key end
+    local okShown, shown = pcall(self.GetDisplayRealmName, self)
+    if not okShown or type(shown) ~= "string" or shown == "" then return key end
+    return region .. shown .. suffix
 end
 
 -- The one line `/bbb screen` prints, or with `forStatus`, the `/bbb status` row, which
@@ -888,10 +1133,10 @@ function BBB:ScreenExportStatusText(forStatus)
         if confirmed(lastKey, lastAt) then
             return BBB.FormatLabel("SCREEN_STATUS_RECEIVED",
                 "screen export: %s, scanned %s: received by the desktop app",
-                lastKey, self:ScanAgeText(lastAt))
+                spelledKey(self, lastKey), self:ScanAgeText(lastAt))
         end
         return BBB.FormatLabel("SCREEN_STATUS", "screen export: %s, scanned %s: sent, unconfirmed",
-            lastKey, self:ScanAgeText(lastAt))
+            spelledKey(self, lastKey), self:ScanAgeText(lastAt))
     end
     if forStatus then return nil end
     return BBB.LocaleLabel("SCREEN_NOTHING", "screen export: on, nothing to send yet")

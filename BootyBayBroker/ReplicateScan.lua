@@ -284,6 +284,25 @@ local function stampAllowance()
     scanner.lastReplicateBy = nil
 end
 
+-- debugprofilestop's reading in ms, or nil where the client has none.
+local function profileNow()
+    local clock = rawget(_G, "debugprofilestop")
+    if type(clock) ~= "function" then return nil end
+    local ok, now = pcall(clock)
+    return ok and type(now) == "number" and now or nil
+end
+
+-- Note one piece of the visit's work begun at `startedAt` for /bbb perf: the longest,
+-- and with `pack` the time spent packing. A turn that goes on to the store also leaves its
+-- start on `visit.turnStartedAt`, so the settle weighs the whole turn, the store included.
+local function noteWork(startedAt, pack)
+    local now = startedAt and visit and profileNow()
+    if not now then return end
+    local spent = now - startedAt
+    if spent > (visit.worstTurnMs or 0) then visit.worstTurnMs = spent end
+    if pack then visit.packMs = (visit.packMs or 0) + spent end
+end
+
 -- Tell surfaces this lane's state moved (Scanner.lua's hook), on every progress turn too,
 -- so the dock does not sit on "waiting" through a long read. A raising listener costs only
 -- its pcall.
@@ -371,9 +390,10 @@ local function bankRow(row)
             visit.partialItems[itemID] = true
             return
         end
-    elseif visit.packer then
+    elseif visit.packer and not visit.packLater then
         -- Packed as banked when the helper reads packed, so an export of these rows takes
-        -- finished chunks; any other export is packed when it is chosen.
+        -- finished chunks; any other export is packed when it is chosen. A read finished
+        -- at the close banks unpacked, and packCatchUp packs those rows in bounded turns.
         visit.packer:add(row[1], row[2], row[3], row[4], row[5])
     end
     rows[#rows + 1] = row
@@ -468,9 +488,33 @@ local function keepWholeItems(current)
     return kept ~= held, vouched
 end
 
+-- The visit's price map as the store may publish it. A listing never read could be any
+-- item's cheapest, so the visible ones are no item's minimum: an item with a listing
+-- still queued or refused prices nothing, and a queued listing with no item id, like an
+-- unread tail, withholds every price. An item cut by the hold had every listing read
+-- (bankRow notes the price first) and keeps its price.
+local function publishablePrices(current)
+    if current.tailUnread then return {} end
+    local map = current.priceMap
+    for i = 1, #current.refusedItems do map[current.refusedItems[i]] = nil end
+    for i = 1, #current.pending do
+        local entry = current.pending[i]
+        if not entry.done then
+            if entry.itemID then
+                map[entry.itemID] = nil
+            elseif entry.unnamed then
+                return {}
+            end
+        end
+    end
+    return map
+end
+
 -- End the visit. `complete` says the lane holds the whole advertised market; `stopReason`
 -- names the settling site:
 --   "replicate-complete"    every advertised row was read
+--   "replicate-empty"       the answer advertised no listing: nothing was read, which is
+--                           no whole market (an empty or not-ready house)
 --   "replicate-row-cap"     the market holds more rows than the export ceiling, settled
 --                           incomplete: on WoW Forever the export is the whole items that
 --                           fit (keepWholeItems), which the site publishes, keeping its
@@ -485,22 +529,101 @@ end
 --   "no-consent"            the gate had closed by the write
 --   "neutral-house"         a parked request would have gone out at a goblin house this
 --                           lane does not key (requestMarket)
+--   "ah-closed"             a request parked on the throttle met the gate's reopening
+--                           after the house was seen to close, so it was never sent
 --   "ruleset"               the WoW Forever ruleset reading moved under the visit
 -- A visit with no rows writes no export (the one on disk stands) but still leaves a
 -- verdict, so a surface never shows its pre-scan sentence over a visit the player watched.
 -- Answers the reason the visit ended on, which a refusal may have put in place of
 -- `stopReason`, so a caller never needs the record (an unseen visit has none).
-local function settle(stopReason, complete)
+local settle
+
+-- Pack the banked rows the packer has not taken (a read finished at the close banks them
+-- unpacked), one bounded turn unless `unbounded`; answers whether none is left.
+local function packCatchUp(unbounded)
+    local packer, rows = visit.packer, visit.rows
+    local last = math.min(#rows, visit.rowCap)
+    local done = packer:count()
+    local rowBudget = 4 * math.max(1, BBB.StoredBound(BBB.SCAN_ROWS_PER_TICK, 500))
+    local budgetMs = BBB.StoredBound(BBB.SCAN_WORK_BUDGET_MS, 2)
+    local clock = rawget(_G, "debugprofilestop")
+    if type(clock) ~= "function" then clock = nil end
+    local startedAt = clock and clock()
+    local processed = 0
+    while done < last do
+        if not unbounded then
+            if processed >= rowBudget then return false end
+            if clock and processed > 0 and processed % 2 == 0
+                and clock() - startedAt >= budgetMs
+            then
+                return false
+            end
+        end
+        done = done + 1
+        processed = processed + 1
+        local row = rows[done]
+        packer:add(row[1], row[2], row[3], row[4], row[5])
+    end
+    return true
+end
+
+-- The settle a close's read owes once its rows are packed, a turn a frame; the logout
+-- finishes it at once (OnReplicatePlayerLogout).
+local function packTurn(forGeneration)
+    if not visit or visit.generation ~= forGeneration or not visit.settleOwed then return end
+    local startedAt = profileNow()
+    local done = packCatchUp(false)
+    noteWork(startedAt, true)
+    if not done then
+        if BBB.ClientAfter and BBB.ClientAfter(0, function() packTurn(forGeneration) end) then
+            return
+        end
+        packCatchUp(true)
+    end
+    local owed = visit.settleOwed
+    visit.settleOwed = nil
+    visit.turnStartedAt = startedAt
+    settle(owed[1], owed[2])
+end
+
+settle = function(stopReason, complete)
     if not visit then return nil end
+    -- Whichever site settles an incomplete visit on the feed edition, its export is whole
+    -- items within the cap, chosen once (a settle owed to the pack turns comes back here).
+    -- The kept rows are another export than the one packed as banked, so they are packed
+    -- afresh in the turns below rather than in the store's one frame.
+    if not visit.choice then
+        local chosen, vouched = false, false
+        if not complete and visit.wholeItems then chosen, vouched = keepWholeItems(visit) end
+        visit.choice = { chosen, vouched }
+        if chosen and visit.packer then
+            visit.packer = BBB.ScanRecords.newPacker()
+            visit.packLater = visit.packer and true or nil
+        end
+    end
+    -- Rows a close's read banked unpacked: one bounded turn here, the rest a frame at a
+    -- time, so the close is not also the frame that packs the market.
+    if visit.packLater and visit.packer and not visit.settleOwed then
+        local unbounded = visit.packNow
+        local startedAt = profileNow()
+        local done = packCatchUp(unbounded)
+        noteWork(startedAt, true)
+        if not done then
+            visit.settleOwed = { stopReason, complete }
+            local forGeneration = visit.generation
+            if BBB.ClientAfter and BBB.ClientAfter(0, function() packTurn(forGeneration) end) then
+                return stopReason
+            end
+            visit.settleOwed = nil
+            packCatchUp(true)
+        end
+    end
     local current = visit
     -- The handle is nil'd before anything that can raise, so a raise in the store cannot
     -- leave a visit to settle twice.
     visit = nil
     generation = generation + 1
-    -- Whichever site settles an incomplete visit on the feed edition, its export is whole
-    -- items within the cap.
-    local chosen, vouched = false, false
-    if not complete and current.wholeItems then chosen, vouched = keepWholeItems(current) end
+    local chosen, vouched = current.choice[1], current.choice[2]
     local rows = current.rows
     local record = current.record
     if record then
@@ -520,6 +643,17 @@ local function settle(stopReason, complete)
     -- the reset says so too.
     if not region then
         if record then record.stopReason = "ruleset" end
+        -- An answered visit a player asked for hears the store's refusal sentence; an
+        -- unanswered one is settleAnswerTimeout's to word, or a stale visit's to drop.
+        if current.manual and current.read then
+            local captured = type(BBB.ListingPhrase) == "function"
+                and BBB:ListingPhrase(current.listingsSeen or 0)
+            if captured then
+                BBB:Print(BBB.FormatLabel("SCANMSG_RULESET",
+                    "Scan finished: %s captured, but this character's WoW Forever ruleset"
+                        .. " could not be confirmed, so nothing was saved.", captured))
+            end
+        end
         BBB.ScanRecords.settleEmpty(current.manual, "ruleset")
         return "ruleset"
     end
@@ -530,6 +664,10 @@ local function settle(stopReason, complete)
             BBB:Print(BBB.LocaleLabel("SCANMSG_NO_WHOLE_ITEM",
                 "Scan finished: no item could be saved with all of its listings, so the"
                 .. " last saved scan stands."))
+        elseif stopReason == "replicate-empty" and current.manual then
+            -- The legacy lane's sentence for the same ending (Scanner.lua).
+            BBB:Print(BBB.LocaleLabel("SCANMSG_EMPTY",
+                "Scan finished: no listings captured (auction house empty or not ready)."))
         end
         BBB.ScanRecords.settleEmpty(current.manual, chosen and "no-whole-item" or nil,
             current.listingsSeen)
@@ -542,6 +680,7 @@ local function settle(stopReason, complete)
         BBB.ScanRecords.settleEmpty(current.manual)
         return "no-consent"
     end
+    local storeStartedAt = profileNow()
     local _, refused = BBB.ScanRecords.store(rows, {
         region = region,
         -- The visit's own tag, never re-read here: the house may have closed long since.
@@ -551,12 +690,12 @@ local function settle(stopReason, complete)
         scanType = "getAll",
         startedAt = current.startedAt,
         manual = current.manual,
-        -- Empty, not the map, when an edge left the tail past the cap unread: the map
-        -- would then be a slice's minimum, and an empty summary reads as "priced nothing".
-        priceMap = current.tailUnread and {} or current.priceMap,
-        -- The rows already packed as they banked, so the store packs nothing again; rows
-        -- keepWholeItems chose from are packed by the store.
-        packer = not chosen and current.packer or nil,
+        -- Only prices no unread listing could undercut; an empty summary reads as
+        -- "priced nothing".
+        priceMap = publishablePrices(current),
+        -- The rows already packed, as they banked or in the turns above, so the store
+        -- packs nothing again.
+        packer = current.packer,
         uniqueCount = current.uniqueCount,
         stats = {
             complete = complete and true or false,
@@ -573,6 +712,13 @@ local function settle(stopReason, complete)
             seen = current.listingsSeen,
         },
     })
+    local storedAt = storeStartedAt and profileNow()
+    if storedAt then
+        local spent = storedAt - storeStartedAt
+        local turn = current.turnStartedAt and (storedAt - current.turnStartedAt) or 0
+        BBB.ScanRecords.noteTiming(math.max(current.worstTurnMs or 0, spent, turn),
+            (current.packMs or 0) + spent)
+    end
     -- The store's own ruleset refusal is this visit's ending too.
     if refused == "ruleset" then
         if record then record.stopReason = "ruleset" end
@@ -593,6 +739,11 @@ local function settleRead()
         -- The export is stored all the same (on WoW Forever, keepWholeItems chooses it).
         if visit.tailPendingCount > 0 then visit.tailUnread = true end
         settle("replicate-row-cap", false)
+        return
+    end
+    -- An answer advertising nothing read nothing; the empty branch of the settle says so.
+    if visit.listingsSeen == 0 then
+        settle("replicate-empty", false)
         return
     end
     -- Completion is a count invariant: every advertised auction must reach the export.
@@ -847,7 +998,7 @@ local finishOrWait
 -- edge in between, which is where most rows resolve.
 local function armResolveTick(forGeneration)
     local armed = BBB.ClientAfter and BBB.ClientAfter(RESOLVE_TICK_SECONDS, function()
-        if not visit or visit.generation ~= forGeneration then return end
+        if not visit or visit.generation ~= forGeneration or visit.settleOwed then return end
         visit.passes = visit.passes + 1
         sweepPending()
         local progressed = visit.pendingCount < visit.pendingAtPass
@@ -990,16 +1141,22 @@ readTurn = function(forGeneration)
     -- A finished read takes no more turns: an edge that finished it at once leaves the
     -- armed turn queued, which would finish it twice and double the retry.
     if visit.readFinished then return end
+    local turnVisit = visit
     local ok, finished = pcall(function()
-        if not readRows() then return false end
+        local startedAt = profileNow()
+        local read = readRows()
+        noteWork(startedAt)
+        if not read then return false end
         visit.readFinished = true
+        -- The settle finishRead may reach weighs this whole turn; a visit that waits on
+        -- carries no start into a later settle.
+        turnVisit.turnStartedAt = startedAt
         finishRead()
         return true
     end)
-    if not ok then
-        settleRaisedRead(forGeneration)
-        return
-    end
+    if not ok then settleRaisedRead(forGeneration) end
+    turnVisit.turnStartedAt = nil
+    if not ok then return end
     if finished or not visit or visit.generation ~= forGeneration then return end
     -- Progress, a turn at a time.
     notifyScanState()
@@ -1014,10 +1171,32 @@ end
 
 -- Finish a read still owed turns now, unbounded, for the two edges past which no turn
 -- will come: AUCTION_HOUSE_CLOSED (a /reload's teardown takes every timer) and logout.
-local function completeReadNow()
+-- At the close (`packLater`) the rows are read now, while the answer is surely readable,
+-- and packed a turn a frame after it (settle); the logout packs them too.
+local function completeReadNow(packLater)
     if not visit or not visit.read or visit.readFinished then return end
     visit.readUnbounded = true
+    if packLater and visit.packer then visit.packLater = true end
     readTurn(visit.generation)
+end
+
+-- Settle the visit now, for an edge past which its turns will not run: a read still owed
+-- turns finishes, an owed pack finishes in this frame, and a finished read the resolve
+-- retry still holds settles after one last pass, as the incomplete sweep it is.
+local function finishVisitNow()
+    if not visit then return end
+    visit.packNow = true
+    completeReadNow()
+    if visit and visit.settleOwed then
+        local owed = visit.settleOwed
+        visit.settleOwed = nil
+        settle(owed[1], owed[2])
+        return
+    end
+    if visit and visit.readFinished then
+        sweepPending()
+        finishOrWait(true)
+    end
 end
 
 local function readMarket()
@@ -1200,6 +1379,10 @@ local function beginVisit(manual)
         end
         return nil
     end
+    -- An answered visit still packing or resolving (another house's: the opening adopts
+    -- its own) settles now on what it read, under its own key. The lane holds one visit,
+    -- and this request replaces the listing its queued rows would be re-read from.
+    if visit and visit.read then finishVisitNow() end
     generation = generation + 1
     -- Read once per visit and shared by every bank site, so the read and the retry cannot
     -- cap one export at two ceilings.
@@ -1261,6 +1444,14 @@ end
 
 -- ── Event handlers ──────────────────────────────────────────────────────────
 
+-- The parked request goes out as a first request does, a re-send a drop parked included.
+-- Only on a gate read open, so `requested` is cleared only where the send can go.
+local function sendParkedRequest()
+    visit.requested = false
+    requestMarket(visit.manual)
+    notifyScanState()
+end
+
 -- The auction house opened. A new visit supersedes whatever the last one left: the
 -- generation bump stands every earlier timer down.
 function BBB:OnReplicateAuctionHouseShow()
@@ -1268,13 +1459,31 @@ function BBB:OnReplicateAuctionHouseShow()
     -- Before every gate: a manual visit sent before this opening stands when autoscan is
     -- off or nothing new may be asked, and from here it is at an auctioneer.
     houseOpen = true
+    local tag = houseTag()
     -- A visit whose request has not gone out will ask THIS house, so it takes this
     -- house's tag (and its record the matching key) before the record opens.
     if visit and not visit.requested then
-        visit.house = houseTag()
+        visit.house = tag
         if visit.record then visit.record.key = recordKey() end
     end
     noteHouseSeen()
+    -- At a house of the same tag, a visit the server is answering, or still owes an
+    -- answer inside its deadline, is this opening's too: a second request then could
+    -- replace the list part-way through the read, and an answered visit settles on its
+    -- own. Its record is open again. A house of another tag is another market's visit,
+    -- whatever the earlier one is doing (beginVisit).
+    if visit and tag == visit.house
+        and (visit.read or (visit.requested and not answerOverdue()))
+    then
+        if visit.record then visit.record.ahClosedAt = nil end
+        -- A re-send parked at the close goes out at this opening, as the ready edge would
+        -- send it: nothing at an opening is sure to raise that edge. A shut gate keeps it
+        -- parked for the edge.
+        if visit.waitingForThrottle and not visit.read and throttleReady() ~= false then
+            sendParkedRequest()
+        end
+        return
+    end
     -- The autoscan switch, read here because Scanner.lua's reader sits behind the
     -- legacy-client stand-down. Through ProfileTable: unreadable is not consent. The
     -- manual StartReplicateScan stays ungated.
@@ -1311,23 +1520,46 @@ function BBB:StartReplicateScan(manual)
     requestMarket(manual)
 end
 
+-- Whether the auction house was seen to close since it last opened (Scanner.lua's
+-- reading): false only after an observed close, so a request parked before the session's
+-- first opening, or across a /reload at the house, is not taken for one sent away.
+local function houseSeenClosed()
+    local f = BBB.IsAuctionHouseOpen
+    if type(f) ~= "function" then return false end
+    local ok, open = pcall(f, BBB)
+    return ok and open == false
+end
+
 -- The throttled message window reopened: the parked request goes out; a second ready
 -- edge asks for nothing (`requested` is set).
 function BBB:OnReplicateThrottleReady()
     if not visit or not visit.waitingForThrottle or visit.read then return end
     -- A player who asked hears the start; a still-shut gate parks again silently.
     if throttleReady() == false then return end
-    -- A re-send parked by a drop goes out as a first request does.
-    visit.requested = false
-    requestMarket(visit.manual)
-    notifyScanState()
+    -- No auctioneer to ask (beginVisit's rule): a first request settles unsent, its
+    -- allowance unspent; a re-send stays parked for an opening, and the deadline still
+    -- bounds the first request's answer.
+    if houseSeenClosed() then
+        if not visit.requested then
+            local manual = visit.manual
+            settle("ah-closed", false)
+            if manual then
+                BBB:Print(BBB.LocaleLabel("SCANMSG_NEEDS_AUCTION_HOUSE",
+                    "Open the auction house first. A scan reads the auctioneer's listing."))
+            end
+        end
+        return
+    end
+    sendParkedRequest()
 end
 
 -- The re-send a drop owes, if the request is still unanswered: sent now, or parked for
 -- the ready edge on a shut gate.
 local function resendAfterDrop()
     if not visit or not visit.requested or visit.read then return end
-    if throttleReady() == false then
+    -- A shut gate and a closed house park alike, and the ready edge sends only at an
+    -- auctioneer.
+    if throttleReady() == false or houseSeenClosed() then
         -- `requested` stays set: the first request may still be answered while parked.
         visit.waitingForThrottle = true
     else
@@ -1363,7 +1595,7 @@ function BBB:OnReplicateAuctionHouseClosed()
     if not replicateLaneSupported() then return end
     houseOpen = false
     -- A read still in progress finishes first, while the answer is still readable.
-    completeReadNow()
+    completeReadNow(true)
     local scanner = scannerSection()
     local record = scanner and scanner.lastVisit
     if type(record) ~= "table" or record.lane ~= "replicate" then return end
@@ -1371,16 +1603,11 @@ function BBB:OnReplicateAuctionHouseClosed()
     record.ahClosedAt = BBB:ServerNow()
 end
 
--- The session is ending: a read still owed turns finishes now, and a finished read the
--- resolve retry still holds settles now (its timers die with the UI), after one last
--- pass, as the incomplete sweep it is. Through the fan-out, never RegisterEvent.
+-- The session is ending (its timers die with the UI): the visit settles now
+-- (finishVisitNow). Through the fan-out, never RegisterEvent.
 function BBB:OnReplicatePlayerLogout()
     if not replicateLaneSupported() then return end
-    completeReadNow()
-    if visit and visit.readFinished then
-        sweepPending()
-        finishOrWait(true)
-    end
+    finishVisitNow()
 end
 
 -- The market arrived. Read it once: the client may fire this again for the same result
@@ -1408,7 +1635,7 @@ end
 -- once the queue empties after the read. Items are asked for during the read, so an edge
 -- can empty the queue before the read ends; the read's last turn settles that one.
 function BBB:OnReplicateItemDataLoaded(_, itemID, success)
-    if not visit or visit.pendingCount == 0 then return end
+    if not visit or visit.pendingCount == 0 or visit.settleOwed then return end
     itemID = tonumber(itemID)
     -- Only for an item this visit asked about: the event is global.
     if not itemID or not visit.wanted[itemID] then return end

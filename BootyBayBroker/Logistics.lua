@@ -139,9 +139,18 @@ local BLOCKED_TEXT = {
 --- `UI.ColumnLabel` gives: a row reading "wrong_generatoin" is a typo shipped to a
 --- player, and one reading nothing is a typo caught in a test. `family`, where the
 --- caller knows it, lets a switched-off row name the website's switch.
-function BBB:LogisticsBlockedText(code, family)
+function BBB:LogisticsBlockedText(code, family, character)
     local entry = type(code) == "string" and BLOCKED_TEXT[code] or nil
     if not entry then return nil end
+    -- Whose task it is, where the task list names them (the row's "For <name>"): the
+    -- name as the list gives it, stripped of escapes.
+    if code == "wrong_character" and type(character) == "string" then
+        local name = BBB.SafeEcho(character, 64)
+        if name:find("%S") then
+            return BBB.FormatLabel("LOGISTICS_NAMED_WRONG_CHARACTER",
+                "that task belongs to %s.", name)
+        end
+    end
     -- A family the website paused: the section's own sentence, or, where the section's
     -- banner already says it (every family off), only that it is paused.
     if code == "adapter_disabled" and family ~= nil
@@ -719,6 +728,9 @@ local function rowRecord(self, task)
         reason = reason,
         progress = task.progress,
         blocked = action == nil,
+        -- The character the task list assigned the task to, for the refusal that names
+        -- them.
+        assigned = type(task.assignedCharacter) == "string" and task.assignedCharacter or nil,
     }
     -- A row the choke refused still names an item, a quantity and a recipient: its
     -- identity comes from the plan's validated block (`WorkflowTaskIdentity`), which
@@ -1045,12 +1057,33 @@ local STATE_TEXT = {
 -- delivery and is asked to sync nothing; an expired list comes back with the app's next
 -- fetch. Destroy has no list of the player's own, so its sentences say what the section
 -- does, and where its Reload press stands, what a reload brings.
+-- The ways this client destroys a stack, in words: only the methods its own spell data
+-- holds (DestroyAdapter.lua `DestroyMethodsOffered`).
+function S.destroyHow(self)
+    local offered, methods = {}, nil
+    if type(self.DestroyMethodsOffered) == "function" then
+        local ok, answer = pcall(self.DestroyMethodsOffered, self)
+        if ok and type(answer) == "table" then methods = answer end
+    end
+    -- A build without the adapter keeps every method, as the sentence always said.
+    for _, method in ipairs(methods or { "disenchant", "prospect", "mill" }) do
+        offered[method] = true
+    end
+    if offered.mill then
+        return label("LOGISTICS_DESTROY_HOW_ALL", "disenchant, mill or prospect")
+    elseif offered.prospect then
+        return label("LOGISTICS_DESTROY_HOW_PROSPECT", "disenchant or prospect")
+    end
+    return label("LOGISTICS_DESTROY_HOW_DISENCHANT", "disenchant")
+end
+
 function S.noPlanText(self, sectionId, status)
     local destroy = sectionId == "destroy"
     if S.standalone(self) then
         if destroy then
-            return label("LOGISTICS_DESTROY_STANDALONE",
-                "Task lists from the desktop app put stacks to disenchant, mill or prospect here, a press for each. On your own, cast those from your spellbook.")
+            return BBB.FormatLabel("LOGISTICS_DESTROY_STANDALONE",
+                "Task lists from the desktop app put stacks to %s here, one at a time. On your own, cast the spell from your spellbook.",
+                S.destroyHow(self))
         end
         return label("LOGISTICS_STATE_NO_PLAN_THIS_COMPUTER",
             "No task list on this computer. Task lists come from the desktop app.")
@@ -1061,12 +1094,14 @@ function S.noPlanText(self, sectionId, status)
             .. " here by itself, and a reload loads it at once.")
     end
     if destroy and status == "none" then
-        return label("LOGISTICS_DESTROY_NO_PLAN_RELOAD",
-            "Stacks to disenchant, mill or prospect appear here, a press for each, once the desktop app delivers a task list; a reload loads it at once.")
+        return BBB.FormatLabel("LOGISTICS_DESTROY_NO_PLAN_RELOAD",
+            "Stacks to %s appear here, one at a time, once the desktop app delivers a task list; a reload loads it at once.",
+            S.destroyHow(self))
     end
     if destroy then
-        return label("LOGISTICS_DESTROY_NO_PLAN",
-            "Stacks a task list marks to disenchant, mill or prospect appear here, a press for each, once the desktop app delivers one.")
+        return BBB.FormatLabel("LOGISTICS_DESTROY_NO_PLAN",
+            "Stacks a task list marks to %s appear here, one at a time, once the desktop app delivers one.",
+            S.destroyHow(self))
     end
     return label("LOGISTICS_STATE_NO_PLAN_NONE",
         "Rows from a task list appear here once the desktop app delivers one.")
@@ -1180,6 +1215,10 @@ end
 -- task list can ever arrive, the line says what the pane does instead of naming one.
 function S.mailPlanNone(self, state)
     if state == "no-sync-lane" or (state == "no-plan" and S.standalone(self)) then
+        -- The inbox is all the section works there, so a pause on mail is the line, never
+        -- a pointer at the presses it greys.
+        local paused = S.familyPaused(self, "mail") and S.PAUSED_TEXT.mail() or nil
+        if paused ~= nil then return paused end
         return label("LOGISTICS_MAIL_LOCAL_ONLY",
             "Collect your mail below; send from the mailbox's own Send Mail tab.")
     end
@@ -1791,9 +1830,10 @@ end
 local TITLE_HEIGHT = 24
 local SECTION_GAP = 4
 local LIST_MIN = 22 + 3 * 20
--- The Mail section's two lists share what is left: the plan rows never under two
--- rows and the inbox never under one, which is what fits the 720x440 minimum.
-local MAIL_LIST_MIN = 22 + 2 * 20
+-- A list that keeps to its rows is never under its header and one row, so what follows
+-- it starts under its card; the Mail section's inbox is never under one row either,
+-- which is what fits the 720x440 minimum.
+local FIT_LIST_MIN = 22 + 1 * 20
 local INBOX_LIST_MIN = 22 + 1 * 20
 local COLLECT_PAD = 6
 local COLLECT_ROW = 26
@@ -2328,7 +2368,13 @@ local function makeProvider(sectionId)
                 memo(cache, i, "action", wordFor(DIRECTION_TEXT, row.direction))
             elseif sectionId == "destroy" then
                 memo(cache, i, "kind", wordFor(METHOD_TEXT, row.method))
-                local progress = row.progress
+                -- The running total the bar counts: the plan's own figure waits for the
+                -- next sync.
+                local progress = row.taskUid ~= nil and ask(BBB, "DestroyProgress", row.taskUid)
+                    or nil
+                if type(progress) ~= "table" or progress.requestedQty <= 0 then
+                    progress = row.progress
+                end
                 if type(progress) == "table" then
                     memo(cache, i, "progress", tostring(progress.qty) .. "/"
                         .. tostring(progress.requestedQty))
@@ -2714,8 +2760,34 @@ local function renderCollectResult(self, pane, answer)
     end
     local refusal = type(answer.refusal) == "table" and answer.refusal or {}
     local sentence = ask(self, "MailCollectRefusalText", refusal.reason) or refusal.sentence
+    -- A stop over a mail that moved shows what moved, on its own line so the coins never
+    -- fold away from their figures: the figure read and the one now.
+    local moved = refusal.reason == "revalidation_diff" and S.collectMovedText(self, refusal)
+        or nil
+    if sentence ~= nil and moved ~= nil then sentence = sentence .. "\n" .. moved end
     setCollectResult(pane, "danger", sentence)
     return true
+end
+
+-- The difference a collect stop names, from the lane's `{ field, was, now }`: coins for
+-- a charge or the gold on the mail, a count for its attachments; nil for anything else.
+function S.collectMovedText(self, detail)
+    local field = detail.field
+    local was, now = tonumber(detail.was), tonumber(detail.now)
+    if was == nil or now == nil or was == now then return nil end
+    if field == "attachments" then
+        return BBB.FormatLabel("LOGISTICS_COLLECT_MOVED_ITEMS",
+            "It held %d attachments; it now holds %d.", was, now)
+    end
+    if field ~= "codCopper" and field ~= "moneyCopper" then return nil end
+    local read = ask(self, "FormatMoneyIcons", was) or tostring(was)
+    local asked = ask(self, "FormatMoneyIcons", now) or tostring(now)
+    if field == "codCopper" then
+        return BBB.FormatLabel("LOGISTICS_COLLECT_MOVED_COD",
+            "Its charge was %s; it is now %s.", read, asked)
+    end
+    return BBB.FormatLabel("LOGISTICS_COLLECT_MOVED_MONEY",
+        "The gold on it was %s; it is now %s.", read, asked)
 end
 
 -- An inbox pane's collect foot: the one collect press at the right, as wide as its words
@@ -2795,16 +2867,28 @@ local function buildCollect(self, parent, opts)
     pane.banner = UI.TextBlock(host, { maxLines = docked and 3 or 2, font = "body",
         color = "text.mid" })
 
-    -- The last press's own answer, glyph first: never hue alone.
+    -- The last press's own answer, glyph first: never hue alone. Measured by the stack,
+    -- so a stop that names what moved wraps rather than losing the figures; one line
+    -- sits centred in the glyph's row.
     pane.result = UI.Frame(host, { height = 16 })
     if pane.result then
         pane.result.glyph = UI.Badge(pane.result, { width = 16, state = "muted",
-            point = { "LEFT", pane.result, "LEFT", 0, 0 } })
+            point = { "TOPLEFT", pane.result, "TOPLEFT", 0, 0 } })
         pane.result.text = UI.TextBlock(pane.result, {
-            maxLines = 1, font = "small", color = "text.hi",
+            maxLines = 3, font = "small", color = "text.hi",
             point = { { "LEFT", pane.result, "LEFT", 18, 0 },
                 { "RIGHT", pane.result, "RIGHT", 0, 0 } },
         })
+        function pane.result.SetTextWidth(frame, width)
+            local text = frame.text
+            if text == nil or tonumber(width) == nil then return false end
+            return text:SetTextWidth(width - 18)
+        end
+        function pane.result.ContentHeight(frame)
+            local text = frame.text
+            local h = text ~= nil and text:ContentHeight() or 0
+            return h > 16 and h or 16
+        end
         call(pane.result, "Hide")
     end
 
@@ -2875,7 +2959,7 @@ local function buildCollect(self, parent, opts)
         pane.stack:Add(pane.cost, { measure = true })
         if pane.taskLine then pane.stack:Add(pane.taskLine, { measure = true }) end
         pane.stack:Add(pane.banner, { measure = true })
-        pane.stack:Add(pane.result, { height = 16 })
+        pane.stack:Add(pane.result, { measure = true })
         pane.stack:Add(pane.list, { fill = true,
             min = docked and (22 + 2 * 20) or INBOX_LIST_MIN })
         pane.chargeSpec = { height = 18 }
@@ -3029,12 +3113,27 @@ end
 -- free mail in the order the list shows (never one with a charge, which only its own
 -- selection reaches). `position` is its place among the free mails with something to hand
 -- over, `count` how many there are, and `cod` whether any mail with a charge is listed.
-function S.collectTarget(pane, rows)
+-- With the bags full (`full`) a mail carrying items waits for room: the press takes the
+-- gold-only mails, counted among themselves, and `needsRoom` marks a pick that still
+-- carries items, so the pane holds it rather than offering a click that can only refuse.
+function S.collectTarget(pane, rows, full)
     local provider = pane.provider
     local order = provider ~= nil and provider.index or nil
     if type(order) ~= "table" or #order ~= #rows then
         order = {}
         for i = 1, #rows do order[i] = i end
+    end
+    local function items(row) return (tonumber(row.attachments) or 0) > 0 end
+    local function free(row)
+        return not row.cod and ((tonumber(row.moneyCopper) or 0) > 0 or items(row))
+    end
+    -- Only where some gold-only mail is left: else every free mail counts, and the first
+    -- one is held under the bags' own sentence.
+    local roomOnly = false
+    if full then
+        for _, row in ipairs(rows) do
+            if free(row) and not items(row) then roomOnly = true break end
+        end
     end
     local out = { count = 0, cod = false }
     local first, focused = nil, nil
@@ -3043,16 +3142,25 @@ function S.collectTarget(pane, rows)
         if row ~= nil then
             if row.cod then
                 out.cod = true
-                if row.id == pane.focus then focused = { id = row.id } end
-            elseif (tonumber(row.moneyCopper) or 0) > 0 or (tonumber(row.attachments) or 0) > 0 then
-                out.count = out.count + 1
-                if first == nil then first = { id = row.id, position = out.count } end
-                if row.id == pane.focus then focused = { id = row.id, position = out.count } end
+                if row.id == pane.focus then focused = { id = row.id, items = items(row) } end
+            elseif free(row) then
+                local counted = not (roomOnly and items(row))
+                if counted then out.count = out.count + 1 end
+                local position = counted and out.count or nil
+                if first == nil and counted then
+                    first = { id = row.id, position = position, items = items(row) }
+                end
+                if row.id == pane.focus then
+                    focused = { id = row.id, position = position, items = items(row) }
+                end
             end
         end
     end
     local pick = focused or first
-    if pick ~= nil then out.id, out.position = pick.id, pick.position end
+    if pick ~= nil then
+        out.id, out.position = pick.id, pick.position
+        out.needsRoom = full == true and pick.items == true
+    end
     return out
 end
 
@@ -3150,19 +3258,28 @@ function S.paintCollect(self, pane, reading)
     -- sentence below it. The press's mail is the selected one, else the first free mail
     -- in the order the list shows; selecting is never an arm, and the press puts its own
     -- mail into the lane only when it is pressed.
-    local target = S.collectTarget(pane, rows)
+    local target = S.collectTarget(pane, rows, type(state) == "table" and state.bagsFull == true)
     local prepared, refusal = nil, nil
     -- A switched-off lane is said in the switch's own sentence below, never the refusal
     -- a prepare would answer for it.
     local off = type(state) == "table" and state.switchedOff == true
     if capable and target.id ~= nil and not off then
-        prepared, refusal = ask(self, "MailCollectPrepare", target.id)
+        -- A mail with items and no room for them is the take's own refusal, said before
+        -- any click rather than after one; the press stays the player's once room frees.
+        if target.needsRoom then
+            refusal = "inventory_full"
+        else
+            prepared, refusal = ask(self, "MailCollectPrepare", target.id)
+        end
     end
     -- The lane's OWN sentence for its own word, never the word itself: a surface
     -- that rendered `take_stalled` is a surface nobody proof-read. A token outside
     -- the closed set resolves to nil and the banner falls back to its state line.
     local refusalText = nil
-    if prepared == nil and refusal ~= nil then
+    -- A take with the server is the pane's wait, not a refusal: the result line says it is
+    -- collecting, and the press waits under its own caption until the mailbox answers.
+    local taking = prepared == nil and refusal == "take_in_flight"
+    if prepared == nil and refusal ~= nil and not taking then
         refusalText = ask(self, "MailCollectRefusalText", refusal)
     end
     -- A switched-off lane greys every press that would arm or take with the switch's
@@ -3250,6 +3367,15 @@ function S.paintCollect(self, pane, reading)
         elseif offReason ~= nil then
             S.collectCaption(self, pane, nil)
             S.collectOffReason(pane.confirm, offReason)
+        elseif taking then
+            pane.counted = true
+            pane.confirm:SetWords(function()
+                return label("LOGISTICS_COLLECT_TAKING", "Collecting…")
+            end)
+            call(pane.confirm, "SetWidth",
+                math.max(UI.ACTION_BAR_PRIMARY_WIDTH or 150, pane.confirm:FitWidth()))
+            pane.confirm:SetReason("LOGISTICS_COLLECT_TAKING_WHY",
+                "The mailbox is still answering the last press; press again once it has.")
         elseif noTarget ~= nil then
             S.collectCaption(self, pane, nil)
             if target.cod then
@@ -3866,6 +3992,9 @@ local GUIDED_OBSERVE = {
         arm = "DestroyGuidedArm" },
     vendor_buy = { observe = "VendorBuyObserve", settle = "VendorBuySettle",
         arm = "VendorBuyGuidedArm" },
+    -- The player's own Send of this task's mail: the adapter reads the press and the frame.
+    mail = { observe = "MailSendGuidedObserve", settle = "MailSendGuidedSettle",
+        arm = "MailSendGuidedArm" },
 }
 
 -- The COMMIT SEAM: a button that is never shown and takes no mouse, which the
@@ -4110,6 +4239,9 @@ local function performFor(view, family, ctx)
         return false, word or "commit_failed"
     end
     view.failWord = nil
+    -- A new call of ours is what the bags answer from here: an earlier purchase's late
+    -- reading would take this one's lot as its own.
+    view.late = nil
     view.flight = {
         family = family,
         primary = view.primary,
@@ -4233,10 +4365,24 @@ local function onOutcome(self, view, family, ctx, result, code)
     if flight ~= nil and not flight.done and result == "unknown" then
         flight.done = true
         if flight.family == "move" then ask(self, "MoveSettleOutcome", flight.prepared)
-        elseif flight.family == "vendor_buy" then ask(self, "VendorBuySettle", flight.prepared)
+        elseif flight.family == "vendor_buy" then
+            ask(self, "VendorBuySettle", flight.prepared)
+            S.watchLate(view, flight)
         elseif flight.family == "destroy" then ask(self, "DestroySettleOutcome", flight.prepared)
         end
     end
+end
+
+-- A purchase of ours the game never answered, kept for the bags to answer later: what
+-- arrives in its own context is credited once (`VendorBuyLateSettle`), and that reading
+-- is the observation that lifts the press's unknown latch.
+function S.watchLate(view, flight)
+    local prepared = flight.prepared
+    if flight.family ~= "vendor_buy" or type(prepared) ~= "table"
+        or prepared.settled ~= "unknown" then
+        return
+    end
+    view.late = { prepared = prepared, taskUid = flight.taskUid, rowKey = flight.rowKey }
 end
 
 -- Where "nobody has confirmed this yet" is said: on the guided row's try press hover, with
@@ -4415,9 +4561,10 @@ S.faults = { disarmed = true, blocked = true, refused = true, stale = true }
 -- with the game or a stop the player has not read is left exactly as it stands.
 local standDownRun
 
-local function paintBar(self, view, row, sequence)
+function S.paintBarNow(self, view, row, sequence)
     local bar = view.bar
     if bar == nil then return end
+    S.holdSent(self, view)
     if view.sectionId == "warehouse" and standDownRun ~= nil then standDownRun(view) end
     -- A press with the game stays mounted, whatever row the player looks at now: a
     -- remount would disarm it inside its own observation window (the pending buy a
@@ -4464,9 +4611,10 @@ local function paintBar(self, view, row, sequence)
     view.armedKey = row.key
     if rowChanged then
         -- A row the list moved on to after the player finished the last one keeps
-        -- the sentence that said so ("this list moves on"); any other change of row
-        -- starts clean.
-        if view.carrySaid and view.said ~= nil then
+        -- the sentence that said so ("this list moves on") under the addon's own press,
+        -- whose caption names the next action; a row the player works by hand shows its
+        -- own instruction instead. Any other change of row starts clean.
+        if view.carrySaid and view.said ~= nil and view.mechanism == "insecure-call" then
             view.said.taskUid = rowIdent(row)
         else
             view.said = nil
@@ -4525,17 +4673,18 @@ local function paintBar(self, view, row, sequence)
         bar:SetContext(contextFor(self, view, row, nil, family))
         local kind = S.stoppedKind(row.reason, REFUSAL_KIND[row.reason] or "disarmed")
         standDown(view, primary, kind, function()
-            return self:LogisticsBlockedText(row.reason, family)
+            return self:LogisticsBlockedText(row.reason, family, row.assigned)
         end, S.stoppedTitle(view.sectionId, row.reason))
         return
     end
 
     -- A send still open — staged and waiting on the mailbox's own Send, behind the
-    -- game's transfer confirmation, or with the server — leaves nothing to press until
-    -- its window closes: the press that started it has settled, the send has not.
+    -- game's transfer confirmation, or with the server, the player's own from the guided
+    -- row included (`S.holdSent`) — leaves nothing to press until its window closes: the
+    -- press that started it has settled, the send has not.
     if family == "mail" then
         local sending = ask(self, "MailSendState")
-        if type(sending) == "table" and sending.inFlight then
+        if type(sending) == "table" and (sending.inFlight or view.sent ~= nil) then
             bar:SetContext(contextFor(self, view, row, nil, family))
             local said = view.said
             if said ~= nil and said.taskUid == row.taskUid then
@@ -4550,11 +4699,13 @@ local function paintBar(self, view, row, sequence)
 
     -- The sell checklist's record is taken ONCE per selected row and held: it is the
     -- reading from BEFORE the sale, and a repaint after the player sold would read
-    -- the bags the sale already emptied.
+    -- the bags the sale already emptied. A reading the bags or a buy-back have moved past
+    -- is taken again, and the visit's sales since count toward it as prior sales.
     local prepared, word, diff
     if family == "vendor_sell" then
         local held = view.sellHeld
-        if held == nil or held.taskUid ~= row.taskUid or held.recorded then
+        if held == nil or held.taskUid ~= row.taskUid or held.recorded
+            or ask(self, "VendorSellHeldStale", held) == true then
             view.sellHeld = nil
             prepared, word, diff = prepareFor(self, family, row.taskUid)
             if prepared ~= nil then view.sellHeld = prepared end
@@ -4691,6 +4842,19 @@ local function paintBar(self, view, row, sequence)
     end
 end
 
+-- One bar layout per paint: the mount, the presses, the context and the state each
+-- re-lay the whole bar, so the paint holds the bar's layout and releases it once.
+local function paintBar(self, view, row, sequence)
+    local bar = view.bar
+    if bar == nil or type(bar.HoldLayout) ~= "function" then
+        return S.paintBarNow(self, view, row, sequence)
+    end
+    bar:HoldLayout()
+    local ok, err = pcall(S.paintBarNow, self, view, row, sequence)
+    bar:ReleaseLayout()
+    if not ok then error(err, 0) end
+end
+
 -- ── The warehouse note: what the last sync saw of a move's two ends ─────────
 
 local function coverageOf(sections, place)
@@ -4778,7 +4942,7 @@ end
 -- While the move family is on its own click, the Warehouse bar's primary is
 -- `WarehouseRunPress` over the whole list; the selected row keeps its skip press. A
 -- family the client refused falls back to guided rows.
-local function paintRun(self, view, row, runSteps)
+function S.paintRunNow(self, view, row, runSteps)
     local bar = view.bar
     if bar == nil then return end
     if view.runPress == nil then
@@ -4795,6 +4959,15 @@ local function paintRun(self, view, row, runSteps)
                     because = sentence }
             end,
         })
+        -- The press holds a refusal inside its own click and asks for no repaint, so the
+        -- section repaints once there for the row and the banner (`S.followRunHold`).
+        local made = view.runPress
+        if made ~= nil and made.button ~= nil then
+            call(made.button, "HookScript", "OnClick", function()
+                local said = made.said
+                if type(said) == "table" and said.hold then refreshSection(self, "warehouse") end
+            end)
+        end
     end
     local press = view.runPress
     if press == nil or press.button == nil then
@@ -4817,6 +4990,34 @@ local function paintRun(self, view, row, runSteps)
             bannerSaysRelease = S.releaseOffText(self, "warehouse") ~= nil })
 end
 
+-- The run press, its skips and its note lay the bar out once, as paintBar does.
+local function paintRun(self, view, row, runSteps)
+    local bar = view.bar
+    if bar == nil or type(bar.HoldLayout) ~= "function" then
+        return S.paintRunNow(self, view, row, runSteps)
+    end
+    bar:HoldLayout()
+    local ok, err = pcall(S.paintRunNow, self, view, row, runSteps)
+    bar:ReleaseLayout()
+    if not ok then error(err, 0) end
+end
+
+-- A first move Move all could not prepare and only the player can clear (a full bank)
+-- holds the press greyed under its sentence. Read after the press's own paint, which
+-- re-asks the move: while it stands, that move's row reads Blocked (the refusal memory
+-- the per-row press keeps) and the banner no longer offers Move all.
+function S.followRunHold(self, view, rows, sequence, runSteps)
+    local said = view.runPress and view.runPress.said or nil
+    local word = type(said) == "table" and said.hold and said.prepared and said.reason or nil
+    local first = word ~= nil and runSteps ~= nil and runSteps()[1] or nil
+    local row = type(first) == "table" and view.provider ~= nil
+        and view.provider:RowFor(first.key) or nil
+    S.noteRefusal(self, view, row, row ~= nil and word or nil, sequence)
+    if row == nil then return end
+    local refused, outOf = S.refusedRows(rows)
+    say(view.banner, self:LogisticsStateText("warehouse", "blocked", refused + 1, outOf))
+end
+
 -- The run's own Stop steps aside when the family is guided again.
 standDownRun = function(view)
     local press = view.runPress
@@ -4827,12 +5028,12 @@ end
 
 -- ── Painting a section ──────────────────────────────────────────────────────
 
--- The Mail section's split: the plan rows take what they need (never under two rows,
--- never past 45% while the inbox lists mail); the inbox pane takes the rest, its list
--- never under one row (three while it shows its empty state). An open mailbox with
--- nothing in it is only as tall as that state, and the task list has the rest until a
--- row's card shows: the list then keeps to its rows, the card under the last one, and
--- the room left stands between the card and the pane.
+-- The Mail section's split: the plan rows take what they need (never under one row,
+-- never past 45% while the inbox lists mail), the selected row's card under the last of
+-- them; the inbox pane takes the rest, its list never under one row (three while it
+-- shows its empty state). An open mailbox with nothing in it is only as tall as that
+-- state and follows the card, and the room left stands over the bar, which keeps the
+-- foot.
 S.INBOX_STATE_MIN = 22 + 3 * 20
 -- The inset a list keeps around its state view (UI/List.lua `placeStateView`).
 S.STATE_PAD = 8
@@ -4876,20 +5077,19 @@ local function mailSplit(view, height)
     local pane = view.collect
     local paneFixed = pane ~= nil and type(pane.FixedHeight) == "function"
         and pane:FixedHeight() or 0
-    local around, carded = S.stackedAround(view)
-    local compact = pane ~= nil and pane.inboxState == "empty"
-    local room = compact and carded
+    local around = S.stackedAround(view)
+    local room = pane ~= nil and pane.inboxState == "empty"
     -- The plan list and the pane, the gap before each, and the room's own while it stands.
     local rest = height - around - (room and 3 or 2) * SECTION_GAP
     local lists = rest - paneFixed
     local inboxEmpty = pane ~= nil and pane.inboxState ~= nil
     local inboxMin = inboxEmpty and S.INBOX_STATE_MIN or INBOX_LIST_MIN
     local cap = inboxEmpty and (lists - inboxMin) or math.floor(lists * 0.45)
-    local plan = (compact and not carded) and cap or math.min(S.listNeed(view, 2), cap)
-    if plan < MAIL_LIST_MIN then plan = MAIL_LIST_MIN end
-    if lists - plan < INBOX_LIST_MIN then plan = math.max(MAIL_LIST_MIN, lists - INBOX_LIST_MIN) end
+    local plan = math.min(S.listNeed(view, 1), cap)
+    if plan < FIT_LIST_MIN then plan = FIT_LIST_MIN end
+    if lists - plan < INBOX_LIST_MIN then plan = math.max(FIT_LIST_MIN, lists - INBOX_LIST_MIN) end
     spec.height = plan
-    -- One fill child at a time: the pane, or the room between the card and the pane.
+    -- One fill child at a time: the pane, or the room between an empty mailbox and the bar.
     local inbox = view.inboxSpec
     if inbox ~= nil then
         inbox.min = paneFixed + INBOX_LIST_MIN
@@ -4899,23 +5099,8 @@ local function mailSplit(view, height)
     S.standRoom(view, room)
 end
 
--- The Destroy section's list takes the room while no card shows; with one it keeps to its
--- rows (never under three) where they fit, the card under the last row and the room left
--- above the bar.
-function S.destroySplit(view, height)
-    local spec = view.planSpec
-    if spec == nil or type(height) ~= "number" or height <= 0 then return end
-    local around, carded = S.stackedAround(view)
-    local need = math.max(S.listNeed(view, 3), LIST_MIN)
-    -- The list and the room under the card, and the gap before each.
-    local room = carded and need < height - around - 2 * SECTION_GAP
-    spec.fill = (not room) or nil
-    spec.height = room and need or nil
-    S.standRoom(view, room)
-end
-
--- The room a short list leaves under its card: the stack's fill child while it stands, and
--- out of the stack's walk otherwise (a shown frame the stack never anchors).
+-- The room an empty mailbox leaves over the bar: the stack's fill child while it stands,
+-- and out of the stack's walk otherwise (a shown frame the stack never anchors).
 function S.standRoom(view, on)
     if view.roomSpec ~= nil then view.roomSpec.fill = on or nil end
     call(view.room, on and "Show" or "Hide")
@@ -4979,6 +5164,16 @@ end
 BBB._seams.LogisticsRenderedState = function(sectionId)
     local view = views[sectionId]
     return view and view.state or nil
+end
+
+--- A store a section reads changed with no client event to say so (a slash command):
+--- the section repaints now while it is on screen, else the moment it shows.
+function BBB:LogisticsSectionChanged(sectionId)
+    local view = views[sectionId]
+    if view == nil or view.container == nil then return false end
+    if onScreen(view.container) then return self:RefreshLogisticsSection(sectionId) end
+    view.dirty = true
+    return false
 end
 
 --- Repaint one section from the plan as it reads RIGHT NOW. Safe to call on any
@@ -5187,7 +5382,8 @@ function BBB:RefreshLogisticsSection(sectionId)
             -- Under Move all the bar speaks for the whole list, so a selected row the list
             -- cannot move says why here: its badge names the reason, this line the sentence.
             if row ~= nil and row.blocked and not S.waiting[row.reason] and runMode() then
-                local why = self:LogisticsBlockedText(row.reason, familyOf(sectionId, row))
+                local why = self:LogisticsBlockedText(row.reason, familyOf(sectionId, row),
+                    row.assigned)
                 note = why and BBB.FormatLabel("LOGISTICS_NOTE_BLOCKED",
                     "This move cannot be made: %s", why) or nil
             end
@@ -5198,6 +5394,7 @@ function BBB:RefreshLogisticsSection(sectionId)
     if not ((sectionId == "mail" or tabbed) and replaced) then
         if sectionId == "warehouse" and runMode() then
             paintRun(self, view, row, runSteps)
+            S.followRunHold(self, view, rows, sequence, runSteps)
         else
             paintBar(self, view, row, sequence)
         end
@@ -5239,14 +5436,21 @@ end
 
 --- Turn a tabbed section to one of its tabs ("moves"/"rules" on the Warehouse,
 --- "history"/"plan" on the Vendor) and repaint it. The bank dock's "Edit rules" press
---- reaches the Rules tab through this. Answers whether the tab exists.
-function BBB:SelectLogisticsTab(sectionId, tab)
+--- reaches the Rules tab through this. Answers whether the tab exists. `opts.hold`: the
+--- tab holds only while the section stays on screen (the merchant dock's press), and
+--- the section's own choice, or the player's own pick, is back once it is left.
+function BBB:SelectLogisticsTab(sectionId, tab, opts)
     local tabbed = TABBED[sectionId]
     local view = views[sectionId]
     if tabbed == nil or view == nil then return false end
     local known = false
     for _, id in ipairs(tabbed.order) do if id == tab then known = true end end
     if not known then return false end
+    if type(opts) == "table" and opts.hold == true then
+        view.tabHeld = view.tabHeld or { tab = view.tab, picked = view.tabPicked }
+    else
+        view.tabHeld = nil
+    end
     view.tab, view.tabPicked = tab, true
     if view.container ~= nil then
         applyTab(view)
@@ -5373,6 +5577,7 @@ local function settleFlight(self, view)
     flight.done = true
     local result = SETTLE_RESULT[outcome] or "unknown"
     if not flight.handed then call(primary, "Settle", result, outcome == "failed" and "interrupted" or nil) end
+    if result == "unknown" then S.watchLate(view, flight) end
     -- The family's own sentence under the title the widget gave the outcome.
     local sentence, kind = nil, nil
     if outcome == "confirmed" then
@@ -5427,6 +5632,52 @@ local function settleFlight(self, view)
     return true
 end
 
+-- A guided row's confirmed observation, recorded once: the family's settle, the bar's
+-- sentence, and the tick that moves a finished plan task's list on.
+function S.settleGuided(self, view, baseline, family)
+    local calls = GUIDED_OBSERVE[family]
+    ask(self, calls.settle, baseline.prepared)
+    local complete, sentence = true, BAR_TEXT.moved
+    if family == "destroy" then
+        local progress = ask(self, "DestroyProgress", baseline.taskUid)
+        complete = type(progress) == "table" and progress.requestedQty > 0
+            and progress.qty >= progress.requestedQty
+        view.destroyStale = true
+        sentence = function() return ask(self, "DestroyProgressText", baseline.taskUid) end
+    elseif family == "vendor_buy" then
+        -- The attempted purchase's own measure (`settleFlight`): the task's running
+        -- total against the quantity it asks for.
+        complete = vendorBuyComplete(baseline.prepared)
+        sentence = vendorBuySentence(baseline.prepared)
+    elseif family == "move" then
+        -- A plan task's route, on the same measure: the stack the player dragged may
+        -- be one of several.
+        complete = moveComplete(baseline.prepared)
+    elseif family == "mail" then
+        -- One mail is the whole task.
+        sentence = function() return ask(self, "MailSendOutcomeText", "confirmed") end
+    end
+    -- Part of a task is still the player's move: a lot short of a purchase says what is
+    -- left, and a destroy or a drag keeps its own instruction (the count is the row's
+    -- context note). Only the go that finishes the task says Done.
+    local ident = baseline.ident or baseline.taskUid
+    if complete then
+        remember(view, ident, "done", sentence)
+    elseif family == "vendor_buy" then
+        remember(view, ident, "guided", sentence)
+    else
+        view.said = nil
+    end
+    -- A rule's route stays on the list until the rule wants nothing more, which the
+    -- next reading says by itself; only a plan task is ticked done for the session.
+    local ruled = type(baseline.prepared) == "table" and baseline.prepared.origin == "local"
+    if complete and not ruled then
+        self:SetLogisticsTick(baseline.rowKey, true, self:LogisticsPlanSequence())
+        view.advanceFrom = baseline.rowKey
+    end
+    return true
+end
+
 -- The guided rows the player works by hand: the family's bag diff says when the stack
 -- landed, went or arrived, and the list moves on. Only a confirmed observation records.
 local function observeGuided(self, view)
@@ -5455,33 +5706,82 @@ local function observeGuided(self, view)
         return false
     end
     view.baseline = nil
-    ask(self, calls.settle, baseline.prepared)
-    local complete, sentence = true, BAR_TEXT.moved
-    if family == "destroy" then
-        local progress = ask(self, "DestroyProgress", baseline.taskUid)
-        complete = type(progress) == "table" and progress.requestedQty > 0
-            and progress.qty >= progress.requestedQty
-        view.destroyStale = true
-        sentence = function() return ask(self, "DestroyProgressText", baseline.taskUid) end
-    elseif family == "vendor_buy" then
-        -- The attempted purchase's own measure (`settleFlight`): the task's running
-        -- total against the quantity it asks for.
-        complete = vendorBuyComplete(baseline.prepared)
-        sentence = vendorBuySentence(baseline.prepared)
-    elseif family == "move" then
-        -- A plan task's route, on the same measure: the stack the player dragged may
-        -- be one of several.
-        complete = moveComplete(baseline.prepared)
+    return S.settleGuided(self, view, baseline, family)
+end
+
+-- A task-list mail the player sent from the guided row: from the press until the mailbox
+-- answers it, the send is the row's whatever the player reads meanwhile. The row's reading
+-- is held apart from the baseline (`S.lookSent`), which a repaint over the emptied bags, a
+-- change of row or section, or a shut window would drop.
+function S.holdSent(self, view)
+    local held = view.baseline
+    if view.sent ~= nil or held == nil or view.sectionId ~= "mail" then return end
+    local outcome, detail = ask(self, "MailSendGuidedObserve", held.prepared)
+    if outcome == "confirmed" or (type(detail) == "table" and detail.pending == true) then
+        view.sent = held
     end
-    remember(view, baseline.ident or baseline.taskUid, "done", sentence)
-    -- A rule's route stays on the list until the rule wants nothing more, which the
-    -- next reading says by itself; only a plan task is ticked done for the session.
-    local ruled = type(baseline.prepared) == "table" and baseline.prepared.origin == "local"
-    if complete and not ruled then
-        self:SetLogisticsTick(baseline.rowKey, true, self:LogisticsPlanSequence())
-        view.advanceFrom = baseline.rowKey
+end
+
+-- The held send, read again: the mailbox's confirmation settles the row once, and any
+-- other answer (a refusal, another mail, the visit's end) lets it go. Answers whether the
+-- section has news.
+function S.lookSent(self, view)
+    local sent = view.sent
+    if sent == nil then return false end
+    local outcome, detail = ask(self, "MailSendGuidedObserve", sent.prepared)
+    if outcome ~= "confirmed" then
+        if type(detail) == "table" and detail.pending == true then return false end
+        view.sent = nil
+        return true
+    end
+    view.sent = nil
+    if view.baseline ~= nil and view.baseline.prepared == sent.prepared then
+        view.baseline = nil
+    end
+    return S.settleGuided(self, view, sent, "mail")
+end
+
+-- A purchase the game never answered (`S.watchLate`), read again: the lot that has since
+-- arrived is credited by the adapter, the press's unknown latch is lifted by that same
+-- reading, and a finished task moves the list on. Wherever the section is: it closes a
+-- call this addon made from the player's own press.
+function S.lookLate(self, view)
+    local late = view.late
+    if late == nil then return false end
+    local outcome = ask(self, "VendorBuyLateSettle", late.prepared)
+    if outcome == "unknown" then return false end
+    view.late = nil
+    if outcome ~= "confirmed" then return false end
+    if type(UI.ClearUnknownLatch) == "function" then pcall(UI.ClearUnknownLatch, late.taskUid) end
+    -- Only the lot that finishes the task says Done; part of one says what is left. Said on
+    -- the purchase's own row, whose press the latch held in review stands down so the
+    -- repaint arms it afresh; another row the player reads since keeps its bar and review.
+    local complete = vendorBuyComplete(late.prepared)
+    if view.armedKey == late.rowKey then
+        if primaryPhase(view.primary) == "review" then call(view.primary, "Disarm") end
+        remember(view, late.taskUid, complete and "done" or "guided",
+            vendorBuySentence(late.prepared))
+    end
+    if complete and late.rowKey ~= nil then
+        self:SetLogisticsTick(late.rowKey, true, self:LogisticsPlanSequence())
+        view.advanceFrom = late.rowKey
     end
     return true
+end
+
+-- Whether the window was shut on this section with a guided row's hand-off standing: the
+-- player closed it to work in the game's own bags, merchant or mailbox, and the row they
+-- were reading is still theirs. Only a family whose adapter arms its own hand-off (the
+-- player's cast, a merchant offering the item, the press on Send) can tell its action
+-- from anything else that moved the bags meanwhile; a drag cannot, and another section
+-- chosen in an open window hands the row back.
+function S.shutOnRow(view)
+    local calls = view.baseline ~= nil and GUIDED_OBSERVE[view.family] or nil
+    if calls == nil or calls.arm == nil then return false end
+    local win = view.window
+    if type(win) ~= "table" or type(win.Section) ~= "function" then return false end
+    local ok, section = pcall(win.Section, win)
+    return ok and section == view.sectionId and not onScreen(win)
 end
 
 -- The section's nav badge, re-read while the window is on screen: it reads the plan and
@@ -5514,15 +5814,19 @@ observeFn = function()
             -- whichever event carried it; otherwise only the sections an event
             -- concerned are looked at again.
             local settled = settleFlight(BBB, view)
+            settled = S.lookLate(BBB, view) or settled
+            S.holdSent(BBB, view)
+            settled = S.lookSent(BBB, view) or settled
             local shown = onScreen(view.container)
             local observed = false
-            if shown then
+            if shown or S.shutOnRow(view) then
                 observed = observeGuided(BBB, view)
             else
-                -- OFF SCREEN, NOTHING IS OBSERVED: a guided row the player cannot see
-                -- has handed nothing over, so its reading goes, and the section arms a
-                -- fresh one when it shows. A settle is different — it closes a call this
-                -- addon made from the player's own press — and runs wherever it is.
+                -- OFF SCREEN, NOTHING IS OBSERVED: a guided row the player moved away
+                -- from has handed nothing over, so its reading goes, and the section arms
+                -- a fresh one when it shows (`S.shutOnRow` is the one exception). A settle
+                -- is different — it closes a call this addon made from the player's own
+                -- press — and runs wherever it is.
                 view.baseline = nil
             end
             local looks = view.looks or settled or observed
@@ -5690,7 +5994,7 @@ local function buildSection(self, sectionId, container, win)
                 point = { "TOPLEFT", tabRow, "TOPLEFT", 0, 0 },
                 onSelect = function(id)
                     if view.mirroringTab then return end
-                    view.tab, view.tabPicked = id, true
+                    view.tab, view.tabPicked, view.tabHeld = id, true, nil
                     applyTab(view)
                     if view.planStack ~= nil then BBB:RefreshLogisticsSection(sectionId) end
                 end,
@@ -5730,9 +6034,9 @@ local function buildSection(self, sectionId, container, win)
         color = "text.mid" })
     view.banner = container.banner
 
-    -- Who sizes the list: in every section but Mail it is the stack's fill child, sized
-    -- via UI.List's SetListSize seam (Destroy's keeps to its rows under a card); Mail's is
-    -- a fixed-height child that follows its frame.
+    -- Who sizes the list: in every section but Mail it is the stack's fitted fill child,
+    -- sized via UI.List's SetListSize seam to its rows, at most the room; Mail's is a
+    -- fixed-height child (`mailSplit`) that follows its frame.
     container.list = UI.List(planParent, {
         height = 160, sectionId = sectionId,
         -- A tabbed section's box is the width its local tab's is (Warehouse.lua's
@@ -5905,24 +6209,24 @@ local function buildSection(self, sectionId, container, win)
         end
     end
 
-    -- The stack, top to bottom. The list is the one fill child everywhere but the Mail
-    -- section, where the inbox pane fills and the plan rows take a share. Under a row's
-    -- card, a Mail or Destroy list keeps to its rows where they fit, and the room left
-    -- (`S.standRoom`) fills instead, so the card stays beside its row.
+    -- The stack, top to bottom. A list keeps to its rows (the kit's fitted fill
+    -- child), so the selected row's card, the note and the hint start under its card;
+    -- the bar, whose presses move money, is pinned at the foot, so it holds its place
+    -- while the list grows and shrinks. On Mail the inbox pane fills and the plan rows
+    -- take a share; an empty mailbox's pane follows the card and the room left
+    -- (`S.standRoom`) stands over the bar.
     stack:Add(titleRow, { height = TITLE_HEIGHT })
     stack:Add(container.banner, { measure = true })
-    if sectionId == "mail" or sectionId == "destroy" then
+    if sectionId == "mail" then
         container.room, view.roomSpec = UI.Frame(stack, {}), { min = 0 }
         view.room = container.room
         call(view.room, "Hide")
-    end
-    if sectionId == "mail" then
-        view.planSpec = { height = MAIL_LIST_MIN }
+        view.planSpec = { height = FIT_LIST_MIN }
         stack:Add(container.list, view.planSpec)
         stack:Add(container.detail, { measure = true })
-        stack:Add(container.room, view.roomSpec)
         view.inboxSpec = { fill = true, min = INBOX_LIST_MIN }
         stack:Add(container.collect, view.inboxSpec)
+        stack:Add(container.room, view.roomSpec)
         local baseReflow = stack.Reflow
         -- The 45/55 split is recomputed on every reflow, whatever asked for it — a
         -- resize, a diff growing the bar, a paint — so the plan rows and the inbox
@@ -5940,10 +6244,10 @@ local function buildSection(self, sectionId, container, win)
         local plan = view.planStack
         if plan ~= nil then
             plan:Add(container.banner, { measure = true })
-            plan:Add(container.list, { fill = true, min = LIST_MIN })
+            plan:Add(container.list, { fill = true, fit = true, min = FIT_LIST_MIN })
             if container.detail then plan:Add(container.detail, { measure = true }) end
             if container.note then plan:Add(container.note, { measure = true }) end
-            if container.bar then plan:Add(container.bar, { measure = true }) end
+            if container.bar then plan:Add(container.bar, { measure = true, pin = "bottom" }) end
         end
         -- The local tab, built by the file that owns it. It reads the player's own
         -- store; a build without that file simply has no second tab to show.
@@ -5953,18 +6257,14 @@ local function buildSection(self, sectionId, container, win)
         })
         container.localPane, view.localPane = pane, pane
     else
-        view.planSpec = { fill = true, min = LIST_MIN }
+        view.planSpec = { fill = true, fit = true, min = FIT_LIST_MIN }
         stack:Add(container.list, view.planSpec)
         if container.detail then stack:Add(container.detail, { measure = true }) end
         if container.note then stack:Add(container.note, { measure = true }) end
-        stack:Add(container.room, view.roomSpec)
-        local baseReflow = stack.Reflow
-        stack.Reflow = function(frame)
-            S.destroySplit(view, frame:Height())
-            return baseReflow(frame)
-        end
     end
-    if container.bar and not tabbed then stack:Add(container.bar, { measure = true }) end
+    if container.bar and not tabbed then
+        stack:Add(container.bar, { measure = true, pin = "bottom" })
+    end
 
     view.provider = makeProvider(sectionId)
     ensureObserveListener()
@@ -5990,10 +6290,17 @@ for i = 1, #SECTIONS do
         S.setSelected(sectionId, nil, BBB:LogisticsPlanSequence())
         local view = views[sectionId]
         if view ~= nil then
+            -- A tab held for that showing gives way to the one it stood over.
+            local held = view.tabHeld
+            if held ~= nil then
+                view.tab, view.tabPicked, view.tabHeld = held.tab, held.picked, nil
+            end
             clearDetail(view)
             -- A section the player left observes nothing: its guided reading goes
-            -- with the selection, and the next hand-off takes a fresh one.
-            view.baseline = nil
+            -- with the selection, and the next hand-off takes a fresh one. A window
+            -- shut on a guided row its adapter arms keeps that reading (`S.shutOnRow`).
+            S.holdSent(BBB, view)
+            if not S.shutOnRow(view) then view.baseline = nil end
             -- The refusal the bar read for the selected row goes with the selection
             -- too: the shell re-reads every badge after this edge, and a row nobody
             -- has selected is counted on the task list's own reading.

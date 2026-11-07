@@ -232,6 +232,11 @@ TEXT.NOT_POSTED = {
         return label("AUC_NOT_POSTED_CHANGED",
             "Your change is set now. Press Post next to post with it.")
     end,
+    -- The click met the game's message gate shut (AHPost.lua BBB:AHPostGateOpen).
+    busy = function()
+        return label("AUC_NOT_POSTED_BUSY",
+            "The auction house was answering another request. Press Post next to post now.")
+    end,
     -- A typed figure the lane would not take; the stop carries the lane's own sentence,
     -- and this one stands in only where it has none.
     refused = function()
@@ -354,6 +359,12 @@ local STATE_TEXT = {
         return label("AUC_STATE_BELOW_FLOOR",
             "The listings are under your min price. Use it, or type a price to post anyway.")
     end,
+    -- The same row where the house's whole silver put the min price over the max price,
+    -- so nothing the rules allow can post.
+    over_max = function()
+        return label("AUC_STATE_OVER_MAX",
+            "Whole silver puts your min price over your max price. Use it, or type a price.")
+    end,
 }
 
 --- The sentence a section state renders, or nil for a token outside the closed set.
@@ -409,6 +420,11 @@ local ROW_BADGE = {
     -- Two words a waiting row says more precisely than "queued": its search is out,
     -- or nothing prices it and it waits for the player's own figure.
     checking = { "info", function() return label("AUC_ROW_CHECKING", "Checking") end },
+    -- A row not searched this visit and no run of searches to search it: "queued" would
+    -- say the addon will get to it, and nothing will until the player prices it.
+    -- Shopping's tone for the same state (SHOP_STATUS_WAITING); a word no wider than
+    -- "Re-checking", so the State column takes no width from the item names.
+    unpriced = { "info", function() return label("AUC_ROW_NOT_SEARCHED", "Unsearched") end },
     needs_price = { "warn", function() return label("AUC_ROW_NEEDS_PRICE", "Needs price") end },
     -- A task-list row that has listed all its task asked for: the word a settled post
     -- says, since that is what every one of its posts did.
@@ -426,10 +442,16 @@ end
 -- row says more than "queued". A bag row skipped under the player's min price wears
 -- "needs price": its way past is the player's own figure (the editor offers the min
 -- price beside a typed one), which the warn tone asks for and "skipped" does not say.
-local function rowBadgeKey(model, postingOff)
+local function rowBadgeKey(model, postingOff, running)
     if model.pricing then return "checking" end
     -- A task list's row shown away from the house waits for the visit, as a bag row does.
     if model.state == "blocked" and model.reason == "house_closed" then return "deferred" end
+    -- A row not searched yet is "queued" only while a run of searches is under way.
+    local why = model.reason
+    if model.state == "deferred" and not running
+        and (why == "not_priced" or why == "budget_spent" or why == "scan_running") then
+        return "unpriced"
+    end
     -- `postingOff` is "paused" where the switch is the website's for this release.
     local off = postingOff == "paused" and "paused" or "blocked"
     if model.state == "deferred" and model.reason == "needs_price" then
@@ -538,7 +560,17 @@ local function postedText(posted, undercut, unchecked)
         posted, undercut)
 end
 
-local function queueText(ready, blocked)
+-- Rows not searched yet are counted where any are, so a list of them never reads as
+-- "0 ready · 0 blocked" with every row accounted for nowhere; beside them a blocked
+-- count of none is left out, so the head stays on the title's line.
+local function queueText(ready, blocked, unpriced)
+    if (unpriced or 0) > 0 and blocked > 0 then
+        return BBB.FormatLabel("AUC_STATUS_QUEUE_UNSEARCHED_BLOCKED",
+            "%d ready · %d unsearched · %d blocked", ready, unpriced, blocked)
+    elseif (unpriced or 0) > 0 then
+        return BBB.FormatLabel("AUC_STATUS_QUEUE_UNSEARCHED", "%d ready · %d unsearched",
+            ready, unpriced)
+    end
     return BBB.FormatLabel("AUC_STATUS_QUEUE", "%d ready · %d blocked", ready, blocked)
 end
 
@@ -566,6 +598,13 @@ function TEXT.budgetTip()
 end
 
 function TEXT.buildTip()
+    -- With the visit's searches spent the press still re-reads the bags and the owned
+    -- list (the one release of an unknown post's latch), and the hover says that is all.
+    if BBB:AuctioningState() == "budget_spent" then
+        return label("AUC_CHECK_PRICES_TIP_SPENT",
+            "No searches are left on this visit, so this only reads your bags and your"
+            .. " auctions again. Close and reopen the auction house to price the list.")
+    end
     return label("AUC_CHECK_PRICES_TIP",
         "Looks up every item in this list once, each using one of this visit's searches.")
 end
@@ -590,26 +629,51 @@ local function durationText(hours)
     return BBB.FormatLabel("AUC_DURATION_HOURS", "%d h", hours)
 end
 
+-- The seconds until an age of `seconds` reads differently, a second past the turn so
+-- the repaint lands on the new words: "just now" turns at the minute; the one-unit form
+-- (BBB.AgeAgoText) at the next whole minute under an hour, hour under a day, day past
+-- it; the two-unit still form (`two`, "3 h 12 m") at the next minute under a day and
+-- the next hour past it.
+local function ageStep(seconds, two)
+    local n = math.floor(tonumber(seconds) or 0)
+    if n < 0 then n = 0 end
+    local rung = 60
+    if n >= 86400 then
+        rung = two and 3600 or 86400
+    elseif n >= 3600 and not two then
+        rung = 3600
+    end
+    return rung - n % rung + 1
+end
+
 -- ONE SPELLING OF AN AGE on this surface, `BBB.AgeAgoText` ("just now", "3 m ago").
 -- A price source's age sentence (`BBB:PriceAgeText`) in its STILL form (a list cell is
 -- painted, not counted up), or the stated unknown: silence would read as "current". The
--- second answer says the words move, so a shown list repaints them (armAgeTick).
+-- second answer is the seconds until the words move (ageStep), so a shown list repaints
+-- them then (armAgeTick), nil where they do not move.
 local function quoteAge(quote, figure)
     local ok, text = pcall(BBB.PriceAgeText, BBB, quote, figure, true)
-    if ok and type(text) == "string" and text ~= "" then return text, true end
-    return label("AUC_SOURCE_AGE_UNKNOWN", "age unknown"), false
+    if not ok or type(text) ~= "string" or text == "" then
+        return label("AUC_SOURCE_AGE_UNKNOWN", "age unknown"), nil
+    end
+    local market = figure == "market"
+    local source = market and quote.marketSource or quote.source
+    local at = tonumber(market and quote.marketAsOf or quote.asOf)
+    if at == nil and source == "delivered" then at = tonumber(quote.fetchedAt) end
+    local now = ask("ServerNow")
+    if type(now) ~= "number" or at == nil or at > now then return text, 60 end
+    return text, ageStep(now - at, source == "continuous")
 end
 
--- A live reading's age, and whether the next change of its words is under a minute
--- away. A reading is kept for the visit (AHPost.lua), so "just now" has to be able to
--- become "3 m ago" rather than freeze — on the second it should, which is why a
--- reading under a minute old asks for the fast repaint.
+-- A live reading's age, and the seconds until its words move (ageStep). A reading is
+-- kept for the visit (AHPost.lua), so "just now" has to be able to become "1 m ago"
+-- rather than freeze, on the second it should.
 local function ageWords(seconds)
     local n = math.floor(tonumber(seconds) or 0)
     if n < 0 then n = 0 end
     local text = BBB.AgeAgoText(n)
-    if type(text) ~= "string" then return label("AUC_SOURCE_AGE_UNKNOWN", "age unknown"), false end
-    return text, n < 60
+    if type(text) ~= "string" then return label("AUC_SOURCE_AGE_UNKNOWN", "age unknown"), nil end
+    return text, ageStep(n, false)
 end
 
 -- An instant on the server clock, as the same words: the last post the player made.
@@ -618,7 +682,7 @@ local function sinceWords(at)
     local now = ask("ServerNow")
     at = tonumber(at)
     if type(now) ~= "number" or at == nil or at ~= at or at <= 0 or at > now then
-        return label("AUC_SOURCE_AGE_UNKNOWN", "age unknown"), false
+        return label("AUC_SOURCE_AGE_UNKNOWN", "age unknown"), nil
     end
     return ageWords(now - at)
 end
@@ -635,9 +699,9 @@ end
 
 -- The figure a row shows and the line naming its source and age: LIVE first, then the
 -- ESTIMATE (re-read through the quote at every call), then nothing; a plan's own figure
--- names its legend entry. The second answer is how the words age (`fast`, `slow`, or
--- nil); the third the line's SHORTER form (the estimate's own age sentence, still whole)
--- for a cell too narrow for the line (queueProvider:bind).
+-- names its legend entry. The second answer is the seconds until the words move
+-- (ageStep), or nil; the third the line's SHORTER form (the estimate's own age sentence,
+-- still whole) for a cell too narrow for the line (queueProvider:bind).
 local function figureSource(model)
     if type(model) ~= "table" then return nil end
     -- A row skipped under the player's min price shows NO figure (the estimate it
@@ -648,8 +712,12 @@ local function figureSource(model)
         local skip = type(model.skip) == "table" and model.skip or nil
         local tick = nil
         if skip ~= nil and tonumber(skip.ageSeconds) ~= nil then
-            local _, fast = ageWords(skip.ageSeconds)
-            tick = fast and "fast" or "slow"
+            tick = select(2, ageWords(skip.ageSeconds))
+        end
+        -- The lane names a max price only where the house's grain put the min price
+        -- over it.
+        if skip ~= nil and tonumber(skip.maxCopper) ~= nil then
+            return label("AUC_SOURCE_OVER_MAX", "min price over your max"), tick
         end
         return label("AUC_SOURCE_BELOW_FLOOR", "under your min price"), tick
     end
@@ -658,8 +726,7 @@ local function figureSource(model)
         if live.basis == "fixed" then
             return label("AUC_SOURCE_FIXED", "your price"), nil
         end
-        local age, fast = ageWords(live.ageSeconds)
-        local tick = fast and "fast" or "slow"
+        local age, tick = ageWords(live.ageSeconds)
         if live.basis == "normal" then
             return BBB.FormatLabel("AUC_SOURCE_LIVE_EMPTY",
                 "nobody else is selling it · %s", age), tick
@@ -673,8 +740,7 @@ local function figureSource(model)
         local basis = estimate.basis
         if basis == "fixed" then return label("AUC_SOURCE_FIXED", "your price"), nil end
         if basis == "buyout" or basis == "ceiling" or basis == "market" then
-            local age, moves = quoteAge(estimate.quote, basis == "market" and "market" or nil)
-            local tick = moves and "slow" or nil
+            local age, tick = quoteAge(estimate.quote, basis == "market" and "market" or nil)
             if basis == "buyout" then
                 -- The min buyout LESS the undercut, which is what the figure is.
                 return BBB.FormatLabel("AUC_SOURCE_BUYOUT", "undercut min buyout · %s", age),
@@ -686,16 +752,15 @@ local function figureSource(model)
             return BBB.FormatLabel("AUC_SOURCE_MARKET", "market value · %s", age), tick, age
         end
         if basis == "last" then
-            local age, fast = sinceWords(estimate.at)
-            return BBB.FormatLabel("AUC_SOURCE_LAST", "last posted · %s", age),
-                fast and "fast" or "slow"
+            local age, tick = sinceWords(estimate.at)
+            return BBB.FormatLabel("AUC_SOURCE_LAST", "last posted · %s", age), tick
         end
         if basis == "plan" and model.taskUid ~= nil then
             local name, asOf = BBB:AuctioningSource(model.taskUid)
             local line = type(name) == "string" and sourceLine(name, asOf) or nil
             if line ~= nil then
-                local _, fast = sinceWords(asOf)
-                return line, fast and "fast" or "slow"
+                -- An unreadable instant still says its line; it is re-read each minute.
+                return line, select(2, sinceWords(asOf)) or 60
             end
         end
         return nil
@@ -765,7 +830,7 @@ local views = {}
 -- fields of one table rather than main-chunk locals (the chunk sits near Lua's
 -- 200-local limit). `lastPosted` is the record a confirmed post leaves on the bar
 -- (`lastPostedText`), `lastContext` the item the bar last described.
-local surface = { lastPosted = nil, lastContext = nil }
+local surface = { lastPosted = nil, lastContext = nil, sweepWatch = {} }
 
 -- ONE SPELLING OF MONEY IN A SENTENCE: the bar's own (coin icons, the lower coins
 -- padded), so a figure on the detail line reads as the one beside the press. Only the
@@ -781,6 +846,17 @@ function surface.coins(copper)
         text = UI.CompactMoney(text, size) or text
     end
     return text
+end
+
+-- A deposit as the game's own sell frame shows it: rounded up to whole silver on a
+-- house that takes no copper (AuctionHouseSellFrameMixin:UpdateDeposit). Display only;
+-- the funds check and the ledger keep the client's own figure.
+function surface.shownDeposit(copper)
+    copper = tonumber(copper)
+    if copper == nil then return nil end
+    local grain = tonumber((ask("AHPostPriceGrain"))) or 1
+    if grain > 1 then copper = math.ceil(copper / grain) * grain end
+    return copper
 end
 
 -- THE OUTCOMES, per task. A press that ended — listed, refused, unknown — keeps
@@ -828,6 +904,9 @@ local shownHeld = nil
 -- not wired). So this file takes BOTH edges on its own frame, as UI/Shopping.lua takes
 -- its close edge, and both panes read the one latch.
 local visitOpen = false
+
+-- The latch, for a watch that outlives the paint that armed it (UI.SweepHold.watch).
+function surface.visitOpen() return visitOpen end
 
 -- The item ids the two lists are showing right now, so an item-info event for an
 -- item nobody here displays costs nothing. Refilled in place, never rebuilt.
@@ -1215,6 +1294,10 @@ function BBB:AuctioningConfirmClient()
         shown = { quantity = shownHeld.quantity, unitCopper = shownHeld.unitCopper }
     end
     local ok, reason = ask("AHPostConfirmPostItem", selected, shown)
+    if reason == "client_busy" then
+        surface.gateWait = { taskUid = selected }
+        surface.watchGate()
+    end
     BBB:AuctioningRefresh()
     if ok ~= true then return false, reason end
     return true, nil
@@ -1311,9 +1394,11 @@ function BBB:AuctioningDeposit(taskUid)
     quantity = math.floor(tonumber(quantity) or 0)
     if quantity < 1 then quantity = 1 end
     local stackTotal = tonumber(unit) and math.floor(tonumber(unit) * quantity) or nil
+    -- A random-suffix row's slot is found by its variant, as the commit stages it.
     local deposit, why = ask("AHPostDeposit", {
         durationIndex = index,
         item = row.itemId,
+        variant = row.variant,
         quantity = quantity,
         commodity = commodity,
         stackSize = quantity,
@@ -1324,7 +1409,7 @@ function BBB:AuctioningDeposit(taskUid)
     if type(deposit) ~= "number" then
         return nil, (type(why) == "string" and why) or nil
     end
-    return deposit
+    return surface.shownDeposit(deposit)
 end
 
 -- ── Pane 1's provider ───────────────────────────────────────────────────────
@@ -1831,7 +1916,8 @@ function queueProvider:bind(row, index)
         end
     end
     if cells.state ~= nil and type(cells.state.SetState) == "function" then
-        local badge = ROW_BADGE[rowBadgeKey(model, surface.postingOff)] or ROW_BADGE.deferred
+        local badge = ROW_BADGE[rowBadgeKey(model, surface.postingOff, surface.queueRunning)]
+            or ROW_BADGE.deferred
         -- The third entry names the kit status whose mark the word wears.
         cells.state:SetState(badge[1], badge[2], nil, badge[3])
     end
@@ -1952,6 +2038,14 @@ local function rowStateText(model, full)
         local skip = type(model.skip) == "table" and model.skip or nil
         if skip ~= nil then
             local low, min = surface.coins(skip.lowestCopper), surface.coins(skip.minCopper)
+            -- A min price the house's whole silver put over the max price: both figures,
+            -- whatever the listing.
+            local max = tonumber(skip.maxCopper) ~= nil and surface.coins(skip.maxCopper) or nil
+            if max ~= nil and min ~= nil then
+                return BBB.FormatLabel("AUC_SKIP_OVER_MAX",
+                    "this house posts whole silver · your min price %s · your max price %s",
+                    min, max)
+            end
             if low ~= nil and min ~= nil then
                 -- The lowest listing is a figure and names its age where the lane says
                 -- it (`skip.ageSeconds`).
@@ -2102,12 +2196,15 @@ local function refillQueue()
     if not ROWLESS_STATES[sectionState] then rows = queueRows() end
     surface.postingOff = sectionState == "adapter_disabled"
         and (ask("ActionFamilyReleaseOff", "post") == true and "paused" or true)
+    -- A run of searches is pricing the list: its waiting rows are queued for it.
+    surface.queueRunning = sectionState == "building" or sectionState == "throttled"
+        or sectionState == "waiting_coordinator"
     queueProvider.rows = rows
     local deposit, why = nil, nil
     if selected ~= nil and visitOpen then deposit, why = BBB:AuctioningDeposit(selected) end
     queueProvider.deposit, queueProvider.depositWhy = deposit, why
-    -- How the ages on these rows move: `fast` where one counts seconds, `slow` where
-    -- the finest counts minutes, nil where none is shown (armAgeTick).
+    -- When the soonest age on these rows next reads differently, in seconds, nil where
+    -- none is shown (armAgeTick).
     local ticking = nil
     for index, model in ipairs(rows) do
         local stackSize = tonumber(model.stackSize) or 0
@@ -2120,7 +2217,14 @@ local function refillQueue()
         if surface.postingOff and model.state == "deferred" and model.reason == "needs_price" then
             source, tick, short = label("AUC_SUB_POSTING_PAUSED", "posting paused"), nil, nil
         end
-        if tick == "fast" or (tick == "slow" and ticking == nil) then ticking = tick end
+        if tick ~= nil and (ticking == nil or tick < ticking) then ticking = tick end
+        -- The focused row's offer names its reading's age on the detail line (offerText),
+        -- which no cell of the row shows.
+        if model.taskUid == selected and model.fixedCopper == nil and model.state == "deferred"
+            and model.reason == "needs_price" and type(model.suggest) == "table" then
+            local step = select(2, ageWords(model.suggest.ageSeconds))
+            if step ~= nil and (ticking == nil or step < ticking) then ticking = step end
+        end
         -- A plan row says so where the figure's source is named, in every shape.
         local tag = planTag(model)
         local lead = source
@@ -2173,22 +2277,32 @@ local function refillQueue()
     return queueProvider
 end
 
--- THE AGES MOVE: a shown list naming a reading's age repaints itself once a second
--- while an age counts seconds, every thirty while the finest counts minutes. A REPAINT,
--- never an action. One pending tick; a paint over no visible mount arms none.
-local ageTickArmed = false
-
+-- THE AGES MOVE: a shown list naming a reading's age repaints itself when the soonest
+-- of its age words next reads differently (ageStep). A REPAINT, never an action. One
+-- pending tick, moved earlier when a paint needs one sooner (a later one is left to the
+-- repaint the earlier one makes); a paint over no visible mount arms none.
 armAgeTick = function()
     local want = queueProvider.ticking
-    if want == nil or ageTickArmed then return false end
+    if want == nil then return false end
     local after = BBB.ClientAfter
     if type(after) ~= "function" then return false end
-    ageTickArmed = true
-    if not after(want == "fast" and 1 or 30, function()
-        ageTickArmed = false
+    local now = frameNow()
+    local due = now ~= nil and now + want or nil
+    local armed = queueProvider.tickDue
+    -- A tick past its own instant that never fired is no tick at all.
+    if type(armed) == "number" and now ~= nil and now > armed + 5 then armed = nil end
+    if armed ~= nil and (due == nil or type(armed) ~= "number" or armed <= due) then
+        return false
+    end
+    local seq = (queueProvider.tickSeq or 0) + 1
+    queueProvider.tickSeq = seq
+    queueProvider.tickDue = due or true
+    if not after(want, function()
+        if queueProvider.tickSeq ~= seq then return end
+        queueProvider.tickDue = nil
         refreshNow()
     end) then
-        ageTickArmed = false
+        queueProvider.tickDue = nil
         return false
     end
     return true
@@ -3239,7 +3353,29 @@ local STOP_CODES = {
     -- be measured against: the row waits for that read ("reading your auctions") and is
     -- priced again when it lands, so the press is a stop, not an ending.
     owned_unread = true,
+    -- The game's message gate was shut: nothing was sent, and the press comes back when
+    -- it reopens (surface.gateHeld).
+    client_busy = true,
 }
+
+-- THE GAME'S MESSAGE GATE. A press refused while it was shut (`client_busy`) holds its
+-- row's press down until the gate reads open again; the reopen repaints and re-arms,
+-- and only the player's next press posts.
+function surface.gateHeld(row)
+    local wait = surface.gateWait
+    if wait == nil or type(row) ~= "table" or wait.taskUid ~= row.taskUid then return false end
+    if ask("AHPostGateOpen") ~= false then
+        surface.gateWait = nil
+        return false
+    end
+    return true
+end
+
+-- The press's own words for the codes this lane refuses with before any call.
+function surface.pressFailure(code)
+    if code == "client_busy" then return ask("AHPostRowText", code) end
+    return nil
+end
 
 -- The outcome sentences a settled post carries, in the lane's own words. A listing
 -- says what its deposit came to where the lane read one at the click (`record` is
@@ -3247,7 +3383,7 @@ local STOP_CODES = {
 -- exists, since the press stages, reads, posts and empties the sell slot in one click.
 local function postOutcomeSentence(outcome, record)
     local deposit = outcome == "confirmed" and type(record) == "table"
-        and tonumber(record.depositCopper) or nil
+        and surface.shownDeposit(record.depositCopper) or nil
     return function()
         local text = ask("AHPostOutcomeText", outcome) or ""
         local coins = deposit ~= nil and surface.coins(deposit) or nil
@@ -3359,7 +3495,7 @@ function surface.settleFor(view, press, key, plain)
 end
 
 -- THE PLAIN PRESS AT THE PRIMARY'S EDGE WAITS TOO: "Confirm the post" (the client's own
--- second press) and "Price all items" act on one click and can arrive under a
+-- second press), "Price all items" and "Pause scan" act on one click and can arrive under a
 -- double-click's second click. Neither is a confirm widget, so the dwell is held here:
 -- the paint stamps when such a press was first shown after a click on the bar
 -- (settleFor) and its click does nothing before UI.CONFIRM_SETTLE_SECONDS
@@ -3367,9 +3503,14 @@ end
 function surface.settleEdge(view, bar, primary)
     local open = primary == nil or call(primary, "Mechanism") == "player-executes"
     local edge = open and bar:Secondary() or nil
-    if edge ~= nil and edge ~= bar.clientConfirm and edge ~= bar.build then edge = nil end
+    if edge ~= nil and edge ~= bar.clientConfirm and edge ~= bar.build
+        and edge ~= bar.pause then
+        edge = nil
+    end
     local key = nil
-    if edge == bar.clientConfirm then
+    if edge == bar.pause then
+        key = "pause"
+    elseif edge == bar.clientConfirm then
         -- The post the client is holding: a press over another held post is new.
         local held = (shownHeld ~= nil and shownHeld.taskUid == selected) and shownHeld or nil
         key = table.concat({ "client", tostring(selected),
@@ -3427,7 +3568,7 @@ function surface.lastPostedText()
     else
         text = ask("AHPostOutcomeText", "confirmed") or ""
     end
-    local deposit = tonumber(rec.depositCopper)
+    local deposit = surface.shownDeposit(rec.depositCopper)
     local depositCoins = deposit ~= nil and surface.coins(deposit) or nil
     if depositCoins ~= nil then
         text = metaText(text, BBB.FormatLabel("AUC_OUTCOME_DEPOSIT", "deposit %s",
@@ -3573,7 +3714,19 @@ local function postOutcome(pressRef)
         if result == "failed" and STOP_CODES[code] then
             -- The two stops that post nothing and re-arm the same press over the same
             -- row: the bar keeps saying so until the player presses or picks again.
-            if code == "price_stale" then
+            if code == "client_busy" then
+                surface.gateWait = { taskUid = uid }
+                surface.notPosted = { taskUid = uid, kind = "busy" }
+                surface.watchGate()
+                -- A wait on the game, said in the info register over the widget's own
+                -- "Not done": nothing failed, and the press comes back on its own.
+                local held = barOf(press)
+                if held ~= nil then
+                    pcall(held.SetState, held, "pending", { becauseResolver = function()
+                        return surface.pressFailure("client_busy") or ""
+                    end })
+                end
+            elseif code == "price_stale" then
                 repriceFocused(uid)
                 surface.notPosted = { taskUid = uid, kind = "stale" }
             elseif code == "revalidation_diff" and typed ~= nil and typed.taskUid == uid then
@@ -3666,6 +3819,7 @@ local function mountPostConfirms(view)
         -- since `UI.GuidedText` owns the shipped instruction keys.
         guided = { instructionId = "GENERIC" },
         tryRefused = surface.TRY_REFUSED,
+        failureSentence = surface.pressFailure,
         outcome = postOutcome(function() return post end),
         -- The stale press's own click: the reading it stood over is re-read, and the
         -- press armed over the new one waits out the dwell (surface.noteHandOn).
@@ -3736,6 +3890,7 @@ local function mountPostConfirms(view)
         -- and `post` is guided on the legacy house.
         guided = { instructionId = "GENERIC" },
         tryRefused = surface.TRY_REFUSED,
+        failureSentence = surface.pressFailure,
         outcome = postOutcome(function() return accept end),
         -- A stale acceptance is re-read like the Post press, and a fresh reading
         -- retires the difference it drew (AHPost.lua `priceRow`): the checks run again.
@@ -3779,6 +3934,96 @@ local function mountPostConfirms(view)
         bar:SetPrimary(nil)
     end
     return post ~= nil
+end
+
+-- ── The market sweep's hold, on the three auction-house bars ────────────────
+--
+-- On the legacy house the automatic sweep holds every search of the visit, so Auctioning's
+-- queue, Shopping's search and the cancel scan wait on it. Each bar names the sweep, never
+-- the game, as the wait, and offers the player's own pause (Scanner.lua
+-- PauseScanForVisit): one click, this visit only, the automatic-scan preference left on.
+-- Shared through `UI.SweepHold`, resolved at the call by UI/Shopping.lua and
+-- UI/CancelScan.lua, which load on either side of this file.
+UI.SweepHold = {}
+
+-- "pausable" (the pause can take the sweep now), "pausing" (it lands at the page in
+-- hand), "held" (no press lifts it: a whole-market download finishes first) or nil.
+function UI.SweepHold.which()
+    local held, pausable, pausing = ask("AHSweepHold")
+    if held ~= true then return nil end
+    return pausing and "pausing" or (pausable and "pausable" or "held")
+end
+
+function UI.SweepHold.title()
+    return ask("AHSweepHoldText", "title") or STATE_TEXT.sweep_in_flight()
+end
+
+function UI.SweepHold.line()
+    local which = UI.SweepHold.which()
+    return (which ~= nil and ask("AHSweepHoldText", which)) or STATE_TEXT.sweep_in_flight()
+end
+
+-- `press`, offered while the pause can take the sweep and greyed while it lands; nil
+-- where no press lifts the hold.
+function UI.SweepHold.offer(press)
+    local which = UI.SweepHold.which()
+    if press == nil or (which ~= "pausable" and which ~= "pausing") then return nil end
+    if which == "pausing" then
+        call(press, "SetReason", "AH_TAB_PAUSE_PENDING",
+            "Pausing once the page in hand is read.")
+    else
+        call(press, "SetReason", nil)
+    end
+    return press
+end
+
+-- A plain press: pausing a scan moves nothing. `allowed()` is the host's dwell, read at
+-- the click, and `repaint` its own; the watch follows a pause to its page's edge.
+function UI.SweepHold.press(parent, allowed, repaint)
+    local press = UI.Button(parent, {
+        kind = "secondary", fit = true, minWidth = 120,
+        key = "AH_TAB_PAUSE", fallback = "Pause scan",
+        tooltipKey = "AH_TAB_PAUSE_TIP",
+        tooltipFallback = "Stops the market scan for this visit so your own searches can"
+            .. " run. Press Scan now to carry on.",
+        onClick = function()
+            if not allowed() then return end
+            if UI.SweepHold.which() == "pausable" then ask("PauseScanForVisit") end
+            repaint()
+        end,
+    })
+    call(press, "Refresh")
+    call(press, "Hide")
+    return press
+end
+
+-- Nothing a section hears fires when the sweep settles between pages or a pause lands at
+-- its page's edge, so while a bar shows the hold it is looked at again each second and
+-- repainted once the hold changed. `record` is the host's own ({ shown, timer }); a host
+-- clears `record.shown` when its bar stops saying the hold, and `open` (optional) says
+-- whether its visit still is. Only a repaint: it presses nothing.
+function UI.SweepHold.watch(record, repaint, open)
+    record.shown = UI.SweepHold.which()
+    if record.timer or record.shown == nil then return end
+    local after = BBB.ClientAfter
+    if type(after) ~= "function" then return end
+    record.timer = true
+    if not after(1, function()
+        record.timer = nil
+        if record.shown == nil then return end
+        if open ~= nil and not open() then
+            record.shown = nil
+            return
+        end
+        if UI.SweepHold.which() ~= record.shown then
+            record.shown = nil
+            repaint()
+            return
+        end
+        UI.SweepHold.watch(record, repaint, open)
+    end) then
+        record.timer = nil
+    end
 end
 
 -- The action bar and the two plain presses beside its primary. "Price all items"
@@ -3854,6 +4099,11 @@ local function buildBar(view, host)
     })
     call(bar.clientConfirm, "Refresh")
     call(bar.clientConfirm, "Hide")
+    bar.pause = UI.SweepHold.press(slots.secondary or bar, function()
+        if surface.edgeSettling(bar, bar.pause) then return false end
+        surface.noteHandOn(view, true)
+        return true
+    end, scheduleRefresh)
     mountPostConfirms(view)
     return bar
 end
@@ -4430,7 +4680,13 @@ local function paintQueueHead(pane, state, status, compact)
             local total = tonumber(status.toSearch) or tonumber(status.ceiling) or 0
             counts = function() return pricedText(done, total) end
         else
-            counts = function() return queueText(ready, blocked) end
+            local unpriced = 0
+            for _, model in ipairs(queueProvider.rows) do
+                if rowBadgeKey(model, surface.postingOff, surface.queueRunning) == "unpriced" then
+                    unpriced = unpriced + 1
+                end
+            end
+            counts = function() return queueText(ready, blocked, unpriced) end
         end
         -- The visit's search budget, re-read at paint time and only while a visit is
         -- open; the companion column shows it once it runs low. Its hover says what it
@@ -4824,6 +5080,20 @@ function surface.diffText(latched)
     return text
 end
 
+-- A task-list row whose bags hold part of what it has left: each press lists one stack
+-- the bags hold (AHPost.lua `steps.checkBags`), so the shortfall is said before the
+-- press rather than as a stop on it. Nil where the bags hold it all, or none of it.
+function surface.taskShortText(row)
+    if type(row) ~= "table" or row.source ~= "plan" or row.commodity == true
+        or type(row.diff) == "table" then
+        return nil
+    end
+    local have, left = tonumber(row.bagShare), tonumber(row.leftQty)
+    if have == nil or left == nil or have < 1 or have >= left then return nil end
+    return BBB.FormatLabel("AUC_TASK_SHORT_BAGS", "%d of the %d left are in your bags",
+        have, left)
+end
+
 -- What a price the player typed stands under by their rules, which it posts under all
 -- the same (AHPost.lua `estimateFor`): nil where it stands under neither.
 function surface.typedUnderText(row)
@@ -4997,13 +5267,15 @@ local function paintDetail(view, row, name, asOf)
         call(detail.deposit, "Hide")
         local sentence = refused
         if sentence == nil then
-            -- A row waiting only for its reading says where its estimate came from; a
+            -- A row waiting only for its reading says where its estimate came from (the
+            -- bar says what holds the reading); a
             -- row nothing prices says what the lowest listing would make it, which is
             -- on offer in the editor; every other row says its own sentence. A row a
             -- press was refused on while an earlier post lists keeps its figure's line:
             -- the bar says what it waits for.
             local waiting = row.state == "deferred" and not row.pricing
-                and (row.reason == "not_priced" or row.reason == "throttled")
+                and (row.reason == "not_priced" or row.reason == "throttled"
+                    or row.reason == "scan_running")
             local offer = row.state == "deferred" and row.reason == "needs_price"
                 and row.fixedCopper == nil and type(row.suggest) == "table"
                 and row.suggest or nil
@@ -5064,6 +5336,7 @@ local function paintDetail(view, row, name, asOf)
     add(surface.undercutLine(live) or source)
     if source ~= nil and live.cheaperCopper ~= nil then add(cheaperText(live.cheaperCopper)) end
     add(surface.typedUnderText(row))
+    add(surface.taskShortText(row))
     add(stackOf)
     if hours ~= nil and not view.editorShown then add(surface.listingHours(hours)) end
     local text = nil
@@ -5107,6 +5380,13 @@ local function sectionLine(bar, state, row)
         return true
     end
     if row ~= nil and row.reason == "awaiting_client_confirmation"
+        and not DISARMED_STATES[state] and surface.gateHeld(row) then
+        bar:SetState("pending", { becauseResolver = function()
+            return ask("AHPostRowText", "client_busy") or ""
+        end })
+        return true
+    end
+    if row ~= nil and row.reason == "awaiting_client_confirmation"
         and not DISARMED_STATES[state] then
         -- The client's own warning for the held post follows the lane's sentence, as
         -- warningLine says it: the lane took the client's dialog down.
@@ -5123,6 +5403,14 @@ local function sectionLine(bar, state, row)
     end
     if state == "armed_stale" then
         bar:SetState("stale", { becauseResolver = STATE_TEXT.armed_stale })
+        return true
+    end
+    if state == "sweep_in_flight" then
+        -- The addon's own sweep, under its own title, never the game's wait; the way
+        -- past it is the pause beside the line (paintPresses).
+        bar:SetState("pending", { titleResolver = UI.SweepHold.title,
+            becauseResolver = UI.SweepHold.line })
+        UI.SweepHold.watch(surface.sweepWatch, scheduleRefresh, surface.visitOpen)
         return true
     end
     if WAIT_STATES[state] then
@@ -5174,7 +5462,9 @@ local function sectionLine(bar, state, row)
     if primary == nil and row ~= nil and row.state == "skipped" and row.source == "local"
         and row.reason == BBB.AH_SKIP_REASON_BELOW_MIN and state ~= "budget_spent"
         and not DISARMED_STATES[state] then
-        bar:SetState("guided", { becauseResolver = STATE_TEXT.below_floor })
+        local overMax = type(row.skip) == "table" and tonumber(row.skip.maxCopper) ~= nil
+        bar:SetState("guided", { becauseResolver = overMax and STATE_TEXT.over_max
+            or STATE_TEXT.below_floor })
         return true
     end
     -- A focused task the search cannot address: the way past it on the bar, in the
@@ -5390,9 +5680,15 @@ local function paintPresses(bar, state, row, primary)
     -- No detour beside a stop: while a difference stands, the bar's presses are the
     -- stop's own.
     local stopped = row ~= nil and type(row.diff) == "table"
+    -- Over the market sweep the one press is the player's pause, offered while the sweep
+    -- can take it and greyed while it lands at the page in hand.
+    local pause = state == "sweep_in_flight" and not rulesOpen
+        and UI.SweepHold.offer(bar.pause) or nil
     if awaiting then
         secondary = bar.clientConfirm
         if buildable and not stopped then tertiary = bar.rebuild end
+    elseif pause ~= nil then
+        secondary = pause
     elseif buildable then
         if primary == nil then
             secondary = bar.build
@@ -5509,7 +5805,8 @@ local function paintBar(view, state)
     -- Arm the primary, on the mount the player is looking at, against the reading the
     -- bar is showing (never the arm: the belt bounds the figure's age).
     local armedPress, armedKey = nil, nil
-    if primary ~= nil and not inFlight(primary) and row ~= nil and not spent[row.taskUid] then
+    if primary ~= nil and not inFlight(primary) and row ~= nil and not spent[row.taskUid]
+        and not surface.gateHeld(row) then
         local live = type(row.live) == "table" and row.live or nil
         local readAt = noteReading(uid, row, name, asOf)
         local key = type(reading) == "table" and reading.key or nil
@@ -5554,6 +5851,8 @@ local function paintBar(view, state)
         bar:ClearDiff()
         scrubDiff(bar)
     end
+    -- The sweep's watch follows only a bar that says the hold (sectionLine re-arms it).
+    if state ~= "sweep_in_flight" then surface.sweepWatch.shown = nil end
     sectionLine(bar, state, row)
     surface.paintTryNote(view, primary)
     return true
@@ -5616,10 +5915,11 @@ local function paintView(view)
     -- THE FIGURES GO WITH THE WINDOW (rule 2). A list showing rows may be showing
     -- estimates read through the quote, so while it is shown ONE repaint is armed at
     -- the earliest price window's end, which re-reads every figure and draws what the
-    -- sources answer then; the hide stands it down (UI.ArmPriceRetraction).
+    -- sources answer then; the hide stands it down (UI.ArmPriceRetraction). The ages
+    -- move on this surface's own tick (armAgeTick).
     if type(UI.ArmPriceRetraction) == "function" then
         if #queueProvider.rows > 0 then
-            pcall(UI.ArmPriceRetraction, view.container, retractNow)
+            pcall(UI.ArmPriceRetraction, view.container, retractNow, true)
         elseif type(UI.StandDownPriceRetraction) == "function" then
             pcall(UI.StandDownPriceRetraction, view.container)
         end
@@ -5804,6 +6104,40 @@ local DATA_EVENTS = {
 local listener = nil
 local dataRegistered = false
 
+-- The wait a gate refusal holds (surface.gateHeld) ends on the client's READY event,
+-- heard only while the wait stands, or on a re-read each second where the client never
+-- fires it; the visit's end drops it. Both only repaint.
+function surface.watchGate()
+    if surface.gateWait == nil then return end
+    local frame = listener
+    if frame ~= nil and not surface.gateHeard then
+        surface.gateHeard = pcall(frame.RegisterEvent, frame,
+            "AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+    end
+    local after = BBB.ClientAfter
+    if surface.gateTimer or type(after) ~= "function" then return end
+    surface.gateTimer = true
+    if not after(1, function()
+        surface.gateTimer = nil
+        surface.gateWake()
+    end) then
+        surface.gateTimer = nil
+    end
+end
+
+function surface.gateWake()
+    if surface.gateWait ~= nil and visitOpen and ask("AHPostGateOpen") == false then
+        surface.watchGate()
+        return
+    end
+    surface.gateWait = nil
+    if surface.gateHeard and listener ~= nil then
+        pcall(listener.UnregisterEvent, listener, "AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+    end
+    surface.gateHeard = nil
+    scheduleRefresh()
+end
+
 syncDataEvents = function()
     local frame = listener
     if frame == nil then return false end
@@ -5845,6 +6179,8 @@ local function ensureListener()
             spent, warnings, lastSettle, shownHeld, editNote = {}, {}, nil, nil, nil
             surface.lastPosted, surface.notPosted, surface.typedMoved = nil, nil, nil
             surface.handOn = nil
+            surface.sweepWatch.shown = nil
+            surface.gateWake()
             -- The game's refusal of Post next was this visit's: the next one offers the
             -- try press again.
             if type(UI.ForgetMechanismRefusal) == "function" then
@@ -5860,6 +6196,9 @@ local function ensureListener()
                 if viewIsVisible(view) then shown = true else view.dirty = true end
             end
             if not shown then return end
+        elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+            surface.gateWake()
+            return
         elseif event == "GET_ITEM_INFO_RECEIVED" then
             local id = tonumber(first)
             if id == nil or not displayedItems[id] then return end

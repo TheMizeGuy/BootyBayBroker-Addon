@@ -83,10 +83,17 @@ end
 -- A continuous Forever row is attributed to one item's observation instant. At most one
 -- bounded updater per tooltip edits its row in place; a clear, hide or new item ends it.
 local activeItemAge = {}
+-- The updater a clear or hide last stood down, per tooltip: the client refills a hovered
+-- slot five times a second (clear, then fill), and a refill of the same item at the same
+-- stamp takes it back with its pending callback instead of building and arming another.
+local retiredItemAge = {}
 
 local function stopItemAge(tooltip)
     local state = activeItemAge[tooltip]
-    if state then state.active = false end
+    if state then
+        state.active = false
+        retiredItemAge[tooltip] = state
+    end
     activeItemAge[tooltip] = nil
 end
 
@@ -123,34 +130,55 @@ local function readableString(value)
     return value
 end
 
+-- File-local readers rather than a closure per call: the hooks run five times a second.
+local function fieldOf(object, key) return object[key] end
+
+-- A function-valued field of a client object, or nil, read inside a containment: another
+-- addon's frame can carry a raising __index.
+local function methodOf(object, key)
+    if object == nil then return nil end
+    local ok, value = pcall(fieldOf, object, key)
+    if ok and type(value) == "function" then return value end
+    return nil
+end
+
+local function linkItemId(link) return tonumber(link:match("item:(%d+)")) end
+
 local function itemIdFromLink(value)
     local link = readableString(value)
     if not link then return nil end
-    local ok, id = pcall(function()
-        return tonumber(link:match("item:(%d+)"))
-    end)
+    local ok, id = pcall(linkItemId, link)
     if not ok then return nil end
     return id
 end
 
 local function tooltipItemId(tooltip)
-    local okMethod, getItem = pcall(function()
-        return tooltip and tooltip.GetItem
-    end)
-    if not okMethod or type(getItem) ~= "function" then return nil end
+    local getItem = methodOf(tooltip, "GetItem")
+    if not getItem then return nil end
     local ok, _, link = pcall(getItem, tooltip)
     if not ok then return nil end
     return itemIdFromLink(link)
 end
 
 -- A continuous row's ticking age in BBB:PriceAgeText's shared wording, through one query
--- table refilled per call (this runs once a second while a tooltip is up).
+-- table refilled per call (this runs once a second while a tooltip is up). `still` is a
+-- row painted once: minutes at most, no seconds to freeze beside a ticking row.
 local ageQuery = { source = "continuous" }
 
-local function itemAgeText(stamp, fromScan)
+local function itemAgeText(stamp, fromScan, still)
     ageQuery.asOf = stamp
     ageQuery.fromScan = fromScan and true or false
-    return BBB:PriceAgeText(ageQuery)
+    return BBB:PriceAgeText(ageQuery, nil, still)
+end
+
+-- A still continuous age (minutes, then days and hours past a day) next reads
+-- differently at its next whole step, noted for the pinned window's refill.
+local function noteStillAgeChange(stamp)
+    local now = BBB:ServerNow()
+    if type(stamp) ~= "number" or type(now) ~= "number" or stamp > now then return end
+    local age = now - stamp
+    local step = age >= 86400 and 3600 or 60
+    noteWordsChange(stamp + step * (math.floor(age / step) + 1))
 end
 
 local function displayedItemId(tooltip)
@@ -162,24 +190,32 @@ end
 -- names a variant when its own id is `itemId` and it carries a nonzero suffix (field 7)
 -- or any bonus id (field 13's count), in the link format every client shares:
 -- item:id:enchant:gem1:gem2:gem3:gem4:suffix:unique:level:spec:modifiers:context:numBonusIDs
+-- Field `n` (1-based) of a colon-separated body, as a number or nil, by position: no
+-- table and no substring per field.
+local function bodyField(body, n)
+    local at = 1
+    for _ = 2, n do
+        local colon = body:find(":", at, true)
+        if not colon then return nil end
+        at = colon + 1
+    end
+    local stop = body:find(":", at, true)
+    return tonumber(body:sub(at, (stop or #body + 1) - 1))
+end
+
 local function linkNamesVariantOf(link, itemId)
     local body = link:match("item:([%-%d:]+)")
     if not body then return false end
-    local fields, index = {}, 0
-    for field in (body .. ":"):gmatch("([^:]*):") do
-        index = index + 1
-        fields[index] = field
-    end
-    if tonumber(fields[1]) ~= itemId then return false end
-    local suffix = tonumber(fields[7])
+    if bodyField(body, 1) ~= itemId then return false end
+    local suffix = bodyField(body, 7)
     if suffix and suffix ~= 0 then return true end
-    local bonusCount = tonumber(fields[13])
+    local bonusCount = bodyField(body, 13)
     return bonusCount ~= nil and bonusCount > 0
 end
 
 local function showsVariantOf(tooltip, itemId)
-    local okMethod, getItem = pcall(function() return tooltip and tooltip.GetItem end)
-    if not okMethod or type(getItem) ~= "function" then return false end
+    local getItem = methodOf(tooltip, "GetItem")
+    if not getItem then return false end
     local ok, _, link = pcall(getItem, tooltip)
     link = ok and readableString(link) or nil
     if not link then return false end
@@ -282,10 +318,8 @@ local function armRefWords(tooltip, itemId)
 end
 
 local function metadataFontString(tooltip)
-    local okMethods, getName, numLines = pcall(function()
-        return tooltip and tooltip.GetName, tooltip and tooltip.NumLines
-    end)
-    if not okMethods or type(getName) ~= "function" or type(numLines) ~= "function" then return nil end
+    local getName, numLines = methodOf(tooltip, "GetName"), methodOf(tooltip, "NumLines")
+    if not getName or not numLines then return nil end
     local okName, name = pcall(getName, tooltip)
     local okLines, lines = pcall(numLines, tooltip)
     name = okName and readableString(name) or nil
@@ -295,8 +329,7 @@ local function metadataFontString(tooltip)
     end
     local okLine, line = pcall(rawget, _G, name .. "TextLeft" .. lines)
     if not okLine or type(line) ~= "table" then return nil end
-    local okSet, setText = pcall(function() return line.SetText end)
-    if not okSet or type(setText) ~= "function" then return nil end
+    if not methodOf(line, "SetText") then return nil end
     return line
 end
 
@@ -307,10 +340,15 @@ local function armItemAge(state)
     local after = BBB.ClientAfter
     if type(after) ~= "function" then return end
     state.armed = true
-    local ok, armed = pcall(after, 1, function()
-        state.armed = false
-        refreshItemAge(state)
-    end)
+    local wake = state.wake
+    if not wake then
+        wake = function()
+            state.armed = false
+            refreshItemAge(state)
+        end
+        state.wake = wake
+    end
+    local ok, armed = pcall(after, 1, wake)
     if not ok or not armed then state.armed = false end
 end
 
@@ -342,14 +380,21 @@ local function addContinuousItemMetadataLine(tooltip, itemId, stamp, fromScan)
     if not tickable then return nil end
     local line = metadataFontString(tooltip)
     if not line then return nil end
-    local state = {
-        active = true,
-        tooltip = tooltip,
-        itemId = itemId,
-        stamp = stamp,
-        fromScan = fromScan and true or false,
-        line = line,
-    }
+    fromScan = fromScan and true or false
+    local state = retiredItemAge[tooltip]
+    retiredItemAge[tooltip] = nil
+    if state and state.itemId == itemId and state.stamp == stamp and state.fromScan == fromScan then
+        state.active, state.line = true, line
+    else
+        state = {
+            active = true,
+            tooltip = tooltip,
+            itemId = itemId,
+            stamp = stamp,
+            fromScan = fromScan,
+            line = line,
+        }
+    end
     activeItemAge[tooltip] = state
     return state
 end
@@ -399,7 +444,8 @@ local function addMarketAgeLine(tooltip, observedAt, downloadTime, itemObservedA
     deliveredContinuous)
     local age
     if deliveredContinuous then
-        age = itemAgeText(itemObservedAt, false)
+        age = itemAgeText(itemObservedAt, false, true)
+        noteStillAgeChange(itemObservedAt)
     else
         local now = BBB:ServerNow()
         if type(now) ~= "number" then return end
@@ -564,17 +610,6 @@ end
 -- figure times the count stays an exact integer.
 local MAX_SLOT_INDEX = 400
 local MAX_TOOLTIP_STACK = 10000
-
-local function fieldOf(object, key) return object[key] end
-
--- A function-valued field of a client object, or nil, read inside a containment: another
--- addon's frame can carry a raising __index.
-local function methodOf(object, key)
-    if object == nil then return nil end
-    local ok, value = pcall(fieldOf, object, key)
-    if ok and type(value) == "function" then return value end
-    return nil
-end
 
 -- `fn(object)`'s first answer, or nil when there is no function or it raised.
 local function answerOf(fn, object)
@@ -754,6 +789,50 @@ local function addStackLine(tooltip, unit, count)
         BBB.FormatLabel("TOOLTIP_STACK_TOTAL", "stack of %d", count), text)
 end
 
+-- A delivered column by NAME, the last occurrence winning, as the bucket's map does.
+local function columnOf(fields, wanted)
+    local column
+    for i, name in ipairs(fields) do
+        if name == wanted then column = i end
+    end
+    return column
+end
+
+-- WoW Forever's last-seen line. An item the house's newest complete sweep did not list
+-- (valueFlags bit 32) may carry the buyout the last scan that listed it saw
+-- (`lastSeenBuyout`); it is drawn muted under the promoted market value with the row's own
+-- age, and nothing else reads it. Fail closed: a row carrying the column without the
+-- verdict, without a confidence above zero, or with a figure under one copper draws
+-- nothing extra, and an age that cannot be stated drops the line.
+local LAST_SEEN_AGE = { units = 2 }
+
+local function notListedNow(fields, row)
+    local column = columnOf(fields, "valueFlags")
+    local flags = column and row[column]
+    return type(flags) == "number" and flags >= 0 and flags < 2 ^ 31
+        and flags == math.floor(flags) and math.floor(flags / 32) % 2 == 1
+end
+
+local function addLastSeenLine(tooltip, fields, row, itemObservedAt)
+    if type(fields) ~= "table" or type(row) ~= "table" then return end
+    local column = columnOf(fields, "lastSeenBuyout")
+    local seen = column and tonumber(row[column])
+    if not seen or seen ~= seen or seen < 1 or not notListedNow(fields, row) then return end
+    local confidenceColumn = columnOf(fields, "confidence")
+    local confidence = confidenceColumn and row[confidenceColumn]
+    if not (type(confidence) == "number" and confidence > 0) then return end
+    local now = BBB:ServerNow()
+    if type(itemObservedAt) ~= "number" or type(now) ~= "number" or itemObservedAt > now then
+        return
+    end
+    local age = BBB.AgeAgoText(now - itemObservedAt, LAST_SEEN_AGE)
+    local money = BBB:FormatMoneyIcons(seen)
+    if type(age) ~= "string" or not money then return end
+    noteStillAgeChange(itemObservedAt)
+    addAgeRow(tooltip, BBB.FormatLabel("TOOLTIP_LAST_SEEN", "last seen %s", money) .. " · "
+        .. age .. " · " .. label("TOOLTIP_NOT_IN_NEWEST_SCAN", "not in the newest scan"))
+end
+
 local function addPriceLine(tooltip, itemId, slotOf)
     if not itemId then return end
     -- A modern tooltip can be refilled with another item with no clear dispatch: stop any
@@ -784,14 +863,14 @@ local function addPriceLine(tooltip, itemId, slotOf)
     -- MARKET VALUE IS DELIVERED-ONLY (one sweep cannot honestly produce an aggregate), read
     -- off the delivered row by name with the last occurrence winning, as the bucket's column
     -- map does. The min buyout arrives already arbitrated and validated by Bridge.
-    local marketCol
-    if row and fields then
-        for i, name in ipairs(fields) do
-            if name == "marketValue" then marketCol = i end
-        end
-    end
-    local minBuyout = buyout and BBB:FormatMoneyIcons(buyout)
+    local marketCol = row and fields and columnOf(fields, "marketValue")
+    -- Each cell through the shared validator; then a zero is no more a price than an absent
+    -- cell, on either figure (Bridge's marketCopper and ItemPriceQuote hold the same rule,
+    -- so the bag line agrees).
+    local minBuyout = type(buyout) == "number" and buyout >= 1 and BBB:FormatMoneyIcons(buyout)
     local marketValue = marketCol and BBB:FormatMoneyIcons(row[marketCol])
+    local marketCell = marketValue and tonumber(row[marketCol])
+    if marketValue and not (marketCell and marketCell >= 1) then marketValue = nil end
     if not (minBuyout or marketValue) then return end
     -- A variant is priced at its base item, and the labels say so.
     local variant = showsVariantOf(tooltip, itemId)
@@ -836,6 +915,9 @@ local function addPriceLine(tooltip, itemId, slotOf)
             local _, marketCopper = BBB:FormatMoney(row[marketCol])
             addStackLine(tooltip, marketCopper, stack)
         end
+        -- Only here: a buyout that leads (the player's or a guildmate's newer scan) is
+        -- itself the listing the line would deny.
+        addLastSeenLine(tooltip, fields, row, itemObservedAt)
     end
     -- A row really drew, so this player has a window to be told about the end of.
     windowSeen = true

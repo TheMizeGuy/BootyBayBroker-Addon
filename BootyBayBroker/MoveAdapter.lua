@@ -223,6 +223,72 @@ end
 
 -- ── Reading the source and the destination ──────────────────────────────────
 
+-- One public entry's slot reads, shared across its whole call tree: a run's settle, the
+-- next stack's prepare and the click's re-check walk the same containers several times
+-- over, and inside one synchronous handler nothing moves a slot but this file's own
+-- write, which drops the shared reads first (`commit`). Closed when the entry that
+-- opened it returns or raises, so a read in a later frame is always the client's.
+-- Records and endpoint stocks read inside a scope are shared: callers never write them.
+local readScope = nil
+
+local function readSlot(api, bag, slot, into)
+    local scope = readScope
+    if scope == nil then return BBB.Containers.readSlot(api, bag, slot, into) end
+    local byBag = scope[bag]
+    if byBag == nil then
+        byBag = {}
+        scope[bag] = byBag
+    end
+    local held = byBag[slot]
+    if held == nil then
+        held = BBB.Containers.readSlot(api, bag, slot) or false
+        byBag[slot] = held
+    end
+    return held or nil
+end
+
+-- The entry that opened the scope, read by the protected call that runs it: PUC 5.1's
+-- xpcall hands no arguments on, and every entry here takes `(self, one)`.
+local scopeEntry = {}
+
+local function runScopeEntry()
+    return scopeEntry.fn(scopeEntry.self, scopeEntry.arg)
+end
+
+-- A fault keeps the frames it was raised in: the re-raise below starts the stack the
+-- client's error handler reads again, so the inner frames ride in the message.
+local function keepTrace(fault)
+    if type(fault) ~= "string" then return fault end
+    local stack = rawget(_G, "debugstack")
+    if callable(stack) then
+        local ok, text = pcall(stack, 2)
+        if ok and type(text) == "string" and text ~= "" then return fault .. "\n" .. text end
+        return fault
+    end
+    local dbg = rawget(_G, "debug")
+    if type(dbg) == "table" and callable(dbg.traceback) then
+        local ok, text = pcall(dbg.traceback, fault, 2)
+        if ok and type(text) == "string" then return text end
+    end
+    return fault
+end
+
+local function closeReadScope(ok, ...)
+    readScope = nil
+    scopeEntry.fn, scopeEntry.self, scopeEntry.arg = nil, nil, nil
+    if not ok then error((...), 0) end
+    return ...
+end
+
+-- Run `fn(self, arg)` with the reads shared; inside an open scope it simply runs, so
+-- only the entry that opened it pays for the protected call.
+local function inReadScope(fn, self, arg)
+    if readScope ~= nil then return fn(self, arg) end
+    readScope = {}
+    scopeEntry.fn, scopeEntry.self, scopeEntry.arg = fn, self, arg
+    return closeReadScope(xpcall(runScopeEntry, keepTrace))
+end
+
 -- The best source slot for `key`: the largest matching stack that satisfies the move on
 -- its own (one confirmation is one call on one slot, never split across two). A plan
 -- task's route asks for its next stack through `routeStack` instead.
@@ -231,7 +297,7 @@ local function anchorSlot(api, containers, key, qty, reserved)
     for _, bag in ipairs(containers) do
         local slots = BBB.Containers.slotCountOf(api, bag, BBB.MOVE_MAX_SLOTS_SCANNED)
         for slot = 1, slots do
-            local record = BBB.Containers.readSlot(api, bag, slot)
+            local record = readSlot(api, bag, slot)
             if record and record.key == key then
                 if seen == nil or record.count > seen.count then seen = record end
                 if record.count - reserved >= qty
@@ -347,7 +413,7 @@ local function destinationSlot(api, containers, key, qty, exclude, requireFree)
         for slot = 1, slots do
             local skip = exclude and exclude.bag == bag and exclude.slot == slot
             if not skip then
-                local record = BBB.Containers.readSlot(api, bag, slot, scratch)
+                local record = readSlot(api, bag, slot, scratch)
                 if record == nil then
                     if takes == nil then takes = bagTakes(bag, key) end
                     if takes then return { bag = bag, slot = slot, free = true } end
@@ -372,7 +438,7 @@ local function endpointCount(api, containers, key)
     for _, bag in ipairs(containers) do
         local slots = BBB.Containers.slotCountOf(api, bag, BBB.MOVE_MAX_SLOTS_SCANNED)
         for slot = 1, slots do
-            local record = BBB.Containers.readSlot(api, bag, slot, scratch)
+            local record = readSlot(api, bag, slot, scratch)
             if record and record.key == key then total = total + record.count end
         end
     end
@@ -383,7 +449,7 @@ end
 --- stack count; per base item id the keys that carry it and their sum; and how many
 --- slots stand empty. Nil plus the endpoint's refusal where the place cannot be read.
 --- Warehouse.lua's rules read the same walk the move is checked against.
-function BBB:MoveEndpointStock(name)
+local function endpointStock(self, name)
     local containers, reason = self:MoveEndpoint(name)
     if containers == nil then return nil, reason end
     local api = BBB.Containers.readApi()
@@ -391,7 +457,7 @@ function BBB:MoveEndpointStock(name)
     local byKey, byId, free, scratch = {}, {}, 0, {}
     for _, bag in ipairs(containers) do
         for slot = 1, BBB.Containers.slotCountOf(api, bag, BBB.MOVE_MAX_SLOTS_SCANNED) do
-            local record = BBB.Containers.readSlot(api, bag, slot, scratch)
+            local record = readSlot(api, bag, slot, scratch)
             if record == nil then
                 free = free + 1
             elseif record.key ~= nil then
@@ -422,6 +488,18 @@ function BBB:MoveEndpointStock(name)
     end
     for _, base in pairs(byId) do table.sort(base.keys) end
     return { byKey = byKey, byId = byId, free = free }
+end
+
+function BBB:MoveEndpointStock(name)
+    local scope = readScope
+    local kept = scope ~= nil and scope.stock ~= nil and scope.stock[name] or nil
+    if kept ~= nil then return kept[1], kept[2] end
+    local stock, reason = endpointStock(self, name)
+    if scope ~= nil and readScope == scope then
+        scope.stock = scope.stock or {}
+        scope.stock[name] = { stock, reason }
+    end
+    return stock, reason
 end
 
 -- ── The plan side ───────────────────────────────────────────────────────────
@@ -535,7 +613,7 @@ end
 local function landedBeforeNext(uid, revision, api, from, to, key)
     local landed, pending = progressEntry(uid, revision)
     if pending == nil then return landed end
-    local slot = BBB.Containers.readSlot(api, pending.bag, pending.slot)
+    local slot = readSlot(api, pending.bag, pending.slot)
     local unmoved = endpointCount(api, from, key) == pending.source
         and endpointCount(api, to, key) == pending.destination
         and not (slot ~= nil and slot.locked)
@@ -766,7 +844,7 @@ local function locksCleared()
     if api == nil then return true end
     local scratch = {}
     for _, cell in ipairs(settle.slots) do
-        local record = BBB.Containers.readSlot(api, cell.bag, cell.slot, scratch)
+        local record = readSlot(api, cell.bag, cell.slot, scratch)
         if record and record.locked then return false end
     end
     return true
@@ -996,7 +1074,7 @@ local function revalidate(self, request, previous)
     -- as "not there" or, worse, silently substitute a neighbouring stack.
     local source
     if previous and previous.source then
-        local live = BBB.Containers.readSlot(api, previous.source.bag, previous.source.slot)
+        local live = readSlot(api, previous.source.bag, previous.source.slot)
         if live == nil or live.key ~= action.itemKey then
             return refuse("variant_mismatch", diffFor("variant_mismatch", {
                 field("item", previous.source.key, live and live.key or nil, "item"),
@@ -1157,7 +1235,7 @@ end
 -- diff. A local record carries `origin = "local"`, its `localKey` and the rule's `want`,
 -- and no plan sequence or task; a plan record's `qty` is this stack's, and
 -- `requestedQty` and `remaining` are its task's route.
-function BBB:MovePrepare(request)
+local function prepareMove(self, request)
     local localKey = type(request) == "table" and request.localKey or nil
     local uid = type(request) == "table" and request.taskUid or request
     if type(localKey) ~= "string" and type(uid) ~= "string" then
@@ -1246,6 +1324,10 @@ function BBB:MovePrepare(request)
     }
 end
 
+function BBB:MovePrepare(request)
+    return inReadScope(prepareMove, self, request)
+end
+
 -- ── commit: the one place a container write is reachable ────────────────────
 
 local function commitRefusal(self, prepared, reason, diff)
@@ -1290,7 +1372,7 @@ local function commit(self, prepared)
     -- The destination the player was shown, re-checked rather than re-chosen: a
     -- slot that filled between the arm and the click is a difference to show, not
     -- a neighbouring slot to substitute.
-    local live = BBB.Containers.readSlot(resolved.api, prepared.destination.bag,
+    local live = readSlot(resolved.api, prepared.destination.bag,
         prepared.destination.slot)
     if prepared.destination.free and live ~= nil then
         return commitRefusal(self, prepared, "destination_full",
@@ -1389,7 +1471,8 @@ local function commit(self, prepared)
     end
 
     -- The call chain: whole stack is a pickup, a partial is a split, and both end
-    -- in the drop. Two calls, one confirmation, one stack.
+    -- in the drop. Two calls, one confirmation, one stack. Every read after them is live.
+    readScope = nil
     if resolved.split then
         guarded(split, resolved.source.bag, resolved.source.slot, resolved.qty)
     else
@@ -1477,7 +1560,7 @@ end
 -- reaches it. Re-runs all six inputs first and stops on any difference with zero
 -- container calls. Answers `{ ok, taskUid, moved, call, refusal, guided }`.
 function BBB:MoveCommit(prepared)
-    return commit(self, prepared)
+    return inReadScope(commit, self, prepared)
 end
 
 -- ── The click that reaches it ───────────────────────────────────────────────
@@ -1543,7 +1626,7 @@ local function registerRun(on)
             return false
         end
         frame:SetScript("OnEvent", function(_frame, event)
-            observeRun(BBB, event)
+            inReadScope(observeRun, BBB, event)
         end)
         runFrame = frame
     end
@@ -1785,7 +1868,7 @@ end
 -- readings `prepare` took: a move publishes no success event. `unknown` while the client
 -- settles is not failure. The only state touched is the settle wait's read-time expiry.
 -- Answers a `BBB.MOVE_OUTCOMES` member and `{ moved, sourceDelta, destinationDelta }`.
-function BBB:MoveObserve(prepared)
+local function observeMove(self, prepared)
     if type(prepared) ~= "table" then return "unknown" end
     local api = BBB.Containers.readApi()
     if api == nil then return "unknown" end
@@ -1815,11 +1898,15 @@ function BBB:MoveObserve(prepared)
     return "unknown", detail
 end
 
+function BBB:MoveObserve(prepared)
+    return inReadScope(observeMove, self, prepared)
+end
+
 -- Close the outstanding move and record what the client did. Called by the
 -- surface AFTER the settle, never by a timer: the receipt is a statement about a
 -- move the player made, and nothing here begins the next one. Answers the outcome
 -- word it recorded.
-function BBB:MoveSettleOutcome(prepared)
+local function settleMove(self, prepared)
     if type(prepared) ~= "table" then return "unknown" end
     local outcome, detail = self:MoveObserve(prepared)
     -- Still in flight: the window has not closed, so there is nothing to record
@@ -1870,6 +1957,10 @@ function BBB:MoveSettleOutcome(prepared)
     settle = nil
     disarmSettle()
     return outcome, detail
+end
+
+function BBB:MoveSettleOutcome(prepared)
+    return inReadScope(settleMove, self, prepared)
 end
 
 --- What a plan move task has moved and what it asks for: `{ qty, requestedQty }`, or

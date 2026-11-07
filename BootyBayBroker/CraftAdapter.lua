@@ -1566,12 +1566,24 @@ local function rememberPlanCast(guid)
     if #planCasts > PLAN_CASTS_KEPT then table.remove(planCasts, 1) end
 end
 
+-- A window past its deadline that no read has closed yet. It closes before it hears
+-- anything more: a cast after the deadline may be the player's own, from the
+-- profession window, and the read-time close would not have counted it.
+local function windowLapsed()
+    local now = frameClock()
+    return now ~= nil and pending.deadline ~= nil and now >= pending.deadline
+end
+
 -- The observation frame's handler. It RECORDS and settles; it never acts, and it
 -- never issues the next call — that is the property "nothing chains" is made of.
 local function onObserveEvent(_, event, a1, a2, a3)
     if event == "BAG_UPDATE" or event == "BAG_UPDATE_DELAYED" then
         invalidateSnapshot()
         if pending == nil then return end
+        if windowLapsed() then
+            BBB:CraftSettle()
+            return
+        end
         pending.sawBags = true
         -- The settle the completed batch was waiting for: `DoTradeSkill` reports the cast
         -- inside the call and the bags change in a later packet. BAG_UPDATE_DELAYED, not
@@ -1588,6 +1600,10 @@ local function onObserveEvent(_, event, a1, a2, a3)
         return
     end
     if pending == nil then return end
+    if windowLapsed() then
+        BBB:CraftSettle()
+        return
+    end
     if event == "UNIT_SPELLCAST_START" then
         -- Only a start of the recipe's own spell names our cast; each cast of a batch
         -- starts under its own GUID, so the latest is the one running.
@@ -2004,14 +2020,15 @@ end
 --- Whether a player cast of `spellId` (GUID `castGUID`) belongs to a batch the PLAN
 --- lane pressed: its window is open for that spell, or it counted that very cast a
 --- moment ago. Reads only. CraftQueue.lua's cast watch asks it so a task's craft never
---- also counts down the player's own queued row for the same recipe.
+--- also counts down the player's own queued row for the same recipe. A window past its
+--- deadline claims no new cast, whether or not a read has closed it yet.
 function BBB:CraftCastIsPlanLane(spellId, castGUID)
     if castGUID ~= nil and not secret(castGUID) then
         for index = 1, #planCasts do
             if planCasts[index] == castGUID then return true end
         end
     end
-    if pending == nil or pending.lane ~= "plan" then return false end
+    if pending == nil or pending.lane ~= "plan" or windowLapsed() then return false end
     local id = readableNumber(spellId)
     return pending.spellId == nil or id == nil or id == pending.spellId
 end
@@ -2382,7 +2399,9 @@ end
 
 --- Arm the local affordance for the Materials row the pane paints, and render the
 --- refusal's sentence where it cannot run. The context carries no `taskUid`, keeping the
---- catalog's one-armed-button-per-task register out of a lane with no tasks.
+--- catalog's one-armed-button-per-task register out of a lane with no tasks. A refused
+--- arm answers `false, reason, diff`, the check's own word and diff, so the surface can
+--- tell when the check may pass again.
 function BBB:CraftArmLocalConfirm(request, lane)
     local record = localRecord(lane)
     if record.button == nil then return false end
@@ -2393,6 +2412,20 @@ function BBB:CraftArmLocalConfirm(request, lane)
     -- The batch this press makes, where the lane's host carries a batch line (the
     -- queue's does; the Recipes tab states its batch in its own stepper line).
     setBatchText(record, ok and resolved and batchLine(resolved.casts) or nil)
+    -- A check that already fails is said on the reason line and never armed on the
+    -- addon's own press: a click could only stop, under a "something changed" that
+    -- nothing did. The surface stands the press down with that sentence; its next paint
+    -- arms it once the check passes. The guided row is armed regardless: it has no
+    -- click, and it is what follows the player's own craft.
+    local guided = false
+    if callable(record.button.Mechanism) then
+        local okMechanism, mechanism = pcall(record.button.Mechanism, record.button)
+        guided = okMechanism and mechanism == "player-executes"
+    end
+    if not ok and not guided then
+        if callable(record.button.Disarm) then pcall(record.button.Disarm, record.button) end
+        return false, reason, diff
+    end
     if not callable(record.button.SetContext) then return false end
     local armed = pcall(record.button.SetContext, record.button, {
         request = asLocal(request),
@@ -2498,6 +2531,10 @@ function BBB:CraftSlashCommand(arg)
         -- player, so the sentence says the game refused a craft call and shows no token.
         local standing = self:CraftClearLatch()
         if standing then
+            -- The press the refusal withheld comes back as the player's Enable: the
+            -- reset is the player's decision to spend another call.
+            if callable(UI.ForgetMechanismRefusal) then pcall(UI.ForgetMechanismRefusal, FAMILY) end
+            if callable(UI.RepaintOpenSection) then pcall(UI.RepaintOpenSection) end
             self:Print(label("CRAFT_LATCH_CLEARED",
                 "Crafting is allowed again; the game had refused a craft call"
                 .. " this session."))

@@ -1019,10 +1019,10 @@ local function buildDetail(view, root)
     -- State (d)'s one press, a plain button and NOT a ConfirmButton: nothing economic
     -- happens, and a confirmation shape would read as a purchase affordance in the one
     -- state that has none. On its own row: the bar caps a secondary at 200, and this
-    -- sentence must be readable.
+    -- sentence must be readable. Stacked UNDER the bar (below), after the Not confirmed
+    -- sentence it answers.
     local tryRow = lineRow(detail, LAYOUT.PRESS_HEIGHT)
     detail.tryRow = tryRow
-    detail:Add(tryRow, { measure = true })
     tryRow.tryAgain = UI.Button(tryRow, {
         kind = "secondary", width = 260, height = LAYOUT.PRESS_HEIGHT,
         -- AHBuy.lua's own key, resolved a second time rather than re-minted.
@@ -1038,8 +1038,9 @@ local function buildDetail(view, root)
         color = "text.mid" })
     detail:Add(detail.quoteLine, { measure = true })
 
-    -- What pushes the bar to the pane's foot in the wide layout. Hidden in the compact
-    -- one, where the pane is exactly as tall as what it shows.
+    -- What holds the bar at the wide pane's foot while it holds a press
+    -- (own.barHoldsPress), so the room the item's rows leave stands between them and the
+    -- bar. The compact pane gives that room as the gap before the bar (own.barGap).
     detail.spacer = UI.Frame(detail, {})
     detail:Add(detail.spacer, { fill = true, min = 0 })
 
@@ -1063,7 +1064,10 @@ local function buildDetail(view, root)
             own.refitDock()
         end,
     })
-    detail:Add(detail.bar, { measure = true })
+    -- Read again on every reflow: the gap before the bar is the layout's to say.
+    detail._barSpec = { measure = true }
+    detail:Add(detail.bar, detail._barSpec)
+    detail:Add(tryRow, { measure = true })
     local bar = detail.bar
     local secondarySlot = bar and bar.slots and bar.slots.secondary or detail
     local tertiarySlot = bar and bar.slots and bar.slots.tertiary or detail
@@ -2094,15 +2098,34 @@ local function fillBand(detail)
     return true
 end
 
--- The detail pane's content height with its fill stood down: what it SHOWS.
+-- The gap the detail stack keeps before the bar: its own (nil), or the room the compact
+-- pane leaves under the item's rows, which holds the bar at the pane's foot.
+function own.barGap(detail, gap)
+    local spec = detail._barSpec
+    if type(spec) == "table" then spec.gap = gap end
+end
+
+-- The detail pane's content height with its fill and the bar's room stood down: what
+-- it SHOWS.
 local function measureDetail(detail)
     setShown(detail.spacer, false)
+    own.barGap(detail, nil)
     return detail:Reflow() or 0
 end
 
--- "Nothing selected" stands in the MIDDLE of the wide detail pane it speaks for (the
--- kit's "center" placement), as a list's empty view stands; the compact pane keeps the
--- short block at its top. `height` nil is the short block.
+-- Whether the bar holds a press: what the pane's foot is kept for, so the press stays
+-- put as the rows above it come and go. A bar holding none (an unconfirmed attempt's
+-- receipt and warning) is one more row of the item it describes.
+function own.barHoldsPress(bar)
+    if type(call(bar, "Primary")) == "table" or type(call(bar, "Secondary")) == "table" then
+        return true
+    end
+    local tertiaries = call(bar, "Tertiaries")
+    return type(tertiaries) == "table" and #tertiaries > 0
+end
+
+-- "Nothing selected" is a short block at the pane's top, level with the list's header,
+-- in both shapes; a `height` centres the block in that much room.
 function own.fitIdle(detail, height)
     local spec = detail._stateSpec
     if type(spec) ~= "table" then return end
@@ -2431,6 +2454,17 @@ layoutView = function(view)
         if fits < #provider.rows then
             listHeight = listHeightFor(math.max(1, fits), pitch)
         end
+        -- A short list's card ends at its rows. Not while the picker takes the list's
+        -- room (header._pickRoom).
+        local cardNeed = #provider.rows > 0 and not own.pickerOpen
+            and tonumber(call(view.list, "NeedHeight")) or nil
+        local fitted = false
+        if cardNeed ~= nil and cardNeed > 0
+            and math.ceil(cardNeed) < listHeight then
+            if view.header ~= nil then view.header._pickRoom = listHeight end
+            listHeight = math.max(listHeightFor(1, pitch), math.ceil(cardNeed))
+            fitted = true
+        end
         local listTop = top + headerSpace
         -- A list that shrank under the selection scrolls it back into view on this
         -- repaint (mirrorSelection), however the selection was made.
@@ -2438,20 +2472,36 @@ layoutView = function(view)
             view.scrolledTo = nil
         end
         view._listHeight = listHeight
+        if not fitted and view.header ~= nil then view.header._pickRoom = listHeight end
         placeList(view.list, root, 0, -listTop, width, listHeight)
         setShown(strip, stripHeight > 0)
         if stripHeight > 0 then
             place(strip, root, 0, -(listTop + listHeight + small), width, stripHeight)
         end
-        pinBox(detail, root, 0, listTop + listHeight + small + stripSpace, 0, 0)
+        -- THE SELECTED ITEM'S ROWS FOLLOW THE CARD as one block, and a bar holding a
+        -- press keeps the pane's foot, where its presses stay put as the list grows and
+        -- shrinks: the room a short list leaves stands between the block and the bar.
+        -- That room is the gap before the bar, not the spacer's fill: the block's top
+        -- moves with the list, and the stack hears its new height only on the client's
+        -- next layout, so a fill would be measured against the old one.
+        local detailTop = listTop + listHeight + small + stripSpace
+        pinBox(detail, root, 0, detailTop, 0, 0)
+        setShown(detail.spacer, false)
+        local room = height - detailTop - need
+        if room > 0 and not shownFlag(detail.state) and own.barHoldsPress(detail.bar) then
+            own.barGap(detail, small + room)
+        end
+        detail:Reflow()
     else
         pinBox(detail, root, detailLeft, top, 0, 0)
         if shownFlag(detail.state) then
             -- An idle pane is its state view alone: nothing beside it to measure or
-            -- squeeze, and no bar under it for the spacer to push to the foot. It takes
-            -- the whole pane, centred (own.fitIdle).
-            own.fitIdle(detail, height - top)
+            -- squeeze, and no bar under it for the spacer to push to the foot. It stands
+            -- at the pane's top, level with the list's header, not adrift in the
+            -- middle of the column.
+            own.fitIdle(detail, nil)
             setShown(detail.spacer, false)
+            own.barGap(detail, nil)
         else
             -- Less the gap the stack keeps before the spacer that pushes the bar to the
             -- foot: a pane that measured exactly full ran the bar that gap past its foot.
@@ -2473,23 +2523,33 @@ layoutView = function(view)
                 rung = rung + 1
                 need = measureDetail(detail)
             end
-            setShown(detail.spacer, true)
+            setShown(detail.spacer, own.barHoldsPress(detail.bar))
         end
         detail:Reflow()
-        -- The run strip level with the action bar: both press rows share one baseline at
-        -- the section's foot, and the list ends a gap above them.
-        local barHeight = LAYOUT.BAR_HEIGHT
-        if shownFlag(bar) then
-            local ok, h = pcall(bar.GetHeight, bar)
-            if ok and type(h) == "number" and h > barHeight then barHeight = h end
-        end
+        -- THE RUN STRIP FOLLOWS THE CARD: a list card ends at its rows, and the
+        -- strip under it starts a gap below them rather than at the section's foot,
+        -- hundreds of units under a short list. A list taller than the room keeps the
+        -- strip at the foot and scrolls. The action bar beside it holds the pane's foot:
+        -- its presses move money and never hop under the pointer. An empty list's view
+        -- keeps the whole column; so does the list picker while it is open, which takes
+        -- the list's room (`header._pickRoom`) and must not cover the strip's press.
         local stripShown = strip ~= nil and shownFlag(strip)
         local listBottom = height
+        local listTop = top + headerSpace
         if stripShown then
-            local stripTop = math.max(top + headerSpace + listHeightFor(1) + small,
-                height - barHeight)
+            local stripTop = math.max(listTop + listHeightFor(1) + small,
+                height - stripHeight)
+            if view.header ~= nil then view.header._pickRoom = stripTop - small - listTop end
+            local need = #provider.rows > 0 and not own.pickerOpen
+                and tonumber(call(view.list, "NeedHeight")) or nil
+            if need ~= nil and need > 0 then
+                local fitted = listTop + math.max(listHeightFor(1), math.ceil(need)) + small
+                if fitted < stripTop then stripTop = fitted end
+            end
             place(strip, root, 0, -stripTop, listWidth, stripHeight)
             listBottom = stripTop - small
+        else
+            if view.header ~= nil then view.header._pickRoom = height - listTop end
         end
         placeList(view.list, root, 0, -(top + headerSpace), listWidth,
             math.max(listHeightFor(1), listBottom - top - headerSpace))
@@ -2627,8 +2687,10 @@ function own.paintPicker(view)
     -- it rather than a menu drawn over rows and presses the player can still reach.
     local list = view.list
     local height = own.PICKER_ROW_HEIGHT
-    local listHeight = 0
-    if type(list) == "table" and type(list.GetHeight) == "function" then
+    -- The room the list's column holds (layoutView's `header._pickRoom`), not the card the
+    -- list has fitted to its rows.
+    local listHeight = tonumber(header._pickRoom) or 0
+    if listHeight <= 0 and type(list) == "table" and type(list.GetHeight) == "function" then
         local ok, value = pcall(list.GetHeight, list)
         if ok and type(value) == "number" then listHeight = value end
     end
@@ -2979,9 +3041,11 @@ local function repaint(view)
     pcall(mirrorSelection, view)
     pcall(own.hookDrops, view)
     -- A market figure on the pane is retracted the moment the window that licensed
-    -- it closes: one callback while shown, stood down when no figure is drawn.
+    -- it closes: one callback while shown, stood down when no figure is drawn. Each
+    -- figure's age is its own UI.SourceAgeChip's to move (`ownAges`), so a source with
+    -- no window to close (WoW Forever's) arms no whole-pane repaint to move them.
     if view.marketShown and type(UI.ArmPriceRetraction) == "function" then
-        pcall(UI.ArmPriceRetraction, view.root, own.retract)
+        pcall(UI.ArmPriceRetraction, view.root, own.retract, true)
     elseif type(UI.StandDownPriceRetraction) == "function" then
         pcall(UI.StandDownPriceRetraction, view.root)
     end
@@ -3003,6 +3067,13 @@ function BBB:ShoppingRefresh()
     end)
     own.inPaint = outer
     if not ok then error(err, 0) end
+    -- A mount on screen hears the client's item names arrive (own.syncItemInfo).
+    for _, view in ipairs(views) do
+        if viewIsVisible(view) then
+            own.syncItemInfo(true)
+            break
+        end
+    end
     -- The dock sizes its companion from this surface's own measurement, which grows
     -- only past the height held for the visit (a stop taller than any seen before).
     own.refitDock()

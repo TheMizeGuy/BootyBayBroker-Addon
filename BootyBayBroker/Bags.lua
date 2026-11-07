@@ -248,6 +248,9 @@ local function newTally()
         openSources = nil,
         -- The oldest stamp among the priced figures, or nil.
         oldestAt = nil,
+        -- The one quote every row is read into (ItemUnitValue's `into`): no row's quote
+        -- is kept past tallyRow.
+        quote = {},
     }
 end
 
@@ -268,7 +271,7 @@ end
 -- one unlisted item are one unpriced item. An unpriced item is not carried when every
 -- stack is positively never listable; a priced one always is.
 local function tallyRow(addon, tally, itemId, count, isBound, bag, slot)
-    local unit, basis, quote = addon:ItemUnitValue(itemId)
+    local unit, basis, quote = addon:ItemUnitValue(itemId, tally.quote)
     if not quote then return false end
     local open = tally.openSources
     if open == nil then
@@ -440,6 +443,9 @@ local function oldestClauseChangesAt(addon, oldestAt)
     return oldestAt + 3600 * (math.floor(age / 3600) + 1)
 end
 
+-- The clause, and the same clause broken between its words and the age for a stacked
+-- form whose row is narrower than the clause ("oldest price|n2 d 5 h ago"; nil where a
+-- translation puts the age first).
 local function oldestClause(addon, oldestAt)
     if type(oldestAt) ~= "number" or type(addon.ServerNow) ~= "function"
         or type(addon.AgeSinceText) ~= "function" then
@@ -452,14 +458,22 @@ local function oldestClause(addon, oldestAt)
     end
     local age = addon:AgeSinceText(oldestAt, STILL_AGE)
     if type(age) ~= "string" then return nil end
-    return BBB.FormatLabel("BAG_OLDEST_PRICE", " · oldest price %s", age)
+    local broken = BBB.FormatLabel("BAG_OLDEST_PRICE", " · oldest price %s", "|n" .. age)
+    local words, rest = broken:gsub("^%s*·%s*", ""):gsub("[ \t]+|n", "|n"):match("^(.-)|n(.+)$")
+    local split
+    if words and words:find("%S") then
+        split = "|n" .. bagInk.note(words) .. "|n" .. bagInk.note(rest)
+    end
+    return BBB.FormatLabel("BAG_OLDEST_PRICE", " · oldest price %s", age), split
 end
 
 -- The rendered line, or nil when there is nothing this client may say. A second return is
 -- the stacked form for the row inside the backpack, a third (with an unpriced count) the
 -- short form; the row takes the first that fits (footerForm); a fourth the instant the
--- oldest-price clause next reads differently. Total by construction: this runs from frame
--- scripts with errors hidden, so the pcall is what makes it safe anywhere.
+-- oldest-price clause next reads differently; a fifth and sixth the oldest-price line the
+-- stacked forms end on and its broken twin (nil where there is none to break). Total by
+-- construction: this runs from frame scripts with errors hidden, so the pcall is what
+-- makes it safe anywhere.
 -- The only entry point this file publishes for a figure; the frame plumbing is file-local.
 function BBB:BagValueText()
     -- KILL SWITCH, read at call time; it grants nothing. Constants.lua loads first, so an
@@ -504,23 +518,28 @@ function BBB:BagValueText()
         count = BBB.FormatLabel("BAG_UNPRICED_MANY", " (%d items unpriced)", unpriced)
     end
     -- The oldest figure's age ends the line, and has a line of its own in the stacked
-    -- forms, its joining " · " dropped there.
-    local ageSuffix, ageOwnLine = "", ""
-    local okAge, clause = pcall(oldestClause, self, oldestAt)
+    -- forms, its joining " · " dropped there. The fifth and sixth returns are that own
+    -- line and its broken twin, for the row's narrower forms (`place`).
+    local ageSuffix, ageOwnLine, ageSplit = "", "", nil
+    local okAge, clause, split = pcall(oldestClause, self, oldestAt)
     if okAge and type(clause) == "string" then
         local ageGap, ageWords = clause:match("^(%s*)(.-)$")
         ageSuffix = ageGap .. bagInk.note(ageWords)
         ageOwnLine = "|n" .. bagInk.note((ageWords:gsub("^·%s*", "")))
+        ageSplit = split
     end
     local okNext, ageAt = pcall(oldestClauseChangesAt, self, oldestAt)
     if not okNext then ageAt = nil end
-    if not count then return line .. ageSuffix, stackedLine(text) .. ageOwnLine, nil, ageAt end
+    if not count then
+        return line .. ageSuffix, stackedLine(text) .. ageOwnLine, nil, ageAt, ageOwnLine,
+            ageSplit
+    end
     -- The joining space stays outside the colour, keeping a translation's own spacing.
     local gap, words = count:match("^(%s*)(.-)$")
     line = line .. gap .. bagInk.note(words) .. ageSuffix
     local short = bagInk.note(BBB.FormatLabel("BAG_UNPRICED_SHORT", " · %d unpriced", unpriced))
     return line, stackedLine(text, bagInk.note(words)) .. ageOwnLine,
-        stackedLine(text, nil, short) .. ageOwnLine, ageAt
+        stackedLine(text, nil, short) .. ageOwnLine, ageAt, ageOwnLine, ageSplit
 end
 
 -- ── The line itself ─────────────────────────────────────────────────────────
@@ -552,6 +571,12 @@ local retraction = nil
 -- OpenAllBags shows several frames in one frame, so a show or hide in the SAME instant
 -- re-anchors this figure instead of walking again. Anything that can change it walks.
 local lastDraw = nil
+
+-- What `place` last laid out (window, inside or beneath, every form): a walk that answers
+-- the same words for the same window at the width the row was shaped for (`footWidth`)
+-- lays nothing out again. Blizzard's own passes redo the row through hookLayout; any hide
+-- forgets it.
+local lastPlaced = nil
 
 local function containerFrameCount()
     local published = tonumber(_G.NUM_CONTAINER_FRAMES)
@@ -649,12 +674,14 @@ local STRIP_TEXT_INSET = 10   -- the text's room inside the bar, per side
 -- Above and below: two, so the text stops where a currency strip above ends.
 local STRIP_TEXT_PAD = 2
 
--- A figure that does not fit wraps rather than truncating, up to four lines: brand,
--- label, figure and unpriced count.
-local FOOTER_MAX_LINES = 4
+-- A figure that does not fit wraps rather than truncating: the tallest form's six lines
+-- (brand, label, figure, unpriced count, and the oldest price's words and age) and one
+-- more for a line that still wraps.
+local FOOTER_MAX_LINES = 7
 -- The forms the row picks from: one line, short, stacked, then short and stacked with the
--- label broken after the brand.
-local FOOTER_FORMS = 5
+-- label broken after the brand; then each of those four with the oldest price's age on a
+-- line below its words.
+local FOOTER_FORMS = 9
 -- The margin a form's line must clear to be drawn unwrapped: the client's wrap and its
 -- measured width can disagree by a rounding step.
 local FOOTER_FIT_SLACK = 2
@@ -878,9 +905,20 @@ local function brandBroken(form)
     return brand .. "|n" .. name .. "|n" .. rest
 end
 
+-- The stacked forms with the oldest price's own line swapped for its broken twin, or nil.
+local function ageBroken(form, own, split)
+    if type(form) ~= "string" or type(split) ~= "string" or type(own) ~= "string"
+        or own == "" or #form <= #own or form:sub(-#own) ~= own then
+        return nil
+    end
+    return form:sub(1, #form - #own) .. split
+end
+
 -- Which form the row inside `host` draws: the first whose EVERY line fits unwrapped, each
 -- measured with the hanging string (no width, so exactly its text). Re-asked on every
--- layout, since the client shows a backpack before sizing it. Unmeasurable: stacked.
+-- layout, since the client shows a backpack before sizing it. Where none fits, the stacked
+-- form that wraps into the least height on the row's own string (the one-line form is
+-- left out: it would wrap through the figure). Unmeasurable: stacked.
 local function footerForm(frame, textWidth)
     local forms = frame.footForms
     if type(forms) ~= "table" then return nil end
@@ -907,7 +945,21 @@ local function footerForm(frame, textWidth)
         end
     end
     setText(probe, "")
-    return chosen or stacked
+    if chosen then return chosen end
+    local fs = frame.footText
+    if type(fs) ~= "table" or type(fs.SetText) ~= "function" then return stacked end
+    local best, bestHeight = stacked, nil
+    for i = 2, FOOTER_FORMS do
+        local form = forms[i]
+        if type(form) == "string" then
+            setText(fs, form)
+            local height = measure(fs, "GetStringHeight")
+            if height and (bestHeight == nil or height < bestHeight - 0.5) then
+                best, bestHeight = form, height
+            end
+        end
+    end
+    return best
 end
 
 -- The width the text gets inside `host`'s foot, or nil where it cannot be measured.
@@ -933,6 +985,8 @@ local function layoutFooter(frame, host, fresh)
     if type(fs.SetWidth) == "function" then pcall(fs.SetWidth, fs, textWidth) end
     local form = footerForm(frame, textWidth)
     if form then setText(fs, form) end
+    -- Recorded by every layout, Blizzard's passes included, since the form fits this width.
+    frame.footWidth = textWidth
     local textHeight = measure(fs, "GetStringHeight") or FALLBACK_TEXT_HEIGHT
 
     if type(frame.SetParent) == "function" then pcall(frame.SetParent, frame, host) end
@@ -1004,6 +1058,7 @@ local function hideLine(bagsClosed)
     -- remembered figure goes too: after a hide nothing is re-anchored without a walk.
     standDownRetraction()
     lastDraw = nil
+    lastPlaced = nil
     if not bagsClosed then shrinkHost() end
     if not line then return end
     stopTick(line)
@@ -1117,7 +1172,8 @@ end
 
 -- Put the line where bagAnchor says: inside the foot, or beneath where the window cannot
 -- take a row. Re-parented every draw, so it vanishes with its window even without OnHide.
-local function place(frame, anchor, inside, text, stacked, short)
+-- Answers whether the row inside was laid out.
+local function place(frame, anchor, inside, text, stacked, short, ageOwn, ageSplit)
     if inside then
         local fs = footText(frame)
         if fs then
@@ -1125,12 +1181,17 @@ local function place(frame, anchor, inside, text, stacked, short)
             local forms = frame.footForms or {}
             forms[1], forms[2], forms[3] = text, short, stacked or text
             forms[4], forms[5] = brandBroken(short), brandBroken(stacked)
+            forms[6], forms[7] = ageBroken(short, ageOwn, ageSplit),
+                ageBroken(stacked, ageOwn, ageSplit)
+            forms[8], forms[9] = ageBroken(forms[4], ageOwn, ageSplit),
+                ageBroken(forms[5], ageOwn, ageSplit)
             frame.footForms = forms
             useText(frame, fs, stacked or text)
-            if layoutFooter(frame, anchor, false) then return end
+            if layoutFooter(frame, anchor, false) then return true end
         end
     end
     hangBeneath(frame, anchor, text)
+    return false
 end
 
 -- The fallback retraction with no C_Timer: a coarse OnUpdate tick, only on a SHOWN frame,
@@ -1221,7 +1282,7 @@ local function reusableText(frame)
         or serverNow ~= lastDraw.serverNow then
         return nil
     end
-    return lastDraw.text, lastDraw.stacked, lastDraw.short
+    return lastDraw.text, lastDraw.stacked, lastDraw.short, lastDraw.ageOwn, lastDraw.ageSplit
 end
 
 -- Recompute and draw, or hide: the ONE render path, so the line is only ever what the
@@ -1233,18 +1294,32 @@ refresh = function(force)
     if not anchor then return hideLine(true) end
     local frame = ensureLine()
     if not (frame and frame.text) then return end
-    local text, stacked, short, ageAt
-    if not force then text, stacked, short = reusableText(frame) end
+    local text, stacked, short, ageAt, ageOwn, ageSplit
+    if not force then text, stacked, short, ageOwn, ageSplit = reusableText(frame) end
     local walked = text == nil
     if walked then
-        text, stacked, short, ageAt = BBB:BagValueText()
+        text, stacked, short, ageAt, ageOwn, ageSplit = BBB:BagValueText()
         if not text then return hideLine() end
         local frameTime, serverNow = drawInstant()
         lastDraw = frameTime and { text = text, stacked = stacked, short = short,
+            ageOwn = ageOwn, ageSplit = ageSplit,
             frameTime = frameTime, serverNow = serverNow } or nil
     end
-    place(frame, anchor, inside, text, stacked, short)
-    if type(frame.Show) == "function" then pcall(frame.Show, frame) end
+    -- A row that could not be laid out inside (hung beneath instead) is retried on the
+    -- next draw, as is one whose window changed width with no layout pass of Blizzard's.
+    local placed = lastPlaced
+    if not (placed and placed.anchor == anchor and placed.inside == inside
+        and (placed.laidInside or not inside)
+        and placed.text == text and placed.stacked == stacked and placed.short == short
+        and (not inside or near(footerTextWidth(anchor), frame.footWidth))
+        and isShown(frame)) then
+        local laidInside = place(frame, anchor, inside, text, stacked, short, ageOwn, ageSplit)
+        if type(frame.Show) == "function" then pcall(frame.Show, frame) end
+        placed = placed or {}
+        placed.anchor, placed.inside, placed.laidInside = anchor, inside, laidInside
+        placed.text, placed.stacked, placed.short = text, stacked, short
+        lastPlaced = placed
+    end
     if walked then armRetraction(frame, ageAt) end
 end
 

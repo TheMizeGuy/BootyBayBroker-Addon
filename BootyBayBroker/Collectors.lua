@@ -488,6 +488,25 @@ function BBB:PrintSyncHint()
     self:Print(self:SyncHintText())
 end
 
+-- A record's own string field, or nil for an absent, non-string or blank one.
+local function spelled(value)
+    if type(value) ~= "string" or value:match("^%s*$") then return nil end
+    return value
+end
+
+-- A roster row's label: the realm as the game spells it ("CAMWOW US2 Realm 6 PvP"), then
+-- the character's name, each from the record, falling back to the stored key's own
+-- segments (the key carries the space-stripped realm). The region prefix is the same on
+-- every row, so it is left out.
+local function rosterLabel(row)
+    local entry = row.entry
+    local keyRealm, keyName = row.key:match("^[^/]*/(.+)/([^/]+)$")
+    local realm = spelled(entry.realm) or spelled(entry.normalizedRealm) or keyRealm
+    local name = spelled(entry.name) or keyName
+    if realm and name then return realm .. "/" .. name end
+    return row.key:match("^[^/]*/(.+)$") or row.key
+end
+
 -- The other characters, newest capture first, bounded to a chat burst with a "… and N
 -- more" tail and a key tiebreak, the shape /bbb bmah uses. Counts and ages only, no
 -- gold: chat is what a streaming player has on camera. Answers whether it printed.
@@ -514,9 +533,7 @@ function BBB:PrintCharacterRoster(chars, currentKey)
         math.floor(BBB.StoredBound(BBB.CHARACTERS_STATUS_MAX_LINES, 10))))
     for i = 1, shown do
         local row = rows[i]
-        -- The region prefix is the same on every row, so the label is realm and name.
-        local label = row.key:match("^[^/]*/(.+)$") or row.key
-        local cells = { label }
+        local cells = { rosterLabel(row) }
         -- Spelled, not omitted: a nil cell would drop the column on a gold-only alt.
         cells[#cells + 1] = self:InventoryCountText(row.entry.inventory) or "—"
         local mailCell = self:MailboxCountText(row.entry.mail)

@@ -329,12 +329,14 @@ local GUIDED_TEXTS = {
     -- each house's own frame uses — the legacy AuctionFrame's Browse / Bids / Auctions,
     -- the modern house's Buy / Sell / Auctions. Short enough for the 356-px dock.
     -- UI.GuidedTextFor picks the one for the house the player is at.
+    -- A purchase made in the house's own frame is not one this list can always see (a
+    -- commodity's names neither item nor quantity), so the buy rows promise no count.
     BUY_LEGACY = function()
         return label("UI_GUIDED_BUY_LEGACY",
-            "buy it in the Browse tab; this list follows along.")
+            "buy it in the Browse tab, then check the count.")
     end,
     BUY_MODERN = function()
-        return label("UI_GUIDED_BUY_MODERN", "buy it in the Buy tab; this list follows along.")
+        return label("UI_GUIDED_BUY_MODERN", "buy it in the Buy tab, then check the count.")
     end,
     POST_LEGACY = function()
         return label("UI_GUIDED_POST_LEGACY",
@@ -504,8 +506,9 @@ function UI.PendingText()
 end
 
 -- The combat state's sentence. True on every path that greys a press for a fight: the
--- press's own PLAYER_REGEN_ENABLED re-enables it, and the window re-arms what it
--- disarmed (Window.lua OnUIWindowCombatEnd). Nothing acts on its own when it does.
+-- press's own PLAYER_REGEN_ENABLED hands it back over the task it holds then, and the
+-- window lets go of the idle presses it stood down (Window.lua OnUIWindowCombatEnd).
+-- Nothing acts on its own when it does.
 function UI.CombatText()
     return label("UI_ACTION_COMBAT_BECAUSE", "this comes back when the fight ends.")
 end
@@ -1280,7 +1283,7 @@ end
 -- UI.Stack holding the bar. The accent slot holds only a press that ACTS: a guided row
 -- takes no primary width (its instruction is the state line under "Your move", its try
 -- press a quiet press left of the secondary). `opts.contextYields` gives the primary
--- its whole caption and the item its whole name before any number (each dropped whole).
+-- its whole caption before the context line keeps more than the item's floor.
 -- The bar RENDERS and decides nothing; it calls no price accessor in any state.
 UI.ACTION_BAR_PRIMARY_WIDTH = 150
 UI.ACTION_BAR_SECONDARY_MAX = 200
@@ -1332,11 +1335,9 @@ local ACTION_KIND_SENTENCE = {
     combat = UI.CombatText,
 }
 
--- The context line's numbers in the order they are KEPT when the line is short: the
--- total, then the count ("×20"), then the unit, which the other two imply. The item's
--- name gives up width before any of them (its hover still names it).
-local CONTEXT_PRIORITY = { "contextTotal", "contextQty", "contextUnit" }
+-- The context line's parts left to right. The order they give way in is LayoutContext's.
 local CONTEXT_ORDER = { "contextItem", "contextQty", "contextUnit", "contextTotal" }
+local ELLIPSIS = "..."
 
 -- A whole-silver amount in the money cell's table form without its zero copper coin
 -- ("23g 80s" for 23g 80s 0c), or nil where the copper is not zero or no higher coin
@@ -1377,8 +1378,7 @@ end
 
 function UI.ActionBar(parent, opts)
     opts = options(opts) or {}
-    -- The words a figure carries where the line has room: the unit price is "each",
-    -- the total "total". Dropped before any figure is.
+    -- The words a figure carries: the unit price is "each", the total "total".
     local CONTEXT_WORDS = { contextUnit = "contextUnitWord", contextTotal = "contextTotalWord" }
     -- Bare digits read as a count ("×20"); anything else the resolver answers is the
     -- surface's own words and is kept.
@@ -1392,6 +1392,9 @@ function UI.ActionBar(parent, opts)
     if not frame then return nil end
     local rowHeight = themeRow("bar", 24)
     local gap = themeSpace("sm", 4)
+    -- What the context line keeps clear before the press it stops at, at every text
+    -- scale, so a figure never crowds a money press.
+    local gutter = themeSpace("md", 8)
     frame._family = opts.family
     frame._rowHeight = rowHeight
     frame._kind = "idle"
@@ -1403,8 +1406,8 @@ function UI.ActionBar(parent, opts)
     frame._tertiaries = {}
     frame._moneyWidth = UI.MoneyColumnWidth()
     frame._contextYields = opts.contextYields == true
-    -- `opts.labelFigures`: where the figures' words do not fit, the unit gives way so the
-    -- total keeps its "total" (a bare figure reads as either).
+    -- `opts.labelFigures`: a whole-silver total may drop its zero copper coin where that
+    -- alone keeps its "total" beside the name's floor.
     frame._labelFigures = opts.labelFigures == true
     -- `opts.combatSentence`: the surface's own words for the combat line, naming its press.
     frame._combatSentence = type(opts.combatSentence) == "function" and opts.combatSentence
@@ -1483,6 +1486,8 @@ function UI.ActionBar(parent, opts)
         size = rowHeight - 4, iconSlot = "fit" })
     frame.contextQty = UI.Label(context, { font = "num", color = "text.hi",
         justify = "LEFT", width = ACTION_BAR_QTY_WIDTH })
+    -- Spelled as the listing tables above the bar spell the same figures ("11s 00c"), so
+    -- one price reads one way on the pane; the line places each at what it shows.
     frame.contextUnit = UI.MoneyText(context, { mode = "table",
         width = frame._moneyWidth })
     frame.contextUnitWord = UI.Label(context, { font = "small", color = "text.mid" })
@@ -1501,6 +1506,15 @@ function UI.ActionBar(parent, opts)
     end
     frame.contextNote = UI.TextBlock(context, { maxLines = 1, font = "small",
         color = "text.mid" })
+    -- A cut name is the line's own words, measured in the name's face through a hidden
+    -- probe, so the line keeps the whole name it was handed (`_contextName`) to measure
+    -- again; each reads its words off the bar, so no pass builds a closure.
+    frame._contextProbe = UI.Label(context, { font = "body" })
+    if frame._contextProbe then
+        call(frame._contextProbe, "Hide")
+        frame._contextProbe:SetResolver(function() return frame._probeWords end)
+    end
+    frame._contextCutWords = function() return frame._contextCut end
     for _, handle in ipairs(CONTEXT_ORDER) do
         if frame[handle] then call(frame[handle], "Hide") end
     end
@@ -1666,21 +1680,98 @@ function UI.ActionBar(parent, opts)
         return true
     end
 
-    -- THE ITEM'S OWN WIDTH: icon, gap and name. `capped` holds it to the cell's 180,
-    -- what the numbers are weighed against; the item then grows into what the kept
-    -- numbers leave. A name not answered yet keeps 180 (the id standing in is narrower).
+    -- Where the item's name starts in its cell.
+    local function nameInset(cell)
+        if type(cell.NameInset) == "function" then return cell:NameInset() end
+        return (tonumber(cell._iconSize) or (rowHeight - 4)) + themeSpace("sm", 4)
+    end
+
+    -- How wide `words` draw in the item name's face, or nil with no probe to ask.
+    local function nameWidth(self, words)
+        local probe = self._contextProbe
+        if probe == nil then return nil end
+        self._probeWords = words
+        probe:Refresh()
+        return UI.TextWidth(probe, 0)
+    end
+
+    -- THE ITEM'S OWN WIDTH: icon, gap and its whole name. `capped` holds it to the
+    -- cell's 180, what the unit is weighed against; the item then grows into what the
+    -- kept numbers leave. A name not answered yet keeps 180 (the id standing in is
+    -- narrower).
     local function itemNeed(self, capped)
         local cell = self.contextItem
         if cell == nil or cell.text == nil or not self._contextItemNamed then
             return ACTION_BAR_ITEM_WIDTH
         end
-        local inset = type(cell.NameInset) == "function" and cell:NameInset()
-            or ((tonumber(cell._iconSize) or (rowHeight - 4)) + themeSpace("sm", 4))
-        local need = math.ceil(inset + UI.TextWidth(cell.text, 0))
+        local name = self._contextName ~= nil and nameWidth(self, self._contextName) or nil
+        local need = math.ceil(nameInset(cell) + (name or UI.TextWidth(cell.text, 0)))
         if capped ~= false and need > ACTION_BAR_ITEM_WIDTH then need = ACTION_BAR_ITEM_WIDTH end
         return need
     end
 
+    -- The longest start of the whole name that fits `room` with the ellipsis after it,
+    -- cut between characters with no space before the ellipsis (the client's own cut
+    -- keeps one), and how wide it draws; nil where no start fits.
+    local function cutName(self, name, room)
+        local best, bestWidth, lo, hi = nil, nil, 1, #name - 1
+        while lo <= hi do
+            local mid = math.floor((lo + hi) / 2)
+            local stop = mid
+            local nextByte = name:byte(stop + 1)
+            while stop > 0 and nextByte ~= nil and nextByte >= 0x80 and nextByte <= 0xBF do
+                stop = stop - 1
+                nextByte = name:byte(stop + 1)
+            end
+            local start = (name:sub(1, stop):gsub("%s+$", ""))
+            local words = start ~= "" and (start .. ELLIPSIS) or nil
+            local w = words ~= nil and nameWidth(self, words) or nil
+            if w ~= nil and w <= room then
+                best, bestWidth, lo = words, w, mid + 1
+            else
+                hi = mid - 1
+            end
+        end
+        return best, bestWidth
+    end
+
+    -- The cell's own name again, as the client named it, after the line cut it.
+    local function wholeName(self)
+        if self._contextCut == nil then return end
+        self._contextCut = nil
+        local cell = self.contextItem
+        if cell == nil then return end
+        if cell.text ~= nil then cell.text:Clear() end
+        if type(cell.Invalidate) == "function" then cell:Invalidate() end
+    end
+
+    -- The name in the width its cell has: whole where it fits, else cut by the line
+    -- itself. Answers the cell's width, a cut name's own so the count sits at its gap.
+    local function fitName(self, cell, cellWidth, whole)
+        local name = self._contextName
+        local cut, drawn = nil, nil
+        if name ~= nil and cell.text ~= nil and cellWidth < whole then
+            cut, drawn = cutName(self, name, cellWidth - nameInset(cell))
+        end
+        if cut == nil then
+            wholeName(self)
+            return cellWidth
+        end
+        local ok, shown = call(cell.text, "GetText")
+        if self._contextCut ~= cut or not ok or shown ~= cut then
+            self._contextCut = cut
+            cell.text:SetResolver(self._contextCutWords)
+        end
+        return math.min(cellWidth, math.ceil(nameInset(cell) + drawn))
+    end
+
+    -- THE ORDER THE LINE GIVES WAY IN. Its figure is the total (the unit where no total
+    -- is shown), and the count stays as long as it does: a stack's total read without
+    -- its count reads as the price of one. As the line shortens, the unit gives way first
+    -- with its "each", then the item name's tail (cut to an ellipsis, down to the name's
+    -- floor), then the figure's word (a bare figure reads as a unit or a total), and
+    -- only then the figure, before the item's floor; the count alone still says how many
+    -- the press takes where it fits.
     function frame:LayoutContext(width)
         -- Every layout measures the total whole; a short form is this pass's to decide.
         local shortened = self.contextTotal
@@ -1692,95 +1783,100 @@ function UI.ActionBar(parent, opts)
         end
         local item = self.contextItem
         local itemShown = item ~= nil and item._contextShown == true
-        local room = width
-        if room ~= nil and itemShown then
-            if self._contextYields then
-                -- The item's whole name first; the numbers in what it leaves.
-                room = room - math.min(itemNeed(self), room) - gap
-            else
-                room = room - ACTION_BAR_ITEM_MIN - gap
-            end
+        local qty, unit, total = self.contextQty, self.contextUnit, self.contextTotal
+        local figure, extra = nil, nil
+        if total ~= nil and total._contextShown then
+            figure = "contextTotal"
+            if unit ~= nil and unit._contextShown then extra = "contextUnit" end
+        elseif unit ~= nil and unit._contextShown then
+            figure = "contextUnit"
         end
-        local numbers = 0
-        for _, handle in ipairs(CONTEXT_PRIORITY) do
-            local element = self[handle]
-            if element ~= nil then
-                local fits = false
-                if element._contextShown then
-                    local w = naturalWidth(self, handle)
-                    if room == nil or numbers + w <= room then
-                        fits = true
-                        numbers = numbers + w + gap
+        local counted = qty ~= nil and qty._contextShown == true
+        -- Each part as wide as it measures, with the gap after it.
+        local count = counted and (naturalWidth(self, "contextQty") + gap) or 0
+        local pair = count
+        if figure ~= nil then pair = pair + naturalWidth(self, figure) + gap end
+        local word = figure ~= nil and self[CONTEXT_WORDS[figure]] or nil
+        local worded = word ~= nil and (shownWidth(word, 0) + gap) or 0
+        local spare = 0
+        if extra ~= nil then
+            spare = naturalWidth(self, extra) + gap
+            local each = self[CONTEXT_WORDS[extra]]
+            if each ~= nil then spare = spare + shownWidth(each, 0) + gap end
+        end
+        local whole = item ~= nil and itemNeed(self, false) or 0
+        local weighed = itemShown and math.min(whole, ACTION_BAR_ITEM_WIDTH) or 0
+        local floor = math.min(whole, ACTION_BAR_ITEM_MIN)
+        local keepPair, keepLabel, keepSpare = pair > 0, word ~= nil, spare > 0
+        local keepCount = counted
+        if width ~= nil then
+            -- A line with no item has no gap after its last part.
+            local room = itemShown and width or (width + gap)
+            local least = itemShown and floor or 0
+            if weighed + pair + worded + spare > room then keepSpare = false end
+            if not keepSpare and least + pair + worded > room then
+                keepLabel = false
+                -- `opts.labelFigures`: the zero copper coin goes where that alone keeps
+                -- the word.
+                if figure == "contextTotal" and self._labelFigures and word ~= nil then
+                    local short = ctl.wholeSilverMoney(self._contextTotalCopper)
+                    if short ~= nil then
+                        local full = naturalWidth(self, "contextTotal")
+                        total:SetResolver(function() return short end)
+                        local trimmed = pair - full + naturalWidth(self, "contextTotal")
+                        if least + trimmed + worded <= room then
+                            total._contextShort = true
+                            pair, keepLabel = trimmed, true
+                        else
+                            total:SetCopper(self._contextTotalCopper)
+                        end
                     end
                 end
-                element._contextKept = fits
             end
+            if not keepLabel and least + pair > room then keepPair = false end
+            if not keepPair then keepCount = counted and least + count <= room end
         end
-        -- THE FIGURES' WORDS: one for every figure KEPT, or none. A word is the first
-        -- thing to go, before any figure and before the item's name is cut, and fits
-        -- only in what the item's whole name (up to 180) leaves.
-        local words = 0
-        for handle, wordHandle in pairs(CONTEXT_WORDS) do
-            local element, word = self[handle], self[wordHandle]
-            if word ~= nil and element ~= nil and element._contextKept then
-                words = words + shownWidth(word, 0) + gap
-            end
+        if not keepPair then keepLabel, keepSpare = false, false end
+        local numbers = 0
+        if keepPair then
+            numbers = pair + (keepLabel and worded or 0) + (keepSpare and spare or 0)
+        elseif keepCount then
+            numbers = count
         end
-        local wordsFit = words > 0
-        local wordRoom = room
-        if wordsFit and width ~= nil then
-            if itemShown then wordRoom = width - math.min(itemNeed(self), width) - gap end
-            wordsFit = numbers + words <= wordRoom
-        end
-        -- A LABELLED TOTAL over bare figures (`opts.labelFigures`): one shape, item, count,
-        -- total, "total". The unit goes first, then the total's zero copper (its figure
-        -- loses nothing), then the word; the count never goes, since the press lists it.
-        local total = self.contextTotal
-        if not wordsFit and width ~= nil and self._labelFigures and total ~= nil
-            and total._contextKept and self.contextTotalWord ~= nil then
-            local word = shownWidth(self.contextTotalWord, 0) + gap
-            local unit = self.contextUnit
-            if unit ~= nil and unit._contextKept then
-                unit._contextKept = false
-                numbers = numbers - naturalWidth(self, "contextUnit") - gap
-            end
-            words = word
-            wordsFit = numbers + word <= wordRoom
-            local short = not wordsFit and ctl.wholeSilverMoney(self._contextTotalCopper) or nil
-            if short ~= nil then
-                local full = naturalWidth(self, "contextTotal")
-                total:SetResolver(function() return short end)
-                local trimmed = numbers - full + naturalWidth(self, "contextTotal")                if trimmed + word <= wordRoom then
-                    total._contextShort = true
-                    numbers, wordsFit = trimmed, true
-                elseif itemShown and width - numbers < itemNeed(self, false) then
-                    -- No room for the word either way: the shorter figure keeps more of
-                    -- the item's name.
-                    total._contextShort = true
-                    numbers = trimmed
-                else
-                    total:SetCopper(self._contextTotalCopper)
-                end
-            end
+        if qty ~= nil then qty._contextKept = keepCount end
+        if total ~= nil then total._contextKept = figure == "contextTotal" and keepPair end
+        if unit ~= nil then
+            unit._contextKept = keepPair and (figure == "contextUnit" or keepSpare)
         end
         for handle, wordHandle in pairs(CONTEXT_WORDS) do
-            local element, word = self[handle], self[wordHandle]
-            if word ~= nil then
-                word._contextKept = wordsFit and element ~= nil and element._contextKept == true
+            local region = self[wordHandle]
+            if region ~= nil then
+                region._contextKept = (handle == figure and keepLabel)
+                    or (handle == extra and keepSpare)
             end
         end
-        if wordsFit then numbers = numbers + words end
         local itemWidth = ACTION_BAR_ITEM_WIDTH
+        local note = self.contextNote
         if item ~= nil then
-            local want = itemNeed(self, false)
-            itemWidth = want
+            itemWidth = whole
             if itemShown and width ~= nil and width - numbers < itemWidth then
                 itemWidth = width - numbers
             end
             -- A name shorter than the floor is kept whole; a long one is kept while
             -- the floor still fits.
-            local keep = want < ACTION_BAR_ITEM_MIN and want or ACTION_BAR_ITEM_MIN
-            item._contextKept = itemShown and itemWidth >= keep
+            item._contextKept = itemShown and itemWidth >= floor
+            -- A NOTE THE LINE WOULD CUT (a task's progress, a mail's recipient) takes
+            -- the width it lacks from the item's name, down to the name's floor, where
+            -- that makes the note whole: the name is the selected row's too, and its
+            -- hover says it. A yielding context keeps the name whole (`contextYields`).
+            if item._contextKept and width ~= nil and not self._contextYields
+                and note ~= nil and note._contextShown and note.text ~= nil then
+                local short = math.ceil(UI.TextWidth(note.text, 0))
+                    - (width - (itemWidth + gap) - numbers)
+                if short > 0 and itemWidth - short >= floor then
+                    itemWidth = itemWidth - short
+                end
+            end
         end
         local x = 0
         local function place(element, w)
@@ -1795,29 +1891,30 @@ function UI.ActionBar(parent, opts)
             if element ~= nil then
                 if element._contextKept then
                     if handle == "contextItem" then
+                        local drawn = fitName(self, element, itemWidth, whole)
                         call(element, "ClearAllPoints")
                         call(element, "SetPoint", "LEFT", context, "LEFT", x, 0)
-                        element:SetCellWidth(itemWidth)
+                        element:SetCellWidth(drawn)
                         call(element, "Show")
-                        x = x + itemWidth + gap
+                        x = x + drawn + gap
                     else
                         place(element, naturalWidth(self, handle))
                     end
                 else
+                    if handle == "contextItem" then wholeName(self) end
                     call(element, "Hide")
                 end
                 local wordHandle = CONTEXT_WORDS[handle]
-                local word = wordHandle and self[wordHandle] or nil
-                if word ~= nil then
-                    if word._contextKept then
-                        place(word, shownWidth(word, 0))
+                local region = wordHandle and self[wordHandle] or nil
+                if region ~= nil then
+                    if region._contextKept then
+                        place(region, shownWidth(region, 0))
                     else
-                        call(word, "Hide")
+                        call(region, "Hide")
                     end
                 end
             end
         end
-        local note = self.contextNote
         if note ~= nil then
             local rest = width ~= nil and (width - x) or nil
             if note._contextShown and (rest == nil or rest >= ACTION_BAR_NOTE_MIN) then
@@ -1866,7 +1963,7 @@ function UI.ActionBar(parent, opts)
         if width ~= nil and contextLive(self) then
             local minimum = self._contextYields and ACTION_BAR_ITEM_MIN
                 or contextMinimum(self)
-            local room = width - gap - minimum - beside
+            local room = width - gutter - minimum - beside
             if room >= floor and room < ceiling then ceiling = room end
         end
         if ceiling < floor then ceiling = floor end
@@ -1928,6 +2025,12 @@ function UI.ActionBar(parent, opts)
     -- leave the context less than it needs), the context in what remains. The
     -- TextBlocks are told their widths, so they cut at the bar's edge.
     function frame:Layout()
+        -- Held through a host's paint (HoldLayout): every setter's pass collapses into
+        -- the one ReleaseLayout runs.
+        if (self._layoutHold or 0) > 0 then
+            self._layoutOwed = true
+            return true
+        end
         local width = self._w
         if self.diffPanel ~= nil then self.diffPanel:LayoutColumns(width) end
         -- The secondary at its caption's width within its ceiling, from its declared
@@ -1992,7 +2095,7 @@ function UI.ActionBar(parent, opts)
         -- tertiaries leave (cut, down to UI.ACTION_BAR_TRY_MIN), else it stays on row 1.
         -- Only a line that carries the task's numbers reserves room: with no live
         -- context the presses keep row 1 for as long as they fit it.
-        local reserve = contextLive(self) and (contextMinimum(self) + gap) or 0
+        local reserve = contextLive(self) and (contextMinimum(self) + gutter) or 0
         local tryDown = false
         if at == "beside" and tryWidth > 0 and width ~= nil then
             local after = presses + (leftmost and gap or 0) + tryWidth
@@ -2008,7 +2111,7 @@ function UI.ActionBar(parent, opts)
                     tryWidth = downRoom
                 else
                     local rowRoom = width - presses - (leftmost and gap or 0)
-                        - gap - ACTION_BAR_ITEM_MIN
+                        - gutter - ACTION_BAR_ITEM_MIN
                     if tryWidth > rowRoom then
                         tryWidth = math.max(rowRoom, UI.ACTION_BAR_TRY_MIN)
                     end
@@ -2067,7 +2170,8 @@ function UI.ActionBar(parent, opts)
         end
         call(slots.tertiary, tertiaryWidth > 0 and "Show" or "Hide")
 
-        -- The context takes row 1 up to the leftmost press.
+        -- The context takes row 1 up to the leftmost press, and the line inside it stops
+        -- the whole gutter short of that press.
         call(context, "ClearAllPoints")
         call(context, "SetPoint", "TOPLEFT", self.row1, "TOPLEFT", 0, 0)
         if leftmost ~= nil then
@@ -2077,7 +2181,7 @@ function UI.ActionBar(parent, opts)
         end
         local contextWidth = nil
         if width ~= nil then
-            contextWidth = width - presses - (leftmost and gap or 0)
+            contextWidth = width - presses - (leftmost and gutter or 0)
             if contextWidth < 0 then contextWidth = 0 end
         end
         self:LayoutContext(contextWidth)
@@ -2245,6 +2349,23 @@ function UI.ActionBar(parent, opts)
 
     function frame:SentenceShape() return self._sentenceShape end
 
+    -- A host that sets the presses, the context and the state in one paint lays the bar
+    -- out once: Layout is owed while held and runs at the outermost release. Hold one
+    -- bar around its own paint only: a host that sizes a pane from Height() mid-hold
+    -- reads the height of the last layout.
+    function frame:HoldLayout()
+        self._layoutHold = (self._layoutHold or 0) + 1
+    end
+
+    function frame:ReleaseLayout()
+        local held = (self._layoutHold or 0) - 1
+        if held < 0 then held = 0 end
+        self._layoutHold = held
+        if held > 0 or not self._layoutOwed then return false end
+        self._layoutOwed = nil
+        return self:Layout()
+    end
+
     -- Put the state line above row 1 (`on`) or back on row 2, for a host whose bar is
     -- held to its foot and grows upward.
     function frame:SetStateOnTop(on)
@@ -2328,11 +2449,18 @@ function UI.ActionBar(parent, opts)
     function frame:SetContext(ctx)
         ctx = type(ctx) == "table" and ctx or {}
         if self.contextItem then
+            -- The cell holds the client's whole name again before it is asked for it.
+            wholeName(self)
             self.contextItem._contextShown = ctx.item ~= nil
             -- Whether the client has named the item: the cell answers that, and it is
             -- what lets the line measure the name rather than keep the old 180.
             self._contextItemNamed = ctx.item ~= nil
                 and self.contextItem:SetItem(ctx.item) == true
+            self._contextName = nil
+            if self._contextItemNamed then
+                local ok, name = call(self.contextItem.text, "GetText")
+                if ok and type(name) == "string" and name ~= "" then self._contextName = name end
+            end
         end
         if self.contextQty then
             local shown = false
@@ -2591,17 +2719,24 @@ local function inCombat()
     return BBB.ActionKit.inCombat("open")
 end
 
--- Is one of Blizzard's own confirmations standing? READ-ONLY, both spellings, each
--- pcall'd. Nothing in this file clicks one or hides one.
+-- Is one of Blizzard's own confirmations standing? READ-ONLY, each read pcall'd. Nothing
+-- in this file clicks one or hides one. The client puts a dialog in the first free slot,
+-- so an action's confirmation raised over another dialog stands in a later one; any
+-- shown slot suspends the wait (a foreign dialog only delays the deadline). The client's
+-- StaticPopup_Visible answers only a named dialog, and this file names none.
+local POPUP_SLOTS = 4
+
 local function blizzardConfirmVisible()
-    local visible = _G.StaticPopup_Visible
-    if type(visible) == "function" then
-        local ok, which = pcall(visible)
-        if ok and which then return true end
+    for i = 1, POPUP_SLOTS do
+        local popup = _G["StaticPopup" .. i]
+        if type(popup) == "table" and type(popup.IsShown) == "function" then
+            local ok, shown = pcall(popup.IsShown, popup)
+            if ok and shown then return true end
+        end
     end
-    local popup = _G.StaticPopup1
-    if type(popup) == "table" and type(popup.IsShown) == "function" then
-        local ok, shown = pcall(popup.IsShown, popup)
+    local any = _G.StaticPopup_IsAnyDialogShown
+    if type(any) == "function" then
+        local ok, shown = pcall(any)
         if ok and shown then return true end
     end
     return false
@@ -2613,6 +2748,22 @@ local function frameNow()
     local ok, value = pcall(fn)
     if not ok or type(value) ~= "number" then return nil end
     return value
+end
+
+-- THE PRESS'S OWN DWELL (`st.heldAt`): a click that changed what the press shows without
+-- acting (a stop drawn, a surface's review taking new numbers) holds the acting clicks
+-- after it for UI.CONFIRM_SETTLE_SECONDS, so the second click of a double-click or a
+-- double-tapped key acts on no number the player has not seen. No timer acts when it
+-- passes.
+function confirmKit.dwell(st)
+    st.heldAt = frameNow()
+end
+
+function confirmKit.dwelling(st)
+    local heldAt = st.heldAt
+    if heldAt == nil then return false end
+    local at = frameNow()
+    return at ~= nil and (at - heldAt) < UI.CONFIRM_SETTLE_SECONDS
 end
 
 -- Is this family's kill switch off? Answers the reason id the press greys with, or
@@ -2763,11 +2914,17 @@ local function isArmRefusal(code)
 end
 
 -- The player-facing sentence for a refusal code, or nil, resolved HERE at call time
--- (Locales\enUS.lua loads after this file). The arm vocabulary first (what
--- `BBB:ArmAction`/`BBB:CommitAction` answered says what the player can DO), then
+-- (Locales\enUS.lua loads after this file). The surface's own words first
+-- (`opts.failureSentence`, for the codes its lane refuses with), then the arm vocabulary
+-- (what `BBB:ArmAction`/`BBB:CommitAction` answered says what the player can DO), then
 -- `ActionReasonText`, for the codes surfaces pass from that set.
-local function failureSentence(code)
+local function failureSentence(code, st)
     if type(code) ~= "string" then return nil end
+    local own = st and st.failureSentence or nil
+    if type(own) == "function" then
+        local ok, words = pcall(own, code)
+        if ok and type(words) == "string" and words ~= "" then return words end
+    end
     if isArmRefusal(code) then
         local words = registryWords("ActionArmRefusalText", code)
         if words ~= nil then return words end
@@ -2981,11 +3138,10 @@ local function settle(button, st, result, code, model)
     -- state view. The bar always states the KIND, under its own title and sentence.
     if result == "failed" then
         local kind = FAILURE_KINDS[code] or "disarmed"
-        if model == nil then
-            local sentence = failureSentence(code)
-            if sentence ~= nil then
-                model = { becauseResolver = function() return sentence end }
-            end
+        if model == nil and failureSentence(code, st) ~= nil then
+            model = { becauseResolver = function()
+                return failureSentence(code, st) or UI.DisarmedText()
+            end }
         end
         local variant = nil
         if model ~= nil then variant = kind == "refused" and "refused" or "error" end
@@ -3167,9 +3323,11 @@ local function enterReview(button, st, diff)
     showDiff(st, diff)
     renderState(st, "review", confirmKit.reviewModel(diff, ctx and ctx.taskUid), "error")
     local staged = st.stages ~= nil and st.stageIndex > 1
-    -- A STAGED PRESS HELD OVER ITS STOP PAYS ONLY ONCE THE STOP HAS STOOD ON SCREEN
-    -- (onConfirmClick step 2c), so a double-click cannot pay a risen total unread.
-    st.heldAt = staged and frameNow() or nil
+    -- A STOP ACTS ONLY ONCE IT HAS STOOD ON SCREEN (onConfirmClick step 2c), staged or
+    -- not, so the second click of a double-click acts on no number it drew. A surface's
+    -- review click (step 2) is not held: it calls nothing, and the click that acts after
+    -- it waits out the dwell again over the numbers the review took.
+    confirmKit.dwell(st)
     local ownReview = type(st.onReview) == "function"
     if staged then
         setCaption(button, "COMPLETE_PURCHASE")
@@ -3286,15 +3444,17 @@ local function onConfirmClick(button)
 
     -- 2. A stop the SURFACE reviews (`opts.onReview`): the click takes the numbers the
     --    difference shows through the surface's non-committing review and calls
-    --    nothing; the player's NEXT click acts, proven again from step 3. A review that
-    --    finds the numbers moved AGAIN stops on them (still calling nothing), so a bid
-    --    that landed under the stop is never taken unseen. A stop with no difference
-    --    (the unknown latch) is not this.
+    --    nothing; the player's NEXT click acts, proven again from step 3, once the
+    --    numbers it took have stood on screen (step 2c). A review that finds the numbers
+    --    moved AGAIN stops on them (still calling nothing), so a bid that landed under the
+    --    stop is never taken unseen. A stop with no difference (the unknown latch) is not
+    --    this.
     if st.phase == "review" and st.reviewDiff ~= nil and type(st.onReview) == "function" then
         local reviewed, again = pcall(st.onReview, ctx, st.reviewDiff)
         if reviewed and type(again) == "table" and st.phase == "review" then
             enterReview(button, st, again)
         end
+        confirmKit.dwell(st)
         return false
     end
 
@@ -3308,13 +3468,11 @@ local function onConfirmClick(button)
         if at ~= nil and (at - shownAt) < UI.CONFIRM_SETTLE_SECONDS then return false end
     end
 
-    -- 2c. A STOP A STAGED PRESS HOLDS (enterReview, `st.heldAt`): the next click pays the
-    --    figure the stop drew, so it acts only once that stop has stood on screen
-    --    UI.CONFIRM_SETTLE_SECONDS. A click before that does nothing, and no timer acts.
-    if st.phase == "review" and st.heldAt ~= nil then
-        local at = frameNow()
-        if at ~= nil and (at - st.heldAt) < UI.CONFIRM_SETTLE_SECONDS then return false end
-    end
+    -- 2c. THE PRESS'S OWN DWELL (confirmKit.dwell): after a stop it drew or numbers a
+    --    surface's review took, the next click acts only once they have stood on screen
+    --    UI.CONFIRM_SETTLE_SECONDS, staged or not. A click before that does NOTHING, and
+    --    no timer acts later.
+    if confirmKit.dwelling(st) then return false end
 
     -- 3. Combat. Fail-OPEN: the client's own protection is the enforcement and this
     --    only buys a better message.
@@ -3328,10 +3486,12 @@ local function onConfirmClick(button)
     -- 4. Freshness, VISIBLE rather than assumed: past the bound the click belongs to
     --    the surface's own (asynchronous) refresh phase. A context that declares no
     --    reading (`ctx.asOf`) is aged from its arm; both are nil only on a client with no
-    --    frame clock.
+    --    frame clock. A press whose revalidate re-reads its whole input live
+    --    (`freshnessFromRevalidate`) is proven fresh by step 5 itself.
     local asOf = tonumber(ctx.asOf) or st.armedAt
     local now = frameNow()
-    if asOf ~= nil and now ~= nil and (now - asOf) > UI.CONFIRM_FRESHNESS_MAX then
+    if not st.freshnessFromRevalidate and asOf ~= nil and now ~= nil
+        and (now - asOf) > UI.CONFIRM_FRESHNESS_MAX then
         button:SetStale()
         if type(st.onRefresh) == "function" then pcall(st.onRefresh, ctx) end
         return false
@@ -3439,6 +3599,8 @@ local function buildGuidedRow(parent, opts)
         stateView = opts.stateView, outcome = opts.outcome, calls = opts.calls,
         actionBar = type(opts.actionBar) == "table" and opts.actionBar or nil,
         onMechanismChanged = opts.onMechanismChanged,
+        failureSentence = type(opts.failureSentence) == "function" and opts.failureSentence
+            or nil,
         generation = 0, phase = "idle", stageIndex = 1,
     }
     confirmState[frame] = st
@@ -3502,6 +3664,7 @@ local function buildGuidedRow(parent, opts)
         end
         st.ctx = ctx
         st.phase = "armed"
+        if inCombat() then st.fight = true end
         self:Refresh()
         self:RenderGuided()
         if type(guided.highlight) == "function" then pcall(guided.highlight, ctx) end
@@ -3519,8 +3682,8 @@ local function buildGuidedRow(parent, opts)
         st.ctx, st.phase = nil, "idle"
         if self.instruction then applyText(self.instruction, nil) end
         if reasonKey == "IN_COMBAT" then
-            -- The window stands every press down for a fight and re-arms it after:
-            -- the line says that, under its own title, not "something moved".
+            -- The window stands an idle row down for a fight: the line says that,
+            -- under its own title, not "something moved".
             renderState(st, "combat")
         elseif reasonKey ~= nil then
             renderState(st, "disarmed", nil, "error")
@@ -3543,6 +3706,7 @@ local function buildGuidedRow(parent, opts)
     -- after the game refused this family's press in this session, the title says so
     -- over the same instruction, so the player reads why their press became their move.
     function frame:RenderGuided()
+        if st.fight then return renderState(st, "combat") end
         -- Over the task the game refused, not over every later one (R7).
         local refused = confirmKit.refusalSays(opts.family, confirmKit.refusalKey(st.ctx))
         return renderState(st, "guided", {
@@ -3638,6 +3802,24 @@ local function buildGuidedRow(parent, opts)
         return ownWidth(press)
     end
 
+    -- A ROW HOLDING A TASK SAYS THE FIGHT ON ITS BAR, as a press does, and gives its
+    -- instruction back after over the task it holds then; the fight never takes it.
+    if type(frame.RegisterEvent) == "function" then
+        for i = 1, #CONFIRM_EVENTS do
+            pcall(frame.RegisterEvent, frame, CONFIRM_EVENTS[i])
+        end
+    end
+    call(frame, "SetScript", "OnEvent", function(self, event)
+        if event == "PLAYER_REGEN_DISABLED" then
+            st.fight = true
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            st.fight = nil
+        else
+            return
+        end
+        if st.phase == "armed" then self:RenderGuided() end
+    end)
+
     frame:Refresh()
     return frame
 end
@@ -3678,6 +3860,14 @@ function UI.ConfirmButton(parent, opts)
         -- The caption the press was built with, which a completing stage replaces
         -- for a while: the words the player knows this action by.
         baseCaptionId = opts.caption,
+        -- `opts.failureSentence(code)`: the surface's own sentence for a code its lane
+        -- refuses with, asked before the registry's (failureSentence).
+        failureSentence = type(opts.failureSentence) == "function" and opts.failureSentence
+            or nil,
+        -- `opts.freshnessFromRevalidate`: this press's revalidate re-reads its WHOLE input
+        -- live and stops on any change, so the age of the context it was armed with
+        -- proves nothing more: no stale presentation at the arm or the click.
+        freshnessFromRevalidate = opts.freshnessFromRevalidate == true,
         generation = 0, phase = "idle", stageIndex = 1,
     }
     confirmState[frame] = st
@@ -3738,9 +3928,14 @@ function UI.ConfirmButton(parent, opts)
     call(frame, "SetScript", "OnEvent", function(self, event, ...)
         if event == "PLAYER_REGEN_DISABLED" then
             st.fight = true
-            self:SetReason("IN_COMBAT")
-            -- The line says why the press greyed; a wait on the game, or an outcome
-            -- already stated, keeps its own line.
+            -- A press the game has, or whose action already ended, is greyed by that
+            -- and keeps its own line: no fight reason the fight's end could not take
+            -- back without offering it.
+            if st.phase == "armed" or st.phase == "review" or st.phase == "stale"
+                or st.phase == "idle" then
+                self:SetReason("IN_COMBAT")
+            end
+            -- The line says why the press greyed.
             if st.phase == "armed" or st.phase == "review" or st.phase == "stale" then
                 renderState(st, "combat")
             end
@@ -3829,7 +4024,8 @@ function UI.ConfirmButton(parent, opts)
         end
         local asOf = tonumber(ctx.asOf)
         local now = frameNow()
-        if asOf ~= nil and now ~= nil and (now - asOf) > UI.CONFIRM_FRESHNESS_MAX then
+        if not st.freshnessFromRevalidate and asOf ~= nil and now ~= nil
+            and (now - asOf) > UI.CONFIRM_FRESHNESS_MAX then
             self:SetStale()
             return true, "stale"
         end
@@ -3882,8 +4078,8 @@ function UI.ConfirmButton(parent, opts)
         local held = st.hold ~= nil
         st.hold = nil
         if reasonKey == "IN_COMBAT" then
-            -- The window stands every press down for a fight and arms it again after
-            -- (Window.lua OnUIWindowCombatEnd): the line says so under its own title.
+            -- The window stands an idle press down for a fight (Window.lua
+            -- OnUIWindowCombatStart): the line says so under its own title.
             st.fight = true
             self:SetReason(reasonKey)
             renderState(st, "combat")

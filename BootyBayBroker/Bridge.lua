@@ -1293,6 +1293,9 @@ local function deliveredReading(self, bucket, itemId)
     local row = bucket.rows[itemId]
     local col = bucket.fieldCol.minBuyout
     local delivered = row and col and drawableCopper(row[col]) or nil
+    -- A zero is no more a price than an absent cell (marketCopper's rule), so it reads as
+    -- one: no figure to lead, and on a continuous row the same withholding verdict.
+    if delivered == 0 then delivered = nil end
     if not delivered then
         if not (row and col and continuousDelivery(self, bucket)) then return nil, nil, false end
         local flagsCol = bucket.fieldCol.valueFlags
@@ -1538,10 +1541,11 @@ function BBB:LiveResettle(kinds)
     return ran, newer
 end
 
--- Residency of the price index, a test seam: whether `key` is resident, the Lua type of
--- the undecoded chunk still held for it (or nil), and the two totals. Presence and type
--- only, never a bucket, row, chunk or window: widening it would hand back the bypass
--- priceIndex is file-local to close.
+-- Residency of the price index: whether `key` is resident, the Lua type of the undecoded
+-- chunk still held for it (or nil), and the two totals. Read by the suite and by
+-- `/bbb perf`'s realm counts (Core.lua `slash.perfPrices`). Presence and type only, never
+-- a bucket, row, chunk or window: widening it would hand back the bypass priceIndex is
+-- file-local to close.
 function BBB:PriceIndexResidency(key)
     local resident, pending = 0, 0
     for _ in pairs(priceIndex) do resident = resident + 1 end
@@ -1772,7 +1776,9 @@ end
 --- NIL EXACTLY WHEN NO SOURCE IS OPEN; an open source that prices neither figure
 --- answers a quote with both nil ("no price for this item" differs from "no prices
 --- here now").
-function BBB:ItemPriceQuote(itemId)
+--- `into`, optional: a caller-owned table refilled and answered instead of a new one,
+--- for a walk that reads each quote before asking for the next (Bags.lua's tally).
+function BBB:ItemPriceQuote(itemId, into)
     -- The kill switch first: a switched-off client makes no price call at all.
     if not priceDeliveryEnabled(self) then return nil end
     if type(self.GetPriceRow) ~= "function" then return nil end
@@ -1780,13 +1786,23 @@ function BBB:ItemPriceQuote(itemId)
         deliveredOpen, scanOpen, itemObservedAt, deliveredContinuous, scanContinuous,
         fromPeer, peerAt, _, peerOpen, peerFrom = self:GetPriceRow(itemId)
     if not (deliveredOpen or scanOpen or peerOpen) then return nil end
-    local quote = {
-        deliveredOpen = deliveredOpen and true or false,
-        scanOpen = scanOpen and true or false,
-        peerOpen = peerOpen and true or false,
-        fromScan = false,
-        fromPeer = false,
-    }
+    local quote = into
+    if type(quote) == "table" then
+        quote.deliveredOpen = deliveredOpen and true or false
+        quote.scanOpen = scanOpen and true or false
+        quote.peerOpen = peerOpen and true or false
+        quote.fromScan, quote.fromPeer = false, false
+        quote.buyout, quote.market, quote.marketSource, quote.marketAsOf = nil, nil, nil, nil
+        quote.fetchedAt, quote.source, quote.asOf, quote.peerFrom = nil, nil, nil, nil
+    else
+        quote = {
+            deliveredOpen = deliveredOpen and true or false,
+            scanOpen = scanOpen and true or false,
+            peerOpen = peerOpen and true or false,
+            fromScan = false,
+            fromPeer = false,
+        }
+    end
     if type(buyout) == "number" and buyout > 0 then quote.buyout = buyout end
     quote.market = marketCopper(fields, row)
     if quote.market then
@@ -1836,9 +1852,9 @@ end
 --- min buyout above zero, else the delivered market value above zero, else nil. Returns
 --- `copper, basis, quote` (basis "buyout" or "market"); `nil, nil, quote` when an open
 --- source prices neither. The one value rule: the bag total and every menu value read
---- it.
-function BBB:ItemUnitValue(itemId)
-    local quote = self:ItemPriceQuote(itemId)
+--- it. `into` is ItemPriceQuote's.
+function BBB:ItemUnitValue(itemId, into)
+    local quote = self:ItemPriceQuote(itemId, into)
     if not quote then return nil end
     if quote.buyout then return quote.buyout, "buyout", quote end
     if quote.market then return quote.market, "market", quote end
@@ -1878,14 +1894,14 @@ local function continuousAgeText(self, stamp, fromScan, still)
             return BBB.LocaleLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE_JUST_NOW",
                 "your scan · just now"), ticking
         end
-        return BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_JUST_NOW", "last scanned just now"),
+        return BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_JUST_NOW", "updated just now"),
             ticking
     end
     if fromScan then
         return BBB.FormatLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE",
             "your scan · %s ago", age), ticking
     end
-    return BBB.FormatLabel("TOOLTIP_FOREVER_ITEM_AGE", "last scanned %s ago", age), ticking
+    return BBB.FormatLabel("TOOLTIP_FOREVER_ITEM_AGE", "updated %s ago", age), ticking
 end
 
 -- A FINITE source's age through Core.lua's ScanAgeText, or nil: a NaN, zero or future
@@ -1902,7 +1918,7 @@ end
 --- ticking` (true for the continuous form while its stamp reads: its seconds count up,
 --- so the surface refreshes it each second). `figure` nil/"buyout" describes the
 --- leading figure, "market" the market value's own provenance.
----   continuous  "last scanned 3 m 12 s ago" / "your scan · …"
+---   continuous  "updated 3 m 12 s ago" / "your scan · …"
 ---   scan        "your scan · updated 3 h ago"
 ---   peer        "Mizeguy's scan · updated 12 m ago"
 ---   delivered   "updated 3 h ago", or "delivered 3 h ago" from `fetchedAt` alone

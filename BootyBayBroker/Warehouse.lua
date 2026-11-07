@@ -500,9 +500,10 @@ end
 
 --- The moves the rules want now, one row per item and route, recomputed from the live
 --- containers on every call (nothing about inventory is saved). Rows carry `key`, `ruleId`,
---- `itemId`, `qty` (all stacks), `stacks`, `from`, `to`, `title`, and `blocked` /
---- `reason = "house_closed"` while the bank is shut. Second answer: `{ bankOpen, rules,
---- pullsWaiting }`.
+--- `itemId`, `qty` (all stacks), `stacks`, `from`, `to`, `title`, and `blocked` with
+--- `reason = "adapter_disabled"` (`family = "move"`) while the website has paused moves
+--- for this addon release, else `"house_closed"` while the bank is shut. Second answer:
+--- `{ bankOpen, rules, pullsWaiting, paused }`.
 function BBB:WarehouseLocalMoves()
     local rows = {}
     local rules = governing(self)
@@ -511,6 +512,11 @@ function BBB:WarehouseLocalMoves()
     local bags = stockOf(self, BAGS)
     local bank = stockOf(self, BANK)
     info.bankOpen = bank ~= nil
+    -- The plan's own rows read Paused under the switch; the player's rules do too, so
+    -- no list offers a move the switch would refuse.
+    info.paused = ask(self, "ActionFamilyReleaseOff", "move") == true
+    local blockedBy = (info.paused and "adapter_disabled")
+        or (bank == nil and "house_closed") or nil
     -- The player's order, so the list reads the way the Rules tab does.
     local ordered = {}
     for _, rule in pairs(rules) do ordered[#ordered + 1] = rule end
@@ -535,8 +541,9 @@ function BBB:WarehouseLocalMoves()
                 qty = route.qty, stacks = stacks, from = route.from, to = route.to,
                 title = itemTitle(rule.item),
                 displayOrder = #rows + 1,
-                blocked = bank == nil or nil,
-                reason = bank == nil and "house_closed" or nil,
+                blocked = blockedBy ~= nil or nil,
+                reason = blockedBy,
+                family = info.paused and "move" or nil,
             }
         end
     end
@@ -845,16 +852,30 @@ local EDITOR_STEPPER_WIDTH, EDITOR_LABEL_GAP, EDITOR_PRESS_PAD = 104, 8, 12
 -- The editor's panel: its padding, and its heading's line.
 local EDITOR_PAD, EDITOR_HEAD = 6, 20
 
+-- The widest of the three words the For column says, in the language on screen: an alt's
+-- name longer than those is cut, rather than the column always standing at the width
+-- its longest translation needs.
+local function widestScopeWord(measure)
+    local widest, word = -1, nil
+    for _, text in ipairs({ TEXT.scopeAccount(), TEXT.scopeCharacter(), TEXT.scopeOther() }) do
+        local width = measure(text)
+        if width > widest then widest, word = width, text end
+    end
+    return word
+end
+
 -- The columns. Heads the shared catalog lacks are declared twice, as the ledger's are
 -- (the (key, fallback) pair for the list, the TEXT resolver for the locale scanner).
--- Words first, figures last; Rule and For fit their longest shipped translation, so the
--- item column gives up width. Whose rule it is outlives what its stock is worth.
+-- Words first, figures last; Rule fits its longest English sentence and For its widest
+-- word on screen (up to its longest translation's), so the item column gives up width
+-- and the Value column fits the shipped window. Whose rule it is outlives what its stock
+-- is worth.
 local RULE_COLUMNS = {
     { key = "item", titleId = "ITEM", cell = "item", flex = true, min = 100, sortable = true },
     { key = "rule", titleKey = "WAREHOUSE_COL_RULE", titleFallback = "Rule", width = 236,
         cell = "text", priority = 2 },
-    { key = "scope", titleKey = "WAREHOUSE_COL_SCOPE", titleFallback = "For", width = 116,
-        cell = "text", priority = 5 },
+    { key = "scope", titleKey = "WAREHOUSE_COL_SCOPE", titleFallback = "For", width = 64,
+        sample = widestScopeWord, maxWidth = 116, cell = "text", priority = 5 },
     { key = "bags", titleKey = "WAREHOUSE_COL_BAGS", titleFallback = "Bags", width = 44,
         cell = "num", justify = "RIGHT", priority = 3 },
     { key = "bank", titleKey = "WAREHOUSE_COL_BANK", titleFallback = "Bank", width = 44,
@@ -1219,7 +1240,8 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     -- the first folds to two in a translation and must not cut the bank's sentence.
     pane.values = UI.TextBlock(host, { maxLines = 3, font = "small", color = "text.low" })
     pane:Add(pane.values, { measure = true })
-    if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
+    -- The card ends at its rows, and the presses that act on them follow it.
+    if pane.list then pane:Add(pane.list, { fill = true, fit = true, min = 22 + 3 * 20 }) end
 
     -- ── The presses under the list ──────────────────────────────────────────
     local buttons = UI.Frame(host, { height = rowHeight })
@@ -1227,10 +1249,12 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
     -- Each press as wide as its own word (never under its built width), each after the
     -- last: "Move down" ran past its 84 units at 1.4x text.
     local last = nil
-    local function press(key, text, width, onClick)
+    -- `tip`: a body for the press's own hover, which also says why it is greyed.
+    local function press(key, text, width, onClick, tip)
         local button = UI.Button(buttons, { kind = "secondary", width = width,
             fit = true, minWidth = width, height = rowHeight, key = key, fallback = text(),
             point = last and { "LEFT", last, "RIGHT", 4, 0 } or { "LEFT", buttons, "LEFT", 0, 0 },
+            tooltipKey = tip and tip.key or nil, tooltipFallback = tip and tip.text() or nil,
             onClick = onClick })
         if button ~= nil then last = button end
         return button
@@ -1288,17 +1312,11 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         pane:Refresh()
         changed()
     end)
-    buttons.up = press("WAREHOUSE_RULE_UP", TEXT.up, 84, function() shift(-1) end)
-    buttons.down = press("WAREHOUSE_RULE_DOWN", TEXT.down, 84, function() shift(1) end)
-    -- The order is the move list's: said on each press's hover.
-    for _, name in ipairs({ "up", "down" }) do
-        if buttons[name] ~= nil and callable(UI.AttachTooltip) then
-            UI.AttachTooltip(buttons[name], {
-                captionFn = name == "up" and TEXT.up or TEXT.down,
-                bodyKey = "WAREHOUSE_RULE_ORDER_TIP", bodyFallback = TEXT.orderTip(),
-            })
-        end
-    end
+    -- The order is the move list's: said on each press's own hover, beside the reason
+    -- it is greyed (a second hover attached here would draw over that reason).
+    local orderTip = { key = "WAREHOUSE_RULE_ORDER_TIP", text = TEXT.orderTip }
+    buttons.up = press("WAREHOUSE_RULE_UP", TEXT.up, 84, function() shift(-1) end, orderTip)
+    buttons.down = press("WAREHOUSE_RULE_DOWN", TEXT.down, 84, function() shift(1) end, orderTip)
     buttons.toggle = press("WAREHOUSE_RULE_OFF", TEXT.turnOff, 84, function()
         local rule = selected()
         if rule == nil then return end
@@ -1342,28 +1360,54 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             end
             editor.mine:SetWords(words)
         end
-        call(editor.mine, "EnableMouse", not other)
-        call(editor.mine, "SetAlpha", other and 0.5 or 1)
-        if other and editor.mine then
-            editor.mine:SetChecked(true)
-        elseif state.mineLocked and state.editing == nil and editor.mine then
+        local box = editor.mine
+        if other and box ~= nil and callable(box.SetReason) then
+            -- The kit's greyed check row: the box greys with its words, keeps its edge,
+            -- and the hover says why.
+            box:SetReason("WAREHOUSE_SCOPE_LOCKED",
+                "another character follows this rule; change who it is for on that character.")
+            box:SetChecked(true)
+        elseif state.mineLocked and box ~= nil then
+            call(box, "SetReason", nil)
             -- Off the alt's rule and onto a new one: its tick was never this
             -- character's choice.
-            editor.mine:SetChecked(false)
+            if state.editing == nil then box:SetChecked(false) end
         end
         state.mineLocked = other
         return other
     end
 
+    -- The value line's check after a layout pass (defined with the line below).
+    local syncValueLine
+
+    -- Each press greys with its reason: no rule picked, or a step past either end of the
+    -- order (WarehouseMoveRule clamps, so that press would do nothing).
     local function paintPresses()
         local rule = selected()
         -- An arming stands down once another rule (or none) is selected.
         if state.removeArmed ~= nil and (rule == nil or rule.id ~= state.removeArmed) then
             disarmRemove()
         end
+        local index, count = nil, 0
+        if rule ~= nil then
+            for i, candidate in ipairs(owner:WarehouseRules()) do
+                count = i
+                if candidate.id == rule.id then index = i end
+            end
+        end
         for _, name in ipairs({ "remove", "up", "down", "toggle" }) do
             local button = buttons[name]
-            if button and callable(button.SetUIEnabled) then button:SetUIEnabled(rule ~= nil) end
+            if button and callable(button.SetReason) then
+                if rule == nil then
+                    button:SetReason("WAREHOUSE_PICK_RULE", "pick a rule in the list first.")
+                elseif name == "up" and index == 1 then
+                    button:SetReason("WAREHOUSE_RULE_FIRST", "this rule is already first.")
+                elseif name == "down" and index == count then
+                    button:SetReason("WAREHOUSE_RULE_LAST", "this rule is already last.")
+                else
+                    button:SetReason(nil)
+                end
+            end
         end
         if buttons.toggle then
             if rule ~= nil and not rule.on then
@@ -1444,13 +1488,19 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         -- where the box sits is measured from both.
         sizeEditor(state.pulls, layoutEditor(state.pulls))
         call(pane, "Reflow")
+        if pane.built then syncValueLine() end
     end
 
     -- A resized window moves the room the count's row has, so the box's row is decided
-    -- again at the new width; the paint's own words and caption stand.
+    -- again at the new width; the paint's own words and caption stand. The list's
+    -- columns follow the same width, and the value line follows them.
     hook(editor, "OnSizeChanged", function()
         if state.pulls == nil then return end
         if sizeEditor(state.pulls, layoutEditor(state.pulls)) then call(pane, "Reflow") end
+        if pane.built then
+            call(pane, "Reflow")
+            syncValueLine()
+        end
     end)
 
     --- An item handed to the editor (dropped or shift-clicked): the rule this character
@@ -1527,16 +1577,27 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         return false
     end
 
+    -- Whether the list draws the Value column now. It is the first to drop for width,
+    -- and the line that names the values' source, or why there are none, goes with it.
+    local function valueShown()
+        if pane.provider.columns == RULE_COLUMNS_UNPRICED then return false end
+        local list = pane.list
+        if list == nil or not callable(list.ColumnShown) then return true end
+        return list:ColumnShown("value")
+    end
+
     -- The value line: the one reading every value came from, or each source's
     -- oldest; why there are no values; and the bank's state. Answers whether its age
     -- counts.
     local function paintValues()
         local rows, quotes = pane.rows or {}, pane.quotes or {}
         local lines, ticking = {}, false
+        local shown = valueShown()
+        pane.valueShown = shown
         if #rows > 0 then
-            if #quotes == 0 then
+            if shown and #quotes == 0 then
                 if pane.closed then lines[#lines + 1] = TEXT.valuesClosed() end
-            else
+            elseif shown then
                 local text, tick, single = owner:FigureAgeSummary(quotes)
                 ticking = tick
                 if text ~= nil and single then
@@ -1550,9 +1611,24 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             end
             if not pane.bankOpen then lines[#lines + 1] = TEXT.bankShut() end
         end
-        -- One fact per line: the values' source and age, and the bank's state.
-        say(pane.values, #lines > 0 and table.concat(lines, "\n") or nil)
-        return ticking
+        -- One fact per line: the values' source and age, and the bank's state. The age
+        -- tick asks every second; words that did not move are not said again.
+        local text = #lines > 0 and table.concat(lines, "\n") or nil
+        local moved = text ~= pane.valuesText or not pane.valuesSaid
+        if moved then
+            pane.valuesText, pane.valuesSaid = text, true
+            say(pane.values, text)
+        end
+        return ticking, moved
+    end
+
+    -- The value line after a layout pass: the Value column comes and goes with the
+    -- list's width, and the line follows it.
+    syncValueLine = function()
+        if valueShown() == pane.valueShown then return end
+        local ticking = paintValues()
+        call(pane, "Reflow")
+        if ticking then BBB.TickFigureAges(pane, function() return pane:PaintAges() end) end
     end
 
     -- The tick's repaint: the value line said again from the figures already read. A
@@ -1564,8 +1640,8 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
             pane:Refresh()
             return false
         end
-        local ticking = paintValues()
-        call(pane, "Reflow")
+        local ticking, moved = paintValues()
+        if moved then call(pane, "Reflow") end
         return ticking
     end
 
@@ -1594,7 +1670,7 @@ function BBB.WarehouseBuildRulesPane(owner, parent, opts)
         -- aside rather than wait greyed under "No rules yet".
         call(pane.buttons, #rows > 0 and "Show" or "Hide")
         if #quotes > 0 and callable(UI.ArmPriceRetraction) then
-            UI.ArmPriceRetraction(pane, function() pane:Refresh() end)
+            UI.ArmPriceRetraction(pane, function() pane:Refresh() end, ticking)
         elseif callable(UI.StandDownPriceRetraction) then
             UI.StandDownPriceRetraction(pane)
         end
@@ -1831,6 +1907,14 @@ end
 
 local RUN_REFUSED = { action_forbidden = true, action_blocked = true }
 
+-- The first move's refusals a second press would only meet again until the player
+-- changes something (makes room, moves the item): the press greys under the sentence
+-- until a paint finds the move can go. Any other refusal leaves it pressable.
+local HELD_REFUSALS = {
+    destination_full = true, destination_rejects_item = true,
+    destination_unsupported = true, adapter_unsupported = true, plan_inconsistent = true,
+}
+
 --- The press that runs the whole move list, mounted on `bar`: a `UI.ConfirmButton` whose
 --- click re-reads the list (`opts.steps()`, the list the host shows), stops on a
 --- difference, then hands it to `BBB:MoveRunBindCommit`. `opts.onRefresh()` hears the run
@@ -1948,15 +2032,25 @@ function BBB.WarehouseRunPress(owner, bar, opts)
     local function bankShutAtClick(ctx)
         -- Titled for the window, in the player's-move register the section's rows use for
         -- the same fact, never "Not done".
-        press.said = { kind = "guided", reason = "house_closed", because = function()
-            return ask(owner, "MoveRefusalText", "house_closed") or TEXT.nothingToMove()
-        end, title = function() return label("LOGISTICS_TITLE_BANK_CLOSED", "Bank closed") end }
+        press.said = { kind = "guided", reason = "house_closed", hold = true,
+            because = function()
+                return ask(owner, "MoveRefusalText", "house_closed") or TEXT.nothingToMove()
+            end,
+            title = function() return label("LOGISTICS_TITLE_BANK_CLOSED", "Bank closed") end }
         press.standDown = true
         return false, { reason = "revalidation_raised", fields = {}, context = ctx }
     end
 
+    -- Greys the press under the move adapter's own sentence for `word`, the kit's way
+    -- of holding a dead end (the key the sentence is read under, and the sentence).
+    local function holdPress(word)
+        local text = ask(owner, "MoveRefusalText", word) or TEXT.nothingToMove()
+        call(press.button, "SetReason", "MOVE_REFUSAL_" .. tostring(word):upper(), text)
+    end
+
     local function revalidate(ctx)
         press.standDown = nil
+        press.ownReview = nil
         local fresh = currentSteps()
         if stepSignature(fresh) ~= stepSignature(ctx and ctx.steps) then
             -- The list emptied because the bank shut under it, not because the bags
@@ -1975,9 +2069,14 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         local prepared, word = owner:MovePrepare(request)
         if prepared == nil then
             if word == "house_closed" then return bankShutAtClick(ctx) end
-            press.said = { kind = "disarmed", reason = word, because = function()
-                return ask(owner, "MoveRefusalText", word) or TEXT.nothingToMove()
-            end }
+            -- The move's own refusal is the line, never "the re-check failed": a full
+            -- bank is the commonest reason a list cannot go.
+            local hold = HELD_REFUSALS[word] == true
+            press.said = { kind = hold and "blocked" or "disarmed", reason = word,
+                prepared = true, hold = hold, because = function()
+                    return ask(owner, "MoveRefusalText", word) or TEXT.nothingToMove()
+                end }
+            press.standDown = true
             return false, { reason = "revalidation_raised", fields = {}, context = ctx }
         end
         local _, stacks = stepTotals(fresh)
@@ -2020,21 +2119,29 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
         actionBar = bar,
         revalidate = revalidate,
+        -- The click re-reads the whole list (`currentSteps`) and stops on any change,
+        -- so the age of the arm proves nothing more.
+        freshnessFromRevalidate = true,
         stages = { { perform = perform, deadlineFn = function()
             return press.deadline or 10
         end } },
-        -- The widget has entered review by the time it reports `blocked`; a shut bank
-        -- takes that review back down under its own sentence.
+        -- The widget has entered review by the time it reports `blocked`. A refusal the
+        -- press met itself replaces the review's words with its own sentence: one a
+        -- second press would only meet again (a shut bank, a full one) takes the review
+        -- down and greys the press under it; any other leaves it pressable.
         outcome = function(_, result)
             if result ~= "blocked" or not press.standDown then return end
             press.standDown = nil
-            call(press.button, "Disarm")
-            call(press.button, "SetUIEnabled", false)
             local said = press.said
-            if said ~= nil then
-                bar:SetState(said.kind, { becauseResolver = said.because,
-                    titleResolver = said.title })
+            if said == nil then return end
+            if said.hold then
+                call(press.button, "Disarm")
+                holdPress(said.reason)
+            else
+                press.ownReview = true
             end
+            bar:SetState(said.kind, { becauseResolver = said.because,
+                titleResolver = said.title })
         end,
         onRefresh = refresh,
         onMechanismChanged = function()
@@ -2051,7 +2158,11 @@ function BBB.WarehouseRunPress(owner, bar, opts)
             -- The (key, fallback) pair the tooltip resolves at hover time, and the
             -- resolver in TEXT that declares it for the locale scanner.
             bodyKey = "WAREHOUSE_MOVE_ALL_TIP", bodyFallback = TEXT.moveAllTip(),
+            -- This hover draws after the press's own, so a greyed press's reason is said
+            -- here or nowhere.
             reasonFn = function()
+                local why = call(press.button, "Reason")
+                if type(why) == "string" and why ~= "" then return why end
                 local verdict = ask(owner, "ActionEvidence", "move")
                 if verdict == "available" or verdict == "harness_only" then return nil end
                 return label("WAREHOUSE_MOVE_ALL_UNVERIFIED",
@@ -2080,15 +2191,24 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         end
     end
 
-    -- A run that stood down on a shut bank says so only while it is shut; every other
-    -- ending keeps its sentence until the next run. A fight's stop outlives the fight:
-    -- once it is over the line keeps how far the run got and the press that finishes
-    -- it, under the plain stand-down title, while there is a move left and a bank open
-    -- for that press.
+    -- A run that stood down on a shut bank says so only while it is shut, a finished run
+    -- only over the list it emptied, and a first move the press could not prepare only
+    -- while that move still answers the same; every other ending keeps its sentence
+    -- until the next run. A fight's stop outlives the fight: once it is over the line
+    -- keeps how far the run got and the press that finishes it, under the plain
+    -- stand-down title, while there is a move left and a bank open for that press.
     local function saidStillHolds(said, steps)
         if said == nil then return false end
         if said.reason == "house_closed" then
             return bankLegShut(#steps > 0 and steps or { { from = BAGS, to = BANK } })
+        end
+        if said.kind == "done" then return #steps == 0 end
+        if said.prepared then
+            local first = steps[1]
+            if first == nil then return false end
+            local _, word = owner:MovePrepare(first.localKey and { localKey = first.localKey }
+                or { taskUid = first.taskUid })
+            return word == said.reason
         end
         if said.reason == "in_combat" and not BBB.ActionKit.inCombat("closed") then
             local over = { reason = "combat_over", stacks = said.stacks }
@@ -2143,11 +2263,36 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         call(self.stop, "Hide")
         local phase = call(button, "Phase")
         if phase == "pending" or phase == "blizzard_confirm" then return end
-        if phase == "review" and stepSignature(steps) == self.reviewed then return end
-        if self.said ~= nil and not saidStillHolds(self.said, steps) then self.said = nil end
         paintOpts = type(paintOpts) == "table" and paintOpts or {}
+        -- Moves the website paused for this addon release: the press is drawn greyed under
+        -- the switch's reason whatever the list holds, and the bar says the switch unless
+        -- the host's banner already does.
+        local off = ask(owner, "LogisticsReleaseOffText", "warehouse")
+            or ask(owner, "ActionFamilyReleaseOffText", "move")
+        if type(off) == "string" then
+            self.ownReview = nil
+            call(button, "Disarm")
+            call(button, "SetReason", "RELEASE_OFF")
+            sayNote(nil)
+            if paintOpts.bannerSaysRelease then
+                bar:SetState("idle")
+            else
+                bar:SetState("blocked", { becauseResolver = function() return off end })
+            end
+            return
+        end
+        if phase == "review" and stepSignature(steps) == self.reviewed then
+            -- The kit's own stop (a difference) stands until the player acts on it; a
+            -- refusal the press said over it stands while the move still answers it.
+            if not self.ownReview or saidStillHolds(self.said, steps) then return end
+            self.ownReview, self.said = nil, nil
+            call(button, "Disarm")
+        end
+        if self.said ~= nil and not saidStillHolds(self.said, steps) then self.said = nil end
         if #steps == 0 then
             call(button, "Disarm")
+            -- Greyed beside the bar's own line; a hold or a pause it carried is over.
+            call(button, "SetReason", nil)
             call(button, "SetUIEnabled", false)
             sayNote(nil)
             local said = self.said
@@ -2158,19 +2303,6 @@ function BBB.WarehouseRunPress(owner, bar, opts)
                 return
             end
             if because == nil then
-                -- Moves switched off for this addon release are not "nothing" either:
-                -- the bar says the switch, in the rows' own blocked register, unless the
-                -- host's banner already does.
-                local off = ask(owner, "LogisticsReleaseOffText", "warehouse")
-                    or ask(owner, "ActionFamilyReleaseOffText", "move")
-                if type(off) == "string" then
-                    if paintOpts.bannerSaysRelease then
-                        bar:SetState("idle")
-                    else
-                        bar:SetState("blocked", { becauseResolver = function() return off end })
-                    end
-                    return
-                end
                 -- Moves waiting on a shut bank are not "nothing".
                 if waitsOnBank() then
                     if paintOpts.bannerSaysBank then
@@ -2194,6 +2326,7 @@ function BBB.WarehouseRunPress(owner, bar, opts)
         sayNote(function() return runSummary(steps) end)
         local said = self.said
         if said ~= nil then
+            if said.hold then holdPress(said.reason) end
             -- A run a fight ended says that it stopped and what brings it back.
             bar:SetState(said.kind, { titleResolver = said.title,
                 becauseResolver = said.because })
@@ -2305,13 +2438,17 @@ local function buildDock(owner, container)
         end },
     })
     container.provider = makeDockProvider()
-    if container.list then stack:Add(container.list, { fill = true, min = 22 + 2 * 20 }) end
+    if container.list then
+        stack:Add(container.list, { fill = true, fit = true, min = 22 + 2 * 20 })
+    end
     -- What Move all will move, on two lines of its own: the bar's one-line note beside a
-    -- 150-unit press is too narrow for several translations.
+    -- 150-unit press is too narrow for several translations. It and the bar hold the
+    -- dock's foot while the list's card grows and shrinks above them.
     container.summary = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
-    stack:Add(container.summary, { measure = true })
+    stack:Add(container.summary, { measure = true, pin = "bottom" })
     container.bar = UI.ActionBar(host, { family = "move" })
-    if container.bar then stack:Add(container.bar, { measure = true }) end
+    -- Pinned as well, for the paint whose summary says nothing and takes no room.
+    if container.bar then stack:Add(container.bar, { measure = true, pin = "bottom" }) end
     -- Edit rules sits in the bar's secondary slot beside Move all, so the two presses read
     -- as one control row; a run's Stop takes the slot while it works.
     local editParent = container.bar and container.bar.slots and container.bar.slots.secondary
@@ -2338,6 +2475,10 @@ local function buildDock(owner, container)
         local steps, info, rows = owner:WarehouseRunSteps("local")
         steps = type(steps) == "table" and steps or {}
         info = type(info) == "table" and info or { rules = 0, bankOpen = false }
+        -- Moves the website paused stay listed, for the player to drag by hand: the bar
+        -- says the pause (the dock has no banner) and offers no press.
+        local listed = steps
+        if info.paused and type(rows) == "table" then listed = rows end
         -- Moves the rules want, waiting on a bank this client cannot read yet, are not
         -- "already match": the empty list says what they wait on instead.
         container.waitsOnBank = #steps == 0 and not info.bankOpen
@@ -2356,16 +2497,16 @@ local function buildDock(owner, container)
         end
         if (info.rules or 0) == 0 then
             say(container.head, TEXT.dockNoRules())
-        elseif #steps == 0 then
+        elseif #listed == 0 then
             -- Nothing to move: the empty list says so, under no count of nothing.
             say(container.head, nil)
-        elseif #steps == 1 then
+        elseif #listed == 1 then
             say(container.head, label("WAREHOUSE_DOCK_HEAD_ONE", "1 move to make at this bank."))
         else
             -- One rule can want several moves (one per stack variant, `share`), so the
             -- rules counted are the distinct ones behind the moves listed.
             local ruleSeen, ruleCount = {}, 0
-            for _, step in ipairs(steps) do
+            for _, step in ipairs(listed) do
                 local id = step.ruleId
                 if id ~= nil and not ruleSeen[id] then
                     ruleSeen[id] = true
@@ -2374,13 +2515,13 @@ local function buildDock(owner, container)
             end
             if ruleCount <= 1 then
                 say(container.head, BBB.FormatLabel("WAREHOUSE_DOCK_HEAD_ONE_RULE",
-                    "%d moves to make at this bank, from 1 rule.", #steps))
+                    "%d moves to make at this bank, from 1 rule.", #listed))
             else
                 say(container.head, BBB.FormatLabel("WAREHOUSE_DOCK_HEAD",
-                    "%d moves to make at this bank, from %d rules.", #steps, ruleCount))
+                    "%d moves to make at this bank, from %d rules.", #listed, ruleCount))
             end
         end
-        container.provider:Fill(steps)
+        container.provider:Fill(listed)
         if container.list then container.list:SetProvider(container.provider) end
         if container.press == nil and container.bar ~= nil then
             container.press = owner:WarehouseRunPress(container.bar, {
@@ -2421,6 +2562,8 @@ local function buildDock(owner, container)
     end
 
     function container:Repaint()
+        -- Any paint answers a bag event still waiting on the latch below.
+        self.bagsDue = nil
         local ok, shown = pcall(self.IsVisible, self)
         if ok and shown == false then
             self.dirty = true
@@ -2431,11 +2574,33 @@ local function buildDock(owner, container)
         return true
     end
 
+    -- A bag event is answered once, on the next frame, unless a paint answers it first:
+    -- at the bank during Move all the run repaints the dock on each stack's own settle,
+    -- which is the same sweep's event.
+    local function answerBags()
+        container.bagsArmed = nil
+        if container.bagsDue then container:Repaint() end
+    end
+    local function onDockEvent(_, event)
+        if event ~= "BAG_UPDATE_DELAYED" then
+            container:Repaint()
+            return
+        end
+        container.bagsDue = true
+        if container.bagsArmed then return end
+        local after = BBB.ClientAfter
+        if callable(after) and after(0, answerBags) then
+            container.bagsArmed = true
+        else
+            container:Repaint()
+        end
+    end
+
     -- Its own listener, looking only while the dock shows: the moves follow the bags.
     if callable(_G.CreateFrame) then
         local ok, frame = pcall(_G.CreateFrame, "Frame")
         if ok and type(frame) == "table" and callable(frame.SetScript) then
-            frame:SetScript("OnEvent", function() container:Repaint() end)
+            frame:SetScript("OnEvent", onDockEvent)
             for _, event in ipairs(DOCK_EVENTS) do pcall(frame.RegisterEvent, frame, event) end
             container.listener = frame
         end

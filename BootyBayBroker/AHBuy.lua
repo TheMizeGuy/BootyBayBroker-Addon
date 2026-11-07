@@ -553,6 +553,7 @@ local function solveCommodityFill(self, itemId, capCopper, remaining, frozen)
         quantity = target,
         totalCopper = total,
         marginalUnitCopper = marginal,
+        cheapestUnitCopper = units[1].unit,
         eligible = eligible,
         ownUnits = ownUnits,
         aboveCapUnits = aboveCap,
@@ -771,20 +772,40 @@ local function moneyText(self, copper)
     return nil
 end
 
+-- How many bytes of a stored character name a sentence of this lane renders. Room for a
+-- WoW Forever name, which is a first and a last name; anything longer came from a
+-- hand-edited saved file.
+local UNCONFIRMED_ELSEWHERE_NAME_MAX = 48
+
 -- The player-facing sentence for a refusal (a `BBB.AH_BUY_REFUSALS` member, with
 -- `detail` the third answer of `BBB:AHBuyRevalidate`), or nil for a token outside the
 -- set: a rendered token is a typo, and nothing rendered fails a test.
 function BBB:AHBuyRefusalText(reason, detail)
     if reason == "plan_stale" then
+        -- The live slots can carry the new list in without a reload, as the other
+        -- surfaces' plan-stale sentences say.
         return BBB.LocaleLabel("AH_BUY_PLAN_STALE",
-            "your task list changed; the desktop app"
-            .. " fetches a fresh one; /reload picks it up")
+            "your task list is out of date; once the desktop app fetches a new one, it"
+            .. " can show by itself, and a reload loads it at once")
     elseif reason == "not_available_here" then
         -- The task's own realm, faction and character, at a neutral house: not another
         -- realm's task, and the player's fix is the faction house, not another toon.
         if type(detail) == "table" and detail.cause == "neutral_house"
             and callable(self.WorkflowNeutralHouseText) then
             return self:WorkflowNeutralHouseText()
+        end
+        -- A task for another character names whose it is, as the task's own row does:
+        -- check 3b's assigned name, or the name in check 3's `<REGION>:<Name>-<Realm>-
+        -- <Faction>` key (a character name carries no hyphen).
+        -- Plan text off disk, so its `|` escapes are stripped before it renders.
+        if type(detail) == "table" and detail.field == "character"
+            and type(detail.was) == "string" and detail.was ~= "" then
+            local name = BBB.SafeEcho(detail.was:match("^%a+:([^%-]+)%-") or detail.was,
+                UNCONFIRMED_ELSEWHERE_NAME_MAX)
+            if name ~= "" then
+                return BBB.FormatLabel("AH_BUY_NOT_AVAILABLE_CHARACTER_NAMED",
+                    "this task belongs to %s", name)
+            end
         end
         return BBB.LocaleLabel("AH_BUY_NOT_AVAILABLE_HERE",
             "this task belongs to another realm or another character")
@@ -994,11 +1015,6 @@ function BBB:AHBuyFailureText(failure, clientError)
     end
     return nil
 end
-
--- How many bytes of a stored character name the sentence below renders. Room for a
--- WoW Forever name, which is a first and a last name; anything longer came from a
--- hand-edited saved file.
-local UNCONFIRMED_ELSEWHERE_NAME_MAX = 48
 
 --- State (d)'s sentence where the attempt holding the task is ANOTHER character's at
 --- this market (`BBB:AHBuyRenderState` says why it holds): whose purchase the task
@@ -1494,33 +1510,46 @@ sharedChecks = function(self, request, uid, row, inputs)
         end
     end
 
-    -- Check 5. A fresh, single-purpose re-read of the ADDRESSED row — never a
-    -- walk, never a neighbour.
-    local reader = BBB.AH_BUY_READERS[generation]
-    if not callable(reader) then return nil, "unsupported_client" end
-    local okRead, fresh = pcall(reader, self, row.indexOnPage, row)
-    if not okRead or type(fresh) ~= "table" then return nil, "listing_moved" end
+    -- ONCE A COMMODITY PURCHASE STANDS, THE ADDRESSED ROW IS ONLY INFORMATIONAL: the
+    -- server quoted a fill across the whole response, and the rows under it move (the
+    -- cheapest tier bought down or gone, read again by the lane's own recheck). From
+    -- stage two the purchase is judged by the solve over the rows below and the quote
+    -- ladder in `BBB:AHBuyConfirm` (both caps, `unprovenFill`, `quote_changed` naming the
+    -- two totals), never by one row's identity; the solve leaves the player's own units
+    -- out. Click one still re-reads and compares the row.
+    local fresh, count, total
+    if commodity and standingFrozenQuantity(uid) ~= nil then
+        fresh = { itemId = taskItemId }
+    else
+        -- Check 5. A fresh, single-purpose re-read of the ADDRESSED row — never a
+        -- walk, never a neighbour.
+        local reader = BBB.AH_BUY_READERS[generation]
+        if not callable(reader) then return nil, "unsupported_client" end
+        local okRead
+        okRead, fresh = pcall(reader, self, row.indexOnPage, row)
+        if not okRead or type(fresh) ~= "table" then return nil, "listing_moved" end
 
-    -- Check 6. The identity tuple, field by field, in one declared order.
-    -- SUBSTITUTION IS NEVER OFFERED: a positional index after a server round trip
-    -- addresses an unknown object, so a mismatch stops and shows the diff rather
-    -- than scanning for "the same listing" one row over.
-    for _, field in ipairs(IDENTITY_FIELDS) do
-        local was, now = row[field], fresh[field]
-        if was ~= nil and was ~= now then
-            return nil, "listing_moved", { field = field, was = was, now = now }
+        -- Check 6. The identity tuple, field by field, in one declared order.
+        -- SUBSTITUTION IS NEVER OFFERED: a positional index after a server round trip
+        -- addresses an unknown object, so a mismatch stops and shows the diff rather
+        -- than scanning for "the same listing" one row over.
+        for _, field in ipairs(IDENTITY_FIELDS) do
+            local was, now = row[field], fresh[field]
+            if was ~= nil and was ~= now then
+                return nil, "listing_moved", { field = field, was = was, now = now }
+            end
         end
-    end
 
-    -- Check 6b. Not the player's own listing.
-    local names = ownNames(self)
-    if fresh.own == true or row.own == true or isOwnSeller(names, fresh.seller) then
-        return nil, "own_auction_only", { field = "seller", now = fresh.seller }
-    end
+        -- Check 6b. Not the player's own listing.
+        local names = ownNames(self)
+        if fresh.own == true or row.own == true or isOwnSeller(names, fresh.seller) then
+            return nil, "own_auction_only", { field = "seller", now = fresh.seller }
+        end
 
-    local count = tonumber(fresh.count) or 0
-    local total = tonumber(fresh.buyoutCopper) or 0
-    if count <= 0 or total <= 0 then return nil, "listing_moved" end
+        count = tonumber(fresh.count) or 0
+        total = tonumber(fresh.buyoutCopper) or 0
+        if count <= 0 or total <= 0 then return nil, "listing_moved" end
+    end
 
     local remaining = inputs.remaining
 
@@ -1690,6 +1719,7 @@ sharedChecks = function(self, request, uid, row, inputs)
         quantity = commodity and count or nil,
         eligibleUnits = fill and fill.eligible or nil,
         marginalUnitCopper = fill and fill.marginalUnitCopper or nil,
+        cheapestUnitCopper = fill and fill.cheapestUnitCopper or nil,
         -- The generation this attempt was validated under, so a commit armed at
         -- render time can be asked whether it still describes this client.
         armGeneration = request.armGeneration or generation,
@@ -2190,6 +2220,36 @@ local function watchLate(row)
     pcall(timer.After, seconds, function() releaseLate(entry) end)
 end
 
+-- WHAT LEFT THE PURSE FOR A COMMODITY PURCHASE, where it can be pinned on this purchase
+-- alone: `ConfirmCommoditiesPurchase` takes no price, so the server charges its own quote
+-- at that instant, which need not be the one confirmed. One movement in the window (a
+-- delta heard, or the purse's fall the client has not announced yet), a debit, and
+-- nothing in the window naming another purchase; else nil, and the quote stands.
+-- The debit must be one this purchase could make: the quote, or no less than N of the
+-- cheapest unit the confirm's solve admitted and no more than check 8b lets N cost (the
+-- cap for N, and the plan's ceiling where it sets one). Outside that band the movement is
+-- somebody else's (a deposit, postage, a debit netted with an income), and the purchase's
+-- own fall may still be to come.
+local function commodityCharge(row)
+    if (row.foreignSignals or 0) > 0 or row.superseded or row.foreignPurchase then return nil end
+    local okMoney, money = guarded(_G.GetMoney)
+    if not okMoney or type(money) ~= "number" then return nil end
+    local moves, debit = 0, nil
+    for _, delta in ipairs(row.deltas) do
+        if delta ~= 0 then moves, debit = moves + 1, delta end
+    end
+    local unheard = row.money - money
+    if unheard ~= 0 then moves, debit = moves + 1, unheard end
+    if moves ~= 1 or debit == nil or debit <= 0 then return nil end
+    if debit == row.totalCopper then return debit end
+    local count, cheapest = tonumber(row.count), tonumber(row.cheapestUnitCopper)
+    local cap, ceiling = tonumber(row.capCopper), tonumber(row.maxTotalCopper)
+    if count == nil or cheapest == nil or cap == nil then return nil end
+    if debit < cheapest * count or debit > cap * count then return nil end
+    if ceiling ~= nil and debit > ceiling then return nil end
+    return debit
+end
+
 -- Close the outstanding attempt's window and record what happened: on the window's own
 -- deadline, the client's success or failure event, or a refusal at the call site.
 -- Idempotent: a settled attempt settles once. Answers the outcome word it recorded, or
@@ -2246,6 +2306,17 @@ settleAttempt = function(self)
     local isLocal = row.lane == "local"
 
     if outcome == "confirmed" then
+        -- The charge, where it differs from the quote, is what is booked, remembered for
+        -- the buyer invoice and said; the quote rides along so the bar names both. Where
+        -- the purse pins no charge on the purchase, the quote is booked and the charge is
+        -- marked unconfirmed.
+        if row.commodity then
+            local charged = commodityCharge(row)
+            row.chargeConfirmed = charged ~= nil
+            if charged ~= nil and charged ~= row.totalCopper then
+                row.quotedCopper, row.totalCopper = row.totalCopper, charged
+            end
+        end
         bookConfirmed(self, row)
     elseif outcome == "failed" then
         -- Two failures, two shapes on the wire. A refused call is `client_error` on the
@@ -2289,6 +2360,9 @@ settleAttempt = function(self)
         attemptKey = row.attemptKey,
         count = row.count,
         totalCopper = row.totalCopper,
+        quotedCopper = row.quotedCopper,
+        -- A confirmed commodity purchase only: whether `totalCopper` is what left the purse.
+        chargeConfirmed = row.chargeConfirmed,
         deltas = #row.deltas,
         commodity = row.commodity or false,
         signal = row.confirmedBy or row.failedBy or nil,
@@ -2365,6 +2439,10 @@ local function issueMoneyCall(self, prepared, callName, fn, ...)
         count = prepared.count,
         totalCopper = prepared.totalCopper,
         commodity = prepared.commodity or false,
+        -- The confirm's own solve and caps, which bound the charge `commodityCharge` books.
+        cheapestUnitCopper = prepared.cheapestUnitCopper,
+        capCopper = prepared.capCopper,
+        maxTotalCopper = prepared.maxTotalCopper,
         requestedQty = requestedQty,
         money = (okMoney and type(money) == "number") and money or 0,
         deltas = {},

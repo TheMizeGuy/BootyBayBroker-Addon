@@ -362,6 +362,28 @@ function BBB:ScheduleInventoryCapture()
     end
 end
 
+-- Whether two stored inventory records hold the same rows and the same bank coverage.
+-- The read's own clocks are left out: a capture that found nothing new is not a change.
+local function sameInventoryRows(previous, current)
+    if type(previous) ~= "table" or type(current) ~= "table" then return false end
+    if previous.includesBank ~= current.includesBank
+        or previous.bankSlots ~= current.bankSlots then
+        return false
+    end
+    local before, after = previous.items, current.items
+    if type(before) ~= "table" or type(after) ~= "table" or #before ~= #after then
+        return false
+    end
+    for index = 1, #after do
+        local was, now = before[index], after[index]
+        if type(was) ~= "table" or type(now) ~= "table" then return false end
+        for field = 1, 4 do
+            if was[field] ~= now[field] then return false end
+        end
+    end
+    return true
+end
+
 function BBB:CaptureInventory()
     claimStateFor(self:GetCharacterKey())
 
@@ -448,6 +470,7 @@ function BBB:CaptureInventory()
         if type(self.RecordItemName) == "function" then self:RecordItemName(itemId) end
     end
 
+    local previous = entry.inventory
     entry.inventory = {
         -- Do these rows COVER the bank? Withheld for no cache, a partial cache, or a fold
         -- that ran out of cap; bankCount cells stay exact either way. `partial` carries
@@ -465,6 +488,14 @@ function BBB:CaptureInventory()
         -- `inventory.observedAt`.
         at = self:ServerNow(),
     }
+
+    -- Under the characters grant the open Dashboard reads this record and stands its own
+    -- bag reads down while the bank is open, so the store is what tells it; a capture that
+    -- stored the same rows tells it nothing, so an idle page never repaints on the clock.
+    if not sameInventoryRows(previous, entry.inventory)
+        and type(self.NotifyDashboardItems) == "function" then
+        pcall(self.NotifyDashboardItems, self)
+    end
 
     if capped and not state.overflowWarned then
         state.overflowWarned = true

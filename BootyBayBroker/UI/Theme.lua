@@ -39,7 +39,6 @@ end
 local notes, noted = {}, {}
 
 local FALLBACK_FONT = "UI_THEME_FALLBACK_FONT"
-local FALLBACK_BORDER = "UI_THEME_FALLBACK_BORDER"
 
 local function note(key)
     if noted[key] then return end
@@ -57,8 +56,7 @@ local function diagnosticText(key)
             "The game refused the addon's font size, so text uses Blizzard's own"
             .. " fonts instead.")
     end
-    return label("UI_THEME_FALLBACK_BORDER",
-        "The game has no frame backdrop here, so borders are plain one-pixel edges.")
+    return nil
 end
 
 -- The recorded notes, each resolved to the string a player reads AT READ TIME. A
@@ -144,6 +142,12 @@ local PALETTE = {
     -- The danger BUTTON's fill, not the `danger` state hue (a glyph's): text.hi on it is
     -- 5.55:1.
     ["danger.fill"] = { hex = "#A83A34" },
+    -- The danger press under the pointer and held down: opaque steps of the same hue, so
+    -- the caption keeps the floor in every state where a white veil over the fill did
+    -- not. Text.hi caps how light the hover may go, so it lifts by saturation as well as
+    -- lightness, which is what makes it read as a change.
+    ["danger.hover"] = { hex = "#C6362F" },
+    ["danger.press"] = { hex = "#8E302B" },
     -- THE GREYED PRESS, a token pair of its own (rule L1 holds on it). A disabled
     -- primary that kept the accent fill under a text.low caption read as the one
     -- button to press at 1.65:1, the most prominent dead thing on the surface. Every
@@ -171,8 +175,9 @@ local PALETTE = {
     ["tip.head"]    = { hex = "#FFD100" },
     ["tip.body"]    = { hex = "#FFFFFF" },
     ["tip.reason"]  = { hex = "#E0A33E" },
-    -- THE SHADOW UNDER A LAYER THAT OPENS OVER THE PAGE (a dropdown's list, the
-    -- Dashboard's picker): black at 45 %, drawn 3 units right and down of the layer.
+    -- THE SHADOW UNDER A LAYER THAT OPENS OVER THE PAGE (the Dashboard's picker; a
+    -- dropdown's list lifts by its ground instead): black at 45 %, drawn right and down
+    -- of the layer.
     -- The one ground that is not opaque, because it is not a ground: nothing is ever
     -- drawn on it, so no contrast is measured against it.
     ["shadow"]      = { hex = "#000000", a = 0.45 },
@@ -1049,9 +1054,6 @@ function Theme.border(frame, token)
     if type(frame) ~= "table" then return nil end
     token = token or "line.hard"
     if Theme.color(token) == nil then return nil end
-    -- A fact about the client the Settings help reads (and keeps out of sight: the edge
-    -- looks the same either way); detected, never called.
-    if type(frame.SetBackdrop) ~= "function" then note(FALLBACK_BORDER) end
     local arm = drawStrips(frame, token)
     frame._borderPath = arm
     return arm
@@ -1111,8 +1113,9 @@ end
 
 -- ── Glyphs ──────────────────────────────────────────────────────────────────
 --
--- One shipped 64x64 atlas, Media\Glyphs.tga, drawn by scripts/make-glyph-atlas.mjs:
--- sixteen white glyphs on transparent in a 4x4 grid, tinted by the caller with
+-- One shipped 128x128 atlas, Media\Glyphs.tga, drawn by scripts/make-glyph-atlas.mjs:
+-- sixteen white glyphs on transparent in a 4x4 grid of 32-texel cells (a mark is scaled
+-- down to its size, never up), tinted by the caller with
 -- SetVertexColor. The order is the generator's (test_ui_theme reads it there). The path
 -- is built from the addon's own folder like the shipped face's, and a caller keeps its
 -- text fallback wherever this answers nil or the texture fails.

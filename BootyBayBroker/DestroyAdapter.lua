@@ -352,6 +352,18 @@ local function currentSpellGetter()
     return nil
 end
 
+-- Whether this client's data holds `spellId` at all (not whether the character knows
+-- it): true or false from the client's own spell lookup, nil where it publishes none.
+local function spellExists(spellId)
+    local ns = _G.C_Spell
+    local lookup = (type(ns) == "table" and callable(ns.GetSpellInfo)) and ns.GetSpellInfo
+        or (callable(_G.GetSpellInfo) and _G.GetSpellInfo or nil)
+    if lookup == nil then return nil end
+    local ok, info = pcall(lookup, spellId)
+    if not ok then return nil end
+    return info ~= nil
+end
+
 -- Whether the pending cursor is `spellId`'s own RIGHT NOW: a cursor pending AND the
 -- client naming this spell as the current one. Never cached, for `castPending`'s
 -- reason. False where either says no; nil where this client cannot say.
@@ -371,11 +383,30 @@ end
 -- answered.
 function BBB:DestroyMechanic(spellId)
     if salvageApi(spellId) ~= nil then return "craft_target" end
+    -- A spell this client's own data does not hold (milling on a client from before
+    -- Inscription) is no route, however the cast getters answer.
+    if spellId ~= nil and spellExists(spellId) == false then
+        return nil, "mechanic_unavailable"
+    end
     if pendingCastGetter() ~= nil and currentSpellGetter() ~= nil
         and BBB.Containers.readApi() ~= nil then
         return "cast_then_use"
     end
     return nil, "mechanic_unavailable"
+end
+
+-- The three ways a stack is destroyed, by the spell that does it.
+local METHOD_SPELLS = { { "disenchant", 13262 }, { "prospect", 31252 }, { "mill", 51005 } }
+
+--- The methods this client's data holds a spell for, in that order: on a client from
+--- before prospecting or milling those are absent. Where the client publishes no spell
+--- lookup every method is answered, as before.
+function BBB:DestroyMethodsOffered()
+    local out = {}
+    for _, row in ipairs(METHOD_SPELLS) do
+        if spellExists(row[2]) ~= false then out[#out + 1] = row[1] end
+    end
+    return out
 end
 
 -- ── The plan side ───────────────────────────────────────────────────────────
@@ -548,7 +579,14 @@ local function onListenEvent(_frame, event, unit, castGuid, spellId)
         local spell = tonumber(spellId)
         if spell == nil then return end
         castSeq = castSeq + 1
-        playerCasts[spell] = { seq = castSeq, at = serverNow(BBB) }
+        -- One record per spell, rewritten in place: the listener stands for the session
+        -- once a row armed it, and every cast in a fight passes through here.
+        local cast = playerCasts[spell]
+        if cast == nil then
+            cast = {}
+            playerCasts[spell] = cast
+        end
+        cast.seq, cast.at = castSeq, serverNow(BBB)
         return
     end
     -- The player's own payloads, read past the secret marking as the finished cast's

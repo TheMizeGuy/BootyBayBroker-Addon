@@ -515,7 +515,7 @@ function BBB:CraftOverlayArm(owner, repaint, drew, ticking)
     local armed = false
     if drew and callable(repaint) then
         if callable(UI.ArmPriceRetraction) then
-            local ok, answer = pcall(UI.ArmPriceRetraction, owner, repaint)
+            local ok, answer = pcall(UI.ArmPriceRetraction, owner, repaint, ticking == true)
             armed = ok and answer == true
         end
     elseif callable(UI.StandDownPriceRetraction) then
@@ -813,15 +813,14 @@ end
 --- Show `detail` (a `paint:Detail` answer), or hide for nil; answers the height taken.
 --- The verdict sits on the title's own row. One source line per run of one age: a figure
 --- whose age (and price stamp, where both have one) matches the last laid source line lays
---- none, so every figure's age is named and none is read as another figure's.
---- `opts.compact` lays only the first source line, the verdict's (the oldest price).
-function Block:SetDetail(detail, opts)
+--- none, so every figure's age is named and none is read as another figure's. There is no
+--- shorter form: a block with no room moves (the adapter's placement) rather than drop a
+--- figure's source and age, which only the recipe rows may leave to the block.
+function Block:SetDetail(detail)
     if type(detail) ~= "table" or type(detail.lines) ~= "table" or #detail.lines == 0 then
         self:Clear()
         return 0
     end
-    local compact = type(opts) == "table" and opts.compact == true
-    local sourced = false
     -- The source and age of the source line last laid, and its stamp (see above).
     local lastAge, lastStamp = nil, nil
     call(self.title, "SetText", detail.title or "")
@@ -853,18 +852,14 @@ function Block:SetDetail(detail, opts)
                 drop = BLOCK.TITLE - BLOCK.LINE, height = BLOCK.TITLE,
                 aged = self.ageInHeadline == true })
         else
-            height = layFigure(self, slot, line, y, (compact and sourced) or repeated)
+            height = layFigure(self, slot, line, y, repeated)
         end
-        if hasSource then
-            sourced = true
-            lastAge, lastStamp = age, stamp
-        end
+        if hasSource then lastAge, lastStamp = age, stamp end
         y = y - height
     end
     for index = used + 1, #self.slots do hideSlot(self.slots[index]) end
     self.height = -y
     self.detail = detail
-    self.compact = compact
     call(self.frame, "SetHeight", self.height)
     call(self.frame, "Show")
     return self.height

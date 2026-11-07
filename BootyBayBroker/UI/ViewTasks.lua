@@ -46,6 +46,10 @@ end
 -- UTF-8 bytes each), so every accepted string renders whole.
 local TITLE_BYTES = 480
 local CHARACTER_BYTES = 192
+-- And MAX_WORKFLOW_BODY_BYTES for a task's body, drawn in at most DETAIL_LINES lines:
+-- the wire's 500 characters fold into three at the default window.
+local BODY_BYTES = 2000
+local DETAIL_LINES = 3
 
 -- Which section works each kind. A note kind has none: it is read, not worked.
 local SECTION_OF_KIND = {
@@ -97,6 +101,9 @@ local TEXT = {
     end,
     titleEmpty = function() return label("UI_TASKS_TITLE_EMPTY", "Your task list is empty") end,
     titleNoLane = function() return label("UI_TASKS_TITLE_NO_LANE", "No task lists here") end,
+    titleHidden = function()
+        return label("UI_TASKS_TITLE_HIDDEN", "Nothing on your task list can be shown")
+    end,
     none = function()
         return label("UI_TASKS_NONE",
             "A task list is one checklist of what to buy, post, craft, mail and move.")
@@ -1014,7 +1021,7 @@ local function ackWidth(ack)
     return width
 end
 
-local function paintBar()
+local function paintBarNow()
     local bar = view.bar
     if bar == nil then return end
     local row = selectedRow()
@@ -1028,7 +1035,13 @@ local function paintBar()
     end
     if row.section ~= nil and go ~= nil then
         view.goSection = row.section
-        if go.label then go.label:Refresh() end
+        -- Still the way to the section, but not the bar's lead where the task cannot be
+        -- done there: it expired, or it is another character's, and the section would
+        -- only say so.
+        local quiet = row.state == "elsewhere"
+            or (row.state == "blocked" and row.cause == "task_expired")
+        if type(go.SetKind) == "function" then go:SetKind(quiet and "secondary" or "primary") end
+        go:Refresh()
         bar:SetPrimary(go)
     else
         bar:SetPrimary(nil)
@@ -1069,10 +1082,73 @@ local function paintBar()
     if bar.contextNote then bar.contextNote:SetUntrusted(row.title, TITLE_BYTES) end
     bar:Layout()
     local state = STATES[row.state]
+    -- `tone`: a state with its own word wears the row badge's register, as the rest do
+    -- through their bar kind (a note's guided bar is the info "i", not a warning).
     bar:SetState(state.barKind, {
+        tone = state.tone,
         titleResolver = function() return stateWord(row.state) end,
         becauseResolver = function() return state.because(row) end,
     })
+end
+
+-- The selected row whole on screen after the block took rows from a cut card or gave
+-- them back, the list scrolled no further than that. The stack hands the list its new
+-- height inside the reflow (the body's SetListSize), so the rows counted here are the
+-- new ones.
+local function keepSelectionInView()
+    local list, provider = view.list, view.provider
+    if list == nil or provider == nil or type(list.ScrollTo) ~= "function" then return end
+    local id = list:Selection()[1]
+    if id == nil then return end
+    local index = nil
+    for i = 1, provider:count() do
+        if provider:idFor(i) == id then
+            index = i
+            break
+        end
+    end
+    local whole = tonumber(call(list, "VisibleRows"))
+    if index == nil or whole == nil or whole < 1 then return end
+    local first = list:Offset() + 1
+    if index < first then
+        list:ScrollTo(index)
+    elseif index > first + whole - 1 then
+        list:ScrollTo(index - whole + 1)
+    end
+end
+
+-- The selected task's body under the card, or nothing: WorkflowPlan.lua's own reading
+-- (`WorkflowTaskBodyText`, the one /bbb tasks prints), through the untrusted setter at
+-- the admission bound. The stack re-flows only when the block came, went or re-folded.
+local function paintDetail()
+    local detail = view.detail
+    if detail == nil then return end
+    local row = selectedRow()
+    local body = row ~= nil and ask("WorkflowTaskBodyText", row.task) or nil
+    local before = call(detail, "IsShown") == true and detail:ContentHeight() or 0
+    if type(body) == "string" then
+        detail:SetUntrusted(body, BODY_BYTES)
+        call(detail, "Show")
+    else
+        detail:Clear()
+        call(detail, "Hide")
+    end
+    local after = call(detail, "IsShown") == true and detail:ContentHeight() or 0
+    if after ~= before and view.stack then
+        view.stack:Reflow()
+        keepSelectionInView()
+    end
+end
+
+-- The presses, the context and the state each re-lay the bar whole: one layout a paint.
+local function paintBar()
+    paintDetail()
+    local bar = view.bar
+    if bar == nil or type(bar.HoldLayout) ~= "function" then return paintBarNow() end
+    bar:HoldLayout()
+    local ok, err = pcall(paintBarNow)
+    bar:ReleaseLayout()
+    if not ok then error(err, 0) end
 end
 
 -- ── The header's overview ───────────────────────────────────────────────────
@@ -1234,8 +1310,12 @@ local function stateModel(status, hidden)
     elseif status == "clockless" then
         return { titleResolver = TEXT.titleNoClock, becauseResolver = TEXT.noClock }
     end
-    return { titleResolver = TEXT.titleEmpty, becauseResolver = TEXT.empty,
-        nextResolver = hidden and function() return hidden end or nil }
+    -- A list whose every row this version cannot show is not empty: its rows' count is
+    -- the reason, as on /bbb tasks.
+    if hidden then
+        return { titleResolver = TEXT.titleHidden, becauseResolver = function() return hidden end }
+    end
+    return { titleResolver = TEXT.titleEmpty, becauseResolver = TEXT.empty }
 end
 
 -- Lay the state out in the list's place, centred the way a list's own empty view is
@@ -1329,6 +1409,10 @@ local function showEmpty(model)
     local panel = view.empty
     if view.list then call(view.list, model and "Hide" or "Show") end
     if view.bar then call(view.bar, model and "Hide" or "Show") end
+    if model and view.detail then
+        view.detail:Clear()
+        call(view.detail, "Hide")
+    end
     if panel == nil then return false end
     if model == nil then
         call(panel, "Hide")
@@ -1409,7 +1493,6 @@ local function paint()
     paintBanner(hidden)
     view.provider:Fill(rows)
     view.list:SetProvider(view.provider)
-    view.list:Refresh()
     if view.stack then view.stack:Reflow() end
     paintBar()
     return true
@@ -1419,14 +1502,17 @@ end
 --
 -- The badge is read on EVERY section change, and each verdict is a pass through the
 -- choke, so the rows are kept and re-read only when something they depend on moved (the
--- plan's status, sequence and expiry, or a window or fight: `invalidations`).
+-- plan's status, sequence and expiry, the families the website paused for this release,
+-- or a window, a fight or a task's own deadline: `invalidations`).
 local invalidations = 0
 local cached = { key = nil, rows = nil }
 
 local function planKey()
     local state = ask("WorkflowPlanState") or {}
-    return ("%s:%s:%s:%d"):format(tostring(state.status), tostring(state.planSequence),
-        tostring(state.expiresAt), invalidations)
+    local paused = ask("ActionFamiliesReleaseOff")
+    return ("%s:%s:%s:%d:%s"):format(tostring(state.status), tostring(state.planSequence),
+        tostring(state.expiresAt), invalidations,
+        type(paused) == "table" and table.concat(paused, ",") or "")
 end
 
 -- A family books progress with no edge the key hears (a buy settles on its own deadline),
@@ -1448,23 +1534,47 @@ end
 
 -- ── The plan's own deadline ─────────────────────────────────────────────────
 --
--- ONE timer at the resident plan's `expiresAt`, never a poll: it repaints a section on
--- screen, marks a hidden one dirty, and refreshes every nav badge, since each family
--- section counted the list's rows too. Armed wherever the rows are read, once per plan.
+-- ONE timer at the next deadline, never a poll: the resident plan's `expiresAt`, or a
+-- task's own `validUntil` falling inside it (the choke refuses that task from then on).
+-- It repaints a section on screen, marks a hidden one dirty, and refreshes every nav
+-- badge, since each family section counted the list's rows too. Armed wherever the rows
+-- are read, once per deadline; the read it causes arms the next.
 local expiry = { armedFor = nil }
+
+-- The earliest of the plan's expiry and every task's own deadline still ahead.
+local function nextDeadline(planEnds, now)
+    local at = planEnds
+    local tasks = ask("WorkflowTasks")
+    if type(tasks) ~= "table" then return at end
+    for i = 1, #tasks do
+        local task = tasks[i]
+        local own = type(task) == "table" and tonumber(task.validUntil) or nil
+        if own ~= nil and own == own and own > now and own < at then at = own end
+    end
+    return at
+end
 
 local function armExpiry()
     local state = ask("WorkflowPlanState") or {}
     if state.status ~= "active" then return false end
-    local at = tonumber(state.expiresAt)
+    local planEnds = tonumber(state.expiresAt)
     local now = ask("ServerNow")
     local timer = _G.C_Timer
-    if at == nil or type(now) ~= "number" or now ~= now
+    if planEnds == nil or type(now) ~= "number" or now ~= now
         or type(timer) ~= "table" or type(timer.After) ~= "function" then
         return false
     end
+    local at = nextDeadline(planEnds, now)
     local key = tostring(state.planSequence) .. ":" .. tostring(at)
     if expiry.armedFor == key then return false end
+    -- A deadline that fired while the server clock was still short of it (a server-time
+    -- resync behind the frame clock) is armed once more, at the server's own distance
+    -- from it, which a clock that keeps time reaches; a clock that never does must still
+    -- stop waking the same repaint.
+    if expiry.firedFor == key then
+        if expiry.rearmedFor == key then return false end
+        expiry.rearmedFor = key
+    end
     expiry.armedFor = key
     -- One second past the deadline: the plan reads "expired" once the clock has
     -- reached it, and a timer that woke a frame early would repaint it as active.
@@ -1472,7 +1582,10 @@ local function armExpiry()
     if delay < 0 then delay = 0 end
     local ok = pcall(timer.After, delay, function()
         if expiry.armedFor ~= key then return end
-        expiry.armedFor = nil
+        expiry.armedFor, expiry.firedFor = nil, key
+        -- A task's own deadline moves no part of the plan's state: the badge's kept
+        -- rows are stale from here.
+        invalidations = invalidations + 1
         if view.container ~= nil and call(view.container, "IsVisible") == true then
             BBB:TasksViewRefresh()
         else
@@ -1550,11 +1663,15 @@ function BBB:OnTasksViewHostChanged(event)
     invalidations = invalidations + 1
     if visible() then
         self:TasksViewRefresh()
-    else
-        view.dirty = true
-        if type(UI.RefreshSectionBadge) == "function" then
-            pcall(UI.RefreshSectionBadge, SECTION_ID)
-        end
+        return
+    end
+    view.dirty = true
+    -- The nav badge re-reads every task through the choke, so a closed window's waits for
+    -- its next showing (its OnShow reads every badge) rather than paying it per fight;
+    -- a reader outside the window asks again and finds the key moved.
+    local win = type(UI.WindowFrame) == "function" and UI.WindowFrame() or nil
+    if call(win, "IsVisible") == true and type(UI.RefreshSectionBadge) == "function" then
+        pcall(UI.RefreshSectionBadge, SECTION_ID)
     end
 end
 
@@ -1676,7 +1793,42 @@ local function build(container, win)
     container.list = view.list
     view.empty = body and buildEmpty(body) or nil
     container.empty = view.empty
-    if body then stack:Add(body, { fill = true, min = 60 }) end
+    if body then
+        -- FITTED: the body is as tall as the list's card, so the selected task's
+        -- words and the bar follow the card and the room left goes under them; the
+        -- section's own state, standing in the list's place, keeps the whole remainder.
+        function body:NeedHeight()
+            local list = view.list
+            if list == nil or type(list.NeedHeight) ~= "function"
+                or call(list, "IsShown") ~= true then
+                return nil
+            end
+            local need = list:NeedHeight()
+            -- A hair over: UI.List counts the rows it shows as floor(body / pitch), and
+            -- N snapped pitches summed in floating point can land just under N of them.
+            return type(need) == "number" and need + 0.001 or need
+        end
+        -- THE STACK'S FILL: the list takes the body's height in the same pass, not a
+        -- frame later from its own size follow.
+        function body:SetListSize(width, height)
+            local h = tonumber(height)
+            if h == nil then return end
+            call(self, "SetHeight", h)
+            if view.list ~= nil then call(view.list, "SetListSize", width, h) end
+        end
+        stack:Add(body, { fill = true, fit = true, min = 60 })
+    end
+
+    -- The selected task's own words, as the website wrote them: sanitized and bounded,
+    -- the whole of a long one on the block's hover.
+    view.detail = UI.TextBlock(host, { maxLines = DETAIL_LINES, font = "body",
+        color = "text.hi" })
+    container.detail = view.detail
+    if view.detail then
+        call(view.detail, "Hide")
+        -- `md` off the card, so the words read as the selected row's, not as a row.
+        stack:Add(view.detail, { measure = true, gap = "md" })
+    end
 
     view.bar = UI.ActionBar(host, {})
     container.bar = view.bar
@@ -1688,16 +1840,12 @@ local function build(container, win)
             kind = "primary", onClick = function() goTo(selectedRow()) end,
         })
         if view.go then
-            view.go.label = UI.Label(view.go, {
-                font = "body", color = "accent.text", justify = "CENTER",
-                point = { "CENTER", view.go, "CENTER", 0, 0 },
-            })
-            if view.go.label then
-                view.go.label:SetResolver(function() return goToText(view.goSection) end)
-            end
+            -- The press's own caption, so its ink follows its kind (`SetKind`).
+            view.go:SetWords(function() return goToText(view.goSection) end)
+            view.go.label = view.go.caption
             function view.go:SetBarMode() end
             function view.go:BarPressWidth()
-                local caption = self.label and UI.TextWidth(self.label, 0) or 0
+                local caption = self.caption and UI.TextWidth(self.caption, 0) or 0
                 return caption + 2 * themeSpace("lg", 12)
             end
             call(view.go, "Hide")

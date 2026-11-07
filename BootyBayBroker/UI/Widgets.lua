@@ -751,6 +751,69 @@ local function capLines(region, lines, token)
     return "height"
 end
 
+-- A label's methods, shared by every label: each reads its state off the region, so a
+-- label carries no closure of its own and keeps none of its build options alive.
+
+-- A refused untrusted value HIDES the cell, so every other setter has to be able to
+-- bring it back: a label that once carried an unsanitizable title and is later given a
+-- locale string would otherwise render it invisibly.
+local function labelRevive(self)
+    if not self._untrustedHidden then return false end
+    self._untrustedHidden = nil
+    return (call(self, "Show"))
+end
+
+local function labelRefresh(self)
+    if self._resolver ~= nil then
+        local ok, text = pcall(self._resolver)
+        if not ok then return false end
+        return applyText(self, text)
+    end
+    if self._key == nil then return false end
+    return applyText(self, label(self._key, self._fallback))
+end
+
+local function labelSetKey(self, key, fallback)
+    self._key, self._fallback, self._resolver = key, fallback, nil
+    self._content = "label"
+    self:Revive()
+    return self:Refresh()
+end
+
+local function labelSetResolver(self, fn)
+    self._resolver = type(fn) == "function" and fn or nil
+    self._key, self._fallback = nil, nil
+    self._content = "label"
+    self:Revive()
+    return self:Refresh()
+end
+
+-- The cap is the ADMISSION bound (UI.UNTRUSTED_DEFAULT_BYTES). Latched on what is ON
+-- SCREEN, not just the last argument: a recycled cell that drew a number must redraw the
+-- same title when it is handed it again.
+local function labelSetUntrusted(self, value, maxBytes)
+    if self._content == "untrusted" and self._untrusted == value
+        and self._untrustedBytes == maxBytes then
+        return self._untrustedOk == true
+    end
+    self._untrusted, self._untrustedBytes = value, maxBytes
+    self._key, self._resolver = nil, nil
+    self._content = "untrusted"
+    local ok = applyUntrusted(self, value, maxBytes, self._hideOnRefusal)
+    self._untrustedOk = ok
+    self._untrustedHidden = (not ok) and self._hideOnRefusal ~= false or nil
+    return ok
+end
+
+-- EMPTIES the label and forgets what put its text there, so SetUntrusted's latch cannot
+-- skip the same string handed over after a clear.
+local function labelClear(self)
+    self._key, self._fallback, self._resolver = nil, nil, nil
+    self._untrusted, self._untrustedBytes, self._untrustedOk = nil, nil, nil
+    self._content = nil
+    return applyText(self, nil)
+end
+
 function UI.Label(parent, opts)
     opts = options(opts) or {}
     local region = createFontString(parent, opts.layer, opts.inherits)
@@ -768,66 +831,9 @@ function UI.Label(parent, opts)
     anchor(region, opts.point)
 
     region._key, region._fallback = opts.key, opts.fallback
-
-    -- A refused untrusted value HIDES the cell, so every other setter has to be
-    -- able to bring it back: a label that once carried an unsanitizable title and
-    -- is later given a locale string would otherwise render it invisibly.
-    function region:Revive()
-        if not self._untrustedHidden then return false end
-        self._untrustedHidden = nil
-        return (call(self, "Show"))
-    end
-
-    function region:SetKey(key, fallback)
-        self._key, self._fallback, self._resolver = key, fallback, nil
-        self._content = "label"
-        self:Revive()
-        return self:Refresh()
-    end
-
-    function region:SetResolver(fn)
-        self._resolver = type(fn) == "function" and fn or nil
-        self._key, self._fallback = nil, nil
-        self._content = "label"
-        self:Revive()
-        return self:Refresh()
-    end
-
-    function region:Refresh()
-        if self._resolver ~= nil then
-            local ok, text = pcall(self._resolver)
-            if not ok then return false end
-            return applyText(self, text)
-        end
-        if self._key == nil then return false end
-        return applyText(self, label(self._key, self._fallback))
-    end
-
-    -- The cap is the ADMISSION bound (UI.UNTRUSTED_DEFAULT_BYTES). Latched on what is
-    -- ON SCREEN, not just the last argument: a recycled cell that drew a number must
-    -- redraw the same title when it is handed it again.
-    function region:SetUntrusted(value, maxBytes)
-        if self._content == "untrusted" and self._untrusted == value
-            and self._untrustedBytes == maxBytes then
-            return self._untrustedOk == true
-        end
-        self._untrusted, self._untrustedBytes = value, maxBytes
-        self._key, self._resolver = nil, nil
-        self._content = "untrusted"
-        local ok = applyUntrusted(self, value, maxBytes, opts.hideOnRefusal)
-        self._untrustedOk = ok
-        self._untrustedHidden = (not ok) and opts.hideOnRefusal ~= false or nil
-        return ok
-    end
-
-    -- EMPTIES the label and forgets what put its text there, so SetUntrusted's latch
-    -- cannot skip the same string handed over after a clear.
-    function region:Clear()
-        self._key, self._fallback, self._resolver = nil, nil, nil
-        self._untrusted, self._untrustedBytes, self._untrustedOk = nil, nil, nil
-        self._content = nil
-        return applyText(self, nil)
-    end
+    region._hideOnRefusal = opts.hideOnRefusal
+    region.Revive, region.SetKey, region.SetResolver = labelRevive, labelSetKey, labelSetResolver
+    region.Refresh, region.SetUntrusted, region.Clear = labelRefresh, labelSetUntrusted, labelClear
 
     if opts.key ~= nil then region:Refresh() end
     return region
@@ -1303,24 +1309,28 @@ ctl.OFF_TEXT = "text.disabled"
 ctl.OFF_ALPHA = 0.7
 
 -- THE HOVER GROUND, per kind: a texture on BACKGROUND (the client's HIGHLIGHT layer
--- would draw over the caption). Every hover LIFTS: the hue fills take a text.hi veil,
--- the secondary steps up to bg.active, ghost and flat take bg.hover. `sublevel`: a
--- filled kind's hover sits over its fill (1); a ghost's goes UNDER (-2) the selection
--- marks its callers draw at 0, so a selected row under the pointer keeps both.
+-- would draw over the caption). Every hover LIFTS: the primary takes a text.hi veil
+-- (its dark caption gains contrast), the danger fill its own lighter step (a veil would
+-- wash its light caption under the floor), the secondary steps up to bg.active, ghost
+-- and flat take bg.hover. `sublevel`: a filled kind's hover sits over its fill (1); a
+-- ghost's goes UNDER (-2) the selection marks its callers draw at 0, so a selected row
+-- under the pointer keeps both.
 local BUTTON_HOVER = {
     primary = { token = "text.hi", alpha = 0.20, sublevel = 1 },
     secondary = { token = "bg.active", sublevel = 1 },
-    danger = { token = "text.hi", alpha = 0.20, sublevel = 1 },
+    danger = { token = "danger.hover", sublevel = 1 },
     ghost = { token = "bg.hover", sublevel = -2 },
     flat = { token = "bg.hover", sublevel = -2 },
 }
 
--- THE PRESSED GROUND, shown only while the mouse is down on an offered press: the
--- primary's pressed accent over its hover, and bg.active under a ghost's or flat's
--- marks. The secondary's hover is already bg.active, and the danger fill keeps its hue;
--- both press with the caption's offset alone.
+-- THE PRESSED GROUND, shown only while the mouse is down on an offered press, so every
+-- kind reads differently held than hovered: the primary's pressed accent and the danger
+-- fill's darker step over their hover, the secondary sinking a step under its rest
+-- ground, and bg.active under a ghost's or flat's marks.
 ctl.PRESS = {
     primary = { token = "accent.dim", sublevel = 2 },
+    secondary = { token = "bg.row", sublevel = 2 },
+    danger = { token = "danger.press", sublevel = 2 },
     ghost = { token = "bg.active", sublevel = -1 },
     flat = { token = "bg.active", sublevel = -1 },
 }
@@ -1918,24 +1928,73 @@ function ctl.wholePixels(parent, units)
     return units
 end
 
+-- EVERY SIZE CUT TO WHOLE PIXELS AT BUILD (a glyph, a state mark, the scroll thumb) is
+-- cut again on the "scale" broadcast, as Theme re-snaps its hairlines: a size cut at
+-- one scale lands between pixels at the next. Weak-keyed, and the entry names no
+-- frame, so it never pins its region; the ratio is read off the region's parent.
+ctl.pixelCut = setmetatable({}, { __mode = "k" })
+
+local function regionParent(region)
+    local ok, parent = call(region, "GetParent")
+    if ok and type(parent) == "table" then return parent end
+    return nil
+end
+
+local function applyCut(region, entry)
+    local size = ctl.wholePixels(regionParent(region), entry.units)
+    if entry.w then call(region, "SetWidth", size) end
+    if entry.h then call(region, "SetHeight", size) end
+    return size
+end
+
+-- Size `region` to `units` cut to whole pixels on `axes` ("wh", "w" or "h") and keep it
+-- cut. Answers the size applied.
+function ctl.cutToPixels(region, units, axes)
+    local entry = { units = units, w = axes ~= "h", h = axes ~= "w" }
+    ctl.pixelCut[region] = entry
+    return applyCut(region, entry)
+end
+
+function ctl.recutPixels()
+    local count = 0
+    for region, entry in pairs(ctl.pixelCut) do
+        applyCut(region, entry)
+        count = count + 1
+    end
+    return count
+end
+
+ctl.pixelCutListener = {
+    OnThemeChanged = function(_, kind)
+        if kind == nil or kind == "scale" then ctl.recutPixels() end
+    end,
+}
+if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(ctl.pixelCutListener) end
+
+-- THE ONE GLYPH BUILDER: an atlas cell on a square texture cut to whole pixels.
+-- opts: size (units, ctl.GLYPH_UNITS), layer ("ARTWORK"), token and alpha (the tint),
+-- point. A nil `name` builds the texture hidden for a caller that names the glyph later
+-- (a state mark); nil where the atlas or the texture is not there.
 function UI.Glyph(parent, name, opts)
     opts = options(opts) or {}
-    if ctl.glyphCell(name) == nil then return nil end
+    if ctl.glyphCell(name or "check") == nil then return nil end
     local texture = createTexture(parent, opts.layer or "ARTWORK")
     if not texture then return nil end
-    if not ctl.setGlyph(texture, name) then return nil end
-    local size = ctl.wholePixels(parent, tonumber(opts.size) or ctl.GLYPH_UNITS)
-    call(texture, "SetWidth", size)
-    call(texture, "SetHeight", size)
+    if name ~= nil and not ctl.setGlyph(texture, name) then return nil end
+    ctl.cutToPixels(texture, tonumber(opts.size) or ctl.GLYPH_UNITS, "wh")
     if opts.token ~= nil then ctl.tintGlyph(texture, opts.token, opts.alpha) end
     anchor(texture, opts.point)
+    if name == nil then call(texture, "Hide") end
     return texture
 end
 
--- THE STATE MARKS (D6): each state's glyph in the atlas. The ASCII marks stay beside
--- them as the fallback and in every string a chat line or tooltip carries.
+-- THE STATE MARKS (D6): each state's glyph in the atlas, and the two marks a task's
+-- outcome adds, so a surface drawing a mixed list of tones and outcomes reads one map.
+-- Ready (`ok`) and done keep different marks, so the mark alone tells them apart. The
+-- ASCII marks stay beside them as the fallback and in every string a chat line or
+-- tooltip carries.
 ctl.STATE_GLYPHS = { ok = "plus", warn = "warn", danger = "close", info = "info",
-    muted = "minus" }
+    muted = "minus", done = "check", skipped = "chevronRight" }
 
 -- The atlas glyph a state's mark draws, or nil for a state that has none.
 function UI.StateGlyphName(state)
@@ -1958,17 +2017,11 @@ end
 -- for (which stays the fallback and keeps its text), never wider than `slot`. Hidden
 -- until ctl.showStateMark names a glyph; nil where the atlas or the texture is not there.
 function ctl.stateMark(parent, region, token, slot)
-    if region == nil or ctl.glyphCell("check") == nil then return nil end
-    local texture = createTexture(parent, "ARTWORK")
-    if not texture then return nil end
+    if region == nil then return nil end
     local units = ctl.markUnits(token)
     if type(slot) == "number" and units > slot then units = slot end
-    local size = ctl.wholePixels(parent, units)
-    call(texture, "SetWidth", size)
-    call(texture, "SetHeight", size)
-    call(texture, "SetPoint", "CENTER", region, "CENTER", 0, 0)
-    call(texture, "Hide")
-    return texture
+    return UI.Glyph(parent, nil, { size = units,
+        point = { "CENTER", region, "CENTER", 0, 0 } })
 end
 
 -- Draw glyph `name` over `region` while `shown`, and fade the ASCII mark under it out
@@ -3174,11 +3227,67 @@ function UI.SearchBox(parent, opts)
         self:UpdatePlaceholder()
         schedule()
     end)
+    -- Enter applies the query now and gives the keyboard back, as the client's own
+    -- search box does: a movement key pressed next must not type into the filter.
     call(box, "SetScript", "OnEnterPressed", function(self)
+        deliver()
         if type(opts.onEnter) == "function" then pcall(opts.onEnter, self:Query()) end
+        call(self, "ClearFocus")
     end)
 
+    -- THE CLEAR PRESS takes the magnifier's place while the box holds text: one press
+    -- empties the filter and gives the keyboard back. It covers the band the text insets
+    -- already keep clear, so neither the hint nor the query moves.
+    if box.icon and ctl.glyphCell("close") ~= nil then
+        box.clear = ctl.searchClear(box, function()
+            box:SetContents("")
+            deliver()
+            call(box, "ClearFocus")
+        end)
+    end
+    local placeholderShown = box.UpdatePlaceholder
+    function box:UpdatePlaceholder()
+        placeholderShown(self)
+        local holding = self:GetContents() ~= ""
+        if self.clear == nil or self._clearShown == holding then return end
+        self._clearShown = holding
+        call(self.clear, holding and "Show" or "Hide")
+        call(self.icon, holding and "Hide" or "Show")
+    end
+    box:UpdatePlaceholder()
+
     return box
+end
+
+-- The search box's clear press: as wide as the band its magnifier sits in and as tall
+-- as the box, the atlas's close mark in the magnifier's ink and size, brightening under
+-- the pointer. Hidden until the box holds text.
+function ctl.searchClear(box, onClear)
+    local press = createFrame("Button", box)
+    if not press then return nil end
+    local inset = ctl.fieldInset()
+    sizeFrame(press, box._iconSize + 2 * inset, nil)
+    call(press, "SetPoint", "TOPRIGHT", box, "TOPRIGHT", 0, 0)
+    call(press, "SetPoint", "BOTTOMRIGHT", box, "BOTTOMRIGHT", 0, 0)
+    call(press, "EnableMouse", true)
+    press.glyph = UI.Glyph(press, "close", { size = box._iconSize, token = "text.low",
+        layer = "OVERLAY", point = { "RIGHT", press, "RIGHT", -inset, 0 } })
+    call(press, "SetScript", "OnClick", function() onClear() end)
+    call(press, "SetScript", "OnEnter", function(self)
+        if self.glyph then ctl.tintGlyph(self.glyph, "text.hi") end
+        local tip = _G.GameTooltip
+        if type(tip) == "table" and type(tip.SetOwner) == "function"
+            and type(tip.AddLine) == "function" and type(tip.Show) == "function" then
+            pcall(drawTooltip, tip, self, label("UI_LIST_CLEAR_SEARCH", "Clear search"),
+                nil, nil)
+        end
+    end)
+    call(press, "SetScript", "OnLeave", function(self)
+        if self.glyph then ctl.tintGlyph(self.glyph, "text.low") end
+        hideOurTooltip(self)
+    end)
+    call(press, "Hide")
+    return press
 end
 
 -- ── 14. UI.Dropdown ─────────────────────────────────────────────────────────
@@ -3194,8 +3303,9 @@ end
 -- SetItems replaces the list; the row pool GROWS ONCE and holds only the rows shown
 -- (at most UI.DROPDOWN_MAX_ROWS, fewer where the screen has less room, never under
 -- UI.DROPDOWN_MIN_ROWS), the wheel scrolls the rest and a scrollbar says there is
--- more. Item words may be untrusted (the sanitized route). One shared transparent
--- catcher closes an open list on any click elsewhere; opening another closes it.
+-- more. Item words may be untrusted (the sanitized route). A press anywhere else closes
+-- an open list AND reaches what it landed on, as the client's own menus do; opening
+-- another closes it.
 --
 -- opts: items = { { id, key + fallback | caption = id | text = fn | untrusted = s,
 -- maxBytes } }, selected, onSelect(id), width (140), popupWidth, popupMaxWidth, height
@@ -3209,8 +3319,34 @@ UI.DROPDOWN_MAX_ROWS = 12
 UI.DROPDOWN_MIN_ROWS = 4
 UI.DROPDOWN_WHEEL_ROWS = 3
 
--- The catcher under an open list (see above). Parented to UIParent and as large,
--- shown only while a list is open, and it names no global.
+-- THE PRESS ELSEWHERE: while a list is open, the client's GLOBAL_MOUSE_DOWN closes it
+-- when the press lands outside the list and its field, and the press goes on to what it
+-- landed on (Blizzard_Menu closes its menus the same way), so a press beside an open
+-- list is never spent on closing it. Registered only while a list is open. nil where the
+-- client refuses the event; the catcher below stands in there.
+function ctl.pressWatcher()
+    if ctl.watcher ~= nil then return ctl.watcher or nil end
+    ctl.watcher = false
+    local watcher = createFrame("Frame", _G.UIParent)
+    if not watcher or type(watcher.RegisterEvent) ~= "function" then return nil end
+    if not pcall(watcher.RegisterEvent, watcher, "GLOBAL_MOUSE_DOWN") then return nil end
+    call(watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN")
+    -- A hidden frame still hears its events, and draws and takes nothing.
+    call(watcher, "Hide")
+    call(watcher, "SetScript", "OnEvent", function()
+        local open = ctl.openDropdown
+        if open == nil then return end
+        local _, onField = call(open, "IsMouseOver")
+        local _, onList = call(open.popup, "IsMouseOver")
+        if onField ~= true and onList ~= true then open:Close() end
+    end)
+    ctl.watcher = watcher
+    return watcher
+end
+
+-- The catcher under an open list where the client has no GLOBAL_MOUSE_DOWN or its frames
+-- cannot say where the pointer is: parented to UIParent and as large, shown only while a
+-- list is open, naming no global; a press on it closes the list and goes no further.
 function ctl.dropCatcher()
     if ctl.catcher ~= nil then return ctl.catcher end
     local root = _G.UIParent
@@ -3409,8 +3545,10 @@ function UI.Dropdown(parent, opts)
             end,
         })
         if row == nil then return nil end
-        -- The list's ground is already bg.hover, so a row under the pointer steps on.
-        if row.hoverTexture then paintTexture(row.hoverTexture, "bg.active") end
+        -- The list's ground is already bg.hover, so a row under the pointer steps half
+        -- way on to bg.active: the whole step is the current choice's alone, and two rows
+        -- never wear the same ground while one is only under the pointer.
+        if row.hoverTexture then paintTexture(row.hoverTexture, "bg.active", 0.5) end
         -- The current choice's marks: the selected nav row's own pair, the bg.active
         -- ground over the hover and the accent bar at the leading edge.
         row.selection = createTexture(row, "BACKGROUND")
@@ -3645,6 +3783,7 @@ function UI.Dropdown(parent, opts)
         if ctl.openDropdown == self then
             ctl.openDropdown = nil
             if ctl.catcher ~= nil then call(ctl.catcher, "Hide") end
+            if ctl.watcher then call(ctl.watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN") end
         end
     end
 
@@ -3687,7 +3826,10 @@ function UI.Dropdown(parent, opts)
         local shown = self:IsOpen()
         if shown then
             ctl.openDropdown = self
-            local catcher = ctl.dropCatcher()
+            local watcher = type(self.popup.IsMouseOver) == "function"
+                and type(self.IsMouseOver) == "function" and ctl.pressWatcher() or nil
+            local catcher = watcher == nil and ctl.dropCatcher() or nil
+            if watcher then call(watcher, "RegisterEvent", "GLOBAL_MOUSE_DOWN") end
             if catcher then
                 -- Under the list.
                 local okLevel, level = call(self.popup, "GetFrameLevel")
@@ -5214,7 +5356,7 @@ function UI.ScrollBar(parent, opts)
             local thumbWidth = UI.SCROLLBAR_THUMB_WIDTH
             if thumbWidth > width - 2 then thumbWidth = width - 2 end
             -- A whole number of pixels, so its two edges draw alike.
-            call(thumb, "SetWidth", ctl.wholePixels(frame, thumbWidth))
+            ctl.cutToPixels(thumb, thumbWidth, "w")
             call(thumb, "SetHeight", UI.SCROLLBAR_MIN_THUMB)
             ctl.hookScript(frame, "OnEnter", ctl.thumbEnter)
             ctl.hookScript(frame, "OnLeave", ctl.thumbLeave)
@@ -5331,8 +5473,22 @@ end
 --                                               UI.TextHeight(child, min)
 --   stack:Add(child, { fill = true, min = 60 }) takes the remainder; SetListSize
 --                                               where the child publishes it
+--   stack:Add(child, { fill = true, fit = true, min = 60 })
+--                                               takes what it needs (child:NeedHeight(),
+--                                               never under `min`), at most the remainder
+--   stack:Add(child, { pin = "bottom" })        this child and every one after it sit
+--                                               at the stack's foot
 --   stack:Add(child, { gap = "md" })            overrides the gap BEFORE this child
 --   stack:Reflow() -> contentHeight
+--
+-- THE CARD'S OWN ROWS FOLLOW IT: a list card ends at its content, so a fill child
+-- that keeps the whole remainder leaves its hint, totals, detail and bar adrift at the
+-- window's foot. A fitted fill child is as tall as its card, and what follows it starts
+-- under the card; the space it leaves goes after the last child, or above the first
+-- pinned one. A bar whose presses move money is PINNED: it holds its place at the foot
+-- while the list grows and shrinks, and only the rows between the card and it follow.
+-- A fitted child tells its stack when what it needs moved (UI.List does, from its
+-- refresh), and the stack reflows once on the next frame.
 --
 -- A hidden child, or one that measures ZERO, takes no space and no gap; one that sets
 -- `_stackAnchorEmpty` (the action bar) is still anchored where it would start. The
@@ -5358,6 +5514,16 @@ local function isShownRegion(child)
     local ok, shown = call(child, "IsShown")
     if not ok then return true end
     return shown ~= false
+end
+
+-- What a fitted fill child says it needs, in units, or nil where it cannot say (it
+-- then takes the remainder, as an unfitted one does).
+function ctl.stackNeed(child)
+    if type(child.NeedHeight) ~= "function" then return nil end
+    local ok, need = pcall(child.NeedHeight, child)
+    need = ok and tonumber(need) or nil
+    if need == nil or need ~= need or need <= 0 then return nil end
+    return need
 end
 
 function UI.Stack(parent, opts)
@@ -5437,6 +5603,7 @@ function UI.Stack(parent, opts)
         -- A measured child whose height moves on its own (an action bar growing for a
         -- diff) re-flows its stack in the same call, never a frame later.
         child._stackOwner = self
+        child._stackFit = spec.fill == true and spec.fit == true or nil
         return true
     end
 
@@ -5445,6 +5612,7 @@ function UI.Stack(parent, opts)
             if self._entries[i].child == child then
                 table.remove(self._entries, i)
                 child._stackTop, child._stackHeight = nil, nil
+                child._stackFit, child._stackNeed = nil, nil
                 if child._stackOwner == self then child._stackOwner = nil end
                 return true
             end
@@ -5548,17 +5716,32 @@ function UI.Stack(parent, opts)
                     and child._stackTop == nil or nil
             end
         end
+        local spare = 0
         if fillEntry ~= nil and fillEntry.h ~= nil then
             local floor = tonumber(fillEntry.spec.min) or 0
             local remainder = height - 2 * pad - used - gaps
             if remainder < floor then remainder = floor end
             fillEntry.h = remainder
+            local need = fillEntry.spec.fit and ctl.stackNeed(fillEntry.child) or nil
+            if need ~= nil then
+                if need < floor then need = floor end
+                if need < remainder then
+                    spare = remainder - need
+                    fillEntry.h = need
+                end
+            end
+            fillEntry.child._stackNeed = need
         end
-        -- Pass 2: place them.
+        -- Pass 2: place them. The space a fitted child left goes above the first pinned
+        -- child, or after the last.
         local y, first = pad, true
         for i = 1, #entries do
             local entry = entries[i]
             local h = entry.h
+            if spare > 0 and entry.spec.pin == "bottom" and (h ~= nil or entry.anchorOnly) then
+                y = y + spare
+                spare = 0
+            end
             if h ~= nil then
                 if not first then y = y + gapBefore(self, entry.spec) end
                 first = false
@@ -5586,6 +5769,28 @@ function UI.Stack(parent, opts)
         if first then content = 0 end
         self._contentHeight = content
         return content
+    end
+
+    -- A fitted child whose need moved since the last pass asks for one reflow. Compared
+    -- floored to its `min`, as the pass stores it: a need that moves under the floor
+    -- places nothing.
+    function frame:NeedChanged(child)
+        if type(child) ~= "table" or child._stackOwner ~= self or not child._stackFit then
+            return false
+        end
+        local need = ctl.stackNeed(child)
+        if need ~= nil then
+            for i = 1, #self._entries do
+                local entry = self._entries[i]
+                if entry.child == child then
+                    local floor = tonumber(entry.spec.min) or 0
+                    if need < floor then need = floor end
+                    break
+                end
+            end
+        end
+        if need == child._stackNeed then return false end
+        return self:ScheduleReflow()
     end
 
     -- Take the band or give it back: the scroll frame's right edge moves, and the
@@ -5875,11 +6080,15 @@ end
 --     reused by any later-or-equal deadline and only an EARLIER one replaces it.
 --   * ONLY WHILE SHOWN: the hide stands it down; the show repaints a deadline that
 --     passed while hidden (or that the hide could not state) and re-arms one ahead.
---   * EVERY STATE WITHOUT A TIMER takes the coarse tick (a private child frame's
---     OnUpdate, RETRACTION_TICK_SECONDS): an open-ended Forever source whose ages keep
---     counting, no C_Timer, an unstateable deadline (`nil, false`), no clock, or a
---     deadline already past. Never the repaint in the arming call itself, which would
---     recurse from a surface that re-arms in its repaint.
+--   * EVERY STATE WITHOUT A DEADLINE TO SCHEDULE ON takes the coarse tick, one repaint
+--     RETRACTION_TICK_SECONDS after the latest arm: an open-ended Forever source whose
+--     ages keep counting, an unstateable deadline (`nil, false`), no clock, or a
+--     deadline already past. The tick is ONE pending timer per owner, which a re-arm
+--     only moves later; a private child frame's OnUpdate only where the client takes no
+--     timer. Never the repaint in the arming call itself, which would recurse from a
+--     surface that re-arms in its repaint.
+--   * `ownAges` (true): the surface moves its own ages, so an open-ended source, which
+--     has nothing else to retract, arms nothing here.
 -- Answers true when a repaint is scheduled (or already was).
 UI.RETRACTION_TICK_SECONDS = 30
 
@@ -5890,11 +6099,27 @@ local function ownerShown(owner)
     return ok and shown == true
 end
 
+-- The frame clock the coarse tick measures its due time on, or nil.
+local function tickClock()
+    local getTime = rawget(_G, "GetTime")
+    if type(getTime) ~= "function" then return nil end
+    local ok, at = pcall(getTime)
+    if ok and type(at) == "number" and at == at then return at end
+    return nil
+end
+
 local function standDownRetraction(state)
     if state.pending then state.pending.live = false end
     state.pending = nil
+    if state.ticking then state.ticking.live = false end
     state.ticking = nil
     if state.ticker then call(state.ticker, "SetScript", "OnUpdate", nil) end
+end
+
+-- The deadline callback alone, leaving a pending tick for the next arm to move.
+local function standDownPending(state)
+    if state.pending then state.pending.live = false end
+    state.pending = nil
 end
 
 --- Stand down whatever retraction `owner` has pending. The hide does this on its own;
@@ -5956,6 +6181,43 @@ end
 -- accessor could not state one; with no deadline, or no clock to prove it still
 -- ahead, every tick repaints — the conservative poll — and the repaint re-arms.
 local function fallbackTick(owner, state, deadline)
+    local after = BBB.ClientAfter
+    local at = tickClock()
+    local live = state.ticking
+    if live and live.wake and live.live then
+        live.deadline = deadline
+        live.due = at and at + UI.RETRACTION_TICK_SECONDS or live.due
+        return true
+    end
+    if type(after) == "function" then
+        local mine = { deadline = deadline, live = true,
+            due = at and at + UI.RETRACTION_TICK_SECONDS or nil }
+        mine.wake = function()
+            if not mine.live then return end
+            local now = tickClock()
+            -- Woken before the due time a later arm moved it to.
+            if mine.due and now and now < mine.due and after(mine.due - now, mine.wake) then
+                return
+            end
+            if mine.deadline ~= nil then
+                local server = retractionNow()
+                if server ~= nil and server < mine.deadline then
+                    mine.due = now and now + UI.RETRACTION_TICK_SECONDS or nil
+                    if after(UI.RETRACTION_TICK_SECONDS, mine.wake) then return end
+                end
+            end
+            mine.live = false
+            if state.ticking == mine then state.ticking = nil end
+            if ownerShown(owner) and type(state.repaint) == "function" then
+                pcall(state.repaint)
+            end
+        end
+        if after(UI.RETRACTION_TICK_SECONDS, mine.wake) then
+            if state.ticker then call(state.ticker, "SetScript", "OnUpdate", nil) end
+            state.ticking = mine
+            return true
+        end
+    end
     if not state.ticker then
         state.ticker = createFrame("Frame", owner)
         -- A point and a size of its own, so the tick is a frame with a place like
@@ -5985,7 +6247,7 @@ local function fallbackTick(owner, state, deadline)
     end))
 end
 
-function UI.ArmPriceRetraction(owner, repaint)
+function UI.ArmPriceRetraction(owner, repaint, ownAges)
     if type(owner) ~= "table" or type(repaint) ~= "function" then return false end
     local state = retractionState(owner)
     state.repaint = repaint
@@ -5997,26 +6259,31 @@ function UI.ArmPriceRetraction(owner, repaint)
         if ok then deadline, openEnded = d, o end
     end
     if openEnded then
-        -- No deadline, but an age that keeps counting: the tick repaints it.
-        standDownRetraction(state)
+        -- No deadline, but an age that keeps counting: the tick repaints it, unless the
+        -- surface's own age tick already does.
+        if ownAges == true then
+            standDownRetraction(state)
+            return true
+        end
+        standDownPending(state)
         return fallbackTick(owner, state, nil)
     end
     if type(deadline) ~= "number" or deadline ~= deadline then
         -- No deadline the accessor could state, for a surface that just drew: the
         -- conservative poll, never silence.
-        standDownRetraction(state)
+        standDownPending(state)
         return fallbackTick(owner, state, nil)
     end
     local now = retractionNow()
     if now == nil then
-        standDownRetraction(state)
+        standDownPending(state)
         return fallbackTick(owner, state, deadline)
     end
     local delay = deadline - now
     if delay ~= delay or delay <= 0 then
         -- Closed between the draw and this line: the repaint is owed, and the tick
         -- owes it rather than this call, whose caller is mid-paint.
-        standDownRetraction(state)
+        standDownPending(state)
         return fallbackTick(owner, state, deadline)
     end
     local pending = state.pending
@@ -6411,6 +6678,11 @@ function UI.ItemDropTarget(parent, opts)
 
     call(box, "SetScript", "OnReceiveDrag", function(self) self:TakeCursorItem() end)
     call(box, "SetScript", "OnMouseUp", function(self) self:TakeCursorItem() end)
+    -- The box takes items, not typing: Enter gives the keyboard back, as a search does.
+    call(box, "SetScript", "OnEnterPressed", function(self)
+        if type(opts.onEnter) == "function" then pcall(opts.onEnter, self:GetContents()) end
+        call(self, "ClearFocus")
+    end)
     ctl.hookScript(box, "OnEditFocusGained", function(self)
         hookLinkInsert()
         dropTargetFocus = self

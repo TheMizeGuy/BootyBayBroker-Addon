@@ -151,21 +151,24 @@ function BBB:ImportPastedText(text)
         pcall(self.LiveResettle, self, { "PRICES" })
     end
     if landed == 0 then
+        -- Copying again would bring the same older prices, so this one says what happened.
+        if hereWhy == "older" then
+            show(self, BBB.LocaleLabel("PASTE_OLDER",
+                "Those prices are older than the ones this realm already has; nothing changed."))
+            return false, hereWhy
+        end
         if hereWhy ~= nil then return refuse(self, hereWhy) end
         if admitted == 0 then return refuse(self, firstWhy or "shape") end
         show(self, BBB.LocaleLabel("PASTE_IMPORTED_NONE_HERE",
             "Those prices are for other realms; nothing changed for this one."))
         return false, "other_realm"
     end
+    -- Only this realm's chunk can land (AdmitPriceTable makes no other resident), so the
+    -- sentence names one realm.
     local age = type(self.AgeSinceText) == "function" and self:AgeSinceText(newest) or nil
     age = age or BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown")
-    if landed == 1 then
-        show(self, BBB.FormatLabel("PASTE_IMPORTED_ONE",
-            "Prices imported for 1 realm, updated %s.", age))
-    else
-        show(self, BBB.FormatLabel("PASTE_IMPORTED",
-            "Prices imported for %d realms, the newest updated %s.", landed, age))
-    end
+    show(self, BBB.FormatLabel("PASTE_IMPORTED_ONE", "Prices imported for 1 realm, updated %s.",
+        age))
     return true, landed, newest
 end
 

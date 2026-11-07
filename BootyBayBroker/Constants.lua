@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.48.3"
+BBB.PACKAGE_VERSION = "0.49.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -863,6 +863,30 @@ function BBB:GetPlayerName()
     return first .. separator .. surname
 end
 
+-- What /bbb perf reads of the timers armed below: the due times of those not yet due,
+-- pruned on every arm and read so the list holds only those, and the arms since load.
+-- Due times rather than a wrapped callback, so a timer's own closure fires unchanged.
+local timerSeam = { due = {}, armed = 0 }
+
+local function clientNow()
+    local now = clientCall(rawget(_G, "GetTime"))
+    if type(now) == "number" and now == now then return now end
+    return nil
+end
+
+local function pruneDue(now)
+    local due, kept = timerSeam.due, 0
+    local n = #due
+    for i = 1, n do
+        if due[i] >= now then
+            kept = kept + 1
+            due[kept] = due[i]
+        end
+    end
+    for i = n, kept + 1, -1 do due[i] = nil end
+    return kept
+end
+
 -- Arm `fn` `delay` seconds from now through C_Timer.After, and answer whether the
 -- client took it: a caller that set a latch before arming must be able to unwind it.
 -- C_Timer is an ordinary global (another addon or AppData.lua can replace it), so the
@@ -879,10 +903,27 @@ local function clientAfter(delay, fn)
     local read, after = pcall(function() return timer.After end)
     if not read or type(after) ~= "function" then return false end
     -- Parenthesised: one return, pcall's boolean.
-    return (pcall(after, n, fn))
+    local armed = (pcall(after, n, fn))
+    if armed then
+        timerSeam.armed = timerSeam.armed + 1
+        local now = clientNow()
+        if now then
+            local due = timerSeam.due
+            due[pruneDue(now) + 1] = now + n
+        end
+    end
+    return armed
 end
 
 BBB.ClientAfter = clientAfter
+
+--- How many timers armed through BBB.ClientAfter are not yet due, and how many it has
+--- armed since load. The few C_Timer.After sites that arm directly are not counted.
+function BBB.ClientAfterCounts()
+    local now = clientNow()
+    local waiting = now and pruneDue(now) or #timerSeam.due
+    return waiting, timerSeam.armed
+end
 
 -- ── An update the running client has not fully loaded ───────────────────────
 -- The client parses a TOC once per process, so files an update swapped in while the
@@ -1235,14 +1276,23 @@ BBB.LIBS_MISSING_MESSAGE = "|cffff5555BootyBayBroker:|r embedded libraries missi
 
 -- `## AddonCompartmentFunc:` names this global in every TOC and the compartment calls
 -- `_G[name]` on click, so it is published here: Core.lua returns early when the libs
--- are missing (the packager's `-nolib` zip), and this file needs none. A click toggles
--- the window (UI/Window.lua's BBB_ToggleWindow, resolved at call time) and falls back
--- to the status block when no window showed or hid. pcall'd whole: it runs inside
--- Blizzard's OnClick.
-_G.BBB_OnAddonCompartmentClick = function()
+-- are missing (the packager's `-nolib` zip), and this file needs none. Called as
+-- (addonName, buttonName): the row registers every button, so the minimap button's
+-- rule applies (UI/Window.lua launcherClick). A left click (or none named) toggles the
+-- window (UI/Window.lua's BBB_ToggleWindow, resolved at call time), a right click shows
+-- it on Settings, any other button does nothing; where no window showed, the status
+-- block answers. pcall'd whole: it runs inside Blizzard's OnClick.
+_G.BBB_OnAddonCompartmentClick = function(_, button)
     pcall(function()
+        if button ~= nil and button ~= "LeftButton" and button ~= "RightButton" then return end
         if not BBB.OnSlashCommand then
             print(BBB.LIBS_MISSING_MESSAGE)
+            return
+        end
+        if button == "RightButton" then
+            local ok, shown = false, false
+            if type(BBB.ShowUIWindow) == "function" then ok, shown = pcall(BBB.ShowUIWindow, BBB) end
+            BBB:OnSlashCommand((ok and shown == true) and "settings" or "status")
             return
         end
         local toggle = rawget(_G, "BBB_ToggleWindow")
@@ -1252,18 +1302,19 @@ _G.BBB_OnAddonCompartmentClick = function()
 end
 
 -- The compartment row's hover, named by `## AddonCompartmentFuncOnEnter/OnLeave` in every
--- TOC: the addon's name and what a click does, in the minimap button's own words. Called
--- as (addonName, row); pcall'd like the click.
+-- TOC: the addon's name and what each click does, in the minimap button's own words.
+-- Called as (addonName, row); pcall'd like the click.
 _G.BBB_OnAddonCompartmentEnter = function(_, row)
     pcall(function()
         local tip = rawget(_G, "GameTooltip")
         if type(tip) ~= "table" then return end
         tip:SetOwner(row or rawget(_G, "UIParent"), "ANCHOR_LEFT")
         tip:AddLine("BootyBayBroker")
-        local hint = BBB.LocaleLabel
-            and BBB.LocaleLabel("UI_LAUNCHER_HINT_OPEN", "Left-click: open or close the window")
-            or "Left-click: open or close the window"
-        tip:AddLine(hint, 1, 1, 1)
+        local label = BBB.LocaleLabel
+        tip:AddLine(label and label("UI_LAUNCHER_HINT_OPEN", "Left-click: open or close the window")
+            or "Left-click: open or close the window", 1, 1, 1)
+        tip:AddLine(label and label("UI_LAUNCHER_HINT_MORE", "Right-click: open the settings")
+            or "Right-click: open the settings", 1, 1, 1)
         tip:Show()
     end)
 end

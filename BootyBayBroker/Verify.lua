@@ -595,21 +595,26 @@ function BBB:PrintWorkflowAdapters()
     end
     self:Print(BBB.LocaleLabel("CMD_TASKS_ADAPTER_HEADER",
         "Action families here:"))
+    -- Knock on every lazily registered family first, as /bbb verify and /bbb probe do,
+    -- so the readout answers for the client rather than for the windows this session
+    -- opened.
+    if type(self.EnsureActionAdapters) == "function" then pcall(self.EnsureActionAdapters, self) end
     local names = {}
     for family in pairs(families) do names[#names + 1] = family end
     table.sort(names)
-    local enabled = BBB.ACTION_FAMILY_ENABLED
-    local master = BBB.ACTION_ADAPTERS_ENABLED ~= false
     for _, family in ipairs(names) do
-        local registered = type(BBB.ACTION_ADAPTERS) == "table"
-            and BBB.ACTION_ADAPTERS[family] ~= nil
-        local releaseOff = false
-        if type(self.ActionFamilyReleaseOff) == "function" then
-            local ok, off = pcall(self.ActionFamilyReleaseOff, self, family)
-            releaseOff = ok and off == true
+        local registered = false
+        if type(self.ActionAdapter) == "function" then
+            local okAdapter, adapter = pcall(self.ActionAdapter, self, family)
+            registered = okAdapter and adapter ~= nil
         end
-        local on = master and not releaseOff
-            and not (type(enabled) == "table" and enabled[family] == false)
+        -- The registry's own answer: both switches, this release's switch-off and the
+        -- adapter's own vote.
+        local on = false
+        if type(self.ActionFamilyEnabled) == "function" then
+            local okOn, answer = pcall(self.ActionFamilyEnabled, self, family)
+            on = okOn and answer == true
+        end
         local state
         if not registered then
             state = BBB.LocaleLabel("CMD_TASKS_ADAPTER_UNSUPPORTED", "not offered here")
@@ -739,6 +744,18 @@ function BBB:PrintWorkflowQueues()
     end
 end
 
+-- Whether this session rewrote the declaration: the helper reads it off disk, which
+-- holds the older one until SavedVariables flush.
+local declarationRewritten = false
+
+--- Publish the declaration (Core.lua's OnEnable, and `/bbb tasks support`), remembering
+--- for the session whether the stored one changed. Answers PublishWorkflowSupport's.
+function BBB:DeclareWorkflowSupport()
+    local changed = self:PublishWorkflowSupport()
+    if changed == true then declarationRewritten = true end
+    return changed
+end
+
 --- `/bbb tasks support` — the schema declaration this build writes for the helper.
 function BBB:PrintWorkflowSupport()
     if not self.Print then return end
@@ -750,12 +767,17 @@ function BBB:PrintWorkflowSupport()
         table.concat(declared.receiptSchemaVersions, ","),
         table.concat(declared.ledgerSchemaVersions, ","),
         table.concat(declared.professionsSchemaVersions, ",")))
-    -- True means the helper still reads the older declaration until a /reload.
-    local changed = self:PublishWorkflowSupport()
+    local changed = self:DeclareWorkflowSupport()
+    -- A raising or absent reader is not standalone, so the line stands.
+    local standalone = false
+    if type(self.IsStandalone) == "function" then
+        local ok, alone = pcall(self.IsStandalone, self)
+        standalone = ok and alone == true
+    end
     if changed == nil then
         self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SUPPORT_UNWRITTEN",
             "The declaration for the desktop app could not be stored."))
-    elseif changed then
+    elseif declarationRewritten and not standalone then
         self:Print("  " .. BBB.LocaleLabel("CMD_TASKS_SUPPORT_STALE",
             "The desktop app is still reading an older"
             .. " declaration. /reload or log out to publish this one."))

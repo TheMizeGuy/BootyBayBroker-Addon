@@ -695,15 +695,18 @@ local function legacySample()
     -- with the filters.
     local counter = callable(rawget(_G, "GetNumTradeSkills"))
     local rows = counter and tonumber(ask(counter)) or nil
+    local count = rows
     if rows == nil or rows ~= rows then
         readable = false
         rows = "?"
+        count = nil
     end
     tokens[#tokens + 1] = tostring(rows)
-    return { key = table.concat(tokens, "|"), readable = readable, filtered = filtered }
+    return { key = table.concat(tokens, "|"), readable = readable, filtered = filtered,
+        rows = count }
 end
 
---- The legacy window's view as sampled here, `{ key, readable, filtered }`, for
+--- The legacy window's view as sampled here, `{ key, readable, filtered, rows }`, for
 --- CraftQueue.lua's known-recipe walk: one sampler, one rule for when a walk may replace.
 function BBB:ProfessionsLegacyViewSample()
     return legacySample()
@@ -721,9 +724,10 @@ local lastSweep = { turns = 0, restarts = 0, rowsWalked = 0, rowsPerTurnMax = 0,
 
 local runTurn, scheduleTurn
 
--- Whether the window a step was planned on is still the one the client shows —
--- defined with the line reads below, which it asks.
-local onPlannedWindow
+-- Whether the window a step was planned on is still the one the client shows, and the
+-- rank pairs and row counts a plan's windows show now: defined with the line reads below,
+-- which they ask.
+local onPlannedWindow, planRanks, planCounts
 
 local function newFamilyState()
     return { cursor = 1, keys = {}, seen = {}, qty = {}, unpinned = {},
@@ -932,7 +936,9 @@ local function finishSweep(sweep)
     end
     lastSweep = { turns = sweep.turns, restarts = sweep.restarts,
         rowsWalked = sweep.rowsWalked, rowsPerTurnMax = sweep.rowsPerTurnMax,
-        cursor = 1, family = sweep.family, view = sweep.view }
+        cursor = 1, family = sweep.family, view = sweep.view,
+        plan = sweep.plan, finishedAt = BBB.ClientCall(rawget(_G, "GetTime")),
+        ranks = planRanks(sweep.plan), counts = planCounts(sweep.plan) }
 end
 
 -- Stop a sweep where it stands and land NOTHING more of it: the ruleset the store was
@@ -1237,6 +1243,49 @@ onPlannedWindow = function(step)
     return windowToken(step.family) == step.window
 end
 
+-- The rank pair each walked window shows now, as one token: a craft that raised the skill
+-- moves it, which a filter change or a search keystroke never does. One read per family.
+planRanks = function(plan)
+    local parts = {}
+    for _, step in ipairs(type(plan) == "table" and plan or {}) do
+        if step.walk then
+            local rank, maxRank
+            if step.family == "modern" then
+                local _, _, r, m = modernLineIdentity()
+                rank, maxRank = r, m
+            elseif step.family == "legacy" then
+                local _, r, m = legacyLineIdentity()
+                rank, maxRank = r, m
+            elseif step.family == "craft" then
+                local _, r, m = craftLineIdentity()
+                rank, maxRank = r, m
+            end
+            parts[#parts + 1] = tostring(rank) .. "/" .. tostring(maxRank)
+        end
+    end
+    return table.concat(parts, ",")
+end
+
+-- The rows each walked window lists now, per step, where only a learnt recipe adds one:
+-- an unnarrowed legacy list and a craft window. A search moves a narrowed list's count
+-- and a modern enumeration carries unlearnt recipes too, so those answer false.
+planCounts = function(plan)
+    local counts = {}
+    for i, step in ipairs(type(plan) == "table" and plan or {}) do
+        local count = false
+        if step.walk and step.family == "legacy" then
+            local sample = legacySample()
+            if sample.readable and not sample.filtered and sample.rows then
+                count = sample.rows
+            end
+        elseif step.walk and step.family == "craft" then
+            count = readableNumber(ask(callable(rawget(_G, "GetNumCrafts")))) or false
+        end
+        counts[i] = count
+    end
+    return counts
+end
+
 -- Whether every family this sweep walks or walked is still on its planned window; a line
 -- opened after a family finished ends the sweep too.
 local function sweepOnPlannedWindows(sweep)
@@ -1506,10 +1555,11 @@ end
 --- The panel edges this collector observes, each registered separately and pcall'd
 --- (RegisterEvent raises on an event the client does not publish). TRADE_SKILL_LIST_UPDATE
 --- is the documented recipe-data signal; the close edges end a walk that spans frames,
---- keeping its rows additively.
+--- keeping its rows additively. NEW_RECIPE_LEARNED is the one signal a learn gives on the
+--- modern window, whose enumeration lists unlearnt recipes too and so does not grow.
 local PROFESSION_EVENTS = {
     "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_SHOW", "TRADE_SKILL_CLOSE",
-    "CRAFT_SHOW", "CRAFT_UPDATE", "CRAFT_CLOSE",
+    "CRAFT_SHOW", "CRAFT_UPDATE", "CRAFT_CLOSE", "NEW_RECIPE_LEARNED",
 }
 
 --- One fan-out listener, through Collectors' AddEventListener: a bare RegisterEvent would
@@ -1521,10 +1571,91 @@ function BBB:InitProfessions()
     end
 end
 
+-- How long a list update on the window the last sweep finished waits before it is walked
+-- again: a craft, a filter or a search keystroke fires one without changing the recipe set,
+-- and each walk reads every recipe. The wait ends in one trailing capture. A rank that
+-- moved (a craft's skill-up), a list that grew or a learn (a recipe learnt with the window
+-- open) is walked at once: the list is gone once the window closes, and a capture still
+-- waiting then reads nothing.
+BBB.PROFESSIONS_RELIST_SECONDS = BBB.PROFESSIONS_RELIST_SECONDS or 10
+
+local relistArmed = false
+
+-- Set by a learn and spent by the next list update, which is then walked at once too: the
+-- client may answer the recipe as learnt only by that update.
+local learntSinceUpdate = false
+
+-- Whether a profession window names its line now, through CraftSchematics.lua's one reader.
+local function windowShowing(self)
+    local read = self.CraftOpenLine
+    if type(read) ~= "function" then return false end
+    local ok, line = pcall(read, self)
+    return ok and line ~= nil
+end
+
+-- Whether the last sweep walked a window: one planned on a list not ready yet walked
+-- nothing, and the list update that says it is ready is the walk itself. Without a walked
+-- step there is no planned window either, so `sweepOnPlannedWindows` holds vacuously.
+local function lastSweepWalked()
+    if type(lastSweep.plan) ~= "table" then return false end
+    for _, step in ipairs(lastSweep.plan) do
+        if step.walk then return true end
+    end
+    return false
+end
+
+local function listGrew()
+    local was = lastSweep.counts
+    if type(was) ~= "table" then return false end
+    for i, count in ipairs(planCounts(lastSweep.plan)) do
+        if count and was[i] and count > was[i] then return true end
+    end
+    return false
+end
+
+-- Whether a list update is the window the last sweep just finished, unchanged in rank and
+-- not grown, inside the wait; answers the wait left.
+local function recentlySwept()
+    local at = tonumber(lastSweep.finishedAt)
+    local now = tonumber(BBB.ClientCall(rawget(_G, "GetTime")))
+    if at == nil or now == nil or not lastSweepWalked() then return nil end
+    local wait = BBB.StoredBound(BBB.PROFESSIONS_RELIST_SECONDS, 10)
+    if now - at >= wait then return nil end
+    if not sweepOnPlannedWindows({ plan = lastSweep.plan }) then return nil end
+    if planRanks(lastSweep.plan) ~= lastSweep.ranks then return nil end
+    if listGrew() then return nil end
+    return wait - (now - at)
+end
+
+-- Whether the modern window is still rebuilding its list (a filter change), when Blizzard's
+-- own frame yields to the list update that follows. Feature-detected.
+local function dataSourceChanging()
+    local changing = namespaceMember("C_TradeSkillUI", "IsDataSourceChanging")
+    return changing ~= nil and ask(changing) == true
+end
+
+local function relistLater(self, delay, sawListUpdate)
+    if relistArmed then return true end
+    local armed = BBB.ClientAfter(delay, function()
+        relistArmed = false
+        -- A window closed or switched since is the close's and the show's to observe;
+        -- a sweep that replaced the one this wait was armed for and walked nothing names
+        -- no window to check.
+        if activeSweep == nil and self:ProfessionsSyncAllowed() and lastSweepWalked()
+            and sweepOnPlannedWindows({ plan = lastSweep.plan }) then
+            self:CaptureProfessions({ sawListUpdate = sawListUpdate })
+        end
+    end)
+    relistArmed = armed and true or false
+    return relistArmed
+end
+
 --- A profession window said something: the crafting menu's index first, then this lane's
 --- consented capture. A closed window ends the walk with what it has; a window showing
---- another line ends it and observes the new one; a list that moved restarts it
---- (bounded); anything else on an idle client is a fresh observation.
+--- another line ends it and observes the new one; a list that moved or a learn restarts
+--- it (bounded); a list update on the window just swept waits for one trailing capture;
+--- a learn with no window showing is the next showing's; anything else on an idle client
+--- is a fresh observation.
 function BBB:OnProfessionsPanelEvent(event)
     -- The in-game menu's index, whatever this lane's consent; contained.
     if type(self.CraftKnownCapture) == "function" then
@@ -1532,8 +1663,14 @@ function BBB:OnProfessionsPanelEvent(event)
     end
     if not self:ProfessionsSyncAllowed() then return end
     if event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then
+        learntSinceUpdate = false
         closeSweep(activeSweep)
         return
+    end
+    local relist = event == "TRADE_SKILL_LIST_UPDATE" or event == "CRAFT_UPDATE"
+    if event == "NEW_RECIPE_LEARNED" then
+        if not windowShowing(self) then return end
+        learntSinceUpdate = true
     end
     -- A profession switch is a show or list update with no close: the walk lands what it
     -- walked and the capture below plans the new window as its own line.
@@ -1541,8 +1678,15 @@ function BBB:OnProfessionsPanelEvent(event)
         closeSweep(activeSweep)
     end
     if activeSweep then
+        if relist then learntSinceUpdate = false end
         noteListMoved(self)
         return
+    end
+    if event == "TRADE_SKILL_LIST_UPDATE" and dataSourceChanging() then return end
+    if relist then
+        local wait = not learntSinceUpdate and recentlySwept()
+        learntSinceUpdate = false
+        if wait and relistLater(self, wait, event == "TRADE_SKILL_LIST_UPDATE") then return end
     end
     self:CaptureProfessions({ sawListUpdate = event == "TRADE_SKILL_LIST_UPDATE" })
 end

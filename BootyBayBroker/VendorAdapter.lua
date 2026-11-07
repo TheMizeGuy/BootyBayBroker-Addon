@@ -603,6 +603,89 @@ end
 
 -- ── The sell arm ────────────────────────────────────────────────────────────
 
+-- The open visit's sales that sell rows have already accounted for, per item, by position
+-- in the visit's own list (VendorHistory.lua's `BBB:VendorVisit`), so a sale counts
+-- toward a task once. A visit whose first sale is not the remembered one is a new visit.
+local soldCredit = { visit = nil, through = {}, opened = 0 }
+
+-- A sale the history kept no row for has no index, so two visits opening with the same
+-- sale would share a mark and the later one would skip its own first sales: its mark
+-- carries the count of merchant openings, heard on the event that opens the history's visit.
+do
+    local create = _G.CreateFrame
+    if callable(create) then
+        local ok, frame = pcall(create, "Frame")
+        if ok and type(frame) == "table" and callable(frame.SetScript)
+            and callable(frame.RegisterEvent) then
+            frame:SetScript("OnEvent", function() soldCredit.opened = soldCredit.opened + 1 end)
+            pcall(frame.RegisterEvent, frame, "MERCHANT_SHOW")
+        end
+    end
+end
+
+local function visitMark(sale)
+    if type(sale) ~= "table" then return nil end
+    local head = sale.index ~= nil and tostring(sale.index) or ("v" .. soldCredit.opened)
+    return head .. ":" .. tostring(sale.itemId) .. ":" .. tostring(sale.qty)
+        .. ":" .. tostring(sale.total)
+end
+
+-- The proven sales of `itemId` in `visit`'s list from position `from` through `through`,
+-- bought-back ones aside: their count and what the vendor paid.
+local function visitSales(visit, itemId, from, through)
+    local qty, proceeds = 0, 0
+    for i = from, math.min(through, #visit.sales) do
+        local sale = visit.sales[i]
+        if type(sale) == "table" and sale.itemId == itemId and not sale.boughtBack then
+            qty = qty + (positive(sale.qty) or 0)
+            proceeds = proceeds + (positive(sale.total) or 0)
+        end
+    end
+    return qty, proceeds
+end
+
+-- The open visit's proven sales of `itemId` no sell row has credited yet, bought-back
+-- ones aside: `{ qty, proceeds, from, through, visit }` (the visit's list positions read,
+-- and the visit's mark), or nil with no open visit (the history switched off, or no
+-- merchant open).
+local function priorSales(self, itemId)
+    if itemId == nil or not callable(self.VendorVisit) then return nil end
+    local ok, visit = pcall(self.VendorVisit, self)
+    if not ok or type(visit) ~= "table" or visit.open ~= true
+        or type(visit.sales) ~= "table" then
+        return nil
+    end
+    local mark = visitMark(visit.sales[1])
+    if mark ~= soldCredit.visit then soldCredit.visit, soldCredit.through = mark, {} end
+    local from = (soldCredit.through[itemId] or 0) + 1
+    local qty, proceeds = visitSales(visit, itemId, from, #visit.sales)
+    return { qty = qty, proceeds = proceeds, from = from, through = #visit.sales, visit = mark }
+end
+
+-- The prior sales a held sell reading counted, read again now: a sale the player has since
+-- bought back is no longer one to credit, and a visit that is not the one read proves
+-- none. Never more than the reading counted. Answers `{ qty, proceeds }` or nil.
+local function heldPrior(self, prepared)
+    local prior = prepared.prior
+    if type(prior) ~= "table" or not callable(self.VendorVisit) then return nil end
+    local ok, visit = pcall(self.VendorVisit, self)
+    if not ok or type(visit) ~= "table" or type(visit.sales) ~= "table"
+        or visitMark(visit.sales[1]) ~= prior.visit then
+        return nil
+    end
+    local qty, proceeds = visitSales(visit, prepared.itemId, prior.from, prior.through)
+    if qty <= 0 then return nil end
+    local credit = math.min(qty, prior.qty)
+    return { qty = credit, proceeds = math.floor(proceeds * credit / qty) }
+end
+
+-- Every sale of `itemId` this visit has made so far is accounted for once a row recorded
+-- one: those before the row's reading as its prior sales, the rest by its bag diff.
+local function creditSales(self, itemId)
+    local now = priorSales(self, itemId)
+    if now ~= nil then soldCredit.through[itemId] = now.through end
+end
+
 -- The sell revalidation, in ONE function, called by `VendorSellPrepare` to build the
 -- confirmation and by the dry run.
 local function sellResolve(self, uid)
@@ -625,8 +708,17 @@ local function sellResolve(self, uid)
     local remaining = qty - done
     if remaining <= 0 then return refuse("plan_stale", diffFor("plan_stale")) end
     local index = bagIndex(api, BBB.Containers.carriedBags())
-    local source, seen, unreadable, variant = anchorFrom(index, action.itemKey, remaining)
-    if source == nil then
+    -- What this visit already sold of the item counts first: a player who sold at the
+    -- merchant before selecting the row has done that much of it, and the bags need hold
+    -- only the rest.
+    local prior = priorSales(self, itemIdOf(action.itemKey))
+    local fromPrior = prior ~= nil and math.min(prior.qty, remaining) or 0
+    local want = remaining - fromPrior
+    local source, seen, unreadable, variant = nil, true, nil, nil
+    if want > 0 then
+        source, seen, unreadable, variant = anchorFrom(index, action.itemKey, want)
+    end
+    if want > 0 and source == nil then
         if seen == nil then
             -- A slot holding the same base id whose link this build cannot name is
             -- not an absent item: the fix is a client that answers, not a shopping
@@ -648,12 +740,12 @@ local function sellResolve(self, uid)
                 diffFor("item_absent", { field("item", action.itemKey, nil, "item") }))
         end
         return refuse("qty_short", diffFor("qty_short", {
-            field("qty", remaining, carriedFrom(index, action.itemKey), "qty"),
+            field("qty", want, carriedFrom(index, action.itemKey), "qty"),
         }))
     end
     -- A locked slot is a stack the server has not finished answering for, and a
     -- checklist that ticked it would be crediting a sale mid-flight.
-    if source.locked then
+    if source ~= nil and source.locked then
         return refuse("slot_locked", diffFor("slot_locked", {
             field("qty", source.count, source.count, "qty"),
         }))
@@ -698,6 +790,15 @@ local function sellResolve(self, uid)
         expectedUnitCopper = expected,
         thresholdCopper = threshold,
         liveUnitCopper = live,
+        -- The visit's earlier sales this row may credit: their count, capped at what the
+        -- task still wants, and what the vendor paid for that many.
+        prior = fromPrior > 0 and {
+            qty = fromPrior,
+            proceeds = math.floor(prior.proceeds * fromPrior / prior.qty),
+            from = prior.from,
+            through = prior.through,
+            visit = prior.visit,
+        } or nil,
     }
 end
 
@@ -807,8 +908,9 @@ function BBB:VendorSellPrepare(request)
         qty = resolved.qty,
         done = resolved.done,
         remaining = resolved.remaining,
-        source = { bag = resolved.source.bag, slot = resolved.source.slot,
-                   count = resolved.source.count },
+        source = resolved.source ~= nil and { bag = resolved.source.bag,
+            slot = resolved.source.slot, count = resolved.source.count } or nil,
+        prior = resolved.prior,
         expectedUnitCopper = resolved.expectedUnitCopper,
         thresholdCopper = resolved.thresholdCopper,
         liveUnitCopper = resolved.liveUnitCopper,
@@ -832,6 +934,24 @@ function BBB:VendorSellObserve(prepared)
     local now = carriedCount(api, containers, prepared.itemKey)
     local before = (prepared.before and prepared.before.carried) or 0
     local sold = before - now
+    -- The visit's sales from before this row's reading, which the history proved and
+    -- priced, stand beside the bag diff (`sellResolve`'s prior), as the visit reads now.
+    local prior = heldPrior(self, prepared)
+    if prior ~= nil then
+        local bagged = sold > 0 and sold or 0
+        local detail = { sold = bagged + prior.qty }
+        if bagged == 0 then
+            detail.proceeds = prior.proceeds
+            return "confirmed", detail
+        end
+        local outcome, rest = self:VendorSellObserve({ itemKey = prepared.itemKey,
+            itemId = prepared.itemId, itemName = prepared.itemName,
+            liveUnitCopper = prepared.liveUnitCopper, before = prepared.before })
+        if outcome ~= "confirmed" then return outcome, detail end
+        detail.proceeds = (rest.proceeds or 0) + prior.proceeds
+        detail.buybackIndex = rest.buybackIndex
+        return "confirmed", detail
+    end
     if sold <= 0 then return "unknown", { sold = 0 } end
 
     local detail = { sold = sold }
@@ -874,6 +994,25 @@ function BBB:VendorSellObserve(prepared)
     return "confirmed", detail
 end
 
+--- Whether a held sell reading (`VendorSellPrepare`'s record, kept from before the
+--- player's sale) no longer stands at the open merchant: the bags hold more of the item
+--- than it read (a buy-back or a loot moved the baseline up), or a sale it counted as prior
+--- was bought back. A fresh reading then counts this visit's sales again, so nothing the
+--- player sold since is lost; at a closed merchant the held reading stays.
+function BBB:VendorSellHeldStale(prepared)
+    if type(prepared) ~= "table" or not merchantOpen() then return false end
+    local api = BBB.Containers.readApi()
+    if api == nil then return false end
+    local before = (prepared.before and prepared.before.carried) or 0
+    if carriedCount(api, BBB.Containers.carriedBags(), prepared.itemKey) > before then
+        return true
+    end
+    local prior = prepared.prior
+    if type(prior) ~= "table" then return false end
+    local live = heldPrior(self, prepared)
+    return live == nil or live.qty < prior.qty
+end
+
 -- Record the sale the player performed: the observation, its result receipt (and the
 -- completion, on the sale that reaches the task's quantity) and one ledger row. No
 -- client call, and nothing here begins the next row. Answers the outcome word and the
@@ -898,6 +1037,8 @@ function BBB:VendorSellRecord(prepared)
     end
 
     local sold = math.max(1, math.floor(detail.sold or 0))
+    -- This visit's sales of the item are this record's now, so no later row counts them.
+    creditSales(self, prepared.itemId)
     -- The task's running total, and whether this sale is the one that reached it (the
     -- progress block above). The wire keeps `progress_qty = max(stored, reported)`, so
     -- a sale reports the TOTAL after it rather than its own size, exactly as a
@@ -1501,6 +1642,9 @@ function BBB:VendorBuySettle(prepared)
         })
     end
     prepared.settled, prepared.settledDetail = outcome, detail
+    -- Where a later reading of this purchase may still be credited from
+    -- (`VendorBuyLateSettle`): the window that closed without the bags moving.
+    if outcome == "unknown" then prepared.lateFrom = serverNow(self) end
     -- The window is the ATTEMPTED purchase's own: a guided row never opened one, and
     -- closing it here would take down a purchase of ours still being observed.
     if not guided then
@@ -1508,6 +1652,59 @@ function BBB:VendorBuySettle(prepared)
         disarmSettle()
     end
     return outcome, detail
+end
+
+--- A purchase of ours that settled `unknown` (the window closed before the bags moved),
+--- read again on a later bag reading. What has arrived since, in the purchase's own
+--- context (the merchant offering the item open, no other window an item arrives
+--- through), is credited ONCE as a superseding result, capped at the lot; the rest of a
+--- lot that trickles in after that is not. Answers `confirmed` and `{ bought, spent }`,
+--- `unknown` while nothing has arrived, or `lapsed` once no reading can be this
+--- purchase's any more (the context or the window gone, or already credited).
+function BBB:VendorBuyLateSettle(prepared)
+    if type(prepared) ~= "table" or prepared.attempted ~= true then return "lapsed" end
+    if prepared.settled ~= "unknown" then return "lapsed" end
+    local before = type(prepared.before) == "table" and tonumber(prepared.before.carried)
+        or nil
+    local api = BBB.Containers.readApi()
+    if before == nil or api == nil then return "lapsed" end
+    if prepared.lateFrom == nil or handoffLapsed(self, { at = prepared.lateFrom })
+        or not purchaseContext(prepared.itemKey) then
+        return "lapsed"
+    end
+    local arrived = carriedCount(api, BBB.Containers.carriedBags(), prepared.itemKey) - before
+    if arrived <= 0 then return "unknown" end
+    local bought = math.min(arrived, positive(prepared.buyQty) or arrived)
+    local detail = { bought = bought, spent = guidedSpend(prepared, bought) }
+    local wanted = positive(prepared.qty) or 0
+    local done = doneSoFar(BOUGHT, prepared.taskUid, prepared.taskRevision,
+        taskRecord(self, prepared.taskUid))
+    local total = recordDone(self, BOUGHT, prepared.taskUid, prepared.taskRevision, bought)
+    prepared.progress = { qty = total, requestedQty = wanted }
+    receipt(self, "action_result_observed", {
+        planSequence = prepared.planSequence,
+        deviceRef = prepared.deviceRef,
+        taskUid = prepared.taskUid,
+        taskRevision = prepared.taskRevision,
+        payload = { result = "confirmed", progress = { qty = total } },
+    })
+    if wanted > 0 and done < wanted and total >= wanted then
+        receipt(self, "task_completed", {
+            planSequence = prepared.planSequence,
+            deviceRef = prepared.deviceRef,
+            taskUid = prepared.taskUid,
+            taskRevision = prepared.taskRevision,
+        })
+    end
+    prepared.ledgered = ledgerRow(self, "vendor_purchase_observed", {
+        itemId = prepared.itemId,
+        itemName = prepared.itemName,
+        qty = bought,
+        unitCopper = prepared.unitCopper,
+        totalCopper = detail.spent,
+    })
+    prepared.settled, prepared.settledDetail = "confirmed", detail
+    return "confirmed", detail
 end
 
 --- What a buy task has bought and what it asks for: `{ qty, requestedQty }`, or nil

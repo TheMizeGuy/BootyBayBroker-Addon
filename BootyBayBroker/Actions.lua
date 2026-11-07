@@ -419,14 +419,35 @@ function Kit.planStamps(addon, taskUid)
     return stamps
 end
 
+-- The stamps an attempt froze when it was made, as a fresh receipt table, or nil when
+-- `frozen` is not a whole set for this task: an outcome settling after its list expired
+-- or was replaced belongs to the list the attempt was made under, as AHBuy's rows do.
+local function frozenStamps(frozen, taskUid)
+    if type(frozen) ~= "table" or frozen.planSequence == nil or frozen.deviceRef == nil then
+        return nil
+    end
+    if taskUid ~= nil and (frozen.taskRevision == nil
+        or (frozen.taskUid ~= nil and frozen.taskUid ~= taskUid)) then
+        return nil
+    end
+    return {
+        planSequence = frozen.planSequence,
+        deviceRef = frozen.deviceRef,
+        taskUid = taskUid,
+        taskRevision = taskUid ~= nil and frozen.taskRevision or nil,
+    }
+end
+
 -- One receipt about `taskUid`, stamped by planStamps, with `extra`'s fields merged in.
--- A row the bags made (`local:`) is not a plan task and writes nothing. The auction
--- lanes pass no `family`: the writer's family key dedupes family-WIDE facts, and a
--- per-task refusal folded into it would let one task's refusal suppress the next's.
-function Kit.taskReceipt(addon, event, taskUid, extra)
+-- `frozen` (optional: planSequence, taskRevision, deviceRef, as planStamps answered at
+-- the attempt) stamps it instead, whatever the plan holds now. A row the bags made
+-- (`local:`) is not a plan task and writes nothing. The auction lanes pass no `family`:
+-- the writer's family key dedupes family-WIDE facts, and a per-task refusal folded into
+-- it would let one task's refusal suppress the next's.
+function Kit.taskReceipt(addon, event, taskUid, extra, frozen)
     if not callable(addon.StoreWorkflowReceipt) then return false end
     if type(taskUid) == "string" and taskUid:sub(1, 6) == "local:" then return false end
-    local details = Kit.planStamps(addon, taskUid)
+    local details = frozenStamps(frozen, taskUid) or Kit.planStamps(addon, taskUid)
     if not details then return false end
     for key, value in pairs(extra or {}) do details[key] = value end
     local ok, stored = pcall(addon.StoreWorkflowReceipt, addon, event, details)

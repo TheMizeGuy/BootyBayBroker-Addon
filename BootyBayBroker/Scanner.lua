@@ -162,8 +162,14 @@ local scanIsManual = false
 --   pageBatchSeen      the widest page this sweep was handed, a copy of
 --                      crawl.pageBatchSeen that outlives the retired crawl for the
 --                      download's page-size rule
+--   worstTurnMs        the longest processScanWork turn, for /bbb perf
+--   turnStartedAt      the profiler reading at the start of the turn whose finishScan
+--                      call is in progress, so a finisher it reaches weighs that whole
+--                      turn, the store included (sweepWorkFigures)
 -- The crawl's fields:
 --   region, page (0-based), seen (raw rows across pages), rows (banked tuples),
+--   packer (the seam's packer mirroring `rows`, or false for a crawl that began holding
+--     rows it never packed; carried with the checkpoint),
 --   lastQueryAt / yieldUntil (frame clock), restartRequested,
 --   parked (stepped aside: no list-update is ours until we query again),
 --   pageEvents, emptyChecks, frameWaitChecks, resolutionChecks, refusedQueries
@@ -217,11 +223,15 @@ local scannerHookInstalled = false
 --                      so the automatic crawl does not run; cleared only at the close,
 --                      since another addon's AUCTION_HOUSE_SHOW handler can ask for one
 --                      before ours runs
+--   scanPaused         the player paused the crawl for this visit (PauseScanForVisit):
+--                      it settles as player-paused at the next page edge; cleared by the
+--                      visit's ends and by a manual scan
 local visitState = {
     ahOpen = nil, houseKind = nil, yields = 0, yieldEpisodeStart = nil,
     downloadSpent = false, rowsRead = 0, sprintDone = false, sprintStartedAt = nil,
     sprintParkedAt = nil, autoStartPending = false, autoStartYieldUntil = 0,
     autoStartTurnOwed = false, downloadIssued = false, foreignDownload = false,
+    scanPaused = false,
 }
 -- Whether this refusal episode already told the player the throttle refused us; reset
 -- when a query goes out or the gate is found open. Session-scoped, like the allowance.
@@ -1007,8 +1017,10 @@ local function saveResumePoint(crawl, startedAt)
         bankedPage = crawl.bankedPage,
         seen = crawl.seen or 0,
         -- The crawl's own array, taken over rather than copied (the envelope holds a
-        -- flattened copy, and the resumed crawl is its only owner).
+        -- flattened copy, and the resumed crawl is its only owner), and the packer that
+        -- mirrors it.
         rows = rows,
+        packer = crawl.packer,
         uniqueIds = crawl.uniqueIds,
         uniqueCount = crawl.uniqueCount or 0,
         -- The scan-fresh price map, by reference like uniqueIds, so it keeps describing
@@ -1082,6 +1094,7 @@ local function restoreResumePoint(crawl)
     crawl.bankedPage = tonumber(point.bankedPage)
     crawl.seen = tonumber(point.seen) or 0
     crawl.rows = rows
+    crawl.packer = point.packer
     crawl.uniqueIds = point.uniqueIds
     crawl.uniqueCount = tonumber(point.uniqueCount) or 0
     crawl.priceMap = point.priceMap
@@ -1807,6 +1820,11 @@ function BBB:GetScanProgress()
         -- Times this sweep began the listing again; a restart zeroes seen, pages and
         -- total together, so a surface can explain the regression.
         restarts = crawl and (crawl.restarts or 0) or 0,
+        -- Whether PauseScanForVisit would take this sweep now (a crawl not parked on a
+        -- download), and whether a pause is already waiting on the page in hand.
+        pausable = (crawl and not crawl.awaitingDownload and not visitState.scanPaused)
+            and true or false,
+        pausing = (crawl and visitState.scanPaused) and true or false,
     }
 end
 
@@ -1847,9 +1865,29 @@ function BBB:PauseScanForPlayerAction(seconds)
     return true
 end
 
+-- The player's pause: the crawl settles as `/bbb autoscan off` settles it (resumable, its
+-- cursor parked, a stored capture announced) but under its own ending, player-paused, for
+-- this visit only, with the preference untouched, so the player's own searches get the
+-- listing frame. A page in flight is banked first: the pause then lands at that page's
+-- edge. A crawl parked on a whole-market download is the download's. Answers whether the
+-- pause took (now or at the page edge).
+function BBB:PauseScanForVisit()
+    local crawl = sweep.crawl
+    if not (sweep.running and crawl) or crawl.awaitingDownload then return false end
+    visitState.scanPaused = true
+    if crawl.responsePending or sweep.work then
+        notifyScanState()
+    else
+        finishPagedSweep("player-paused")
+    end
+    return true
+end
+
 function BBB:OnAuctionHouseShow()
     -- Recorded before every gate: /bbb scan's guard asks only whether a house is open.
     visitState.ahOpen = true
+    -- A pause is the last visit's.
+    visitState.scanPaused = false
     -- Which house, read while the auctioneer is the "npc" unit (/bbb scan reads it too).
     visitState.houseKind = readAuctionHouseKind()
     -- A new visit gets a fresh step-aside budget and no open episode.
@@ -1960,6 +1998,7 @@ end
 
 function BBB:OnAuctionHouseClosed()
     visitState.ahOpen = false
+    visitState.scanPaused = false
     -- The reading describes the house that just closed, and the next one is read anew.
     visitState.houseKind = nil
     -- The replicate lane's visit record closes here too: the lane hears
@@ -2239,6 +2278,8 @@ function BBB:StartScan(manual)
         return
     end
     if isManual then
+        -- The player asked for a scan, so a pause of theirs is over.
+        visitState.scanPaused = false
         -- /bbb scan re-opens the per-visit step-aside budget and closes any open episode.
         visitState.yields = 0
         visitState.yieldEpisodeStart = nil
@@ -2387,6 +2428,20 @@ function BBB:StartScan(manual)
     notifyScanState()
 end
 
+-- The work figures /bbb perf reads off the sweep's verdict, in ms off debugprofilestop:
+-- the sweep's longest turn (`sweep.worstTurnMs`, noted by processScanWork) against the
+-- store at its end, timed by the finisher from `packStartedAt`, and against the turn the
+-- store ends when a processScanWork turn reached it (`turnStartedAt`). Nil without a
+-- profiler.
+local function sweepWorkFigures(ended, packStartedAt)
+    local clock = _G.debugprofilestop
+    if not (clock and packStartedAt) then return nil, nil end
+    local now = clock()
+    local pack = now - packStartedAt
+    local turn = ended.turnStartedAt and (now - ended.turnStartedAt) or 0
+    return math.max(ended.worstTurnMs or 0, pack, turn), pack
+end
+
 -- The inter-turn delay is the pace tier's: zero only on `fast`; slower tiers leave whole
 -- frames the sweep does not appear in.
 local function scheduleScanWork(generation)
@@ -2444,7 +2499,7 @@ finishGetAllScan = function(work)
     -- may overwrite them in place.
     local ended = endSweep(stopReason)
     -- Declared here so the outcome record is written on both arms.
-    local stored, reason = false, nil
+    local stored, reason, packStartedAt = false, nil, nil
     -- Raw listings walked out of the frame (`index` is the next row to read). Zero tells
     -- a download that never landed from one holding nothing the export filter keeps.
     local seen = math.max(0, (work.index or 1) - 1)
@@ -2458,6 +2513,7 @@ finishGetAllScan = function(work)
         if work.cutShort or work.truncated or not work.complete then
             priceMap = (retiredCrawl and retiredCrawl.priceMap) or {}
         end
+        packStartedAt = type(_G.debugprofilestop) == "function" and _G.debugprofilestop() or nil
         stored, reason = BBB:StoreExport(rows, region, {
             scanType = ended.scanType,
             startedAt = ended.startedAt,
@@ -2470,6 +2526,7 @@ finishGetAllScan = function(work)
             resumable = false,
             seen = seen,
             priceSummary = priceMap,
+            packer = work.packer,
         })
         -- Adopt prices only where the write landed.
         adoptScanPrices({ priceMap = priceMap }, stored)
@@ -2496,6 +2553,7 @@ finishGetAllScan = function(work)
         return
     end
     -- A getAll is one download: never resumable, never parks a cursor.
+    local worstTurnMs, packMs = sweepWorkFigures(ended, packStartedAt)
     setLastOutcome({
         complete = complete and true or false,
         resumable = false,
@@ -2508,6 +2566,8 @@ finishGetAllScan = function(work)
         seen = seen,
         pages = #rows > 0 and 1 or 0,
         manual = scanIsManual and true or false,
+        worstTurnMs = worstTurnMs,
+        packMs = packMs,
     })
     -- Notify after the verdict is written, so a surface reads the finished record.
     notifyScanState()
@@ -2657,11 +2717,19 @@ local function finishScan(work)
             crawl.frameTaken = true
         end
         if not retract then
+            -- Packed as banked, so the store at a close or the listing's end takes
+            -- finished chunks instead of packing the whole crawl in one frame. Only a
+            -- crawl that starts empty gets one: its packer must mirror every banked row.
+            if crawl.packer == nil then
+                crawl.packer = (banked == 0 and BBB.ScanRecords.newPacker()) or false
+            end
+            local packer = crawl.packer
             for i = 1, #work.rows do
                 if banked >= rowCap then break end
                 local row = work.rows[i]
                 banked = banked + 1
                 crawl.rows[banked] = row
+                if packer then packer:add(row[1], row[2], row[3], row[4], row[5]) end
                 noteUniqueItem(crawl, row[1])
                 -- Priced where rows reach the export: under the cap and the retract guard.
                 noteScanPrice(crawl, row[1], row[3])
@@ -2718,9 +2786,12 @@ local function finishScan(work)
             -- Nothing is ours until pagedTick issues the next query: the frame still holds
             -- this page, and a stray update would be consumed as page N+1.
             crawl.parked = true
+            -- The player's pause waited for this page: it settles at its edge.
+            if visitState.scanPaused then
+                finishPagedSweep("player-paused")
             -- The bid's one moment: a page just extracted, the cursor advanced, no answer
             -- outstanding. Usually false, and then the page tick runs.
-            if not bidWholeMarketDownload(crawl) then
+            elseif not bidWholeMarketDownload(crawl) then
                 -- The crawl's interval: none while sprinting, paced after.
                 schedulePagedTick(scanGeneration, crawlPageInterval(crawl))
             end
@@ -2768,6 +2839,8 @@ local PAGED_STOP_RESUMABLE = {
     ["restart-budget"] = false,
     ["resume-span"] = false,
     ["autoscan-off"] = true,
+    -- The player's pause for this visit (PauseScanForVisit), the preference left on.
+    ["player-paused"] = true,
     -- The session kill switch.
     ["script-deprecated"] = false,
     -- salvageFailedSweep: the cause is unknown.
@@ -2799,8 +2872,9 @@ finishPagedSweep = function(stopReason)
     -- under a fresh scannedAt. The checkpoint save below runs either way.
     local bankedThisVisit = (crawl.pagesSeen or 0) > (crawl.resumedPagesSeen or 0)
     -- Declared here for the outcome record, which is written on every path.
-    local stored, reason = false, nil
+    local stored, reason, packStartedAt = false, nil, nil
     if #crawl.rows > 0 and bankedThisVisit then
+        packStartedAt = type(_G.debugprofilestop) == "function" and _G.debugprofilestop() or nil
         -- A stored capture is announced on both triggers, a refusal manual-only.
         stored, reason = BBB:StoreExport(crawl.rows, crawl.region, {
             scanType = ended.scanType,
@@ -2815,6 +2889,7 @@ finishPagedSweep = function(stopReason)
             resumable = resumable,
             seen = crawl.seen or 0,
             priceSummary = crawl.priceMap,
+            packer = crawl.packer or nil,
         })
         adoptScanPrices(crawl, stored)
         reportStoreOutcome(complete, stored, reason, #crawl.rows, crawl.uniqueCount,
@@ -2843,6 +2918,7 @@ finishPagedSweep = function(stopReason)
     local parked = resumable and saveResumePoint(crawl, ended.startedAt) or false
     -- One record for every call site: the player-facing buckets fall out of complete,
     -- resumable and parked, and refusals come from StoreExport's reason verbatim.
+    local worstTurnMs, packMs = sweepWorkFigures(ended, packStartedAt)
     setLastOutcome({
         complete = complete and true or false,
         resumable = resumable,
@@ -2856,6 +2932,8 @@ finishPagedSweep = function(stopReason)
         seen = math.max(0, (crawl.seen or 0) - (crawl.resumedSeen or 0)),
         pages = crawl.pagesSeen or 0,
         manual = scanIsManual and true or false,
+        worstTurnMs = worstTurnMs,
+        packMs = packMs,
     })
     notifyScanState()
 end
@@ -3161,7 +3239,15 @@ processScanWork = function(generation)
                     -- it owns the finish from here.
                     if beginColdRetry(work, generation) then return end
                 end
+                -- The sweep may end inside, its finisher weighing this turn then; a sweep
+                -- that runs on notes the turn here.
+                local turnSweep = sweep
+                turnSweep.turnStartedAt = startedAt
                 finishScan(work)
+                turnSweep.turnStartedAt = nil
+                if startedAt and sweep == turnSweep then
+                    sweep.worstTurnMs = math.max(sweep.worstTurnMs or 0, clock() - startedAt)
+                end
                 return
             end
             local i = work.phase == "cold" and work.cold[work.index] or work.index
@@ -3224,6 +3310,11 @@ processScanWork = function(generation)
                                 clampTimeLeft(GetAuctionItemTimeLeft("list", i)),
                             }
                         end
+                        local packer = work.packer
+                        if packer then
+                            local row = work.rows[k]
+                            packer:add(row[1], row[2], row[3], row[4], row[5])
+                        end
                     end
                 end
             end
@@ -3235,6 +3326,9 @@ processScanWork = function(generation)
         end
     end
 
+    if startedAt then
+        sweep.worstTurnMs = math.max(sweep.worstTurnMs or 0, clock() - startedAt)
+    end
     if sweep.work == work then scheduleScanWork(generation) end
 end
 
@@ -3312,13 +3406,14 @@ pagedTick = function(generation, edgeToken)
         disarmSprintReadyEdge()
     end
     -- `/bbb autoscan off` stops the automatic crawl here, where every page query is
-    -- issued, settling with what was captured; a manual /bbb scan is exempt. After the
-    -- generation guard; an unreadable preference is not "enabled".
-    if not scanIsManual then
+    -- issued, settling with what was captured; a manual /bbb scan is exempt, but not
+    -- the player's pause. After the generation guard; an unreadable preference is not
+    -- "enabled".
+    if visitState.scanPaused or not scanIsManual then
         local sc = BBB:ProfileTable("scanner")
-        if not (sc and sc.enabled) then
+        if visitState.scanPaused or not (sc and sc.enabled) then
             -- Resumable: the player paused the automatic crawl; a later visit carries on.
-            finishPagedSweep("autoscan-off")
+            finishPagedSweep(visitState.scanPaused and "player-paused" or "autoscan-off")
             return
         end
     end
@@ -3346,6 +3441,7 @@ pagedTick = function(generation, edgeToken)
         crawl.page = 0
         crawl.seen = 0
         crawl.rows = {}
+        crawl.packer = nil
         -- Everything derived from the discarded pages goes with them. Every restart request
         -- requires pagesSeen == 0, and SCAN_MAX_RESTARTS bounds them.
         crawl.uniqueIds = nil
@@ -3788,6 +3884,7 @@ function BBB:OnAuctionListUpdate()
                 resumable = true,
                 seen = sweep.crawl.seen or 0,
                 priceSummary = sweep.crawl.priceMap,
+                packer = sweep.crawl.packer or nil,
             })
             -- The keep-better guard can refuse this fragment, so the record says whether
             -- it landed, and prices are adopted only where it did.
@@ -3874,6 +3971,9 @@ function BBB:OnAuctionListUpdate()
         complete = complete,
         force = force,
         rows = {},
+        -- Fed as rows are emitted, so the store takes finished chunks (a getAll's rows
+        -- are its export).
+        packer = BBB.ScanRecords.newPacker(),
     }
     scheduleScanWork(scanGeneration)
 end

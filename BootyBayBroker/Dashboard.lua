@@ -1416,6 +1416,62 @@ end
 -- A state a bucket's total counts the character in.
 local COUNTED = { contributing = true, carried = true }
 
+-- The step at the first change of mail basis inside a day-scale flip, read from the
+-- hours: a day cell closes on its day's last reading, so the step between an alone day
+-- and a whole one holds a whole day of trading besides the mailbox coming into view,
+-- and the hours say which hour the mailbox did. nil where the hours do not reach back to
+-- `dayBefore`'s close or state no basis.
+local function hourlyFlipStep(c, dayBefore, dayAfter, fromAlone)
+    local cells, alone = characterCells(c, "hour")
+    if alone == nil then return nil end
+    local order = {}
+    for index in pairs(cells) do order[#order + 1] = index end
+    table.sort(order)
+    local covered, prev = false, nil
+    for _, index in ipairs(order) do
+        local day = localDay(index * HOUR)
+        if day == nil or day > dayAfter then return nil end
+        if day <= dayBefore then
+            covered = true
+        elseif covered and prev ~= nil and alone[prev] == fromAlone
+            and alone[index] ~= fromAlone then
+            return cells[index] - cells[prev]
+        end
+        prev = index
+    end
+    return nil
+end
+
+-- One counted lane's balance at bucket `since`, stated on the basis of its reading at
+-- `to`. A purse-alone reading is no smaller balance than a whole one, only a narrower
+-- view of it, so where the two ends differ the first change of basis after `since`
+-- bridges them: the step there is the mailbox coming into view (or going out of it),
+-- never money made or spent. A mailbox is never negative, so a step against the grain
+-- (a purchase in the same hour as the mailbox read) bridges nothing. Every whole reading
+-- is exact, so a range ending on one never changes by more than it ends on. A range
+-- ending on the purse alone can start below zero on that basis: mail gold that arrived
+-- in the range and stayed in the mailbox left view with the rest of it.
+local function laneStart(l, range, since, to)
+    local first, last = l.alone[since], l.alone[to]
+    if first == nil or last == nil or first == last then return l.lane[since] end
+    local prev = since
+    for i = since + 1, to do
+        if COUNTED[l.state[i]] then
+            if l.alone[i] ~= nil and l.alone[i] ~= first then
+                local step = l.lane[i] - l.lane[prev]
+                if range.scale == "day" and l.c ~= nil then
+                    step = hourlyFlipStep(l.c, range.first + prev - 1, range.first + i - 1,
+                        first) or step
+                end
+                if first then return l.lane[since] + math.max(0, step) end
+                return l.lane[since] - math.max(0, -step)
+            end
+            prev = i
+        end
+    end
+    return l.lane[since]
+end
+
 -- The account's (or one character's) balance per bucket over the range, the website's
 -- fold: a bucket counts each character at its reading there ("contributing"), at its
 -- last reading while that is no older than BBB.GOLD_CARRY_DAYS ("carried"), not at all
@@ -1485,7 +1541,8 @@ local function goldBlock(range, chars)
                     state[i] = "carried"
                 end
             end
-            lanes[#lanes + 1] = { lane = lane, state = state, alone = alone, name = c.name or c.key }
+            lanes[#lanes + 1] = { lane = lane, state = state, alone = alone, name = c.name or c.key,
+                c = c }
         end
     end
     for i = 1, n do
@@ -1557,9 +1614,9 @@ local function goldBlock(range, chars)
     end
     -- THE CHANGE IS WHAT MOVED: each character counted in the chart's last drawn bucket,
     -- from the first drawn bucket it is counted in, so a character coming into view or
-    -- leaving it past the horizon is neither a gain nor a loss. Summed step by step, and
-    -- only between readings of one mail basis: a step from the purse alone to the purse
-    -- and its whole mailbox is the mailbox coming into view, not money made.
+    -- leaving it past the horizon is neither a gain nor a loss. Each is its last balance
+    -- less its first, both on the basis of the last (laneStart), so the change and the
+    -- start always add up to where the range ends.
     local from, to = nil, nil
     for i = historyFrom or (n + 1), n do
         if values[i] ~= gap then
@@ -1568,28 +1625,23 @@ local function goldBlock(range, chars)
         end
     end
     if from ~= nil then
-        local start, moved = 0, 0
+        local start, ends, belowZero = 0, 0, false
         for _, l in ipairs(lanes) do
             if COUNTED[l.state[to]] then
                 local since = from
                 while not COUNTED[l.state[since]] do since = since + 1 end
-                start = start + l.lane[since]
-                local prev = since
-                for i = since + 1, to do
-                    if COUNTED[l.state[i]] then
-                        local a, b = l.alone[prev], l.alone[i]
-                        if a == nil or b == nil or a == b then
-                            moved = moved + l.lane[i] - l.lane[prev]
-                        end
-                        prev = i
-                    end
-                end
+                local own = laneStart(l, range, since, to)
+                if own < 0 then belowZero = true end
+                start = start + own
+                ends = ends + l.lane[to]
             end
         end
         block.start = start
         block.startBucket = range.first + from - 1
-        block.change = moved
-        if start > 0 then block.pct = moved / start * 100 end
+        block.change = ends - start
+        -- A percentage of a start under one gold is no proportion a player can use, nor is
+        -- one of a sum that holds a character's start below zero: no balance it ever had.
+        if start >= 10000 and not belowZero then block.pct = block.change / start * 100 end
     end
     return block
 end
@@ -2359,8 +2411,17 @@ function BBB:DashboardModel(rangeId, scope)
     }
     for i, c in ipairs(chars) do
         local gold, mail, at = characterGold(c)
+        -- When the character was last seen, balance or not: a level-1 alt whose 0 was
+        -- never vouched still left its summary and its roster row behind.
+        local seen = at
+        local packed = c.rollup and stampOf(c.rollup.at)
+        if packed ~= nil and (seen == nil or packed > seen) then seen = packed end
+        local captured = type(c.roster) == "table" and stampOf(c.roster.capturedAt) or nil
+        if captured ~= nil and (seen == nil or captured > seen) then seen = captured end
+        -- The character playing is seen now, and no stamp off disk is newer than now.
+        if c.current or (seen ~= nil and seen > now) then seen = now end
         model.characters[i] = { key = c.key, name = c.name, realm = c.realm,
-            current = c.current, gold = gold, mail = mail, at = at }
+            current = c.current, gold = gold, mail = mail, at = at, seen = seen }
     end
     model.gold = guarded(goldBlock, range, chars)
     model.ledger = guarded(ledgerBlock, range, chars)
@@ -2430,16 +2491,24 @@ local function ownReadsNeeded()
     return not (ok and allowed == true)
 end
 
+-- A bag change reads no bag: the model and the teardown snapshot read the bags where they
+-- use them. The bank answers only while its frame is open, so this file reads it then,
+-- unless the consented collector does. Either way an open page repaints.
 local function refreshBags()
     local s = claimSession()
     if s == nil then return end
-    local bags = readBags()
-    if bags ~= nil then s.bags = bags end
-    if bankOpen then
+    if bankOpen and ownReadsNeeded() then
         local bank = readBank()
         if bank ~= nil then s.bank = bank end
     end
     notifyItems()
+end
+
+-- Under the characters grant the bank the page values is the collector's, filed on its
+-- own debounce: a page repainted while items move between the bags and the bank would
+-- value the bags live against a bank that has not heard of them yet.
+local function bagsFollowable()
+    return ownReadsNeeded() or not bankOpen
 end
 
 local handlers = {}
@@ -2458,8 +2527,14 @@ end
 -- read: Gold.lua answers an unvouched one with the last balance it vouched for.
 handlers.PLAYER_LEAVING_WORLD = function() BBB:DashboardRefreshRollup(true) end
 
+-- With nothing to read, a change only tells the page, whose own notice is debounced and
+-- arms nothing while it is out of sight.
 handlers.BAG_UPDATE_DELAYED = function()
-    if ownReadsNeeded() then later("bags", BAG_DEBOUNCE, refreshBags) end
+    if bankOpen and ownReadsNeeded() then
+        later("bags", BAG_DEBOUNCE, refreshBags)
+    elseif bagsFollowable() then
+        notifyItems()
+    end
 end
 handlers.PLAYERBANKSLOTS_CHANGED = function()
     if bankOpen and ownReadsNeeded() then later("bags", BAG_DEBOUNCE, refreshBags) end
@@ -2467,7 +2542,8 @@ end
 
 handlers.BANKFRAME_OPENED = function()
     bankOpen = true
-    if not ownReadsNeeded() then return end
+    -- The collector files the bank at once as the frame opens.
+    if not ownReadsNeeded() then return notifyItems() end
     local s = claimSession()
     if s == nil then return end
     local bank = readBank()

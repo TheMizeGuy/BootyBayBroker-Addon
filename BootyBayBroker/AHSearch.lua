@@ -890,13 +890,59 @@ local function readLegacyPage(self, search)
     -- Rows read from the frame, not rows surviving the id filter, or `rowsRead ==
     -- numTotal` could never hold for a shared name.
     search.rowsRead = search.rowsRead + read
+    search.pageReads[search.page] = read
     return search.rows
+end
+
+-- ── The walk ends on the winner's page ──────────────────────────────────────
+--
+-- A legacy row is an index into the page the client's browse list holds, which after a
+-- walk is the LAST page walked; a winner on an earlier page would arm a press that can
+-- only stop on `wrong_page`. A search whose answer arms a purchase (`endOnWinnersPage`)
+-- reads the winner's page once more, in place: its old rows go and its new ones are
+-- ranked with the rest, on the same allowance and pacing as any page. A query that
+-- cannot go reports the walk as read, and Load page stays the way to the winner.
+
+-- The page the ranked winner sits on, where the walk ended elsewhere, or nil.
+local function winnersPage(self, search)
+    if not search.endOnWinnersPage or search.reread ~= nil or search.pagesRead < 2 then
+        return nil
+    end
+    local eligible = self:AHSearchRank(search.rows, { capCopper = search.capCopper,
+        qty = search.qty, maxTotalCopper = search.maxTotalCopper })
+    if type(eligible) ~= "table" then return nil end
+    local winner = self:AHSearchBuyRows(eligible)[1]
+    local page = type(winner) == "table" and tonumber(winner.page) or nil
+    if page == nil or page == search.page then return nil end
+    return page
+end
+
+-- The re-read page's old rows and counts, taken out as its new answer is read. The sort
+-- evidence restarts its chain at the page's first row: the page before it in the frame
+-- is no longer the page before it in the walk.
+local function dropPageRows(search, page)
+    local kept = {}
+    for _, entry in ipairs(search.rows) do
+        if entry.page == page then
+            search.matched = search.matched - 1
+            if entry.own then
+                search.ownCount = search.ownCount - 1
+            elseif entry.bidOnly then
+                search.bidOnlyCount = search.bidOnlyCount - 1
+            end
+        else
+            kept[#kept + 1] = entry
+        end
+    end
+    search.rows = kept
+    search.rowsRead = math.max(0, search.rowsRead - (tonumber(search.pageReads[page]) or 0))
+    search.sortLastBuyout, search.sortLastCount = nil, nil
 end
 
 local function issueLegacyPage(self, search)
     local ceiling = math.max(1, math.floor(tonumber(BBB.AHC_MAX_TOTAL_PAGES) or 20))
     if pagesSpent(search.identity) >= ceiling then
-        search.exhausted = false
+        if search.reread == nil then search.exhausted = false end
         return completeSearch(self, search)
     end
     local spec = {
@@ -913,18 +959,26 @@ local function issueLegacyPage(self, search)
             _G.QueryAuctionItems(request.name, nil, nil, request.page, nil, nil,
                 false, request.exactMatch, nil)
         end,
-        read = function() return readLegacyPage(self, search) end,
+        read = function()
+            if search.reread ~= nil then dropPageRows(search, search.reread) end
+            return readLegacyPage(self, search)
+        end,
         onDone = function(ok, _rows, reason)
             if search.done then return end
             if not ok then
                 if search.pagesRead > 0 then
                     -- A page we never got is coverage we do not have, and the
                     -- coverage sentence already says so. Report what was read.
-                    search.exhausted = false
+                    if search.reread == nil then search.exhausted = false end
                     return completeSearch(self, search)
                 end
                 return finish(self, search, false, nil,
                     refusalFor(self, reason))
+            end
+            if search.reread ~= nil then
+                -- The winner's page, read again: a page of the allowance, not of the walk.
+                spendPage(search.identity)
+                return completeSearch(self, search)
             end
             search.pagesRead = search.pagesRead + 1
             spendPage(search.identity)
@@ -938,7 +992,10 @@ local function issueLegacyPage(self, search)
             local walked = search.pagesRead
             local perRequest = math.max(1, math.floor(tonumber(BBB.AHC_MAX_PAGES) or 4))
             if exhausted or walked >= perRequest or search.budgetStopped then
-                return completeSearch(self, search)
+                local page = winnersPage(self, search)
+                if page == nil then return completeSearch(self, search) end
+                search.reread, search.page = page, page
+                return issueLegacyPage(self, search)
             end
             search.page = search.page + 1
             return issueLegacyPage(self, search)
@@ -960,7 +1017,7 @@ local function issueLegacyPage(self, search)
         end
     end
     if search.pagesRead > 0 then
-        search.exhausted = false
+        if search.reread == nil then search.exhausted = false end
         completeSearch(self, search)
         return true
     end
@@ -1531,6 +1588,10 @@ function BBB:AHSearch(request)
         page = tonumber(request.page) or 0,
         rows = {},
         rowsRead = 0,
+        -- Rows each page answered, so a page read again replaces its own count.
+        pageReads = {},
+        -- A search whose answer arms a purchase ends on the winner's page (winnersPage).
+        endOnWinnersPage = request.endOnWinnersPage == true,
         matched = 0,
         ownCount = 0,
         bidOnlyCount = 0,

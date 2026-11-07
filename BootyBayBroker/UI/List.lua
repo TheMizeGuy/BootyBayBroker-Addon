@@ -166,9 +166,8 @@ local NO_CACHE_MODEL = { titleResolver = UI.ListNoCacheTitle,
 -- `bind` through SetText's coercion.
 local ROW_CACHE_MARKER = "BBB.UI.RowCache/1"
 
-local function holdsText(hay, wanted)
-    return type(hay) == "string" and hay:lower():find(wanted, 1, true) ~= nil
-end
+-- A row with no value for the sorted key, so the gathered values hold no hole.
+local NO_VALUE = {}
 
 function UI.RowCache(columns)
     -- The declared column keys, when the caller supplied columns: a typo net, not a
@@ -190,7 +189,11 @@ function UI.RowCache(columns)
     end
 
     local rows = {}
-    local cache = { __rowCache = ROW_CACHE_MARKER }
+    -- The lower-cased words a filter reads, made on the first keystroke that reads a
+    -- row's key and dropped with the words: a keystroke over a long list makes no copy.
+    local lowered = {}
+    local sortValues = {}
+    local cache = { __rowCache = ROW_CACHE_MARKER, _reindexed = 0 }
 
     function cache:Set(index, key, text)
         local i = tonumber(index)
@@ -203,7 +206,11 @@ function UI.RowCache(columns)
             row = {}
             rows[i] = row
         end
-        row[key] = text
+        if row[key] ~= text then
+            row[key] = text
+            local low = lowered[i]
+            if low ~= nil then low[key] = nil end
+        end
         return true
     end
 
@@ -217,41 +224,84 @@ function UI.RowCache(columns)
         local i = tonumber(index)
         if i == nil then return false end
         rows[i] = nil
+        lowered[i] = nil
         return true
     end
 
     function cache:InvalidateAll()
         rows = {}
+        lowered = {}
         return true
     end
 
     -- A provider's `sort`: orders `index` (row ordinals) by the column `key` holds, or by
     -- `valueOf(i, key)` where a string would order it wrongly (copper, a count). A row
     -- with no value sorts last either way, and equal values keep ordinal order, so the
-    -- result does not depend on the order the index was in.
+    -- result does not depend on the order the index was in. Each row's value is read
+    -- once, not twice per comparison, and an index already in that order is left as it
+    -- is: a repaint that re-issues the standing sort costs one pass, not a sort.
     function cache:SortIndex(index, key, ascending, valueOf)
         if type(index) ~= "table" then return false end
         local up = ascending ~= false
-        table.sort(index, function(a, b)
-            local av, bv
+        local values = sortValues
+        local n = #index
+        for p = 1, n do
+            local i = index[p]
+            local v
             if valueOf ~= nil then
-                av, bv = valueOf(a, key), valueOf(b, key)
+                v = valueOf(i, key)
             else
-                av, bv = self:Get(a, key), self:Get(b, key)
+                local row = rows[i]
+                v = row and row[key]
             end
+            if v == nil then v = NO_VALUE end
+            values[i] = v
+        end
+        local function before(a, b)
+            local av, bv = values[a], values[b]
             if av == bv then return a < b end
-            if av == nil then return false end
-            if bv == nil then return true end
+            if av == NO_VALUE then return false end
+            if bv == NO_VALUE then return true end
             if up then return av < bv end
             return av > bv
-        end)
+        end
+        local ordered = true
+        for p = 2, n do
+            if not before(index[p - 1], index[p]) then
+                ordered = false
+                break
+            end
+        end
+        if not ordered then table.sort(index, before) end
+        for p = 1, n do values[index[p]] = nil end
         return true
+    end
+
+    local function holdsText(i, key, hay, wanted, cached)
+        if type(hay) ~= "string" then return false end
+        local low
+        if cached then
+            local words = lowered[i]
+            low = words and words[key]
+            if low == nil then
+                low = hay:lower()
+                if words == nil then
+                    words = {}
+                    lowered[i] = words
+                end
+                words[key] = low
+            end
+        else
+            low = hay:lower()
+        end
+        return low:find(wanted, 1, true) ~= nil
     end
 
     -- A provider's `setFilter`: rebuilds `index` as the ordinals 1..n whose `column` (a
     -- key, or a list of keys any one of which may match) holds `text`, ignoring case and
     -- read as plain text, never a pattern. `valueOf(i, key)` reads a key whose words live
-    -- off the cache. No text keeps every row.
+    -- off the cache. No text keeps every row. The index comes back in ordinal order, so
+    -- the list puts a standing sort back on it (`_reindexed` tells it to).
     function cache:FilterIndex(index, n, column, text, valueOf)
         if type(index) ~= "table" then return false end
         local wanted = (type(text) == "string" and text ~= "") and text:lower() or nil
@@ -266,9 +316,10 @@ function UI.RowCache(columns)
                     if valueOf ~= nil then
                         hay = valueOf(i, key)
                     else
-                        hay = self:Get(i, key)
+                        local row = rows[i]
+                        hay = row and row[key]
                     end
-                    if holdsText(hay, wanted) then
+                    if holdsText(i, key, hay, wanted, valueOf == nil) then
                         keep = true
                         break
                     end
@@ -280,6 +331,7 @@ function UI.RowCache(columns)
             end
         end
         for i = write + 1, #index do index[i] = nil end
+        self._reindexed = self._reindexed + 1
         return true
     end
 
@@ -1212,7 +1264,8 @@ local function resizePool(list)
     list._rowHeight = rowHeight
     local body = list.body
     local height = list._bodyHeight or 0
-    local visible = floor(height / rowHeight)
+    -- A hair of tolerance: N snapped pitches summed and divided back land just under N.
+    local visible = floor(height / rowHeight + 1e-6)
     if visible < 0 then visible = 0 end
     list._visible = visible
     local wanted = visible + 1
@@ -1290,6 +1343,26 @@ local function showHeaderRow(list, shown)
     end
 end
 
+-- A list its stack fits (UI.Stack `fit`) tells the stack when what it needs moved; the
+-- stack compares and reflows at most once a frame. A hidden list takes no room there, so
+-- its stack never records its need and each telling would arm a reflow that moves
+-- nothing: it keeps what it has to say until it is shown (the OnShow hook in UI.List).
+local function tellStack(list)
+    local owner = list._stackOwner
+    if owner == nil or not list._stackFit or type(owner.NeedChanged) ~= "function" then
+        return
+    end
+    if type(list.IsShown) == "function" then
+        local ok, shown = pcall(list.IsShown, list)
+        if ok and not shown then
+            list._stackUntold = true
+            return
+        end
+    end
+    list._stackUntold = nil
+    owner:NeedChanged(list)
+end
+
 -- THE CARD ENDS AT ITS CONTENT: its ground and edge reach `height` units under its top
 -- (the header and the rows, or the state standing in for them), the whole frame for nil
 -- or a height the frame cannot hold; the frame itself keeps its layout size. LATCHED, so
@@ -1364,6 +1437,7 @@ local function placeStateView(list)
         card = floorTop + content + pad
     end
     fitCard(list, card)
+    tellStack(list)
 end
 
 -- The loading model, ONE per list: its timed-out press reads THIS list again. Its
@@ -1447,6 +1521,8 @@ local function paintState(list, count)
     local again = list._readAgain
     list._readAgain = nil
     if count > 0 then return hideState(list) end
+    local own = list._hostState
+    if own ~= nil then return showState(list, own.variant, own.model) end
     local provider = list._provider
     if provider ~= nil and type(provider.isLoading) == "function" then
         local ok, loading = pcall(provider.isLoading, provider)
@@ -1895,8 +1971,28 @@ local function providerCount(list)
     return floor(n)
 end
 
+-- A STANDING SORT OUTLIVES A REBUILT INDEX: a filter, or a drill a surface runs through
+-- its provider, rebuilds the index in ordinal order under a header arrow that still names
+-- the sort. Re-issued once per rebuild (the cache's `_reindexed`), never per repaint.
+local function keepSort(list)
+    local provider = list._provider
+    if provider == nil or list._sortKey == nil or list._sortMarkOnly then return end
+    local cache = provider.cache
+    local moved = type(cache) == "table" and cache._reindexed or nil
+    if moved == nil or moved == list._sortedAt then return end
+    list._sortedAt = moved
+    if type(provider.sort) ~= "function" then return end
+    local ok, accepted = pcall(provider.sort, provider, list._sortKey, list._sortDir)
+    if not ok or accepted == false then
+        list._sortKey, list._sortDir = nil, nil
+        paintHeaders(list)
+    end
+end
+
 refresh = function(list)
+    keepSort(list)
     local count = providerCount(list)
+    local was = list._count
     list._count = count
 
     local limit = maxOffset(list, count)
@@ -1911,6 +2007,7 @@ refresh = function(list)
         -- build): the card the last rows cut is the whole frame again.
         fitCard(list, nil)
     end
+    if was ~= count then tellStack(list) end
 
     if list._probeOpen then list._probeTicks = list._probeTicks + 1 end
 
@@ -2121,9 +2218,19 @@ local measureHost = nil
 local measuring = ""
 local function measuringText() return measuring end
 
-local function textWidthIn(face, text)
-    if type(text) ~= "string" or text == "" then return 0 end
-    if type(UI.Label) ~= "function" or type(UI.TextWidth) ~= "function" then return 0 end
+-- What each face measured, by text: every same-provider refresh re-normalizes its set,
+-- and a sample like UI.WidestStamp measures a hundred candidates each time. A face's
+-- widths are kept against the font its probe wears (Theme.Reapply re-dresses the probe
+-- before any theme listener runs), so a scale change empties that face whoever measures
+-- first; bounded, since a data-driven sample measures whatever its rows hold.
+local measuredWidths = { n = 0 }
+local MEASURED_WIDTHS_MAX = 512
+
+local function forgetMeasuredWidths()
+    measuredWidths = { n = 0 }
+end
+
+local function measureProbe(face)
     local probe = measureProbes[face]
     if probe == nil then
         if measureHost == nil then
@@ -2133,12 +2240,39 @@ local function textWidthIn(face, text)
         probe = measureHost and UI.Label(measureHost, { font = face }) or false
         measureProbes[face] = probe
     end
+    return probe
+end
+
+local function textWidthIn(face, text)
+    if type(text) ~= "string" or text == "" then return 0 end
+    if type(UI.Label) ~= "function" or type(UI.TextWidth) ~= "function" then return 0 end
+    local probe = measureProbe(face)
     if not probe then return 0 end
+    local path, size, flags
+    if type(probe.GetFont) == "function" then
+        local okFont, p, s, f = pcall(probe.GetFont, probe)
+        if okFont then path, size, flags = p, s, f end
+    end
+    local byFace = measuredWidths[face]
+    if byFace ~= nil and (byFace.path ~= path or byFace.size ~= size or byFace.flags ~= flags) then
+        byFace = nil
+        measuredWidths[face] = nil
+    end
+    local known = byFace and byFace.widths[text]
+    if known ~= nil then return known end
     measuring = text
     probe:SetResolver(measuringText)
     measuring = ""
     local ok, width = pcall(UI.TextWidth, probe, 0)
     if not ok or type(width) ~= "number" then return 0 end
+    if width <= 0 then return width end
+    if measuredWidths.n >= MEASURED_WIDTHS_MAX then forgetMeasuredWidths() end
+    if byFace == nil then
+        byFace = { path = path, size = size, flags = flags, widths = {} }
+        measuredWidths[face] = byFace
+    end
+    byFace.widths[text] = width
+    measuredWidths.n = measuredWidths.n + 1
     return width
 end
 
@@ -3112,6 +3246,7 @@ function UI.List(parent, opts)
                     self._sortKey, self._sortDir = nil, nil
                 end
             end
+            self._sortedAt = provider.cache._reindexed
             paintHeaders(self)
             -- Bound IN PLACE, in this call: no row is blanked first (T-L11), and a
             -- surface that reads its rows straight after its own repaint sees them.
@@ -3340,6 +3475,7 @@ function UI.List(parent, opts)
         self._sortDir = (direction == "desc") and "desc" or "asc"
         -- The provider was ASKED this time: from here a refresh re-issues it.
         self._sortMarkOnly = nil
+        self._sortedAt = provider.cache._reindexed
         paintHeaders(self)
         return self:Invalidate()
     end
@@ -3352,6 +3488,67 @@ function UI.List(parent, opts)
     end
 
     function frame:SortIsDeclaredOnly() return self._sortMarkOnly == true end
+
+    -- THE HEIGHT THE CARD WANTS, for a stack that fits its fill child (UI.Stack `fit`):
+    -- the header and every row, or the state standing in for them with its margins.
+    -- nil where the list cannot say yet (no provider, a state view still unmeasured).
+    function frame:NeedHeight()
+        local count = self._count or 0
+        if count > 0 then
+            return (self._headerHeight or 0) + count * (self._rowHeight or 0)
+        end
+        local view = self.stateView
+        if self._stateVariant == nil or view == nil
+            or type(view.ContentHeight) ~= "function" then
+            return nil
+        end
+        local ok, content = pcall(view.ContentHeight, view)
+        content = ok and tonumber(content) or 0
+        if content <= 0 then return nil end
+        local pad = themeSpace("md", 8)
+        if self._statePlacement == "top" then
+            local floorTop = (headerKept(self) and self._headerHeight or 0) + pad
+            return floorTop + content + pad
+        end
+        return content + 2 * (UI.LIST_STATE_MARGIN - pad)
+    end
+
+    -- THE SECTION'S OWN STATE IN THE LIST'S CARD: a section whose no-row states say more
+    -- than an empty list can (a sweep reading with its bar, a house switched off) hands
+    -- each one here, and the list draws it in its own view inside the card, the card
+    -- ending under it, wherever it would have drawn its empty state. A view of the
+    -- section's own laid over the body stood under or across an empty outlined card.
+    -- Rows still show whenever there are any; nil hands the list's own states back.
+    -- `variant` is a UI.StateView variant and `model` its model. Answers whether taken.
+    function frame:SetState(variant, model)
+        if variant ~= nil and (type(variant) ~= "string" or (model ~= nil
+            and type(model) ~= "table")) then
+            return false
+        end
+        local own = self._hostState
+        if variant == nil then
+            if own == nil then return true end
+            self._hostState = nil
+        else
+            if own == nil then
+                own = {}
+                self._hostState = own
+            end
+            own.variant, own.model = variant, model
+        end
+        local count = self._count or 0
+        if count > 0 then return true end
+        if variant == nil then hideState(self) end
+        paintState(self, count)
+        if self._stateVariant == nil then fitCard(self, nil) end
+        return true
+    end
+
+    function frame:HostState()
+        local own = self._hostState
+        if own == nil then return nil end
+        return own.variant, own.model
+    end
 
     function frame:SetFilter(text)
         local provider = self._provider
@@ -3496,6 +3693,7 @@ function UI.List(parent, opts)
         -- The fonts were re-dressed before any listener hears this (Theme.Reapply), so a
         -- sorted caption's words are re-measured and its arrow placed after them.
         if kind == nil or kind == "scale" then
+            forgetMeasuredWidths()
             followMeasuredWidths(self)
             paintHeaders(self)
             followPixelGrid(self)
@@ -3519,6 +3717,10 @@ function UI.List(parent, opts)
         if w == nil or h == nil then return end
         frame:SetListSize(w, h, true)
     end
+    -- A need that moved while the list was hidden is told on the show.
+    call(frame, "HookScript", "OnShow", function(self)
+        if self._stackUntold then tellStack(self) end
+    end)
     if opts.follow ~= false then
         call(frame, "SetScript", "OnSizeChanged", function(self, w, h)
             w, h = tonumber(w), tonumber(h)

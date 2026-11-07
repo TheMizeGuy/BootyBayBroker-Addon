@@ -36,10 +36,14 @@ local BUYBACK_WINDOW = 12
 local MAX_SLOTS = 4096
 local MAX_MERCHANT_ROWS = 512
 
--- The warning (the accepted default): worth five times the vendor price on the
--- auction house, AND at least one gold more for the stack.
-local WARN_RATIO = 5
-local WARN_MIN_GAIN = 10000
+-- The warning: the auction house, net of its cut, pays at least WARN_RATIO times what a
+-- vendor does for the stack, AND at least the player's minimum profit more (Settings;
+-- `BBB:VendorWarnMinGain`). The cut stands in for the house's own when CraftQueue.lua's
+-- reader is absent: the faction and modern houses take it on every client.
+local WARN_RATIO = 2
+local WARN_CUT_BPS = 500
+BBB.VENDOR_WARN_MIN_GAIN_DEFAULT = 300
+BBB.VENDOR_WARN_MIN_GAIN_MAX = 10000000
 
 local FLAG_BOUND, FLAG_BOUGHT_BACK, FLAG_ITEM_VALUE = 1, 2, 4
 
@@ -547,6 +551,25 @@ local function bookLedger(self, kind, itemId, name, qty, total)
     })
 end
 
+-- Whether the merchant dock shows the carried stacks worth more and the sold stacks'
+-- warnings. At the merchant's opening this file hears MERCHANT_SHOW before the dock
+-- mounts, so the merchant dock's own stored answer (UI.DOCK_OPEN_FIELD, which the mount
+-- itself reads) says whether it will. The mount also stays shut on a visit with nothing
+-- to list, which the one caller at the opening has already ruled out.
+local function dockListsWarnings(opening)
+    local byId = UI.DockById
+    if not callable(byId) then return false end
+    local ok, dock = pcall(byId, "merchant")
+    if not ok or type(dock) ~= "table" then return false end
+    if callable(dock.IsOpen) and dock:IsOpen() then return true end
+    if not opening or not (callable(dock.IsWired) and dock:IsWired()) then return false end
+    local read, state = pcall(UI.WindowState)
+    if not read or type(state) ~= "table" then return false end
+    local fields = UI.DOCK_OPEN_FIELD
+    local field = type(fields) == "table" and fields.merchant or "merchantDockOpen"
+    return state[field] ~= false
+end
+
 -- One proved sale. The visit's bookkeeping, the warning and the ledger row never hang on
 -- the store, so a full history still warns, still books the money and the dock still says
 -- what this visit sold. Answers the row's index, or nil where the store refused it.
@@ -575,7 +598,9 @@ local function recordSale(self, sale)
             -- The sale it is about, so a buyback of that sale takes the warning with it.
             warning.sale = made
             visit.warnings[#visit.warnings + 1] = warning
-            if callable(self.Print) then
+            -- In chat only where the merchant dock, whose callout says it with the same
+            -- Buyback pointer, is not on screen.
+            if callable(self.Print) and not dockListsWarnings(false) then
                 local text = self:VendorWarningText(warning, true)
                 if text then pcall(self.Print, self, text) end
             end
@@ -809,10 +834,13 @@ local function reconcile(self, final)
     end
 end
 
--- One settle: compare what the client says now with the visit's last reading.
-local function settle(self, final)
+-- One settle: compare what the client says now with the visit's last reading. The bags are
+-- walked again only at the close and on BAG_UPDATE_DELAYED, which follows every bag change;
+-- the money and the buyback list settle against the visit's reading, and a drop they
+-- arrive ahead of is met by its candidate at that event.
+local function settle(self, final, bagsMoved)
     if visit == nil or not visit.open then return end
-    local bags = snapshotBags()
+    local bags = (final or bagsMoved or visit.bags == nil) and snapshotBags() or visit.bags
     for key, held in pairs(bags.byKey) do
         local seen = visit.seen[key]
         if seen == nil then
@@ -946,28 +974,14 @@ end
 
 -- ── The warning before a sale ───────────────────────────────────────────────
 -- Said in chat where the merchant dock, which lists the same stacks, is not on screen:
--- at the merchant's opening, one line per carried stack worth five times its vendor
--- price at auction (largest first, at most BEFORE_LINES), then only for items arriving
--- while it is open. Each item is valued once per visit and named in chat once per
--- session; the history's switch does not silence it.
+-- at the merchant's opening, one line per carried stack the warning fires for (largest
+-- profit first, at most BEFORE_LINES), then only for items arriving while it is open.
+-- Each item is valued once per visit and named in chat once per session; the history's
+-- switch does not silence it.
 local BEFORE_LINES = 3
 local looked = nil      -- the items valued at the merchant open now, or nil
 local toldInChat = {}   -- the items this session's chat has already warned about
 local worthMore         -- assigned with the reads below
-
--- Whether the merchant dock shows the carried stacks worth more. At the merchant's
--- opening this file hears MERCHANT_SHOW before the dock mounts, so the player's stored
--- answer for the dock (which the mount itself reads) says whether it will.
-local function dockListsWarnings(opening)
-    local byId = UI.DockById
-    if not callable(byId) then return false end
-    local ok, dock = pcall(byId, "merchant")
-    if not ok or type(dock) ~= "table" then return false end
-    if callable(dock.IsOpen) and dock:IsOpen() then return true end
-    if not opening or not (callable(dock.IsWired) and dock:IsWired()) then return false end
-    local read, state = pcall(UI.WindowState)
-    return read and type(state) == "table" and state.dockOpen ~= false
-end
 
 local function tellInChat(self, list)
     local fresh = {}
@@ -982,10 +996,10 @@ local function tellInChat(self, list)
     local more = #fresh - BEFORE_LINES
     if more == 1 then
         pcall(self.Print, self, label("VENDOR_WARN_BEFORE_MORE_ONE",
-            "1 more item in your bags is worth five times its vendor price on the auction house; open the BootyBayBroker panel beside the merchant to see it."))
+            "1 more item in your bags would bring far more on the auction house; open the BootyBayBroker panel beside the merchant to see it."))
     elseif more > 1 then
         pcall(self.Print, self, BBB.FormatLabel("VENDOR_WARN_BEFORE_MORE",
-            "%d more items in your bags are worth five times their vendor price on the auction house; open the BootyBayBroker panel beside the merchant to see them all.",
+            "%d more items in your bags would bring far more on the auction house; open the BootyBayBroker panel beside the merchant to see them all.",
             more))
     end
 end
@@ -1038,7 +1052,7 @@ local function onCaptureEvent(event)
     else
         if visit ~= nil and visit.open then
             if event == "MERCHANT_UPDATE" then pcall(recordMerchantPrices, BBB) end
-            settle(BBB, false)
+            settle(BBB, false, event == "BAG_UPDATE_DELAYED")
         end
         if event == "BAG_UPDATE_DELAYED" and looked ~= nil then pcall(warnBefore, BBB) end
     end
@@ -1264,11 +1278,86 @@ local function auctionValue(self, itemId, qty)
     return unit * math.max(1, math.floor(tonumber(qty) or 1)), unit, basis, quote
 end
 
---- The warning: `qty` of `itemId` sold (or about to be sold) for `vendorTotal`
---- would fetch at least five times that on the auction house, AND at least one gold
---- more. Answers `{ itemId, qty, auctionTotal, vendorTotal, unit, basis, quote }`,
---- or nil. `vendorTotal` defaults to the item's own vendor value.
-function BBB:VendorSaleWarning(itemId, qty, vendorTotal)
+-- ── The player's minimum profit (Settings) ──────────────────────────────────
+
+local function minGainValid(value)
+    return type(value) == "number" and whole(value, 0, BBB.VENDOR_WARN_MIN_GAIN_MAX) ~= nil
+end
+
+-- A shared upvalue, not a closure per read: every carried item's warning asks.
+local function readMinGain(section) return section.warnMinGain end
+
+--- The least profit, in copper for the whole stack and net of the auction house's cut,
+--- that the vendor warning and the merchant dock's list ask before they name an item:
+--- the player's stored choice where it is readable and valid, the shipped 3 silver
+--- otherwise. Answers `copper, isDefault`.
+function BBB:VendorWarnMinGain()
+    local stored = callable(self.ProfileTable) and self:ProfileTable("vendor") or nil
+    if stored ~= nil then
+        local ok, value = pcall(readMinGain, stored)
+        if ok and value ~= nil and minGainValid(value) then return value, false end
+    end
+    return BBB.VENDOR_WARN_MIN_GAIN_DEFAULT, true
+end
+
+local MIN_GAIN_REFUSAL = {
+    invalid = function()
+        return label("AUC_DEFAULT_REFUSED_INVALID",
+            "That is not a value this setting takes. Nothing was changed.")
+    end,
+    unreadable = function()
+        return label("VENDOR_SETTINGS_UNREADABLE",
+            "Your vendor settings could not be read. Nothing was changed. Type /reload, then try again.")
+    end,
+}
+
+--- Set the minimum profit (`copper`, a whole number from 0 to
+--- `BBB.VENDOR_WARN_MIN_GAIN_MAX`). Answers true, or nil, the refusal word (`invalid`,
+--- `unreadable`) and the sentence the Settings row renders. Refused rather than clamped;
+--- the merchant surfaces on screen repaint under the new minimum.
+function BBB:SetVendorWarnMinGain(copper)
+    if not minGainValid(copper) then
+        return nil, "invalid", MIN_GAIN_REFUSAL.invalid()
+    end
+    local db = self.db
+    local profileOk, profile = pcall(function() return db and db.profile end)
+    if not profileOk or type(profile) ~= "table" then
+        return nil, "unreadable", MIN_GAIN_REFUSAL.unreadable()
+    end
+    local section = callable(self.ProfileTable) and self:ProfileTable("vendor") or nil
+    if section == nil then
+        -- Created only where there is nothing there: a scalar in its place is a stored
+        -- choice this build cannot read, and overwriting it would decide for the player.
+        local rawOk, raw = pcall(function() return profile.vendor end)
+        if not rawOk or raw ~= nil then
+            return nil, "unreadable", MIN_GAIN_REFUSAL.unreadable()
+        end
+        section = {}
+        if not pcall(function() profile.vendor = section end) then
+            return nil, "unreadable", MIN_GAIN_REFUSAL.unreadable()
+        end
+    end
+    if not pcall(function() section.warnMinGain = copper end) then
+        return nil, "unreadable", MIN_GAIN_REFUSAL.unreadable()
+    end
+    announce()
+    return true
+end
+
+-- What the auction house keeps of a sale, in basis points: CraftQueue.lua's reading of
+-- this house (the neutral house's larger cut included), else the common cut.
+local function cutBps(self)
+    if callable(self.CraftCutBps) then
+        local ok, bps = pcall(self.CraftCutBps, self)
+        bps = ok and tonumber(bps) or nil
+        if bps ~= nil and bps == bps and bps >= 0 and bps < 10000 then return bps end
+    end
+    return WARN_CUT_BPS
+end
+
+-- The warning's test with the house's cut and the player's minimum already read, so a
+-- pass over every carried stack reads them once.
+local function judgeSale(self, itemId, qty, vendorTotal, bps, minGain)
     local id = tonumber(itemId)
     qty = math.max(1, math.floor(tonumber(qty) or 1))
     if id == nil then return nil end
@@ -1278,23 +1367,42 @@ function BBB:VendorSaleWarning(itemId, qty, vendorTotal)
     end
     vendorTotal = tonumber(vendorTotal)
     if vendorTotal == nil or vendorTotal <= 0 then return nil end
-    local total, unit, basis, quote = auctionValue(self, id, qty)
+    local total, _, basis, quote = auctionValue(self, id, qty)
     if total == nil then return nil end
-    if total >= WARN_RATIO * vendorTotal and total - vendorTotal >= WARN_MIN_GAIN then
+    local net = total - math.floor(total * bps / 10000)
+    local profit = net - vendorTotal
+    if net >= WARN_RATIO * vendorTotal and profit >= minGain then
+        -- Eight fields with the name a caller adds: one more doubles every table's hash.
         return { itemId = id, qty = qty, auctionTotal = total, vendorTotal = vendorTotal,
-            unit = unit, basis = basis, quote = quote }
+            profit = profit, basis = basis, quote = quote }
     end
     return nil
 end
 
--- The carried stacks worth warning about, largest gain first, at most `limit` (all
--- of them for nil). `seen`, where given, is the set of items already valued this
--- merchant visit: those are skipped, and every item valued here joins it.
-worthMore = function(self, limit, seen)
-    local out = {}
-    local bags = snapshotBags()
+--- The warning: `qty` of `itemId` sold (or about to be sold) for `vendorTotal` would,
+--- once the auction house took its cut, bring at least twice that AND at least the
+--- player's minimum profit more (`BBB:VendorWarnMinGain`). Answers `{ itemId, qty,
+--- auctionTotal, vendorTotal, profit, basis, quote }`, or nil: `auctionTotal` is
+--- the quote's own figure for the stack (the one a surface shows, with its source and
+--- age), `profit` what it brings over the vendor after the cut. `vendorTotal` defaults
+--- to the item's own vendor value.
+function BBB:VendorSaleWarning(itemId, qty, vendorTotal)
+    return judgeSale(self, itemId, qty, vendorTotal, cutBps(self), (self:VendorWarnMinGain()))
+end
+
+-- The carried bags as they stand: the open visit's own reading, since every bag change at
+-- a merchant settles the visit (and announces) before anything else reads them; a fresh
+-- walk away from one.
+local function currentBags()
+    if visit ~= nil and visit.open and visit.bags ~= nil then return visit.bags end
+    return snapshotBags()
+end
+
+-- The carried items a vendor would buy and the auction house could take, by id with
+-- the count carried, skipping the ids `seen` holds.
+local function carriedSellable(seen)
     local byId = {}
-    for _, held in pairs(bags.byKey) do
+    for _, held in pairs(currentBags().byKey) do
         -- Stack by stack: one bound stack of an item says nothing about the others.
         for _, slot in ipairs(held.slots) do
             if not slot.bound and not slot.noValue
@@ -1308,19 +1416,29 @@ worthMore = function(self, limit, seen)
             end
         end
     end
-    for id, entry in pairs(byId) do
+    return byId
+end
+
+local function byProfit(a, b)
+    if a.profit ~= b.profit then return a.profit > b.profit end
+    return a.itemId < b.itemId
+end
+
+-- The carried stacks worth warning about, largest profit first, at most `limit` (all
+-- of them for nil). `seen`, where given, is the set of items already valued this
+-- merchant visit: those are skipped, and every item valued here joins it.
+worthMore = function(self, limit, seen)
+    local out = {}
+    local bps, minGain = cutBps(self), (self:VendorWarnMinGain())
+    for id, entry in pairs(carriedSellable(seen)) do
         if seen then seen[id] = true end
-        local warning = self:VendorSaleWarning(id, entry.qty)
+        local warning = judgeSale(self, id, entry.qty, nil, bps, minGain)
         if warning ~= nil then
             warning.name = entry.name or itemFacts(id)
             out[#out + 1] = warning
         end
     end
-    table.sort(out, function(a, b)
-        local ga, gb = a.auctionTotal - a.vendorTotal, b.auctionTotal - b.vendorTotal
-        if ga ~= gb then return ga > gb end
-        return a.itemId < b.itemId
-    end)
+    table.sort(out, byProfit)
     if limit ~= nil then
         local cap = math.max(1, math.floor(tonumber(limit) or 20))
         for i = #out, cap + 1, -1 do out[i] = nil end
@@ -1329,41 +1447,86 @@ worthMore = function(self, limit, seen)
 end
 
 --- The carried stacks the warning would fire for if they were sold: unbound items a
---- vendor buys, worth five times their vendor price and at least a gold more on the
---- auction house now. Largest gain first, at most `limit` (default 20). A read of the
---- player's own bags, never an item looked up by name.
+--- vendor buys that would bring at least twice as much on the auction house after its
+--- cut, and the player's minimum profit more. Largest profit first, at most `limit`
+--- (default 20). A read of the player's own bags, never an item looked up by name.
 function BBB:VendorWorthMoreCarried(limit)
     return worthMore(self, tonumber(limit) or 20)
 end
 
+--- Whether the merchant dock has anything to say at this visit: a carried stack the
+--- warning would fire for, or (asked later in the visit) a sold stack's warning or a sale
+--- the full history could not keep, which the dock must keep showing. Asked once at the
+--- merchant's opening by the dock's show edge; it reads the visit's own bag reading, so
+--- it walks no bags there, and it stops at the first stack that qualifies.
+function BBB:VendorDockShouldShow()
+    if visit ~= nil and visit.open then
+        if (visit.unrecorded or 0) > 0 then return true end
+        for _, warning in ipairs(visit.warnings) do
+            if not (type(warning.sale) == "table" and warning.sale.boughtBack) then
+                return true
+            end
+        end
+    end
+    local bps, minGain = cutBps(self), (self:VendorWarnMinGain())
+    for id, entry in pairs(carriedSellable(nil)) do
+        if judgeSale(self, id, entry.qty, nil, bps, minGain) ~= nil then return true end
+    end
+    return false
+end
+
+-- Money in a chat sentence: FormatMoney's coin letters without its leading zero
+-- denominations ("2s 60c", never "0g 2s 60c"), copper always, and the gold grouped as the
+-- dock's own figures are. FormatMoney's three-part form stays for what reads it back.
+local function chatMoney(self, copper)
+    if not callable(self.FormatMoney) then return nil end
+    local text, _, gold, silver, coppers = self:FormatMoney(copper)
+    if type(text) ~= "string" then return nil end
+    if type(gold) ~= "number" or type(silver) ~= "number" or type(coppers) ~= "number" then
+        return text
+    end
+    local g, s, c = text:match("^%d+(%S*) %d+(%S*) %d+(%S*)$")
+    if g == nil then return text end
+    local copperPart = coppers .. c
+    if gold > 0 then
+        local digits = ("%d"):format(gold)
+        if gold >= 1000 and callable(BBB.GroupDigits) then
+            local ok, grouped = pcall(BBB.GroupDigits, digits)
+            if ok and type(grouped) == "string" then digits = grouped end
+        end
+        return digits .. g .. " " .. silver .. s .. " " .. copperPart
+    end
+    if silver > 0 then return silver .. s .. " " .. copperPart end
+    return copperPart
+end
+
 --- The warning as a sentence. `after` says it about a sale already made, with the
---- Buyback pointer; otherwise it is the warning before the sale. The figure names
---- its source and age.
+--- Buyback pointer; otherwise it is the warning before the sale. The auction figure
+--- carries its source and age beside it; nil where the age cannot be stated, since a
+--- figure that cannot name its age is not shown.
 function BBB:VendorWarningText(warning, after, icons)
     if type(warning) ~= "table" then return nil end
     local name = warning.name or itemFacts(warning.itemId)
         or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", warning.itemId)
     -- Coin textures where a frame draws the sentence, the coin letters in chat.
-    local format = (icons and callable(self.FormatMoneyIcons)) and self.FormatMoneyIcons
-        or self.FormatMoney
-    local worth = callable(format) and format(self, warning.auctionTotal) or nil
-    local paid = callable(format) and format(self, warning.vendorTotal) or nil
-    if worth == nil or paid == nil then return nil end
-    local age = figureAge(self, warning.quote, warning.basis)
-    local text
-    if after then
-        text = BBB.FormatLabel("VENDOR_WARN_SOLD",
-            "You sold %s for %s; it is worth %s on the auction house now. Buy it back on the merchant's Buyback tab.",
-            name, paid, worth)
+    local worth, paid
+    if icons and callable(self.FormatMoneyIcons) then
+        worth = self:FormatMoneyIcons(warning.auctionTotal)
+        paid = self:FormatMoneyIcons(warning.vendorTotal)
     else
-        text = BBB.FormatLabel("VENDOR_WARN_BEFORE",
-            "%s: a vendor pays %s, the auction house %s now. Sell it there instead.",
-            name, paid, worth)
+        worth = chatMoney(self, warning.auctionTotal)
+        paid = chatMoney(self, warning.vendorTotal)
     end
-    if age ~= nil then
-        text = BBB.FormatLabel("VENDOR_WARN_WITH_AGE", "%s (%s)", text, age)
+    local age = figureAge(self, warning.quote, warning.basis)
+    if worth == nil or paid == nil or age == nil then return nil end
+    if after then
+        return BBB.FormatLabel("VENDOR_WARN_SOLD",
+            "You sold %s for %s; it is worth %s on the auction house (%s). Buy it back on the merchant's Buyback tab.",
+            name, paid, worth, age)
     end
-    return text
+    return BBB.FormatLabel("VENDOR_WARN_BEFORE",
+        "%s: a vendor pays %s, the auction house %s (%s). Sell it there instead.",
+        name, paid, worth, age)
 end
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -1464,13 +1627,16 @@ local TEXT = {
             "Every sale kept is inside this range. Choose a shorter range to clear the older ones.")
     end,
     openHistory = function() return label("VENDOR_OPEN_HISTORY", "Open history") end,
+    openTasks = function() return label("VENDOR_OPEN_TASKS", "Open task list") end,
     dockTab = function() return label("VENDOR_DOCK_TAB", "Vendor") end,
     dockWorthMore = function()
         return label("VENDOR_DOCK_WORTH_MORE", "Worth more on the auction house")
     end,
+    -- The rule in force, from its own numbers: the player sets the minimum.
     dockNothingWorth = function()
-        return label("VENDOR_DOCK_NOTHING_WORTH",
-            "Nothing in your bags is worth five times its vendor price on the auction house right now.")
+        return BBB.FormatLabel("VENDOR_DOCK_NOTHING_WORTH",
+            "Nothing in your bags would bring %d× its vendor price and at least %s more on the auction house, after its cut.",
+            WARN_RATIO, coins(BBB, (BBB:VendorWarnMinGain())) or "?")
     end,
     dockNoPrices = function()
         return BBB:VendorNoFiguresText()
@@ -1885,7 +2051,7 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         if pane.built and callable(pane.PaintTotals) then pane:PaintTotals() end
         return answer
     end
-    if pane.list then pane:Add(pane.list, { fill = true, min = 22 + 3 * 20 }) end
+    if pane.list then pane:Add(pane.list, { fill = true, fit = true, min = 22 + 3 * 20 }) end
 
     -- The totals as figures under their columns (Sold for, Auction now; full gold, silver
     -- and copper), with the count and the bought-back sales they leave out on the left.
@@ -2238,6 +2404,9 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         pane:PlaceTotals()
     end
 
+    -- The retraction's repaint, one closure for the pane's life.
+    local function refreshPane() pane:Refresh() end
+
     --- Repaint from the store: the range's sales, valued now.
     function pane:Refresh()
         pane.built = true
@@ -2338,12 +2507,14 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
         say(pane.full, full)
         if pane.kept then pane.kept:SetResolver(function() return kept end) end
         paintClear()
+        if pane:PaintDetail() then ticking = true end
+        -- A tab whose ages tick moves them itself: an open-ended source then has nothing
+        -- for the retraction's coarse repaint to do.
         if #quotes > 0 and callable(UI.ArmPriceRetraction) then
-            UI.ArmPriceRetraction(pane, function() pane:Refresh() end)
+            UI.ArmPriceRetraction(pane, refreshPane, ticking)
         elseif callable(UI.StandDownPriceRetraction) then
             UI.StandDownPriceRetraction(pane)
         end
-        if pane:PaintDetail() then ticking = true end
         if ticking then
             tickAges(pane, function() return pane:PaintAges() end)
         else
@@ -2383,36 +2554,120 @@ function BBB.VendorHistoryBuildPane(owner, parent, opts)
 end
 
 -- ── The merchant's companion dock ───────────────────────────────────────────
--- UI/AHDock.lua mounts this beside the merchant window: this visit's sales, the warning
--- for anything sold worth far more at auction (with the Buyback pointer), and the carried
--- stacks worth five times their vendor price.
+-- UI/AHDock.lua mounts this beside the merchant window when `BBB:VendorDockShouldShow`
+-- answers true: this visit's sales, the warning for anything sold worth far more at
+-- auction (with the Buyback pointer), and the carried stacks the warning fires for.
 
--- Item, count, then the whole stack's Vendor and Auction now figures. The item's floor is
--- measured (icon plus a ten-letter name in the face on screen), so at larger text the
--- count and then the vendor price give way before names are cut.
-local WORTH_COLUMNS = {
-    { key = "item", titleId = "ITEM", cell = "item", flex = true, sample = "Copper Ore" },
-    { key = "qty", titleId = "QTY", width = 36, cell = "num", justify = "RIGHT",
-        priority = 3, dropOrder = 1 },
-    { key = "vendor", titleKey = "VENDOR_COL_VENDOR_PAYS", titleFallback = "Vendor",
-        cell = "money", priority = 2, dropOrder = 2 },
-    { key = "auction", titleKey = "VENDOR_COL_AUCTION", titleFallback = "Auction now",
-        cell = "money" },
-}
+-- The item with its count ("Linen Cloth ×40"), then the whole stack's Vendor and Auction
+-- figures. The figures are the stack's, and a total without its count reads as a unit
+-- price, so a name too long for its cell gives way to an ellipsis before the count
+-- ("Elixir of Sup... ×20"), fitted in the face on screen; only a cell narrower than the
+-- count alone, the list's last resort, could cut the count.
+-- THE VENDOR RULE: the item's floor is a ten-letter name with the widest count listed;
+-- the vendor's figure gives way only where the dock cannot hold that floor beside both
+-- figures, and a longer name is cut to the room that leaves.
+local WORTH_SAMPLE = "Copper Ore"
+local ELLIPSIS = "..."
 
-local function makeWorthProvider()
-    local provider = { columns = WORTH_COLUMNS, cache = UI.RowCache(WORTH_COLUMNS),
-        rows = {}, index = {} }
+-- The probe's words while one is measured (List.lua's measure pattern: one resolver
+-- reading a file-level slot, so a measure builds no closure).
+local fitting = ""
+local function fittingText() return fitting end
+
+-- The longest start of `name` that fits `room` cut to the ellipsis with `count` (the
+-- count's own words, " ×20") after it, cut between characters; the count's words alone
+-- where no start of the name fits.
+local function fitWords(provider, name, count, room)
+    local stops = {}
+    for i = 1, #name do
+        local nextByte = name:byte(i + 1)
+        if nextByte == nil or nextByte < 0x80 or nextByte > 0xBF then stops[#stops + 1] = i end
+    end
+    local best, lo, hi = nil, 1, #stops
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        local words = name:sub(1, stops[mid]):gsub("%s+$", "") .. ELLIPSIS .. count
+        if provider:measure(words) <= room then
+            best, lo = words, mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    return best or count:match("^%s*(.-)$")
+end
+
+local function makeWorthProvider(host)
+    local provider = { rows = {}, index = {}, names = {}, counts = {}, fits = {} }
+    provider.probe = UI.Label(host, { font = "body" })
+    call(provider.probe, "Hide")
+    local function floorSample(measure)
+        local widest, width = "", 0
+        for i = 1, #provider.rows do
+            local count = provider.counts[i]
+            local each = count ~= nil and measure(count) or 0
+            if each > width then widest, width = count, each end
+        end
+        return WORTH_SAMPLE .. widest
+    end
+    provider.columns = {
+        { key = "item", titleId = "ITEM", cell = "item", flex = true, sample = floorSample },
+        { key = "vendor", titleKey = "VENDOR_COL_VENDOR_PAYS", titleFallback = "Vendor",
+            cell = "money", dropOrder = 1 },
+        { key = "auction", titleKey = "VENDOR_COL_AUCTION_DOCK", titleFallback = "Auction",
+            cell = "money" },
+    }
+    provider.cache = UI.RowCache(provider.columns)
     function provider:count() return #self.index end
     function provider:idFor(i) return self.index[i] end
     function provider:idIsStable() return true end
+    function provider:measure(text)
+        fitting = text
+        call(self.probe, "SetResolver", fittingText)
+        fitting = ""
+        return UI.TextWidth(self.probe, 0)
+    end
+    -- Row `id`'s words for an item cell whose name has `room`: whole where they fit,
+    -- else cut. Kept per row until the room or the rows change.
+    function provider:fitted(id, room)
+        if self.fitRoom ~= room then self.fitRoom, self.fits = room, {} end
+        local words = self.fits[id]
+        if words ~= nil then return words end
+        words = self.cache:Get(id, "item")
+        local count = self.counts[id]
+        if words ~= nil and count ~= nil and self.probe and self:measure(words) > room then
+            words = fitWords(self, self.names[id], count, room)
+        end
+        self.fits[id] = words
+        return words
+    end
+    -- A scale change re-lays the list without binding it again: the words are fitted
+    -- afresh in the new face at the next bind.
+    function provider:Refit() self.fitRoom = nil end
     function provider:bind(row, i)
         local id = self.index[i]
         local cells = row.cells
         local record = id and self.rows[id] or nil
         if cells == nil or record == nil then return end
-        if cells.item then cells.item:SetItem(record.itemId, nil, self.cache:Get(id, "item")) end
-        if cells.qty then cells.qty:SetNumber(self.cache:Get(id, "qty")) end
+        local item = cells.item
+        if item then
+            -- The cell draws the client's name; the name and count go over it through
+            -- the cell's own label. A listed item is cached (its vendor price is item
+            -- data), so the cell has no load pending that would redraw the bare name.
+            -- Cleared first: the cell writes its name past the label's latch, so the
+            -- label may still hold these words while the screen holds the bare name.
+            local words = self.cache:Get(id, "item")
+            item:SetItem(record.itemId, nil, words)
+            local name = item.text
+            local list = self.list
+            if words ~= nil and list ~= nil and callable(item.NameInset) then
+                local width = tonumber(list:ColumnWidth("item"))
+                if width ~= nil then words = self:fitted(id, width - item:NameInset()) end
+            end
+            if words ~= nil and name ~= nil and call(name, "GetText") ~= words then
+                call(name, "Clear")
+                call(name, "SetUntrusted", words)
+            end
+        end
         if cells.vendor then cells.vendor:SetCopper(record.vendorTotal) end
         if cells.auction then cells.auction:SetCopper(record.auctionTotal) end
     end
@@ -2421,10 +2676,17 @@ local function makeWorthProvider()
     function provider:Fill(rows)
         self.rows = rows or {}
         self.cache:InvalidateAll()
+        self.names, self.counts, self.fitRoom = {}, {}, nil
         for i, row in ipairs(self.rows) do
-            memo(self.cache, i, "item", row.name and BBB.SafeEcho(row.name, 64)
-                or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", row.itemId))
-            memo(self.cache, i, "qty", row.qty)
+            local name = row.name and BBB.SafeEcho(row.name, 64)
+                or BBB.FormatLabel("VENDOR_ITEM_FALLBACK", "Item %d", row.itemId)
+            local words = BBB.FormatLabel("VENDOR_DOCK_ITEM_COUNT", "%s ×%d", name, row.qty)
+            memo(self.cache, i, "item", words)
+            -- The count's own words are what follows the name; a phrase that does not
+            -- open on the name is never cut.
+            if type(words) == "string" and words:sub(1, #name) == name and #words > #name then
+                self.names[i], self.counts[i] = name, words:sub(#name + 1)
+            end
         end
         self.index = {}
         for i = 1, #self.rows do self.index[i] = i end
@@ -2436,18 +2698,19 @@ end
 -- One item the player carries, or nil: what the dock asks the price surface about
 -- to learn whether any source is open, so it never names an item it was not handed.
 local function carriedItemId()
-    local bags = snapshotBags()
+    local bags = currentBags()
     local _, held = next(bags.byKey)
     return held ~= nil and held.id or nil
 end
 
-local function openHistory()
+-- The dock's press: the window's Vendor section on the tab the dock names, held while the
+-- section is on screen so its own choice does not override it, and never kept past that.
+local function openVendorTab(tab)
     if callable(BBB.ShowUIWindow) and BBB:ShowUIWindow() and callable(UI.WindowFrame) then
         local win = UI.WindowFrame()
         if win and callable(win.Select) then pcall(win.Select, win, "vendor") end
-        -- A pick, so the section's own choice of its Task list does not override it.
         if callable(BBB.SelectLogisticsTab) then
-            pcall(BBB.SelectLogisticsTab, BBB, "vendor", "history")
+            pcall(BBB.SelectLogisticsTab, BBB, "vendor", tab, { hold = true })
         end
     end
 end
@@ -2501,6 +2764,15 @@ local function buildDock(owner, container)
         return h
     end
     stack:Add(callout, { measure = true })
+    -- A line that folds again once the callout has its width (it is measured while it
+    -- was hidden) moves what follows it: the stack measures the callout once more.
+    -- Hooked only: the block's own size script re-folds its text.
+    local function remeasure() call(stack, "ScheduleReflow") end
+    for _, part in ipairs({ callout.title, callout.next, callout.age }) do
+        if type(part) == "table" and callable(part.HookScript) then
+            pcall(part.HookScript, part, "OnSizeChanged", remeasure)
+        end
+    end
     local headRow = UI.Frame(host, { height = 16 })
     container.headRow = headRow
     container.heading = UI.Label(headRow, { font = "small", color = "text.mid",
@@ -2511,8 +2783,18 @@ local function buildDock(owner, container)
         emptyState = { titleResolver = TEXT.dockWorthMore,
             becauseResolver = function() return container.emptyText or TEXT.dockNothingWorth() end },
     })
-    container.provider = makeWorthProvider()
-    if container.list then stack:Add(container.list, { fill = true, min = 22 + 2 * 20 }) end
+    container.provider = makeWorthProvider(host)
+    container.provider.list = container.list
+    -- Fitted: the source line and the press follow the card, not the dock's foot.
+    if container.list then
+        stack:Add(container.list, { fill = true, fit = true, min = 22 + 2 * 20 })
+    end
+    function container:OnThemeChanged(kind)
+        if kind ~= nil and kind ~= "scale" then return end
+        self.provider:Refit()
+        call(self.list, "Invalidate")
+    end
+    if callable(UI.OnThemeChange) then UI.OnThemeChange(container) end
     -- Where the list stands on a realm with no market prices, why it does not: one muted line.
     container.noPool = UI.TextBlock(host, { maxLines = 2, font = "small", color = "text.mid" })
     stack:Add(container.noPool, { measure = true })
@@ -2521,10 +2803,13 @@ local function buildDock(owner, container)
     stack:Add(container.source, { measure = true })
     local foot = UI.Frame(host, { height = rowHeight })
     container.foot = foot
+    -- The press goes where the dock points: the task list while it has a vendor task to
+    -- work, the history otherwise. As wide as its words ask.
     container.open = UI.Button(foot, {
-        kind = "secondary", width = 120, height = rowHeight,
+        kind = "secondary", width = 120, height = rowHeight, fit = true, minWidth = 120,
         key = "VENDOR_OPEN_HISTORY", fallback = TEXT.openHistory(),
-        point = { "LEFT", foot, "LEFT", 0, 0 }, onClick = openHistory,
+        point = { "LEFT", foot, "LEFT", 0, 0 },
+        onClick = function() openVendorTab(container.openTab or "history") end,
     })
     stack:Add(foot, { height = rowHeight })
 
@@ -2648,6 +2933,12 @@ local function buildDock(owner, container)
                 "Your task list has %d vendor tasks, in the Vendor section.", waiting)
         end
         say(container.tasks, tasks)
+        local openTab = waiting > 0 and "plan" or "history"
+        if container.openTab ~= openTab and container.open ~= nil then
+            container.openTab = openTab
+            call(container.open, "SetWords", openTab == "plan" and TEXT.openTasks
+                or TEXT.openHistory)
+        end
         local warned = paintWarnings()
         -- With no price pool the list of stacks worth more could never fill: the dock
         -- keeps this visit's line, the reason in the list's place, and the history press.
@@ -2675,8 +2966,10 @@ local function buildDock(owner, container)
         for _, warning in ipairs(warned) do figures[#figures + 1] = warning end
         container.figures = figures
         local ticking = paintSource()
+        -- Ages that tick are moved by the tick below: an open-ended source then has
+        -- nothing for the retraction's coarse repaint to do.
         if #figures > 0 and callable(UI.ArmPriceRetraction) then
-            UI.ArmPriceRetraction(container, function() paint() end)
+            UI.ArmPriceRetraction(container, paint, ticking)
         elseif callable(UI.StandDownPriceRetraction) then
             UI.StandDownPriceRetraction(container)
         end
@@ -2708,7 +3001,20 @@ local function buildDock(owner, container)
         paint()
         return true
     end
-    listen(function() container:Repaint() end)
+    -- One paint per frame: a sale announces three times (bags, buyback list, money).
+    local paintArmed = false
+    local function paintSoon()
+        paintArmed = false
+        container:Repaint()
+    end
+    listen(function()
+        if paintArmed then return end
+        if callable(BBB.ClientAfter) and BBB.ClientAfter(0, paintSoon) then
+            paintArmed = true
+            return
+        end
+        container:Repaint()
+    end)
     call(container, "SetScript", "OnShow", function(self) self:Repaint() end)
     call(container, "SetScript", "OnHide", function() warnUnlessDocked(owner) end)
     paint()

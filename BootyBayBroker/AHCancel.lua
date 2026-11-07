@@ -222,10 +222,12 @@ local ownedRefusals = 0
 --   queueBuilds   how many times the queue was rebuilt (a harness observation);
 --   focus         the owned-list index the surface's cancel press stands on, and
 --   focusNext     the one it would hand on to (`BBB:AHCancelFocus`): the licence's pair;
---   ranked        the resolved entries in queue order, which the licence reads.
+--   ranked        the resolved entries in queue order, which the licence reads;
+--   swept         the tasks a sweep already ran for on this visit: the player pressing
+--                 again is a Rescan, which starts at the top (startScan).
 local lane = { visit = 0, pendingStart = nil, startRefusal = nil, queryAt = nil,
     readings = {}, cancelled = 0, serial = 0, queueBuilds = 0,
-    focus = nil, focusNext = nil, ranked = {} }
+    focus = nil, focusNext = nil, ranked = {}, swept = {} }
 -- Forward-declared: the owned read's completion event starts a pending sweep and
 -- brings the queue into line with the list it read, and the sweep's starter and the
 -- queue's reconciliation are defined with the sweep and the write half, below it.
@@ -597,12 +599,19 @@ local function storeOwned(generation, rows, incomplete)
     local truncated = (generation == "modern" and not modernOwnedReady())
         or #rows >= BBB.StoredBound(BBB.AH_OWNED_MAX_ROWS, 500)
     lane.serial = lane.serial + 1
+    -- A sold row stays on the owner list until its mail arrives: money in the mail, not a
+    -- listing.
+    local listed = 0
+    for _, row in ipairs(rows) do
+        if row.saleStatus ~= 1 then listed = listed + 1 end
+    end
     ownedSnapshot = {
         at = frameClock(),
         serial = lane.serial,
         visit = lane.visit,
         generation = generation,
         rows = rows,
+        listed = listed,
         truncated = truncated and true or false,
         incomplete = incomplete and true or false,
     }
@@ -1008,6 +1017,16 @@ end
 
 local sweepNext
 
+-- The search rule's refusal in the lane's own word: it answers `throttled` for the
+-- market sweep and a spent budget alike, and only the first passes by itself (or by the
+-- player's pause), so the section must not tell the player to reopen the house over it.
+local function ruleRefusal(self, why)
+    if callable(self.AHSweepHold) and (self:AHSweepHold()) == true then
+        return "scan_running"
+    end
+    return why or "throttled"
+end
+
 -- Stop the run, leaving the resolved rows and the reason on the state. Never arms a
 -- timer: the player reopening the auction house is the next event, which is
 -- invariant 1 restated for the retry path.
@@ -1246,7 +1265,7 @@ sweepNext = function(self, chained)
     -- run: a sweep can start while the budget has room and reach its end after
     -- another lane has spent it.
     local allowed, why = self:WorkflowSearchAllowed()
-    if not allowed then return stopScan(self, why or "throttled", "throttled") end
+    if not allowed then return stopScan(self, ruleRefusal(self, why), "throttled") end
     -- Each listing's item walks its own page allowance: the search keeps a per-visit page
     -- ledger (`AHC_MAX_TOTAL_PAGES`) under the identity it is asked with, so one shared
     -- identity would exhaust it and read later items as an empty market. An item whose
@@ -1478,12 +1497,17 @@ startScan = function(self, taskUid, chained)
     local work = buildWorklist(action, snapshot.rows)
     if #work == 0 then return refuseStart("no_items") end
 
-    -- The resume point, CONSUMED. Two hundred items against a sixty-search visit
-    -- cannot finish in one visit, and without a resume point items past the budget
-    -- are unreachable forever.
-    local cursorOk, cursor = guarded(self.WorkflowScanCursor, self, taskUid)
-    local start = (cursorOk and countOf(cursor)) or 1
-    if start < 1 or start > #work then start = 1 end
+    -- The resume point, CONSUMED at a visit's first sweep. Two hundred items against a
+    -- sixty-search visit cannot finish in one visit, and without a resume point items
+    -- past the budget are unreachable forever. A press after a sweep of this visit is
+    -- the player's Rescan and starts at the top: the cursor counts positions in a
+    -- worklist each read rebuilds, so a listing posted since puts it inside the list.
+    local start = 1
+    if lane.swept[taskUid] == nil then
+        local cursorOk, cursor = guarded(self.WorkflowScanCursor, self, taskUid)
+        start = (cursorOk and countOf(cursor)) or 1
+        if start < 1 or start > #work then start = 1 end
+    end
 
     -- The shared search rule refuses a press only where the sweep's first step needs a
     -- search: an item this visit already read is resolved from that reading, so a
@@ -1491,15 +1515,19 @@ startScan = function(self, taskUid, chained)
     local allowed, why = self:WorkflowSearchAllowed()
     if not allowed and freshReading(work[start]) == nil then
         blockReceipt(self, taskUid, "throttled")
-        return refuseStart(why or "throttled")
+        return refuseStart(ruleRefusal(self, why))
     end
 
     local _, _, remaining = self:WorkflowSearchBudget()
     local ceiling = math.max(0, tonumber(BBB.AH_CANCEL_SCAN_MAX_SEARCHES) or 60)
     if type(remaining) == "number" and remaining < ceiling then ceiling = remaining end
 
+    lane.swept[taskUid] = true
     scan = {
         taskUid = taskUid,
+        -- The visit the sweep read the market on: its verdicts are about that visit's
+        -- market and nothing later (AHCancelVisitEnded).
+        visit = lane.visit,
         rule = action.rule,
         operationName = action.operationName,
         work = work,
@@ -1537,6 +1565,15 @@ end
 
 --- A read-only view of the lane, for the surface, `/bbb probe` and the harness.
 function BBB:AHCancelScanState()
+    -- A sweep the market sweep's hold stopped, or a press it refused, once no sweep
+    -- holds the searches (it finished, or the player paused it): a stop like the
+    -- player's own, and a refusal that no longer stands.
+    local heldStop = scan ~= nil and scan.reason == "scan_running"
+    if (heldStop or lane.startRefusal == "scan_running")
+        and not (callable(self.AHSweepHold) and (self:AHSweepHold()) == true) then
+        if heldStop then scan.reason = "stopped" end
+        if lane.startRefusal == "scan_running" then lane.startRefusal = nil end
+    end
     local rows = scan and #scan.resolved or 0
     -- How long the sweep's current search has gone unanswered, while one is out.
     local waited = nil
@@ -1566,11 +1603,15 @@ function BBB:AHCancelScanState()
         startRefused = lane.pendingStart == nil and lane.startRefusal ~= nil,
         startRefusal = lane.pendingStart == nil and lane.startRefusal or nil,
         cancelled = lane.cancelled,
+        -- How many rows the queue holds, so a reader that only counts them copies none.
+        queued = #queue,
         queueBuilds = lane.queueBuilds,
         searchWait = waited,
         searchSerial = scan and scan.searchSerial or nil,
         ownedAt = ownedSnapshot and ownedSnapshot.at or nil,
         ownedRows = ownedSnapshot and #ownedSnapshot.rows or 0,
+        -- Of those, the ones still listed (a sold row is not).
+        ownedListed = ownedSnapshot and ownedSnapshot.listed or 0,
         ownedTruncated = ownedSnapshot and ownedSnapshot.truncated or false,
         ownedRefusals = ownedRefusals,
         ownedSkips = ownedSkips,
@@ -1623,6 +1664,10 @@ function BBB:AHCancelRefusalText(reason)
     elseif reason == "no_items" then
         return BBB.LocaleLabel("AHCANCEL_NO_ITEMS",
             "none of your listings is on this task's item list")
+    elseif reason == "scan_running" and callable(self.AHSweepHoldText) then
+        local _, pausable, pausing = self:AHSweepHold()
+        return self:AHSweepHoldText(pausing and "pausing"
+            or (pausable and "pausable" or "held"))
     elseif reason == "budget_spent" then
         return BBB.LocaleLabel("AHCANCEL_BUDGET_SPENT",
             "this visit's searches are spent; close and"
@@ -1656,6 +1701,8 @@ local FRAME_EVENTS = {
     -- call rather than to a diff.
     AUCTION_ITEM_LIST_UPDATE = "OnAHCancelListUpdate",
     AUCTION_CANCELED = "OnAHCancelAuctionCanceled",
+    -- The modern house's red error: how its server refuses a cancel it will not make.
+    AUCTION_HOUSE_SHOW_ERROR = "OnAHCancelShowError",
     -- Held only while a cancel's listing has left and its fee has not yet shown in the
     -- purse (onCancelOwnedRefreshed). Ours, never AceEvent's: Gold.lua holds that slot.
     PLAYER_MONEY = "OnAHCancelPurseMoved",
@@ -1666,10 +1713,11 @@ local FRAME_EVENTS = {
 -- that asked for it. `AUCTION_ITEM_LIST_UPDATE` is armed only while an arm is
 -- outstanding, as AHCoordinator.lua arms its response events: Scanner.lua keeps that
 -- event on a private frame so another registration is detectable, and the window it
--- guards is arm to commit. Each registration is pcall'd on its own (`RegisterEvent`
--- raises on an unpublished event).
+-- guards is arm to commit. `AUCTION_HOUSE_SHOW_ERROR` names no auction, so it is held
+-- only from the arm until the attempt settles, as AHPost and AHBuy scope theirs. Each
+-- registration is pcall'd on its own (`RegisterEvent` raises on an unpublished event).
 local WRITE_EVENTS = { "AUCTION_CANCELED" }
-local ARM_EVENTS = { "AUCTION_ITEM_LIST_UPDATE" }
+local ARM_EVENTS = { "AUCTION_ITEM_LIST_UPDATE", "AUCTION_HOUSE_SHOW_ERROR" }
 
 local function buildEventFrame(self)
     if eventFrame then return eventFrame end
@@ -1708,6 +1756,21 @@ armOwnedEvents = function(self)
     if pcall(frame.RegisterEvent, frame, wanted) then ownedEventsArmed = wanted end
 end
 
+--- The end of the visit a sweep read its market on: the sweep, its queue and the press's
+--- licence go, so no verdict about that market arms a press at a later visit. A cancel
+--- still waiting on the game keeps its observation window (`attempt`). Called on every
+--- route the close reaches (the lane's own, the surface's frame) and at the next visit's
+--- start, so it is idempotent. Answers whether a sweep was dropped.
+function BBB:AHCancelVisitEnded()
+    lane.pendingStart = nil
+    if scan == nil then return false end
+    if scan.running then stopScan(self, "house_closed") end
+    scan = nil
+    queue = {}
+    lane.ranked, lane.focus, lane.focusNext = {}, nil, nil
+    return true
+end
+
 --- The visit's start, from the `Collectors` fan-out at priority 35.
 function BBB:OnAHCancelShow()
     visitOpen = true
@@ -1716,9 +1779,10 @@ function BBB:OnAHCancelShow()
     -- a press left waiting at the last one is not a press made at this one.
     lane.visit = lane.visit + 1
     lane.pendingStart, lane.startRefusal = nil, nil
-    -- A market read on the last visit is not a reading of this one, and the cancels
-    -- the head counts are this visit's.
-    lane.readings, lane.cancelled = {}, 0
+    if scan ~= nil and scan.visit ~= lane.visit then self:AHCancelVisitEnded() end
+    -- A market read on the last visit is not a reading of this one, the cancels the
+    -- head counts are this visit's, and so is a Rescan.
+    lane.readings, lane.cancelled, lane.swept = {}, 0, {}
     -- A read the last visit left unanswered is not in flight at this one. Where the
     -- lane reads the visit through the scanner's predicate it never hears the close
     -- that would clear the flag (OnAHCancelVisitClosed), so one read cut short by the
@@ -1747,8 +1811,7 @@ function BBB:OnAHCancelVisitClosed()
     visitOpen = false
     visitQueryOutstanding = false
     ownedInFlight = false
-    lane.pendingStart = nil
-    if scan and scan.running then stopScan(self, "house_closed") end
+    self:AHCancelVisitEnded()
 end
 
 --- Wire the lane. Idempotent: an AceAddon disable/enable cycle re-asserts the
@@ -2112,7 +2175,7 @@ end
 -- is what a surface renders and deliberately carries no identity tuple, and a
 -- revalidation needs the tuple the row was built from.
 local function resolvedRow(taskUid, index)
-    if not scan or scan.taskUid ~= taskUid then return nil end
+    if not scan or scan.taskUid ~= taskUid or scan.visit ~= lane.visit then return nil end
     for _, entry in ipairs(scan.resolved or {}) do
         if entry.index == index then return entry end
     end
@@ -2473,8 +2536,12 @@ function BBB:AHCancelPrepare(request)
         end
     end
 
-    local room, capacity = receiptRoom(self)
-    if not room then return refuse("receipt_queue_full", capacity) end
+    -- The lane's own task writes no receipt, so a full evidence queue has nothing to
+    -- refuse it for.
+    if not isLocalCancel(request.taskUid) then
+        local room, capacity = receiptRoom(self)
+        if not room then return refuse("receipt_queue_full", capacity) end
+    end
 
     -- The row as the sweep built it, and the row the client is holding now.
     local built = resolvedRow(request.taskUid, index)
@@ -2823,6 +2890,67 @@ local function refundedDeposit(row)
     return delta
 end
 
+-- The red error's code the enum gives `name`, or nil where this client publishes none.
+local function errorCode(name)
+    local enum = type(_G.Enum) == "table" and _G.Enum.AuctionHouseError or nil
+    return type(enum) == "table" and tonumber(enum[name]) or nil
+end
+
+-- AUCTION_HOUSE_SHOW_ERROR names neither the auction nor the request it answers, and
+-- Blizzard's tabs, another lane or another addon can raise any code while a cancel waits.
+-- ItemNotFound alone settles a cancel at once: it is about the cancel's own auction, and
+-- held, the next read of a listing the server no longer holds would book its sale as a
+-- cancel. The codes below are any request's refusal, held for the window: the house's,
+-- the account's, and a purse short of a fee, which a cancel meets only where a bid makes
+-- it cost one. Every other code is a bid's, a buyout's, a post's or a favourite's.
+local HELD_ERRORS = { "IsBusy", "Unavailable", "DatabaseError", "HasRestriction",
+    "RestrictedAccountTrial", "NotEnoughMoney" }
+
+-- `"refused"`, `"held"` or nil for the red error's `code` while `row` waits. Where this
+-- client publishes no enum to tell, every code is held.
+local function cancelErrorKind(code, row)
+    code = tonumber(code)
+    if code == nil then return nil end
+    if type(_G.Enum) ~= "table" or type(_G.Enum.AuctionHouseError) ~= "table" then
+        return "held"
+    end
+    if code == errorCode("ItemNotFound") then return "refused" end
+    if code == errorCode("NotEnoughMoney") and (tonumber(row.cancelCostCopper) or 0) <= 0 then
+        return nil
+    end
+    for _, name in ipairs(HELD_ERRORS) do
+        if errorCode(name) == code then return "held" end
+    end
+    return nil
+end
+
+-- Mark the attempt refused with the red error's `code` where its listing is still on the
+-- list the client holds, read again now (a cancel the server made takes it off). An
+-- auction the server no longer holds says so (`item_absent`) and its row stays off the
+-- queue; any other refusal left the listing up, so its row comes back for the player to
+-- skip or press again. Answers whether it marked the refusal.
+local function refuseOnList(self, row, code)
+    if not readOwnedNow(self) then return false end
+    local live = liveOwned({ auctionId = row.auctionId })
+    if live == nil or live.saleStatus == 1 then return false end
+    local missing = errorCode("ItemNotFound")
+    local gone = missing ~= nil and tonumber(code) == missing
+    row.refusal = true
+    row.clientError = tonumber(code)
+    row.blockReason = gone and "item_absent" or "client_refused"
+    local entry = row.entry
+    if not gone and type(entry) == "table" and scan ~= nil and scan == row.sweep
+        and entry.cancelledOnClient then
+        entry.cancelledOnClient = nil
+        scan.resolved[#scan.resolved + 1] = entry
+        scan.total = scan.total + 1
+        if entry.verdict == "propose" then scan.proposed = scan.proposed + 1 end
+        if entry.verdict == "unavailable" then scan.unavailable = scan.unavailable + 1 end
+        rebuildQueue()
+    end
+    return true
+end
+
 -- Close the outstanding attempt's window and record what happened. Idempotent.
 -- Answers the outcome word it recorded, or nil where there was nothing outstanding.
 settleAttempt = function(self)
@@ -2835,6 +2963,11 @@ settleAttempt = function(self)
     -- another module's handler ran ahead of ours.
     if not row.cancelled and not row.gone and row.observedList then
         row.gone = listingGone(row)
+    end
+    -- A held error the server's answer never overtook: the listing still up is the
+    -- cancel refused.
+    if row.heldError ~= nil and not row.refusal and not row.cancelled and not row.gone then
+        refuseOnList(self, row, row.heldError)
     end
     row.done = true
 
@@ -2856,10 +2989,10 @@ settleAttempt = function(self)
     receipt(self, "action_result_observed", row.taskUid, {
         payload = { result = outcome },
         reasonCode = reasonCode,
-    })
+    }, row.stamps)
     if outcome == "failed" then
         receipt(self, "task_blocked", row.taskUid,
-            { reasonCode = row.blockReason or "client_refused" })
+            { reasonCode = row.blockReason or "client_refused" }, row.stamps)
     end
 
     local refunded = nil
@@ -2882,7 +3015,7 @@ settleAttempt = function(self)
                 refundedDepositCopper = refunded,
             })
         end
-        receipt(self, "task_completed", row.taskUid, {})
+        receipt(self, "task_completed", row.taskUid, {}, row.stamps)
         -- Counted for the section's head on the observation too, so "3 cancelled"
         -- never counts a press the game did not act on.
         lane.cancelled = lane.cancelled + 1
@@ -2896,6 +3029,11 @@ settleAttempt = function(self)
         serial = lane.settled,
         outcome = outcome,
         reasonCode = reasonCode,
+        -- The lane's own word for a failure (AHCancelBlockText), which the surface says.
+        blockReason = outcome == "failed" and (row.blockReason or "client_refused") or nil,
+        -- The red error's own code behind a failure it settled, which the wire's receipt
+        -- has no field for.
+        clientError = row.clientError,
         basis = basis,
         taskUid = row.taskUid,
         itemId = row.itemId,
@@ -2937,6 +3075,24 @@ function BBB:OnAHCancelAuctionCanceled(_event, auctionId)
     end
     attempt.cancelled = true
     settleAttempt(self)
+end
+
+--- The modern house's red error while a cancel is armed or waiting (ARM_EVENTS). It
+--- names no auction and no request, so only an auction the server no longer holds
+--- settles the attempt at once (cancelErrorKind); a code any request can carry is held
+--- for the window, where the server's own answer (`AUCTION_CANCELED`, or the listing
+--- leaving the owned list) settles it first and the deadline otherwise reads it as the
+--- cancel refused (refuseOnList). The code rides on the outcome
+--- (`AHCancelOutcome().clientError`).
+function BBB:OnAHCancelShowError(_event, code)
+    local row = attempt
+    if not row or row.done or row.auctionId == nil then return end
+    local kind = cancelErrorKind(code, row)
+    if kind == "held" then
+        row.heldError = tonumber(code)
+    elseif kind == "refused" and refuseOnList(self, row, code) then
+        settleAttempt(self)
+    end
 end
 
 --- The browse list moving under an owner index. COUNTED and nothing more: this event
@@ -3084,13 +3240,21 @@ function BBB:AHCancelConfirm(taskUid, opts)
     local token, armReason = self:ArmAction("cancel", prepared)
     if not token then return false, armReason or "validation_failed" end
 
+    -- The plan's stamps as they stand at the press, frozen for every receipt this attempt
+    -- writes: an outcome settling after the list expired or a live slot replaced it is
+    -- still about the plan the player pressed under (ActionKit.taskReceipt's frozen
+    -- stamps; AHBuy freezes its attempt's the same way).
+    local frozen = stamps and { planSequence = stamps.planSequence,
+        taskRevision = stamps.taskRevision, deviceRef = stamps.deviceRef } or nil
+
     -- The attempt receipt goes out BEFORE the protected call, because after it the
     -- only honest thing to say is "we do not know": it is the record that a listing
     -- MAY now be gone.
-    receipt(self, "action_attempted", taskUid, {})
+    receipt(self, "action_attempted", taskUid, {}, frozen)
 
     attempt = {
         taskUid = taskUid,
+        stamps = frozen,
         itemId = prepared.itemId,
         itemName = prepared.itemName,
         variant = prepared.variant,
@@ -3139,7 +3303,12 @@ function BBB:AHCancelConfirm(taskUid, opts)
     -- for the next press. On the legacy house each row below is found again by what its
     -- listing is when the owner list's update lands (reconcileQueue).
     local cancelledRow = resolvedRow(taskUid, index)
-    if cancelledRow ~= nil then cancelledRow.cancelledOnClient = true end
+    if cancelledRow ~= nil then
+        cancelledRow.cancelledOnClient = true
+        -- Kept on the open window, so a refusal the server answers later can put the
+        -- row back (OnAHCancelShowError).
+        if stillOpen() then attempt.entry, attempt.sweep = cancelledRow, scan end
+    end
     pcall(reconcileQueue, self)
 
     if stillOpen() then

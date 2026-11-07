@@ -168,11 +168,17 @@ local workflowActionBlocks = {}
 -- is copied fresh per call.
 local workflowActionVerdicts = {}
 
+-- The decoded chunk the resident plan was accepted from, kept for the unchanged-plan
+-- check (workflowPlanUnchanged) and nothing else. The action blocks and the logistics
+-- block are its own tables already, so it holds little beyond them.
+local acceptedWorkflowPayload = nil
+
 -- The one place the resident plan changes: an acceptance installs a plan and its action
 -- blocks, a withdrawal installs none. The verdicts are rebuilt, never merged: a verdict
 -- belongs to the plan it was reached on.
-local function installWorkflowPlan(plan, actionBlocks)
+local function installWorkflowPlan(plan, actionBlocks, payload)
     acceptedWorkflowPlan = plan
+    acceptedWorkflowPayload = payload
     workflowActionBlocks = actionBlocks
     workflowActionVerdicts = {}
 end
@@ -184,7 +190,8 @@ end
 local workflowPlanAcceptObserver = nil
 
 -- Register (or, with a non-function, clear) the acceptance observer. It fires on every
--- acceptance, the equal-sequence re-render included, never on a refusal.
+-- acceptance, the equal-sequence re-render included, and on every delivery of the plan
+-- in force (workflowPlanUnchanged); never on a refusal.
 function BBB:SetWorkflowPlanAcceptObserver(fn)
     workflowPlanAcceptObserver = type(fn) == "function" and fn or nil
 end
@@ -296,6 +303,46 @@ local function workflowPlanIdentity(payload, legacy)
         i = i + 1
     end
     return ("%s:%d:%d:%d"):format(WORKFLOW_IDENTITY_RULE, length, h1, h2), length
+end
+
+-- Whether two decoded chunks hold the same values, key for key, building nothing.
+-- Past depth 16 the answer is "different", which costs only the full acceptance.
+local function sameWorkflowValue(a, b, depth)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" or depth > 16 then return false end
+    local count = 0
+    for key, value in pairs(a) do
+        if not sameWorkflowValue(value, b[key], depth + 1) then return false end
+        count = count + 1
+    end
+    for _ in pairs(b) do
+        count = count - 1
+        if count < 0 then return false end
+    end
+    return count == 0
+end
+
+-- THE UNCHANGED PLAN. The desktop app renders the same list into AppData.lua and every
+-- live slot until it changes, and re-accepting it would hash and validate the whole of
+-- it again (and re-run the plan queue and the Tasks repaint). A chunk equal to the one
+-- the resident plan was accepted from, under the same floor and generation, changes
+-- nothing, so it is neither accepted nor refused. A standing fault takes the full path,
+-- whose acceptance clears it.
+local function workflowPlanUnchanged(g, payload, sequence, deviceRef, generation)
+    local plan = acceptedWorkflowPlan
+    if sequence == nil or plan == nil or acceptedWorkflowPayload == nil
+        or workflowPlanFault ~= nil then
+        return false
+    end
+    if plan.planSequence ~= sequence or plan.deviceRef ~= deviceRef
+        or plan.accountGeneration ~= generation
+        or g.workflowPlanSequenceFloor ~= sequence
+        or g.workflowPlanFloorDeviceRef ~= deviceRef
+        or g.workflowPlanFloorGeneration ~= generation
+        or g.workflowPlanSemanticTuple ~= plan.floorIdentity then
+        return false
+    end
+    return sameWorkflowValue(payload, acceptedWorkflowPayload, 0)
 end
 
 -- ── Per-task validation (fail closed per ROW, never per plan) ────────────────
@@ -734,6 +781,9 @@ local function queueWorkflowPlan(payload)
     pendingWorkflowPlans[#pendingWorkflowPlans + 1] = payload
 end
 
+-- The choke's verdict as a word, defined with the read surface below.
+local workflowPlanStatus
+
 -- Validate and index one decoded WORKFLOW_PLAN payload, in the spec's step order.
 -- Eager, like APP_INFO: one account-scoped key, so lazy decoding buys nothing.
 local function applyWorkflowPlan(self, payload)
@@ -772,6 +822,23 @@ local function applyWorkflowPlan(self, payload)
     -- ordering token in this file is held to); nil takes the legacy arm below.
     if sequence ~= nil and not validSafeInteger(sequence) then
         return recordWorkflowPlanFault("validation_failed", nil, payload.deviceRef)
+    end
+
+    -- The plan in force, delivered again: nothing to accept and nothing refused. The
+    -- seam still hears it, so a delivery record a refused capture left owed (no clock,
+    -- the lane off until this slot's policy) is retried as an acceptance would retry it.
+    -- The delivery is a read of the plan state too, and the list may have expired since
+    -- it was accepted: the receipts sweep records that (once; it is watermarked), as the
+    -- acceptance's own arrival would have had it.
+    if workflowPlanUnchanged(g, payload, sequence, deviceRef, generation) then
+        if workflowPlanAcceptObserver then
+            pcall(workflowPlanAcceptObserver)
+        end
+        if workflowPlanStatus(self) == "expired"
+            and type(self.CaptureWorkflowPlanReceipts) == "function" then
+            pcall(self.CaptureWorkflowPlanReceipts, self)
+        end
+        return false
     end
 
     -- A corrupt floor fails closed: with ordering unprovable every chunk is a possible
@@ -995,7 +1062,7 @@ local function applyWorkflowPlan(self, payload)
                 isV3 and limits.maxTargetedSearchesPerVisit or nil,
             maxCancelScanItems = isV3 and limits.maxCancelScanItems or nil,
         },
-    }, actionBlocks)
+    }, actionBlocks, payload)
     -- The fault surface reads "refused since the last acceptance", so an
     -- acceptance clears it.
     workflowPlanFault = nil
@@ -1010,6 +1077,9 @@ local function applyWorkflowPlan(self, payload)
     end
     -- The admitted re-key: only the identity changes.
     if rekeyIdentity then g.workflowPlanSemanticTuple = identity end
+    -- The floor's identity this plan stands under, so an unchanged delivery is proven
+    -- against the floor as it is now (workflowPlanUnchanged).
+    acceptedWorkflowPlan.floorIdentity = g.workflowPlanSemanticTuple
     -- The acceptance seam, after every acceptance effect, under its own pcall: an
     -- observer fault must not cost the acceptance or the remaining queue, nor be
     -- reported as a file fault.
@@ -1085,7 +1155,7 @@ end
 --                 (the span of the wire's plan_rejected(expired));
 --   "clockless" — no usable clock, so the plan cannot be dated; distinct from expired
 --                 so a clock hiccup never becomes a wire rejection.
-local function workflowPlanStatus(self)
+function workflowPlanStatus(self)
     local plan = residentWorkflowPlan(self)
     if not plan then return "none" end
     if not validExpiry(plan.expiresAt) then return "expired" end
@@ -1156,25 +1226,69 @@ function BBB:WorkflowPlanState()
     return state
 end
 
+-- The no-vendor rule's runtime half, for task bodies only (WorkflowTaskBodyText): a body
+-- that names a price-data vendor is not shown. Titles are not filtered here; they render
+-- as written, bounded by SafeEcho. Spelled as case-blind patterns.
+local WORKFLOW_BODY_REFUSED_SHAPES = {
+    "%f[%w][Tt][Ss][Mm]%d*%f[%W]",
+    "[Tt][Rr][Aa][Dd][Ee]%s*[Ss][Kk][Ii][Ll][Ll]%s*[Mm][Aa][Ss][Tt][Ee][Rr]",
+    "[Bb][Ll][Ii][Zz][Zz][Aa][Rr][Dd]%S*%s*[Aa][Pp][Ii]%f[%W]",
+    "[Gg][Aa][Mm][Ee]%s+[Dd][Aa][Tt][Aa]%s+[Aa][Pp][Ii]%f[%W]",
+}
+
+-- A task's website-authored body as one line a surface may show, or nil: escapes
+-- stripped and bounded (SafeEcho), every run of control characters one space, so a body
+-- cannot draw a second chat line, and nothing at all for a body naming a price-data
+-- vendor. Text only, never a link: the surfaces render it as written.
+function BBB:WorkflowTaskBodyText(task)
+    local body = type(task) == "table" and task.body or nil
+    if type(body) ~= "string" then return nil end
+    body = BBB.SafeEcho(body, MAX_WORKFLOW_BODY_BYTES):gsub("%c+", " ")
+    body = body:match("^%s*(.-)%s*$")
+    if body == nil or body == "" then return nil end
+    for i = 1, #WORKFLOW_BODY_REFUSED_SHAPES do
+        if body:find(WORKFLOW_BODY_REFUSED_SHAPES[i]) then return nil end
+    end
+    return body
+end
+
+-- What `/bbb tasks` and `/bbb tasks ack` say with no plan resident, in the Tasks
+-- section's own order: a client with no character lane (plain Classic Era) has no task
+-- list to wait for, whoever writes the install; a standalone install (Bridge.lua
+-- `IsStandalone`) waits on no delivery, so its sentence says where the player's own lists
+-- are instead.
+function BBB:WorkflowPlanNoneText()
+    local laneOk, lane = true, true
+    if type(self.IsCharacterUploadSupported) == "function" then
+        laneOk, lane = pcall(self.IsCharacterUploadSupported, self)
+    end
+    if laneOk and not lane then
+        return BBB.LocaleLabel("UI_TASKS_NONE_NO_LANE",
+            "Task lists are not available on this version of WoW.")
+    end
+    local standaloneOk, standalone = false, false
+    if type(self.IsStandalone) == "function" then
+        standaloneOk, standalone = pcall(self.IsStandalone, self)
+    end
+    if standaloneOk and standalone == true then
+        return BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE_HERE",
+            "No task list is on this computer. The desktop app delivers them;"
+            .. " your own lists are in Shopping, Auctioning and Crafting.")
+    end
+    return BBB.LocaleLabel("CMD_TASKS_NONE_HERE",
+        "No task list is on this computer. /reload"
+        .. " after the desktop app delivers one.")
+end
+
 -- `/bbb tasks`, the read-only list. Every sentence names the next step, and the delivery
--- ones carry the /reload (AppData.lua is read only at load). Titles are file-borne
--- text, so they pass through SafeEcho at the admission bound (MAX_WORKFLOW_TITLE_BYTES):
--- a smaller display cap would cut valid multibyte titles.
+-- ones carry the /reload (AppData.lua is read only at load). Titles and bodies are
+-- file-borne text, so they pass through SafeEcho at their admission bounds
+-- (MAX_WORKFLOW_TITLE_BYTES): a smaller display cap would cut valid multibyte titles.
 function BBB:PrintWorkflowTasks()
     if not self.Print then return end
     local status = workflowPlanStatus(self)
     if status == "none" then
-        -- A standalone install (Bridge.lua `IsStandalone`) waits on no delivery, so its
-        -- sentence says where the player's own lists are instead.
-        if self:IsStandalone() then
-            self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE_HERE",
-                "No task list is on this computer. The desktop app delivers them;"
-                .. " your own lists are in Shopping, Auctioning and Crafting."))
-            return
-        end
-        self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_HERE",
-            "No task list is on this computer. /reload"
-            .. " after the desktop app delivers one."))
+        self:Print(self:WorkflowPlanNoneText())
         return
     end
     if status == "expired" then
@@ -1192,23 +1306,29 @@ function BBB:PrintWorkflowTasks()
     end
     local plan = currentWorkflowPlan(self)
     if not plan then return end -- unreachable: "active" is the choke's own verdict
+    local undisplayable = plan.malformedTasks + plan.unsupportedTasks + plan.blockedTasks
     if #plan.tasks == 0 then
-        -- An empty plan is a published removal, not "none".
-        self:Print(BBB.LocaleLabel("CMD_TASKS_EMPTY",
-            "Your task list is empty: nothing is published for this account right now."))
+        -- An empty plan is a published removal, not "none". A list whose every row this
+        -- build cannot show is not empty: the lines below lead.
+        if undisplayable == 0 then
+            self:Print(BBB.LocaleLabel("CMD_TASKS_EMPTY",
+                "Your task list is empty: nothing is published for this account right now."))
+        end
     else
         self:Print(BBB.FormatLabel("CMD_TASKS_HEADER",
             "Your task list: %d to do", #plan.tasks))
         for i, task in ipairs(plan.tasks) do
             self:Print("  " .. BBB.FormatLabel("CMD_TASKS_ROW", "%d. %s",
                 i, BBB.SafeEcho(task.title, MAX_WORKFLOW_TITLE_BYTES)))
+            local body = self:WorkflowTaskBodyText(task)
+            if body ~= nil then self:Print("      " .. body) end
         end
     end
     -- The rows not shown, split into the two facts they are (Constants.lua's
     -- WorkflowUndisplayableText): an unreadable row needs a newer addon version, a
     -- row whose action this build refused at accept time does not.
     local lines = self:WorkflowUndisplayableText({
-        undisplayableTasks = plan.malformedTasks + plan.unsupportedTasks + plan.blockedTasks,
+        undisplayableTasks = undisplayable,
         blockedTasks = plan.blockedTasks,
     })
     for _, line in ipairs(lines) do self:Print(line) end

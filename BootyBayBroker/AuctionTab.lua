@@ -985,6 +985,32 @@ local function captionSync(button, running)
     end
 end
 
+-- Whether the band's first press is the player's Pause: a crawl the scanner can pause for
+-- this visit (GetScanProgress's `pausable`), or one whose pause waits on the page in
+-- hand (`pausing`), where the build has the call. Otherwise it is Scan now.
+local function pauseShown(p)
+    return p.running == true and (p.pausable == true or p.pausing == true)
+        and type(BBB.PauseScanForVisit) == "function"
+end
+
+-- The first press in the words of what it does now. Rewritten only when that changes.
+local function captionScan(button, pause)
+    if button._bbbPauseCaption == pause then return end
+    button._bbbPauseCaption = pause
+    local words
+    if pause then
+        words = function() return label("AH_TAB_PAUSE", "Pause scan") end
+    else
+        words = function() return label("AH_TAB_SCAN", "Scan now") end
+    end
+    if type(button.SetWords) == "function" then
+        pcall(button.SetWords, button, words)
+    elseif button.SetText then
+        button:SetText(words())
+        sizeToCaption(button)
+    end
+end
+
 local function refreshProgress(p, percent)
     local section = panel and panel.progress
     if not section then return end
@@ -1251,10 +1277,15 @@ local function refreshPanel(p, percent, force)
     pcall(fitBodyToBand)
     pcall(placeBand, p)
     if panel.scanButton then
-        -- Greyed while a sweep is live (StartScan would refuse), wherever the lane is
-        -- SHUT (StartScan's refusal goes to chat, behind this window), and at a neutral
-        -- house; the hover and the band say why.
-        offerPress(panel.scanButton, not (p.running or scanLaneShut() or neutralHouse()))
+        -- Pause scan while a crawl the player can pause runs, so the house's listing is
+        -- theirs again this visit; greyed once the pause waits on the page in hand.
+        -- Otherwise Scan now, greyed while another sweep is live (StartScan would
+        -- refuse), wherever the lane is SHUT (StartScan's refusal goes to chat, behind
+        -- this window), and at a neutral house; the hover and the band say why.
+        local pause = pauseShown(p)
+        captionScan(panel.scanButton, pause)
+        offerPress(panel.scanButton, (pause and p.pausable == true)
+            or not (p.running or scanLaneShut() or neutralHouse()))
     end
     if panel.syncButton then
         -- Greyed in combat alone, where RequestSync refuses into chat. Never for a
@@ -1301,6 +1332,9 @@ local function tickWanted(p)
     return p.running and true or false
 end
 
+-- The chain's one callback, made once rather than a closure per tick.
+local refreshTick
+
 -- One second, and ONLY while tickWanted: the chain re-arms from its own callback and
 -- otherwise stops, so an untouched tab costs nothing.
 local function scheduleRefresh(p)
@@ -1311,18 +1345,20 @@ local function scheduleRefresh(p)
     -- foreign value in that global would otherwise raise before any pcall). The flag
     -- is set only once the arm RETURNED true: set before, a refused arm would leave it
     -- true and stop every later refresh.
-    local armed = BBB.ClientAfter(1, function()
-        refreshScheduled = false
-        -- pcall'd, the re-arm included: a raise in a bare timer closure is swallowed
-        -- and would stop the chain silently. One scanner read and one percentage per
-        -- tick, threaded into both surfaces.
-        local ticked = scanProgress()
-        local share = sharePercent(ticked)
-        if panelIsShown() then pcall(refreshPanel, ticked, share) end
-        pcall(refreshIndicator, ticked, share)
-        pcall(scheduleRefresh, ticked)
-    end)
+    local armed = BBB.ClientAfter(1, refreshTick)
     if armed then refreshScheduled = true end
+end
+
+refreshTick = function()
+    refreshScheduled = false
+    -- pcall'd, the re-arm included: a raise in a bare timer callback is swallowed and
+    -- would stop the chain silently. One scanner read and one percentage per tick,
+    -- threaded into both surfaces.
+    local ticked = scanProgress()
+    local share = sharePercent(ticked)
+    if panelIsShown() then pcall(refreshPanel, ticked, share) end
+    pcall(refreshIndicator, ticked, share)
+    pcall(scheduleRefresh, ticked)
 end
 
 -- Our two ROOTS carry global names, the only handle an off-client test has (and
@@ -1500,9 +1536,10 @@ local function drawTooltip(tip, owner, caption, bodyKey, bodyText, reasonFn)
     -- `tip.reason`).
     local hr, hg, hb = tipInk("tip.head", 1, 0.82, 0)
     tip:AddLine(caption, hr, hg, hb)
-    -- The trailing true is wrap: these are sentences, not captions.
+    -- The trailing true is wrap: these are sentences, not captions. A nil key is a body
+    -- the caller already resolved.
     local br, bg, bb = tipInk("tip.body", 1, 1, 1)
-    tip:AddLine(label(bodyKey, bodyText), br, bg, bb, true)
+    tip:AddLine(bodyKey and label(bodyKey, bodyText) or bodyText, br, bg, bb, true)
     -- Last, and only when there is one, in the tooltip's reason register (the warn
     -- state's hue in every colour-vision palette).
     local why = reasonFn and reasonFn()
@@ -1513,6 +1550,8 @@ local function drawTooltip(tip, owner, caption, bodyKey, bodyText, reasonFn)
     tip:Show()
 end
 
+-- `caption` may be a function answering (caption, bodyKey, bodyText) at hover time, for
+-- a press whose words follow its state.
 local function attachTooltip(button, caption, bodyKey, bodyText, reasonFn)
     if not button then return end
     local wire = button.HookScript or button.SetScript
@@ -1522,6 +1561,12 @@ local function attachTooltip(button, caption, bodyKey, bodyText, reasonFn)
         if type(tip) ~= "table" then return end
         if type(tip.SetOwner) ~= "function" or type(tip.AddLine) ~= "function"
             or type(tip.Show) ~= "function" then
+            return
+        end
+        if type(caption) == "function" then
+            local ok, said, key, text = pcall(caption)
+            if not ok then return end
+            pcall(drawTooltip, tip, self, said, key, text, reasonFn)
             return
         end
         pcall(drawTooltip, tip, self, caption, bodyKey, bodyText, reasonFn)
@@ -1900,11 +1945,19 @@ local function buildPanel(af)
         end
         if scan.SetScript then
             scan:SetScript("OnClick", function()
-                -- The manual boost, as /bbb scan issues it (it prints its own
-                -- progress and refusal). Deliberately NOT gated on a readable scanner
-                -- preference, unlike the slash arm: this button is the escape hatch an
-                -- install with an unreadable preference has left. Pinned both ways.
-                if BBB.StartScan then pcall(BBB.StartScan, BBB, true) end
+                -- Re-read at the click: the band follows the scanner once a second.
+                local live = scanProgress()
+                if pauseShown(live) then
+                    -- The player's pause, for this visit only (PauseScanForVisit).
+                    if live.pausable then pcall(BBB.PauseScanForVisit, BBB) end
+                elseif BBB.StartScan then
+                    -- The manual boost, as /bbb scan issues it (it prints its own
+                    -- progress and refusal). Deliberately NOT gated on a readable
+                    -- scanner preference, unlike the slash arm: this button is the
+                    -- escape hatch an install with an unreadable preference has left.
+                    -- Pinned both ways.
+                    pcall(BBB.StartScan, BBB, true)
+                end
                 local p = scanProgress()
                 local share = sharePercent(p)
                 -- Forced: the player just acted, so a refusal shows now.
@@ -1921,14 +1974,28 @@ local function buildPanel(af)
         end
         -- No page-counting copy (the scanner prefers the getAll download) and no
         -- retention promise (a getAll is abandoned whole when the window closes); "from
-        -- the top down" because SCAN_MAX_ROWS and the batch cap can stop short.
-        attachTooltip(scan, caption, "AH_TAB_SCAN_TIP",
-            "Reads this auction house's listings from the top down. Leave the"
-            .. " window open and let it work: closing the auction house cuts the"
-            .. " scan short.", function()
-                -- The two states refreshPanel greys this button for, in its order, in
-                -- the scanner's own words (its refusal goes to chat, behind the window).
-                if scanProgress().running then
+        -- the top down" because SCAN_MAX_ROWS and the batch cap can stop short. As
+        -- Pause scan, what the pause costs and how the scan comes back.
+        attachTooltip(scan, function()
+            if pauseShown(scanProgress()) then
+                return label("AH_TAB_PAUSE", "Pause scan"), nil,
+                    label("AH_TAB_PAUSE_TIP", "Stops the market scan for this visit so"
+                        .. " your own searches can run. Press Scan now to carry on.")
+            end
+            return caption, nil, label("AH_TAB_SCAN_TIP",
+                "Reads this auction house's listings from the top down. Leave the"
+                .. " window open and let it work: closing the auction house cuts the"
+                .. " scan short.")
+        end, nil, nil, function()
+                -- The states refreshPanel greys this button for, in its order, in the
+                -- scanner's own words (its refusal goes to chat, behind the window).
+                local p = scanProgress()
+                if p.pausing and pauseShown(p) then
+                    return label("AH_TAB_PAUSE_PENDING",
+                        "Pausing once the page in hand is read.")
+                end
+                if pauseShown(p) then return nil end
+                if p.running then
                     return label("AH_TAB_SCAN_TIP_BUSY", "A scan is already running.")
                 end
                 if scanLaneShut() then return scanStatusText() end

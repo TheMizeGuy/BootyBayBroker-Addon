@@ -501,6 +501,12 @@ function TEXT.bought(count, itemName, total)
         moneyText(total) or "")
 end
 
+-- The same where the purse paid other than the house quoted: the charge first.
+function TEXT.boughtCharged(count, itemName, total, quoted)
+    return BBB.FormatLabel("SHOP_BOUGHT_CHARGED", "bought %d %s for %s; the auction house"
+        .. " quoted %s", count, itemName, moneyText(total) or "", moneyText(quoted) or "")
+end
+
 -- Shared with AHBuy.lua's refusal for the same line (see TEXT.noCapYet).
 function TEXT.lineDone()
     return label("SHOP_BUY_LINE_DONE",
@@ -523,8 +529,8 @@ function TEXT.emptyNoLists()
     return label("SHOP_EMPTY_NO_LISTS", "You have no shopping lists yet.")
 end
 function TEXT.emptyNoListsNext()
-    return label("SHOP_EMPTY_NO_LISTS_NEXT",
-        "Press New list, then drag an item onto it or shift-click one into the box above.")
+    return label("SHOP_EMPTY_NO_LISTS_NEXT", "Shift-click or drag an item into the box above"
+        .. " to start a list, or press New list to name one first.")
 end
 function TEXT.emptyList()
     return label("SHOP_EMPTY_LIST", "Nothing is on this list yet.")
@@ -684,6 +690,12 @@ end
 -- a spent VISIT budget frees only when the auction house is reopened, and "0
 -- seconds until it frees" over that state is a countdown to nothing.
 function TEXT.runThrottled(seconds)
+    -- The market sweep holds the searches until it ends or the player pauses it: its
+    -- own title, never the spent visit (the bar beside a line offers the pause).
+    if (seconds == nil or seconds <= 0) and type(UI.SweepHold) == "table"
+        and UI.SweepHold.which() ~= nil then
+        return UI.SweepHold.title()
+    end
     if seconds == nil or seconds <= 0 then
         return label("SHOP_RUN_THROTTLED_VISIT", "This visit's auction house searches are"
             .. " spent. Close and reopen the auction house to continue.")
@@ -743,6 +755,14 @@ function TEXT.quoteServer(quantity, total, seconds)
     end
     return BBB.FormatLabel("SHOP_QUOTE_SERVER",
         "%d units · the auction house quoted %s · %d s left", quantity, money, seconds)
+end
+
+-- A quote past its deadline: the bar still shows its total, so the line keeps saying whose
+-- figure that is, and that it ran out, with no countdown.
+function TEXT.quoteRanOut(quantity, total)
+    return BBB.FormatLabel("SHOP_QUOTE_RAN_OUT",
+        "%d units · the auction house quoted %s · that quote ran out",
+        quantity, moneyText(total) or "")
 end
 
 function TEXT.quoteEstimate(quantity, estimate)
@@ -829,7 +849,8 @@ local visitEpoch = 0
 -- model (a row keeps its uid, selection and run status whichever list shows it).
 -- `own` is the namespace the player-list half keeps its state and helpers in: the main
 -- chunk sits near the 200-local ceiling.
-local own = { filter = "all", viewCache = nil, generationSeen = nil }
+local own = { filter = "all", viewCache = nil, generationSeen = nil, pendingUids = {},
+    sweepWatch = {} }
 
 local function invalidateTasks()
     memo.tasks, memo.byUid, memo.itemIds, own.viewCache = nil, nil, nil, nil
@@ -1053,6 +1074,44 @@ local function dropSnapshot()
     ack, ackPrompt, quoteShown = nil, nil, nil
 end
 
+-- ── The market sweep's hold ──────────────────────────────────────────────────
+--
+-- On the legacy house the automatic sweep holds every search of the visit, and the search
+-- rule answers `throttled` for it as for a spent visit. The bar names the sweep and offers
+-- the player's pause (UI/Auctioning.lua `UI.SweepHold`); a refusal the sweep made, or a
+-- run it stopped, goes once nothing holds the searches.
+
+-- "pausable", "pausing" or "held" while the sweep holds the searches, else nil.
+function own.sweepHold()
+    if type(UI.SweepHold) ~= "table" then return nil end
+    return UI.SweepHold.which()
+end
+
+-- A search that could not run, as the pane keeps it: one the market sweep refused is
+-- marked so, and goes when the hold does.
+function own.refusal(uid, why)
+    local refusal = why or "client_error"
+    return { taskUid = uid, refusal = refusal,
+        sweep = (refusal == "throttled" and own.sweepHold() ~= nil) or nil }
+end
+
+-- The reading's refusal, unless it was the sweep's and the sweep no longer holds.
+function own.settleSweepRefusal()
+    if type(snapshot) == "table" and snapshot.sweep and own.sweepHold() == nil then
+        dropSnapshot()
+    end
+end
+
+-- Whether the hold stopped what the pane is waiting on: the search for line `uid` (any
+-- line for nil), or the run, still holding.
+function own.heldFor(uid)
+    local held = (type(snapshot) == "table" and snapshot.sweep == true
+        and (uid == nil or snapshot.taskUid == uid))
+        or (run ~= nil and run.running ~= true and run.stopped == "throttled"
+            and run.sweep == true)
+    return held and own.sweepHold() ~= nil
+end
+
 -- Declared here, defined with the views below: an edit of the selected line takes
 -- down a press standing over the old line, and a new selection one standing over
 -- any other task.
@@ -1074,9 +1133,31 @@ function BBB:ShoppingSelect(taskUid)
         -- What the player was typing for the line they are leaving is settled onto
         -- THAT line first — never carried onto the one they picked.
         own.settleDrafts()
+        -- A READING SURVIVES A DESELECT AND RESELECT of its own task (a click on the
+        -- selected row lets go of it): kept aside while nothing is selected, it is the
+        -- pane's again while it is younger than the press's freshness bound and the task
+        -- is at the revision it was read for. Another task picked, or an older reading,
+        -- searches again.
+        if type(snapshot) == "table" and snapshot.taskUid == selected
+            and type(snapshot.result) == "table" then
+            own.heldReading = snapshot
+        end
         selected = taskUid
         dropSnapshot()
+        local held = own.heldReading
+        if held ~= nil and taskUid ~= nil then
+            own.heldReading = nil
+        end
+        if held ~= nil and taskUid ~= nil and held.taskUid == taskUid then
+            local task, now = taskByUid(taskUid), frameNow()
+            local at = tonumber(held.at)
+            if task ~= nil and held.revision == task.revision and at ~= nil and now ~= nil
+                and (now - at) <= (UI.CONFIRM_FRESHNESS_MAX or 30) then
+                snapshot = held
+            end
+        end
         forgetTaskState(taskUid)
+        own.handOn = nil
         -- And its press: a review standing over the task left behind is one no paint of
         -- this task can clear, and would hold the primary slot greyed.
         abandonReviews(nil, taskUid)
@@ -1370,7 +1451,42 @@ function BBB:ShoppingRenameList(listId, name)
 end
 
 --- Delete a list and every line on it. The header asks twice before it calls this.
+-- A line whose purchase the lane is still observing, or holds unconfirmed at this
+-- market. Removing it, or its list, would leave that purchase held with no line to show
+-- it, and the item added back would arm a second purchase with no word between them.
+function own.lineHeld(uid)
+    if type(uid) ~= "string" then return false end
+    local state = ask("AHBuyState")
+    if type(state) == "table" and type(state.attempt) == "table"
+        and state.attempt.taskUid == uid then
+        return true
+    end
+    local pending = ask("AHBuyPending", { market = true })
+    for _, held in ipairs(type(pending) == "table" and pending or {}) do
+        if held.taskUid == uid then return true end
+    end
+    return false
+end
+
+function TEXT.lineHeld()
+    return label("SHOP_LINE_HELD", "A purchase on this line is not confirmed yet; check your"
+        .. " bags and mail first.")
+end
+
+function TEXT.listHeld()
+    return label("SHOP_LIST_HELD", "A purchase on this list is not confirmed yet; check your"
+        .. " bags and mail first.")
+end
+
 function BBB:ShoppingDeleteList(listId)
+    for _, row in ipairs(own.localRows()) do
+        if row.listId == listId and own.lineHeld(row.taskUid) then
+            own.confirmDelete = nil
+            local ok, code, sentence = own.answer(nil, "list_held", TEXT.listHeld())
+            BBB:ShoppingRefresh()
+            return ok, code, sentence
+        end
+    end
     local ok, code, sentence = own.answer(BBB:ShoppingLocalDeleteList(listId))
     if ok then
         own.confirmDelete = nil
@@ -1593,6 +1709,11 @@ function BBB:ShoppingResetBought(key)
 end
 
 function BBB:ShoppingRemoveLine(key)
+    if own.lineHeld(key) then
+        local ok, code, sentence = own.answer(nil, "line_held", TEXT.lineHeld())
+        BBB:ShoppingRefresh()
+        return ok, code, sentence
+    end
     -- Whatever was being typed for the line goes with it.
     if own.capDraftKey == key or own.qtyDraftKey == key then own.dropDrafts() end
     local ok, code, sentence = own.answer(BBB:ShoppingLocalRemoveLine(key))
@@ -2097,6 +2218,9 @@ end
 -- `runToken` is a list run's own, for the line it hands over as it ends: that search
 -- rides the run's band, so the whole run still asks the crawl to stand aside once.
 function BBB:ShoppingSearch(runToken)
+    -- The player's own search: what it arms is theirs to read, not a hand-on. The stale
+    -- press's refresh keeps the one its click left (own.refreshPress).
+    if own.refreshing ~= true then own.handOn = nil end
     local uid = selected
     local task = taskByUid(uid)
     if task == nil then return false, "plan_stale" end
@@ -2124,6 +2248,8 @@ function BBB:ShoppingSearch(runToken)
         qty = fields.qty,
         commodity = fields.commodity,
         searchTerm = fields.searchTerm,
+        -- Buy next arms over this answer, so a legacy walk ends on the winner's page.
+        endOnWinnersPage = true,
         band = type(runToken) == "string" and "P0b" or nil,
         runToken = type(runToken) == "string" and runToken or nil,
         onDone = function(ok, result, why)
@@ -2135,7 +2261,13 @@ function BBB:ShoppingSearch(runToken)
                 snapshot = { taskUid = uid, result = result, revision = task.revision,
                     at = frameNow(), funds = playerMoney() }
             else
-                snapshot = { taskUid = uid, refusal = why or "client_error" }
+                snapshot = own.refusal(uid, why)
+            end
+            -- The row keeps the word this search earned, as a run's reading does, once
+            -- the player looks at another line; not for a search that lost its slot or
+            -- waits on the pacer, which said nothing about the task.
+            if why ~= "throttled" and ask("AHSearchPreempted", why) ~= true then
+                own.recordStatus(uid, ok, result, why)
             end
             BBB:ShoppingRefresh()
         end,
@@ -2144,7 +2276,7 @@ function BBB:ShoppingSearch(runToken)
     local started, why = ask("AHSearch", request)
     if started ~= true then
         if searchingUid == uid then searchingUid = nil end
-        snapshot = { taskUid = uid, refusal = why or "client_error" }
+        snapshot = own.refusal(uid, why)
         BBB:ShoppingRefresh()
         return false, why
     end
@@ -2293,6 +2425,7 @@ local function stopRun(reason)
         dropSnapshot()
     end
     if run.stopped == "throttled" then
+        run.sweep = own.sweepHold() ~= nil
         local _, _, retryAfter = ask("AHReady", "buy")
         if ask("AHGateWaiting") ~= true then run.retryAfter = tonumber(retryAfter) end
     end
@@ -2349,7 +2482,9 @@ function BBB:ShoppingRunState()
         total = run.total,
         seconds = seconds,
         paceMillis = pace,
-        stopped = run.stopped,
+        -- A run the market sweep held ended like a Stop once nothing holds the searches.
+        stopped = (run.stopped == "throttled" and run.sweep and own.sweepHold() == nil)
+            and "stopped" or run.stopped,
         retryAfter = run.retryAfter,
         token = run.token,
     }
@@ -2453,7 +2588,7 @@ local function stepOnce()
                         revision = task.revision, at = frameNow(), funds = playerMoney() }
                     run.readSelected = uid
                 else
-                    snapshot = { taskUid = uid, refusal = why or "client_error" }
+                    snapshot = own.refusal(uid, why)
                 end
             end
             BBB:ShoppingRefresh()
@@ -2781,6 +2916,11 @@ function BBB:ShoppingAcknowledge()
         if type(UI.ClearUnknownLatch) == "function" then
             pcall(UI.ClearUnknownLatch, selected)
         end
+        -- The reading the attempt was made over goes with it: a purchase that went
+        -- through re-numbered a legacy page and took a modern auction, so the next
+        -- purchase is armed only over a new search (Search this item, state (b)).
+        if type(snapshot) == "table" and snapshot.taskUid == selected then dropSnapshot() end
+        own.forgetRunReading(selected)
         BBB:ShoppingRefresh()
     end
     return retired
@@ -2894,6 +3034,9 @@ local function statusToken(task)
     -- And one with no max price says so before any run, rather than "waiting" like a
     -- line Buy next could arm: nothing is bought for it until the player sets one.
     if isLocal(task) and task.capCopper == nil then return "needs_cap" end
+    -- A purchase the lane holds unconfirmed, on any row: leaving the line does not
+    -- settle it, and a row reading "Not searched" over it invites a second purchase.
+    if own.pendingUids[task.taskUid] then return "unconfirmed" end
     local state = task.taskUid == selected and BBB:ShoppingRenderState() or nil
     if state == "unconfirmed" then return "unconfirmed" end
     -- Buying switched off for this addon release: no row waits on anything it can do,
@@ -3023,6 +3166,16 @@ local function refillProvider()
         provider.rows = rows
     end
     for id in pairs(provider.itemSet) do provider.itemSet[id] = nil end
+    -- The tasks the lane holds an unconfirmed purchase for at this market, read once
+    -- per refill (statusToken looks each row up).
+    local pendingUids = own.pendingUids
+    for uid in pairs(pendingUids) do pendingUids[uid] = nil end
+    local pending = ask("AHBuyPending", { market = true })
+    if type(pending) == "table" then
+        for _, held in ipairs(pending) do
+            if type(held.taskUid) == "string" then pendingUids[held.taskUid] = true end
+        end
+    end
     for index, task in ipairs(rows) do
         -- Asked on every refill: the memo behind it answers a known id in one lookup,
         -- and an id the choke refused while the house was shut is asked again once
@@ -3212,6 +3365,9 @@ function BBB:ShoppingPurchaseSuperseded(taskUid)
     if stop ~= nil and stop.taskUid == taskUid then stop = nil end
     notice = { taskUid = taskUid, code = "superseded" }
     if type(snapshot) == "table" and snapshot.taskUid == taskUid then dropSnapshot() end
+    if type(own.heldReading) == "table" and own.heldReading.taskUid == taskUid then
+        own.heldReading = nil
+    end
     scheduleRefresh()
     return true
 end
@@ -3263,7 +3419,8 @@ local function observeLane()
         -- which is what paints it.
         if outcome.outcome == "confirmed" then
             notice = { taskUid = held.taskUid, kind = "confirmed",
-                count = tonumber(outcome.count), total = tonumber(outcome.totalCopper) }
+                count = tonumber(outcome.count), total = tonumber(outcome.totalCopper),
+                quoted = tonumber(outcome.quotedCopper) }
             dropBoughtRow(held.taskUid, held.row)
             own.forgetRunReading(held.taskUid)
             call(button, "Settle", "confirmed")
@@ -3320,20 +3477,85 @@ local function beginWatch(ctx, before)
     scheduleObserve(0)
 end
 
+-- ── A press handed on by a click on the bar ─────────────────────────────────
+--
+-- A click on Buy next can put the press back on the same spot a frame later over a
+-- listing nobody saw armed: a confirmed purchase drops its row and the next one arms, and
+-- Refresh re-arms over the reading it asked for. So the click leaves `own.handOn`, and
+-- the next arm over another row carries the instant it was first shown (`ctx.shownAt`),
+-- which UI.ConfirmButton holds for UI.CONFIRM_SETTLE_SECONDS; no timer acts in its place.
+-- The instant is kept while that arm stands. The row the click acted on is not a hand-on;
+-- the player's own pick or search, or the visit's end, ends it.
+function own.noteHandOn(uid, row)
+    own.handOn = { uid = uid, fromRow = row }
+end
+
+-- The instant the arm over `row` was first shown, where it was handed on by a click and
+-- must stand before it acts; nil for an arm that acts at once.
+function own.settleFor(uid, row)
+    local pending = own.handOn
+    if type(pending) ~= "table" or pending.uid ~= uid or row == nil then return nil end
+    -- The row the click acted on, armed again (a purchase that failed, a repaint before
+    -- the refresh answers), is one the player saw: it waits for the next row.
+    if pending.at == nil and row == pending.fromRow then return nil end
+    if pending.row ~= row then
+        local now = frameNow()
+        if pending.at ~= nil and now ~= nil
+            and (now - pending.at) >= (UI.CONFIRM_SETTLE_SECONDS or 0.4) then
+            own.handOn = nil
+            return nil
+        end
+        pending.row, pending.at = row, now
+    end
+    return pending.at
+end
+
+-- THE STALE PRESS'S REFRESH (UI.ConfirmButton's `onRefresh`): the task's own search, as
+-- Search this item runs it, on the frame after the click that met the old reading, so
+-- the press keeps its Refresh word through the click. Asked once however often the press
+-- is clicked; not where a search is already in flight or a newer reading has landed. One
+-- the house refuses says why on the bar (`snapshot.refusal`). The press it re-arms is
+-- handed on, so a double-click's second click cannot buy over the new reading unseen.
+function own.refreshPress(ctx)
+    local uid = type(ctx) == "table" and ctx.taskUid or nil
+    if uid == nil or uid ~= selected then return end
+    own.noteHandOn(uid, type(ctx.request) == "table" and ctx.request.row or nil)
+    if own.refreshQueued ~= nil then return end
+    own.refreshQueued = { uid = uid, asOf = tonumber(ctx.asOf) }
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or type(timer.After) ~= "function"
+        or not pcall(timer.After, 0, own.runRefresh) then
+        own.runRefresh()
+    end
+end
+
+function own.runRefresh()
+    local queued = own.refreshQueued
+    own.refreshQueued = nil
+    if type(queued) ~= "table" or queued.uid ~= selected or searchingUid == queued.uid then
+        return
+    end
+    if searched() and queued.asOf ~= nil and (tonumber(snapshot.at) or 0) > queued.asOf then
+        return
+    end
+    own.refreshing = true
+    pcall(BBB.ShoppingSearch, BBB)
+    own.refreshing = nil
+end
+
 -- What a CONFIRMED purchase does to the reading behind it. A modern auction keeps a
 -- stable id, so the band drops that row and the next press arms over the next listing.
 -- A legacy row is an index into a page the purchase re-numbered, and a commodity row the
 -- market our purchase just moved, so the reading is dropped and the pane asks for a new
 -- search. A NEW reading, never an edit: the adapter's last result keeps saying what it
--- read.
-dropBoughtRow = function(uid, row)
-    if type(snapshot) ~= "table" or snapshot.taskUid ~= uid then return end
+-- read. A reading held over a deselect is the same reading, so the rule reaches it too:
+-- a purchase that settled while its row was let go is never armed over again.
+function own.withoutBoughtRow(reading, row)
     local addressed = type(row) == "table" and row.commodity ~= true
         and row.auctionId ~= nil
-    local result = snapshot.result
+    local result = reading.result
     if not addressed or type(result) ~= "table" or type(result.rows) ~= "table" then
-        dropSnapshot()
-        return
+        return false
     end
     local kept, copy = {}, {}
     for _, entry in ipairs(result.rows) do
@@ -3341,7 +3563,18 @@ dropBoughtRow = function(uid, row)
     end
     for key, value in pairs(result) do copy[key] = value end
     copy.rows = kept
-    snapshot.result = copy
+    reading.result = copy
+    return true
+end
+
+dropBoughtRow = function(uid, row)
+    local held = own.heldReading
+    if type(held) == "table" and held.taskUid == uid
+        and not own.withoutBoughtRow(held, row) then
+        own.heldReading = nil
+    end
+    if type(snapshot) ~= "table" or snapshot.taskUid ~= uid then return end
+    if not own.withoutBoughtRow(snapshot, row) then dropSnapshot() end
 end
 
 -- ── One view ────────────────────────────────────────────────────────────────
@@ -3424,10 +3657,24 @@ mountBuyConfirm = function(view)
             and stop.taskUid == ctx.taskUid and not searched() then
             return false, stop.diff
         end
+        -- THE PRESS AFTER A LINE-CHANGED STOP ACTS ON THE LINE THAT STOP SHOWED: the
+        -- stop drew the saved figures, so this click is judged against them, and a line
+        -- that moved again since stops again on the new difference.
+        if type(stop) == "table" and type(stop.line) == "table" and type(request) == "table"
+            and stop.taskUid == request.taskUid then
+            request.taskRevision = stop.line.rev
+            request.lineQty, request.lineCap = stop.line.qty, stop.line.capCopper
+        end
         local prepared, reason, refusal = ask("AHBuyRevalidate", request)
         if prepared ~= nil then return true end
         local uid = ctx and ctx.taskUid
         stop = { taskUid = uid, reason = reason, detail = refusal }
+        if reason == "list_changed" and type(request) == "table" and request.lane == "local" then
+            local line = ask("ShoppingLocalLine", uid)
+            if type(line) == "table" then
+                stop.line = { rev = line.rev, qty = line.qty, capCopper = line.capCopper }
+            end
+        end
         -- Two of the lane's words are QUESTIONS rather than stops (checks 7 and 8a).
         -- The press stops to ask, the question goes on the bar, and the answer is its
         -- own press, never this one.
@@ -3469,6 +3716,7 @@ mountBuyConfirm = function(view)
         local ok, reason = commitBuy(ctx)
         if ok == true then
             ack, ackPrompt = nil, nil
+            own.noteHandOn(ctx.taskUid, type(ctx.request) == "table" and ctx.request.row or nil)
             beginWatch(ctx, before)
         end
         return ok, reason
@@ -3502,6 +3750,7 @@ mountBuyConfirm = function(view)
         guided = { instructionId = "GENERIC" },
         tryRefused = own.TRY_REFUSED,
         revalidate = revalidateBuy,
+        onRefresh = own.refreshPress,
         stages = { { perform = commitBuyOnce, deadlineFn = pressDeadline } },
     })
 
@@ -3520,6 +3769,7 @@ mountBuyConfirm = function(view)
         guided = { instructionId = "GENERIC" },
         tryRefused = own.TRY_REFUSED,
         revalidate = revalidateBuy,
+        onRefresh = own.refreshPress,
         stages = {
             {
                 perform = commitBuy,
@@ -3563,6 +3813,7 @@ mountBuyConfirm = function(view)
                     scheduleRefresh()
                     if ok == true then
                         ack, ackPrompt = nil, nil
+                        own.noteHandOn(request.taskUid, request.row)
                         beginWatch(ctx, before)
                         return true
                     end
@@ -4003,6 +4254,19 @@ function own.paintEditor(detail, task)
         end
     end
 
+    -- While the line's own purchase waits on the game, the presses that change or take
+    -- the line away wait with it: its outcome books onto this line.
+    local waiting = watch ~= nil and watch.taskUid == task.taskUid
+    for _, press in ipairs({ presses.resetBought, presses.remove }) do
+        if type(press) == "table" and type(press.SetReason) == "function" then
+            if waiting then
+                press:SetReason("SHOP_LINE_WAITING",
+                    "not while this line's purchase waits for the game.")
+            else
+                press:SetReason(nil)
+            end
+        end
+    end
     if (tonumber(task.progress and task.progress.qty) or 0) > 0 then
         call(presses.resetBought, "Refresh")
         call(presses.resetBought, "Show")
@@ -4184,19 +4448,22 @@ local function paintIdentity(detail, task, action, itemId)
         detail._alsoLive = true
     end
     setShown(detail.identity, true)
-    local wanted, done = requestedOf(task), doneOf(task)
-    setResolver(detail.quantity, function() return TEXT.quantity(done, wanted) end)
-    local remaining = BBB:ShoppingRemaining(task)
-    if remaining ~= nil then
-        setResolver(detail.remaining, function() return TEXT.remaining(remaining) end)
+    -- The figures go on `own.figures` and the hoisted resolvers read them: every mount
+    -- paints the one selected task, and a paint allocates no resolver.
+    local figures = own.figures
+    figures.wanted, figures.done = requestedOf(task), doneOf(task)
+    setResolver(detail.quantity, own.FIGURE_TEXT.quantity)
+    figures.remaining = BBB:ShoppingRemaining(task)
+    if figures.remaining ~= nil then
+        setResolver(detail.remaining, own.FIGURE_TEXT.remaining)
     end
     -- The player's own bags and bank, read at paint time: display, and NEVER an
     -- automatic reduction — the server owns `requestedQty`.
     -- None in the bags says nothing: "you already have 0" beside a bought count read
     -- as a second, contradicting progress figure.
-    local count = stockCount(task)
-    if count ~= nil and count > 0 then
-        setResolver(detail.stock, function() return TEXT.stock(count) end)
+    figures.stock = stockCount(task)
+    if figures.stock ~= nil and figures.stock > 0 then
+        setResolver(detail.stock, own.FIGURE_TEXT.stock)
     end
 end
 
@@ -4282,7 +4549,16 @@ function own.bandTitle()
     if first == nil or first.purchase then return nil end
     local at, now = snapshot and tonumber(snapshot.at), frameNow()
     if at == nil or now == nil then return nil end
-    local age = BBB.AgeAgoText(math.max(0, now - at))
+    local seconds = math.max(0, now - at)
+    -- Seconds under a minute: the press holds a reading for UI.CONFIRM_FRESHNESS_MAX,
+    -- and "just now" beside a press gone out of date says the opposite of the bar.
+    local age
+    if seconds >= 10 and seconds < 60 then
+        local span = BBB.DurationUnitText("second", math.floor(seconds))
+        age = span and BBB.FormatLabel("UI_AGE_AGO", "%s ago", span)
+    else
+        age = BBB.AgeAgoText(seconds)
+    end
     if type(age) ~= "string" then return nil end
     return BBB.FormatLabel("SHOP_BAND_TITLE",
         "Listings at or under your max price · read %s", age)
@@ -4318,6 +4594,40 @@ local function setTertiary(bar, first, second)
     bar:SetTertiary(#wanted > 0 and wanted or nil)
 end
 
+-- The pause over the sweep's hold, made the first time a bar shows the hold (the bar's
+-- other presses are ShoppingFrames.lua's, built with the pane). It takes Search this
+-- item's place, which the hold refuses, so a click acts only once the press has stood
+-- UI.CONFIRM_SETTLE_SECONDS: the second click of a double-click on Search pauses nothing.
+function own.pausePress(detail)
+    if detail.pause == nil and type(UI.SweepHold) == "table" then
+        local bar = detail.bar
+        local slots = type(bar) == "table" and type(bar.slots) == "table" and bar.slots or {}
+        detail.pause = UI.SweepHold.press(slots.secondary or bar, function()
+            local shown, now = detail.pauseShownAt, frameNow()
+            return shown == nil or now == nil
+                or (now - shown) >= (UI.CONFIRM_SETTLE_SECONDS or 0.4)
+        end, scheduleRefresh) or false
+    end
+    return detail.pause or nil
+end
+
+-- The bar over the sweep's hold, where the pane's next step is a search: the sweep's own
+-- title and line, never the game's wait, and the pause in the search's place. Answers
+-- whether the hold is what the bar says.
+function own.paintHold(detail, bar)
+    local hold = own.sweepHold()
+    if hold == nil then return false end
+    local pause = UI.SweepHold.offer(own.pausePress(detail))
+    if pause ~= nil and bar:Secondary() ~= pause then detail.pauseShownAt = frameNow() end
+    setSecondary(bar, pause)
+    setTertiary(bar)
+    if pause ~= nil then call(pause, "Refresh") end
+    bar:SetState("pending", { titleResolver = UI.SweepHold.title,
+        becauseResolver = UI.SweepHold.line })
+    UI.SweepHold.watch(own.sweepWatch, scheduleRefresh)
+    return true
+end
+
 -- THE COUNTDOWN KEEPS TIME. The quote line says how many seconds the server's figure
 -- has left, and a number drawn once is a number that is wrong a second later — so
 -- while a quote with a deadline stands, the line alone is redrawn once a second, and
@@ -4335,6 +4645,28 @@ end
 
 -- The standing quote, rendered between the two presses. Nothing here arms anything:
 -- click two is the player's, and this is what they read before making it.
+-- The identity line's and the quote line's words, each resolver hoisted once and
+-- reading the figures the last paint stored (`own.figures`).
+own.figures = {}
+own.FIGURE_TEXT = {
+    quantity = function() return TEXT.quantity(own.figures.done, own.figures.wanted) end,
+    remaining = function() return TEXT.remaining(own.figures.remaining) end,
+    stock = function() return TEXT.stock(own.figures.stock) end,
+    quoteServer = function()
+        local f = own.figures
+        return TEXT.quoteServer(f.quoteQuantity, f.quoteTotal, f.quoteSeconds)
+    end,
+    quoteEstimate = function()
+        return TEXT.quoteEstimate(own.figures.quoteQuantity, own.figures.quoteEstimate)
+    end,
+    quoteRanOut = function()
+        return TEXT.quoteRanOut(own.figures.quoteQuantity, own.figures.quoteTotal)
+    end,
+}
+-- What the quote line last put on screen, one table rewritten in place (`quoteShown`
+-- points at it while a server figure stands).
+own.shownQuote = {}
+
 local function paintQuote(detail, task)
     local quote = ask("AHBuyQuote")
     -- ONE TASK'S NUMBERS ON ONE TASK'S PANE, AND ONE REVISION OF IT: the client holds
@@ -4347,20 +4679,32 @@ local function paintQuote(detail, task)
     end
     local quantity = tonumber(quote.quantity) or 0
     local total = tonumber(quote.totalCopper)
+    local figures = own.figures
+    figures.quoteQuantity = quantity
+    -- A quote that ran out is no purchase click two could pay, so nothing of it reaches
+    -- click two; the bar still shows its total, and the line names whose figure that is
+    -- and that it ran out, never "0 s left" beside the press gone back to one.
+    if quote.reason == "quote_expired" then
+        quoteShown = nil
+        if total == nil or quote.totalSource ~= "quote" then return nil end
+        figures.quoteTotal = total
+        detail.quoteLine:SetResolver(own.FIGURE_TEXT.quoteRanOut)
+        setShown(detail.quoteLine, true)
+        return nil
+    end
     if total ~= nil and quote.totalSource == "quote" then
         local seconds = tonumber(quote.expiresIn)
         if seconds ~= nil then seconds = math.max(0, math.floor(seconds)) end
-        detail.quoteLine:SetResolver(function()
-            return TEXT.quoteServer(quantity, total, seconds)
-        end)
+        figures.quoteTotal, figures.quoteSeconds = total, seconds
+        detail.quoteLine:SetResolver(own.FIGURE_TEXT.quoteServer)
         -- ONLY WHAT IS ON SCREEN reaches click two, and only the SERVER's figure.
-        quoteShown = { taskUid = quote.taskUid, quantity = quantity, totalCopper = total }
+        local shown = own.shownQuote
+        shown.taskUid, shown.quantity, shown.totalCopper = quote.taskUid, quantity, total
+        quoteShown = shown
         if seconds ~= nil and seconds > 0 then armQuoteTick() end
     else
-        local estimate = tonumber(quote.estimateCopper) or tonumber(quote.agreedCopper)
-        detail.quoteLine:SetResolver(function()
-            return TEXT.quoteEstimate(quantity, estimate)
-        end)
+        figures.quoteEstimate = tonumber(quote.estimateCopper) or tonumber(quote.agreedCopper)
+        detail.quoteLine:SetResolver(own.FIGURE_TEXT.quoteEstimate)
         quoteShown = nil
     end
     setShown(detail.quoteLine, true)
@@ -4425,6 +4769,8 @@ local function armBuy(detail, task)
         -- The press this context arms, so the lane's verdict on the purchase it sends
         -- can be told to it.
         button = armed,
+        -- When an arm handed on by the last click was first shown (own.settleFor).
+        shownAt = own.settleFor(task.taskUid, row),
         -- The acknowledgements already pressed for THIS listing ride on the request:
         -- they are the only route into AHBuy.lua's checks 7 and 8a.
         request = withAcks(task, row, {
@@ -4500,7 +4846,11 @@ local function paintNoticeOn(view, task)
     if kind == "confirmed" then
         state, text = "done", ask("AHBuyOutcomeText", "confirmed")
         -- What the purchase bought and paid, off the lane's own outcome record.
-        if notice.count ~= nil and notice.total ~= nil then
+        if notice.count ~= nil and notice.total ~= nil and notice.quoted ~= nil then
+            -- The house charged other than it quoted: what left the purse, then the quote.
+            text = TEXT.boughtCharged(notice.count, own.itemName(itemIdFor(task.taskUid)),
+                notice.total, notice.quoted)
+        elseif notice.count ~= nil and notice.total ~= nil then
             text = TEXT.bought(notice.count, own.itemName(itemIdFor(task.taskUid)),
                 notice.total)
         end
@@ -4632,6 +4982,8 @@ local function paintView(view)
     clearDetail(detail)
     view.marketShown = false
     local bar = detail.bar
+    own.settleSweepRefusal()
+    own.sweepWatch.shown = nil
 
     local state = BBB:ShoppingRenderState()
     local task = taskByUid(selected)
@@ -4668,6 +5020,15 @@ local function paintView(view)
         end
         releaseBuy(detail.buy)
         releaseBuy(detail.buyCommodity)
+        -- A run the market sweep held, with no line picked: the bar stays up to say so
+        -- and offer the pause, with no purchase press on it.
+        if #provider.rows > 0 and own.heldFor(nil) and not busy(detail.buy)
+            and not busy(detail.buyCommodity) then
+            setPrimary(bar, nil)
+            setShown(bar, true)
+            own.paintHold(detail, bar)
+            return true
+        end
         -- Idle clears the bar's own title and sentence (UI.ActionBar's SetState).
         call(bar, "SetState", "idle")
         setShown(bar, false)
@@ -4939,13 +5300,21 @@ local function paintView(view)
     end
     if searchingUid == task.taskUid then
         bar:SetState("pending", { becauseResolver = TEXT.searching })
+    elseif block == nil and own.heldFor(task.taskUid) and own.paintHold(detail, bar) then
+        -- The market sweep holds this line's search: its line and the pause say it.
+        return true
     elseif type(snapshot) == "table" and snapshot.taskUid == task.taskUid
         and snapshot.refusal ~= nil then
         -- A search that could not run, in the first vocabulary with a sentence for it.
         local said = searchRefusalText(snapshot.refusal, snapshot.cause)
         -- A neutral house refuses the task outright, which is not a failed attempt:
-        -- titled for where the player is.
+        -- titled for where the player is. It refuses it for the whole visit, so Search
+        -- this item greys with the same words rather than offering the same refusal.
         local title = snapshot.cause == "neutral_house" and TEXT.notAtThisHouse or nil
+        if title ~= nil and type(detail.search) == "table" then
+            detail.search:SetReason("AH_TASK_NEUTRAL_HOUSE", "this auction house is a"
+                .. " neutral one; the task is for your faction's house")
+        end
         if said ~= nil then
             bar:SetState("disarmed", { titleResolver = title,
                 becauseResolver = function() return said end })
@@ -5098,6 +5467,41 @@ local OUTCOME_EVENTS = {
     COMMODITY_PURCHASE_SUCCEEDED = true, COMMODITY_PURCHASE_FAILED = true,
 }
 
+-- A PURCHASE THE PLAYER MADE IN THE HOUSE'S OWN WINDOW, of the item listing the guided
+-- row stands armed over: AUCTION_HOUSE_PURCHASE_COMPLETED naming that auction is the
+-- client's own confirmation, so the player's own line counts it and the row moves on to
+-- the next listing. That listing only (a commodity's completion names nothing), a line
+-- of the player's own only (a plan task's receipt is the lane's wire), never while the
+-- lane observes an attempt of its own, and the line only: the buyer invoice it sends is
+-- the ledger's, booked at the mailbox. Nothing is banked, exported or uploaded.
+function own.noteHandPurchase(first)
+    local auctionId = tonumber(first)
+    local task = taskByUid(selected)
+    if auctionId == nil or not isLocal(task) then return false end
+    local lane = ask("AHBuyState")
+    if type(lane) == "table" and lane.observing == true then return false end
+    local found = nil
+    eachButton(function(_, button)
+        if found ~= nil or call(button, "Mechanism") ~= "player-executes" then return end
+        local ctx = call(button, "Context")
+        if type(ctx) ~= "table" or ctx.taskUid ~= task.taskUid then return end
+        local row = type(ctx.request) == "table" and ctx.request.row or nil
+        if type(row) == "table" and row.commodity ~= true
+            and tonumber(row.auctionId) == auctionId then
+            found = row
+        end
+    end)
+    local count = found ~= nil and tonumber(found.count) or nil
+    if count == nil or count <= 0 then return false end
+    if ask("ShoppingLocalRecordBought", task.taskUid, count) ~= true then return false end
+    notice = { taskUid = task.taskUid, kind = "confirmed", count = count,
+        total = tonumber(found.buyoutCopper) }
+    dropBoughtRow(task.taskUid, found)
+    own.forgetRunReading(task.taskUid)
+    scheduleRefresh()
+    return true
+end
+
 -- Whether any mount is on screen. An event that would only repaint what nobody can
 -- see arms nothing: the mounts are dirty already, and each is painted when it shows.
 local function anyViewVisible()
@@ -5118,15 +5522,24 @@ local function ensureListener()
     end
     frame:SetScript("OnEvent", function(_frame, event, first)
         if event == "GET_ITEM_INFO_RECEIVED" then
+            -- Heard only while a mount is on screen (own.syncItemInfo): the first one
+            -- after the last mount went lets go of the event, and the mounts repaint
+            -- when they show, with every name the client has learnt since.
+            if not anyViewVisible() then
+                own.syncItemInfo(false)
+                return
+            end
             -- Only an item a row shows repaints, and a burst costs one repaint (rule 8).
             local id = tonumber(first)
-            if (id == nil or provider.itemSet[id]) and anyViewVisible() then
-                scheduleRefresh()
-            end
+            if id == nil or provider.itemSet[id] then scheduleRefresh() end
             return
         end
         if OUTCOME_EVENTS[event] then
-            if watch ~= nil then scheduleObserve(0) end
+            if watch ~= nil then
+                scheduleObserve(0)
+            elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
+                own.noteHandPurchase(first)
+            end
             return
         end
         if event == "AUCTION_HOUSE_SHOW" then
@@ -5156,6 +5569,7 @@ local function ensureListener()
             abandonReviews(nil)
             notice = nil
             searchingUid = nil
+            own.handOn, own.heldReading = nil, nil
             -- THE RUN'S REAL END-OF-VISIT EDGE: this registration is OURS (rule 4),
             -- and it is what ends the run on every flavor.
             if run ~= nil and run.running == true then
@@ -5168,12 +5582,26 @@ local function ensureListener()
         pcall(BBB.ShoppingRefresh, BBB)
     end)
     for _, event in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED",
-        "GET_ITEM_INFO_RECEIVED", "ITEM_PURCHASED", "AUCTION_HOUSE_PURCHASE_COMPLETED",
+        "ITEM_PURCHASED", "AUCTION_HOUSE_PURCHASE_COMPLETED",
         "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED" }) do
         pcall(frame.RegisterEvent, frame, event)
     end
     listener = frame
     return frame
+end
+
+-- GET_ITEM_INFO_RECEIVED, the client's busiest item event, is heard only while a mount
+-- is on screen: registered by the refresh that paints one, let go on the first event
+-- after the last one went (the mounts are marked dirty, so each repaints on its show).
+function own.syncItemInfo(wanted)
+    local frame = listener
+    if frame == nil or own.itemInfoHeard == wanted then return end
+    local method = wanted and frame.RegisterEvent or frame.UnregisterEvent
+    if type(method) ~= "function" then return end
+    if pcall(method, frame, "GET_ITEM_INFO_RECEIVED") then own.itemInfoHeard = wanted end
+    if not wanted then
+        for _, view in ipairs(views) do view.dirty = true end
+    end
 end
 
 ensureListener()

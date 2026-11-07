@@ -558,6 +558,14 @@ local function allowKeyOf(typed)
     return allowKey(name, realm), trimmed
 end
 
+-- A name came onto or off the list with no client event to say so: the Mail section's
+-- rows read it, so the refusal the player just answered goes at once.
+local function allowChanged(self)
+    if callable(self.LogisticsSectionChanged) then
+        pcall(self.LogisticsSectionChanged, self, "mail")
+    end
+end
+
 --- Every allowed recipient on this realm-faction, as the names the player typed,
 --- sorted. A FRESH array: a caller cannot empty the store by holding its list.
 function BBB:MailRecipientAllowlist()
@@ -596,6 +604,7 @@ function BBB:AllowMailRecipient(name)
     local cap = math.max(1, math.floor(tonumber(BBB.MAIL_ALLOWED_RECIPIENTS_MAX) or 24))
     if nameCount(rows) >= cap then return false, "full" end
     rows[folded] = typed
+    allowChanged(self)
     return true
 end
 
@@ -618,6 +627,7 @@ function BBB:ForgetMailRecipient(name)
     -- it would hold a slot of the market bound for no name at all, and emptying one's
     -- names is how a player makes room for another market.
     if nameCount(rows) == 0 then store[scope] = nil end
+    allowChanged(self)
     return true
 end
 
@@ -1233,14 +1243,25 @@ local listenerState = nil  -- { [event] = "armed" | "unknown" }
 local sendCalls = 0
 local lastRefusal = nil
 local machineState = "idle"
+-- The guided row's watch: a task-list mail the player sends by hand with Blizzard's own
+-- Send, read by the same press and frame evidence as a hand-off, with no call of ours
+-- behind it. An attempt, while one stands, is what every send event is about.
+local watch = nil
 
 local settleAttempt
+
+-- The send row the mail events are read against: the attempt, else the guided watch.
+local function liveRow()
+    if attempt ~= nil and not attempt.done then return attempt end
+    if watch ~= nil and not watch.done then return watch end
+    return nil
+end
 
 -- Whether the outstanding send's own mail is with the server: the adapter's call made, or
 -- the player's press on a hand-off seen, and no secure-transfer dialog holding it.
 local function sendOut()
-    local row = attempt
-    return row ~= nil and not row.done and not row.secureConfirm
+    local row = liveRow()
+    return row ~= nil and not row.secureConfirm
         and (row.mode ~= "guided_manual" or row.sendSeen == true)
 end
 
@@ -1281,6 +1302,12 @@ local function disarmObserver()
         pcall(observeFrame.UnregisterEvent, observeFrame, SEND_INFO_EVENT)
     end
     observeArmed = false
+end
+
+-- The guided watch goes; the send events go with it unless an attempt still reads them.
+local function dropWatch()
+    watch = nil
+    if attempt == nil or attempt.done then disarmObserver() end
 end
 
 local function observeSeconds()
@@ -1387,7 +1414,8 @@ local function awaitPress(row)
     row.frameChanged = frameVerdict(row) ~= nil
     row.frameChangedBefore = row.frameChanged
     row.frameReadAt = nil
-    armDeadline(row, guidedSeconds())
+    -- A guided row's watch has no window to time out: it stands while its row does.
+    if not row.watch then armDeadline(row, guidedSeconds()) end
 end
 
 -- Blizzard's own money box (`SendMailMoney`), which its Send applies as a COD or as
@@ -1426,8 +1454,8 @@ local function recipientField()
 end
 
 local function notePress()
-    local row = attempt
-    if not row or row.done or row.mode ~= "guided_manual" or row.sendSeen then return end
+    local row = liveRow()
+    if not row or row.mode ~= "guided_manual" or row.sendSeen then return end
     local typed = recipientField()
     -- An empty To: field sends nothing — the client refuses it at the mailbox — so
     -- it is no send in flight, and the hand-off keeps waiting for the real press.
@@ -1461,7 +1489,7 @@ local function notePress()
         row.sendForeign = true
     end
     -- The press opens the ordinary window: the server answers a send in moments.
-    armDeadline(row, observeSeconds())
+    if not row.watch then armDeadline(row, observeSeconds()) end
 end
 
 local function installPressHook()
@@ -1481,6 +1509,9 @@ end
 local function guidedSendEvidence(row)
     -- A press this client lets us see must have happened inside the window.
     if pressHookedOn ~= nil and not row.sendSeen then return nil end
+    -- A guided row's set was staged by the player, not by this file: with no press to
+    -- read, the frame's last reading before the send must have been exactly that set.
+    if row.watch and not row.sendSeen and row.frameChanged ~= false then return nil end
     -- And the staged set must have LEFT the frame. Read by item id alone, so a slot
     -- whose link cannot be read never makes a set still in the frame look gone.
     local get = _G.GetSendMailItem
@@ -1549,8 +1580,8 @@ local function armObserver(self)
         -- `at`: the frame a deferred failure was heard in, replayed one frame later.
         local heard
         heard = function(event, at)
-            local row = attempt
-            if not row or row.done then return end
+            local row = liveRow()
+            if not row then return end
             -- MAIL_SUCCESS and MAIL_FAILED are generic mail-command results; with
             -- this file's own collection take with the server they are that take's.
             -- MAIL_SEND_SUCCESS is the send's own and never ambiguous.
@@ -1581,7 +1612,7 @@ local function armObserver(self)
                 local now = frameClock ~= nil and frameClock() or nil
                 if now ~= nil and type(timer) == "table" and callable(timer.After)
                     and pcall(timer.After, 0, function()
-                        if attempt == row and not row.done then pcall(heard, event, now) end
+                        if liveRow() == row then pcall(heard, event, now) end
                     end) then
                     return
                 end
@@ -1595,6 +1626,21 @@ local function armObserver(self)
             if event == SEND_INFO_EVENT then
                 -- The outgoing mail changed: a reading, never an answer.
                 noteFrameChange(row)
+                return
+            end
+            if row.watch then
+                -- A guided row's watch ends with the visit, and records nothing until
+                -- its own mail is seen to leave: anything else waits for the next press.
+                if event == "MAIL_CLOSED" or event == "PLAYER_ENTERING_WORLD" then
+                    dropWatch()
+                elseif guidedAnswer(row, event) then
+                    if row.observed == "confirmed" then
+                        row.done = true
+                    else
+                        row.observed, row.observedBy = nil, nil
+                        awaitPress(row)
+                    end
+                end
                 return
             end
             if event == "MAIL_CLOSED" or event == "PLAYER_ENTERING_WORLD" then
@@ -2029,6 +2075,9 @@ local function commit(prepared)
         deviceRef = prepared.deviceRef,
     })
 
+    -- This file's own send is what the mail events are about from here: a guided row's
+    -- watch stands down, and the row's next paint arms a fresh one if it is still guided.
+    watch = nil
     attempt = row
     armObserver(BBB)
     machineState = "in_flight"
@@ -2121,6 +2170,7 @@ end
 --- only: a caller holds a snapshot, never the lane.
 function BBB:MailSendState()
     ensureRegistered(self)
+    local live = liveRow()
     local outstanding = nil
     if attempt and not attempt.done then
         outstanding = {
@@ -2141,10 +2191,10 @@ function BBB:MailSendState()
         mode = self:MailSendMode(),
         sendCalls = sendCalls,
         inFlight = attempt ~= nil and not attempt.done,
-        -- True while the client holds this send behind its own secure-transfer
-        -- dialog, which the surface sends the player to answer.
-        secureConfirm = attempt ~= nil and not attempt.done
-            and attempt.secureConfirm == true or false,
+        -- True while the client holds this send, or the player's own from a guided
+        -- row, behind its secure-transfer dialog, which the surface sends the player to
+        -- answer.
+        secureConfirm = live ~= nil and live.secureConfirm == true or false,
         attempt = outstanding,
         listeners = listeners,
         outcome = lastOutcome and lastOutcome.outcome or nil,
@@ -2154,6 +2204,107 @@ function BBB:MailSendState()
         attachmentCap = attachmentCap(),
         observeSeconds = math.max(0, tonumber(BBB.MAIL_SEND_OBSERVE_SECONDS) or 10),
     }
+end
+
+-- ── The guided row: a task-list mail the player sends by hand ───────────────
+--
+-- The shipped default hands the send to the player ("attach this stack and send it
+-- yourself"). The watch reads that send by the hand-off's own evidence: the press on
+-- Blizzard's Send naming the task's recipient with no charge or gold on the mail, the
+-- frame holding exactly the task's set before it, and that set leaving the frame on
+-- MAIL_SEND_SUCCESS. Nothing is staged, cleared or called; a send that is not the task's
+-- mail leaves the watch waiting.
+
+--- Arm the guided watch on `prepared` (a `MailSendPrepare` record), renewed on every
+--- paint with the standing record as `standing`. None stands while this file's own send
+--- is outstanding or away from a mailbox, and no other replaces a watch whose send the
+--- player pressed until the mailbox answers it. Answers whether one stands.
+function BBB:MailSendGuidedArm(prepared, standing)
+    if type(prepared) ~= "table" or type(prepared.items) ~= "table" then return false end
+    if attempt ~= nil and not attempt.done then return false end
+    if not mailFrameOpen() then
+        if watch ~= nil then dropWatch() end
+        prepared.handoff = nil
+        return false
+    end
+    local held = type(standing) == "table" and standing.handoff or nil
+    if type(held) == "table" and held.taskUid == prepared.taskUid
+        and held.recipient == prepared.recipient and not held.settled then
+        prepared.handoff = held
+    end
+    local row = prepared.handoff
+    if watch ~= nil and watch ~= row and watch.sendSeen and not watch.done then return false end
+    if type(row) ~= "table" or row.settled then
+        local qty, itemIds = 0, {}
+        for _, item in ipairs(prepared.items) do
+            qty = qty + (tonumber(item.qty) or 0)
+            itemIds[item.itemId] = true
+        end
+        row = {
+            watch = true,
+            mode = "guided_manual",
+            taskUid = prepared.taskUid,
+            taskRevision = prepared.taskRevision,
+            planSequence = prepared.planSequence,
+            deviceRef = prepared.deviceRef,
+            items = prepared.items,
+            itemIds = itemIds,
+            qty = qty,
+            recipient = prepared.recipient,
+            attachmentCap = prepared.attachmentCap,
+            sendSeen = false,
+            done = false,
+        }
+        -- The frame as it reads now is the first reading: the set staged already, or
+        -- not yet.
+        row.frameChanged = frameVerdict(row) ~= nil
+        row.frameChangedBefore = row.frameChanged
+        prepared.handoff = row
+    end
+    watch = row
+    installPressHook()
+    armObserver(self)
+    return true
+end
+
+--- What the player's own send did for the guided record `prepared`: `confirmed` once its
+--- mail was seen to leave, else `unknown` with `{ pending = true }` while the player's
+--- press is with the mailbox, `{ discard = true }` once the watch ended unconfirmed (the
+--- visit closed, or another watch or this file's own send took its place), else `{}`.
+function BBB:MailSendGuidedObserve(prepared)
+    local row = type(prepared) == "table" and prepared.handoff or nil
+    if type(row) ~= "table" then return "unknown", {} end
+    if row.observed == "confirmed" then return "confirmed", {} end
+    if watch ~= row then return "unknown", { discard = true } end
+    if row.sendSeen then return "unknown", { pending = true } end
+    return "unknown", {}
+end
+
+--- Record the guided send `prepared` observed: the result, the task's completion and
+--- the ledger row, once, and never `action_attempted` (no call of ours was made).
+--- Answers the outcome word.
+function BBB:MailSendGuidedSettle(prepared)
+    local row = type(prepared) == "table" and prepared.handoff or nil
+    if type(row) ~= "table" then return "unknown" end
+    if row.settled then return row.settled end
+    if row.observed ~= "confirmed" then return "unknown" end
+    row.settled = "confirmed"
+    receipt(self, "action_result_observed", {
+        planSequence = row.planSequence,
+        taskUid = row.taskUid,
+        taskRevision = row.taskRevision,
+        deviceRef = row.deviceRef,
+        payload = { result = "confirmed", progress = { qty = row.qty } },
+    })
+    receipt(self, "task_completed", {
+        planSequence = row.planSequence,
+        taskUid = row.taskUid,
+        taskRevision = row.taskRevision,
+        deviceRef = row.deviceRef,
+    })
+    row.ledgered = ledgerRow(self, { basis = "client_event", items = row.items })
+    if watch == row then dropWatch() end
+    return "confirmed"
 end
 
 -- ── The adapter ─────────────────────────────────────────────────────────────
@@ -2546,11 +2697,11 @@ end
 -- so this is every stable cell it does publish; `daysLeft` is deliberately absent
 -- because it drifts continuously and an identity that drifts is not one.
 local function identityOf(header)
-    return table.concat({
-        header.sender, header.subject,
-        tostring(header.moneyCopper), tostring(header.codCopper),
-        tostring(header.attachments),
-    }, ID_SEPARATOR)
+    -- One concatenation, no list to join: this runs per mail on every inbox update of a
+    -- walk.
+    return header.sender .. ID_SEPARATOR .. header.subject .. ID_SEPARATOR
+        .. header.moneyCopper .. ID_SEPARATOR .. header.codCopper .. ID_SEPARATOR
+        .. header.attachments
 end
 
 -- The pair a mail keeps across every change its own cells can undergo. Money, COD
@@ -3029,29 +3180,30 @@ local function startListening()
         local ok, frame = pcall(_G.CreateFrame, "Frame")
         if not ok or type(frame) ~= "table" then return end
         if not callable(frame.RegisterEvent) or not callable(frame.SetScript) then return end
-        frame:SetScript("OnEvent", function(_frame, event)
-            pcall(function()
-                if event == COLLECT_STEP_EVENT then
-                    observe(false)
-                elseif event == COLLECT_FAILED_EVENT then
-                    -- The command in flight did not happen. Anything else, a send's
-                    -- own failure among it, is not this lane's to settle.
-                    if collectClaimsResult(event) then observe(true) end
-                elseif event == COLLECT_ASK_EVENT then
-                    -- The game is asking the player about this press's take, from
-                    -- inside its own call or after it: not an answer, so it holds.
-                    local pending = collectAsking or collectPending
-                    if pending ~= nil then holdTake(pending) end
-                elseif event == SECURE_CANCEL_EVENT then
-                    -- Any secure-transfer dialog closes on it: only a held take claims it.
-                    if collectTakeHeld() then observe("declined") end
-                else
-                    -- The visit ended. Every arm is a claim about a list that has
-                    -- stopped answering, so the walk ends with it.
-                    endWalk()
-                end
-            end)
-        end)
+        -- Named once rather than a closure per event: a walk hears an inbox update for
+        -- every take.
+        local function heardCollect(event)
+            if event == COLLECT_STEP_EVENT then
+                observe(false)
+            elseif event == COLLECT_FAILED_EVENT then
+                -- The command in flight did not happen. Anything else, a send's
+                -- own failure among it, is not this lane's to settle.
+                if collectClaimsResult(event) then observe(true) end
+            elseif event == COLLECT_ASK_EVENT then
+                -- The game is asking the player about this press's take, from
+                -- inside its own call or after it: not an answer, so it holds.
+                local pending = collectAsking or collectPending
+                if pending ~= nil then holdTake(pending) end
+            elseif event == SECURE_CANCEL_EVENT then
+                -- Any secure-transfer dialog closes on it: only a held take claims it.
+                if collectTakeHeld() then observe("declined") end
+            else
+                -- The visit ended. Every arm is a claim about a list that has
+                -- stopped answering, so the walk ends with it.
+                endWalk()
+            end
+        end
+        frame:SetScript("OnEvent", function(_frame, event) pcall(heardCollect, event) end)
         collectFrame = frame
     end
     if not callable(collectFrame.RegisterEvent) then return end
@@ -3647,6 +3799,7 @@ function BBB:MailCollectState()
         local ok, held = pcall(self.WorkflowReceiptCapacityPeek, self)
         if ok and type(held) == "table" then capacity = held.full == true end
     end
+    local free = freeBagSlots()
     return {
         registered = callable(self.ActionAdapter)
             and self:ActionAdapter("mail") ~= nil or false,
@@ -3668,6 +3821,9 @@ function BBB:MailCollectState()
         lastRefusal = collectRefusal and collectRefusal.reason or nil,
         -- A switch stands the lane down: every arm and take refuses `adapter_disabled`.
         switchedOff = collectDisabled(),
+        -- No empty bag slot by the client's own count, the take's `inventory_full`: a
+        -- surface offers the gold-only mails first. False where the client will not say.
+        bagsFull = free ~= nil and free <= 0,
         maxRows = math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ROWS) or 100),
         maxAttachments = math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ATTACHMENTS) or 16),
     }

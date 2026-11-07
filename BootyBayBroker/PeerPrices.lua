@@ -151,8 +151,13 @@ local function capable(self)
     return version ~= nil and version ~= "retail"
 end
 
+-- Named readers for the contained indexes below: every price read reaches them through
+-- OpenPeerPrices, so they build no closure per call.
+local function readGlobal(self) return self.db.global end
+local function readField(t, k) return t[k] end
+
 local function globalSection(self)
-    local ok, global = pcall(function() return self.db.global end)
+    local ok, global = pcall(readGlobal, self)
     if ok and type(global) == "table" then return global end
     return nil
 end
@@ -161,7 +166,7 @@ end
 local function toggledOn(self)
     local global = globalSection(self)
     if not global then return false end
-    local ok, value = pcall(function() return global[TOGGLE] end)
+    local ok, value = pcall(readField, global, TOGGLE)
     return ok and value ~= false
 end
 
@@ -237,9 +242,11 @@ local function inGuild(sender)
     return false
 end
 
+local GROUP_APIS = { "UnitInParty", "UnitInRaid" }
+
 local function inGroup(sender)
     local short = shortName(sender)
-    for _, api in ipairs({ "UnitInParty", "UnitInRaid" }) do
+    for _, api in ipairs(GROUP_APIS) do
         local fn = rawget(_G, api)
         if type(fn) == "function" then
             local ok, member = pcall(fn, short)
@@ -342,7 +349,7 @@ end
 local function storeTable(self, create)
     local global = globalSection(self)
     if not global then return nil end
-    local ok, store = pcall(function() return global[STORE] end)
+    local ok, store = pcall(readField, global, STORE)
     if not ok then return nil end
     if type(store) ~= "table" then
         if not create or store ~= nil then return nil end
@@ -476,6 +483,23 @@ function BBB:OpenPeerPrices()
     local window = peerWindow()
     if window <= 0 or now - at >= window then return nil end
     return held.map, at, at + window, held.from
+end
+
+--- Whose guild or group scan prices this market now, for /bbb status: the sender's name
+--- as OpenPeerPrices holds it (SafeEcho'd) and the window's remainder in the client's
+--- unit letters ("2 h 47 m", rounded up, at least a minute), or the name alone when the
+--- clock cannot say; nil when no peer scan prices anything here. Never a figure.
+function BBB:PeerSourceStatus()
+    local map, _, endsAt, from = self:OpenPeerPrices()
+    if type(map) ~= "table" or type(from) ~= "string" or from == "" then return nil end
+    local now = serverNow(self)
+    local unit = BBB.DurationUnitText
+    if not now or not validStamp(endsAt) or type(unit) ~= "function" then return from end
+    local minutes = math.max(1, math.ceil((endsAt - now) / 60))
+    local hours, rest = math.floor(minutes / 60), minutes % 60
+    if hours == 0 then return from, unit("minute", rest) end
+    if rest == 0 then return from, unit("hour", hours) end
+    return from, unit("hour", hours) .. " " .. unit("minute", rest)
 end
 
 -- The newest stamp this client holds for `key` from any source: its own sweep, the
@@ -827,9 +851,14 @@ local function finish(self, job)
     if not count then return abandon(self, job, "refused") end
     lane.receiving = nil
     lane.acceptedFrom[job.sender] = now
-    say(self, BBB.FormatLabel("PEER_RECEIVED",
-        "Prices for this auction house arrived from %s's scan (%s items).",
-        job.from, BBB.GroupDigits(("%d"):format(count))))
+    if count == 1 then
+        say(self, BBB.FormatLabel("PEER_RECEIVED_ONE",
+            "Prices for this auction house arrived from %s's scan (1 item).", job.from))
+    else
+        say(self, BBB.FormatLabel("PEER_RECEIVED",
+            "Prices for this auction house arrived from %s's scan (%s items).",
+            job.from, BBB.GroupDigits(("%d"):format(count))))
+    end
     notifySurfaces(self)
 end
 
@@ -929,9 +958,13 @@ end
 function BBB:OnPeerAddonMessage(_, prefix, text, channel, sender)
     if prefix ~= PREFIX or type(text) ~= "string" or #text > PEER_MAX_MESSAGE_BYTES then return end
     if not laneOpen(self) or text:sub(2, 2) ~= "|" then return end
-    if not trusted(self, sender) then return end
-    staleTransfer(self)
     local kind = text:sub(1, 1)
+    -- A part or a busy answer from the sender the take already trusted reads no roster:
+    -- a transfer runs to PEER_MAX_PARTS parts, each a guild-roster walk otherwise.
+    local job = lane.receiving
+    local taken = (kind == "D" or kind == "B") and job ~= nil and job.sender == sender
+    if not taken and not trusted(self, sender) then return end
+    staleTransfer(self)
     if kind == "W" then
         onWant(self, text, channel, sender)
     elseif kind == "O" then
@@ -981,7 +1014,17 @@ function BBB:InitPeerLane()
     return true
 end
 
-local function unavailableText()
+-- Why `/bbb peers` cannot run here: the in-game price switch, a market with no price pool
+-- (plain Classic Era) on a client that could take part, or a client that cannot.
+local function unavailableText(self)
+    if not self.IN_GAME_PRICE_DELIVERY_ENABLED then
+        return BBB.LocaleLabel("PEER_UNAVAILABLE_OFF",
+            "No in-game prices are drawn, so auction scans are not shared.")
+    end
+    if lane.live and capable(self) and not poolOpen(self) then
+        return BBB.LocaleLabel("PEER_UNAVAILABLE_NO_POOL",
+            "Sharing auction scans is not available for this game version or region.")
+    end
     return BBB.LocaleLabel("PEER_UNAVAILABLE_HERE",
         "Sharing auction scans is not available in this version of WoW.")
 end
@@ -992,7 +1035,7 @@ end
 
 function BBB:PeerSlashCommand(word)
     if not self:PeerLaneAvailable() or not self.IN_GAME_PRICE_DELIVERY_ENABLED then
-        say(self, unavailableText())
+        say(self, unavailableText(self))
         return true
     end
     if word == "on" or word == "off" then
@@ -1018,7 +1061,7 @@ function BBB:PeerSlashCommand(word)
         elseif outcome == "nobody" then
             say(self, BBB.LocaleLabel("PEER_ASK_NOBODY", "Join a guild or a group to ask for a scan."))
         else
-            say(self, unavailableText())
+            say(self, unavailableText(self))
         end
         return true
     end

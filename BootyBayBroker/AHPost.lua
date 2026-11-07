@@ -656,7 +656,11 @@ end
 
 -- The funds refusal's figures: the deposit and the purse it was read against, and the
 -- sentence that names both in coins (the generic one where either will not format).
+-- The deposit is said as the game's own sell frame shows it, rounded up to whole silver
+-- on a house that takes no copper; the check itself reads the client's own figure.
 local function fundsRefusal(deposit, have)
+    local grain = BBB:AHPostPriceGrain()
+    if grain > 1 then deposit = math.ceil(deposit / grain) * grain end
     local extra = { needed = deposit, have = have }
     local okNeed, need = pcall(BBB.FormatMoneyIcons, BBB, deposit)
     local okHave, held = pcall(BBB.FormatMoneyIcons, BBB, have)
@@ -1523,7 +1527,7 @@ local DEFER_TEXT = {
     end,
     scan_running = function()
         return label("AH_POST_DEFER_SCAN_RUNNING",
-            "a market scan is running; it finishes first")
+            "a market scan is running; your searches wait for it")
     end,
     budget_spent = function()
         return label("AH_POST_DEFER_BUDGET_SPENT",
@@ -1579,7 +1583,7 @@ function BBB:AHPostDiffText(diff)
         if diff.commodity ~= true and tonumber(diff.have) ~= nil then
             return BBB.FormatLabel("AUC_DIFF_SHORT_BAGS",
                 "your bags hold %d of the %d left to post; this press lists %d",
-                tonumber(diff.have), diff.was or 0, diff.now or 0)
+                tonumber(diff.have), tonumber(diff.left) or diff.was or 0, diff.now or 0)
         end
         return BBB.FormatLabel("AH_POST_DIFF_SHORTFALL",
             "post %d instead of %d", diff.now or 0, diff.was or 0)
@@ -1623,6 +1627,13 @@ local ROW_TEXT = {
     throttled = function()
         return label("AH_POST_ROW_THROTTLED",
             "the auction house is busy; try again in a moment")
+    end,
+    -- A press refused at the client's message gate (BBB:AHPostGateOpen): nothing sent,
+    -- and the row never takes this as its state, so the sentence is the bar's.
+    client_busy = function()
+        return label("AH_POST_ROW_CLIENT_BUSY",
+            "Nothing posted: the auction house is answering another request. The press"
+            .. " comes back in a moment.")
     end,
     cap_exceeded = function()
         return label("AH_POST_ROW_TASK_LIMIT",
@@ -1744,6 +1755,10 @@ local unshownPosts = {}
 -- (settleAttempt). The saved store holds it (tallyRows); this table stands in only
 -- where that store cannot be read, and a reload forgets it.
 local listedTally = {}
+-- The market the rows of one queue read keep their remembered terms under
+-- (BBB:AHPostQueue), worked out once for the read rather than once per row; false
+-- where there is none, nil outside a read.
+local termsKeyHeld = nil
 
 -- ── The arming window, DERIVED ──────────────────────────────────────────────
 
@@ -1790,6 +1805,17 @@ function BBB:AHPostMarketKey()
     if type(realm) ~= "string" or realm == "" then return nil end
     if type(faction) ~= "string" or faction == "" then return nil end
     return realm .. "-" .. faction
+end
+
+--- The market the player's remembered terms are kept per: a WoW Forever goblin house
+--- the scan lanes key as its own market (`BBB:NeutralHouseKeyed`) is `<Realm>-Neutral`,
+--- so its prices never shape the faction house's rows; anywhere else the market key.
+function BBB:AHPostTermsMarketKey()
+    local market = self:AHPostMarketKey()
+    if market == nil or not callable(self.NeutralHouseKeyed) then return market end
+    local ok, keyed = pcall(self.NeutralHouseKeyed, self)
+    if not ok or keyed ~= true then return market end
+    return self:GetRealmName() .. "-Neutral"
 end
 
 -- Does a task's `realm_faction` scope name the market this character stands in? Three
@@ -1984,7 +2010,8 @@ end
 -- ── Receipts ────────────────────────────────────────────────────────────────
 
 -- One receipt about a plan task, stamped with the plan's own revision; a row the bags
--- made writes none, and no `family` is passed (ActionKit.taskReceipt).
+-- made writes none, and no `family` is passed (ActionKit.taskReceipt). An attempt's
+-- outcome passes the stamps its press was made under as the trailing argument.
 local receipt = ActionKit.taskReceipt
 
 -- ── The rows ────────────────────────────────────────────────────────────────
@@ -2193,10 +2220,11 @@ local function rowModel(row)
         }
     end
     -- A bag row skipped under the player's lowest price: the reading's lowest and
-    -- that floor, for the sentence that says so.
+    -- that floor, for the sentence that says so, and the max price only where a
+    -- whole-silver floor stands over it.
     if type(row.skipFigures) == "table" then
         model.skip = { lowestCopper = row.skipFigures.lowestCopper,
-            minCopper = row.skipFigures.minCopper }
+            minCopper = row.skipFigures.minCopper, maxCopper = row.skipFigures.maxCopper }
     end
     -- The held post is the in-flight action itself.
     model.pending = heldFigures(row)
@@ -2206,12 +2234,20 @@ end
 --- The queue — the plan's rows in the plan's own order, then the rows the bags made,
 --- most valuable first — as fresh per-call row models.
 function BBB:AHPostQueue()
-    ensureSynced(self)
-    local out = {}
-    for index, row in ipairs(queue) do
-        settleRow(self, row)
-        out[index] = rowModel(row)
-    end
+    -- Nothing inside one read moves which market the rows' terms are kept under, so the
+    -- read works it out once; the hold ends with the read, even one that raised.
+    termsKeyHeld = self:AHPostTermsMarketKey() or false
+    local ok, out = pcall(function()
+        ensureSynced(self)
+        local rows = {}
+        for index, row in ipairs(queue) do
+            settleRow(self, row)
+            rows[index] = rowModel(row)
+        end
+        return rows
+    end)
+    termsKeyHeld = nil
+    if not ok then error(out, 0) end
     return out
 end
 
@@ -2324,6 +2360,35 @@ local function sweepRunning(self)
     return progress.running == true
 end
 
+--- Whether the market sweep holds this visit's searches, for the three auction-house
+--- sections' bars, which cannot tell it from a spent budget by the gate's word alone.
+--- Answers held, then whether the player's pause would take the sweep now and whether a
+--- pause already waits on the page in hand (Scanner.lua GetScanProgress). A crawl parked
+--- on a whole-market download is held and neither: it finishes first.
+function BBB:AHSweepHold()
+    if not callable(self.GetScanProgress) then return false, false, false end
+    local ok, progress = pcall(self.GetScanProgress, self)
+    if not ok or type(progress) ~= "table" or progress.running ~= true then
+        return false, false, false
+    end
+    local can = callable(self.PauseScanForVisit)
+    return true, can and progress.pausable == true, can and progress.pausing == true
+end
+
+--- The bars' words over that hold, resolved at the call: `which` is "title", "pausable"
+--- (the way past is the pause), "pausing" (the pause waits on the page in hand) or
+--- anything else (a hold no press can lift).
+function BBB:AHSweepHoldText(which)
+    if which == "title" then return label("AH_SWEEP_TITLE", "Market scan running") end
+    if which == "pausing" then
+        return label("AH_TAB_PAUSE_PENDING", "Pausing once the page in hand is read.")
+    end
+    local waits = label("AH_SWEEP_WAITS", "Your searches wait for it.")
+    if which ~= "pausable" then return waits end
+    return waits .. " " .. label("AH_SWEEP_PAUSE_HINT",
+        "Pause it to search now; it carries on next visit.")
+end
+
 -- The cancel lane's shared owned read, as a fresh copy, or nil where there is none.
 function steps.ownedRead(self)
     if not callable(self.AHOwnedSnapshot) then return nil end
@@ -2391,6 +2456,19 @@ local function multisellListing()
     if multisellTail ~= nil then return true end
     return attempt ~= nil and not attempt.done and not attempt.awaiting
         and (tonumber(attempt.listings) or 1) > 1
+end
+
+--- Whether the client's throttled-message gate admits a post now. Blizzard's own sell
+--- frame posts nothing while `IsThrottledMessageSystemReady()` is false (CanPostItem's
+--- ERR_GENERIC_THROTTLE), and the client shuts it for every message's round trip (the
+--- owned read after a post, a search). Absent or raising reads open, as the buy lane's.
+function BBB:AHPostGateOpen()
+    if self:AHPostGeneration() ~= "modern" then return true end
+    local ns = modernNamespace()
+    if not ns or not callable(ns.IsThrottledMessageSystemReady) then return true end
+    local ok, ready = guarded(ns.IsThrottledMessageSystemReady)
+    if not ok then return true end
+    return ready ~= false
 end
 
 --- The item of the post the client is still listing as a multisell, or nil: what a
@@ -2718,7 +2796,12 @@ end
 --- stackSize, numStacks, durationCode, at }`, or nil where none is remembered.
 function BBB:AHPostRememberedTerms(itemId, variant)
     if not positiveInt(itemId) then return nil end
-    local market = self:AHPostMarketKey()
+    local market
+    if termsKeyHeld ~= nil then
+        market = termsKeyHeld or nil
+    else
+        market = self:AHPostTermsMarketKey()
+    end
     if not market then return nil end
     local store = termsStore(self)
     local entry = store and store[market] or nil
@@ -2750,7 +2833,7 @@ local function rememberTerms(self, itemId, variant, unit, stackSize, numStacks, 
     if not positiveInt(stackSize) or stackSize > 1000 then return false end
     if not positiveInt(numStacks) or numStacks > 1000 then return false end
     if DURATION_BAND[durationCode] == nil then return false end
-    local market = self:AHPostMarketKey()
+    local market = self:AHPostTermsMarketKey()
     local now = termsNow(self)
     if not market or not now or not callable(self.GlobalTable) then return false end
     local ok, store = pcall(self.GlobalTable, self, "auctioningTerms")
@@ -3096,6 +3179,12 @@ local function localBlock(self, row, quote)
         end
         if minimum < 1 then minimum = 1 end
         if maximum < minimum then maximum = minimum end
+        -- On a house that posts whole silver the floor is the first postable figure at
+        -- or over it, so the skip, "Use min price" and the post all name one price. The
+        -- max price is not lifted with it: a floor the grain puts over the max price
+        -- skips the row (AHPostUnitPrice) rather than posting over the max.
+        if grain > 1 then minimum = math.ceil(minimum / grain) * grain end
+        if minimum < grain then minimum = grain end
         local normal = reference
         if normal < minimum then normal = minimum end
         if normal > maximum then normal = maximum end
@@ -3595,11 +3684,18 @@ applySnapshot = function(self, row, snap, fromSearch)
             -- A bag row keeps what it measured — the listing it would have undercut
             -- and the player's own lowest price that figure fell under — so its line
             -- can say so, and that a typed price (which no rule moves) posts it. The
-            -- row itself still shows the estimate it would post at by the sources.
-            if isLocalUid(row.taskUid) and positiveInt(lowest) and type(row.action) == "table"
-                and positiveInt(row.action.minUnitCopper) then
-                row.skipFigures = { lowestCopper = lowest,
-                    minCopper = row.action.minUnitCopper }
+            -- row itself still shows the estimate it would post at by the sources. A
+            -- floor the house's grain put over the max price keeps the max price too,
+            -- with a listing or without one.
+            local action = row.action
+            if isLocalUid(row.taskUid) and type(action) == "table"
+                and positiveInt(action.minUnitCopper) then
+                local max = action.maxUnitCopper
+                local over = type(max) == "number" and max < action.minUnitCopper
+                if positiveInt(lowest) or over then
+                    row.skipFigures = { lowestCopper = positiveInt(lowest),
+                        minCopper = action.minUnitCopper, maxCopper = over and max or nil }
+                end
             end
             if fromSearch then
                 receipt(self, "task_skipped", row.taskUid, { reasonCode = priceReason })
@@ -4267,7 +4363,19 @@ function BBB:AHPostQueueState()
     -- and a flag that outlived the gate made every later query anybody sent — the
     -- owned read, a cancel scan, a shopping search — read as this tab throttling.
     local gateShut = callable(self.AHGateWaiting) and self:AHGateWaiting() == true
+    -- Likewise a row deferred for the market sweep, once no sweep runs (finished, or the
+    -- player paused it): it waits to be priced, as a stopped build's rows do, rather than
+    -- saying a scan is running. The scanner is asked only where something waits on it.
+    local swept = nil
+    if buildRun ~= nil and buildRun.reason == "scan_running" then
+        swept = not sweepRunning(self)
+        if swept then buildRun.reason = nil end
+    end
     for _, row in ipairs(queue) do
+        if row.state == "deferred" and row.reason == "scan_running" then
+            if swept == nil then swept = not sweepRunning(self) end
+            if swept then setState(self, row, "deferred", "not_priced") end
+        end
         if row.pricing then pricing = pricing + 1 end
         if row.throttled and not gateShut then row.throttled = nil end
         if row.throttled then throttled = throttled + 1 end
@@ -5105,10 +5213,10 @@ settleAttempt = function(self)
     receipt(self, "action_result_observed", row.taskUid, {
         payload = payload,
         reasonCode = reasonCode,
-    })
+    }, row.stamps)
     if outcome == "failed" then
         receipt(self, "task_blocked", row.taskUid,
-            { reasonCode = row.blockReason or "client_refused" })
+            { reasonCode = row.blockReason or "client_refused" }, row.stamps)
     end
 
     -- The ledger evidence, on the `ledger` lane and through its own admission
@@ -5140,7 +5248,7 @@ settleAttempt = function(self)
     -- observed progress (the running total above). Never on an unobserved post: the
     -- server reads a completion with no preceding result event as exact delivery.
     if completes then
-        receipt(self, "task_completed", row.taskUid, {})
+        receipt(self, "task_completed", row.taskUid, {}, row.stamps)
     end
 
     lastOutcome = {
@@ -5508,6 +5616,20 @@ function steps.checkBags(self, row, opts, press)
     else
         available = postableUnits(row, available)
     end
+    -- A task-list row's ITEM press lists one of the task's stacks (AUC-D5), not its
+    -- remainder: bags short of the remainder but holding that stack are no change to
+    -- this press, so it posts, and the detail line says what waits for more. The
+    -- difference, where one stands, is drawn in the task's stack, before any one slot's
+    -- limit, so its acceptance meets the same pair. Under multisell one press lists every
+    -- stack, so there the remainder stays the measure.
+    local left = wanted
+    if available < wanted and not localRow and not BBB.AH_POST_MULTISELL_ENABLED then
+        if commodity == nil then
+            commodity = self:AHPostCommodityStatus(action.itemKey) == "commodity"
+        end
+        local taskStack = positiveInt(action.stackSize)
+        if not commodity and taskStack ~= nil and taskStack < wanted then wanted = taskStack end
+    end
     if available < wanted then
         -- What a reduced post would actually list, per lane: one stack per confirmation
         -- on the item paths (AUC-D5), the whole quantity in one collapsed call on a
@@ -5531,7 +5653,7 @@ function steps.checkBags(self, row, opts, press)
         -- drawn and confirmed on its own press.
         if not accepts(row, opts, "shortfall", wanted, reduced) then
             return stopWithDiff(self, row, "shortfall", wanted, reduced,
-                { have = available, commodity = commodity == true })
+                { have = available, left = left, commodity = commodity == true })
         end
         stackSize = reduced
         -- ONE stack of the reduced figure on BOTH lanes, so prepare's
@@ -5630,6 +5752,10 @@ function BBB:AHPostConfirm(taskUid, opts)
         setState(self, row, "deferred", "throttled")
         return false, "throttled"
     end
+    -- A post sent into the shut message gate is queued or dropped by the client. Nothing
+    -- is called and nothing about the row moves: the press comes back when the gate
+    -- reopens, and the player's next press posts.
+    if not self:AHPostGateOpen() then return false, "client_busy" end
 
     local press = { taskUid = taskUid, localRow = isLocalUid(taskUid) }
     local passed, word, diff
@@ -5744,6 +5870,10 @@ function BBB:AHPostConfirm(taskUid, opts)
         requestedQty = row.qty,
         -- The revision the task's running total of listed units is kept for.
         taskRevision = stamps and stamps.taskRevision or row.taskRevision,
+        -- The plan's stamps as the press read them, frozen for the outcome receipts: a
+        -- settle that lands after the list expired or a live slot replaced it still
+        -- belongs to the list the attempt was made under (as the buy lane's does).
+        stamps = stamps,
         ownedBefore = ownedBefore or 0,
         at = (type(serverNow) == "number") and math.floor(serverNow) or nil,
         done = false,
@@ -5884,6 +6014,9 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
         receipt(self, "task_blocked", taskUid, { reasonCode = "revalidation_diff" })
         return false, "revalidation_diff"
     end
+    -- The confirm is a message like the post: into a shut gate it is not sent, and the
+    -- client keeps holding the post for the next press.
+    if not self:AHPostGateOpen() then return false, "client_busy" end
     row.awaitingConfirmation = nil
     row.pendingPost = nil
 

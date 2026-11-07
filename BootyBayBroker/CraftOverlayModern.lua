@@ -337,7 +337,7 @@ local FORM_PARTS = {
 local LABEL_KEYS = { "Text", "text", "Label" }
 local REAGENT_PARTS = { "Reagents", "OptionalReagents", "FinishingReagents" }
 
--- form -> { recipeID, dirty, height, where, compact } — what the form was last
+-- form -> { recipeID, dirty, height, where } — what the form was last
 -- given, and how its block was last laid.
 local forms = setmetatable({}, { __mode = "k" })
 -- form -> { holder, block, shelf } | false
@@ -607,33 +607,12 @@ local function placeHolder(form, held, height, reach)
     return "default"
 end
 
-local COMPACT = { compact = true }
-
--- Lay `detail` and find it a place: the full block at a named place, then the compact one
--- (only the oldest price's age) at a named place, then each down the right side, else the
--- full block on the shelf. A block gives up age lines before it moves, since its place is
--- what a player learns. Answers the height laid, the place, and whether it is compact.
+-- Lay `detail` and find it a place: a named place, then down the form's right side, else
+-- the shelf. The block keeps every figure's source and age wherever it lands, so a block
+-- with no room inside moves rather than shrinks. Answers the height laid and the place.
 local function fitBlock(form, held, detail)
     local height = held.block:SetDetail(detail)
-    local where = placeHolder(form, held, height, "named")
-    if where ~= nil then return height, where, false end
-    -- Only a detail with an age line to give up has a shorter form to try.
-    local compactHeight = held.block:SetDetail(detail, COMPACT)
-    local shorter = compactHeight < height
-    if shorter then
-        where = placeHolder(form, held, compactHeight, "named")
-        if where ~= nil then return compactHeight, where, true end
-    end
-    height = held.block:SetDetail(detail)
-    where = placeHolder(form, held, height, "inside")
-    if where ~= nil then return height, where, false end
-    if shorter then
-        compactHeight = held.block:SetDetail(detail, COMPACT)
-        where = placeHolder(form, held, compactHeight, "inside")
-        if where ~= nil then return compactHeight, where, true end
-        height = held.block:SetDetail(detail)
-    end
-    return height, placeHolder(form, held, height), false
+    return height, placeHolder(form, held, height)
 end
 
 -- The recipe level the form shows, read through the form's own getter (Retail's
@@ -655,17 +634,16 @@ local function paintForm(form)
     local paint = newPaint()
     local detail = nil
     if paint and record then detail = paint:Detail(record, paint:Math(record)) end
-    local height = held.block:SetDetail(detail, state.compact and COMPACT or nil)
+    local height = held.block:SetDetail(detail)
     if height > 0 then
         if state.dirty or state.height ~= height or state.where == nil then
-            height, state.where, state.compact = fitBlock(form, held, detail)
+            height, state.where = fitBlock(form, held, detail)
             state.dirty = false
         end
         state.height = height
         call(held.holder, "Show")
     else
         state.height = 0
-        state.compact = false
         call(held.holder, "Hide")
     end
     if paint then
@@ -705,7 +683,7 @@ local function onFormResized(form)
     local state = forms[form]
     local held = holders[form]
     if not state or not held or state.height <= 0 then return end
-    state.height, state.where, state.compact = fitBlock(form, held, held.block.detail)
+    state.height, state.where = fitBlock(form, held, held.block.detail)
     state.dirty = false
 end
 

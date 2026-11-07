@@ -764,7 +764,8 @@ end
 
 -- ── plan_loaded — the acceptance observer ────────────────────────────────────
 --
--- Fired by WorkflowPlan.lua's acceptance seam on every accepted chunk and handed nothing.
+-- Fired by WorkflowPlan.lua's acceptance seam on every accepted chunk, and on every
+-- delivery of the plan already in force, and handed nothing.
 -- Emitted once per (generation, deviceRef, sequence): the helper re-renders an unchanged
 -- plan every sync. The watermark advances only on a successful write, so a refused capture
 -- retries at the next acceptance. A legacy unsequenced plan emits nothing (plan_sequence is
@@ -861,6 +862,17 @@ function BBB:CaptureWorkflowPlanReceipts()
     end
 end
 
+-- Whether a task kind is one of the note kinds (Actions.lua's ACTION_NOTE_KINDS, read at
+-- call time), the only ones the player acknowledges. Unpublished, nothing is.
+local function isNoteKind(kind)
+    local list = BBB.ACTION_NOTE_KINDS
+    if type(list) ~= "table" then return false end
+    for i = 1, #list do
+        if list[i] == kind then return true end
+    end
+    return false
+end
+
 -- Has this (taskUid, revision) been acknowledged this generation? Answered from the rows:
 -- task_acknowledged is protected, so within a generation the row is the durable record.
 -- Disk-borne rows are shape-checked first.
@@ -925,21 +937,10 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
     if type(state) ~= "table" then return end
     local status = state.status
     if status == "none" then
-        -- /bbb tasks's own sentence, standalone variant included.
-        local standalone = false
-        if type(self.IsStandalone) == "function" then
-            local ok, answer = pcall(self.IsStandalone, self)
-            standalone = ok and answer == true
+        -- /bbb tasks's own sentence, the no-lane and standalone variants included.
+        if type(self.WorkflowPlanNoneText) == "function" then
+            self:Print(self:WorkflowPlanNoneText())
         end
-        if standalone then
-            self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_STANDALONE_HERE",
-                "No task list is on this computer. The desktop app delivers them;"
-                .. " your own lists are in Shopping, Auctioning and Crafting."))
-            return
-        end
-        self:Print(BBB.LocaleLabel("CMD_TASKS_NONE_HERE",
-            "No task list is on this computer. /reload"
-            .. " after the desktop app delivers one."))
         return
     end
     if status == "expired" then
@@ -959,6 +960,15 @@ function BBB:AcknowledgeWorkflowTask(indexArg)
     if type(task) ~= "table" then
         self:Print(BBB.FormatLabel("CMD_TASKS_ACK_NO_SUCH",
             "There is no task %d on your list. /bbb tasks shows the numbers.", index))
+        return
+    end
+    -- A task_acknowledged row is the player's answer to a note, and the website reads it
+    -- as the task done: an action task is done by doing it, so it takes no answer here,
+    -- as the window offers Acknowledge only on a note.
+    if not isNoteKind(task.kind) then
+        self:Print(BBB.FormatLabel("CMD_TASKS_ACK_NOT_NOTE",
+            "Task %d is not a note, so it takes no acknowledgement: the window's Tasks"
+            .. " section shows where to do it.", index))
         return
     end
     if not self:TaskSyncAllowed() then

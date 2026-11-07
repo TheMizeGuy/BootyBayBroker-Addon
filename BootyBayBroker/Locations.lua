@@ -141,6 +141,17 @@ local function frameSeconds()
     return 0
 end
 
+-- The work budget's clock in milliseconds, or nil: the client holds GetTime for the whole
+-- frame, so only the profiling clock can see a turn's own elapsed time.
+local function workClockMs()
+    local clock = rawget(_G, "debugprofilestop")
+    if type(clock) ~= "function" then return nil end
+    local ok, value = pcall(clock)
+    local n = tonumber(ok and value)
+    if n and n == n then return n end
+    return nil
+end
+
 local function serverNow(self)
     local ok, value = pcall(self.ServerNow, self)
     return safeInteger(ok and value, 1, 2 ^ 53 - 1)
@@ -976,6 +987,11 @@ local function runSweepJob(self, sweep, location)
     sweep.fresh[location] = true
 end
 
+-- How often a sweep parked behind a scan crawl asks again: the crawl runs for minutes, and
+-- each ask builds the scanner's progress table.
+local CRAWL_RECHECK_SECONDS = 0.25
+local resumeSweep
+
 local function runSweepTurn(self)
     local sweep = state.sweep
     if not sweep then return end
@@ -983,7 +999,7 @@ local function runSweepTurn(self)
     -- The scanner's crawl owns this frame: yield the turn (the sweep is resumable).
     if crawlInFlight(self) then
         if type(_G.C_Timer) == "table" and type(_G.C_Timer.After) == "function" then
-            pcall(_G.C_Timer.After, 0, function() runSweepTurn(self) end)
+            pcall(_G.C_Timer.After, CRAWL_RECHECK_SECONDS, resumeSweep)
             return
         end
         -- No timer to resume from: spend the turn rather than drop the sweep.
@@ -991,17 +1007,20 @@ local function runSweepTurn(self)
 
     local budget = sweep.budget
     budget.rows = 0
-    local started = frameSeconds()
+    local started = workClockMs()
     local limit = rowsPerTick()
-    local milliseconds = workBudgetMs() / 1000
+    local milliseconds = workBudgetMs()
 
     local hasTimer = type(_G.C_Timer) == "table" and type(_G.C_Timer.After) == "function"
     -- The budget paces; it is consulted only where a timer can resume the sweep, so a
     -- client with no C_Timer finishes in this turn. Published on the sweep so a
     -- container walk can ask it between containers.
     sweep.shouldYield = function()
-        return hasTimer and (budget.rows >= limit
-            or (milliseconds > 0 and (frameSeconds() - started) >= milliseconds))
+        if not hasTimer then return false end
+        if budget.rows >= limit then return true end
+        if milliseconds <= 0 or started == nil then return false end
+        local now = workClockMs()
+        return now ~= nil and (now - started) >= milliseconds
     end
     while sweep.next <= #sweep.jobs do
         -- A walk that parked itself mid-block keeps its job; the next turn resumes it.
@@ -1011,7 +1030,7 @@ local function runSweepTurn(self)
     end
 
     if sweep.next <= #sweep.jobs then
-        pcall(_G.C_Timer.After, 0, function() runSweepTurn(self) end)
+        pcall(_G.C_Timer.After, 0, resumeSweep)
         return
     end
 
@@ -1019,6 +1038,8 @@ local function runSweepTurn(self)
     fitToKeyCap(sweep)
     publish(self, sweep.key, sweep.region, sweep.generation, sweep.blocks, sweep.settings)
 end
+
+resumeSweep = function() runSweepTurn(BBB) end
 
 -- Start (or extend) a sweep over the blocks a trigger invalidates. `trigger` is one
 -- TRIGGER_BLOCKS name or a list of them, whose blocks are walked as one union.
@@ -1122,13 +1143,20 @@ end
 -- the shipped window, an explicit 0 means no throttle.
 BBB.LOCATIONS_RESCAN_THROTTLE = BBB.LOCATIONS_RESCAN_THROTTLE or 0.5 -- seconds
 
+-- The trigger lists the throttled handlers pass, built once: capture() only reads them.
+local DEFERRABLE = { "bags", "bank", "equipment" }
+local BAGS_TRIGGER = { "bags" }
+local BAGS_AND_BANK_TRIGGER = { "bags", "bank" }
+local BANK_TRIGGER = { "bank" }
+local EQUIPMENT_TRIGGER = { "equipment" }
+
 local function runDeferred(self)
     local deferred = state.deferred
     state.deferred = nil
     state.rescanArmed = false
     if not deferred then return end
     local triggers = {}
-    for _, name in ipairs({ "bags", "bank" }) do
+    for _, name in ipairs(DEFERRABLE) do
         if deferred[name] then triggers[#triggers + 1] = name end
     end
     if #triggers == 0 then return end
@@ -1137,6 +1165,8 @@ local function runDeferred(self)
 end
 
 local function throttledCapture(self, triggers)
+    -- No grant, no timer: capture() would refuse the trailing read anyway.
+    if not grant(self) then return end
     local throttle = math.max(0, BBB.StoredBound(BBB.LOCATIONS_RESCAN_THROTTLE, 0.5))
     local now = frameSeconds()
     if not state.rescanAt or now - state.rescanAt >= throttle then
@@ -1192,9 +1222,7 @@ end
 -- bank fire BAG_UPDATE_DELAYED, and re-walking `bags` alone would lose a deposit and
 -- double a withdrawal.
 function BBB:OnLocationsBagUpdate()
-    local triggers = { "bags" }
-    if state.bankOpen then triggers[2] = "bank" end
-    throttledCapture(self, triggers)
+    throttledCapture(self, state.bankOpen and BAGS_AND_BANK_TRIGGER or BAGS_TRIGGER)
 end
 
 -- The width the character record's bank rows were read at (`inventory.bankSlots`;
@@ -1223,7 +1251,7 @@ function BBB:OnLocationsBankOpened()
 end
 
 function BBB:OnLocationsBankSlots()
-    throttledCapture(self, { "bank" })
+    throttledCapture(self, BANK_TRIGGER)
 end
 
 function BBB:OnLocationsBankClosed()
@@ -1274,8 +1302,9 @@ function BBB:OnLocationsMailClosed()
     state.inboxVouched = false
 end
 
+-- Throttled like a bag update: an equipment-set swap fires one event per slot.
 function BBB:OnLocationsEquipmentChanged()
-    capture(self, "equipment")
+    throttledCapture(self, EQUIPMENT_TRIGGER)
 end
 
 function BBB:OnLocationsOwnedAuctions()

@@ -320,8 +320,12 @@ local TEXT = {
     dash = function() return "—" end,
 }
 
--- A count reads in its own number: "1 character", never "1 character(s)".
-local function charsText(n)
+-- A count reads in its own number: "1 character", never "1 character(s)". `of`, where
+-- larger, is how many there are beside the `n` a total sums.
+local function charsText(n, of)
+    if type(of) == "number" and of > n then
+        return BBB.FormatLabel("UI_DASH_KPI_CHARS_OF", "%d of %d characters", n, of)
+    end
     if n == 1 then return BBB.FormatLabel("UI_DASH_KPI_CHARS_ONE", "%d character", n) end
     return BBB.FormatLabel("UI_DASH_KPI_CHARS_MANY", "%d characters", n)
 end
@@ -1009,12 +1013,11 @@ local function buildHeader(container)
     if popup ~= nil then
         call(popup, "Hide")
         if shadow ~= nil then
+            -- Painted from the theme's shadow token and placed on the pixel grid as the
+            -- picker opens (placePopup), so a host theme and a scale change both reach it.
             local ground = newTexture(shadow, "BACKGROUND")
             call(ground, "SetAllPoints", shadow)
-            paint(ground, 0, 0, 0, 0.45)
             show(ground, true)
-            call(shadow, "SetPoint", "TOPLEFT", popup, "TOPLEFT", 3, -3)
-            call(shadow, "SetPoint", "BOTTOMRIGHT", popup, "BOTTOMRIGHT", 3, -3)
             call(shadow, "Hide")
             local okLevel, level = call(popup, "GetFrameLevel")
             if okLevel and type(level) == "number" and level > 0 then
@@ -1022,66 +1025,109 @@ local function buildHeader(container)
             end
             call(popup, "HookScript", "OnShow", function() call(shadow, "Show") end)
             call(popup, "HookScript", "OnHide", function() call(shadow, "Hide") end)
-            popup.shadow = shadow
+            popup.shadow, popup.shadowGround = shadow, ground
         end
-        -- A click anywhere else closes it, as the kit's dropdown does
-        -- (Widgets.lua `ctl.dropCatcher`): one transparent unnamed frame across the
-        -- screen under the picker, shown only while it is open, picking nothing.
-        local root = _G.UIParent
-        local catcher = type(root) == "table" and UI.Frame(root, { strata = "DIALOG" }) or nil
-        if catcher ~= nil then
-            call(catcher, "SetAllPoints", root)
-            call(catcher, "EnableMouse", true)
-            call(catcher, "SetScript", "OnMouseDown", function() call(popup, "Hide") end)
-            call(catcher, "Hide")
-            call(popup, "HookScript", "OnShow", function()
-                local okLevel, level = call(popup, "GetFrameLevel")
-                if okLevel and type(level) == "number" and level >= 3 then
-                    call(catcher, "SetFrameLevel", level - 2)
-                end
-                call(catcher, "Show")
+        -- A PRESS ANYWHERE ELSE CLOSES IT AND STILL LANDS, as the kit's dropdown does
+        -- (Widgets.lua ctl.pressWatcher): the client's GLOBAL_MOUSE_DOWN, heard only
+        -- while the picker is open, closes it when the press is off the picker and its
+        -- field (the field's own press toggles it). Where the client refuses the event
+        -- or a frame cannot say where the pointer is, one transparent unnamed frame across
+        -- the screen under the picker takes the press instead and picks nothing.
+        local function watcher()
+            if popup.watcher ~= nil then return popup.watcher or nil end
+            popup.watcher = false
+            local root, field = _G.UIParent, header.scope
+            if type(root) ~= "table" or type(popup.IsMouseOver) ~= "function"
+                or type(field) ~= "table" or type(field.IsMouseOver) ~= "function" then
+                return nil
+            end
+            local frame = UI.Frame(root, {})
+            if frame == nil or type(frame.RegisterEvent) ~= "function"
+                or not pcall(frame.RegisterEvent, frame, "GLOBAL_MOUSE_DOWN") then
+                return nil
+            end
+            call(frame, "UnregisterEvent", "GLOBAL_MOUSE_DOWN")
+            -- A hidden frame still hears its events, and draws and takes nothing.
+            call(frame, "Hide")
+            call(frame, "SetScript", "OnEvent", function()
+                local _, onList = call(popup, "IsMouseOver")
+                local _, onField = call(field, "IsMouseOver")
+                if onList ~= true and onField ~= true then call(popup, "Hide") end
             end)
-            call(popup, "HookScript", "OnHide", function() call(catcher, "Hide") end)
-            popup.catcher = catcher
+            popup.watcher = frame
+            return frame
         end
+        local function catcher()
+            if popup.catcher ~= nil then return popup.catcher end
+            local root = _G.UIParent
+            local frame = type(root) == "table" and UI.Frame(root, { strata = "DIALOG" }) or nil
+            if frame == nil then return nil end
+            call(frame, "SetAllPoints", root)
+            call(frame, "EnableMouse", true)
+            call(frame, "SetScript", "OnMouseDown", function() call(popup, "Hide") end)
+            call(frame, "Hide")
+            popup.catcher = frame
+            return frame
+        end
+        call(popup, "HookScript", "OnShow", function()
+            local heard = watcher()
+            if heard ~= nil then
+                call(heard, "RegisterEvent", "GLOBAL_MOUSE_DOWN")
+                return
+            end
+            local under = catcher()
+            local okLevel, level = call(popup, "GetFrameLevel")
+            if okLevel and type(level) == "number" and level >= 3 then
+                call(under, "SetFrameLevel", level - 2)
+            end
+            call(under, "Show")
+        end)
+        call(popup, "HookScript", "OnHide", function()
+            if popup.watcher then call(popup.watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN") end
+            call(popup.catcher, "Hide")
+        end)
         popup.rows = {}
-        for i = 1, SCOPE_ROWS do
-            local row = UI.Button(popup, {
-                kind = "flat", border = false, width = POPUP_MIN_W - 2, height = ROW_H,
-                onClick = function(self)
-                    if self.pageTo ~= nil then
-                        BBB:PageDashboardScopePicker(self.pageTo)
-                        return
+        -- The rows are built as the picker first needs them: a page whose picker never
+        -- opens builds none, and a short roster only its own.
+        function popup.ensureRows(n)
+            for i = #popup.rows + 1, math.min(n, SCOPE_ROWS) do
+                local row = UI.Button(popup, {
+                    kind = "flat", border = false, width = POPUP_MIN_W - 2, height = ROW_H,
+                    onClick = function(self)
+                        if self.pageTo ~= nil then
+                            BBB:PageDashboardScopePicker(self.pageTo)
+                            return
+                        end
+                        BBB:SetDashboardScope(self.scopeKey)
+                    end,
+                })
+                if row ~= nil then
+                    -- The current scope's marks, the dropdown's and the nav's pair: the
+                    -- bg.active ground over the hover, and the accent bar at the edge.
+                    row.selection = newTexture(row, "BACKGROUND")
+                    call(row.selection, "SetAllPoints", row)
+                    paint(row.selection, themeColor("bg.active"))
+                    row.mark = newTexture(row, "ARTWORK")
+                    call(row.mark, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, 0)
+                    call(row.mark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+                    -- A select mark is two physical pixels at any scale.
+                    local theme = UI.Theme
+                    if row.mark == nil or type(theme) ~= "table" or type(theme.SetPixelSize) ~= "function"
+                        or not pcall(theme.SetPixelSize, row.mark, 2, "w") then
+                        call(row.mark, "SetWidth", 2)
                     end
-                    BBB:SetDashboardScope(self.scopeKey)
-                end,
-            })
-            if row ~= nil then
-                -- The current scope's marks, the dropdown's and the nav's pair: the
-                -- bg.active ground over the hover, and the accent bar at the edge.
-                row.selection = newTexture(row, "BACKGROUND")
-                call(row.selection, "SetAllPoints", row)
-                paint(row.selection, themeColor("bg.active"))
-                row.mark = newTexture(row, "ARTWORK")
-                call(row.mark, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, 0)
-                call(row.mark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
-                -- A select mark is two physical pixels at any scale.
-                local theme = UI.Theme
-                if row.mark == nil or type(theme) ~= "table" or type(theme.SetPixelSize) ~= "function"
-                    or not pcall(theme.SetPixelSize, row.mark, 2, "w") then
-                    call(row.mark, "SetWidth", 2)
+                    paint(row.mark, themeColor("select.mark"))
+                    row.text = newLabel(row, "body", "text.hi", "LEFT", { width = POPUP_MIN_W - 22 })
+                    call(row.text, "SetPoint", "LEFT", row, "LEFT", 8, 0)
+                    -- The character's gold, dim at the right: the list's order (playing,
+                    -- then richest) explains itself.
+                    row.gold = newLabel(row, "small", "text.low", "RIGHT", { width = 60 })
+                    call(row.gold, "SetPoint", "RIGHT", row, "RIGHT", -8, 0)
+                    place(row, popup, 1, 1 + (i - 1) * ROW_H)
+                    call(row, "Hide")
+                    popup.rows[i] = row
+                    popup["row" .. i] = row
                 end
-                paint(row.mark, themeColor("select.mark"))
-                row.text = newLabel(row, "body", "text.hi", "LEFT", { width = POPUP_MIN_W - 22 })
-                call(row.text, "SetPoint", "LEFT", row, "LEFT", 8, 0)
-                -- The character's gold, dim at the right: the list's order (playing,
-                -- then richest) explains itself.
-                row.gold = newLabel(row, "small", "text.low", "RIGHT", { width = 60 })
-                call(row.gold, "SetPoint", "RIGHT", row, "RIGHT", -8, 0)
-                place(row, popup, 1, 1 + (i - 1) * ROW_H)
-                call(row, "Hide")
-                popup.rows[i] = row
-                popup["row" .. i] = row
             end
         end
     end
@@ -1097,6 +1143,19 @@ local function placePopup(header)
     local x = header._scopeRight - popupW
     if x < 0 then x = 0 end
     place(popup, view.container, x, (header._height or 0) + 1, popupW)
+    local shadow = popup.shadow
+    if shadow ~= nil then
+        paint(popup.shadowGround, themeColor("shadow"))
+        local t = UI.Theme
+        local off = 3
+        if type(t) == "table" and type(t.snap) == "function" then
+            local ok, snapped = pcall(t.snap, shadow, off)
+            if ok and type(snapped) == "number" and snapped > 0 then off = snapped end
+        end
+        call(shadow, "ClearAllPoints")
+        call(shadow, "SetPoint", "TOPLEFT", popup, "TOPLEFT", off, -off)
+        call(shadow, "SetPoint", "BOTTOMRIGHT", popup, "BOTTOMRIGHT", off, -off)
+    end
 end
 
 -- ── The KPI strip ───────────────────────────────────────────────────────────
@@ -1140,9 +1199,6 @@ local chart = {
     EDGE_PIXELS = 2,
     -- The hover ground's fade-in, in seconds.
     HOVER_FADE = 0.10,
-    -- The atlas glyph each state wears (the kit's state mapping).
-    STATE_GLYPHS = { ok = "check", done = "check", warn = "warn", danger = "close",
-        info = "info", muted = "minus", skipped = "chevronRight" },
 }
 
 -- Physical pixels per unit of `frame`; 1 where the theme cannot say.
@@ -1159,6 +1215,36 @@ end
 -- to 0, where a size never does.
 function chart.edge(units, ratio)
     return math.floor(units * ratio + 0.5) / ratio
+end
+
+-- A chart region shown or hidden, LATCHED: only paintGold shows or hides the plot's
+-- pooled regions, so a steady repaint costs no client call per bucket.
+function chart.shown(region, on)
+    if type(region) ~= "table" or region._chartShown == on then return end
+    region._chartShown = on
+    call(region, on and "Show" or "Hide")
+end
+
+-- A pooled region's anchor and size, latched as `place` latches: (x, y) from the plot's
+-- bottom-left, then `w` and `h` where given.
+function chart.at(region, plot, x, y, w, h)
+    if region._cx ~= x or region._cy ~= y then
+        region._cx, region._cy = x, y
+        call(region, "ClearAllPoints")
+        call(region, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", x, y)
+    end
+    if w ~= nil and h ~= nil then
+        if region._cw ~= w or region._ch ~= h then
+            region._cw, region._ch = w, h
+            call(region, "SetSize", w, h)
+        end
+    elseif w ~= nil and region._cw ~= w then
+        region._cw = w
+        call(region, "SetWidth", w)
+    elseif h ~= nil and region._ch ~= h then
+        region._ch = h
+        call(region, "SetHeight", h)
+    end
 end
 
 -- A line this page draws, `pixels` physical pixels thick on `axis` ("h" or "w") and
@@ -1317,6 +1403,51 @@ function chart.ruled(series, n)
     return false
 end
 
+-- The edge's line pool grown to `n` segments; false where the client made none.
+function chart.ensureLines(plot, n)
+    local segments, accent = plot.segments, plot.accent
+    for i = #segments + 1, n do
+        local ok, line = pcall(plot.CreateLine, plot, nil, "OVERLAY")
+        if not ok or type(line) ~= "table" then return #segments > 0 end
+        call(line, "SetThickness", chart.EDGE_PIXELS / plot._lineRatio)
+        paint(line, accent[1], accent[2], accent[3], 1)
+        call(line, "Hide")
+        segments[i] = line
+    end
+    return #segments > 0
+end
+
+-- THE POOLS GROW TO THE BUCKETS A RANGE DRAWS, never shrink: a month draws thirty, the
+-- week 168, and a page whose history is short or empty builds none it never shows.
+function chart.ensureGold(plot, n)
+    local accent = plot.accent
+    n = math.min(n, GOLD_COLUMNS)
+    for i = #plot.columns + 1, n do
+        local column = newTexture(plot, "ARTWORK")
+        chart.fill(column, accent[1], accent[2], accent[3])
+        call(column, "Hide")
+        plot.columns[i] = column
+    end
+    if plot.segments ~= nil then
+        chart.ensureLines(plot, n - 1)
+        return
+    end
+    for i = #plot.caps + 1, n do
+        local cap = newTexture(plot, "OVERLAY")
+        paint(cap, accent[1], accent[2], accent[3], 1)
+        chart.hairline(cap, chart.EDGE_PIXELS, "h")
+        call(cap, "Hide")
+        plot.caps[i] = cap
+    end
+    for i = #plot.risers + 1, n - 1 do
+        local riser = newTexture(plot, "OVERLAY")
+        paint(riser, accent[1], accent[2], accent[3], 1)
+        chart.hairline(riser, chart.EDGE_PIXELS, "w")
+        call(riser, "Hide")
+        plot.risers[i] = riser
+    end
+end
+
 local function buildGoldCard(surface)
     local card = newCard(surface, TEXT.goldCard)
     if card == nil then return nil end
@@ -1337,44 +1468,18 @@ local function buildGoldCard(surface)
         plot.marks[i] = mark
         card["mark" .. i] = mark
     end
-    for i = 1, GOLD_COLUMNS do
-        local column = newTexture(plot, "ARTWORK")
-        chart.fill(column, ar, ag, ab)
-        plot.columns[i] = column
-    end
     -- The top edge, EDGE_PIXELS thick: segments where the client publishes CreateLine,
-    -- and a cap on each column where it does not. Either way the pool is built here.
+    -- and a cap on each column where it does not (the caps' risers join each step to the
+    -- next, so the newest balance stands on the line rather than beside it). The pools
+    -- grow as a range first draws its buckets (chart.ensureGold).
+    plot.accent = { ar, ag, ab }
     plot.segments = nil
     if type(plot.CreateLine) == "function" then
-        local segments = {}
         plot._lineRatio = chart.ratio(plot)
-        for i = 1, GOLD_COLUMNS - 1 do
-            local ok, line = pcall(plot.CreateLine, plot, nil, "OVERLAY")
-            if not ok or type(line) ~= "table" then break end
-            call(line, "SetThickness", chart.EDGE_PIXELS / plot._lineRatio)
-            paint(line, ar, ag, ab, 1)
-            call(line, "Hide")
-            segments[i] = line
-        end
-        if #segments > 0 then plot.segments = segments end
+        plot.segments = {}
+        if not chart.ensureLines(plot, 1) then plot.segments = nil end
     end
-    if plot.segments == nil then
-        -- The caps' risers join each step to the next, so the newest balance stands on
-        -- the line rather than beside it.
-        plot.risers = {}
-        for i = 1, GOLD_COLUMNS do
-            local cap = newTexture(plot, "OVERLAY")
-            paint(cap, ar, ag, ab, 1)
-            chart.hairline(cap, chart.EDGE_PIXELS, "h")
-            plot.caps[i] = cap
-            if i < GOLD_COLUMNS then
-                local riser = newTexture(plot, "OVERLAY")
-                paint(riser, ar, ag, ab, 1)
-                chart.hairline(riser, chart.EDGE_PIXELS, "w")
-                plot.risers[i] = riser
-            end
-        end
-    end
+    if plot.segments == nil then plot.risers = {} end
     plot.cursor = newTexture(plot, "OVERLAY")
     paint(plot.cursor, themeColor("text.mid"))
     chart.hairline(plot.cursor, 1, "w")
@@ -1412,23 +1517,34 @@ end
 
 -- ── The flow chart and the top items ────────────────────────────────────────
 
+-- The bars wear the ok and danger states, which a colour-vision mode moves: tinted again
+-- whenever either state's colour is not the one they wear (every repaint asks, and the
+-- theme's broadcast repaints).
+function chart.tintFlow(plot)
+    local gr, gg, gb, okHex = stateColor("ok")
+    local rr, rg, rb, dangerHex = stateColor("danger")
+    if gr == nil or rr == nil then return end
+    local tint = tostring(okHex) .. tostring(dangerHex)
+    if plot._tint == tint then return end
+    plot._tint = tint
+    for i = 1, #plot.up do
+        paint(plot.up[i], gr, gg, gb, 0.85)
+        paint(plot.down[i], rr, rg, rb, 0.85)
+    end
+end
+
 local function buildFlowCard(surface)
     local card = newCard(surface, TEXT.flowTitle)
     if card == nil then return nil end
     card.plot = UI.Frame(card, { width = 300, height = FLOW_PLOT_H })
     local plot = card.plot
     if plot ~= nil then
-        local gr, gg, gb = stateColor("ok")
-        local rr, rg, rb = stateColor("danger")
         plot.up, plot.down = {}, {}
         for i = 1, FLOW_BARS do
-            local up = newTexture(plot, "ARTWORK")
-            paint(up, gr, gg, gb, 0.85)
-            plot.up[i] = up
-            local down = newTexture(plot, "ARTWORK")
-            paint(down, rr, rg, rb, 0.85)
-            plot.down[i] = down
+            plot.up[i] = newTexture(plot, "ARTWORK")
+            plot.down[i] = newTexture(plot, "ARTWORK")
         end
+        chart.tintFlow(plot)
         plot.zero = newTexture(plot, "OVERLAY")
         paint(plot.zero, themeColor("line.hard"))
         chart.hairline(plot.zero, 1, "h")
@@ -1761,8 +1877,8 @@ end
 local function buildCharsCard(surface)
     local card = newCard(surface, TEXT.charsTitle)
     if card == nil then return nil end
-    -- "Last seen": the column is when the character was last read; an item value's parts
-    -- have ages of their own, named on the row's tooltip.
+    -- "Last seen": the column is when the character was last played or read, balance or
+    -- not; an item value's parts have ages of their own, named on the row's tooltip.
     band.build(card, { { "name", TEXT.colCharacter }, { "gold", TEXT.colGold, "RIGHT" },
         { "mail", TEXT.colMail, "RIGHT" }, { "items", TEXT.colItems, "RIGHT" },
         { "updated", TEXT.colSeen, "RIGHT" } })
@@ -2036,9 +2152,9 @@ function subline.text(tile, resolver, untrusted)
 end
 
 -- Where a clause too long for one line may break, in the order they are tried: after
--- its colon ("oldest price:" over "last scanned 3 d ago"), at the caller's halves, and
+-- its colon ("oldest price:" over "updated 3 d ago"), at the caller's halves, and
 -- at its LAST " · ", where a price's own sentence joins its source to its age
--- (BBB:PriceAgeText: "from your scan" over "last scanned 1 h ago"; every locale keeps
+-- (BBB:PriceAgeText: "from your scan" over "updated 1 h ago"; every locale keeps
 -- the " · "). Each is a pair of strings, the line before the break and the one after.
 function subline.breaks(tile, i, clause)
     local out = {}
@@ -2122,7 +2238,11 @@ local function paintKpis(model)
         if gold.state == "error" then
             subline.text(tiles.gold, TEXT.unreadable)
         elseif model.scope == "all" then
-            subline.set(tiles.gold, { charsText(#(model.characters or {})), share })
+            -- The characters the figure sums, of the ones the table lists: an alt whose
+            -- balance was never read is in the table and not in the total.
+            local listed = #(model.characters or {})
+            local summed = type(gold.now) == "number" and tonumber(gold.characters) or listed
+            subline.set(tiles.gold, { charsText(summed, listed), share })
         else
             -- A character's name came off disk: alone it goes through the label's own
             -- untrusted path, and beside the share (which this file composed) through
@@ -2239,13 +2359,13 @@ local function paintGold(model)
     record.series, record.points, record.min, record.max = series, n, low, high
 
     local function blank()
-        for i = 1, #plot.columns do show(plot.columns[i], false) end
-        for i = 1, #plot.caps do show(plot.caps[i], false) end
-        for i = 1, #(plot.risers or {}) do show(plot.risers[i], false) end
-        for i = 1, #(plot.segments or {}) do show(plot.segments[i], false) end
-        for i = 1, #plot.events do show(plot.events[i], false) end
+        for i = 1, #plot.columns do chart.shown(plot.columns[i], false) end
+        for i = 1, #plot.caps do chart.shown(plot.caps[i], false) end
+        for i = 1, #(plot.risers or {}) do chart.shown(plot.risers[i], false) end
+        for i = 1, #(plot.segments or {}) do chart.shown(plot.segments[i], false) end
+        for i = 1, #plot.events do chart.shown(plot.events[i], false) end
         for i = 1, #plot.grid do
-            show(plot.grid[i], false)
+            chart.shown(plot.grid[i], false)
             setText(plot.marks[i], nil)
         end
         for i = 1, #card.xlabels do setText(card.xlabels[i], nil) end
@@ -2318,7 +2438,7 @@ local function paintGold(model)
         v = v + step
     end
     for i = marks + 1, GRID_LINES do
-        show(plot.grid[i], false)
+        chart.shown(plot.grid[i], false)
         setText(plot.marks[i], nil)
     end
     if card._pw then layoutGold(card, card._pw) end
@@ -2336,13 +2456,14 @@ local function paintGold(model)
         local y = math.floor(height - (floor + (i - 1) * step - floor) * scale + 0.5)
         if y > height - 1 then y = height - 1 end
         place(plot.grid[i], plot, 0, y, width)
-        show(plot.grid[i], true)
+        chart.shown(plot.grid[i], true)
         place(plot.marks[i], card, PAD, card._plotTop + y - 7, (card._axisW or 56) - 6)
     end
 
     -- The columns, one per bucket, EACH FROM ONE WHOLE PHYSICAL PIXEL TO THE NEXT (its
     -- share rounded to the pixel grid at both edges), so neighbours meet on one line at
     -- any width and scale with no seam and no overlap in the translucent fill.
+    chart.ensureGold(plot, n)
     local colW = width / n
     record.columnWidth = colW
     local ratio = chart.ratio(plot)
@@ -2377,29 +2498,21 @@ local function paintGold(model)
             -- edge line still passes through them (a zero width is no size at all to
             -- the client, which would draw the texture at its file's own).
             local drawn = w > 0
-            if drawn then
-                call(column, "ClearAllPoints")
-                call(column, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", x, bottom)
-                call(column, "SetSize", w, h - bottom)
-            end
-            show(column, drawn)
+            if drawn then chart.at(column, plot, x, bottom, w, h - bottom) end
+            chart.shown(column, drawn)
             shown = shown + 1
             -- The cap's height is its hairline's own; only its run and place move.
             local cap = plot.caps[i]
             if cap ~= nil then
-                if drawn then
-                    call(cap, "ClearAllPoints")
-                    call(cap, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT", x, math.max(0, h - edgeLine))
-                    call(cap, "SetWidth", w)
-                end
-                show(cap, drawn)
+                if drawn then chart.at(cap, plot, x, math.max(0, h - edgeLine), w) end
+                chart.shown(cap, drawn)
             end
         else
-            show(column, false)
-            if plot.caps[i] ~= nil then show(plot.caps[i], false) end
+            chart.shown(column, false)
+            if plot.caps[i] ~= nil then chart.shown(plot.caps[i], false) end
         end
     end
-    for i = n + 1, #plot.caps do show(plot.caps[i], false) end
+    for i = n + 1, #plot.caps do chart.shown(plot.caps[i], false) end
     -- Each riser stands centred on the edge between two drawn buckets whose balances
     -- differ, from the lower cap's foot to the higher cap's top; its width is its
     -- hairline's own.
@@ -2410,14 +2523,12 @@ local function paintGold(model)
         if i < n and a ~= nil and b ~= nil and math.abs(a - b) >= 1 then
             local lo, hi = math.min(a, b), math.max(a, b)
             local foot = math.max(0, lo - edgeLine)
-            call(riser, "ClearAllPoints")
-            call(riser, "SetPoint", "BOTTOMLEFT", plot, "BOTTOMLEFT",
-                math.max(0, edges[i + 1] - edgeLine / 2), foot)
-            call(riser, "SetHeight", hi - foot)
-            show(riser, true)
+            chart.at(riser, plot, math.max(0, edges[i + 1] - edgeLine / 2), foot, nil,
+                hi - foot)
+            chart.shown(riser, true)
             risen = risen + 1
         else
-            show(riser, false)
+            chart.shown(riser, false)
         end
     end
     record.risers = risen
@@ -2433,12 +2544,16 @@ local function paintGold(model)
             local a, b = tops[i], tops[i + 1]
             local line = segments[i]
             if i < n and a ~= nil and b ~= nil then
-                call(line, "SetStartPoint", "BOTTOMLEFT", plot, (i - 0.5) * colW, a)
-                call(line, "SetEndPoint", "BOTTOMLEFT", plot, (i + 0.5) * colW, b)
-                show(line, true)
+                local x0, x1 = (i - 0.5) * colW, (i + 0.5) * colW
+                if line._cx ~= x0 or line._cy ~= a or line._cw ~= x1 or line._ch ~= b then
+                    line._cx, line._cy, line._cw, line._ch = x0, a, x1, b
+                    call(line, "SetStartPoint", "BOTTOMLEFT", plot, x0, a)
+                    call(line, "SetEndPoint", "BOTTOMLEFT", plot, x1, b)
+                end
+                chart.shown(line, true)
                 drawn = drawn + 1
             else
-                show(line, false)
+                chart.shown(line, false)
             end
         end
     end
@@ -2453,10 +2568,10 @@ local function paintGold(model)
         if events[i] ~= nil then
             marked = marked + 1
             place(plot.events[marked], plot, chart.edge((i - 1) * colW, ratio), 0, nil, height)
-            show(plot.events[marked], true)
+            chart.shown(plot.events[marked], true)
         end
     end
-    for i = marked + 1, #plot.events do show(plot.events[i], false) end
+    for i = marked + 1, #plot.events do chart.shown(plot.events[i], false) end
     record.eventMarks = marked
 
     -- The time labels, at ROUND times: whole clock hours on a day, local midnights
@@ -2470,6 +2585,7 @@ local function paintFlow(model)
     local card = view.flow
     if card == nil then return end
     local plot = card.plot
+    if plot ~= nil then chart.tintFlow(plot) end
     local ledger = type(model.ledger) == "table" and model.ledger or {}
     local flow = ledger.flow
     local record = view.plots.flow
@@ -2823,7 +2939,9 @@ function chart.stateMark(row, state)
         if okState and type(entry) == "table" then d = entry end
     end
     if d ~= nil and (row._markState ~= state or row._markHex ~= d.hex) then
-        local okCell, cell = pcall(t.glyph, chart.STATE_GLYPHS[state] or "minus")
+        -- The kit's own map, which the sidebar's badges read: ready and done differ.
+        local name = type(UI.StateGlyphName) == "function" and UI.StateGlyphName(state) or nil
+        local okCell, cell = pcall(t.glyph, name or "minus")
         if okCell and type(cell) == "table" then
             row._markState, row._markHex = state, d.hex
             call(row.mark, "SetTexCoord", cell.left, cell.right, cell.top, cell.bottom)
@@ -2970,7 +3088,14 @@ local function paintChars(model)
             else
                 setText(row.items, TEXT.dash)
             end
-            setValue(row.updated, ageText(c.at))
+            -- The character playing is seen now at every paint, the ages-only repaint
+            -- included, not at the instant the model on screen was built.
+            local seen = c.seen or c.at
+            if c.current and type(BBB.ServerNow) == "function" then
+                local ok, now = pcall(BBB.ServerNow, BBB)
+                if ok and type(now) == "number" then seen = now end
+            end
+            setValue(row.updated, ageText(seen))
             if row.button then row.button.scopeKey = c.key end
             show(row.button, true)
             show(row.stripe, true)
@@ -3252,16 +3377,18 @@ layoutFlow = function(card, width)
     card._markW = markW
     local inner = width - 2 * PAD
     -- THE FOOTER DECIDES THE PLOT'S HEIGHT: three columns (word over figure) where every
-    -- figure holds its third, else three lines (word left, figure right-aligned), and the
-    -- plot gives up the line they need. Money keeps every denomination in both; whole
-    -- gold is the KPI tiles' rule alone.
+    -- figure and every word holds its third, else three lines (word left, figure
+    -- right-aligned), and the plot gives up the line they need. Money keeps every
+    -- denomination in both; whole gold is the KPI tiles' rule alone.
     local third = math.floor(inner / 3)
     local values = { card.soldValue, card.spentValue, card.feesValue }
     local words = { card.soldLabel, card.spentLabel, card.feesLabel }
     local need, widest = {}, 0
     for i = 1, 3 do
         need[i] = math.ceil(textWidth(values[i], inner))
+        local word = math.ceil(textWidth(words[i], inner))
         if need[i] > widest then widest = need[i] end
+        if word > widest then widest = word end
     end
     local lines = widest > third - 4
     card._footLines = lines
@@ -3415,7 +3542,7 @@ local function layoutLines(card, width)
         if both and nameNeed + 4 + valueNeed + 2 > inner then
             -- A PAIR THAT CANNOT SHARE ONE LINE STACKS: the name on its own line, the
             -- value under it at the right edge. Split across the line, both folded
-            -- mid-phrase ("Price / data" beside "last scanned 3 d / ago" at a large
+            -- mid-phrase ("Price / data" beside "updated 3 d / ago" at a large
             -- text scale, "Данные о / ценах" in Russian).
             place(line.name, card, PAD, y + 1, inner)
             local valueY = y + 2 + math.ceil(textHeight(line.name))
@@ -3511,8 +3638,21 @@ local function layoutChars(card, width, narrow)
     local showMail, showUpdated = not narrow, not narrow
     local right = PAD + inner
     local cols = {}
-    local function col(id, w, shown)
+    -- Each figure column as wide as its head and the widest figure it holds, never over
+    -- its worst case: a three-realm roster's names need the room short balances leave.
+    local function widest(id, most)
+        local w = math.ceil(textWidth(card.heads[id], most))
+        for i = 1, CHAR_ROWS + 1 do
+            local row = card.rows[i]
+            if row.used == true and lay.hasText(row[id]) then
+                w = math.max(w, math.ceil(textWidth(row[id], most)))
+            end
+        end
+        return math.min(most, w + 4)
+    end
+    local function col(id, most, shown)
         if shown then
+            local w = widest(id, most)
             right = right - w
             cols[id] = { x = right, w = w }
             right = right - 6
@@ -4376,10 +4516,22 @@ local function buildSection(container, win)
         local popup = view.header and view.header.popup
         if popup then
             call(popup, "Hide")
-            -- Its catcher hangs off the screen, not the page: a client that sends no
-            -- hide to a picker already out of sight must not leave it swallowing clicks.
+            -- Its catcher and its watcher hang off the screen, not the page: a client
+            -- that sends no hide to a picker already out of sight must not leave either
+            -- taking the screen's presses.
             call(popup.catcher, "Hide")
+            if popup.watcher then call(popup.watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN") end
         end
+    end)
+    -- A notice that lands while the interface is hidden (Alt+Z, a cinematic) only marks
+    -- the page dirty, and the shell does not re-activate the section the interface's
+    -- return shows. So the return repaints it, a frame later, unless an activation in
+    -- the same show already did.
+    call(container, "HookScript", "OnShow", function()
+        if view.container ~= container or not view.dirty then return end
+        lay.later("shown", 0, function()
+            if view.dirty and view.container == container then BBB:RefreshDashboardView() end
+        end)
     end)
     if type(UI.OnThemeChange) == "function" then pcall(UI.OnThemeChange, themeListener) end
     return true
@@ -4407,6 +4559,14 @@ local function paintAll(model)
     layout()
 end
 
+-- Whether no price window the page can draw is open that can close: only open-ended
+-- sources (WoW Forever's continuous delivery and scan) are left.
+function lay.openEndedOnly()
+    if type(BBB.PriceSurfaceExpiresAt) ~= "function" then return false end
+    local ok, deadline, openEnded = pcall(BBB.PriceSurfaceExpiresAt, BBB)
+    return ok and deadline == nil and openEnded == true
+end
+
 -- The retraction: while item values are on screen, one repaint is armed at the price
 -- window's end. It RECOMPUTES — the repaint draws whatever the sources answer then —
 -- and stands down when the section is hidden or stops drawing prices.
@@ -4416,15 +4576,18 @@ local function armRetraction(model)
     local items = type(model.items) == "table" and model.items or {}
     if items.state == "ok" and type(UI.ArmPriceRetraction) == "function" then
         -- A window that can close arms its deadline; an open-ended source (WoW
-        -- Forever's continuous delivery) arms the coarse tick, so its ages move.
-        local ok, armed = pcall(UI.ArmPriceRetraction, container,
-            function() BBB:RefreshDashboardView() end)
+        -- Forever's continuous delivery) arms the coarse tick, so its ages move. Which
+        -- one is read beside the arm: a repaint armed at a deadline closes a window the
+        -- page on screen counted, even where nothing finite is left by the time it runs.
+        view.drawnOpenEnded = lay.openEndedOnly()
+        local ok, armed = pcall(UI.ArmPriceRetraction, container, lay.retract)
         view.retractionArmed = ok and armed == true
     else
         if type(UI.StandDownPriceRetraction) == "function" then
             pcall(UI.StandDownPriceRetraction, container)
         end
         view.retractionArmed = false
+        view.drawnOpenEnded = false
     end
 end
 
@@ -4472,10 +4635,51 @@ function BBB:RefreshDashboardView()
     if not ok or type(model) ~= "table" then return false end
     view.scope = model.scope
     local painted = pcall(paintAll, model)
+    view.dirty = false
     armRetraction(model)
     armPlanExpiry(model)
     view.paints = (view.paints or 0) + 1
     return painted
+end
+
+-- Whether the range's newest bucket has moved past the one the model on screen ends on:
+-- the chart's right edge, and the range the figures sum, move with it.
+function lay.rangeMoved(model)
+    local range = type(model.range) == "table" and model.range or nil
+    local ok, now = false, nil
+    if type(BBB.ServerNow) == "function" then ok, now = pcall(BBB.ServerNow, BBB) end
+    if range == nil or not ok or type(now) ~= "number" then return true end
+    local last = math.floor(now / 3600)
+    if range.scale == "day" then
+        last = type(BBB.LocalDayIndex) == "function" and BBB.LocalDayIndex(now) or nil
+    end
+    return last ~= range.last
+end
+
+-- THE RETRACTION'S REPAINT. A window that closes, a range whose newest bucket moved or
+-- a page a hidden notice left dirty rebuilds from the stores. A page drawn under
+-- open-ended sources alone (WoW Forever's continuous delivery), with none that can close
+-- since, only has words that count an age to move, so the tick repaints those from the
+-- model on screen: a new delivery, a balance, a ledger row or a bag change each send
+-- their own notice. A guildmate's scan closes on Forever too, and the repaint at its end
+-- finds only the open-ended source left, so it is the arm, not the sources now, that
+-- says which repaint this is.
+function lay.retract()
+    local model = view.model
+    if view.container == nil then return end
+    if model == nil or view.dirty or not view.drawnOpenEnded or not lay.openEndedOnly()
+        or lay.rangeMoved(model) then
+        BBB:RefreshDashboardView()
+        return
+    end
+    pcall(paintKpis, model)
+    pcall(paintStatus, model)
+    pcall(paintRecent, model)
+    pcall(paintAuctions, model)
+    pcall(paintChars, model)
+    pcall(layout)
+    armRetraction(model)
+    view.agePaints = (view.agePaints or 0) + 1
 end
 
 -- One run per `slot` for every call inside `delay`. A client with no timer runs it
@@ -4620,6 +4824,7 @@ end
 -- — so every character on this computer can be picked, however long the list: the
 -- roll-up keeps up to fifty, and the poorest (the bank and mule alts) sort last.
 local function fillScopePicker(popup, chars, first)
+    if popup.ensureRows then popup.ensureRows(#chars + 1) end
     local rows = popup.rows or {}
     local oneRealm = sharesOneRealm(chars)
     local slots = #rows - 1
@@ -4654,7 +4859,9 @@ local function fillScopePicker(popup, chars, first)
             if c ~= nil and i - 1 <= perPage then
                 row.scopeKey = c.key
                 setUntrusted(row.text, listedName(c, oneRealm))
-                setValue(row.gold, type(c.gold) == "number" and goldMark(c.gold) or nil)
+                -- Whole gold, and the silver under one gold: a young economy's purses
+                -- are mostly silver, which whole gold alone read as broke.
+                setValue(row.gold, type(c.gold) == "number" and flowMark(c.gold) or nil)
                 call(row, "Show")
                 used = i
             else
@@ -4806,6 +5013,8 @@ BBB._seams.DashboardViewState = function()
     local content = view.content
     return {
         range = view.range, scope = view.scope, paints = view.paints or 0,
+        -- The retraction tick's repaints of the age words alone (lay.retract).
+        agePaints = view.agePaints or 0,
         -- The To do card's own repaints, apart from the page's (lay.todoPass).
         todoPaints = view.todoPaints or 0,
         -- The face the KPI figures wear and how many tiles stand across (lay.kpiStrip).
@@ -4874,6 +5083,7 @@ entry.deactivate = function()
         pcall(UI.StandDownPriceRetraction, view.container)
     end
     view.retractionArmed = false
+    view.drawnOpenEnded = false
     return true
 end
 

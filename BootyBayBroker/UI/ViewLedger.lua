@@ -49,6 +49,13 @@ function TEXT.scopeText()
     return label("UI_LEDGER_SCOPE", "This character's own record.")
 end
 
+-- The same while the range holds another character's rows: a copied character folder or
+-- an account rotation leaves them in this character's file.
+function TEXT.scopeSharedText()
+    return label("UI_LEDGER_SCOPE_SHARED",
+        "Kept in this character's file, with rows another character recorded.")
+end
+
 -- The title row's right-hand meta: the range on screen and how many rows it holds.
 function TEXT.metaText(rangeText, rows)
     if rows == 1 then
@@ -128,6 +135,17 @@ end
 -- The two kinds whose Gross is a LISTING's asking total rather than money that
 -- moved (Ledger.lua `rowMoney`), and whose Gross and Unit price are drawn low.
 local LISTING_KINDS = { post_observed = true, cancel_observed = true }
+
+-- The money cells a row draws as the low-register dash rather than a figure: a listing's
+-- Gross and Unit price, which nobody paid; a mail's Fee (the postage the game charges,
+-- which nothing records) and Unit price (gold attached to a mail is no price of its
+-- items), and its Gross when it carried no gold, as a post's is for a row that moved no
+-- money.
+local DASHES = {
+    listing = { gross = true, unit = true },
+    mail = { fee = true, unit = true },
+    mailNoGold = { fee = true, gross = true, unit = true },
+}
 
 local SUMMARY_TEXT = {
     sales = function() return label("UI_LEDGER_SUM_SALES", "Sales") end,
@@ -219,8 +237,10 @@ end
 --
 -- A narrow window drops, in priority order, the character (one name on nearly every row),
 -- then the unit price, the fee and the gross, and the type last; date, item, quantity and
--- net never drop. The unit price goes before the fee: with Gross, Fee and Net on screen a
--- row reads as its own sum, and the unit price is what quantity and gross already state.
+-- net never drop. While the range holds two characters' rows the character never drops
+-- either (`keepWho`): it is then the one cell that tells a row's owner. The unit price
+-- goes before the fee: with Gross, Fee and Net on screen a row reads as its own sum, and
+-- the unit price is what quantity and gross already state.
 -- A compact section cuts the type to its widest first word before Gross drops
 -- (`fitKindColumn`); the whole word is the row's hover head.
 local COLUMNS = {
@@ -241,6 +261,34 @@ local COLUMNS = {
     { key = "who", titleKey = "UI_LEDGER_COL_WHO", titleFallback = "Character",
       width = 76, cell = "text", priority = 6, lead = true },
 }
+
+-- The Character column kept whenever `rows` are more than one character's, at its declared
+-- drop rank otherwise; the list reads it at the next hand-over of the provider. Answers
+-- whether they are, and then the set of names, which the column is measured from (a WoW
+-- Forever name is a first and a last name).
+local function keepWho(rows)
+    local first, mixed = rows[1] and rows[1].character, false
+    for i = 2, #rows do
+        if rows[i].character ~= first then
+            mixed = true
+            break
+        end
+    end
+    for i = 1, #COLUMNS do
+        local column = COLUMNS[i]
+        if column.key == "who" then
+            column.ownPriority = column.ownPriority or column.priority
+            column.priority = mixed and 1 or column.ownPriority
+        end
+    end
+    if not mixed then return false, nil end
+    local names = {}
+    for i = 1, #rows do
+        local name = rows[i].character
+        if type(name) == "string" then names[name] = true end
+    end
+    return true, names
+end
 
 -- The money columns, as a set: `bind` writes these through the trusted money
 -- formatter and every other column through the sanitized route.
@@ -436,8 +484,9 @@ end
 
 -- The local store's one action (Ledger.lua `BBB:LedgerLocalClear`), on the Vendor
 -- history's clear press: it forgets the rows from before the range on screen and keeps
--- the ones listed, or every row under "All", and its caption names that date and the
--- count. "Show them" turns the range to All, so the rows it would clear are listed.
+-- the ones listed, or every row under "All" chosen from the chips, and its caption names
+-- that date and the count. "Show them" turns the range to All so the rows it would clear
+-- are listed, and the press keeps the date it offered.
 function TEXT.clearBeforeOneText(date)
     return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_BEFORE_ONE", "Clear 1 row from before %s",
         date)
@@ -455,7 +504,17 @@ end
 function TEXT.clearAllText(count)
     return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_ALL", "Clear all %d rows", count)
 end
-function TEXT.clearAgainText(count)
+-- The armed press names what the next press clears: the count, and the date while the
+-- scope has one.
+function TEXT.clearAgainText(count, date)
+    if date ~= nil then
+        if count == 1 then
+            return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_AGAIN_BEFORE_ONE",
+                "Press again to clear 1 row from before %s", date)
+        end
+        return BBB.FormatLabel("UI_LEDGER_LOCAL_CLEAR_AGAIN_BEFORE",
+            "Press again to clear %d rows from before %s", count, date)
+    end
     if count == 1 then
         return label("UI_LEDGER_LOCAL_CLEAR_AGAIN_ONE", "Press again to clear 1 row")
     end
@@ -505,12 +564,23 @@ local FAULT_TEXT = {
         return BBB.FormatLabel("UI_LEDGER_FAULT_TEMP_MANY",
             "%d placeholder invoices were seen and deliberately not booked.", count)
     end,
+    -- A sale invoice the store refused, whatever refused it: a sale these figures leave
+    -- out. A refused invoice is read again on every later pass, so the count is attempts.
+    ledger_invoice_refused = function(count)
+        if count == 1 then
+            return BBB.FormatLabel("UI_LEDGER_FAULT_REFUSED_ONE",
+                "%d attempt to record a sale invoice failed this session.", count)
+        end
+        return BBB.FormatLabel("UI_LEDGER_FAULT_REFUSED_MANY",
+            "%d attempts to record a sale invoice failed this session.", count)
+    end,
 }
 
 local FAULT_ORDER = {
     "ledger_unkeyable_no_server_clock",
     "ledger_invoice_arity",
     "ledger_temp_invoices_seen",
+    "ledger_invoice_refused",
 }
 
 function TEXT.storeUnreadableText()
@@ -543,6 +613,24 @@ function TEXT.emptyNextText()
     return label("UI_LEDGER_EMPTY_NEXT",
         "A sale is booked when you open your mailbox; a purchase, post or cancel when you"
         .. " make it with BootyBayBroker.")
+end
+
+-- Recording on and nowhere for a row to land (Ledger.lua `BBB:LedgerDestination`): an
+-- install the desktop app wrote once, whose settings are not loaded now. Never standalone.
+function TEXT.notRecordingTitle()
+    return label("UI_LEDGER_UNRECORDED_TITLE", "Not recording here")
+end
+
+function TEXT.notRecordingText()
+    return label("UI_LEDGER_UNRECORDED",
+        "Nothing new is recorded here until the desktop app's next sync and a reload of the"
+        .. " interface.")
+end
+
+function TEXT.notRecordingNextText()
+    return label("UI_LEDGER_UNRECORDED_NEXT",
+        "Leave sold auctions' mail in your mailbox until then: a sale is recorded from its"
+        .. " mail.")
 end
 
 -- ── Where the money arithmetic lives ────────────────────────────────────────
@@ -580,6 +668,15 @@ local function themeSpace(token, fallback)
     local ok, value = pcall(t.space, token)
     if ok and type(value) == "number" then return value end
     return fallback
+end
+
+-- Physical pixels per unit of `frame` (Theme.pixelRatio), or 1 on a build without it.
+local function pixelRatio(frame)
+    local t = UI.Theme
+    if type(t) ~= "table" or type(t.pixelRatio) ~= "function" then return 1 end
+    local ok, value = pcall(t.pixelRatio, frame)
+    if ok and type(value) == "number" and value > 0 and value < math.huge then return value end
+    return 1
 end
 
 local function themeColor(token)
@@ -687,7 +784,16 @@ end
 local MAIL_FAULT_FIELD = {
     ledger_invoice_arity = "arityFaults",
     ledger_temp_invoices_seen = "tempInvoicesSeen",
+    ledger_invoice_refused = "refused",
 }
+
+-- Recording on with nowhere for a row to land (Ledger.lua `BBB:LedgerDestination` nil).
+-- An absent or raising accessor claims nothing.
+local function notRecording()
+    if not ledgerEnabled() or type(BBB.LedgerDestination) ~= "function" then return false end
+    local ok, where = pcall(BBB.LedgerDestination, BBB)
+    return ok and where == nil
+end
 
 local function faultCount(word, state)
     if word == "ledger_unkeyable_no_server_clock" then
@@ -713,8 +819,14 @@ end
 -- the shared relative-age ladder (`BBB:ScanAgeText`), which needs no client call.
 local function whenText(at, now)
     if type(UI.WhenText) == "function" then
+        local stamps = view.stamps
+        local held = stamps and stamps[at]
+        if held ~= nil then return held end
         local ok, text = pcall(UI.WhenText, at, now)
-        if ok and type(text) == "string" and text ~= "" then return text end
+        if ok and type(text) == "string" and text ~= "" then
+            if stamps then stamps[at] = text end
+            return text
+        end
     end
     if type(BBB.ScanAgeText) == "function" then
         local ok, text = pcall(BBB.ScanAgeText, BBB, at)
@@ -767,6 +879,11 @@ local function displayRow(row, now)
     row.unit = unit
     row.whenText = whenText(row.at, now)
     row.listing = LISTING_KINDS[row.kind] == true
+    if row.listing then
+        row.dashes = DASHES.listing
+    elseif row.kind == "mail_sent_observed" then
+        row.dashes = row.gross > 0 and DASHES.mail or DASHES.mailNoGold
+    end
     return row
 end
 
@@ -872,20 +989,21 @@ local function makeProvider()
         local record = self.rows[id]
         if record == nil then return end
         local cache = self.cache
+        local dashes = record.dashes
         for c = 1, #COLUMNS do
             local key = COLUMNS[c].key
             local cell = cells[key]
             if cell ~= nil then
                 if key == "net" then
                     writeMoney(cell, record.signedNet, nil, true)
-                elseif record.listing and (key == "gross" or key == "unit") then
-                    -- A post or a cancel moved none of its listing price: a dash here,
-                    -- the price on the row's hover.
+                elseif dashes ~= nil and dashes[key] then
+                    -- A figure nothing reported (`DASHES`): a dash here; a listing's
+                    -- price is on the row's hover.
                     writeText(cell, "—")
                     tint(cell, "text.low")
                 elseif MONEY_COLUMNS[key] then
                     cell:SetCopper(record[key])
-                    if key == "gross" or key == "unit" then tint(cell, "text.hi") end
+                    tint(cell, "text.hi")
                 elseif COLUMNS[c].cell == "num" then
                     cell:SetNumber(cache:Get(id, key))
                 else
@@ -902,7 +1020,7 @@ local function makeProvider()
         local row = provider.rows[i]
         if key == "when" then return row.at end
         if key == "net" then return row.signedNet end
-        if row.listing and (key == "gross" or key == "unit") then return 0 end
+        if row.dashes ~= nil and row.dashes[key] then return 0 end
         return row[key]
     end
 
@@ -1021,11 +1139,14 @@ local function makeProvider()
             return true
         end
         local gross, fee, said = record.gross or 0, record.fee or 0, false
+        local dashes = record.dashes
         if record.listing then
             -- The asking total its Gross cell leaves out, said as an asking price.
             if gross > 0 then money(TEXT.hoverListedText, gross) end
         else
-            if dropped("unit") then money(TEXT.colUnitText, record.unit) end
+            if dropped("unit") and not (dashes and dashes.unit) then
+                money(TEXT.colUnitText, record.unit)
+            end
             if dropped("gross") and gross > 0 then money(TEXT.colGrossText, gross) end
         end
         if record.kind == "sale_invoice_observed" and not record.buyer then
@@ -1191,6 +1312,9 @@ local HEAD_ARROW_ROOM = 11
 local CLOCK_SAMPLE = " 00:00"
 local QTY_SAMPLE = "00000"
 local CHARACTER_SAMPLE = "Bartholomewx"
+-- The widest the Character column is measured to from the names it holds; a longer name
+-- is cut, whole on the row's hover.
+local CHARACTER_MAX = 160
 local ITEM_SAMPLE = "Netherweave Cloth"
 
 local function measure(probe, text)
@@ -1290,6 +1414,13 @@ local function measureColumns(kinds)
                 content = widestDigits(num, QTY_SAMPLE)
             elseif column.key == "who" then
                 content = measure(body, CHARACTER_SAMPLE)
+                if view.whoNames ~= nil then
+                    for name in pairs(view.whoNames) do
+                        local width = measure(body, name)
+                        if width > content then content = width end
+                    end
+                    if content > CHARACTER_MAX then content = CHARACTER_MAX end
+                end
             else
                 content = measure(body, ITEM_SAMPLE)
             end
@@ -1545,7 +1676,7 @@ end
 local CLEAR_CONFIRM_MIN_SECONDS = 0.4
 local CLEAR_CONFIRM_MAX_SECONDS = 10
 local CLEAR_MIN_WIDTH = 150
-local CLEAR_MAX_WIDTH = 300
+local CLEAR_MAX_WIDTH = 340
 local CLEAR_PAD = 12
 
 -- The client's frame clock, or nil where it has none.
@@ -1635,10 +1766,16 @@ local function paintClear()
     call(row, "Show")
     -- From the start of the range's first day, the day the caption names: every row dated
     -- on it is kept, a few unlisted hours included, which is the safe side of a delete.
-    local before = view.since ~= nil and dayStart(view.since) or nil
+    -- While "Show them" lists every row, the scope is still the day it offered.
+    local before = view.showBefore
+    if before == nil and view.since ~= nil then before = dayStart(view.since) end
     local count = localClearCount(before)
-    view.clearScope = { before = before }
-    row._showable = before ~= nil and count > 0
+    -- The range's first day, in the player's language: the rows the press clears are
+    -- the ones from before it.
+    local date = before ~= nil and type(UI.ShortDate) == "function" and UI.ShortDate(before)
+        or nil
+    view.clearScope = { before = before, date = date }
+    row._showable = view.showBefore == nil and before ~= nil and count > 0
     if view.clearArmed then return not wasShown end
     showArmed(row, false)
     if count == 0 then
@@ -1647,10 +1784,6 @@ local function paintClear()
         return not wasShown
     end
     call(clearPress, "SetReason", nil)
-    -- The range's first day, in the player's language: the rows the press clears are
-    -- the ones from before it.
-    local date = before ~= nil and type(UI.ShortDate) == "function" and UI.ShortDate(before)
-        or nil
     if before == nil and count == 1 then
         countedCaption(clearPress, TEXT.clearAllOneText)
     elseif before == nil then
@@ -1702,7 +1835,8 @@ local function pressClear()
         -- the arming (the new count is said, and a further press is needed).
         view.clearArmed, view.clearArmedAt, view.clearArmedCount = true, now, count
         local row = view.clearRow
-        countedCaption(row.confirm, function() return TEXT.clearAgainText(count) end)
+        local date = scope.before ~= nil and (scope.date or "?") or nil
+        countedCaption(row.confirm, function() return TEXT.clearAgainText(count, date) end)
         showArmed(row, true)
         if layoutSection ~= nil then layoutSection() end
     end
@@ -1782,6 +1916,13 @@ local function paintFooter()
         put(footer.consent, "SetResolver", TEXT.laneOffText)
     elseif state.standalone then
         put(footer.consent, "SetResolver", TEXT.standaloneText)
+    elseif notRecording() then
+        -- Beside rows kept from before; over none, the list's empty view says it.
+        if (view.storedRows or 0) > 0 then
+            put(footer.consent, "SetResolver", TEXT.notRecordingText)
+        else
+            clear(footer.consent)
+        end
     elseif syncAllowed() == true then
         clear(footer.consent)
     else
@@ -1836,9 +1977,13 @@ local function paintMeta()
     end
     local total = view.rangeRows and #view.rangeRows or 0
     local name = drilledName()
+    local shown = view.provider and view.provider:count() or 0
+    local filter = view.provider and view.provider.filter or nil
     if name ~= nil then
-        local shown = view.provider and view.provider:count() or 0
         header:SetMeta(function() return TEXT.metaDrilledText(name, shown, total) end)
+    elseif type(filter) == "string" and filter ~= "" then
+        -- A search counts the rows it leaves of the range's, the drilled meta's form.
+        header:SetMeta(function() return TEXT.metaDrilledText(rangeLabel, shown, total) end)
     else
         header:SetMeta(function() return TEXT.metaText(rangeLabel, total) end)
     end
@@ -2179,15 +2324,19 @@ local function layoutBanner(width)
             pressW = clearW + gap + showW
         end
     end
-    local function textHeightAt(textW)
-        put(banner.text, "SetTextWidth", textW)
+    -- The sentence's height with `right` units of the banner beside it. The block is
+    -- anchored there first: its text spans the block's edges, so it folds at the block's
+    -- anchored width, and a height read before the block moved is the last width's.
+    local function textHeightAt(right)
+        placeSpan(banner.text, banner, banner.text._ledgerY or pad, textLeft, right)
+        put(banner.text, "SetTextWidth", w - textLeft - right)
         local okH, contentH = call(banner.text, "ContentHeight")
         local okT, cut = call(banner.text, "IsTruncated")
         return (okH and tonumber(contentH)) or textHeight(banner.text, 16), okT and cut == true
     end
-    -- The presses beside the sentence on one line, stacked beside it ("Show them" under
-    -- the clear press), or under it: the arrangement that keeps the sentence whole in the
-    -- least height, the first of equals.
+    -- The presses beside the sentence on one line, stacked beside it, or under it: the
+    -- arrangement that keeps the sentence whole in the least height, the first of equals.
+    -- Every arrangement reads "Show them" first and the clear press, which deletes, last.
     local side, stacked = false, false
     if pressW > 0 then
         local colW = math.max(clearW, showW or 0)
@@ -2198,9 +2347,10 @@ local function layoutBanner(width)
             { side = true, stacked = true, width = colW, height = stackH, show = true },
             { side = false, width = pressW, height = rowH },
         }) do
-            local room = w - textLeft - pad - (plan.side and (plan.width + gap) or 0)
+            local right = pad + (plan.side and (plan.width + gap) or 0)
+            local room = w - textLeft - right
             if (not plan.show or showW ~= nil) and (not plan.side or room >= 220) then
-                local textH, cut = textHeightAt(room)
+                local textH, cut = textHeightAt(right)
                 local h = plan.side and math.max(textH, plan.height)
                     or (textH + themeSpace("sm", 4) + plan.height)
                 if not cut and (bestH == nil or h < bestH) then best, bestH = plan, h end
@@ -2212,18 +2362,20 @@ local function layoutBanner(width)
     if pressW > 0 then
         setWidth(row, pressW)
         setHeight(row, stacked and (2 * rowH + themeSpace("sm", 4)) or rowH)
+        local clearTop = stacked and -(rowH + themeSpace("sm", 4)) or 0
+        call(row.clear, "ClearAllPoints")
+        call(row.clear, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, clearTop)
         if showW ~= nil then
             call(row.show, "ClearAllPoints")
             if stacked then
-                call(row.show, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0,
-                    -(rowH + themeSpace("sm", 4)))
+                call(row.show, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, 0)
             else
                 call(row.show, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", -(clearW + gap), 0)
             end
         end
     end
-    local textW = w - textLeft - pad - (side and (pressW + gap) or 0)
-    local textH = textHeightAt(textW)
+    local textRight = pad + (side and (pressW + gap) or 0)
+    local textH = textHeightAt(textRight)
     if stacked then rowH = 2 * rowH + themeSpace("sm", 4) end
     -- Side by side, the shorter of the sentence and the press is centred on the
     -- taller, so a one-line sentence reads level with the press beside it.
@@ -2241,7 +2393,7 @@ local function layoutBanner(width)
     glyphH = (okG and tonumber(glyphH)) or lineH
     place(banner.glyph, "TOPLEFT", banner, pad + 4,
         textTop + math.floor((lineH - glyphH) / 2 + 0.5))
-    placeSpan(banner.text, banner, textTop, textLeft, pad + (side and (pressW + gap) or 0))
+    placeSpan(banner.text, banner, textTop, textLeft, textRight)
     setHeight(banner.text, textH)
     local h
     if pressW > 0 and side then
@@ -2475,16 +2627,14 @@ local function scheduleLayout()
     return true
 end
 
--- A search that empties the list, or brings a row back to it, moves the line under
--- the list (paintHint) and with it the room the list has. Only that edge: a search
--- that narrows forty rows to four changes nothing here, but the drilled meta counts
--- the rows the list shows, so it follows every search. A refresh paints both itself,
--- so they are left alone while one runs.
+-- A search moves the meta (it counts the rows the list shows), the line under the list
+-- when it empties the list or brings a row back (paintHint), and the card's height, which
+-- the fitted slot follows: one layout on the next frame, when the list has counted the
+-- rows it kept. A refresh paints all of it itself, so it is left alone while one runs.
 view.onSearched = function()
     if view.refreshing or view.hint == nil or view.provider == nil then return end
-    if drilledItem() ~= nil then paintMeta() end
-    if view.hintRows == (view.provider:count() > 0) then return end
-    paintHint()
+    paintMeta()
+    if view.hintRows ~= (view.provider:count() > 0) then paintHint() end
     scheduleLayout()
 end
 
@@ -2588,6 +2738,15 @@ function BBB:RefreshLedgerView()
     view.classesSeen = (summary and summary.classes) or {}
     view.storedRows = (summary and summary.storedRows) or 0
 
+    -- The kit's stamp for an instant moves only with today's date and the clock form, so
+    -- the last paint's stamps (`whenText`) stand while both do, and a repaint formats only
+    -- the instants it has not drawn before.
+    local okDay, today = false, nil
+    if now ~= nil then okDay, today = pcall(_G.date, "%Y-%m-%d", now) end
+    local stampKey = (okDay and type(today) == "string" and today or "-") .. "|"
+        .. tostring(clockForm())
+    if view.stampKey ~= stampKey then view.stamps, view.stampKey = {}, stampKey end
+
     -- NEWEST FIRST, which is the column's own default order: the store hands rows
     -- back oldest first, so the walk runs backwards and the provider inherits the
     -- order rather than sorting for it.
@@ -2597,14 +2756,22 @@ function BBB:RefreshLedgerView()
         ranged[#ranged + 1] = displayRow(rows[i], now)
     end
     view.rangeRows = ranged
+    local mixed, names = keepWho(ranged)
+    if view.header ~= nil and view.mixed ~= mixed then
+        view.mixed = mixed
+        call(view.header, "SetHint", mixed and TEXT.scopeSharedText or TEXT.scopeText)
+    end
+    local namesMoved = not sameKinds(names, view.whoNames)
+    view.whoNames = names
 
-    -- The Type column follows the kinds the range holds, and the Date column the clock
-    -- the player switched to since it was measured.
+    -- The Type column follows the kinds the range holds, the Character column the names
+    -- it holds while it is kept, and the Date column the clock the player switched to
+    -- since it was measured.
     local kinds = kindsOf(ranged)
     local remeasured = false
     if kinds ~= nil and not sameKinds(kinds, view.measuredKinds) then
         remeasured = measureColumns(kinds)
-    elseif clockForm() ~= view.measuredClock then
+    elseif namesMoved or clockForm() ~= view.measuredClock then
         remeasured = measureColumns(view.measuredKinds)
     end
 
@@ -2657,8 +2824,22 @@ function BBB:SetLedgerRange(id)
     dropDrill()
     -- A new range is a new scope for the clear press, so an armed one stands down.
     view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
+    view.showBefore = nil
     self:RefreshLedgerView()
     return true
+end
+
+-- "Show them": every row listed for this visit (never stored; `entry.deactivate` restores
+-- the player's range), the clear still scoped to the day it offered.
+local function showOlder()
+    local scope = view.clearScope
+    if scope == nil or scope.before == nil then return end
+    view.playerRange = view.playerRange or view.range
+    view.range = ALL_RANGE
+    dropDrill()
+    view.clearArmed, view.clearArmedAt, view.clearArmedCount = nil, nil, nil
+    view.showBefore = scope.before
+    BBB:RefreshLedgerView()
 end
 
 --- Drill into one item, or out of it with nil.
@@ -2668,6 +2849,9 @@ function BBB:SetLedgerItem(itemKey)
     if view.list ~= nil then view.list:Invalidate() end
     paintDrill()
     layoutSection()
+    -- Again once the list has counted the drilled rows (its refresh is coalesced to the
+    -- next frame), so the fitted slot ends at the card that holds them.
+    scheduleLayout()
     return true
 end
 
@@ -2878,12 +3062,13 @@ local function buildBanner(host)
             onClick = function() pressClear() end,
         })
         call(row.confirm, "Hide")
-        -- The rows the press would clear, listed: the range turns to All.
+        -- The rows the press would clear, listed: the range turns to All, and the press
+        -- keeps its date.
         row.show = UI.Button(row, {
             kind = "ghost", width = 80, height = rowHeight, fit = true, minWidth = 60,
             key = "UI_LEDGER_LOCAL_CLEAR_SHOW", fallback = TEXT.showThemText(),
             point = { "TOPRIGHT", row, "TOPRIGHT", 0, 0 },
-            onClick = function() BBB:SetLedgerRange(ALL_RANGE) end,
+            onClick = function() showOlder() end,
         })
         call(row.show, "Hide")
         call(row, "Hide")
@@ -2992,6 +3177,9 @@ end
 -- step) with the press for the next step where there is one:
 --
 --   unreadable  the shell's ERROR title over a record the addon could not read
+--   unrecorded  nothing kept and nowhere for a row to land: the install records nothing
+--               until the desktop app syncs it again, which the view says instead of
+--               promising the mailbox books a sale
 --   store       nothing has ever been recorded: the shell's own empty title and
 --               sentence, read through the shell's model so the two cannot word it
 --               differently, and what will fill the list
@@ -3005,7 +3193,10 @@ end
 -- record.
 local function emptyKind()
     if view.unreadable then return "unreadable" end
-    if (view.storedRows or 0) == 0 then return "store" end
+    if (view.storedRows or 0) == 0 then
+        if notRecording() then return "unrecorded" end
+        return "store"
+    end
     if view.rangeRows == nil or #view.rangeRows == 0 then return "range" end
     local list = view.list
     if list ~= nil and type(list.Filter) == "function" then
@@ -3047,6 +3238,8 @@ local function emptyModel()
             local title = emptyTitle
             if kind == "unreadable" then
                 title = errorTitle
+            elseif kind == "unrecorded" then
+                title = TEXT.notRecordingTitle
             elseif kind == "range" then
                 title = TEXT.emptyRangeTitleText
             elseif (kind == "search" or kind == "filter")
@@ -3059,6 +3252,7 @@ local function emptyModel()
         becauseResolver = function()
             local kind = emptyKind()
             if kind == "unreadable" then return TEXT.storeUnreadableText() end
+            if kind == "unrecorded" then return TEXT.notRecordingText() end
             if kind == "store" then
                 local because = shell and shell.becauseResolver or nil
                 if type(because) == "function" then return because() end
@@ -3070,6 +3264,7 @@ local function emptyModel()
         nextResolver = function()
             local kind = emptyKind()
             if kind == "store" then return TEXT.emptyNextText() end
+            if kind == "unrecorded" then return TEXT.notRecordingNextText() end
             if kind == "search" and type(UI.ListNoMatchNext) == "function" then
                 return UI.ListNoMatchNext()
             end
@@ -3237,7 +3432,23 @@ local function buildSection(container, win)
     }) or nil
     container.list, view.list = list, list
     if slot ~= nil then
-        view.listSpec = { fill = true, min = listFloor(), gap = "md" }
+        -- FITTED: the slot is as tall as the list's card, never under the floor and
+        -- at most the remainder, so the hint, the breakdown and the footer follow the
+        -- card rather than standing at the well's foot under a short list. The card ends
+        -- on the first whole pixel at least half a pixel past its rows: the list counts
+        -- its rows by flooring its body over the row pitch, and the client reads the
+        -- height back from absolute edges a few ulps either side, so a card of exactly
+        -- n rows could count n - 1 and scroll a list whose rows all fit.
+        function slot:NeedHeight()
+            local held = view.list
+            if held == nil or type(held.NeedHeight) ~= "function" then return nil end
+            local ok, need = pcall(held.NeedHeight, held)
+            need = ok and tonumber(need) or nil
+            if need == nil or need ~= need or need <= 0 then return nil end
+            local ratio = pixelRatio(self)
+            return math.ceil(need * ratio + 0.5) / ratio
+        end
+        view.listSpec = { fill = true, fit = true, min = listFloor(), gap = "md" }
         stack:Add(slot, view.listSpec)
     else
         view.listSpec = {}
@@ -3337,7 +3548,9 @@ entry.deactivate = function()
     if view.playerRange ~= nil then
         view.range, view.playerRange = view.playerRange, nil
     end
-    -- An armed clear press does not outlive the visit it was armed in.
+    -- An armed clear press does not outlive the visit it was armed in, nor the scope
+    -- "Show them" carried.
+    view.showBefore = nil
     disarmClear()
     return true
 end

@@ -176,9 +176,11 @@ local NAV_HINT = {
             "Rules for what stays in your bags and what goes to the bank; Move all works at"
             .. " the bank.")
     end,
+    -- By hand: the game offers no button that breaks an item down, so the section shows
+    -- each one and the player does it (UI/Confirm.lua's destroy mechanism).
     destroy = function()
         return label("UI_NAV_HINT_DESTROY",
-            "Items to break down into materials, one confirmed press at a time.")
+            "Items to break down into materials, one at a time, by hand.")
     end,
     ledger = function()
         return label("UI_NAV_HINT_LEDGER",
@@ -297,6 +299,12 @@ local TEXT = {
         return label("UI_SETTINGS_SCREEN",
             "Turn the strip that saves each scan without a reload on or off")
     end,
+    -- When the whole-house scan starts, never whether a scan is shared: the command
+    -- switches this install's automatic scan, and nothing here stops what is uploaded.
+    autoscan = function()
+        return label("UI_SETTINGS_AUTOSCAN",
+            "Start the auction house scan when the house opens, or only when you ask for it")
+    end,
     keybindingLabel = function()
         return label("UI_SETTINGS_KEYBINDING_LABEL", "Key bindings")
     end,
@@ -330,6 +338,15 @@ local TEXT = {
             .. " duration.")
     end,
     auctioningRules = function() return label("AUC_RULES_OPEN", "Posting rules") end,
+    -- The Vendor panel: the least profit the panel beside a vendor asks of a carried item
+    -- (VendorHistory.lua's setting), typed as money.
+    vendor = function() return label("UI_NAV_VENDOR", "Vendor") end,
+    vendorGain = function() return label("UI_SETTINGS_VENDOR_GAIN", "Minimum profit") end,
+    vendorNote = function()
+        return label("UI_SETTINGS_VENDOR_NOTE", "The panel beside a vendor names a carried"
+            .. " item only when the auction house would pay at least this much more for it,"
+            .. " after its cut.")
+    end,
     -- The press under a section's error state: the one in-game step that reads
     -- everything again (house style: a press, never "/reload" as an instruction).
     reload = function() return label("UI_STATE_RELOAD", "Reload") end,
@@ -364,6 +381,7 @@ local HELP_COMMANDS = {
     bags = function() return "/bbb bags" end,
     peers = function() return "/bbb peers" end,
     screen = function() return "/bbb screen" end,
+    autoscan = function() return "/bbb autoscan" end,
     gate = {},
     -- Whether BBB answers `method` with exactly true; a missing or raising one is no.
     answers = function(method, ...)
@@ -391,6 +409,17 @@ end
 HELP_COMMANDS.gate.tooltip = function() return displayOffered("tooltip") end
 HELP_COMMANDS.gate.bags = function() return displayOffered("bags") end
 HELP_COMMANDS.gate.peers = function() return HELP_COMMANDS.answers("PeerLaneAvailable") end
+-- Offered exactly where Core.lua's `slash.arms.autoscan` answers: a client whose scan is
+-- the addon's own, a sweep lane for this market and a readable scanner preference.
+HELP_COMMANDS.gate.autoscan = function()
+    if not (BBB.IS_CLASSIC and type(BBB.StartScan) == "function"
+        and HELP_COMMANDS.answers("HasSweepLane")) then
+        return false
+    end
+    if type(BBB.ProfileTable) ~= "function" then return false end
+    local ok, pref = pcall(BBB.ProfileTable, BBB, "scanner")
+    return ok and type(pref) == "table"
+end
 HELP_COMMANDS.gate.screen = function()
     return type(BBB.SetScreenExportEnabled) == "function"
         and HELP_COMMANDS.answers("ScreenExportOffered")
@@ -487,12 +516,12 @@ local function boolField(raw, shipped)
     return shipped
 end
 
--- The shipped default for `dockOpen`, the one field whose default differs by client: OPEN
--- where the dock carries the client's only scan surface (WoW Forever, and a MoP realm on
--- the modern house, asked through `BBB:ReplicateLaneSupported`), `false` everywhere else
--- (there it is a second surface beside the legacy panel). Only the default moves: a stored
--- `false` stays false (`boolField`). Asked at CALL time, never latched (the interface
--- number may not be answered while this file loads).
+-- The shipped default for the docks' open fields, the one default that differs by client:
+-- OPEN where the auction dock carries the client's only scan surface (WoW Forever, and a
+-- MoP realm on the modern house, asked through `BBB:ReplicateLaneSupported`), `false`
+-- everywhere else (there it is a second surface beside the legacy panel). Only the default
+-- moves: a stored `false` stays false (`boolField`). Asked at CALL time, never latched (the
+-- interface number may not be answered while this file loads).
 local function dockOpenDefault()
     if type(BBB.GetGameVersion) == "function" then
         local ok, version = pcall(BBB.GetGameVersion, BBB)
@@ -593,21 +622,55 @@ local function storedDockOffset()
     return clampOffset(x), clampOffset(y)
 end
 
+-- WHETHER EACH DOCK IS OPEN, one stored field per dock (UI/AHDock.lua's `Dock:Toggle` writes
+-- its own, `mount` reads its own): closing the mailbox's panel is not an answer about the
+-- auction house's, whose dock is WoW Forever's only scan surface. `dockOpen` is the
+-- auction house's, and the one field every earlier build wrote for all four
+-- (`sharedDockOpen` reads such a table).
+UI.DOCK_OPEN_FIELD = {
+    auction = "dockOpen", mail = "mailDockOpen", merchant = "merchantDockOpen",
+    bank = "bankDockOpen",
+}
+
+local LOGISTICS_DOCK_FIELDS = { "mailDockOpen", "merchantDockOpen", "bankDockOpen" }
+
+-- A table written by a build with ONE open answer for every dock: `dockOpen` stored open
+-- and none of the three later fields. On a legacy house the auction dock has no toggle,
+-- so that open was given beside the mailbox, vendor or bank, and it seeds all three; a
+-- stored close stays the auction dock's alone (the three start from the shipped default).
+local function logisticsStored(section)
+    for i = 1, #LOGISTICS_DOCK_FIELDS do
+        if section[LOGISTICS_DOCK_FIELDS[i]] ~= nil then return true end
+    end
+    return false
+end
+
+local function sharedDockOpen(section)
+    return type(section) == "table" and section.dockOpen == true
+        and not logisticsStored(section)
+end
+
 -- The whole persisted table, resolved. NEVER nil: a client with no readable
 -- profile still opens a window, at the shipped numbers, which is the difference
 -- between a degraded surface and an absent one.
 function UI.WindowState()
     local future = fromFutureBuild()
+    local openDefault = dockOpenDefault()
+    local logisticsDefault = sharedDockOpen(uiTable()) or openDefault
     local scale = future and 1.0 or clampScale(storedField("scale"))
     local maxW, maxH = sizeCeiling(scale)
     local function pick(name, resolver, shipped)
         if future then return shipped end
         return resolver(storedField(name), shipped)
     end
-    local width = clampSize(pick("width", boundedInt, UI.WINDOW_DEFAULT_WIDTH),
-        UI.WINDOW_MIN_WIDTH, maxW)
-    local height = clampSize(pick("height", boundedInt, UI.WINDOW_DEFAULT_HEIGHT),
-        UI.WINDOW_MIN_HEIGHT, maxH)
+    -- What the player ASKED (the stored size, bounded below only) and what fits the screen
+    -- at this scale: a scale too large for the ask shrinks the window, never the ask.
+    local askWidth = clampSize(pick("width", boundedInt, UI.WINDOW_DEFAULT_WIDTH),
+        UI.WINDOW_MIN_WIDTH, nil)
+    local askHeight = clampSize(pick("height", boundedInt, UI.WINDOW_DEFAULT_HEIGHT),
+        UI.WINDOW_MIN_HEIGHT, nil)
+    local width = clampSize(askWidth, UI.WINDOW_MIN_WIDTH, maxW)
+    local height = clampSize(askHeight, UI.WINDOW_MIN_HEIGHT, maxH)
     -- Written plainly rather than as `future and nil or ...`: that idiom cannot answer
     -- nil, and nil is this pair's shipped default.
     local dockX, dockY = nil, nil
@@ -619,6 +682,8 @@ function UI.WindowState()
             or enumField(storedField("section"), SECTION_SET, DEFAULT_SECTION),
         width = width,
         height = height,
+        askWidth = askWidth,
+        askHeight = askHeight,
         point = future and UI.WINDOW_DEFAULT_POINT
             or enumField(storedField("point"), ANCHOR_POINTS, UI.WINDOW_DEFAULT_POINT),
         relPoint = future and UI.WINDOW_DEFAULT_POINT
@@ -634,8 +699,11 @@ function UI.WindowState()
         dockMount = future and "auto"
             or enumField(storedField("dockMount"), DOCK_MOUNTS, "auto"),
         -- No `future and ... or ...` prefix: inert for a `false` default and wrong for a
-        -- `true` one, so the field is read plainly (see `dockOpenDefault`).
-        dockOpen = boolField(storedField("dockOpen"), dockOpenDefault()),
+        -- `true` one, so the fields are read plainly (see `dockOpenDefault`).
+        dockOpen = boolField(storedField("dockOpen"), openDefault),
+        mailDockOpen = boolField(storedField("mailDockOpen"), logisticsDefault),
+        merchantDockOpen = boolField(storedField("merchantDockOpen"), logisticsDefault),
+        bankDockOpen = boolField(storedField("bankDockOpen"), logisticsDefault),
         dockX = dockX,
         dockY = dockY,
         minimapHide = future and false or boolField(storedField("minimapHide"), false),
@@ -662,6 +730,17 @@ function UI.SaveWindowState(fields, player)
         if not ok then return false end
         section = uiTable()
         if section == nil then return false end
+    end
+    -- A write answering for any dock first stores what the three logistics docks read now
+    -- (a shared open, else the shipped default), so the table never again reads as an
+    -- earlier build's and this build's own auction open seeds nothing.
+    local answersDock = false
+    for _, name in pairs(UI.DOCK_OPEN_FIELD) do
+        if fields[name] ~= nil then answersDock = true end
+    end
+    if answersDock and not logisticsStored(section) then
+        local open = sharedDockOpen(section) or dockOpenDefault()
+        for i = 1, #LOGISTICS_DOCK_FIELDS do section[LOGISTICS_DOCK_FIELDS[i]] = open end
     end
     local wrote = false
     for key, value in pairs(fields) do
@@ -964,13 +1043,19 @@ end
 
 -- Put the window where `_geom` asks (plus a slide off the house), on the grid. Answers
 -- true when its pixel ratio moved since the last apply, so the caller re-snaps hairlines.
+-- The size is the ask bounded to the screen at the frame's own scale: a scale that would
+-- push the frame past the bound cannot strand it (the drag handle goes with it), and the
+-- ask itself is kept for the next apply.
 function grid.apply(win)
     local g = win._geom
     if g == nil then return false end
+    local maxW, maxH = sizeCeiling(tonumber(call(win, "GetScale")))
     local x = grid.offset(win, g.x + (tonumber(win._slidDx) or 0))
     local y = grid.offset(win, g.y)
-    local w = (grid.CENTRED_W[g.point] and grid.even or grid.snap)(win, g.width)
-    local h = (grid.CENTRED_H[g.point] and grid.even or grid.snap)(win, g.height)
+    local w = (grid.CENTRED_W[g.point] and grid.even or grid.snap)(win,
+        clampSize(tonumber(g.width) or UI.WINDOW_DEFAULT_WIDTH, UI.WINDOW_MIN_WIDTH, maxW))
+    local h = (grid.CENTRED_H[g.point] and grid.even or grid.snap)(win,
+        clampSize(tonumber(g.height) or UI.WINDOW_DEFAULT_HEIGHT, UI.WINDOW_MIN_HEIGHT, maxH))
     call(win, "ClearAllPoints")
     call(win, "SetPoint", g.point, _G.UIParent, g.relPoint, x, y)
     call(win, "SetSize", w, h)
@@ -1933,17 +2018,31 @@ function UI.SectionBadgeState(id)
     return state, tonumber(count)
 end
 
+-- Whether the window is on the player's screen (shown, and its parent too). A sidebar no
+-- one can see is not re-read on a section's word: the window's OnShow re-reads every row,
+-- and the Dashboard's to-do card and /bbb dashboard ask the sections themselves.
+local function windowOnScreen()
+    if window == nil then return false end
+    local ok, shown = false, nil
+    if type(window.IsVisible) == "function" then ok, shown = pcall(window.IsVisible, window) end
+    if not ok and type(window.IsShown) == "function" then
+        ok, shown = pcall(window.IsShown, window)
+    end
+    if not ok then return true end
+    return shown and true or false
+end
+
 -- A section's own count or state changed without a selection changing. No timer
 -- polls for this: the section that knows says so.
 function UI.RefreshSectionBadge(id)
-    if window == nil then return nil end
+    if not windowOnScreen() then return nil end
     return refreshBadge(window, id)
 end
 
 -- Every section's badge, for a change that moves several at once: the task list expiring
 -- feeds the Tasks count and each family section's own.
 function UI.RefreshSectionBadges()
-    if window == nil then return false end
+    if not windowOnScreen() then return false end
     return window:RefreshBadges()
 end
 
@@ -2726,6 +2825,24 @@ local function placeBlock(block, panel, x, y, width, pad)
     return block:ContentHeight()
 end
 
+-- What a control does, said on the control's row from `x` wherever the whole sentence
+-- folds there, the row as tall as the sentence where that is taller: how tall the client
+-- stands a line then changes the row, never where the sentence goes. Else on lines of its
+-- own under the row, from `under`. Answers the foot of what it took and the row's middle,
+-- where the caller centres the control.
+local function placeBeside(block, panel, x, under, y, width, pad)
+    local rowH = themeRow("nav", 24)
+    local h = placeBlock(block, panel, x, y, width, pad)
+    if h <= 0 then return y + rowH, y + rowH / 2 end
+    if not block:IsTruncated() then
+        local row = math.max(rowH, h)
+        placeBlock(block, panel, x, y + (row - h) / 2, width, pad)
+        return y + row, y + row / 2
+    end
+    h = placeBlock(block, panel, under, y + rowH, width, pad)
+    return y + rowH + h + themeSpace("sm", 4), y + rowH / 2
+end
+
 -- The band the Settings stack holds beside its canvas for the pass in hand: nothing
 -- while the page fits the well, and the scrollbar's band with an md gutter before it
 -- while it scrolls (the Dashboard's own gutter), so a panel's edge never runs into
@@ -2757,9 +2874,10 @@ local function labelColumn(section)
         section.dock and section.dock.label, section.dockLabel,
         section.density and section.density.label,
         section.colour and section.colour.label,
+        section.vendor and section.vendor.gainLabel,
     }
     local widest = 0
-    for i = 1, 7 do
+    for i = 1, 8 do
         local region = regions[i]
         if region ~= nil then
             local w = UI.TextWidth(region, 0)
@@ -2901,22 +3019,133 @@ local function layoutDisplayPanel(section, width)
     return y + pad
 end
 
--- The Auctioning panel: its heading, one sentence and the press that opens the
--- posting rules where they are edited.
+-- The Auctioning panel: its heading, then the press that opens the posting rules where
+-- they are edited, with what the rules cover beside it.
 local function layoutAuctioningPanel(section, width)
     local panel = section.auctioning
+    local pad = themeSpace("md", 8)
+    local rowH = themeRow("nav", 24)
+    local y = pad
+    placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
+    y = y + rowH
+    local x = pad
+    if panel.rules then x = x + panel.rules:FitWidth() + themeSpace("lg", 12) end
+    local foot, middle = placeBeside(panel.note, panel, x, pad, y, width, pad)
+    placeAt(panel.rules, "LEFT", panel, pad, middle)
+    return foot + pad
+end
+
+-- THE VENDOR PANEL, built only where VendorHistory.lua publishes the setting
+-- (`BBB:VendorWarnMinGain`, `BBB:SetVendorWarnMinGain`): the money box in the label
+-- column with what the amount decides beside it, and under the row what the last entry
+-- could not do (an amount the box cannot read, or the setting's own refusal).
+local vendorGain = {}
+
+function vendorGain.offered()
+    return type(BBB.VendorWarnMinGain) == "function"
+        and type(BBB.SetVendorWarnMinGain) == "function"
+end
+
+-- The amount in force, in copper, or nil where the setting cannot be read.
+function vendorGain.current()
+    local ok, copper = pcall(BBB.VendorWarnMinGain, BBB)
+    if ok and type(copper) == "number" then return copper end
+    return nil
+end
+
+-- The line under the box: a sentence, or nothing. The page re-lays itself, since the
+-- line takes a row while it shows.
+function vendorGain.say(win, panel, text)
+    local status = panel and panel.gainStatus
+    if status == nil then return end
+    if type(text) == "string" and text ~= "" then
+        status:SetUntrusted(text)
+        call(status, "Show")
+    else
+        status:Clear()
+        call(status, "Hide")
+    end
+    local settings = win and win._sections and win._sections.settings
+    if type(settings) == "table" and type(settings.Reflow) == "function" then
+        pcall(settings.Reflow, settings)
+    end
+end
+
+-- The amount in force, written into the box.
+function vendorGain.fill(panel)
+    panel.gainPainting = true
+    pcall(panel.gain.SetCopper, panel.gain, vendorGain.current())
+    panel.gainPainting = nil
+end
+
+-- Enter, or leaving the box: an amount it reads that differs from the one in force goes
+-- to the setting, which validates it. What the box cannot read, and an amount the
+-- setting refused, stay in the box with the reason under it (a refused amount is not
+-- asked again); an empty box changes nothing and reads back the amount in force.
+function vendorGain.commit(win, panel)
+    local box = panel and panel.gain
+    if box == nil or panel.gainPainting then return false end
+    local copper, valid = box:Reparse()
+    if not valid then
+        -- The kit's own sentence and example amount (UI.MoneyInput's echo, kept off here).
+        local okExample, example = pcall(BBB.FormatMoney, BBB, 124005)
+        vendorGain.say(win, panel, BBB.FormatLabel("UI_MONEY_INPUT_INVALID",
+            "That is not an amount this box can read. Type it like %s.",
+            okExample and type(example) == "string" and example or "12g 40s 5c"))
+        return false
+    end
+    if copper == nil or copper == vendorGain.current() then
+        panel.gainRefused = nil
+        vendorGain.say(win, panel, nil)
+        if copper == nil then vendorGain.fill(panel) end
+        return false
+    end
+    if copper == panel.gainRefused then return false end
+    local ok, done, _, refusal = pcall(BBB.SetVendorWarnMinGain, BBB, copper)
+    if ok and done == true then
+        panel.gainRefused = nil
+        vendorGain.say(win, panel, nil)
+        win:RefreshSettings()
+        return true
+    end
+    panel.gainRefused = copper
+    vendorGain.say(win, panel, type(refusal) == "string" and refusal
+        or label("AUC_DEFAULT_REFUSED_INVALID",
+            "That is not a value this setting takes. Nothing was changed."))
+    return false
+end
+
+-- The box shows the amount in force unless the player is typing in it; what the last
+-- entry could not do goes with the entry.
+function vendorGain.paint(win, panel)
+    local box = panel and panel.gain
+    if box == nil or call(box, "HasFocus") == true then return end
+    vendorGain.fill(panel)
+    panel.gainRefused = nil
+    local status = panel.gainStatus
+    if status ~= nil and call(status, "IsShown") == true then vendorGain.say(win, panel, nil) end
+end
+
+local function layoutVendorPanel(section, width)
+    local panel = section.vendor
     local pad = themeSpace("md", 8)
     local gapY = themeSpace("sm", 4)
     local rowH = themeRow("nav", 24)
     local y = pad
     placeAt(panel.heading, "LEFT", panel, pad, y + rowH / 2)
     y = y + rowH
-    local h = placeBlock(panel.note, panel, pad, y, width, pad)
-    if h > 0 then y = y + h + gapY end
-    if panel.rules then
-        panel.rules:FitWidth()
-        placeAt(panel.rules, "LEFT", panel, pad, y + rowH / 2)
-        y = y + rowH
+    if panel.gain then
+        local column = labelColumn(section)
+        local beside = column + (tonumber(call(panel.gain, "GetWidth")) or 0)
+            + themeSpace("lg", 12)
+        local middle
+        y, middle = placeBeside(panel.note, panel, beside, pad, y, width, pad)
+        placeAt(panel.gainLabel, "LEFT", panel, pad, middle)
+        placeAt(panel.gain, "LEFT", panel, column, middle)
+    end
+    if panel.gainStatus and call(panel.gainStatus, "IsShown") == true then
+        local said = placeBlock(panel.gainStatus, panel, labelColumn(section), y, width, pad)
+        if said > 0 then y = y + said + gapY end
     end
     return y + pad
 end
@@ -2925,15 +3154,12 @@ end
 -- in a column after the longest. Each entry is [key region, meaning block], under
 -- `help.<name>Key` and `help.<name>`. The bindings' second row has an empty key: it says
 -- where the first row's two are set.
-local HELP_ROWS = { "slash", "slashHelp", "status", "tooltip", "bags", "peers", "screen",
+local HELP_ROWS = { "slash", "slashHelp", "status", "autoscan", "tooltip", "bags", "peers",
+    "screen",
     "binding", "bindingWhere" }
 -- Statements about THIS client, each shown only while true, under their own
 -- "does without" heading that shows only while one of them does.
 local WITHOUT_LINES = { "noEscape", "noMinimap", "themeNotes" }
-
--- Theme notes a player can actually see: the border note is not one (BackdropTemplate's
--- strips draw the same edge, UI/Theme.lua `Theme.border`).
-local UNSEEN_THEME_NOTES = { UI_THEME_FALLBACK_BORDER = true }
 
 local function layoutHelpPanel(section, width)
     local panel = section.help
@@ -3021,18 +3247,16 @@ local function refreshHelp(section)
     toggle(help.noMinimap, noMinimap, UI.LauncherUnavailableText)
     local themeText
     if help.themeNotes then
-        -- The theme's own record of which degraded arm this client took, less the
-        -- arms a player cannot see. Already a resolved locale string, and routed
-        -- through the untrusted setter anyway: it is the one string on this surface
-        -- this file did not author.
+        -- The theme's own record of which degraded arm this client took. Already a
+        -- resolved locale string, and routed through the untrusted setter anyway: it
+        -- is the one string on this surface this file did not author.
         local t = theme()
         if t and type(t.diagnostics) == "function" then
             local ok, notes = pcall(t.diagnostics)
             if ok and type(notes) == "table" then
                 for i = 1, #notes do
                     local note = notes[i]
-                    if type(note) == "table" and not UNSEEN_THEME_NOTES[note.key]
-                        and type(note.text) == "string" then
+                    if type(note) == "table" and type(note.text) == "string" then
                         themeText = note.text
                         break
                     end
@@ -3076,9 +3300,10 @@ local function buildSettings(win, host)
                       { "TOPRIGHT", host, "TOPRIGHT", 0, 0 } },
         })
     end
-    -- The scrollbar's band only while the page scrolls.
+    -- The scrollbar's band only while the page scrolls. The kit's small gap between
+    -- panels, as its other scrolling stacks keep, so the page fits the shipped window.
     local section = UI.Stack(host, {
-        scroll = true, gap = "md", scrollBand = "auto",
+        scroll = true, gap = "sm", scrollBand = "auto",
         point = { { "TOPLEFT", header or host, header and "BOTTOMLEFT" or "TOPLEFT", 0,
                     header and -md or 0 },
                   { "BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0 } },
@@ -3193,9 +3418,9 @@ local function buildSettings(win, host)
     -- rather than a second copy of eight controls that could disagree with it.
     local auctioning = titledPanel(canvas, TEXT.auctioning)
     if auctioning then
-        auctioning.note = sentence(auctioning, TEXT.auctioningNote, "text.mid")
         auctioning.rules = UI.Button(auctioning, {
             kind = "secondary", fit = true, height = UI.WINDOW_HIT_TARGET,
+            tooltipKey = "AUC_SETTINGS_NOTE", tooltipFallback = TEXT.auctioningNote(),
             onClick = function()
                 -- Both calls guarded alike: a raise in the section switch must not
                 -- take the rules panel's own open down with it, and the click's
@@ -3206,11 +3431,46 @@ local function buildSettings(win, host)
                 if type(BBB.AuctioningToggleRules) == "function" then
                     pcall(BBB.AuctioningToggleRules, BBB, true)
                 end
+                -- Where the auction house's dock holds the section, the rules opened
+                -- there: the hand-off's own press goes to them, so the press does not
+                -- leave the player on the hand-off sentence.
+                local press = dockHeld.auctioning and HELD_PRESS[heldMount()] or nil
+                if press ~= nil then pcall(press.go, "auctioning") end
             end,
         })
         if auctioning.rules then auctioning.rules:SetWords(TEXT.auctioningRules) end
+        auctioning.note = sentence(auctioning, TEXT.auctioningNote, "text.mid")
     end
     section.auctioning = auctioning
+
+    -- ── The Vendor panel: the least profit before the vendor's panel names an item.
+    local vendor = vendorGain.offered() and titledPanel(canvas, TEXT.vendor) or nil
+    if vendor then
+        vendor.gainLabel = rowLabel(vendor, TEXT.vendorGain)
+        vendor.gain = UI.MoneyInput(vendor, {
+            width = 110, height = UI.WINDOW_HIT_TARGET,
+            onEnter = function() vendorGain.commit(win, vendor) end,
+        })
+        if vendor.gain then
+            -- No coin echo: the box itself reads back what it holds, and what it cannot
+            -- read is said on the line under the row. Let go of, not only hidden, so no
+            -- parse writes coin icons into a region the page still carries.
+            call(vendor.gain.echo, "Hide")
+            vendor.gain.echo = nil
+            call(vendor.gain, "HookScript", "OnEditFocusLost", function()
+                vendorGain.commit(win, vendor)
+            end)
+            if type(UI.AttachTooltip) == "function" then
+                UI.AttachTooltip(vendor.gain,
+                    { captionFn = TEXT.vendorGain, bodyFn = TEXT.vendorNote })
+            end
+            vendor.note = sentence(vendor, TEXT.vendorNote, "text.mid")
+        end
+        vendor.gainStatus = sentence(vendor, nil, "text.mid")
+        if vendor.gainStatus then call(vendor.gainStatus, "Hide") end
+        vendorGain.paint(win, vendor)
+    end
+    section.vendor = vendor
 
     -- ── The help panel: how to reach this window, and what this client does
     -- without. Titled as help, because that is what its standing lines are; the
@@ -3245,6 +3505,12 @@ local function buildSettings(win, host)
             return layoutAuctioningPanel(section, settingsWidth(section))
         end
         section:Add(auctioning, { measure = true })
+    end
+    if vendor then
+        function vendor:ContentHeight()
+            return layoutVendorPanel(section, settingsWidth(section))
+        end
+        section:Add(vendor, { measure = true })
     end
     if help then
         function help:ContentHeight() return layoutHelpPanel(section, settingsWidth(section)) end
@@ -3459,7 +3725,7 @@ local function buildWindow()
         -- addon the player has since uninstalled — would leave this window
         -- unreachable, so the relative frame is never persisted and never read.
         self._geom = { point = st.point, relPoint = st.relPoint, x = st.x, y = st.y,
-            width = st.width, height = st.height }
+            width = st.askWidth, height = st.askHeight }
         if not keepSlide then self._slidDx = nil end
         if grid.apply(self) then grid.resnap() end
         return st
@@ -3470,17 +3736,16 @@ local function buildWindow()
     function win:PersistGeometry(player)
         local fields = {}
         local g = grid.adopt(self)
-        local st = UI.WindowState()
-        local maxW, maxH = sizeCeiling(st.scale)
+        -- The ASK, bounded below only: the screen's bound is applied where the frame is
+        -- sized (grid.apply) and where the store is read (UI.WindowState), so a move at a
+        -- scale that shrank the frame does not write the shrink back as the player's size.
         local width = BBB.StoredBound(g and g.width or call(self, "GetWidth"), nil)
         local height = BBB.StoredBound(g and g.height or call(self, "GetHeight"), nil)
         if width then
-            fields.width = clampSize(math.floor(width + 0.5),
-                UI.WINDOW_MIN_WIDTH, maxW)
+            fields.width = clampSize(math.floor(width + 0.5), UI.WINDOW_MIN_WIDTH, nil)
         end
         if height then
-            fields.height = clampSize(math.floor(height + 0.5),
-                UI.WINDOW_MIN_HEIGHT, maxH)
+            fields.height = clampSize(math.floor(height + 0.5), UI.WINDOW_MIN_HEIGHT, nil)
         end
         if g ~= nil then
             fields.point, fields.relPoint = g.point, g.relPoint
@@ -3615,20 +3880,22 @@ local function buildWindow()
         call(self, "SetScale", scale)
         -- RE-CLAMPED IN THE SAME CALL. A scale that pushes the frame past the
         -- screen bound would otherwise strand it, and the drag handle goes with it.
-        -- Whole units are stored; the frame takes them, and its place, on the new
-        -- scale's grid (a slide off the house kept).
-        local maxW, maxH = sizeCeiling(scale)
+        -- The frame takes the bound, and its place, on the new scale's grid (a slide
+        -- off the house kept); the player's asked size, in whole units, is what is
+        -- stored, so a press and its undo give the window its size back.
         local width = clampSize(math.floor(BBB.StoredBound(g and g.width
             or call(self, "GetWidth"), UI.WINDOW_DEFAULT_WIDTH) + 0.5),
-            UI.WINDOW_MIN_WIDTH, maxW)
+            UI.WINDOW_MIN_WIDTH, nil)
         local height = clampSize(math.floor(BBB.StoredBound(g and g.height
             or call(self, "GetHeight"), UI.WINDOW_DEFAULT_HEIGHT) + 0.5),
-            UI.WINDOW_MIN_HEIGHT, maxH)
+            UI.WINDOW_MIN_HEIGHT, nil)
         if g ~= nil then
             g.width, g.height = width, height
             grid.apply(self)
         else
-            call(self, "SetSize", width, height)
+            local maxW, maxH = sizeCeiling(scale)
+            call(self, "SetSize", clampSize(width, UI.WINDOW_MIN_WIDTH, maxW),
+                clampSize(height, UI.WINDOW_MIN_HEIGHT, maxH))
         end
         UI.SaveWindowState({ scale = scale, width = width, height = height }, true)
         -- The legibility floor is measured against this scale, so a step can rise or
@@ -3677,9 +3944,14 @@ local function buildWindow()
         return mode
     end
 
+    -- Choosing "Keep a separate window" is asking for that window: it opens, now at an
+    -- open house and at the next visit, rather than taking the lists out of our tab into
+    -- a window that starts closed (the legacy house's default).
     function win:SetDockMount(id)
         local mount = enumField(id, DOCK_MOUNTS, "auto")
-        UI.SaveWindowState({ dockMount = mount }, true)
+        local fields = { dockMount = mount }
+        if mount == "companion" then fields[UI.DOCK_OPEN_FIELD.auction] = true end
+        UI.SaveWindowState(fields, true)
         remountOpenDock()
         self:RefreshSettings()
         return mount
@@ -3722,6 +3994,7 @@ local function buildWindow()
         if panel.density then panel.density:Choose(st.density) end
         if panel.colour then panel.colour:Choose(st.colorblind) end
         if panel.dock then panel.dock:Choose(st.dockMount) end
+        if panel.vendor then vendorGain.paint(self, panel.vendor) end
         -- The reset press follows the mount in force: a window to move, or none.
         if panel.dockReset then
             call(panel.dockReset, dockIsWindow() and "Show" or "Hide")
@@ -3793,8 +4066,12 @@ end
 
 -- ── Combat ──────────────────────────────────────────────────────────────────
 --
--- WHAT WE DISARMED, and what it was showing. A button that held a context is re-armed by
--- RE-RUNNING its SetContext. One that held none leaves as it entered: a bar saying the
+-- A PRESS HOLDING A TASK IS NEVER TOUCHED HERE: its own regen edges grey it for the fight
+-- and hand it back after, over whatever task the surface armed it on meanwhile, and a
+-- press waiting on the game keeps its observation (UI/Confirm.lua). Replaying the task it
+-- held at the fight's start would act on a row the surface has since replaced.
+--
+-- WHAT WE DISARMED is every press holding none, and what it was showing: a bar saying the
 -- surface's own words is left alone through the fight (the press greyed, its reason given
 -- back); an idle bar says "In combat" and then goes idle, the press greyed again under its
 -- own reason or handed back. Keyed by the button: the set leaving combat must be the set
@@ -3856,16 +4133,14 @@ function BBB:OnUIWindowCombatStart()
     combatHeld = {}
     for _, button in ipairs(window:ConfirmButtons()) do
         local ok, ctx = pcall(button.Context, button)
-        if ok and type(ctx) == "table" then
-            combatHeld[button] = { ctx = ctx }
-            pcall(button.Disarm, button, "IN_COMBAT")
-        elseif barSaysItsOwn(button) then
+        local holdsTask = ok and type(ctx) == "table"
+        if not holdsTask and barSaysItsOwn(button) then
             -- Greyed for the fight with its bar untouched (see above).
             combatHeld[button] = { reason = priorReason(button), keepBar = true }
             if type(button.SetReason) == "function" then
                 pcall(button.SetReason, button, "IN_COMBAT")
             end
-        else
+        elseif not holdsTask then
             combatHeld[button] = { reason = priorReason(button) }
             pcall(button.Disarm, button, "IN_COMBAT")
         end
@@ -3880,12 +4155,15 @@ function BBB:OnUIWindowCombatEnd()
     syncReloadPresses()
     if not window or not held then return false end
     for button, was in pairs(held) do
-        if was.ctx ~= nil then
-            pcall(button.SetContext, button, was.ctx)
-        elseif was.keepBar then
+        -- A press its surface armed during the fight is the surface's now: its own
+        -- regen edge has handed it back over that task, and nothing of the fight's
+        -- start is put back over it.
+        local ok, ctx = pcall(button.Context, button)
+        local holdsTask = ok and type(ctx) == "table"
+        if not holdsTask and was.keepBar then
             -- The bar kept the surface's words; the press gets its reason back.
             restoreReason(button, was.reason)
-        else
+        elseif not holdsTask then
             -- Idle again, the bar off "In combat", and the press greyed under the
             -- reason it carried or handed back.
             pcall(button.Disarm, button)

@@ -1133,8 +1133,11 @@ function BBB:OnMailShow()
 end
 
 function BBB:OnMailInboxUpdate()
+    -- Mail arriving away from a mailbox fires this too, and the inbox does not answer
+    -- there. Asked before the character's key is read: a state no mailbox opened says
+    -- the same after a claim, which only ever resets it to closed.
+    if not state.mailOpen then return end
     claimStateFor(self:GetCharacterKey())
-    -- Mail arriving away from a mailbox fires this too, and the inbox does not answer there.
     if not state.mailOpen then return end
     state.inboxVouched = true
     rescanInboxThrottled(self)
