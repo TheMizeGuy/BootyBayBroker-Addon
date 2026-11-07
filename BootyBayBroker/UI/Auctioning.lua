@@ -1114,6 +1114,8 @@ function BBB:AuctioningState()
         if focused.state == "armed_stale" then return "armed_stale" end
         if focused.pricing then return "building" end
     end
+    -- The lane's tally counts a row Ready off the price quote as the waiting row it is:
+    -- it posts only after its own live search.
     if (tonumber(state.ready) or 0) > 0 then return "ready" end
     if (tonumber(state.deferred) or 0) > 0 then
         if state.reason == "budget_spent" then return "budget_spent" end
@@ -1314,6 +1316,11 @@ local function pressPost(row)
     local live = type(row.live) == "table" and row.live or nil
     local unit = live and live.unitCopper or nil
     local total = live and live.totalCopper or nil
+    -- A row Ready off the price quote: the post at the quote's figure, which the press
+    -- checks live before anything is listed.
+    if live == nil and row.quoted and type(row.estimate) == "table" then
+        unit, total = row.estimate.unitCopper, row.estimate.totalCopper
+    end
     local quantity = tonumber(row.pressQty) or tonumber(row.stackSize) or 0
     local held = row.reason == "awaiting_client_confirmation"
         and type(row.pending) == "table" and row.pending or nil
@@ -4680,10 +4687,16 @@ local function paintQueueHead(pane, state, status, compact)
             local total = tonumber(status.toSearch) or tonumber(status.ceiling) or 0
             counts = function() return pricedText(done, total) end
         else
+            -- The rows the price quote makes Ready are counted off their models, which
+            -- have read the quote already; the lane's tally reads none and counts them
+            -- waiting.
             local unpriced = 0
             for _, model in ipairs(queueProvider.rows) do
-                if rowBadgeKey(model, surface.postingOff, surface.queueRunning) == "unpriced" then
+                local word = rowBadgeKey(model, surface.postingOff, surface.queueRunning)
+                if word == "unpriced" then
                     unpriced = unpriced + 1
+                elseif word == "ready" and model.quoted then
+                    ready = ready + 1
                 end
             end
             counts = function() return queueText(ready, blocked, unpriced) end
@@ -4877,6 +4890,11 @@ local function pickPrimary(bar, row, state)
         return nil
     end
     if type(row.diff) == "table" then return bar.accept end
+    -- A row Ready off the price quote arms only where its live check can run now: not
+    -- while its search is out, nor while the sweep or the spent budget holds it.
+    if row.state == "ready" and row.quoted and (row.pricing or row.waits ~= nil) then
+        return nil
+    end
     if row.state == "ready" then return bar.post end
     return nil
 end
@@ -5273,9 +5291,10 @@ local function paintDetail(view, row, name, asOf)
             -- on offer in the editor; every other row says its own sentence. A row a
             -- press was refused on while an earlier post lists keeps its figure's line:
             -- the bar says what it waits for.
-            local waiting = row.state == "deferred" and not row.pricing
+            -- A row Ready off the price quote says that figure's line, as its row does.
+            local waiting = (row.state == "deferred" and not row.pricing
                 and (row.reason == "not_priced" or row.reason == "throttled"
-                    or row.reason == "scan_running")
+                    or row.reason == "scan_running")) or row.quoted == true
             local offer = row.state == "deferred" and row.reason == "needs_price"
                 and row.fixedCopper == nil and type(row.suggest) == "table"
                 and row.suggest or nil
@@ -5523,6 +5542,14 @@ local function sectionLine(bar, state, row)
     -- waits for, said once, here (the detail line keeps the row's own figure).
     if primary == nil and row ~= nil and row.state == "deferred" and row.reason == "throttled" then
         bar:SetState("pending", { becauseResolver = surface.stillListingText })
+        return true
+    end
+    -- A focused row Ready off the price quote whose live check the sweep or the spent
+    -- budget holds: what its post waits for, in the quiet register a wait takes.
+    if primary == nil and row ~= nil and row.quoted and row.waits ~= nil then
+        bar:SetState("disarmed", { becauseResolver = function()
+            return ask("AHPostDeferText", row.waits) or ""
+        end })
         return true
     end
     -- A focused row that waits: its own sentence, never "nothing selected" under its
@@ -5807,10 +5834,10 @@ local function paintBar(view, state)
     local armedPress, armedKey = nil, nil
     if primary ~= nil and not inFlight(primary) and row ~= nil and not spent[row.taskUid]
         and not surface.gateHeld(row) then
-        local live = type(row.live) == "table" and row.live or nil
         local readAt = noteReading(uid, row, name, asOf)
         local key = type(reading) == "table" and reading.key or nil
-        local unit = live and live.unitCopper or nil
+        -- The figure the bar shows (pressPost): the live one, or the price quote's.
+        local unit = select(2, pressPost(row))
         local acceptDiff = primary == bar.accept
         local shownAt = surface.settleFor(view, primary, key)
         if needsArm(primary, uid, readAt, unit, acceptDiff, row.termsKey, shownAt) then

@@ -538,11 +538,13 @@ end
 local windowSeen = false
 
 -- The once-per-session sentence for a player whose tooltips went quiet, only where they
--- were seeing prices. Two sentences: a Classic window is EARNED by scanning, so naming
--- that action helps; a Retail window is delivered hourly to a client with no scanner.
--- The discriminator is `StartScan` (a scanner at all) and a sweep that renews the prices:
--- IsScanUploadSupported (a lane to upload on), or LocalSweepOnlyMarket (the own sweep is
--- the only source); consent is not a term, since it can flip mid-session.
+-- were seeing prices. Two sentences: where a sweep renews the prices (an install the
+-- desktop app does not deliver with no scan, or a market no delivery reaches), naming
+-- the scan helps; an install the app delivers with no scan is told the delivery brings
+-- them back. The discriminator is `StartScan` (a scanner at all) and a sweep that
+-- renews the prices: IsScanUploadSupported (a lane to upload on) where the app does not
+-- deliver with no scan (Bridge.lua PricesDeliveredWithoutScan), or LocalSweepOnlyMarket;
+-- consent is not a term, since it can flip mid-session.
 local function noteWindowClosed()
     if not windowSeen then return end
     if not BBB.Print then return end
@@ -553,8 +555,11 @@ local function noteWindowClosed()
     -- would be owed for the rest of the session.
     windowSeen = false
     local okLocal, sweepsLocally = pcall(BBB.LocalSweepOnlyMarket, BBB)
-    local renewable = BBB.StartScan
-        and (BBB:IsScanUploadSupported() or (okLocal and sweepsLocally == true))
+    local okAlone, alone = pcall(BBB.IsStandalone, BBB)
+    local connected = okAlone and alone == false
+    local okDelivered, delivered = pcall(BBB.PricesDeliveredWithoutScan, BBB)
+    local renewable = BBB.StartScan and ((okLocal and sweepsLocally == true)
+        or (not (okDelivered and delivered == true) and BBB:IsScanUploadSupported()))
     -- Spelled as the player spells it (the display name, as /bbb status does), with no
     -- faction suffix: one faction is live per session. Below the consumed latch, which is
     -- safe only because GetDisplayRealmName is total; anything added here must not raise.
@@ -567,8 +572,7 @@ local function noteWindowClosed()
     end
     -- A delivered window returns only with the desktop app's next delivery, which it
     -- makes only while running; a standalone install has no app to name.
-    local okAlone, alone = pcall(BBB.IsStandalone, BBB)
-    if okAlone and alone == false then
+    if connected then
         BBB:Print(BBB.FormatLabel("TOOLTIP_WINDOW_CLOSED_DELIVERED",
             "Your in-game prices for %s have ended. They come back with the desktop app's"
             .. " next delivery while it is running.", spelled))

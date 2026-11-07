@@ -157,6 +157,10 @@ end
 
 local ActionKit = BBB.ActionKit
 
+-- The slot identity, the confirm's checks and `commit`'s modern arm: one table rather
+-- than a local each, so the chunk keeps its headroom under Lua's 200-local ceiling.
+local steps = {}
+
 local function callable(value)
     return type(value) == "function"
 end
@@ -361,32 +365,148 @@ end
 -- COUNT is read raw (`api.slots`), so a raise reaches the caller's containment rather
 -- than reading as an empty bag.
 
--- The variant the link names, or nil plus `false` when the client's own link cannot
--- be read. An itemID-only match is never the answer: on random-suffix greens and
--- bonus-id gear it would price one variant against another and stage the wrong
--- stack, and the wire's key tuple has one id cell for exactly that reason.
-local function variantOf(link)
+-- The client's own `ItemLocation` for one bag slot, or nil where it publishes no way to
+-- build one. `CreateFromBagAndSlot` is a static method defined with a colon
+-- (Blizzard_ObjectAPI's ItemLocation.lua): called with a dot the bag lands in `self`, so
+-- the table is passed as `self` explicitly.
+local function itemLocationFor(bag, slot)
+    local api = _G.ItemLocation
+    if type(api) ~= "table" or not callable(api.CreateFromBagAndSlot) then return nil end
+    local ok, handle = guarded(api.CreateFromBagAndSlot, api, bag, slot)
+    if not ok or handle == nil then return nil end
+    return handle
+end
+
+-- Which version of an item a slot holds is what the house itself tells versions apart
+-- by. The modern house groups listings by item key (itemID, itemLevel, itemSuffix,
+-- battlePetSpeciesID: Blizzard_AuctionHouseFrame's SelectBrowseResult searches a browse
+-- result's key whole), and C_AuctionHouse.GetItemKeyFromItem names a held slot's key. The
+-- legacy house has no key: the link's random suffix is the version, and a negative one
+-- needs the suffix factor its unique-id field carries. A task names its version in the
+-- wire's own grammar, which a slot's link answers (steps.byHouse). An itemID-only match is
+-- never the answer: it would price one version against another and stage the wrong stack.
+--
+-- A version is nil for the item's plain one, the suffix number where the wire's key
+-- grammar can carry it, else a string `a/b` (never a `:`: a bag row's uid is
+-- `local:<id>:<version>`). The modern keys a visit has read, by link, are
+-- `steps.houseKeys`: one link is one item, so one key (OnAHPostShow empties it).
+steps.houseKeys = {}
+
+-- Whether the client holds an item's data (C_Item.IsItemDataCachedByID, else a name
+-- GetItemInfo answers); with no way to ask, it does.
+function steps.itemLoaded(itemId)
+    local ns = type(_G.C_Item) == "table" and _G.C_Item or {}
+    local ok, cached = guarded(ns.IsItemDataCachedByID, itemId)
+    if ok then return cached == true end
+    local get = callable(ns.GetItemInfo) and ns.GetItemInfo or _G.GetItemInfo
+    if not callable(get) then return true end
+    local read, name = guarded(get, itemId)
+    return read and type(name) == "string"
+end
+
+-- The house's own key for the item in one bag slot, or nil where the client answers
+-- none this lane can read: no reader, another item, a pet species, a cell that is no
+-- whole number (the search's own rule, BBB:AHSearchHouseKey). With nil, `pending` where
+-- the reader answered nothing about an item whose data the client has not loaded yet.
+function steps.houseKeyAt(bag, slot, itemId)
+    local ns = modernNamespace()
+    if not ns or not callable(ns.GetItemKeyFromItem) then return nil end
+    if not callable(BBB.AHSearchHouseKey) then return nil end
+    local location = itemLocationFor(bag, slot)
+    if location == nil then return nil end
+    local ok, key = guarded(ns.GetItemKeyFromItem, location)
+    if not ok then return nil end
+    if key == nil and not steps.itemLoaded(itemId) then return nil, "pending" end
+    return BBB:AHSearchHouseKey(key, itemId)
+end
+
+-- `%.0f`, never `%d`: PUC 5.1's `%d` casts through a 32-bit `long` on Windows WoW.
+function steps.versionOfKey(key)
+    local level, suffix = key.itemLevel, key.itemSuffix
+    if level == 0 and suffix == 0 then return nil end
+    if level == 0 and suffix >= 1 and suffix <= 99999 then return suffix end
+    return ("%.0f/%.0f"):format(level, suffix)
+end
+
+-- The version a link names on the legacy house, and `ok`, `pending` (no readable link
+-- yet) or `unaddressable` (a bonus list, a cell this file cannot read).
+function steps.linkVersion(link)
     local parser = BBB.Containers and BBB.Containers.ParseItemLink
-    if not callable(parser) then return nil, false end
+    if not callable(parser) then return nil, "pending" end
     local id, variant, representable = parser(link)
-    if not id then return nil, false end
-    return variant, representable and true or false
+    if not id then return nil, "pending" end
+    if representable then return variant, "ok" end
+    local fields = {}
+    for field in (link:match("item:([^|%[%]]*)") .. ":"):gmatch("([^:]*):") do
+        fields[#fields + 1] = field
+        if #fields >= 13 then break end
+    end
+    local suffix, unique, bonus = tonumber(fields[7]), tonumber(fields[8]), fields[13]
+    if (bonus == nil or bonus == "" or tonumber(bonus) == 0) and suffix and unique
+        and suffix < 0 and suffix == math.floor(suffix)
+        and unique > 0 and unique == math.floor(unique) then
+        return ("%.0f/%.0f"):format(suffix, unique), "ok"
+    end
+    return nil, "unaddressable"
+end
+
+-- The sentence for a version the game has named and no house here can be asked about.
+function steps.unaddressableText()
+    return label("AH_POST_BLOCK_VARIANT_UNADDRESSABLE",
+        "this version of the item cannot be posted from here; post it by hand")
+end
+
+-- The version a held slot posts as (see above), its status (`ok`, `pending`,
+-- `unaddressable`) and, with `house`, the key it was read from. `house` reads the modern
+-- house's key; without it the link names the version, the wire's own grammar. A slot
+-- whose key the client will not name is its item id's plain version where its link names
+-- none (the key the search builds itself), else one still waiting on the game where it
+-- has not answered yet (steps.houseKeyAt), and a version no house here addresses
+-- otherwise.
+local function variantOf(held, house)
+    local link = held and held.link
+    if not house then return steps.linkVersion(link) end
+    local parser = BBB.Containers and BBB.Containers.ParseItemLink
+    if not callable(parser) then return nil, "pending" end
+    local id, variant, representable = parser(link)
+    if not id then return nil, "pending" end
+    local known = steps.houseKeys[link]
+    if known then return known.version, "ok", known.key end
+    local key, unanswered = steps.houseKeyAt(held.bag, held.slot, id)
+    if key == nil then
+        if representable and variant == nil then return nil, "ok" end
+        return nil, unanswered or "unaddressable"
+    end
+    local version = steps.versionOfKey(key)
+    steps.houseKeys[link] = { version = version, key = key }
+    return version, "ok", key
+end
+
+-- Whether a version is read off the modern house's item key: a bag row's is (`bagRow`,
+-- the rows bagGroups made), and so is any string version there, while a task's nil or
+-- number is the wire's own grammar, which a slot's link answers.
+function steps.byHouse(variant, bagRow)
+    if BBB:AHPostGeneration() ~= "modern" then return false end
+    return bagRow == true or type(variant) == "string"
 end
 
 -- The deterministic anchor slot: lowest bag, then lowest slot, among unbound slots whose
--- item id AND variant match the task's; the staging chain and the modern `ItemLocation`
+-- item id AND version match the task's; the staging chain and the modern `ItemLocation`
 -- both derive from it, so a bag reshuffle cannot post the wrong stack. `want`, where
 -- known, prefers the first slot holding at least that many (a legacy post splits out of
 -- one slot). The answer also carries the largest matching slot, the most one legacy post
--- can stage (legacyStackLimit).
-local function anchorSlot(itemId, variant, want)
+-- can stage (legacyStackLimit). `bagRow` reads the version as a bag row does
+-- (steps.byHouse). With no anchor: the refusal word, and the sentence where the slots of
+-- the item are only versions no house here addresses.
+local function anchorSlot(itemId, variant, want, bagRow)
     local api = BBB.Containers.readApi()
     if not api then return nil, "item_absent" end
     local total, anchor, anchorCount, largest = 0, nil, nil, 0
     local fit, fitCount = nil, nil
     local need = positiveInt(want)
-    local unreadable = false
+    local unreadable, unaddressed = false, false
     local scratch = {}
+    local house = steps.byHouse(variant, bagRow)
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
         local slots = tonumber(api.slots(bag)) or 0
         if slots > 0 then
@@ -394,9 +514,11 @@ local function anchorSlot(itemId, variant, want)
                 local held = BBB.Containers.readSlot(api, bag, slot, scratch)
                 local count = held and held.count
                 if held and held.itemId == itemId and held.bound ~= true then
-                    local slotVariant, representable = variantOf(held.link)
-                    if not representable then
+                    local slotVariant, status = variantOf(held, house)
+                    if status == "pending" then
                         unreadable = true
+                    elseif status ~= "ok" then
+                        unaddressed = true
                     elseif slotVariant == variant then
                         total = total + count
                         if count > largest then largest = count end
@@ -415,6 +537,7 @@ local function anchorSlot(itemId, variant, want)
     end
     if not anchor then
         if unreadable then return nil, "variant_unresolved" end
+        if unaddressed then return nil, "adapter_unsupported", steps.unaddressableText() end
         return nil, "item_absent"
     end
     if fit then anchor, anchorCount = fit, fitCount end
@@ -426,23 +549,11 @@ end
 
 -- ── The bag slot, as the client addresses it ────────────────────────────────
 
--- The client's own `ItemLocation` for one bag slot, or nil where it publishes no way to
--- build one. `CreateFromBagAndSlot` is a static method defined with a colon
--- (Blizzard_ObjectAPI's ItemLocation.lua): called with a dot the bag lands in `self`, so
--- the table is passed as `self` explicitly.
-local function itemLocationFor(bag, slot)
-    local api = _G.ItemLocation
-    if type(api) ~= "table" or not callable(api.CreateFromBagAndSlot) then return nil end
-    local ok, handle = guarded(api.CreateFromBagAndSlot, api, bag, slot)
-    if not ok or handle == nil then return nil end
-    return handle
-end
-
 -- Whether a location this lane built still holds `itemId` at `variant`: the client's
 -- own `IsValid` where the location answers one, then the same slot read the anchor
--- walk makes, on the item AND the variant — a reshuffle that put another version of
+-- walk makes, on the item AND the version — a reshuffle that put another version of
 -- the item there is a different post.
-local function locationHolds(location, itemId, variant)
+local function locationHolds(location, itemId, variant, bagRow)
     if type(location) ~= "table" then return false end
     if callable(location.IsValid) then
         local ok, valid = pcall(location.IsValid, location)
@@ -458,8 +569,8 @@ local function locationHolds(location, itemId, variant)
     if not api then return false end
     local held = BBB.Containers.readSlot(api, bag, slot)
     if held == nil or held.itemId ~= itemId then return false end
-    local slotVariant, representable = variantOf(held.link)
-    return representable and slotVariant == variant
+    local slotVariant, status = variantOf(held, steps.byHouse(variant, bagRow))
+    return status == "ok" and slotVariant == variant
 end
 
 -- ── The sell slot's variant (legacy) ────────────────────────────────────────
@@ -504,8 +615,9 @@ end
 local function sellSlotHolds(itemId, variant)
     local parser = BBB.Containers and BBB.Containers.ParseItemLink
     if not callable(parser) then return false end
-    local id, slotVariant, representable = parser(sellSlotLink())
-    return id == itemId and representable == true and slotVariant == variant
+    local link = sellSlotLink()
+    local slotVariant, status = steps.linkVersion(link)
+    return parser(link) == itemId and status == "ok" and slotVariant == variant
 end
 
 -- ── AUC-D9: is this item a commodity? ───────────────────────────────────────
@@ -524,7 +636,7 @@ function BBB:AHPostCommodityStatus(itemKey, location)
     if not positiveInt(id) then return nil, "client_refused" end
 
     if location == nil then
-        local anchor = anchorSlot(id, key.variant)
+        local anchor = anchorSlot(id, key.variant, nil, key.bagRow)
         if anchor then location = itemLocationFor(anchor.bag, anchor.slot) end
     end
 
@@ -633,7 +745,7 @@ function BBB:AHPostDeposit(context)
         if location == nil and itemId then
             -- A caller that knows only the item (the confirm bar asks by row): the slot
             -- this lane would stage from is the location the client prices.
-            local anchor = anchorSlot(itemId, context.variant)
+            local anchor = anchorSlot(itemId, context.variant, nil, context.bagRow)
             location = anchor and itemLocationFor(anchor.bag, anchor.slot) or nil
         end
         if location == nil then return nil, "unknown" end
@@ -754,8 +866,11 @@ function BBB:AHPostPrepare(request)
     -- `ItemLocation` the commodity status is read against, and a status read against
     -- anything else raises on the client.
     local variant = itemKey.variant
-    local anchor, anchorReason = anchorSlot(itemId, variant, action.stackSize)
-    if not anchor then return refuse(anchorReason or "item_absent") end
+    local anchor, anchorReason, anchorSentence = anchorSlot(itemId, variant, action.stackSize,
+        itemKey.bagRow)
+    if not anchor then
+        return refuse(anchorReason or "item_absent", { sentence = anchorSentence })
+    end
 
     -- The modern handle, derived from that same anchor slot and re-checked inside the
     -- click: a bag reshuffle between build and confirm invalidates it while a
@@ -803,6 +918,7 @@ function BBB:AHPostPrepare(request)
         commodity = commodity,
         itemId = itemId,
         variant = variant,
+        bagRow = itemKey.bagRow,
         character = character,
         bag = anchor.bag,
         slot = anchor.slot,
@@ -941,10 +1057,6 @@ local function warningRecordExtras()
     }
 end
 
--- The confirm's checks and `commit`'s modern arm: one table rather than a local each,
--- so the chunk keeps its headroom under Lua's 200-local ceiling.
-local steps = {}
-
 -- `commit`'s modern arm: no staging, one handle, one call. The legacy arm stays written
 -- out in `commit` itself, the one frame the movement guard admits its container calls in.
 function steps.stageModern(prepared)
@@ -958,7 +1070,7 @@ function steps.stageModern(prepared)
             -- A bag reshuffle between build and confirm: re-derive the anchor once,
             -- and failing that stop and show the difference rather than posting from
             -- a handle the client no longer honours.
-            local anchor = anchorSlot(prepared.itemId, prepared.variant)
+            local anchor = anchorSlot(prepared.itemId, prepared.variant, nil, prepared.bagRow)
             local rebuilt = anchor and itemLocationFor(anchor.bag, anchor.slot) or nil
             if rebuilt == nil then
                 return commitRefusal(prepared, "client_refused")
@@ -1076,15 +1188,15 @@ local function commit(prepared)
             if not api then return commitRefusal(prepared, "item_absent") end
             local live = BBB.Containers.readSlot(api, prepared.bag, prepared.slot)
             local slotItem = live and live.itemId
-            local slotStack, slotLink = live and live.count, live and live.link
-            local slotVariant, representable = variantOf(slotLink)
+            local slotStack = live and live.count
+            local slotVariant, status = variantOf(live, false)
             if slotItem ~= prepared.itemId then
                 return commitRefusal(prepared, "item_absent")
             end
-            if not representable then
+            if status == "pending" then
                 return commitRefusal(prepared, "variant_unresolved")
             end
-            if slotVariant ~= prepared.variant then
+            if status ~= "ok" or slotVariant ~= prepared.variant then
                 return commitRefusal(prepared, "item_absent")
             end
             if slotStack < prepared.stackSize then
@@ -2020,7 +2132,7 @@ local receipt = ActionKit.taskReceipt
 -- act on, below the reads that call them: a `local function` referenced from a
 -- function defined EARLIER in the file resolves to a nil global instead, which is
 -- silent until the first call.
-local setState, settleRow
+local setState, settleRow, stopWithDiff
 -- The local source's own three, defined with it further down (THE LOCAL SOURCE).
 local estimateFor, termsKeyOf, ensureSynced, applySnapshot, referenceKeyOf, commodityOf
 
@@ -2123,6 +2235,45 @@ local function ageOf(at)
     local now = frameClock()
     if now == nil or type(at) ~= "number" or now < at then return nil end
     return math.floor(now - at)
+end
+
+-- A row waiting for a search nobody has run yet, or one the sweep or the spent budget
+-- held, that the price quote prices: in this lane's visit (`steps.visitOpen`, from
+-- BBB:OnAHPostShow to BBB:AHPostVisitClosed), with no live reading, its estimate measured
+-- off the quote's min buyout or market value, which name their source and age. Answers
+-- that estimate (`estimate` is the caller's own read, `false` for none). The quote prices
+-- what the row shows and never what it posts: the press checks it live first
+-- (steps.checkFreshness).
+steps.QUOTE_WAITS = { not_priced = true, scan_running = true, budget_spent = true }
+steps.QUOTE_BASES = { buyout = true, market = true, ceiling = true }
+
+-- Whether a row names a version of its item: a bag row's version (variantOf), a task's
+-- suffix or its variant block. The quote is the item's, read by its id alone (the cheapest
+-- listing of any version), so it is never such a row's own figure.
+function steps.versioned(row)
+    if row.variant ~= nil then return true end
+    local block = type(row.action) == "table" and row.action.variantBlock or nil
+    return block ~= nil and callable(BBB.AHSearchVariantNamed)
+        and BBB:AHSearchVariantNamed(block) == true
+end
+
+function steps.quoted(self, row, estimate)
+    if not steps.visitOpen or row.state ~= "deferred" or not steps.QUOTE_WAITS[row.reason]
+        or row.live ~= nil or steps.versioned(row) then
+        return nil
+    end
+    if estimate == nil then estimate = estimateFor(self, row) end
+    if type(estimate) ~= "table" then return nil end
+    -- A price the player typed over an item the quote prices keeps the row ready.
+    if estimate.basis == "fixed" then
+        local ok, quote = guarded(self.ItemPriceQuote, self, row.itemId)
+        if not ok or type(quote) ~= "table" or not (quote.buyout or quote.market) then
+            return nil
+        end
+        return estimate
+    end
+    if not steps.QUOTE_BASES[estimate.basis] then return nil end
+    return estimate
 end
 
 local function rowModel(row)
@@ -2228,6 +2379,13 @@ local function rowModel(row)
     end
     -- The held post is the in-flight action itself.
     model.pending = heldFigures(row)
+    -- Ready off the price quote until a live reading replaces it, saying what its live
+    -- check waits on where the sweep or the spent budget holds it.
+    if steps.quoted(BBB, row, model.estimate or false) then
+        model.state, model.reason, model.sentence = "ready", nil, nil
+        model.quoted = true
+        if row.reason ~= "not_priced" then model.waits = row.reason end
+    end
     return model
 end
 
@@ -2301,6 +2459,9 @@ setState = function(self, row, state, reason)
     row.state = state
     row.reason = reason
     row.unread = nil
+    -- The figure a press over the price quote agreed to lives only until the re-check it
+    -- asked for lands (priceRow); any other move voids that press.
+    if state ~= "armed_stale" then row.recheck = nil end
     row.splitStranded = nil
     row.skipFigures = nil
     row.funds = nil
@@ -2583,7 +2744,8 @@ local function normalizeAction(action)
         -- The block's own `variant`, as the wire sent it, for the search's identity
         -- rule (AHSearchIdentityRefusal): an item level or a bonus list names a
         -- version of the item as surely as a suffix does, and no search here can
-        -- address one.
+        -- address a task's: the one key a search addresses a version by is the house's
+        -- own, read off a slot the player holds (variantOf).
         variantBlock = type(action.variant) == "table" and action.variant or nil,
         stackSize = stackSize,
         numStacks = tonumber(action.numStacks) or 1,
@@ -2920,12 +3082,14 @@ end
 
 -- ── The bag walk ────────────────────────────────────────────────────────────
 
--- Every auctionable stack in the carried bags, grouped by item identity: a soulbound
--- slot and a stack `BBB:SlotNeverListable` positively rules out (bind type, conjured)
--- are left out, and every unknown fails toward showing — the client's own refusal is
--- visible where a hidden stack is not. A caged pet and a variant the link grammar
--- cannot name are kept as groups of their own, so they render as blocked rows rather
--- than vanish. Answers the groups and the order the walk met them in.
+-- Every auctionable stack in the carried bags, grouped by item identity (the item and
+-- the version the house tells apart, variantOf): a soulbound slot and a stack
+-- `BBB:SlotNeverListable` positively rules out (bind type, conjured) are left out, and
+-- every unknown fails toward showing — the client's own refusal is visible where a
+-- hidden stack is not. A caged pet, a slot whose link the client has not handed over yet
+-- and a version no house here addresses are kept as groups of their own, so they render
+-- as blocked rows rather than vanish. Answers the groups and the order the walk met them
+-- in.
 local function bagGroups(self)
     local groups, order = {}, {}
     local api = BBB.Containers.readApi()
@@ -2933,24 +3097,27 @@ local function bagGroups(self)
     local memo = {}
     local never = callable(self.SlotNeverListable) and self.SlotNeverListable or nil
     local scratch = {}
+    local modern = self:AHPostGeneration() == "modern"
     for _, bag in ipairs(BBB.Containers.carriedBags()) do
         local slots = tonumber(api.slots(bag)) or 0
         for slot = 1, slots do
             local held = BBB.Containers.readSlot(api, bag, slot, scratch)
-            local count, link, isBound = held and held.count, held and held.link,
-                held and held.bound
+            local count, isBound = held and held.count, held and held.bound
             local id = positiveInt(held and held.itemId)
             if id and count > 0 and isBound ~= true
                 and not (never and never(self, bag, slot, id, isBound, memo)) then
-                local key, variant, kind
+                local key, variant, kind, houseKey
                 if id == PET_CAGE_ITEM_ID then
                     key, kind = "pet:" .. id, "pet"
                 else
-                    local slotVariant, representable = variantOf(link)
-                    if representable then
+                    local slotVariant, status, slotKey = variantOf(held, modern)
+                    if status == "ok" then
                         key, variant = identityKey(id, slotVariant), slotVariant
-                    else
+                        if slotVariant ~= nil then houseKey = slotKey end
+                    elseif status == "pending" then
                         key, kind = "x:" .. id, "unresolved"
+                    else
+                        key, kind = "v:" .. id, "unaddressable"
                     end
                 end
                 local group = groups[key]
@@ -2960,7 +3127,7 @@ local function bagGroups(self)
                     -- with no slot, AHPostCommodityStatus walks the bags again for
                     -- one, once per item per sync.
                     group = { identity = key, itemId = id, variant = variant, kind = kind,
-                        total = 0, largest = 0, bag = bag, slot = slot }
+                        houseKey = houseKey, total = 0, largest = 0, bag = bag, slot = slot }
                     groups[key] = group
                     order[#order + 1] = key
                 end
@@ -3193,8 +3360,9 @@ local function localBlock(self, row, quote)
         normalLeaf = leaf(normal, kind, asOf)
         undercut = (grain > 1) and defaults.undercutSilver or defaults.undercut
     end
+    -- A version the key grammar cannot spell rides on the normalized action (localAction).
     local itemKey = "i:" .. tostring(row.itemId)
-    if row.variant ~= nil then itemKey = itemKey .. ":" .. tostring(row.variant) end
+    if type(row.variant) == "number" then itemKey = itemKey .. ":" .. tostring(row.variant) end
     local stackSize = positiveInt(row.stackSize) or 1
     local numStacks = positiveInt(row.numStacks) or 1
     local block = {
@@ -3225,6 +3393,7 @@ local function localAction(self, row, quote)
     if not block then return nil, basis end
     local action = normalizeAction(block)
     if not action then return nil, "validation_failed" end
+    action.itemKey.variant, action.itemKey.bagRow = row.variant, true
     action.fixed = basis == "fixed"
     action.basis = basis
     return action, basis, block
@@ -3234,7 +3403,7 @@ end
 -- focus is how it gets the one reading that may price it.
 local function shapeOnly(row)
     return {
-        itemKey = { itemId = row.itemId, variant = row.variant },
+        itemKey = { itemId = row.itemId, variant = row.variant, bagRow = true },
         stackSize = positiveInt(row.stackSize) or 1,
         numStacks = positiveInt(row.numStacks) or 1,
         qty = positiveInt(row.qty) or 1,
@@ -3270,10 +3439,15 @@ estimateFor = function(self, row)
         action, basis = row.action, "plan"
     end
     if type(action) ~= "table" or action.needsPrice then return nil end
+    -- A version's figure is never the item's quote (steps.versioned): its estimate is the
+    -- player's price, their last one, or the plan's, and otherwise its own search.
+    local versioned = steps.versioned(row)
     local unit
     if action.fixed then
         unit = self:AHPostUnitPrice(action, action.normalUnitCopper)
-    elseif quote and quote.buyout then
+    elseif versioned and basis ~= "last" and basis ~= "plan" then
+        return nil
+    elseif quote and quote.buyout and not versioned then
         unit = self:AHPostPrice(action, { state = "answered", lowest = quote.buyout,
             scope = "market" })
         -- The min buyout LESS the undercut, which is what the figure is and what its
@@ -3334,7 +3508,7 @@ commodityOf = function(self, group)
     local location = (group.bag ~= nil and group.slot ~= nil)
         and itemLocationFor(group.bag, group.slot) or nil
     local ok, status = pcall(self.AHPostCommodityStatus, self,
-        { itemId = group.itemId, variant = group.variant }, location)
+        { itemId = group.itemId, variant = group.variant, bagRow = true }, location)
     if not ok or status == nil then return nil end
     local verdict = status == "commodity"
     commodityVerdicts[group.identity] = verdict
@@ -3399,6 +3573,7 @@ local function syncLocalRows(self)
             local fresh = row == nil
             if fresh then row = { taskUid = uid, identity = key } end
             row.itemId, row.variant, row.kind = group.itemId, group.variant, group.kind
+            row.houseKey = group.houseKey
             row.have, row.bagTotal, row.largest = free, group.total, group.largest
             row.planHold = holds[key] or 0
             local facts = itemFacts(group.itemId)
@@ -3417,6 +3592,12 @@ local function syncLocalRows(self)
                         "caged pets are not supported yet; post them by hand")
                 elseif group.kind == "unresolved" then
                     setState(self, row, "blocked", "variant_unresolved")
+                elseif group.kind == "unaddressable" then
+                    -- The game has said which version this is; no house here can be asked
+                    -- about it (a bonus list on the legacy house, a key the client would
+                    -- not name).
+                    setState(self, row, "blocked", "adapter_unsupported")
+                    row.sentence = steps.unaddressableText()
                 else
                     setState(self, row, "deferred", "not_priced")
                 end
@@ -3565,6 +3746,10 @@ local function priceRow(self, row, ok, result, reason)
     -- every check re-runs on the next press and re-latches whatever still stands.
     row.diff = nil
     row.pricing = nil
+    -- The figure a press over the price quote agreed to, weighed against this reading
+    -- alone (steps.checkFreshness).
+    local recheck = row.recheck
+    row.recheck = nil
     local state = self:AHPostSnapshotVerdict(ok, result, reason)
     -- Every listing being ours is not a refused query: it is a market with nobody
     -- else in it, which prices at the normal figure.
@@ -3613,7 +3798,13 @@ local function priceRow(self, row, ok, result, reason)
     -- with no second search, and at the age it was read (applySnapshot).
     row.snap = { state = state, lowest = lowest, scope = scope, cold = cold,
         at = frameClock() }
-    return applySnapshot(self, row, row.snap, true)
+    applySnapshot(self, row, row.snap, true)
+    -- A live price other than the quote's figure that press agreed to stops on that
+    -- difference, accepted on its own press as a recomputed price is (steps.checkPrice).
+    local live = row.state == "ready" and row.live or nil
+    if recheck ~= nil and live ~= nil and live.unitCopper ~= recheck then
+        stopWithDiff(self, row, "price_moved", recheck, live.unitCopper)
+    end
 end
 
 -- The price a snapshot supports for this row. A price the PLAYER typed is priced
@@ -3781,8 +3972,10 @@ local function searchRow(self, row, band, done)
         -- ("one rule, one word, both lanes") runs for a post too: a legacy query for
         -- the base name matches no suffixed listing at all, and read as an empty
         -- house it priced a random-suffix item at its normal figure beside cheaper
-        -- listings of the very same suffix.
-        suffixId = row.variant,
+        -- listings of the very same suffix. A bag row the modern house keys carries
+        -- that key instead, which addresses its one version.
+        suffixId = row.houseKey == nil and row.variant or nil,
+        houseKey = row.houseKey,
         variant = type(row.action) == "table" and row.action.variantBlock or nil,
         qty = row.stackSize,
         band = band or "P1",
@@ -4259,9 +4452,11 @@ rowGates = function(self, row)
         end
     end
 
-    local anchor, anchorReason = anchorSlot(row.itemId, row.variant)
+    local anchor, anchorReason, anchorSentence = anchorSlot(row.itemId, row.variant, nil,
+        isLocalUid(row.taskUid))
     if not anchor then
         setState(self, row, "blocked", anchorReason or "item_absent")
+        if anchorSentence then row.sentence = anchorSentence end
         return false
     end
 
@@ -5413,7 +5608,7 @@ end
 
 -- Where the difference is recorded so the surface can render it and the next click
 -- can accept it. Never a substitution: the reduced post is its own button.
-local function stopWithDiff(self, row, kind, was, now, extra)
+stopWithDiff = function(self, row, kind, was, now, extra)
     row.diff = { kind = kind, was = was, now = now }
     -- What the sentence names beside the two figures (a shortfall's bag count and lane);
     -- never part of what an acceptance must match (`accepts`).
@@ -5530,7 +5725,15 @@ function steps.checkFreshness(self, row, opts, press)
         return false, "price_stale"
     end
     if not rowFresh(self, row) then
+        -- A row the price quote alone made Ready posts nothing off that figure: it is held
+        -- to its stock as a focus holds it, then re-checked like a stale reading, and the
+        -- live price that check lands at is weighed against this press's (priceRow).
+        local quoted = steps.quoted(self, row) ~= nil
+        if quoted and row.reservedUnits == nil and not rowGates(self, row) then
+            return false, row.reason
+        end
         setState(self, row, "armed_stale", "price_stale")
+        if quoted then row.recheck = positiveInt(tonumber(opts.unitCopper)) end
         return false, "price_stale"
     end
     return true
@@ -5569,9 +5772,11 @@ end
 -- substitution and never a dropped row.
 function steps.checkBags(self, row, opts, press)
     local taskUid, localRow, action = press.taskUid, press.localRow, press.action
-    local anchor, anchorReason = anchorSlot(row.itemId, row.variant)
+    local anchor, anchorReason, anchorSentence = anchorSlot(row.itemId, row.variant, nil,
+        localRow)
     if not anchor then
         setState(self, row, "blocked", anchorReason or "item_absent")
+        if anchorSentence then row.sentence = anchorSentence end
         return false, anchorReason or "item_absent"
     end
     local stackSize = action.stackSize
@@ -6039,10 +6244,11 @@ function BBB:AHPostConfirmPostItem(taskUid, shown)
     -- shrank is a post it would list short, fail, or list out of the kept units, so
     -- either stops and says so — nothing is called.
     local stop = nil
-    if not locationHolds(tuple[1], row.itemId, row.variant) then
+    local bagRow = isLocalUid(row.taskUid)
+    if not locationHolds(tuple[1], row.itemId, row.variant, bagRow) then
         stop = "item_absent"
     else
-        local anchor, anchorReason = anchorSlot(row.itemId, row.variant)
+        local anchor, anchorReason = anchorSlot(row.itemId, row.variant, nil, bagRow)
         if anchor == nil then
             stop = anchorReason or "item_absent"
         elseif postableUnits(row, anchor.total) < held.quantity then
@@ -6106,9 +6312,11 @@ function BBB:OnAHPostShow()
     unshownPosts = multisellTail ~= nil and { multisellTail } or {}
     buildRun, focusedUid = nil, nil
     commodityVerdicts = {}
+    steps.houseKeys = {}
     -- An owned read stamped before this moment is the last visit's, and the cap waits
     -- for this visit's (listedQuantity).
     visitStartedAt = frameClock()
+    steps.visitOpen = true
     -- The next read mints the plan's rows and walks the bags afresh. The player's own
     -- terms are not the queue's, and survive the visit.
     mintedSequence, syncDirty = false, true
@@ -6124,6 +6332,8 @@ end
 function BBB:AHPostVisitClosed()
     buildRun, focusedUid = nil, nil
     reservations = {}
+    -- Away from the house nothing is ready to post, the price quote's figure included.
+    steps.visitOpen = nil
     local kept = {}
     for _, row in ipairs(queue) do
         row.reservedUnits = nil

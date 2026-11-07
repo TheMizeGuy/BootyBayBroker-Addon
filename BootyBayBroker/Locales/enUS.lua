@@ -117,15 +117,16 @@ L["UI_SOURCE_VENDOR_SELL"] = "vendor sell price"
 L["UI_SOURCE_VENDOR_BUY"] = "vendor price"
 L["UI_SOURCE_CRAFTING"] = "crafting cost"
 -- Chat, once per session, and only for a player who was seeing prices: %s is the realm
--- the closed window covered. Two forms: a Classic window is earned by scanning, so the
--- renewable form names the action that opens another; a Retail window is delivered, so
--- the bare form states the fact only. Keep the renewable clause OUT of the bare form, and
--- imply neither that prices are purchasable nor that a window is permanent.
+-- the closed window covered. Two forms: where the player's own scan is the only price
+-- source (no desktop app, or a realm no delivery reaches), the renewable form names the
+-- action that opens another; elsewhere the bare form states the fact only. Keep the
+-- renewable clause OUT of the bare form, and imply neither that prices are purchasable
+-- nor that a window is permanent.
 L["TOOLTIP_WINDOW_CLOSED"] = "Your in-game prices for %s have ended."
 L["TOOLTIP_WINDOW_CLOSED_RENEWABLE"] = "Your in-game prices for %s have ended. Scan its auction house again to bring them back."
--- The bare form's fact on an install the desktop app writes (Retail): delivered prices
--- return only with the app's next delivery, which it makes only while it is running.
--- It names no scan (this client cannot run one) and implies no purchase.
+-- The bare form's fact on an install the desktop app writes, on every edition: delivered
+-- prices return only with the app's next delivery, which it makes only while it is
+-- running. It names no scan (delivery needs none) and implies no purchase.
 L["TOOLTIP_WINDOW_CLOSED_DELIVERED"] = "Your in-game prices for %s have ended. They come back with the desktop app's next delivery while it is running."
 -- The age row when a delivered chunk carries no instant the market was read at (the
 -- server leaves it out when no clock dates its rows): %s is how long ago the desktop app
@@ -381,18 +382,6 @@ L["SCANMSG_ITEM_MANY"] = "%s items"
 -- /reload, logout and quit. A whole sentence including its period; surfaces that want it
 -- inside a longer line join it with their own separator.
 L["SCANMSG_SYNC_HINT"] = "/reload or log out to sync."
--- What a consented TBC, MoP or SoD sweep can earn (ScanStore.lua ScanWindowNote), one
--- whole sentence after the save instruction on the chat capture line, the auction
--- panel's Sync now hint and the dock's save hint: "it" is that /reload, logout or press.
--- The server opens no price window for a sweep that reaches it long after it ended; the
--- sentence names no number of hours, no website and no data source. "Market prices" is
--- the delivered half: the line it follows may already say the scan's own prices are in
--- use. The panel's hint cell holds it after its sentence in three rows.
-L["SCANMSG_SYNC_SOON"] = "Do it soon, or the scan may not bring in this realm's market prices."
--- The same place's sentence for a consented TBC, MoP or SoD sweep that stopped before
--- reading the whole house with fewer listings than the server's grant floor, and the
--- end of the reward row while the stored sweep is such a one. No number.
-L["SCANMSG_SCAN_SHORT"] = "A short scan may not bring in market prices; stay at the auctioneer longer."
 
 -- What the sweep just captured, in chat, while the auction house is still open. The two
 -- arms are completeness only. The trailing "%s" is the sync sentence above, a conversion
@@ -601,17 +590,22 @@ L["AH_TAB_SYNC_TIP_COMBAT"] = "Not while you're in combat. Try again after the f
 -- ScanStatusText, rendered as-is when the lane is shut.
 L["AH_TAB_IDLE_AUTO"] = "No scan yet this visit. The automatic scan starts on its own."
 L["AH_TAB_IDLE_PRESS"] = "Press Scan now to read this auction house."
+-- The same press where no automatic scan will come: off by the install's default (the
+-- desktop app's install) or by the player's /bbb autoscan off.
+L["AH_TAB_IDLE_MANUAL"] = "The automatic scan is off. Press Scan now to read this auction house."
 
 -- The dim line under the band, in the row the progress bar uses while a sweep runs. Two
 -- states that never both hold share it: the save pointer when a sweep has just settled
--- (it names the press, not where the saved scan goes next), and what a scan earns when
+-- (it names the press, not where the saved scan goes next), and what a scan does when
 -- none has run.
 L["AH_TAB_SYNC_HINT"] = "Press Sync now to write it to disk."
 L["AH_TAB_SAVE_HINT"] = "Press Save now to write it to disk."
--- A completed Classic scan earns a bounded item-tooltip price window on the realm it
--- read. Forward-looking and static: it names no realm, no deadline and no price.
-L["AH_TAB_SCAN_REWARD"] = "A completed scan opens item-tooltip prices on this realm for a"
-    .. " few hours."
+-- What the player's own finished scan does: its prices reach the item tooltips and the
+-- bag line on the realm it read at once (the dock says it in the same words,
+-- UI_DOCK_SCAN_REWARD_FOREVER). Forward-looking and static: it names no realm, no
+-- deadline and no price, and never ties delivered prices to a scan (they need none).
+L["AH_TAB_SCAN_REWARD"] = "A finished scan prices your item tooltips and bags on this realm"
+    .. " at once."
 
 -- ── The right column: what the addon holds for you ──────────────────────────
 -- COUNTERS, never values: "%d stored" counts the rows this install holds, and the
@@ -749,8 +743,8 @@ L["CMD_STATUS_REPLICATE_ROWS_OF"] = "%s of %s listings"
 -- cannot read as a promise about the player's realm. Players on a served flavor whose
 -- region is not served (a PTR or beta realm, CN, KR or TW) read it too, which is why it
 -- says "supported ... realms", and ends "not this one" so the player reading it on such a
--- realm learns there is no price here. "Delivered on" covers both the earned Classic window
--- and the hourly Retail delivery.
+-- realm learns there is no price here. "Delivered on" is the desktop app's delivery,
+-- which needs no scan on any of them.
 L["CMD_STATUS_PRICES_NO_LANE"] = "in-game prices: delivered on supported Retail, TBC, MoP Classic, SoD and WoW Forever realms, not this one"
 -- The same segment on a WoW Forever hardcore character, who is standing on a WoW
 -- Forever realm the sentence above would list as served.
@@ -759,9 +753,10 @@ L["CMD_STATUS_PRICES_FOREVER_HARDCORE"] = "in-game prices: WoW Forever hardcore 
 -- lane with the upload lanes rather than price one market with the other's figures.
 L["CMD_STATUS_PRICES_FOREVER_RULESET_UNREADABLE"] = "in-game prices: this WoW Forever ruleset could not be read"
 -- Three forms of "no window is open", split by which action, if any, this client can be
--- sent to: a scan where the client scans and may share (first), the desktop app where the
--- window is delivered rather than earned (second), and the bare fact where a scanner
--- exists but another axis is shut (third, whose reason the report's verdict line gives).
+-- sent to: a scan on an install running without the desktop app, whose own sweep is its
+-- one source (first), the desktop app on every install it writes, which delivers with
+-- or without a scan (second), and the bare fact where a lane is shut (third, whose
+-- reason the report's verdict line gives).
 --
 -- The /reload clause belongs to the delivered form alone: prices arrive in AppData.lua,
 -- which WoW reads only at addon load. A translation may reorder the clause but must not
@@ -822,15 +817,16 @@ L["CMD_STATUS_PRICES_OWN_SCANS_FOREVER_REGION"] = "in-game prices: from your own
 -- tail is byte-identical to CMD_STATUS_PRICES_NONE_DELIVERED's (the same instruction about
 -- the same file); a translation may reorder it but must not drop it.
 --
--- REVOKED is a Classic provenance, appended only there: a window earned by a scan while
--- the desktop app was signed in, outliving a sign-out. The other three apply everywhere.
+-- REVOKED is a Classic provenance, appended only there: a window the desktop app
+-- delivered while it was signed in, outliving a sign-out. It names no scan: the delivery
+-- needed none. The other three apply everywhere.
 L["CMD_STATUS_PRICES_EMPTY"] = " — nothing yet; /reload when it lands"
 -- EMPTY where a live update can still load the delivery (as NONE_DELIVERED_LIVE).
 L["CMD_STATUS_PRICES_EMPTY_LIVE"] = " — nothing yet; it loads on its own within minutes, or at"
     .. " once on /reload"
 L["CMD_STATUS_PRICES_UNREADABLE"] = " — this install's tooltip preference is unreadable"
 L["CMD_STATUS_PRICES_HIDDEN"] = " — the tooltip price line is hidden — /bbb tooltip"
-L["CMD_STATUS_PRICES_REVOKED"] = " — from a scan you ran while signed in"
+L["CMD_STATUS_PRICES_REVOKED"] = " — delivered while you were signed in"
 -- The same two rungs for the BAG line: the qualifier names whichever display is dark (the
 -- tooltip price line, the bag value line, or both) as ONE clause, in the words the two
 -- toggles confirm with. Each state is a whole sentence so a translator can order it. An
@@ -988,14 +984,19 @@ L["CMD_HELP_REFUSED_HINT"] = "Type /bbb help for the commands."
 
 -- The meanings themselves, one per row. A row prints only where its command works. The
 -- `characters` row is composed from the lanes a client wires (CMD_HELP_CHARACTERS
--- above). "without waiting for" describes what the player asks for, "off or on" is what
--- the autoscan arm does (it flips a preference), and the pace row's "%s" is the tier list
--- read off the scanner.
+-- above). The scan row promises no automatic scan, which an install of the desktop app
+-- does not run unless the player turns it on. The autoscan row has one sentence per
+-- install, each naming that install's default (the bare command reports the state, `on`
+-- and `off` set it): off where the desktop app delivers prices with no scan, on without
+-- the app, and on, naming no app, where an older desktop app still needs the scan. The
+-- pace row's "%s" is the tier list read off the scanner.
 L["CMD_HELP_MEANING_STATUS"] = "this addon's version, realm, and anything stopping collection"
 L["CMD_HELP_MEANING_SYNC"] = "write your collected data to disk now; the UI reloads"
 L["CMD_HELP_MEANING_BMAH"] = "Black Market snapshots this account has stored"
-L["CMD_HELP_MEANING_SCAN"] = "scan this auction house now, without waiting for the automatic scan"
-L["CMD_HELP_MEANING_AUTOSCAN"] = "turn automatic auction scanning off or on, or set it outright with autoscan on / autoscan off"
+L["CMD_HELP_MEANING_SCAN"] = "start a scan of this auction house now"
+L["CMD_HELP_MEANING_AUTOSCAN"] = "say whether automatic auction scanning is on (off by default with the desktop app), or set it with autoscan on / autoscan off"
+L["CMD_HELP_MEANING_AUTOSCAN_ALONE"] = "say whether automatic auction scanning is on (on by default without the desktop app), or set it with autoscan on / autoscan off"
+L["CMD_HELP_MEANING_AUTOSCAN_ON"] = "say whether automatic auction scanning is on (on by default), or set it with autoscan on / autoscan off"
 L["CMD_HELP_MEANING_PACE"] = "how quickly the auction scan finishes, against how smoothly the game runs while it does: %s"
 -- The tooltip row also defines the tooltip's two figures, the only place in game that
 -- does: min buyout (TOOLTIP_LABEL) is the cheapest listing when the auction house was
@@ -1274,6 +1275,17 @@ L["CMD_AUTOSCAN_NO_CONSENT"] = " — nothing is scanned until you open the"
 -- sharing already, so the one step is the wait STATUS_POLICY_UNWRITTEN names for
 -- /bbb scan and /bbb status. Keeps the shared "nothing is scanned" token.
 L["CMD_AUTOSCAN_POLICY_UNWRITTEN"] = " — nothing is scanned until you /reload after the desktop app's next sync"
+-- Whose choice the state is, appended to it by /bbb status ("automatic auction scanning:
+-- off") and by the bare /bbb autoscan, which reports and changes nothing: the install's
+-- default (off where the desktop app delivers prices with no scan, on where it never has
+-- written, and on, naming no app, where an older desktop app still needs the scan) or the
+-- player's own `on` / `off`. The bare report ends on CMD_AUTOSCAN_HOW, which keeps both
+-- slash commands as typed.
+L["CMD_AUTOSCAN_DEFAULT_APP"] = ", the default with the desktop app"
+L["CMD_AUTOSCAN_DEFAULT_ALONE"] = ", the default without the desktop app"
+L["CMD_AUTOSCAN_DEFAULT"] = ", the default"
+L["CMD_AUTOSCAN_SET_BY_YOU"] = ", as you set it"
+L["CMD_AUTOSCAN_HOW"] = ". Type /bbb autoscan on or /bbb autoscan off to change it."
 
 -- /bbb pace, one line per tier, so the names the player types stay findable in chat. The
 -- rows share the help block's CMD_HELP_ROW.
@@ -1939,9 +1951,10 @@ L["UI_SETTINGS_TOOLTIP"] = "Show or hide the BootyBayBroker line on item tooltip
 L["UI_SETTINGS_BAGS"] = "Show or hide the bag value line"
 L["UI_SETTINGS_PEERS"] = "Share auction scans with your guild and group"
 L["UI_SETTINGS_SCREEN"] = "Turn the strip that saves each scan without a reload on or off"
--- The automatic scan's command (/bbb autoscan), offered where it answers: WHEN the
--- whole-house scan starts. It never says sharing: it does not stop what is uploaded.
-L["UI_SETTINGS_AUTOSCAN"] = "Start the auction house scan when the house opens, or only when you ask for it"
+-- The automatic scan's command (/bbb autoscan on|off), offered where it answers: WHEN
+-- the whole-house scan starts, `on` and `off` naming the two choices as typed. It never
+-- says sharing: it does not stop what is uploaded.
+L["UI_SETTINGS_AUTOSCAN"] = "Set on to scan the auction house when it opens, or off to scan only when you ask"
 -- The Vendor panel of Settings (titled with UI_NAV_VENDOR): the least profit, typed
 -- as money, a carried item must promise before the panel beside a vendor names it
 -- (VendorHistory.lua's setting). The note states the rule without the ratio, which
@@ -2238,6 +2251,9 @@ L["UI_DOCK_SCAN_STATE_NEUTRAL"] = "Neutral auction house"
 -- the auction house advertised, with the noun on the total through the shared
 -- ListingPhrase, so the grouping and the plural match chat's.
 L["UI_DOCK_SCAN_IDLE"] = "Press Scan now to read every listing in this auction house."
+-- The idle prompt where no automatic scan will come (AH_TAB_IDLE_MANUAL's twin on the
+-- modern house's dock).
+L["UI_DOCK_SCAN_IDLE_MANUAL"] = "The automatic scan is off. Press Scan now to read every listing in this auction house."
 L["UI_DOCK_SCAN_WAITING"] = "The auction house has not allowed a scan yet."
 L["UI_DOCK_SCAN_ASKED"] = "Waiting for the auction house to answer."
 -- The dock's scan line while the request is out and nothing has come back yet, with the
@@ -2300,9 +2316,11 @@ L["UI_DOCK_SCAN_SAVE_HINT"] = "This scan is saved when you reload or log out."
 L["UI_DOCK_SCAN_SAVE"] = "Reload to save"
 L["UI_DOCK_SCAN_SAVE_TIP"] = "Reloads your interface to save this scan now."
 -- What a scan does for a Forever player, whose prices carry no expiry: the scan-fresh
--- source prices the tooltip and the bag line on this realm. No window, no figure.
+-- source prices the tooltip and the bag line on this realm at once, the legacy panel's
+-- AH_TAB_SCAN_REWARD in the same words. No window, no figure, and nothing that ties
+-- delivered prices to a scan (they need none).
 L["UI_DOCK_SCAN_REWARD_FOREVER"] = "A finished scan prices your item tooltips and bags on"
-    .. " this realm."
+    .. " this realm at once."
 -- The scan section's line while a fight greys its reload press (Reload to save, or the
 -- shut lane's Reload): the combat title (UI_ACTION_TITLE_COMBAT) and when a reload comes
 -- back. It stands in the save sentence's place and must stay as short: the dock does not
@@ -2400,6 +2418,9 @@ L["AH_POST_BLOCK_ITEM_ABSENT"] = "that item is not in your bags"
 L["AH_POST_BLOCK_QTY_SHORT"] = "your bags hold fewer than this post needs"
 L["AH_POST_BLOCK_VARIANT_UNRESOLVED"] =
     "the game has not said yet which version of that item this is"
+-- A version the game has named and no auction house here can be asked about.
+L["AH_POST_BLOCK_VARIANT_UNADDRESSABLE"] =
+    "this version of the item cannot be posted from here; post it by hand"
 L["AH_POST_BLOCK_CURSOR_STUCK"] = "your cursor is holding something; drop it first"
 L["AH_POST_BLOCK_STAGING_MISMATCH"] =
     "the auction house is holding something else; nothing was posted"
@@ -2903,6 +2924,8 @@ L["MAIL_SEND_BLOCK_VARIANT_MISMATCH"] =
     "the stack in that slot is a different version of the item."
 L["MAIL_SEND_BLOCK_VARIANT_UNRESOLVED"] =
     "the game has not said yet which version of that item this is."
+L["MAIL_SEND_BLOCK_VARIANT_UNADDRESSABLE"] =
+    "this version of the item cannot be mailed from here; attach it by hand."
 L["MAIL_SEND_BLOCK_CURSOR_STUCK"] =
     "your cursor was holding something; nothing was attached."
 L["MAIL_SEND_BLOCK_STAGING_REFUSED"] =
@@ -2961,10 +2984,22 @@ L["MAIL_COLLECT_OUTCOME_UNKNOWN"] =
     "the game never said whether the mail was collected; check your mailbox"
 L["MAIL_COLLECT_SECURE_CONFIRM"] =
     "the game is asking you to confirm taking this gold; answer its own dialog"
-L["MAIL_COLLECT_COST"] = "One press collects one whole mail."
+-- Over the inbox list: what the two collect presses take. The press names are the
+-- captions LOGISTICS_COLLECT_ALL and LOGISTICS_COLLECT_NEXT, in the same words.
+L["MAIL_COLLECT_COST"] = "Collect all takes each mail with no charge in turn; Collect next takes one."
 L["MAIL_COLLECT_PAYS"] = "This press pays the charge on delivery. There is no second prompt."
 -- A charge on delivery the player's gold does not cover, said before the press is offered.
 L["MAIL_COLLECT_BLOCK_COD_UNAFFORDABLE"] = "you have less gold than this charge; nothing was paid."
+-- Why a Collect all run stopped, beside the refusal sentences above, each a clause in
+-- lower case after "Stopped at 2 of 5:" (LOGISTICS_COLLECT_RUN_STOPPED). ROW_CAP: one press
+-- reads at most the mails one walk of the mailbox lists; CONFIRM_LAPSED: the game's own
+-- take-gold confirmation stood unanswered until its time ran out; STALLED: that mail was
+-- collected, but the game sent no word the run could go on from before that time ran out.
+L["MAIL_COLLECT_RUN_ROW_CAP"] = "one press takes at most this many mails; press again for the rest."
+L["MAIL_COLLECT_RUN_CONFIRM_LAPSED"] =
+    "the game's confirmation went unanswered; press again to go on."
+L["MAIL_COLLECT_RUN_STALLED"] = "the mailbox went quiet after that mail; press again for the rest."
+L["MAIL_COLLECT_RUN_PLAYER_STOPPED"] = "you stopped it; press again to go on."
 -- ── The vendor family's two arms (VendorAdapter.lua) ────────────────────────
 --
 -- One sentence per refusal either arm can answer, plus the two guided-manual
@@ -3857,6 +3892,29 @@ L["LOGISTICS_COLLECT_HEAD_ONE_NO_GOLD"] = "1 mail"
 -- load as mail is taken or when the mailbox is opened again.
 L["LOGISTICS_COLLECT_OVER_CAP"] = "%d more wait; they load as you make room, or reopen the mailbox."
 L["LOGISTICS_COLLECT_OVER_CAP_ONE"] = "1 more waits; it loads as you make room, or reopen the mailbox."
+-- The inbox pane's leading press: one press takes every mail with no charge, each next one
+-- once the mailbox has handed over the one before. The number is how many it takes
+-- ("Collect all · 4"). Captions: no full stop.
+L["LOGISTICS_COLLECT_ALL"] = "Collect all"
+L["LOGISTICS_COLLECT_ALL_OF"] = "Collect all · %d"
+-- Its hover: what it does, then, when there are any, how many mails it leaves and why.
+L["LOGISTICS_COLLECT_ALL_TIP"] = "Takes every mail with no charge, one after another, each"
+    .. " once the mailbox has handed over the one before. It stops on any change and says why."
+L["LOGISTICS_COLLECT_ALL_SKIPS_COD"] = "Leaves %d with a charge on delivery; select one to pay for it."
+L["LOGISTICS_COLLECT_ALL_SKIPS_ROOM"] = "Leaves %d with items until your bags have room."
+-- On the result line while a Collect all press runs and after it finished: how many mails
+-- it has taken of how many it counted. No full stop.
+L["LOGISTICS_COLLECT_PROGRESS"] = "Collected %d of %d"
+-- After it stopped: how many it had taken of how many, then why, a clause in lower case
+-- (MAIL_COLLECT_BLOCK_* or MAIL_COLLECT_RUN_*).
+L["LOGISTICS_COLLECT_RUN_STOPPED"] = "Stopped at %d of %d: %s"
+-- The leading press while the run goes, and its hover (also the greyed press's reason
+-- once pressed). A caption, then a sentence.
+L["LOGISTICS_COLLECT_RUN_STOP"] = "Stop"
+L["LOGISTICS_COLLECT_STOP_TIP"] = "The mail already asked for still arrives; nothing after it is taken."
+-- A Collect all press that stopped because the mailbox changed between reading the press
+-- and clicking it: the mails it counted, then the mails it would count now.
+L["LOGISTICS_COLLECT_MOVED_COUNT"] = "Mails to collect: %d when read, %d now."
 
 -- ── The four logistics slash arms (Core.lua) ────────────────────────────────
 --
@@ -4422,9 +4480,10 @@ L["CRAFT_COL_SOURCE"] = "Source"
 L["CRAFT_FIGURE_PROFIT_MANY"] = "Profit for %d"
 L["CRAFT_FIGURE_LOSS_MANY"] = "Loss for %d"
 -- The banner's sentence once the in-game prices this session showed have ended (the
--- tooltip's TOOLTIP_WINDOW_CLOSED says the same in chat): _LAPSED where only a delivery
--- brings them back, _LAPSED_SCAN where the player's own scan does. Neither says "yet" nor
--- implies prices can be bought; the overlay's narrow block uses the first clause alone.
+-- tooltip's TOOLTIP_WINDOW_CLOSED says the same in chat): _LAPSED where a delivery brings
+-- them back (every install the desktop app writes), _LAPSED_SCAN where only the player's
+-- own scan does. Neither says "yet" nor implies prices can be bought; the overlay's
+-- narrow block uses the first clause alone.
 L["CRAFT_NO_PRICES_LAPSED"] = "Your in-game prices have ended; they come back with the next"
     .. " delivery. Counts and materials still work."
 L["CRAFT_NO_PRICES_LAPSED_SCAN"] = "Your in-game prices have ended. Scan the auction house"
@@ -4747,6 +4806,35 @@ L["LOGISTICS_DOCK_TASKS_MAIL_ONE"] = "Your task list has 1 mail to send, in the 
 L["LOGISTICS_DOCK_TASKS_MAIL"] = "Your task list has %d mails to send, in the Mail section."
 -- Under "Mailbox empty" in the inbox list: what the list is for.
 L["LOGISTICS_COLLECT_EMPTY_NEXT"] = "Mail that arrives while the mailbox is open shows here."
+-- The Mail section's own record of the mail this character opened and sent
+-- (MailHistory.lua): the three chips, the two lists, their empty states, the kind of an
+-- opened letter, and the cap said once.
+L["MAIL_HISTORY_CHIP_MAILBOX"] = "Mailbox"
+L["MAIL_HISTORY_CHIP_OPENED"] = "Opened"
+L["MAIL_HISTORY_CHIP_SENT"] = "Sent"
+L["MAIL_HISTORY_HEADING_OPENED"] = "Opened mail"
+L["MAIL_HISTORY_HEADING_SENT"] = "Sent mail"
+L["MAIL_HISTORY_EMPTY_OPENED_TITLE"] = "No opened mail yet"
+L["MAIL_HISTORY_EMPTY_OPENED"] = "Mail you collect at a mailbox shows here: who sent it, what it held and when."
+L["MAIL_HISTORY_EMPTY_SENT_TITLE"] = "No sent mail yet"
+L["MAIL_HISTORY_EMPTY_SENT"] = "Mail you send from a mailbox shows here: who it went to, what it carried and when."
+L["MAIL_HISTORY_COL_ITEMS"] = "Items"
+L["MAIL_HISTORY_COL_NOTE"] = "Note"
+L["MAIL_HISTORY_KIND_SALE"] = "Auction sale"
+L["MAIL_HISTORY_KIND_WON"] = "Auction won"
+L["MAIL_HISTORY_KIND_RETURNED"] = "Returned"
+L["MAIL_HISTORY_KIND_PLAYER"] = "Player"
+L["MAIL_HISTORY_KIND_SYSTEM"] = "System"
+L["MAIL_HISTORY_TIP_COD_PAID"] = "Paid on delivery"
+L["MAIL_HISTORY_TIP_COD_ASKED"] = "Asked on delivery"
+L["MAIL_HISTORY_KEEPS"] = "This character keeps its last %d letters here; older ones drop off."
+L["MAIL_HISTORY_REFUSED_ONE"] = "1 more letter this session was not kept: the history is full of this session's mail."
+L["MAIL_HISTORY_REFUSED"] = "%d more letters this session were not kept: the history is full of this session's mail."
+L["MAIL_HISTORY_ITEM_FALLBACK"] = "Item %d"
+L["MAIL_HISTORY_ITEM_QTY"] = "%s ×%d"
+L["MAIL_HISTORY_ITEMS_ONE"] = "1 item"
+L["MAIL_HISTORY_ITEMS"] = "%d items"
+L["MAIL_HISTORY_ITEMS_MORE"] = "%s +%d"
 -- The Destroy section on a desktop app install that has no task list yet, over its Reload
 -- press: what the section does, what brings the stacks, and what a reload brings (the
 -- delivered list, at once). Three lines at most in its state view.
@@ -4793,8 +4881,9 @@ L["UI_DASH_KPI_TRADES"] = "%d sold · %d bought"
 L["UI_DASH_KPI_UNPRICED"] = "%d without a price"
 L["UI_DASH_KPI_MAIL"] = "incl. %s in mail"
 L["UI_DASH_VALUE_OFF"] = "Prices are switched off in the addon"
--- The Dashboard's Item value tile on Retail, where no scan prices anything: no price is
--- open now, and the desktop app is what delivers them.
+-- The Dashboard's Item value tile on an install the desktop app writes, on every
+-- edition: no price is open now, and the desktop app is what delivers them, scan or none.
+-- _SCAN is the same tile where the player's own scan is the one source.
 L["UI_DASH_VALUE_CLOSED"] = "No prices right now: they arrive from the desktop app"
 L["UI_DASH_VALUE_CLOSED_SCAN"] = "No prices right now: scan the auction house"
 L["UI_DASH_VALUE_EMPTY"] = "Nothing counted yet"
@@ -4828,15 +4917,17 @@ L["UI_DASH_TOP_NONE"] = "The items you sell and buy are ranked here."
 L["UI_DASH_TOP_PARTIAL"] = "Another character's oldest rows are not in this list."
 L["UI_DASH_START_TITLE"] = "Start here"
 L["UI_DASH_START_WHY"] = "This page fills in as you play and trade."
--- The first step where the player's own scan prices the realm: the automatic scan on
+-- The first step where the player's own scan is the one price source (an install running
+-- without the desktop app, or a realm no delivery reaches): the automatic scan on
 -- (_OPENS: the house is scanned as it opens) or off (_PRESS: the player presses "Scan now",
 -- AH_TAB_SCAN / UI_DOCK_SCAN_NOW, the press's own words). It shares a narrow column with
 -- a press beside it: four lines at most in a translated client.
 L["UI_DASH_START_SCAN_OPENS"] = "Visit an auctioneer: the house is scanned when it opens, and"
     .. " tooltips then show prices."
 L["UI_DASH_START_SCAN_PRESS"] = "Visit an auctioneer and press Scan now: tooltips then show prices."
--- The same first step on Retail with the desktop app, which scans nothing: its prices are
--- delivered, so the first thing to try is a tooltip. Never on an install without the app.
+-- The same first step on an install the desktop app writes, on every edition: its prices
+-- are delivered, scan or none, so the first thing to try is a tooltip. Never on an
+-- install without the app.
 L["UI_DASH_START_HOVER"] = "Hover over any item: its tooltip shows the price the desktop app"
     .. " delivered."
 L["UI_DASH_START_VISIT"] = "Visit an auctioneer to count the auctions you have listed."

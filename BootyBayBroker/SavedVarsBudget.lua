@@ -34,7 +34,9 @@
 -- lane's bookkeeping (`global.ahActions`), the realm registry, the verify and record
 -- tables, profiles, every consented upload table and everything the PLAYER wrote are
 -- never dropped. A file still past the line is recorded as a BREACH and said at the
--- next login.
+-- next login. The per-character file (its ledger, its vendor and mail histories, billed
+-- at their caps in support/savedvars_budget.lua) is its own chunk: the net never walks
+-- it, and `SavedVarsCharacterReading` counts it for the status line.
 --
 -- EXACT, in at most two walks: the file is tallied once (literal -> occurrences), and
 -- an entry saves exactly the literals whose every occurrence lies inside it. The whole

@@ -369,12 +369,14 @@ end
 
 -- ── Panel content ───────────────────────────────────────────────────────────
 
+-- The automatic scan in force (Bridge.lua AutoscanEnabled: the player's choice, else
+-- the install's default), nil for an unreadable preference. Under pcall: this cell is
+-- evaluated inside statusLines(), where a raise would freeze the panel.
 local function scannerEnabled()
-    -- Bridge:ProfileTable answers nil for a corrupt or raising section, and this cell
-    -- is evaluated inside statusLines(), where a raise would freeze the panel.
-    local sc = BBB.ProfileTable and BBB:ProfileTable("scanner")
-    if not sc then return nil end
-    return sc.enabled and true or false
+    if type(BBB.AutoscanEnabled) ~= "function" then return nil end
+    local ok, enabled = pcall(BBB.AutoscanEnabled, BBB)
+    if not ok or enabled == nil then return nil end
+    return enabled == true
 end
 
 -- The characters-tracked cell, through Core's promoted CharacterSummaryText (shared
@@ -729,8 +731,8 @@ local function autoscanLine()
     return line
 end
 
--- The check box's words. The preference ships `true` and nothing clears it, so while
--- the sweep is not allowed the words say so, in /bbb autoscan's own token.
+-- The check box's words. A ticked box would promise a scan the shut lane never runs,
+-- so while the sweep is not allowed the words say so, in /bbb autoscan's own token.
 local function autoscanWords()
     local words = label("AH_TAB_AUTOSCAN_BOX", "Scan automatically when the auction house"
         .. " opens")
@@ -832,7 +834,8 @@ end
 -- order the player can act on: (1) the lane is shut, in Core's shared sentence; (2) an
 -- automatic start is pending, read off the SCANNER's record (`waiting == "starting"`)
 -- rather than the preference, which stays on after the retry budget is spent; (3)
--- otherwise the press beside the band starts one. No `waiting` falls to rung 3.
+-- otherwise the press beside the band starts one, said with the automatic scan's being
+-- off where it is. No `waiting` falls to rung 3.
 --
 -- VERDICT_COVERS_SCAN: the verdict rungs whose sentence already states why the scan
 -- lane is shut, so the band does not say one cause twice. `sharing_off` and
@@ -872,25 +875,19 @@ local function idleLine(p)
         return label("AH_TAB_IDLE_AUTO",
             "No scan yet this visit. The automatic scan starts on its own.")
     end
+    -- No automatic scan comes (the install's default or the player's off), so the
+    -- sentence says the press is the way this house is read.
+    if scannerEnabled() == false then
+        return label("AH_TAB_IDLE_MANUAL",
+            "The automatic scan is off. Press Scan now to read this auction house.")
+    end
     return label("AH_TAB_IDLE_PRESS", "Press Scan now to read this auction house.")
-end
-
--- What a consented TBC, MoP or SoD sweep can earn, in ScanStore.lua ScanWindowNote's
--- words, appended to `text`: any note on the save hint, the short-scan one alone on the
--- reward (`kind`).
-local function withWindowNote(text, kind)
-    local fn = BBB.ScanWindowNote
-    if type(fn) ~= "function" then return text end
-    local ok, note, noteKind = pcall(fn, BBB)
-    if not ok or type(note) ~= "string" then return text end
-    if kind ~= nil and noteKind ~= kind then return text end
-    return text .. " " .. note
 end
 
 -- The dim second line under the band; its two states never both hold.
 --   settled → the next action (Sync now), asked only when the record says the export
 --     was stored (outcomeCaptured). Panel-owned, not part of ScanOutcomeText.
---   idle → what a scan earns: a bounded tooltip window on the realm it read. Static,
+--   idle → what a scan does: its own prices on the realm it read, at once. Static,
 --     gated on the kill switch alone: no window read, no price accessor, no realm or
 --     deadline named, so the panel's price sever holds.
 local function hintLine(state)
@@ -900,15 +897,15 @@ local function hintLine(state)
         if keptLocally() then
             return label("AH_TAB_SAVE_HINT", "Press Save now to write it to disk.")
         end
-        return withWindowNote(label("AH_TAB_SYNC_HINT", "Press Sync now to write it to disk."))
+        return label("AH_TAB_SYNC_HINT", "Press Sync now to write it to disk.")
     end
     -- Anything else — a sweep in flight above all — has no next action to name.
     if state ~= "idle" then return nil end
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
-    -- Not beside a refusal (a shut lane cannot earn the window) nor at a neutral house.
+    -- Not beside a refusal (a shut lane runs no scan) nor at a neutral house.
     if scanLaneShut() or neutralHouse() then return nil end
-    return withWindowNote(label("AH_TAB_SCAN_REWARD",
-        "A completed scan opens item-tooltip prices on this realm for a few hours."), "short")
+    return label("AH_TAB_SCAN_REWARD",
+        "A finished scan prices your item tooltips and bags on this realm at once.")
 end
 
 -- The PANEL's regions, not the progress section's: the section is down whenever there

@@ -899,6 +899,16 @@ function BBB:HelperNeutralHouseScans()
     return p ~= nil and p.neutralHouseScans == true
 end
 
+--- Whether the desktop app delivers prices to the installs it writes with no scan
+--- (`APP_INFO.deliveryWithoutScan`). Only an explicit `true` counts: an older desktop app
+--- writes none, and a Classic realm's prices there still follow a scan. A capability,
+--- outside the semantic tuple, read at call time so a live slot's APP_INFO switches it
+--- without a /reload.
+function BBB:HelperDeliveryWithoutScan()
+    local p = policy(self)
+    return p ~= nil and p.deliveryWithoutScan == true
+end
+
 --- The newest scan stamp the desktop app has received off the game window for market
 --- `key` (`APP_INFO.screenReceivedThrough[key]`), or nil. An acknowledgement of what
 --- reached the desktop app, never an authorization, and outside the semantic tuple like
@@ -1021,6 +1031,38 @@ function BBB:ProfileTable(name)
     local ok, section = pcall(readProfileSection, db, name)
     if ok and type(section) == "table" then return section end
     return nil
+end
+
+-- Do prices reach this install with no scan? Only on an install the desktop app writes
+-- (IsStandalone false) whose app says it delivers that way (HelperDeliveryWithoutScan), or
+-- on WoW Forever, whose delivery never needed a scan under any desktop app. The one rule
+-- behind the automatic scan's default and every sentence that tells the player the app
+-- delivers their prices; elsewhere the player's own scan prices the realm, and on an older
+-- app's Classic install it still earns the window. Read at call time. An unreadable
+-- install answers false, so nothing promises a delivery it cannot vouch for.
+function BBB:PricesDeliveredWithoutScan()
+    if not self:HelperDeliveryWithoutScan() then
+        local okVersion, version = pcall(self.GetGameVersion, self)
+        if not (okVersion and version == "forever") then return false end
+    end
+    local ok, alone = pcall(self.IsStandalone, self)
+    return ok and alone == false
+end
+
+-- Does the auction house get scanned on its own when it opens, and whose choice is that
+-- ("player" or "default")? The one rule every automatic start and every sentence about
+-- it reads. A boolean `scanner.enabled` is the player's `/bbb autoscan on|off`; unset,
+-- an install the app delivers with no scan (PricesDeliveredWithoutScan) waits for the
+-- player's press, and every other install scans, its own sweep pricing the realm. Read
+-- at call time, so the app's write moves the default with it. Nil where the preference
+-- is unreadable; a predicate that raises counts as no delivery, so the scan stays on.
+function BBB:AutoscanEnabled()
+    local sc = self:ProfileTable("scanner")
+    if not sc then return nil end
+    local set = sc.enabled
+    if set == true or set == false then return set, "player" end
+    local ok, delivered = pcall(self.PricesDeliveredWithoutScan, self)
+    return not (ok and delivered == true), "default"
 end
 
 function BBB:MarketCollectionConsented()

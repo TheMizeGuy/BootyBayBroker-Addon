@@ -1292,8 +1292,9 @@ local TAB_TEXT = {
 -- The surface half of MailAdapter.lua's collection lane; the confirm control is bound
 -- through `BBB:MailCollectBindCommit`. Each mail's Gold is the mail's own money, a charge
 -- on delivery shown as one (minus), and the head line totals what the mails hold: the
--- player's own money, never a market figure. No timer advances anything: one press, one
--- mail.
+-- player's own money, never a market figure. No timer advances anything: Collect next
+-- takes one mail, and Collect all (`BBB:MailCollectRunBindCommit`) takes each next one
+-- on the last one's settle, which the adapter hears.
 
 local COLLECT_COLUMNS = {
     -- `WHAT` carries the subject: the shared catalog has no SUBJECT id and minting
@@ -1844,6 +1845,9 @@ S.TABBED_SEARCH_WIDTH = 160
 -- The mailbox dock's content height: the merchant dock's own, which holds the lane's
 -- lines, ten mails (eight under a charge and its sentence) and the collect foot.
 S.MAIL_DOCK_HEIGHT = 320
+-- The window inbox pane's heading row where it carries the Mailbox · Opened · Sent chips:
+-- the history pane's own head row (MailHistory.lua).
+S.MAIL_HEAD_HEIGHT = 22
 local META_GAP = 8
 local DETAIL_PAD = 4
 local DETAIL_TITLE = 20
@@ -2720,6 +2724,7 @@ end
 -- `clearCollectCharge`, which every paint runs: a repaint is not a new showing.
 function S.leaveCollect(pane)
     pane.focus = nil
+    pane.runShown = nil
     pane.payKey, pane.payShownAt = nil, nil
     clearCollectCharge(pane)
     S.collectCaption(BBB, pane, nil)
@@ -2779,6 +2784,10 @@ function S.collectMovedText(self, detail)
         return BBB.FormatLabel("LOGISTICS_COLLECT_MOVED_ITEMS",
             "It held %d attachments; it now holds %d.", was, now)
     end
+    if field == "mails" then
+        return BBB.FormatLabel("LOGISTICS_COLLECT_MOVED_COUNT",
+            "Mails to collect: %d when read, %d now.", was, now)
+    end
     if field ~= "codCopper" and field ~= "moneyCopper" then return nil end
     local read = ask(self, "FormatMoneyIcons", was) or tostring(was)
     local asked = ask(self, "FormatMoneyIcons", now) or tostring(now)
@@ -2790,21 +2799,42 @@ function S.collectMovedText(self, detail)
         "The gold on it was %s; it is now %s.", read, asked)
 end
 
--- An inbox pane's collect foot: the one collect press at the right, as wide as its words
--- and never wider than the foot. Answers whether the foot's height moved.
+-- An inbox pane's collect foot: Collect all at the right and the one-mail press beside
+-- it, each as wide as its words and never wider than the foot; where the two do not fit
+-- on one line, the one-mail press goes under Collect all. Answers whether the foot's
+-- height moved.
 function S.layoutCollectFoot(pane)
-    local row, press = pane.row, pane.confirm
+    local row, press, all = pane.row, pane.confirm, pane.all
     if row == nil or press == nil then return false end
     local width = tonumber((call(row, "GetWidth"))) or 0
     if width <= 0 then width = UI.DOCK_COMPACT_CONTENT_WIDTH or 356 end
-    local own = tonumber((call(press, "GetWidth"))) or 0
-    if own > width then call(press, "SetWidth", width) end
-    call(press, "ClearAllPoints")
-    call(press, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, 0)
+    local function fitted(button)
+        local own = tonumber((call(button, "GetWidth"))) or 0
+        if own > width then
+            call(button, "SetWidth", width)
+            own = width
+        end
+        call(button, "ClearAllPoints")
+        return own
+    end
+    local own = fitted(press)
+    local height = COLLECT_ROW
+    if all ~= nil then
+        local lead = fitted(all)
+        call(all, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, 0)
+        if lead + COLLECT_PAD + own <= width then
+            call(press, "SetPoint", "TOPRIGHT", all, "TOPLEFT", -COLLECT_PAD, 0)
+        else
+            call(press, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, -COLLECT_ROW)
+            height = 2 * COLLECT_ROW
+        end
+    else
+        call(press, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, 0)
+    end
     local spec = pane.footSpec
-    if spec == nil or spec.height == COLLECT_ROW then return false end
-    spec.height = COLLECT_ROW
-    call(row, "SetHeight", COLLECT_ROW)
+    if spec == nil or spec.height == height then return false end
+    spec.height = height
+    call(row, "SetHeight", height)
     return true
 end
 
@@ -2841,6 +2871,15 @@ local function buildCollect(self, parent, opts)
     if not docked then
         pane.heading = UI.Label(host, { font = "head", color = "text.hi" })
         if pane.heading then pane.heading:SetResolver(COLLECT_TEXT.heading) end
+        -- The window's Mailbox · Opened · Sent chips (MailHistory.lua's lists), at the
+        -- heading's end where the history pane carries its own.
+        if pane.heading and type(BBB.MailHistoryChips) == "function" then
+            pane.kinds = BBB.MailHistoryChips(host, {
+                selected = "mailbox", height = S.MAIL_HEAD_HEIGHT,
+                point = { "RIGHT", pane.heading, "RIGHT", 0, 0 },
+                onSelect = function(id) self:SelectMailList(id) end,
+            })
+        end
     end
 
     -- The head line ("100 mails · 2,345g waiting") and, over the client's cap, how many
@@ -2940,20 +2979,37 @@ local function buildCollect(self, parent, opts)
     local row = UI.Frame(host, { height = footHeight })
     pane.row = row
 
-    -- The one press, with no OnClick of its own: `BBB:MailCollectBindCommit` sets it,
+    -- The one-mail press, with no OnClick of its own: `BBB:MailCollectBindCommit` sets it,
     -- re-bound on every repaint against the record `MailCollectPrepare` froze, so a press
     -- acts only on the facts on screen. It takes the next free mail, or the selected one;
     -- a selected mail with a charge makes it the payment. Nothing is queued first, and
     -- each press takes one mail: no timer or event takes the next.
     pane.confirm = UI.Button(row or pane, {
-        kind = "primary", width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
+        kind = "secondary", width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
         height = COLLECT_ROW - 2,
         key = "LOGISTICS_COLLECT_NEXT", fallback = "Collect next",
         point = { "RIGHT", row or pane, "RIGHT", 0, 0 },
     })
+    -- Collect all, the leading press: `BBB:MailCollectRunBindCommit` sets its click over
+    -- the mails the paint counted, and while its run goes it is the run's Stop.
+    pane.all = UI.Button(row or pane, {
+        kind = "primary", width = UI.ACTION_BAR_PRIMARY_WIDTH or 150,
+        height = COLLECT_ROW - 2,
+        key = "LOGISTICS_COLLECT_ALL", fallback = "Collect all",
+        point = { "RIGHT", row or pane, "RIGHT", 0, 0 },
+    })
+    if pane.all ~= nil and type(UI.AttachTooltip) == "function" then
+        UI.AttachTooltip(pane.all, {
+            captionFn = function() return pane.all:GetText() end,
+            bodyFn = function() return S.collectAllTip(pane) end,
+            reasonFn = function() return pane.all:Reason() end,
+        })
+    end
 
     if pane.stack then
-        if pane.heading then pane.stack:Add(pane.heading, { height = 18 }) end
+        if pane.heading then
+            pane.stack:Add(pane.heading, { height = pane.kinds and S.MAIL_HEAD_HEIGHT or 18 })
+        end
         pane.stack:Add(pane.headLine, { measure = true })
         pane.stack:Add(pane.overCap, { measure = true })
         pane.stack:Add(pane.cost, { measure = true })
@@ -2987,7 +3043,7 @@ local function buildCollect(self, parent, opts)
             frame.banner, frame.result, frame.chargeRow, frame.row }) do
             if part ~= nil and call(part, "IsShown") ~= false then
                 local height = 0
-                if part == frame.heading then height = 18
+                if part == frame.heading then height = frame.kinds and S.MAIL_HEAD_HEIGHT or 18
                 elseif part == frame.result then height = 16
                 elseif part == frame.chargeRow then
                     height = frame.chargeSpec and frame.chargeSpec.height or 18
@@ -3198,6 +3254,136 @@ function S.collectOffReason(button, offReason)
     return button:SetReason(offReason)
 end
 
+-- The Collect all press's hover: what it does and what it leaves, or, while its run
+-- goes, what its Stop does.
+function S.collectAllTip(pane)
+    if pane.allRunning then
+        return label("LOGISTICS_COLLECT_STOP_TIP",
+            "The mail already asked for still arrives; nothing after it is taken.")
+    end
+    local lines = { label("LOGISTICS_COLLECT_ALL_TIP", "Takes every mail with no charge, one after"
+        .. " another, each once the mailbox has handed over the one before. It stops on any"
+        .. " change and says why.") }
+    local plan = pane.allPlan
+    if plan ~= nil and plan.cod > 0 then
+        lines[#lines + 1] = BBB.FormatLabel("LOGISTICS_COLLECT_ALL_SKIPS_COD",
+            "Leaves %d with a charge on delivery; select one to pay for it.", plan.cod)
+    end
+    if plan ~= nil and plan.room > 0 then
+        lines[#lines + 1] = BBB.FormatLabel("LOGISTICS_COLLECT_ALL_SKIPS_ROOM",
+            "Leaves %d with items until your bags have room.", plan.room)
+    end
+    return table.concat(lines, "\n")
+end
+
+-- Paint the Collect all press: the run's Stop while one goes, else the count it takes,
+-- bound to exactly the mails counted, or greyed with why. `offReason` greys it under a
+-- switch.
+function S.paintCollectAll(self, pane, reading, offReason)
+    local press = pane.all
+    if press == nil then return end
+    local rows, state = reading.rows, reading.state
+    local run = ask(self, "MailCollectRunState")
+    local live = type(run) == "table" and (run.status == "running" or run.status == "stopping")
+    pane.allRunning = live
+    if live then
+        pane.allPlan, pane.roomHeld = nil, nil
+        press:SetWords(function() return label("LOGISTICS_COLLECT_RUN_STOP", "Stop") end)
+        call(press, "SetScript", "OnClick", function()
+            ask(self, "MailCollectRunStop")
+            pane.repaint()
+        end)
+        if run.status == "stopping" then
+            press:SetReason("LOGISTICS_COLLECT_STOP_TIP",
+                "The mail already asked for still arrives; nothing after it is taken.")
+        else
+            press:SetReason(nil)
+        end
+        call(press, "SetWidth", math.max(UI.ACTION_BAR_PRIMARY_WIDTH or 150, press:FitWidth()))
+        return
+    end
+    call(press, "SetScript", "OnClick", nil)
+    -- What the press takes, by the adapter's own rule, over the rows this paint read.
+    local full = type(state) == "table" and state.bagsFull == true
+    local plan = reading.capable and ask(self, "MailCollectRunPlan", rows, full) or nil
+    if type(plan) ~= "table" then plan = { ids = {}, cod = 0, room = 0 } end
+    pane.allPlan = plan
+    -- Bags that gain room free the mails held back for it: the dock looks again then.
+    pane.roomHeld = plan.room > 0
+    local count = #plan.ids
+    if count > 0 then
+        press:SetWords(function()
+            return BBB.FormatLabel("LOGISTICS_COLLECT_ALL_OF", "Collect all · %d", count)
+        end)
+    else
+        press:SetKey("LOGISTICS_COLLECT_ALL", "Collect all")
+    end
+    call(press, "SetWidth", math.max(UI.ACTION_BAR_PRIMARY_WIDTH or 150, press:FitWidth()))
+    if offReason ~= nil then return S.collectOffReason(press, offReason) end
+    if type(state) == "table" and (state.inFlight == true or state.commandPending == true) then
+        return press:SetReason("LOGISTICS_COLLECT_TAKING_WHY",
+            "The mailbox is still answering the last press; press again once it has.")
+    end
+    if count == 0 then
+        if plan.room == 0 and plan.cod > 0 then
+            return press:SetReason("LOGISTICS_COLLECT_ONLY_COD",
+                "Only mail with a charge is left. Select one to pay for it and collect it.")
+        elseif plan.room == 0 and #rows > 0 then
+            return press:SetReason("LOGISTICS_COLLECT_NOTHING_LEFT",
+                "Nothing is left to collect: the mail here carries no gold or items.")
+        end
+        return press:SetReason("LOGISTICS_COLLECT_HELD_WHY",
+            "Nothing can be collected right now; the line above says why.")
+    end
+    local bound = ask(self, "MailCollectRunBindCommit", press, {
+        ids = plan.ids,
+        -- A run can move on an event this file does not hear (its take's gold landing).
+        onStep = function() S.collectRunMoved() end,
+        onEnd = function() S.collectRunMoved() end,
+        onResult = function(answer)
+            if type(answer) == "table" and type(answer.run) == "table" then
+                pane.runShown, pane.awaitingTake = true, nil
+            else
+                pane.runShown = nil
+                renderCollectResult(self, pane, answer)
+            end
+            pane.repaint()
+        end,
+    }) == true
+    if bound then return press:SetReason(nil) end
+    return press:SetReason("LOGISTICS_COLLECT_HELD_WHY",
+        "Nothing can be collected right now; the line above says why.")
+end
+
+-- The result line over a Collect all run the pane's own press began: its progress while
+-- it goes and once done, and where and why it stopped. Answers whether it painted.
+function S.paintRunLine(self, pane, state)
+    local run = ask(self, "MailCollectRunState")
+    if type(run) ~= "table" then return false end
+    local taken, planned = run.taken or 0, run.planned or 0
+    if run.status == "running" or run.status == "stopping" then
+        if type(state) == "table" and state.held == true then
+            setCollectResult(pane, "info", ask(self, "MailCollectConfirmText"))
+        else
+            setCollectResult(pane, "info", BBB.FormatLabel("LOGISTICS_COLLECT_PROGRESS",
+                "Collected %d of %d", taken, planned))
+        end
+    elseif run.status == "done" then
+        setCollectResult(pane, "ok", BBB.FormatLabel("LOGISTICS_COLLECT_PROGRESS",
+            "Collected %d of %d", taken, planned))
+    else
+        local said = BBB.FormatLabel("LOGISTICS_COLLECT_RUN_STOPPED", "Stopped at %d of %d: %s",
+            taken, planned, run.sentence or "")
+        local moved = run.reason == "revalidation_diff" and type(run.diff) == "table"
+            and S.collectMovedText(self, run.diff) or nil
+        if moved ~= nil then said = said .. "\n" .. moved end
+        -- A stop nothing failed in: the player's own, or the mailbox going quiet.
+        local calm = run.reason == "player_stopped" or run.reason == "stalled"
+        setCollectResult(pane, calm and "warn" or "danger", said)
+    end
+    return true
+end
+
 -- Paint ONE inbox pane from `reading`. The pane's own focus, result line and charge
 -- are its own; the lane is one, so two panes on screen show one inbox.
 function S.paintCollect(self, pane, reading)
@@ -3341,6 +3527,7 @@ function S.paintCollect(self, pane, reading)
                         and (now - shown) < (UI.CONFIRM_SETTLE_SECONDS or 0.4)
                 end,
                 onResult = function(answer)
+                    pane.runShown = nil
                     renderCollectResult(self, pane, answer)
                     pane.repaint()
                 end,
@@ -3394,10 +3581,15 @@ function S.paintCollect(self, pane, reading)
         end
     end
 
+    S.paintCollectAll(self, pane, reading, offReason)
+
     -- A take the last press put with the mailbox, settled now: the lane's own
     -- outcome sentence replaces "collecting" on the pane's result line. One the game's
-    -- take-money dialog holds is waiting on the player, and the line points there.
-    if pane.awaitingTake and type(state) == "table" and state.held == true then
+    -- take-money dialog holds is waiting on the player, and the line points there. A
+    -- Collect all run this pane began says its own progress instead.
+    if pane.runShown and S.paintRunLine(self, pane, state) then
+        pane.awaitingTake = nil
+    elseif pane.awaitingTake and type(state) == "table" and state.held == true then
         setCollectResult(pane, "info", ask(self, "MailCollectConfirmText"))
     elseif pane.awaitingTake and type(state) == "table" and state.inFlight ~= true
         and state.commandPending ~= true then
@@ -5074,15 +5266,17 @@ end
 local function mailSplit(view, height)
     local spec = view.planSpec
     if spec == nil or type(height) ~= "number" or height <= 0 then return end
-    local pane = view.collect
+    -- The Opened or Sent list stands where the inbox pane does, and splits as a listing one.
+    local listing = S.mailListing(view)
+    local pane = listing or view.collect
     local paneFixed = pane ~= nil and type(pane.FixedHeight) == "function"
         and pane:FixedHeight() or 0
     local around = S.stackedAround(view)
-    local room = pane ~= nil and pane.inboxState == "empty"
+    local room = listing == nil and pane ~= nil and pane.inboxState == "empty"
     -- The plan list and the pane, the gap before each, and the room's own while it stands.
     local rest = height - around - (room and 3 or 2) * SECTION_GAP
     local lists = rest - paneFixed
-    local inboxEmpty = pane ~= nil and pane.inboxState ~= nil
+    local inboxEmpty = listing == nil and pane ~= nil and pane.inboxState ~= nil
     local inboxMin = inboxEmpty and S.INBOX_STATE_MIN or INBOX_LIST_MIN
     local cap = inboxEmpty and (lists - inboxMin) or math.floor(lists * 0.45)
     local plan = math.min(S.listNeed(view, 1), cap)
@@ -5091,12 +5285,41 @@ local function mailSplit(view, height)
     spec.height = plan
     -- One fill child at a time: the pane, or the room between an empty mailbox and the bar.
     local inbox = view.inboxSpec
-    if inbox ~= nil then
+    if inbox ~= nil and listing == nil then
         inbox.min = paneFixed + INBOX_LIST_MIN
         inbox.fill = (not room) or nil
         inbox.height = room and (paneFixed + inboxMin) or nil
     end
+    if view.historySpec ~= nil then
+        view.historySpec.min = paneFixed + INBOX_LIST_MIN
+        view.historySpec.fill = listing ~= nil or nil
+    end
     S.standRoom(view, room)
+end
+
+-- The Opened or Sent list where it stands in the inbox pane's place, else nil.
+function S.mailListing(view)
+    local kind = view.mailList
+    if (kind == "opened" or kind == "sent") and view.mailHistory ~= nil then
+        return view.mailHistory
+    end
+    return nil
+end
+
+-- Show the list `view.mailList` names in the inbox pane's place, the chips on both panes
+-- saying which.
+function S.showMailList(view)
+    local listing = S.mailListing(view)
+    call(view.collect, listing and "Hide" or "Show")
+    if view.mailHistory ~= nil then
+        call(view.mailHistory, listing and "Show" or "Hide")
+        if listing then
+            listing:SetKind(view.mailList)
+            listing:Refresh()
+        end
+    end
+    local kinds = view.collect and view.collect.kinds or nil
+    if kinds ~= nil then kinds:Select(listing and view.mailList or "mailbox", true) end
 end
 
 -- The room an empty mailbox leaves over the bar: the stack's fill child while it stands,
@@ -5455,6 +5678,25 @@ function BBB:SelectLogisticsTab(sectionId, tab, opts)
     if view.container ~= nil then
         applyTab(view)
         self:RefreshLogisticsSection(sectionId)
+    end
+    return true
+end
+
+--- Show the Mail section's inbox ("mailbox") or one of the character's own lists of mail
+--- ("opened", "sent") in its place. Answers false for any other word, or for a list a
+--- build without MailHistory.lua cannot show.
+function BBB:SelectMailList(kind)
+    if kind ~= "mailbox" and kind ~= "opened" and kind ~= "sent" then return false end
+    local view = views.mail
+    if view == nil then return false end
+    if kind ~= "mailbox" and view.container ~= nil and view.mailHistory == nil then
+        return false
+    end
+    view.mailList = kind
+    if view.container ~= nil then
+        S.showMailList(view)
+        reflow(view)
+        if kind == "mailbox" then self:RefreshMailCollect() end
     end
     return true
 end
@@ -5861,6 +6103,15 @@ scheduleObserve = function()
     return true
 end
 
+-- A Collect all run took or settled a mail: the inbox panes look again one frame later,
+-- as on the mailbox's own events.
+function S.collectRunMoved()
+    local view = views.mail
+    if view ~= nil then view.looks = true end
+    if S.mailDock ~= nil then S.mailDock.looks = true end
+    return scheduleObserve()
+end
+
 local observeListener = nil
 
 -- A destroy press stopped in review under the combine step: the player's bag update
@@ -5922,6 +6173,10 @@ local function ensureObserveListener()
         -- every mail collected, and the inbox update that follows is the one that
         -- changes what the dock lists.
         if only == "mail" and S.mailDock ~= nil then S.mailDock.looks = true end
+        -- Except while mail waits for room in the bags: room is what frees it.
+        if event == "BAG_UPDATE_DELAYED" and S.mailDock ~= nil and S.mailDock.roomHeld then
+            S.mailDock.looks = true
+        end
         -- A client event is a reason to LOOK, one frame later, when every adapter's
         -- own listener has set its flags; never a reason to act.
         scheduleObserve()
@@ -6226,6 +6481,18 @@ local function buildSection(self, sectionId, container, win)
         stack:Add(container.detail, { measure = true })
         view.inboxSpec = { fill = true, min = INBOX_LIST_MIN }
         stack:Add(container.collect, view.inboxSpec)
+        -- The Opened and Sent lists (MailHistory.lua), in the inbox pane's place while a
+        -- chip picks one. Added with no fill: the stack takes one fill child, and the split
+        -- hands it over (`mailSplit`).
+        container.mailHistory = ask(self, "MailHistoryBuildPane", stack, {
+            onSelect = function(id) self:SelectMailList(id) end,
+        })
+        view.mailHistory = container.mailHistory
+        if view.mailHistory ~= nil then
+            view.historySpec = { min = INBOX_LIST_MIN }
+            stack:Add(container.mailHistory, view.historySpec)
+            S.showMailList(view)
+        end
         stack:Add(container.room, view.roomSpec)
         local baseReflow = stack.Reflow
         -- The 45/55 split is recomputed on every reflow, whatever asked for it — a

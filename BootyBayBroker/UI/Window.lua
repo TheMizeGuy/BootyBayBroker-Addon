@@ -299,11 +299,11 @@ local TEXT = {
         return label("UI_SETTINGS_SCREEN",
             "Turn the strip that saves each scan without a reload on or off")
     end,
-    -- When the whole-house scan starts, never whether a scan is shared: the command
-    -- switches this install's automatic scan, and nothing here stops what is uploaded.
+    -- When the whole-house scan starts, never whether a scan is shared: `on` and `off`
+    -- set this install's automatic scan, and nothing here stops what is uploaded.
     autoscan = function()
         return label("UI_SETTINGS_AUTOSCAN",
-            "Start the auction house scan when the house opens, or only when you ask for it")
+            "Set on to scan the auction house when it opens, or off to scan only when you ask")
     end,
     keybindingLabel = function()
         return label("UI_SETTINGS_KEYBINDING_LABEL", "Key bindings")
@@ -381,6 +381,8 @@ local HELP_COMMANDS = {
     bags = function() return "/bbb bags" end,
     peers = function() return "/bbb peers" end,
     screen = function() return "/bbb screen" end,
+    -- The bare command only reports; the row's text names the two forms that set it. The
+    -- label stays short because every locale's meaning column starts after the widest label.
     autoscan = function() return "/bbb autoscan" end,
     gate = {},
     -- Whether BBB answers `method` with exactly true; a missing or raising one is no.

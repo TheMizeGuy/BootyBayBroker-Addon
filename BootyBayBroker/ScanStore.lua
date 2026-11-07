@@ -60,9 +60,9 @@ BBB.SCAN_KEEP_BETTER_SECONDS = BBB.SCAN_KEEP_BETTER_SECONDS or 6 * 60 * 60
 -- it fires every sweep, so the full window would pin the export for hours.
 BBB.SCAN_TAKEN_FRAME_KEEP_BETTER_SECONDS = BBB.SCAN_TAKEN_FRAME_KEEP_BETTER_SECONDS
     or 30 * 60
--- The ingest service's partial-grant floor, mirrored: a fragment of at least this many
--- listings earns the Classic price window, so the keep-better guard does not hold it back
--- where a window can be earned (see StoreExport). Zero or less: none earns one.
+-- The ingest service's partial-grant floor, mirrored: the keep-better guard does not hold
+-- back a fragment of at least this many listings on a consented Classic install, so the
+-- server receives it (see StoreExport). Zero or less: every fragment is held to the guard.
 BBB.SCAN_PARTIAL_GRANT_MIN_ROWS = BBB.SCAN_PARTIAL_GRANT_MIN_ROWS or 500
 -- How much of SCAN_PRICE_WINDOW_SECONDS a whole-market export must have left before a
 -- window-earning fragment may replace it (see StoreExport). Overridable for tests.
@@ -840,45 +840,6 @@ function BBB:GetLastScanRows()
     end
     -- A missing or scalar row array answers nil, an empty one 0.
     return exportRowCount(e)
-end
-
--- The sentence a consented TBC, MoP or SoD sweep owes about the price window it can earn,
--- and its kind, or nil: "short" when a legacy-house crawl that did not read the whole
--- house holds fewer listings than the server's grant floor (SCAN_PARTIAL_GRANT_MIN_ROWS),
--- "soon" otherwise (the server refuses a window to a sweep uploaded long after it ended).
--- Never a number, a site or a source, never on Forever, standalone, Era or with prices
--- off; nil under the floor for a whole house (labelled complete, or a walk whose raw
--- listings reached the house's total, StoreExport's own rule), whose window is the
--- website's call, and on the replicate lane, whose one request a longer visit cannot
--- extend. `outcome` is the sweep just stored ({ rows, complete, seen, total }); without
--- one, the stored sweep of this realm.
-function BBB:ScanWindowNote(outcome)
-    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
-    if BBB:GetGameVersion() == "forever" or not BBB:ScanCollectionAllowed() then return nil end
-    local rows, complete, seen, total
-    if type(outcome) == "table" then
-        rows, complete = tonumber(outcome.rows), outcome.complete == true
-        seen, total = tonumber(outcome.seen), tonumber(outcome.total)
-    else
-        local e = lastScanEnvelope(self)
-        if type(e) ~= "table" then return nil end
-        rows, complete = BBB:GetLastScanRows(), e.complete == true
-        seen, total = tonumber(e.seen), tonumber(e.listingsTotal)
-    end
-    if total ~= nil and total > 0 and seen ~= nil and seen >= total then complete = true end
-    local grantFloor = BBB.StoredBound(BBB.SCAN_PARTIAL_GRANT_MIN_ROWS, 500)
-    if rows and grantFloor > 0 and rows < grantFloor then
-        if complete then return nil end
-        local replicate = BBB.ReplicateLaneSupported
-        if type(replicate) == "function" then
-            local ok, lane = pcall(replicate, BBB)
-            if not ok or lane ~= false then return nil end
-        end
-        return BBB.LocaleLabel("SCANMSG_SCAN_SHORT", "A short scan may not bring in market"
-            .. " prices; stay at the auctioneer longer."), "short"
-    end
-    return BBB.LocaleLabel("SCANMSG_SYNC_SOON",
-        "Do it soon, or the scan may not bring in this realm's market prices."), "soon"
 end
 
 -- Write a protocol-shaped export keyed by data key; a re-scan replaces the prior export

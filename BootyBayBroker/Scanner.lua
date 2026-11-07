@@ -1913,8 +1913,7 @@ function BBB:OnAuctionHouseShow()
     if not legacyAuctionClient() then return end
     -- The scan-permission seam (ScanSweepAllowed): consent, or a standalone install.
     if not BBB:ScanSweepAllowed() then return end
-    local sc = BBB:ProfileTable("scanner")
-    if not sc or not sc.enabled then return end
+    if not BBB:AutoscanEnabled() then return end
     -- A neutral house: no automatic crawl, so no checkpoint restored into it or parked.
     if visitState.houseKind == "neutral" then return end
     -- The visit record opens past every lane gate and before the scan, so visits that
@@ -3410,8 +3409,7 @@ pagedTick = function(generation, edgeToken)
     -- the player's pause. After the generation guard; an unreadable preference is not
     -- "enabled".
     if visitState.scanPaused or not scanIsManual then
-        local sc = BBB:ProfileTable("scanner")
-        if visitState.scanPaused or not (sc and sc.enabled) then
+        if visitState.scanPaused or not BBB:AutoscanEnabled() then
             -- Resumable: the player paused the automatic crawl; a later visit carries on.
             finishPagedSweep(visitState.scanPaused and "player-paused" or "autoscan-off")
             return
@@ -3715,8 +3713,7 @@ autoStartRetry = function(generation, attempt)
     if not BBB:ScanSweepAllowed() then return end
     -- Read without raising: a raise inside scheduleGuarded would abandon a scan that never
     -- began.
-    local sc = BBB:ProfileTable("scanner")
-    if not sc or not sc.enabled then return end
+    if not BBB:AutoscanEnabled() then return end
     local budget = BBB.StoredBound(BBB.SCAN_MAX_START_RETRIES, 40)
     -- A foreign query armed a user yield: defer the retry past it, spending an attempt,
     -- so browsing postpones it at most SCAN_MAX_START_RETRIES times.

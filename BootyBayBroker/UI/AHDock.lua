@@ -345,17 +345,6 @@ local function waitMinutes(wait)
     return math.max(1, math.ceil(wait / 60))
 end
 
--- What a consented MoP sweep can earn, in ScanStore.lua ScanWindowNote's words, or nil.
--- On this replicate lane that is only ever the sync-soon sentence: a longer visit cannot
--- extend its one request.
-local function windowNote()
-    local fn = BBB.ScanWindowNote
-    if type(fn) ~= "function" then return nil end
-    local ok, note = pcall(fn, BBB)
-    if not ok or type(note) ~= "string" then return nil end
-    return note
-end
-
 -- The section's own words, as resolvers (the shape test_locales reads). UI.Button
 -- captions through a (key, fallback) PAIR, so the two spellings below are duplicated
 -- and pinned against each other by the section's suite, as TEXT and CAPTION are.
@@ -375,11 +364,8 @@ local SCAN_TEXT = {
     -- the press that does it: saved data is written at a reload or logout. It names
     -- neither a sync nor where a scan goes, so it fits every install.
     hint = function()
-        local text = label("UI_DOCK_SCAN_SAVE_HINT",
+        return label("UI_DOCK_SCAN_SAVE_HINT",
             "This scan is saved when you reload or log out.")
-        local note = windowNote()
-        if note then return text .. " " .. note end
-        return text
     end,
     -- The press beside that sentence, and its hover: `BBB:RequestSync`, the legacy
     -- panel's own Sync now, which reloads the interface from the player's own click.
@@ -393,7 +379,7 @@ local SCAN_TEXT = {
     -- at once. No window, no figure and no site: a promise about the next scan.
     rewardForever = function()
         return label("UI_DOCK_SCAN_REWARD_FOREVER",
-            "A finished scan prices your item tooltips and bags on this realm.")
+            "A finished scan prices your item tooltips and bags on this realm at once.")
     end,
     -- THE LANE'S OWN SENTENCE for the allowance window, with the minutes filled in: it
     -- is what `/bbb scan` prints in the same state, and one state gets one wording.
@@ -404,12 +390,11 @@ local SCAN_TEXT = {
             .. " 15 min. The next is available in %d min.",
             waitMinutes(wait))
     end,
-    -- The FINITE window a scan earns off Forever, in the legacy panel's own words
-    -- (`AuctionTab.lua`'s idle hint), because it is the same promise on the same
-    -- lanes: the Classic grant and the scan-fresh window both close after hours.
+    -- The same promise off Forever, in the legacy panel's own words (`AuctionTab.lua`'s
+    -- idle hint), because it is the same scan-fresh source on the same lanes.
     reward = function()
         return label("AH_TAB_SCAN_REWARD",
-            "A completed scan opens item-tooltip prices on this realm for a few hours.")
+            "A finished scan prices your item tooltips and bags on this realm at once.")
     end,
     -- The greyed button's reason inside the allowance window: the RULE, without the
     -- minutes, because a hover reason is resolved when the player hovers and the line
@@ -746,6 +731,12 @@ local function scanVerdict()
     -- will not ask, so the prompt to press would contradict the greyed button. The
     -- countdown row under the title carries the minutes.
     if replicateWait() ~= nil then return nil, "warn", SCAN_STATE.waiting end
+    -- No automatic request comes (Bridge.lua AutoscanEnabled: the install's default or
+    -- the player's off), so the prompt says the press is how this house is read.
+    if ask("AutoscanEnabled") == false then
+        return label("UI_DOCK_SCAN_IDLE_MANUAL", "The automatic scan is off. Press Scan now"
+            .. " to read every listing in this auction house."), "info", SCAN_STATE.ready
+    end
     return label("UI_DOCK_SCAN_IDLE", "Press Scan now to read every listing in this"
         .. " auction house."), "info", SCAN_STATE.ready
 end
@@ -965,10 +956,9 @@ local function paintScan(view)
             call(view.bar, "Hide")
         end
     end
-    -- What a scan earns: never with the kill switch off, never where no scan can run,
+    -- What a scan does: never with the kill switch off, never where no scan can run,
     -- and IDLE ONLY (it promises the next press): under the "Ready to scan" title alone,
-    -- never beside a wait, a stop or a result. Off Forever the window it opens is FINITE
-    -- and the sentence says so; on Forever it names no window.
+    -- never beside a wait, a stop or a result. It names no window on any edition.
     local earns = BBB.IN_GAME_PRICE_DELIVERY_ENABLED and shutKey == nil and not neutral
         and not keyed and not live and title == SCAN_STATE.ready
     showCell(view.reward, foreverClient() and SCAN_TEXT.rewardForever or SCAN_TEXT.reward,
@@ -1220,9 +1210,9 @@ local SCAN_SURFACE = {
         })
         if view.last then pcall(view.last.SetResolver, view.last, scanLastText) end
 
-        -- What a scan earns. Built hidden and empty; `paintScan` shows it wherever a
-        -- scan can run. FOUR LINES for it and the save row: a window note appended to a
-        -- translated sentence folds to four in the widest face.
+        -- What a scan does. Built hidden and empty; `paintScan` shows it wherever a
+        -- scan can run. FOUR LINES for it and the save row, room for a translated
+        -- sentence in the widest face.
         view.reward = UI.Label(container, {
             font = "small", color = "text.mid", width = width, wrap = true,
             maxLines = 4, point = anchorTop,

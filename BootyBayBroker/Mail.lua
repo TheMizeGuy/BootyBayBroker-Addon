@@ -11,9 +11,12 @@
 --   * IDENTITY IS FROZEN HERE AND HASHED NOWHERE: the pre-image is joined, stored, and
 --     hashed by the helper; a stored bucket is never recomputed, and a row is emitted
 --     only when GetServerTime itself answered.
---   * PRIVACY: sender and subject live only inside the pre-image, and only for
---     buyer/seller invoices, whose sender is the auction house; the counterparty name,
---     the body and the delay cells are stored nowhere (test_mail_invoices asserts it).
+--   * PRIVACY: on any uploaded row, sender and subject live only inside the pre-image,
+--     and only for buyer/seller invoices, whose sender is the auction house. The walk
+--     hands each letter's sender and subject to MailHistory.lua, whose record of a
+--     letter the player opened stays in the character's own file and is never uploaded.
+--     The invoice's counterparty name, the body and the delay cells are stored nowhere
+--     (test_mail_invoices asserts it).
 --   * A PRIVATE FRAME, never AceEvent, which binds one callback per (addon, event).
 -- The machinery mirrors Inventory.lua's bank: a `mailOpen` belief, a leading-edge
 -- throttle, a close-time flush, and trust gates so a read of nothing erases nothing.
@@ -253,10 +256,12 @@ local function addMailItem(pass, id, n)
     pass.order[#pass.order + 1] = id
 end
 
--- Walk one mail's slots; only for an answering, non-COD mail.
-local function observeAttachments(pass, index, rawItemCount)
+-- Walk one mail's slots into `letter.items` (MailHistory.lua's reading of that letter),
+-- and, for an answering non-COD mail (`counted`), into the character's mail reading.
+local function observeAttachments(pass, index, rawItemCount, letter, counted)
     if not pass.readable then
-        pass.partial = true
+        if counted then pass.partial = true end
+        letter.partial = true
         return
     end
     local want = readCount(rawItemCount)
@@ -268,19 +273,25 @@ local function observeAttachments(pass, index, rawItemCount)
         if kind == "raised" then
             pass.readable = false
             pass.partial = true
+            letter.partial = true
             return
         end
         if kind ~= "empty" then
             seen = seen + 1
             if kind == "item" then
-                addMailItem(pass, id, n)
+                if counted then addMailItem(pass, id, n) end
+                letter.items[id] = math.min((letter.items[id] or 0) + n, MAX_ITEM_CELL)
             elseif kind == "unnamed" then
-                pass.partial = true
+                if counted then pass.partial = true end
+                letter.partial = true
             end
         end
     end
     -- The header counted attachments the slots did not show: the reading is a slice.
-    if want and seen < want then pass.partial = true end
+    if want and seen < want then
+        if counted then pass.partial = true end
+        letter.partial = true
+    end
 end
 
 -- The reading's rows, in the order the walk met each item.
@@ -890,19 +901,31 @@ local function sweepInbox(self, atClose)
 
     local copper = 0
     local read, refused = 0, 0
+    -- Every answering letter as MailHistory.lua reads it, COD included.
+    local letters = {}
     for i = 1, walk do
         -- GetInboxHeaderInfo: packageIcon, stationeryIcon, sender, subject, money,
-        -- CODAmount, daysLeft, itemCount, wasRead, wasReturned, ... (fifteen returns in
-        -- Blizzard's MailFrame). The cells past the gold sum feed the invoice pass on the
-        -- same answered tuple. A returned mail's money still counts: it is the player's.
+        -- CODAmount, daysLeft, itemCount, wasRead, wasReturned, textCreated, canReply,
+        -- isGM, ... (fifteen returns in Blizzard's MailFrame). The cells past the gold sum
+        -- feed the invoice pass on the same answered tuple. A returned mail's money still
+        -- counts: it is the player's.
         local headerOk, _, _, rawSender, rawSubject, rawMoney, rawCod, rawDaysLeft,
-            rawItemCount, _, rawWasReturned = BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
+            rawItemCount, _, rawWasReturned, _, rawCanReply, rawIsGM =
+            BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
         -- An ABSENT money cell is 0 (some clients answer nil for no money); a PRESENT one
         -- out of contract is a refusal.
         local money = (rawMoney == nil) and 0 or readCopper(rawMoney)
         local cod = (rawCod == nil) and 0 or readCopper(rawCod)
         -- A real boolean: `headerOk and money and cod` would be a number when true.
         local answered = headerOk and money ~= nil and cod ~= nil
+        local letter = nil
+        if answered then
+            letter = { index = i, sender = rawSender, subject = rawSubject, money = money,
+                cod = cod, count = readCount(rawItemCount) or 0,
+                returned = rawWasReturned == true, canReply = rawCanReply == true,
+                isGM = rawIsGM == true, items = attachments and {} or nil }
+            letters[#letters + 1] = letter
+        end
         if not answered then
             -- This mail did not answer: counted, and the reading is marked partial rather
             -- than discarded.
@@ -911,10 +934,11 @@ local function sweepInbox(self, atClose)
             -- A COD mail is not the player's until paid: its copper and attachments are
             -- skipped, but it counts as read.
             read = read + 1
+            if attachments then observeAttachments(attachments, i, rawItemCount, letter, false) end
         else
             read = read + 1
             copper = copper + money
-            if attachments then observeAttachments(attachments, i, rawItemCount) end
+            if attachments then observeAttachments(attachments, i, rawItemCount, letter, true) end
         end
         -- Invoices on every answering mail, COD included: a sale happened either way.
         if answered and invoices then
@@ -934,6 +958,12 @@ local function sweepInbox(self, atClose)
     -- Invoices are filed before the gold gates below: they guard the gold record, and an
     -- unread invoice refused here would be lost for good.
     if invoices then flushInvoicePass(self, invoices, truncated) end
+
+    -- The mail history reads letters leaving only from a walk that covered every mail
+    -- the client holds, at an open mailbox: a slice would read as letters taken.
+    if refused == 0 and walk == n and state.mailOpen then
+        addonAnswer(self, "MailHistoryObserveInbox", letters)
+    end
 
     -- Gate three: the mailbox answered but no mail did, a shape change or a wholesale
     -- refusal; the stored readings are the better ones.

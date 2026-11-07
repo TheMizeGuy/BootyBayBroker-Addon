@@ -150,7 +150,7 @@ end
 
 --- The one line the detail block shows in place of figures, chosen by why none can
 --- show (`BBB:CraftNoFiguresCause`): the addon's own switch, a realm with no market
---- prices at all, a client priced only by what arrives, or one a scan can price.
+--- prices at all, a client priced by what arrives, or one only a scan can price.
 function BBB:CraftOverlayNoFiguresText(cause)
     if cause == nil and callable(self.CraftNoFiguresLapsedCause) then
         local ok, word = pcall(self.CraftNoFiguresLapsedCause, self)
@@ -166,7 +166,7 @@ function BBB:CraftOverlayNoFiguresText(cause)
         return label("CRAFT_OVERLAY_NO_PRICES_OFF", "Prices are switched off in the addon.")
     elseif cause == "no_pool" then
         return label("CRAFT_OVERLAY_NO_PRICES_NO_POOL", "This realm has no market prices.")
-    elseif cause == "no_scan" then
+    elseif cause == "no_scan" or cause == "delivered" then
         return label("CRAFT_OVERLAY_NO_PRICES_NO_SCAN", "No market prices yet.")
     elseif cause == "app_only" then
         return label("CRAFT_NO_PRICES_APP_ONLY",

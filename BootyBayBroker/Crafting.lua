@@ -3194,7 +3194,7 @@ end
 --- The sentence the banner adds while no market source is open for this realm: what
 --- to do in game, never where else to look, chosen by why (`CraftNoFiguresCause`).
 --- One sentence per cause, each saying what is true; "scan the auction house" only
---- where a scan can price something.
+--- where the player's own scan is the one source.
 function BBB:CraftNoFiguresText(cause)
     if cause == nil and callable(self.CraftNoFiguresLapsedCause) then
         local ok, word = pcall(self.CraftNoFiguresLapsedCause, self)
@@ -3214,7 +3214,7 @@ function BBB:CraftNoFiguresText(cause)
     elseif cause == "no_pool" then
         return label("CRAFT_NO_PRICES_NO_POOL",
             "This realm has no market prices; counts and materials still work.")
-    elseif cause == "no_scan" then
+    elseif cause == "no_scan" or cause == "delivered" then
         return label("CRAFT_NO_PRICES_NO_SCAN",
             "No market prices yet; counts and materials still work.")
     elseif cause == "app_only" then

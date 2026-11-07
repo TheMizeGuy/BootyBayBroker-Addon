@@ -29,11 +29,12 @@ local DB_DEFAULTS = {
         -- Toggled by `/bbb maildock` (UI/AHDock.lua's mail dock), its own sub-table for
         -- the same reason.
         maildock = { enabled = true },
-        -- Scanning is automatic while the auction house is open, gated by market
-        -- consent; `enabled` is the local kill switch (`/bbb autoscan`). `getAll` is an
+        -- `enabled`, the player's `/bbb autoscan on|off`, has NO default: unset, the
+        -- install decides (Bridge.lua AutoscanEnabled), and AceDB would strip a stored
+        -- value equal to a default at logout, losing the player's choice. `getAll` is an
         -- internal preference with no toggle. `pace` (`/bbb pace`) is a plain string
         -- whose tier names Scanner.lua owns; an unknown one reads as "balanced".
-        scanner = { enabled = true, getAll = true, pace = "balanced" },
+        scanner = { getAll = true, pace = "balanced" },
         -- The auctioning menu's local default operation, edited in the Auctioning
         -- section's Posting rules panel and validated by AHPost.lua's
         -- AuctioningDefaults, which falls back to these values. AceDB strips a value
@@ -879,6 +880,26 @@ function BBB:AutoscanStateText(enabled)
     return BBB.LocaleLabel("AH_TAB_AUTOSCAN_OFF", "automatic auction scanning: off")
 end
 
+-- Whose choice that state is, as AutoscanEnabled answers it, appended to the state by
+-- /bbb status and the bare /bbb autoscan. A default is the install's: off is only ever
+-- the default of an install the app delivers with no scan; on names the app's absence
+-- only where no app writes the install, and an older app's install gets the bare word.
+function BBB:AutoscanOriginText(enabled, origin)
+    if origin == "player" then
+        return BBB.LocaleLabel("CMD_AUTOSCAN_SET_BY_YOU", ", as you set it")
+    end
+    if origin ~= "default" then return "" end
+    if not enabled then
+        return BBB.LocaleLabel("CMD_AUTOSCAN_DEFAULT_APP", ", the default with the desktop app")
+    end
+    local ok, alone = pcall(self.IsStandalone, self)
+    if ok and alone == true then
+        return BBB.LocaleLabel("CMD_AUTOSCAN_DEFAULT_ALONE",
+            ", the default without the desktop app")
+    end
+    return BBB.LocaleLabel("CMD_AUTOSCAN_DEFAULT", ", the default")
+end
+
 -- The scan lane's own closed axis, or nil when a scan can run here. CollectionStatusText
 -- clears on ANY granted axis, so the panel needs this one too. Rungs, alternatives in
 -- order of what the player can do about it:
@@ -917,9 +938,12 @@ function BBB:ScanStatusText()
             .. " desktop app and follow its prompts, then /reload")
     end
     -- An unreadable preference is silence, not a rung: a manual /bbb scan still runs.
-    local scanner = self.ProfileTable and self:ProfileTable("scanner")
-    if scanner and not scanner.enabled then
-        return self:AutoscanStateText(false)
+    -- The player's off only: the install's default leaves nothing closed.
+    if self.AutoscanEnabled then
+        local enabled, origin = self:AutoscanEnabled()
+        if enabled == false and origin == "player" then
+            return self:AutoscanStateText(false)
+        end
     end
     return nil
 end
@@ -1515,23 +1539,6 @@ local function displayLineOn(self, name)
     return ok and type(pref) == "table" and pref.enabled and true or false
 end
 
--- The capture line's save instruction, then what the sweep can earn on a consented TBC,
--- MoP or SoD install (ScanStore.lua ScanWindowNote): sync soon, or a short scan may
--- not open the window. `outcome` carries the walk's `seen` and `total`, so a walk of the
--- whole house is not called short. Contained like the rest of the capture line. The
--- strip already sends while it draws, and "do it soon" after its sentence would read
--- as "reload soon", the press that cuts the pass short.
-local function captureHint(self, rows, whole, outcome)
-    local hint, screen = self:ScanSyncHintText()
-    if type(self.ScanWindowNote) ~= "function" then return hint end
-    local walk = type(outcome) == "table" and outcome or {}
-    local ok, note, kind = pcall(self.ScanWindowNote, self,
-        { rows = rows, complete = whole, seen = walk.seen, total = walk.total })
-    if screen and kind == "soon" then return hint end
-    if ok and type(note) == "string" then return hint .. " " .. note end
-    return hint
-end
-
 -- What the sweep that just ended CAPTURED, as the chat line read while the auction
 -- house is still open, with the sync instruction chat owes (it has no Sync now button).
 -- Same completeness verdict as ScanOutcomeText. Only a capture: a refused write, an
@@ -1550,7 +1557,7 @@ function BBB:ScanCaptureText(outcome)
         -- Retail, a neutral house's own market or a refused write), naming only the
         -- lines that draw it: the kill switch and the two display switches are enforced
         -- only at draw time, so a line switched off is never named.
-        local hint = captureHint(self, rows, true)
+        local hint = (self:ScanSyncHintText())
         local okOpen, open = pcall(self.ScanPriceSourceOpen, self)
         if okOpen and open == true and outcome.house == nil
             and BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
@@ -1579,15 +1586,15 @@ function BBB:ScanCaptureText(outcome)
     if percent and percent >= 1 then
         return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED_SHARE",
             "Scan stopped early: %s across %s captured, %d%% of this house. %s",
-            captured, items, percent, captureHint(self, rows, false, outcome))
+            captured, items, percent, (self:ScanSyncHintText()))
     elseif percent then
         return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED_SHARE_SMALL",
             "Scan stopped early: %s across %s captured, under 1%% of this house. %s",
-            captured, items, captureHint(self, rows, false, outcome))
+            captured, items, (self:ScanSyncHintText()))
     end
     return BBB.FormatLabel("SCANMSG_CAPTURE_STOPPED",
         "Scan stopped early: %s across %s captured. %s",
-        captured, items, captureHint(self, rows, false, outcome))
+        captured, items, (self:ScanSyncHintText()))
 end
 
 -- The token the player typed, safe to echo back (BBB.SafeEcho strips escapes and caps
@@ -1980,15 +1987,17 @@ local CANCEL_SCAN_REFUSAL_RESOLVERS = {
     "AHCancelRefusalText", "AHReadyText", "ActionReasonText", "ActionArmRefusalText",
 }
 
--- The automatic crawl's confirmation, shared by the bare toggle and the `on`/`off`
--- forms. "This install only": AceDB's default profile is the shared one and no
--- profile UI ships, so the switch is account-wide within the install.
-local function autoscanLine(self, enabled)
+-- The automatic crawl's line, shared by the `on`/`off` confirmations and the bare
+-- report, which alone passes `origin`. "This install only": AceDB's default profile is
+-- the shared one and no profile UI ships, so the switch is account-wide within the
+-- install.
+local function autoscanLine(self, enabled, origin)
     -- Whole sentences, not a "%s" filled with on/off: translators need the clause.
     local line = (enabled
         and BBB.LocaleLabel("CMD_AUTOSCAN_ON", "Automatic auction scanning on")
         or BBB.LocaleLabel("CMD_AUTOSCAN_OFF", "Automatic auction scanning off"))
         .. BBB.LocaleLabel("CMD_AUTOSCAN_SCOPE", " (this install only)")
+    if origin then line = line .. self:AutoscanOriginText(enabled, origin) end
     -- Through the scan-permission seam: a standalone install and an own-sweep market
     -- sweep without consent.
     if enabled and not self:ScanSweepAllowed() then
@@ -2808,12 +2817,17 @@ function slash.statusReport(self)
                     or BBB.LocaleLabel("STATUS_AGE_UNKNOWN", "unknown"))
         end
     end
-    -- Whether the automatic crawl is on, offered exactly where the /bbb autoscan
-    -- command is; an unreadable preference is silence, never an asserted "off".
+    -- Whether the automatic crawl is on and whose choice that is, offered exactly where
+    -- the /bbb autoscan command is; an unreadable preference is silence, never an
+    -- asserted "off".
     if scannable and BBB.IS_CLASSIC and self.StartScan
         and self:HasSweepLane()
         and scannerPref then
-        scan[#scan + 1] = self:AutoscanStateText(scannerPref.enabled)
+        local enabled, origin = self:AutoscanEnabled()
+        if enabled ~= nil then
+            scan[#scan + 1] = self:AutoscanStateText(enabled)
+                .. self:AutoscanOriginText(enabled, origin)
+        end
     end
     -- A NEUTRAL auction house in front of the player (Booty Bay, Gadgetzan,
     -- Everlook) is a market of its own: scanned under its own key where the replicate
@@ -2881,11 +2895,11 @@ function slash.statusReport(self)
             end
         end
     end
-    -- In-game prices arrive for a BOUNDED window (earned by a Classic scan,
-    -- delivered without one on Retail). This row reports the window (realm,
-    -- deadline, or why nothing draws) and never a price, a market value or a count
-    -- of priced items, the ceiling the desktop's entitlement cue is held to. It goes
-    -- with the kill switch, and it names a dark tooltip or bag display.
+    -- In-game prices arrive for a BOUNDED window off WoW Forever (delivered by the
+    -- desktop app, or opened by the player's own scan). This row reports the window
+    -- (realm, deadline, or why nothing draws) and never a price, a market value or a
+    -- count of priced items, the ceiling the desktop's entitlement cue is held to. It
+    -- goes with the kill switch, and it names a dark tooltip or bag display.
     local prices = {}
     if BBB.IN_GAME_PRICE_DELIVERY_ENABLED then
         if not self:CanReceivePriceDelivery() then
@@ -2946,21 +2960,23 @@ function slash.statusReport(self)
                 -- (live lanes § 3), so "none right now" would contradict them.
                 prices[#prices + 1] = preferenceQualifier(peerText)
             elseif not window and not continuousDelivery then
-                -- The advice only where the scan it advises can run (through the
-                -- ScanSweepAllowed seam): CanReceivePriceDelivery also admits Retail,
-                -- which has no scanner, and a Classic client whose scan is refused.
-                -- Three rungs: a sweep prices this realm at once; no scanner at all
-                -- means the desktop app delivers, and a /reload picks a delivery up
-                -- (AppData.lua is read only at load); a refused scan gets the bare
-                -- form, leaving the fix to the verdict above.
+                -- Three rungs: an app that delivers with no scan (Bridge.lua
+                -- PricesDeliveredWithoutScan) delivers to the installs it writes while it
+                -- is signed in, and a /reload picks a delivery up (AppData.lua is read
+                -- only at load); elsewhere the player's own sweep prices the realm at
+                -- once, named only where that sweep can run (the ScanSweepAllowed seam);
+                -- a shut lane gets the bare form, leaving the fix to the verdict above.
                 local earnable = scannable and self.StartScan
                     and self.ScanSweepAllowed and self:ScanSweepAllowed()
+                local alone = slash.standalone(self)
+                local delivers = self.StartScan and self:PricesDeliveredWithoutScan()
+                    and self:MarketCollectionConsented()
                 local agedOut, restamped = false, false
-                if not self.StartScan and not slash.standalone(self) then
+                if not self.StartScan and not alone then
                     agedOut, restamped = registryRowAgedOut(self)
                 end
                 local none
-                if earnable then
+                if earnable and not delivers then
                     -- The scan-fresh source prices the realm as soon as it banks.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE",
                         "in-game prices: none right now — a scan here prices this"
@@ -2976,11 +2992,11 @@ function slash.statusReport(self)
                     -- above names the policy the app has still to write.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_SHUT",
                         "in-game prices: none right now")
-                elseif not self.StartScan and liveSlotsLoad(self) then
+                elseif (delivers or not self.StartScan) and liveSlotsLoad(self) then
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_DELIVERED_LIVE",
                         "in-game prices: none right now; the desktop app delivers them,"
                         .. " and they load on their own within minutes, or at once on /reload")
-                elseif not self.StartScan and not slash.standalone(self) then
+                elseif delivers or (not self.StartScan and not alone) then
                     -- A standalone install has no app to deliver: the verdict above
                     -- already says where Retail's prices come from.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_DELIVERED",
@@ -3008,10 +3024,10 @@ function slash.statusReport(self)
                 elseif self:IsScanUploadSupported()
                     and not self:MarketCollectionConsented() then
                     -- An open window outlives a revocation until the desktop's next
-                    -- policy write. Only where a scan lane exists: on Retail the
-                    -- window is delivered, and no market consent is the ordinary state.
+                    -- policy write. Only where a scan lane exists: on Retail no market
+                    -- consent is the ordinary state.
                     text = text .. BBB.LocaleLabel("CMD_STATUS_PRICES_REVOKED",
-                        " — from a scan you ran while signed in")
+                        " — delivered while you were signed in")
                 end
                 prices[#prices + 1] = text
             else
@@ -3216,18 +3232,29 @@ function slash.helpBlock(self, ctx)
     -- would fall through.
     if BBB.IS_CLASSIC and self.StartScan
         and ctx.scannerPref then
-        -- No claim about a background crawl, which needs consent or a standalone
-        -- install; "without waiting for" stays true wherever the row is offered.
+        -- No claim about an automatic scan, which this install may not run at all.
         commands[#commands + 1] = { "scan", BBB.LocaleLabel("CMD_HELP_MEANING_SCAN",
-            "scan this auction house now, without waiting for the automatic scan") }
-        -- Advertised only where a sweep lane exists, matching the handler above.
+            "start a scan of this auction house now") }
+        -- Advertised only where a sweep lane exists, matching the handler above, with
+        -- this install's default (Bridge.lua AutoscanEnabled): off where the app
+        -- delivers with no scan, on without the app, and on, unqualified, under an
+        -- older app.
         if self:HasSweepLane() then
-            -- "Off or on", not "restart": the automatic scan starts only at the
-            -- next AUCTION_HOUSE_SHOW.
-            commands[#commands + 1] = { "autoscan",
-                BBB.LocaleLabel("CMD_HELP_MEANING_AUTOSCAN",
-                    "turn automatic auction scanning off or on, or set it "
-                    .. "outright with autoscan on / autoscan off") }
+            local meaning
+            if self:PricesDeliveredWithoutScan() then
+                meaning = BBB.LocaleLabel("CMD_HELP_MEANING_AUTOSCAN",
+                    "say whether automatic auction scanning is on (off by default with"
+                    .. " the desktop app), or set it with autoscan on / autoscan off")
+            elseif self:IsStandalone() then
+                meaning = BBB.LocaleLabel("CMD_HELP_MEANING_AUTOSCAN_ALONE",
+                    "say whether automatic auction scanning is on (on by default without"
+                    .. " the desktop app), or set it with autoscan on / autoscan off")
+            else
+                meaning = BBB.LocaleLabel("CMD_HELP_MEANING_AUTOSCAN_ON",
+                    "say whether automatic auction scanning is on (on by default), or set"
+                    .. " it with autoscan on / autoscan off")
+            end
+            commands[#commands + 1] = { "autoscan", meaning }
             -- Tier names from the scanner, behind the handler arm's four-method
             -- detect. The read and the join are hoisted and guarded: an argument
             -- raises before FormatLabel's pcall, and table.concat raises on a
@@ -3951,21 +3978,24 @@ end
 -- Capability, not consent (HasSweepLane): InitScanner never runs where no sweep can,
 -- so the switch would confirm a change that cannot happen, and a revoked consent must
 -- not hide the switch. `/bbb scan` stays offered everywhere: its refusal explains.
--- The bare form flips; `on` and `off` SET (a macro or a second press must not walk
--- the state back). A corrupt `scanner` scalar falls through to the command list.
+-- `on` and `off` SET the player's choice (a macro or a second press must not walk the
+-- state back); the bare form only reports the state in force and whose choice it is,
+-- so a press typed to find out cannot turn a default into a choice. A corrupt
+-- `scanner` scalar falls through to the command list.
 function slash.arms.autoscan(self, arg, ctx)
     if arg ~= "" and arg ~= "on" and arg ~= "off" then return false end
     if not (BBB.IS_CLASSIC and self.StartScan and self:HasSweepLane()
         and ctx.scannerPref) then
         return false
     end
-    local pref = ctx.scannerPref
     if arg == "" then
-        pref.enabled = not pref.enabled
-    else
-        pref.enabled = arg == "on"
+        local enabled, origin = self:AutoscanEnabled()
+        self:Print(autoscanLine(self, enabled, origin) .. BBB.LocaleLabel("CMD_AUTOSCAN_HOW",
+            ". Type /bbb autoscan on or /bbb autoscan off to change it."))
+        return true
     end
-    self:Print(autoscanLine(self, pref.enabled))
+    ctx.scannerPref.enabled = arg == "on"
+    self:Print(autoscanLine(self, ctx.scannerPref.enabled))
     return true
 end
 

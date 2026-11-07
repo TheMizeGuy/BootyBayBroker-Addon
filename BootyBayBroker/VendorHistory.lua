@@ -1645,8 +1645,8 @@ local TEXT = {
     end,
 }
 
---- Why no auction figure shows, where a scan cannot fix it (`BBB:NoFiguresReasonText`),
---- else nil: the surface then names the scan.
+--- Why no auction figure shows, where the player's own scan is not the one source
+--- (`BBB:NoFiguresReasonText`), else nil: the surface then names the scan.
 function BBB:VendorNoFiguresText()
     if type(self.NoFiguresReasonText) ~= "function" then return nil end
     local ok, text = pcall(self.NoFiguresReasonText, self)

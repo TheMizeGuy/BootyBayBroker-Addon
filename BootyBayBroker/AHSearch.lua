@@ -224,6 +224,24 @@ function BBB:AHSearchVariantNamed(variant)
     return false
 end
 
+-- The modern house's own key for a slot the player holds (`key`, as
+-- C_AuctionHouse.GetItemKeyFromItem answered it): `{ itemID, itemLevel, itemSuffix }`
+-- for `itemId`, or nil where it names another item, a pet species or a cell that is no
+-- whole number. The buy frame searches such a key whole and groups listings by it
+-- (Blizzard_AuctionHouseFrame's SelectBrowseResult -> QueryItem), so it addresses one
+-- version where an id-only key addresses them all. The one rule: the post lane reads a
+-- held slot's key through it too.
+function BBB:AHSearchHouseKey(key, itemId)
+    if type(key) ~= "table" or tonumber(key.itemID) ~= itemId then return nil end
+    local level, suffix = tonumber(key.itemLevel or 0), tonumber(key.itemSuffix or 0)
+    if not level or not suffix or level < 0 or level ~= math.floor(level)
+        or suffix ~= math.floor(suffix) then
+        return nil
+    end
+    if (tonumber(key.battlePetSpeciesID or 0) or 1) ~= 0 then return nil end
+    return { itemID = itemId, itemLevel = level, itemSuffix = suffix }
+end
+
 -- Whether this task's item can be addressed unambiguously by an auction search at all,
 -- asked before any query on both generations: the legacy row read carries no suffix and
 -- the base name is shared, and the modern house keys these items by item level and pet
@@ -235,11 +253,15 @@ function BBB:AHSearchIdentityRefusal(request)
         return false, "client_error"
     end
     -- A zero suffix is the wire's "no suffix", carried by every ordinary shopping
-    -- row: refusing on it would refuse the whole list.
-    local suffix = tonumber(request.suffixId)
-    if suffix and suffix ~= 0 then return false, "item_key_ambiguous" end
+    -- row: refusing on it would refuse the whole list. Anything else names a version,
+    -- a string one included (a key the grammar cannot spell is still a version).
+    local suffix = request.suffixId
+    if suffix ~= nil and tonumber(suffix) ~= 0 then return false, "item_key_ambiguous" end
     -- A `variant` beside an unsuffixed key names a variant as surely as a suffixed key.
     if BBB:AHSearchVariantNamed(request.variant) then
+        return false, "item_key_ambiguous"
+    end
+    if request.houseKey ~= nil and not BBB:AHSearchHouseKey(request.houseKey, itemId) then
         return false, "item_key_ambiguous"
     end
     local variants = BBB.AH_SEARCH_VARIANT_ITEM_IDS
@@ -1032,6 +1054,11 @@ end
 function BBB:AHSearchLegacy(request)
     local search = request.__search
     if not search then return false, "client_error" end
+    -- The legacy query is a name, which no house key reaches.
+    if search.houseKey then
+        finish(self, search, false, nil, "item_key_ambiguous")
+        return false, "item_key_ambiguous"
+    end
     local name = self:AHSearchItemName(search.itemId)
     if not name then
         -- Uncached is normal for a shopping list (items not held): ask, wait, and refuse
@@ -1064,11 +1091,13 @@ end
 --   (c) it is absent: refuse equipment by item class, else proceed, and let the results
 --       event name the lane (see readModernRows).
 -- Never GetItemCommodityStatus: it takes an ItemLocation (a slot the player holds), and
--- raises on an item key. Answers the verdict, the refusal word, and the key info.
-local function itemKeyVerdict(self, ns, key, itemId)
+-- raises on an item key. `exact` is a house key (AHSearchHouseKey), whose item level and
+-- suffix address the one version, so an equippable is no refusal there. Answers the
+-- verdict, the refusal word, and the key info.
+local function itemKeyVerdict(self, ns, key, itemId, exact)
     if not callable(ns.GetItemKeyInfo) then
         local fn = itemInfoFn()
-        if fn then
+        if fn and not exact then
             local ok, values = pcall(function() return { fn(itemId) } end)
             if ok then
                 local class, equipSlot = values[6], values[9]
@@ -1089,7 +1118,8 @@ local function itemKeyVerdict(self, ns, key, itemId)
     if not ok then return "refuse", "item_info_unavailable" end
     if info == nil then return "wait", nil end
     if type(info) ~= "table" then return "refuse", "item_info_unavailable" end
-    if info.isEquipment == true or info.battlePetLink ~= nil or info.isPet == true then
+    if (info.isEquipment == true and not exact) or info.battlePetLink ~= nil
+        or info.isPet == true then
         return "refuse", "item_key_ambiguous"
     end
     if type(info.isCommodity) ~= "boolean" then
@@ -1430,15 +1460,22 @@ function BBB:AHSearchModern(request)
     if not ns or not callable(ns.SendSearchQuery) then
         return finish(self, search, false, nil, "adapter_disabled") or false
     end
+    local exact = search.houseKey
     if not search.itemKey then
         local built = nil
         if callable(ns.MakeItemKey) then
-            local ok, key = pcall(ns.MakeItemKey, search.itemId)
+            local ok, key
+            if exact then
+                ok, key = pcall(ns.MakeItemKey, search.itemId, exact.itemLevel, exact.itemSuffix)
+            else
+                ok, key = pcall(ns.MakeItemKey, search.itemId)
+            end
             if ok and type(key) == "table" then built = key end
         end
-        search.itemKey = built or { itemID = search.itemId }
+        search.itemKey = built or exact or { itemID = search.itemId }
     end
-    local verdict, reason, keyInfo = itemKeyVerdict(self, ns, search.itemKey, search.itemId)
+    local verdict, reason, keyInfo = itemKeyVerdict(self, ns, search.itemKey, search.itemId,
+        exact ~= nil)
     if verdict == "refuse" then
         finish(self, search, false, nil, reason)
         return false, reason
@@ -1447,7 +1484,8 @@ function BBB:AHSearchModern(request)
         return self:AHSearchAwaitItemInfo(search, function()
             -- The retry re-asks the ladder; a key still nil is `item_info_unavailable`.
             -- Never guess the commodity status.
-            local retryVerdict, retryReason = itemKeyVerdict(self, ns, search.itemKey, search.itemId)
+            local retryVerdict, retryReason = itemKeyVerdict(self, ns, search.itemKey,
+                search.itemId, exact ~= nil)
             if retryVerdict == "refuse" then
                 finish(self, search, false, nil, retryReason)
                 return false, retryReason
@@ -1576,6 +1614,8 @@ function BBB:AHSearch(request)
 
     local search = {
         itemId = tonumber(request.itemId),
+        houseKey = request.houseKey ~= nil
+            and self:AHSearchHouseKey(request.houseKey, tonumber(request.itemId)) or nil,
         capCopper = tonumber(request.capCopper),
         maxTotalCopper = tonumber(request.maxTotalCopper),
         qty = tonumber(request.qty),

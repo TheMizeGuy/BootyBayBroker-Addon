@@ -92,7 +92,8 @@ local TEXT = {
     valueOff = function()
         return label("UI_DASH_VALUE_OFF", "Prices are switched off in the addon")
     end,
-    -- Retail, where no scan prices anything: the desktop app is the one source.
+    -- An install the desktop app delivers, scan or none (and Retail, where no scan prices
+    -- anything).
     valueClosed = function()
         return label("UI_DASH_VALUE_CLOSED", "No prices right now: they arrive from the desktop app")
     end,
@@ -279,8 +280,7 @@ local TEXT = {
         return label("UI_DASH_START_SCAN_PRESS",
             "Visit an auctioneer and press Scan now: tooltips then show prices.")
     end,
-    -- Retail with the desktop app: prices are delivered, so the first thing to try is a
-    -- tooltip.
+    -- An install the desktop app delivers: the first thing to try is a tooltip.
     startHover = function()
         return label("UI_DASH_START_HOVER",
             "Hover over any item: its tooltip shows the price the desktop app delivered.")
@@ -2106,19 +2106,22 @@ local function ledgerReason(ledger)
 end
 
 -- Why the item value stands without a figure, in the words its state calls for. A
--- closed window on a realm that has prices to open says what opens one in game,
--- where this client can scan; a realm with no price source at all (Classic Era in
--- China) says so instead, because a scan there opens nothing.
+-- closed window says where its prices come from: the desktop app on every install it
+-- delivers (the model's `delivered`), the player's own scan where that is the one
+-- source; a realm with no price source at all (Classic Era in China) says so instead,
+-- because a scan there opens nothing.
 local function valueReason(items)
     local state = items.state
     if state == "off" then return TEXT.valueOff end
     if state == "closed" then
         if items.pool == false then return TEXT.valueNoPool end
+        local status = type(view.model) == "table" and view.model.status or nil
+        if type(status) ~= "table" then status = {} end
+        if status.delivered then return TEXT.valueClosed end
         if flavorScans() then return TEXT.valueClosedScan end
         -- Where no scan prices anything (Retail), prices come from the desktop app
         -- alone, and an install no app has written never gets them.
-        local status = type(view.model) == "table" and view.model.status or nil
-        if type(status) == "table" and status.standalone then return TEXT.valueRetailStandalone end
+        if status.standalone then return TEXT.valueRetailStandalone end
         return TEXT.valueClosed
     end
     if state == "elsewhere" then return TEXT.valueNotHere end
@@ -3183,9 +3186,10 @@ paintStart = function(model)
     local items = type(model.items) == "table" and model.items or {}
     local status = type(model.status) == "table" and model.status or {}
     -- The first step says only what holds here: switched-off prices and a realm with no
-    -- price source say so; a sweep's reward is named where one runs (status.sweeps), on
-    -- opening only while the automatic sweep is on; Retail with the desktop app hovers
-    -- an item once a price has reached the game.
+    -- price source say so; an install the desktop app delivers hovers an item once a
+    -- price has reached the game, scan or none; a sweep's reward is named where it is
+    -- the one source and one runs (status.sweeps), on opening only while the automatic
+    -- sweep is on.
     local pricesOff = items.state == "off" or status.pricesOff == true
     local noPool = items.pool == false or status.noMarket == true
     local first
@@ -3193,9 +3197,9 @@ paintStart = function(model)
         first = TEXT.startVisitOff
     elseif noPool then
         first = TEXT.startVisitNoPool
-    elseif flavorScans() and status.sweeps == true then
+    elseif flavorScans() and status.sweeps == true and not status.delivered then
         first = status.autoscan and TEXT.startScanOpens or TEXT.startScanPress
-    elseif not flavorScans() and not status.standalone then
+    elseif status.delivered or (not flavorScans() and not status.standalone) then
         first = items.state == "ok" and TEXT.startHover or TEXT.startHoverLater
     else
         first = TEXT.startVisit

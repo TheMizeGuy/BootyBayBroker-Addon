@@ -2366,10 +2366,9 @@ local function statusBlock()
         -- and the auction panel gate them. A scan that did run keeps its age.
         block.sweeps = answer("ScanSweepAllowed") == true
         if block.lastScanAt == nil and not block.sweeps then block.scanner = false end
-        -- The automatic sweep's switch, read as Core's status line reads it: the first
-        -- step says the house is scanned on opening only while it is on.
-        local scanner = answer("ProfileTable", "scanner")
-        block.autoscan = type(scanner) == "table" and scanner.enabled and true or false
+        -- The automatic sweep in force (Bridge.lua AutoscanEnabled), as Core's status line
+        -- reads it: the first step says the house is scanned on opening only while it is.
+        block.autoscan = answer("AutoscanEnabled") == true
     end
     block.app = appVersion()
     -- Whether the desktop app has written this install at all, which is a different
@@ -2380,6 +2379,13 @@ local function statusBlock()
     block.standalone = answer("IsStandalone") == true
     -- The price switch, whether or not anything is held to price.
     block.pricesOff = not BBB.IN_GAME_PRICE_DELIVERY_ENABLED
+    -- Whether the desktop app delivers this scanning realm's prices with no scan (Bridge.lua
+    -- PricesDeliveredWithoutScan), so no sentence sends the player to scan for them; under
+    -- an older app the scan still prices the realm. Read off the lane matrix (a scan lane
+    -- and a price pool share one region rule on every scanning edition), not the price
+    -- surface, and never under the price switch.
+    block.delivered = not block.pricesOff and answer("PricesDeliveredWithoutScan") == true
+        and answer("IsScanUploadSupported") == true
     return block
 end
 

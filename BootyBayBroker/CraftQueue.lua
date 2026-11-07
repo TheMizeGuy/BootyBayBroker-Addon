@@ -1195,13 +1195,17 @@ function BBB:CraftQuote(itemId, memo, vendor)
 end
 
 --- Why a paint shows no figure: `off` (the addon's price switch), `no_pool` (no market
---- prices here: Classic Era in China), `no_scan` (priced only by delivery: Retail) or
---- `scan` (an own scan would price it, the own-sweep markets included; no window open
+--- prices here: Classic Era in China), `no_scan` (priced only by delivery: Retail),
+--- `delivered` (an install the desktop app delivers with no scan, on a realm it
+--- delivers, which a scan may also price) or `scan` (a scan prices it: an install running
+--- without the app, one an older app writes, and the own-sweep markets; no window open
 --- yet or one lapsed). Reads no price.
 function BBB:CraftNoFiguresCause()
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return "off" end
+    local pool = nil
     if callable(self.HasPricePool) then
-        local ok, pool = pcall(self.HasPricePool, self)
+        local ok, answer = pcall(self.HasPricePool, self)
+        if ok then pool = answer end
         if ok and pool ~= true then
             local okLocal, sweepsLocally = false, nil
             if callable(self.LocalSweepOnlyMarket) then
@@ -1210,15 +1214,21 @@ function BBB:CraftNoFiguresCause()
             if not (okLocal and sweepsLocally == true) then return "no_pool" end
         end
     end
+    local okAlone, alone = false, nil
+    if callable(self.IsStandalone) then okAlone, alone = pcall(self.IsStandalone, self) end
     -- The scanner is loaded only where a sweep can price this realm (Classic and WoW
     -- Forever; never Retail), so its init entry says whether a scan could help. Without
     -- one, delivery is the only source, and a standalone install has no app to deliver.
     if not callable(self.InitScanner) then
-        if callable(self.IsStandalone) then
-            local okAlone, alone = pcall(self.IsStandalone, self)
-            if okAlone and alone == true then return "app_only" end
-        end
+        if okAlone and alone == true then return "app_only" end
         return "no_scan"
+    end
+    -- An app that delivers with no scan (Bridge.lua PricesDeliveredWithoutScan) reaches
+    -- the installs it writes, scan or none, so the sentence there names no scan; a scan
+    -- prices the realm everywhere else, an older app's install included.
+    if pool == true and callable(self.PricesDeliveredWithoutScan) then
+        local okDelivered, delivered = pcall(self.PricesDeliveredWithoutScan, self)
+        if okDelivered and delivered == true then return "delivered" end
     end
     return "scan"
 end
@@ -1232,27 +1242,27 @@ function BBB:CraftNoteFiguresShown()
     figuresShown = true
 end
 
---- `CraftNoFiguresCause` for a surface saying why it shows none: `lapsed` (or
---- `lapsed_scan`, where a scan would price it) once a figure was shown this session and
---- only delivery or a scan could bring it back; the cause itself otherwise.
+--- `CraftNoFiguresCause` for a surface saying why it shows none: `lapsed` (where a
+--- delivery brings it back) or `lapsed_scan` (where only a scan would) once a figure was
+--- shown this session; the cause itself otherwise.
 function BBB:CraftNoFiguresLapsedCause()
     local cause = self:CraftNoFiguresCause()
-    if figuresShown and cause == "no_scan" then return "lapsed" end
+    if figuresShown and (cause == "no_scan" or cause == "delivered") then return "lapsed" end
     if figuresShown and cause == "scan" then return "lapsed_scan" end
     return cause
 end
 
---- The short sentence for a surface whose figures are absent for a reason no scan fixes
---- (`CraftNoFiguresCause`): the addon's own switch, a realm with no market prices, a
---- client priced only by what arrives. nil where a scan can price it, which the surface
---- says in its own words.
+--- The short sentence for a surface whose figures are absent for a reason no scan of its
+--- own needs to fix (`CraftNoFiguresCause`): the addon's own switch, a realm with no
+--- market prices, a client priced by what arrives. nil where only a scan prices it,
+--- which the surface says in its own words.
 function BBB:NoFiguresReasonText(cause)
     if cause == nil then cause = self:CraftNoFiguresCause() end
     if cause == "off" then
         return label("CRAFT_OVERLAY_NO_PRICES_OFF", "Prices are switched off in the addon.")
     elseif cause == "no_pool" then
         return label("CRAFT_OVERLAY_NO_PRICES_NO_POOL", "This realm has no market prices.")
-    elseif cause == "no_scan" then
+    elseif cause == "no_scan" or cause == "delivered" then
         return label("CRAFT_OVERLAY_NO_PRICES_NO_SCAN", "No market prices yet.")
     elseif cause == "app_only" then
         return label("CRAFT_NO_PRICES_APP_ONLY",

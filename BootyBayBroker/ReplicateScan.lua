@@ -1484,11 +1484,10 @@ function BBB:OnReplicateAuctionHouseShow()
         end
         return
     end
-    -- The autoscan switch, read here because Scanner.lua's reader sits behind the
-    -- legacy-client stand-down. Through ProfileTable: unreadable is not consent. The
-    -- manual StartReplicateScan stays ungated.
-    local sc = self:ProfileTable("scanner")
-    if not sc or not sc.enabled then return end
+    -- The automatic scan's rule (Bridge.lua AutoscanEnabled), read here because
+    -- Scanner.lua's reader sits behind the legacy-client stand-down; unreadable is not
+    -- consent. The manual StartReplicateScan stays ungated.
+    if not self:AutoscanEnabled() then return end
     -- Automatic capture, silent like the legacy lane.
     if not beginVisit(false) then return end
     requestMarket()
