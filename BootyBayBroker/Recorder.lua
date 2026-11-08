@@ -2,7 +2,9 @@
 --
 -- The in-client checklist needs, per step: which client function was called, with what
 -- arguments, which events followed and how long after, and what the client said in
--- chat. `/bbb record on`, perform the step, `/bbb record dump`, paste the block back.
+-- chat; a mail row also carries the inbox as the client answered then (`mail`, and
+-- `evmail` from the event that followed). `/bbb record on`, perform the step,
+-- `/bbb record dump`, paste the block back.
 --
 -- Its own file because Probe.lua may not NAME a restricted call anywhere, while a
 -- post-hook recorder must name each symbol it hooks. This file's rule instead
@@ -35,6 +37,11 @@ local MAX_EVENT_BYTES = 80
 local MAX_ARG_BYTES = 40
 -- Arguments rendered before an ellipsis (`arity` still states the count).
 local MAX_ARGS_RENDERED = 8
+-- One inbox reading (`mail`, `evmail`), and a sender's and a subject's share of it,
+-- small enough that the counts after them are never cut.
+local MAX_MAIL_BYTES = 120
+local MAX_MAIL_SENDER_BYTES = 20
+local MAX_MAIL_SUBJECT_BYTES = 34
 
 -- One chat line's ceiling in bytes; cells pack up to it, the row number leading every
 -- line.
@@ -88,12 +95,17 @@ local function hookableGlobal(name)
     return type(globalValue(name)) == "function"
 end
 
+local function memberFunction(container, key)
+    if type(container) ~= "table" then return nil end
+    local ok, value = pcall(readMember, container, key)
+    if not ok or type(value) ~= "function" then return nil end
+    return value
+end
+
 --- The namespace half: a modern client publishes its write surfaces as members, not
 --- globals.
 local function hookableMember(container, key)
-    if type(container) ~= "table" then return false end
-    local ok, value = pcall(readMember, container, key)
-    return ok and type(value) == "function"
+    return memberFunction(container, key) ~= nil
 end
 
 --- A client-answered string, capped and stripped of `|`, through BBB.SafeEcho with a
@@ -169,6 +181,60 @@ local function tenths(seconds)
     return ("%.1f"):format(math.floor((tonumber(seconds) or 0) * 10 + 0.5) / 10)
 end
 
+-- ── The inbox reading ───────────────────────────────────────────────────────
+-- `pend:<command pending> held:<mails held> total:<mails the character has>`, then
+-- `m<index>:sender/subject/money/cod/items/read` for one mail. `/` joins the header
+-- because `|` is a chat escape and `safe` strips it. A read that raised says `raised`.
+
+local READ_RAISED = "raised"
+
+local function commandPending()
+    local pending = memberFunction(globalValue("C_Mail"), "IsCommandPending")
+    if not pending then return token(nil) end
+    local ok, value = pcall(pending)
+    if not ok then return READ_RAISED end
+    return token(value)
+end
+
+local function inboxCounts()
+    local read = globalValue("GetInboxNumItems")
+    if type(read) ~= "function" then return token(nil), token(nil) end
+    local ok, held, total = pcall(read)
+    if not ok then return READ_RAISED, READ_RAISED end
+    return token(held), token(total)
+end
+
+--- Whether a take call's first argument can name a mail.
+local function mailIndex(value)
+    return type(value) == "number" and not isSecret(value) and value == math.floor(value)
+        and value >= 1 and value <= 2147483647
+end
+
+--- GetInboxHeaderInfo's cells 3, 4, 5, 6, 8 and 9; `none` where it answers nothing.
+local function headerCell(index)
+    local key = "m" .. token(index) .. ":"
+    local read = globalValue("GetInboxHeaderInfo")
+    if type(read) ~= "function" then return key .. token(nil) end
+    local ok, _, _, sender, subject, money, cod, _, items, wasRead = pcall(read, index)
+    if not ok then return key .. READ_RAISED end
+    local cells = { safe(token(sender), MAX_MAIL_SENDER_BYTES),
+        safe(token(subject), MAX_MAIL_SUBJECT_BYTES), token(money), token(cod), token(items),
+        token(wasRead) }
+    for _, cell in ipairs(cells) do
+        if cell ~= token(nil) then return key .. table.concat(cells, "/") end
+    end
+    return key .. "none"
+end
+
+--- The inbox as the client answers it now, with mail `index`'s header where one is
+--- named.
+local function mailReading(index)
+    local held, total = inboxCounts()
+    local text = "pend:" .. commandPending() .. " held:" .. held .. " total:" .. total
+    if mailIndex(index) then text = text .. " " .. headerCell(index) end
+    return safe(text, MAX_MAIL_BYTES)
+end
+
 -- ── The ring ────────────────────────────────────────────────────────────────
 
 --- Append one row, dropping the OLDEST when full (unlike the probe's refusal list): a
@@ -198,21 +264,32 @@ end
 --- One observed call. Runs inside the CLIENT'S call frame, so it must not raise:
 --- every read is local, every string goes through `safe`, the flag test is first.
 local function recordCall(call, ...)
-    if not recording then return end
+    if not recording then return nil end
     local arity = select("#", ...)
-    appendRow({
+    local row = {
         t = elapsed(),
         call = safe(call, MAX_CALL_BYTES),
         arity = arity,
         args = joinArgs(arity, ...),
         ret = safe(RET_UNOBSERVED, MAX_RET_BYTES),
-    })
+    }
+    appendRow(row)
+    return row
 end
 
 --- A closure per symbol: a post-hook is never told which function it is hooked to.
 local function noteFor(call)
     return function(...)
         recordCall(call, ...)
+    end
+end
+
+--- A mail symbol's closure: the row also reads the inbox as the call left it, and the
+--- header of the mail a take's first argument names.
+local function mailNoteFor(call)
+    return function(...)
+        local row = recordCall(call, ...)
+        if row then row.mail = mailReading((...)) end
     end
 end
 
@@ -238,9 +315,6 @@ local WATCHED_EVENTS = {
     "AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED",
     "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED",
     "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
-    "MAIL_SEND_SUCCESS",
-    "MAIL_FAILED",
-    "MAIL_INBOX_UPDATE",
     "ITEM_LOCK_CHANGED",
     "BAG_UPDATE_DELAYED",
     "TRADE_SKILL_UPDATE",
@@ -250,25 +324,51 @@ local WATCHED_EVENTS = {
     "CHAT_MSG_SYSTEM",
 }
 
+-- Watched too, and each one's row or stamp also reads the inbox and its first mail.
+local MAIL_EVENTS = {
+    "MAIL_SHOW",
+    "MAIL_CLOSED",
+    "MAIL_INBOX_UPDATE",
+    "MAIL_SUCCESS",
+    "MAIL_FAILED",
+    "MAIL_SEND_SUCCESS",
+    "CLOSE_INBOX_ITEM",
+    "UPDATE_PENDING_MAIL",
+    "MAIL_OPEN_ALL_CANCELED",
+    "SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY",
+    "SECURE_TRANSFER_CANCEL",
+    "PLAYER_MONEY",
+}
+local isMailEvent = {}
+for _, name in ipairs(MAIL_EVENTS) do
+    isMailEvent[name] = true
+    WATCHED_EVENTS[#WATCHED_EVENTS + 1] = name
+end
+
 --- One observed event. It stamps the newest row if that row has no event yet (the
---- first event after a call explains it); otherwise it takes its own row.
+--- first event after a call explains it); otherwise it takes its own row. A mail
+--- event's stamp is `evmail`, so the row's own `mail` reading survives beside it.
 local function recordEvent(event, ...)
     if not recording then return end
     local now = elapsed()
+    local mailEvent = isMailEvent[event] == true
     local newest = rows[#rows]
     if type(newest) == "table" and (newest.ev == nil or newest.ev == "") then
         newest.ev = safe(token(event) .. "+" .. tenths(now - (newest.t or now)),
             MAX_EVENT_BYTES)
+        if mailEvent then newest.evmail = mailReading(1) end
         return
     end
     local arity = select("#", ...)
-    appendRow({
+    local row = {
         t = now,
         call = safe(token(event), MAX_CALL_BYTES),
         arity = arity,
         args = joinArgs(arity, ...),
         ret = safe(RET_UNOBSERVED, MAX_RET_BYTES),
-    })
+    }
+    if mailEvent then row.mail = mailReading(1) end
+    appendRow(row)
 end
 
 local function onRecorderEvent(_, event, ...)
@@ -408,19 +508,19 @@ local function installMailHooks()
         hooksecurefunc("ClickSendMailItemButton", noteFor("ClickSendMailItemButton"))
     end
     if hookableGlobal("TakeInboxItem") then
-        hooksecurefunc("TakeInboxItem", noteFor("TakeInboxItem"))
+        hooksecurefunc("TakeInboxItem", mailNoteFor("TakeInboxItem"))
     end
     if hookableGlobal("TakeInboxMoney") then
-        hooksecurefunc("TakeInboxMoney", noteFor("TakeInboxMoney"))
+        hooksecurefunc("TakeInboxMoney", mailNoteFor("TakeInboxMoney"))
     end
     if hookableGlobal("AutoLootMailItem") then
-        hooksecurefunc("AutoLootMailItem", noteFor("AutoLootMailItem"))
+        hooksecurefunc("AutoLootMailItem", mailNoteFor("AutoLootMailItem"))
     end
     if hookableGlobal("DeleteInboxItem") then
-        hooksecurefunc("DeleteInboxItem", noteFor("DeleteInboxItem"))
+        hooksecurefunc("DeleteInboxItem", mailNoteFor("DeleteInboxItem"))
     end
     if hookableGlobal("CheckInbox") then
-        hooksecurefunc("CheckInbox", noteFor("CheckInbox"))
+        hooksecurefunc("CheckInbox", mailNoteFor("CheckInbox"))
     end
 end
 
@@ -598,7 +698,9 @@ local function rowCells(row)
         "args=" .. tostring(row.args),
         "ret=" .. tostring(row.ret),
     }
+    if row.mail then cells[#cells + 1] = "mail=" .. row.mail end
     if row.ev then cells[#cells + 1] = "ev=" .. row.ev end
+    if row.evmail then cells[#cells + 1] = "evmail=" .. row.evmail end
     return cells
 end
 

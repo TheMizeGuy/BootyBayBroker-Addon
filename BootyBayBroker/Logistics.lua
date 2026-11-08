@@ -2753,7 +2753,13 @@ end
 local function renderCollectResult(self, pane, answer)
     if type(answer) ~= "table" then return false end
     if answer.ok == true then
-        pane.awaitingTake = true
+        -- A press that began a run (every press does) is read off the run's own line
+        -- from here on, which follows the mail through every part it has.
+        if type(answer.run) == "table" then
+            pane.runShown, pane.awaitingTake = true, nil
+        else
+            pane.awaitingTake = true
+        end
         -- A paid mail's identical twin inherits its row id, so the selection would slide
         -- onto a charge the player never chose: the next payment needs its own.
         if answer.codCopper ~= nil then
@@ -3273,6 +3279,14 @@ function S.collectAllTip(pane)
         lines[#lines + 1] = BBB.FormatLabel("LOGISTICS_COLLECT_ALL_SKIPS_ROOM",
             "Leaves %d with items until your bags have room.", plan.room)
     end
+    if plan ~= nil and (plan.gm or 0) > 0 then
+        lines[#lines + 1] = BBB.FormatLabel("LOGISTICS_COLLECT_ALL_SKIPS_GM",
+            "Leaves %d from a Game Master; open them yourself.", plan.gm)
+    end
+    if plan ~= nil and (plan.refused or 0) > 0 then
+        lines[#lines + 1] = BBB.FormatLabel("LOGISTICS_COLLECT_ALL_SKIPS_REFUSED",
+            "Leaves %d the game refused this visit; open them yourself.", plan.refused)
+    end
     return table.concat(lines, "\n")
 end
 
@@ -3290,6 +3304,13 @@ function S.paintCollectAll(self, pane, reading, offReason)
         pane.allPlan, pane.roomHeld = nil, nil
         press:SetWords(function() return label("LOGISTICS_COLLECT_RUN_STOP", "Stop") end)
         call(press, "SetScript", "OnClick", function()
+            -- The Stop takes the press's place under the cursor inside the press's own
+            -- click: the second click of a double-click is not a Stop.
+            local at = type(_G.GetTime) == "function" and _G.GetTime() or nil
+            if at ~= nil and pane.runStartedAt ~= nil
+                and at - pane.runStartedAt < (UI.CONFIRM_SETTLE_SECONDS or 0.4) then
+                return
+            end
             ask(self, "MailCollectRunStop")
             pane.repaint()
         end)
@@ -3328,6 +3349,10 @@ function S.paintCollectAll(self, pane, reading, offReason)
         if plan.room == 0 and plan.cod > 0 then
             return press:SetReason("LOGISTICS_COLLECT_ONLY_COD",
                 "Only mail with a charge is left. Select one to pay for it and collect it.")
+        elseif plan.room == 0 and ((plan.gm or 0) + (plan.refused or 0)) > 0 then
+            return press:SetReason("LOGISTICS_COLLECT_ONLY_BY_HAND",
+                "Only mail to open yourself is left: from a Game Master, or refused by the"
+                    .. " game this visit.")
         elseif plan.room == 0 and #rows > 0 then
             return press:SetReason("LOGISTICS_COLLECT_NOTHING_LEFT",
                 "Nothing is left to collect: the mail here carries no gold or items.")
@@ -3343,6 +3368,7 @@ function S.paintCollectAll(self, pane, reading, offReason)
         onResult = function(answer)
             if type(answer) == "table" and type(answer.run) == "table" then
                 pane.runShown, pane.awaitingTake = true, nil
+                pane.runStartedAt = type(_G.GetTime) == "function" and _G.GetTime() or nil
             else
                 pane.runShown = nil
                 renderCollectResult(self, pane, answer)
@@ -3355,11 +3381,40 @@ function S.paintCollectAll(self, pane, reading, offReason)
         "Nothing can be collected right now; the line above says why.")
 end
 
+-- The stops nothing failed in: the player's own, the mailbox never answering, the cap,
+-- the game's own confirmation lapsing.
+local CALM_STOPS = {
+    player_stopped = true, no_answer = true, confirm_lapsed = true,
+    row_cap = true, unknown = true,
+}
+
+-- The result line over a one-mail press's run: the mail is one, so the line says what
+-- the press says (collecting, collected, or why it stopped) rather than counting it.
+function S.paintSingleRunLine(self, pane, state, run)
+    if run.status == "running" or run.status == "stopping" then
+        if type(state) == "table" and state.held == true then
+            setCollectResult(pane, "info", ask(self, "MailCollectConfirmText"))
+        else
+            setCollectResult(pane, "info", ask(self, "MailCollectOutcomeText", "requested"))
+        end
+    elseif run.status == "done" then
+        setCollectResult(pane, "ok", ask(self, "MailCollectOutcomeText", "taken"))
+    else
+        local said = run.sentence or ""
+        local moved = run.reason == "revalidation_diff" and type(run.diff) == "table"
+            and S.collectMovedText(self, run.diff) or nil
+        if moved ~= nil then said = said .. "\n" .. moved end
+        setCollectResult(pane, CALM_STOPS[run.reason] and "warn" or "danger", said)
+    end
+    return true
+end
+
 -- The result line over a Collect all run the pane's own press began: its progress while
 -- it goes and once done, and where and why it stopped. Answers whether it painted.
 function S.paintRunLine(self, pane, state)
     local run = ask(self, "MailCollectRunState")
     if type(run) ~= "table" then return false end
+    if run.single then return S.paintSingleRunLine(self, pane, state, run) end
     local taken, planned = run.taken or 0, run.planned or 0
     if run.status == "running" or run.status == "stopping" then
         if type(state) == "table" and state.held == true then
@@ -3377,9 +3432,7 @@ function S.paintRunLine(self, pane, state)
         local moved = run.reason == "revalidation_diff" and type(run.diff) == "table"
             and S.collectMovedText(self, run.diff) or nil
         if moved ~= nil then said = said .. "\n" .. moved end
-        -- A stop nothing failed in: the player's own, or the mailbox going quiet.
-        local calm = run.reason == "player_stopped" or run.reason == "stalled"
-        setCollectResult(pane, calm and "warn" or "danger", said)
+        setCollectResult(pane, CALM_STOPS[run.reason] and "warn" or "danger", said)
     end
     return true
 end
@@ -3531,6 +3584,9 @@ function S.paintCollect(self, pane, reading)
                     renderCollectResult(self, pane, answer)
                     pane.repaint()
                 end,
+                -- The press's run can settle on an event this file does not hear.
+                onStep = function() S.collectRunMoved() end,
+                onEnd = function() S.collectRunMoved() end,
             }) == true then
             pane.confirm:SetReason(nil)
             S.collectCaption(self, pane, cod, target.position, target.count)
@@ -3587,6 +3643,12 @@ function S.paintCollect(self, pane, reading)
     -- outcome sentence replaces "collecting" on the pane's result line. One the game's
     -- take-money dialog holds is waiting on the player, and the line points there. A
     -- Collect all run this pane began says its own progress instead.
+    -- A run the pane did not see begin (the dock shut and reopened mid-run) is painted
+    -- from the lane's own record of it.
+    local run = ask(self, "MailCollectRunState")
+    if type(run) == "table" and (run.status == "running" or run.status == "stopping") then
+        pane.runShown = true
+    end
     if pane.runShown and S.paintRunLine(self, pane, state) then
         pane.awaitingTake = nil
     elseif pane.awaitingTake and type(state) == "table" and state.held == true then
@@ -5715,7 +5777,7 @@ end
 local OBSERVED_EVENTS = {
     "BAG_UPDATE_DELAYED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "MERCHANT_UPDATE",
     "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "MAIL_SHOW", "MAIL_CLOSED",
-    "MAIL_INBOX_UPDATE", "MAIL_SEND_SUCCESS", "MAIL_SUCCESS", "MAIL_FAILED",
+    "MAIL_INBOX_UPDATE", "MAIL_SEND_SUCCESS", "MAIL_SUCCESS", "MAIL_FAILED", "CLOSE_INBOX_ITEM",
     "SECURE_TRANSFER_CONFIRM_SEND_MAIL", "SECURE_TRANSFER_CANCEL",
     "SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY",
     "CURRENT_SPELL_CAST_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
@@ -5729,6 +5791,7 @@ local EVENT_SECTION = {
     BANKFRAME_OPENED = "warehouse", BANKFRAME_CLOSED = "warehouse",
     MAIL_SHOW = "mail", MAIL_CLOSED = "mail", MAIL_INBOX_UPDATE = "mail",
     MAIL_SEND_SUCCESS = "mail", MAIL_SUCCESS = "mail", MAIL_FAILED = "mail",
+    CLOSE_INBOX_ITEM = "mail",
     SECURE_TRANSFER_CONFIRM_SEND_MAIL = "mail", SECURE_TRANSFER_CANCEL = "mail",
     SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY = "mail", CURRENT_SPELL_CAST_CHANGED = "destroy",
 }

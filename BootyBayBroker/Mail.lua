@@ -1152,12 +1152,25 @@ end
 function BBB:OnMailShow()
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = true
+    -- The collection lane's per-visit memory (the mails the game refused) starts over.
+    if type(self.MailCollectVisitBegan) == "function" then pcall(self.MailCollectVisitBegan, self) end
     -- MAIL_SHOW is the request; MAIL_INBOX_UPDATE is the answer that vouches for the list.
     state.inboxVouched = false
     -- A fresh throttle window per visit.
     state.rescanAt = nil
-    -- Blizzard's MailFrame asks too; this is in case it does not.
-    BBB.ClientCall(_G.CheckInbox)
+    -- Blizzard's own mail window asks the server for the list on every show, and the
+    -- modern engine throttles the request (`C_Mail.CanCheckInbox`) and answers a second
+    -- one later with the same list; asked here only where that window is absent and the
+    -- client says it may be.
+    if type(_G.MailFrame) ~= "table" then
+        local ns = _G.C_Mail
+        local allowed = true
+        if type(ns) == "table" and type(ns.CanCheckInbox) == "function" then
+            local ok, can = pcall(ns.CanCheckInbox)
+            allowed = not ok or can ~= false
+        end
+        if allowed then BBB.ClientCall(_G.CheckInbox) end
+    end
     -- NO SWEEP HERE: the request has only just gone out, so the inbox reads 0 mails whether
     -- empty or unanswered, and gate one would trust that zero.
 end

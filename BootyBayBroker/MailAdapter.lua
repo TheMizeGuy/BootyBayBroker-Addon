@@ -2401,18 +2401,19 @@ end
 --
 -- Everything between "the player named a mail" and the protected call that empties it.
 -- A mail joins the walk by an arm or by the press that takes it (`armsOnPress`).
--- One press is one take call (`AutoLootMailItem`, a whole mail; else one
--- `TakeInboxItem` or `TakeInboxMoney`), fire-and-observe: the press answers `requested`
--- and the outcome is settled from the next inbox the client publishes. The target is
--- re-derived by identity on every read, never carried as an index. Mail.lua's
--- `BBB:CaptureMailGold` runs over the armed row just before the take, because the invoice
--- reader answers only for an unread mail. A COD is a purchase: never swept up by
--- "collect all", armed only by name, gated on the receipt queue. Location capture is
--- suppressed once for a queued walk, and once for the visit when the walks are single
--- press-armed mails (`SetLocationCaptureBatch`, lowered at MAIL_CLOSED). No timer
--- advances the walk, and the one event that does is a Collect all run's settle (its own
--- section, below). Its listeners live on a second private frame (the send half's
--- unregisters when its window closes).
+-- Every press is a RUN (its own section, below): the take calls Blizzard's own Open All
+-- makes, one command each (`TakeInboxMoney`, else `TakeInboxItem` on one slot),
+-- fire-and-observe: the press answers `requested`, the list the client next publishes
+-- settles the take where it shows the mail gone or lighter, and the next part of the
+-- mail, or the next mail, is taken on that settle. A list that shows no change settles
+-- nothing; a take the client never answers about closes at `unknown` at its deadline.
+-- The target is re-derived by identity on every read, never carried as an index.
+-- Mail.lua's `BBB:CaptureMailGold` runs over the armed row just before the take, because
+-- the invoice reader answers only for an unread mail. A COD is a purchase: never swept
+-- up by "collect all", armed only by name, gated on the receipt queue. Location capture
+-- is suppressed once for a queued walk, and once for the visit when the walks are single
+-- press-armed mails (`SetLocationCaptureBatch`, lowered at MAIL_CLOSED). Its listeners
+-- live on a second private frame (the send half's unregisters when its window closes).
 
 -- ── Tunables ────────────────────────────────────────────────────────────────
 
@@ -2431,15 +2432,32 @@ BBB.MAIL_COLLECT_MAX_ATTACHMENTS = BBB.MAIL_COLLECT_MAX_ATTACHMENTS or 16
 -- would refuse every later press; past it the take settles as any other does.
 BBB.MAIL_COLLECT_CONFIRM_SECONDS = BBB.MAIL_COLLECT_CONFIRM_SECONDS or 60
 
-local TAKE_ALL_CALL = "AutoLootMailItem"
+-- How long a take has to show in the list the client publishes before the lane closes it
+-- at `unknown` and a run stops to be pressed again: the send half's window. The list is
+-- what settles a take; this only bounds the wait for it.
+BBB.MAIL_COLLECT_OBSERVE_SECONDS = BBB.MAIL_COLLECT_OBSERVE_SECONDS or 10
+
+-- The pace at which a run re-reads the client's own "a mail command is with the server"
+-- flag once the mailbox has reported the last take settled but the flag still reads
+-- true: Blizzard's own Open All's OPEN_ALL_MAIL_MIN_DELAY. It decides nothing; the
+-- report did.
+BBB.MAIL_COLLECT_FLAG_WAIT_SECONDS = BBB.MAIL_COLLECT_FLAG_WAIT_SECONDS or 0.15
+
+-- How many rows of the lane's own trace are kept (`BBB:MailCollectTrace`).
+BBB.MAIL_TRACE_ROWS = BBB.MAIL_TRACE_ROWS or 60
+
 local TAKE_ITEM_CALL = "TakeInboxItem"
 local TAKE_MONEY_CALL = "TakeInboxMoney"
 
--- The events the walk listens for. `MAIL_INBOX_UPDATE` is the client's own "the
--- list changed", which is what SETTLES a take and re-derives the armed rows;
--- `MAIL_FAILED` is the client saying the command in flight did not happen. The
--- other two end the visit and drop every arm, because an armed row is a claim about
--- a list the client has stopped answering for.
+-- This half's later names live here: the chunk is near Lua's local ceiling.
+local Lane = {}
+
+-- The events the walk listens for. `MAIL_INBOX_UPDATE` is the client's own "look at the
+-- list again": a list that shows the mail gone or lighter SETTLES the take and
+-- re-derives the armed rows, one that shows no change settles nothing (Blizzard's own
+-- Open All reads it the same way); `MAIL_FAILED` is the client saying the command in
+-- flight did not happen. The other two end the visit and drop every arm, because an
+-- armed row is a claim about a list the client has stopped answering for.
 local COLLECT_STEP_EVENT = "MAIL_INBOX_UPDATE"
 local COLLECT_FAILED_EVENT = "MAIL_FAILED"
 local COLLECT_END_EVENTS = { "MAIL_CLOSED", "PLAYER_ENTERING_WORLD" }
@@ -2454,13 +2472,18 @@ local COLLECT_END_EVENTS = { "MAIL_CLOSED", "PLAYER_ENTERING_WORLD" }
 -- register, neither does the cancel here.
 local COLLECT_ASK_EVENT = "SECURE_TRANSFER_CONFIRM_TAKE_MAIL_MONEY"
 
--- A take's own consequences: the command's success, and its gold or items landing. The
--- inbox update can report a take while `C_Mail.IsCommandPending()` still reads true, and
--- the flag clears with no event of its own, so these are where such a take is next seen
--- settled. Each settles only a take the inbox already shows answered.
+-- A take's own consequences: the command's success, its gold or items landing, and the
+-- client closing the mail (`CLOSE_INBOX_ITEM`, the one report that names a mail leaving).
+-- Each is a reason to read the list again; the list is what settles.
 local COLLECT_SIGN_EVENTS = {
     MAIL_SUCCESS = true, PLAYER_MONEY = true, BAG_UPDATE_DELAYED = true,
+    CLOSE_INBOX_ITEM = true,
 }
+
+-- The client's own error line (a full bag, an item it will not let the player hold
+-- another of), the one place some refusals are said. Heard only while a take is in
+-- flight, and read only at that take's window: the event is global.
+local COLLECT_ERROR_EVENT = "UI_ERROR_MESSAGE"
 
 -- The separator the row identity joins on. A control byte, so a sender or subject
 -- carrying the separator cannot forge another mail's identity.
@@ -2635,14 +2658,18 @@ collectTakeHeld = function() return collectPending ~= nil and collectPending.hel
 -- take on it before the send's listener reads the same event.
 local collectSucceededAt = nil
 
--- A generic result is the take's while the take is with the server. One the take-money
--- dialog holds has nothing there but the player's answer to come, so a failure then is a
--- send's whose own mail is out; a success stays the take's, because read as the send's it
--- would book a mail nobody saw leave.
+-- A generic result is the take's while the take is with the server, and in the frame a
+-- take settled in (the client reports the list and the command's success in one
+-- dispatch, and the list may be heard first). One the take-money dialog holds has
+-- nothing there but the player's answer to come, so a failure then is a send's whose own
+-- mail is out; a success stays the take's, because read as the send's it would book a
+-- mail nobody saw leave.
 collectClaimsResult = function(event)
     if collectPending == nil then
-        return event == "MAIL_SUCCESS" and collectSucceededAt ~= nil
-            and collectSucceededAt == frameClock()
+        local now = frameClock()
+        if now == nil then return false end
+        if Lane.settledAt == now then return true end
+        return event == "MAIL_SUCCESS" and collectSucceededAt == now
     end
     if event ~= COLLECT_FAILED_EVENT or not collectPending.held then return true end
     return not sendOut()
@@ -2654,7 +2681,7 @@ local collectRefusal = nil  -- the last refusal, for the read-only view
 local collectRun = nil
 
 local endWalk
-local closeRun, advanceRun, lapseRun
+local closeRun, advanceRun
 
 -- A refusal in the one shape every caller of this half reads. Deliberately its own
 -- helper rather than the send half's `refuse`: the two vocabularies are disjoint and
@@ -2713,13 +2740,82 @@ function BBB:MailInboxTotal()
     return math.floor(number)
 end
 
+-- ── The trace ───────────────────────────────────────────────────────────────
+--
+-- What this lane did and heard, the last MAIL_TRACE_ROWS of it, so a report of a press
+-- that went wrong arrives with the client's own words rather than a sentence: each take
+-- call made, each event heard with the client's command flag and the list's size at that
+-- moment, each settle's word and each stop's. Diffable tokens only: no sender, subject,
+-- gold or item ever enters a row. Session-scoped, with the same rows in the account file
+-- (`GlobalTable("mailtrace")`, a ring the budget may drop) so a /reload keeps the last
+-- visit's. Read by `BBB:MailCollectTrace()` and `/bbb mailtrace`.
+Lane.trace = { rows = {}, dropped = 0, stored = nil }
+
+Lane.persistTrace = function()
+    local trace = Lane.trace
+    if trace.stored ~= nil then return end
+    if not callable(BBB.GlobalTable) then return end
+    local ok, section = pcall(BBB.GlobalTable, BBB, "mailtrace")
+    if not ok or type(section) ~= "table" then return end
+    -- The rows the last session left: kept ahead of this session's, within the ring, so
+    -- a /reload between a press and its report loses nothing.
+    local cap = math.max(1, math.floor(tonumber(BBB.MAIL_TRACE_ROWS) or 60))
+    local merged = {}
+    if type(section.rows) == "table" then
+        local room = cap - #trace.rows
+        local old = section.rows
+        for i = math.max(1, #old - room + 1), #old do
+            local row = old[i]
+            if type(row) == "table" then merged[#merged + 1] = row end
+        end
+    end
+    for _, row in ipairs(trace.rows) do merged[#merged + 1] = row end
+    trace.rows = merged
+    for key in pairs(section) do section[key] = nil end
+    section.rows = trace.rows
+    section.dropped = trace.dropped
+    trace.stored = section
+end
+
+Lane.note = function(kind, a, b)
+    local trace = Lane.trace
+    local rows = trace.rows
+    local cap = math.max(1, math.floor(tonumber(BBB.MAIL_TRACE_ROWS) or 60))
+    if #rows >= cap then
+        table.remove(rows, 1)
+        trace.dropped = trace.dropped + 1
+        if trace.stored then trace.stored.dropped = trace.dropped end
+    end
+    local pending = commandPending()
+    rows[#rows + 1] = {
+        t = frameClock(),
+        k = kind,
+        a = type(a) == "string" and a or tonumber(a),
+        b = type(b) == "string" and b or tonumber(b),
+        p = pending == nil and "nil" or tostring(pending),
+        n = inboxHeld(),
+    }
+    Lane.persistTrace()
+end
+
+--- The lane's trace as fresh rows, oldest first: `{ t, k, a, b, p, n }` (frame clock,
+--- kind, two tokens, the command flag, the mails held), and how many rows the ring
+--- dropped.
+function BBB:MailCollectTrace()
+    local out, trace = {}, Lane.trace
+    for i, row in ipairs(trace.rows) do
+        out[i] = { t = row.t, k = row.k, a = row.a, b = row.b, p = row.p, n = row.n }
+    end
+    return out, trace.dropped
+end
+
 -- One mail's header, in named fields. Positions from the client's own tuple:
 -- 3 sender, 4 subject, 5 money, 6 payment on delivery, 7 days left, 8 attachment
 -- count — each offset by one here because `pcall` puts its own boolean first.
 local function headerAt(index)
     local fn = _G.GetInboxHeaderInfo
     if not callable(fn) then return nil end
-    local ok, _, _, sender, subject, money, cod, days, items = pcall(fn, index)
+    local ok, _, _, sender, subject, money, cod, days, items, _, _, _, _, gm = pcall(fn, index)
     if ok ~= true then return nil end
     if type(sender) ~= "string" and type(subject) ~= "string" then return nil end
     days = tonumber(days)
@@ -2733,6 +2829,9 @@ local function headerAt(index)
         attachments = copperOf(items),
         -- For what a surface shows, never for telling mails apart (`identityOf`).
         daysLeft = days,
+        -- A Game Master's mail is the player's to open by hand (Blizzard's own Open All
+        -- skips it, so restored items are never missed): never in a Collect all plan.
+        isGM = gm == true,
     }
 end
 
@@ -2941,8 +3040,7 @@ local function collectCapable()
     if not callable(_G.GetInboxNumItems) or not callable(_G.GetInboxHeaderInfo) then
         return false
     end
-    return callable(_G.AutoLootMailItem) or callable(_G.TakeInboxItem)
-        or callable(_G.TakeInboxMoney)
+    return callable(_G.TakeInboxItem) or callable(_G.TakeInboxMoney)
 end
 
 -- The client's own "a mail command is with the server": true, false, or nil where
@@ -3018,6 +3116,7 @@ local function stopListening(keepEnds)
     if callable(collectFrame.UnregisterEvent) then
         pcall(collectFrame.UnregisterEvent, collectFrame, COLLECT_STEP_EVENT)
         pcall(collectFrame.UnregisterEvent, collectFrame, COLLECT_FAILED_EVENT)
+        pcall(collectFrame.UnregisterEvent, collectFrame, COLLECT_ERROR_EVENT)
         pcall(collectFrame.UnregisterEvent, collectFrame, COLLECT_ASK_EVENT)
         pcall(collectFrame.UnregisterEvent, collectFrame, SECURE_CANCEL_EVENT)
         for event in pairs(COLLECT_SIGN_EVENTS) do
@@ -3032,6 +3131,7 @@ local function stopListening(keepEnds)
     if keepEnds and type(collectListeners) == "table" then
         collectListeners[COLLECT_STEP_EVENT] = nil
         collectListeners[COLLECT_FAILED_EVENT] = nil
+        collectListeners[COLLECT_ERROR_EVENT] = nil
         collectListeners[COLLECT_ASK_EVENT] = nil
         collectListeners[SECURE_CANCEL_EVENT] = nil
         for event in pairs(COLLECT_SIGN_EVENTS) do collectListeners[event] = nil end
@@ -3055,28 +3155,29 @@ local function takeVerdict(token)
     return nil
 end
 
--- SETTLE the take in flight against the list the client now shows. The client names
--- no mail in its report, so the verdict is read off the mail's own family and tuple:
--- a family that shrank lost the mail (`taken`); a tuple class that shrank while the
--- family held is the mail still standing with less on it (`partial`); a failure the
--- client reported, or a refusal attributed to our call, is `failed`; and a list that
--- shows no change is `unknown` rather than either claim. `failed` is true for
--- MAIL_FAILED and "declined" for the take-money dialog's cancel. A take that dialog
--- asked about is read off the mail's own seat instead (the inbox stays the player's
--- while it stands, and a look-alike they empty by hand shrinks the family too), and
--- one it still holds stays in flight until the mail or its gold is gone; answers nil
--- then. `quiet`: a reading from a take's consequence rather than the inbox's own report,
--- where a list showing no change settles nothing either.
-local function settleTake(rows, failed, quiet)
+-- SETTLE the take in flight against the list the client now shows, where that list is
+-- EVIDENCE. The client names no mail in its report, so the verdict is read off the two
+-- exact tuples the take can leave behind, both counted when the call went out: the mail
+-- as it was (`identity`), and the mail less the part this take asked for (`expect`: the
+-- gold gone after a money take, one attachment and the charge gone after an item take).
+-- One more row of the lighter tuple than before is `partial` (or `taken` where that tuple
+-- holds nothing a take could hand over); one row fewer of the unchanged tuple, with no
+-- lighter one, is `taken`, the mail gone; the client closing the mail's own index
+-- (CLOSE_INBOX_ITEM) is `taken` too. A look-alike that arrives or leaves meanwhile
+-- carries another tuple and moves neither count. A failure the client reported, or a
+-- refusal attributed to our call, is `failed`. A list that shows NO change settles
+-- nothing and answers nil: the take stays in flight for the client's next report or its
+-- deadline (`Lane.closeTake`), which is how Blizzard's own Open All reads the inbox, as
+-- a thing to look at again rather than as a verdict. `failed` is true for MAIL_FAILED
+-- and "declined" for the take-money dialog's cancel. A take that dialog asked about is
+-- read off the mail's own seat instead (the inbox stays the player's while the dialog
+-- stands, and a look-alike they empty by hand must not answer for it), and one it still
+-- holds settles only on a list without the mail or its gold.
+local function settleTake(rows, failed, witness)
     local pending = collectPending
     local entry = pending.entry
-    local familyNow, classNow = 0, 0
-    for _, row in ipairs(rows) do
-        if row.family == pending.family then familyNow = familyNow + 1 end
-        if row.identity == pending.identity then classNow = classNow + 1 end
-    end
     local refused = takeVerdict(pending.token)
-    local outcome
+    local outcome, lighter
     if refused or failed then
         outcome = "failed"
     elseif pending.asked then
@@ -3085,38 +3186,49 @@ local function settleTake(rows, failed, quiet)
         if seat == nil or changedSeat[entry] or emptied(seat) then
             outcome = "taken"
         elseif seat.moneyCopper < pending.money then
-            -- The gold the dialog asked about left and the rest stayed: answered.
             outcome = "partial"
-        elseif pending.held then
+        elseif witness ~= nil then
+            outcome = witness
+        else
             return nil
-        elseif seat.identity ~= pending.identity then
-            outcome = "partial"
-        else
-            outcome = "unknown"
         end
-    elseif familyNow < pending.familyBefore then
-        outcome = "taken"
     else
-        -- The family held, so the mail is still listed: found at its seat, it is
-        -- either emptied (collected, whatever the client keeps listing) or still
-        -- holding something (a partial take), and a list showing no change at all
-        -- is `unknown`. A seat another mail took in this same update is not the
-        -- mail: it is nowhere in the list, so it left, and the family held only
-        -- because the newcomer joined it.
-        local placed, changedSeat = assign({ entry }, rows)
-        local seat = placed[entry]
-        if seat ~= nil and changedSeat[entry] then
+        local same, less = 0, 0
+        for _, row in ipairs(rows) do
+            if row.identity == pending.identity then same = same + 1 end
+            if row.identity == pending.expect then
+                less = less + 1
+                if lighter == nil or row.familyOccurrence == entry.familyOccurrence then
+                    lighter = row
+                end
+            end
+        end
+        if less > pending.expectBefore then
+            outcome = pending.expectEmptied and "taken" or "partial"
+        elseif same < pending.classBefore then
             outcome = "taken"
-        elseif seat ~= nil and emptied(seat) then
-            outcome = "taken"
-        elseif classNow < pending.classBefore then
-            outcome = "partial"
+        elseif witness ~= nil then
+            -- The take's own report (its MAIL_SUCCESS) with a list that shows no change:
+            -- a look-alike arrived as the mail changed. The report decides at the window.
+            outcome = witness
         else
-            outcome = "unknown"
+            -- No evidence yet. The counts ratchet upward, so a twin that joined before
+            -- this mail leaves cannot mask the settle when it does.
+            if same > pending.classBefore then pending.classBefore = same end
+            if less > pending.expectBefore then pending.expectBefore = less end
+            return nil
         end
     end
-    if quiet and outcome == "unknown" then return nil end
     collectPending = nil
+    Lane.settledAt = frameClock()
+    Lane.note("settle", pending.call, outcome)
+    -- The letter as it stood when this take went out, for the opened record; the entry
+    -- itself moves on to what the mail now holds, which its next part is confirmed
+    -- against.
+    local before = { sender = entry.sender, subject = entry.subject,
+        moneyCopper = entry.moneyCopper, codCopper = entry.codCopper,
+        attachments = entry.attachments, outcome = outcome }
+    if outcome == "partial" and lighter ~= nil then rebase(entry, lighter) end
     local step = pending.step
     if step ~= nil then step.outcome = outcome end
     if refused then
@@ -3128,11 +3240,22 @@ local function settleTake(rows, failed, quiet)
         local reason = "declined"
         if failed ~= "declined" then
             -- MAIL_FAILED does not say why. The one cause worth its own sentence is a
-            -- full bag, and the client's own free-slot count is what can say it.
+            -- full bag: the client's own free-slot count says it, or the error line the
+            -- client showed the player meanwhile.
             local free = freeBagSlots()
-            reason = (free ~= nil and free <= 0) and "inventory_full" or "client_refused"
+            reason = ((free ~= nil and free <= 0) or pending.uiReason == "inventory_full")
+                and "inventory_full" or "client_refused"
+            -- A mail whose item the game refused is left out of the visit's next Collect
+            -- all, named on the dock, so one such mail never wedges every press after it.
+            if reason ~= "inventory_full" and pending.call == TAKE_ITEM_CALL then
+                Lane.refused[entry.identity] = true
+            end
         end
         collectRefuse(reason, { call = pending.call })
+    elseif not pending.succeeded then
+        -- Settled off the list before its own success report: that report, when it
+        -- comes, is this take's and vouches for no other.
+        Lane.owedSuccesses = Lane.owedSuccesses + 1
     end
     -- A run's step reads its own take's word, never the lane's last.
     if step ~= nil and (refused or failed) then step.refusal = collectRefusal.reason end
@@ -3147,11 +3270,9 @@ local function settleTake(rows, failed, quiet)
         end
     end
     -- The Mail tab's one opened writer, which the inbox walk feeds too: a take both
-    -- report is one row. The letter as it stood when the press read it.
+    -- report is one row. The letter as it stood when this take went out.
     if (outcome == "taken" or outcome == "partial") and callable(BBB.RecordMailOpened) then
-        pcall(BBB.RecordMailOpened, BBB, { sender = entry.sender, subject = entry.subject,
-            moneyCopper = entry.moneyCopper, codCopper = entry.codCopper,
-            attachments = entry.attachments, outcome = outcome })
+        pcall(BBB.RecordMailOpened, BBB, before)
     end
     collectLast = {
         id = entry.id,
@@ -3168,11 +3289,9 @@ end
 -- row that is now that mail, dropping the ones that are no longer in the inbox.
 -- THE WALK STEPS HERE AND TAKES NOTHING: the next mail becomes addressable, and the
 -- player's own press is what spends it.
-local function observe(failed, quiet)
+local function observe(failed)
     local rows = enumerate()
-    if collectPending ~= nil and (failed or commandPending() ~= true) then
-        settleTake(rows, failed, quiet)
-    end
+    if collectPending ~= nil then settleTake(rows, failed) end
     if #collectArmed == 0 then
         if collectPending == nil then endWalk(true) end
         return rows
@@ -3207,17 +3326,94 @@ local function observe(failed, quiet)
 end
 
 -- The observation a read owes. A take the client has finished with is settled here
--- when the inbox update that reported it reached some other listener first — a
--- surface repainting ahead of this file's own frame would otherwise read a take as
--- still in flight until the NEXT update. Only where the client's predicate says the
--- command is done: with no predicate, the events and the next press settle it. A live
--- Collect all run's take is left to the run's own listener, where its next mail is
--- taken: a read can run from a timer.
+-- when the report that showed it reached some other listener first — a surface
+-- repainting ahead of this file's own frame would otherwise read a take as still in
+-- flight until the NEXT report. A live run's take is left to the run's own listener and
+-- deadline, where its next part is taken: a read can run from anywhere.
 local function catchUp()
-    if collectPending == nil or commandPending() ~= false then return end
+    if collectPending == nil then return end
     local step = collectPending.step
-    if step ~= nil and collectRun ~= nil and collectRun.current == step then return end
+    local running = step ~= nil and collectRun ~= nil and collectRun.current == step
+    -- A refusal the client attributed to our own call is evidence a read may act on: it
+    -- only ever stops the run.
+    if running and takeVerdict(collectPending.token) == nil then return end
     observe(false)
+    if running then advanceRun(BBB) end
+end
+
+-- The one way a take the client never answers about leaves the lane: `unknown`, the
+-- honest word, never a claim. The run's step keeps whether the take-money dialog had
+-- asked about it, which names the stop it earns.
+Lane.closeTake = function(pending)
+    if collectPending ~= pending then return end
+    collectPending = nil
+    local step = pending.step
+    if step ~= nil then
+        step.outcome = "unknown"
+        step.asked = pending.asked == true
+    end
+    collectLast = {
+        id = pending.entry.id,
+        outcome = "unknown",
+        call = pending.call,
+        sender = pending.entry.sender,
+        subject = pending.entry.subject,
+    }
+    Lane.note("close", pending.call, "unknown")
+end
+
+-- The mails this visit's takes the game refused by item (keyed by their tuple), left out
+-- of the next Collect all plan and named on the dock; forgotten when the visit ends or
+-- a new one begins. The successes a settled take still owes: a MAIL_SUCCESS that arrives
+-- after its take settled on the list pays one off rather than vouching for the take now
+-- in flight.
+Lane.refused = {}
+Lane.owedSuccesses = 0
+
+--- A mailbox visit began (Mail.lua's MAIL_SHOW): the last visit's refusals and owed
+--- reports are forgotten.
+function BBB:MailCollectVisitBegan()
+    Lane.refused = {}
+    Lane.owedSuccesses = 0
+    return true
+end
+
+-- A deadline's own look at the take it was armed for, where the take is still in flight:
+-- the list is read once more and, where it settles the take, the run goes on from the
+-- mailbox's own evidence. Where the list shows no change but the take's own MAIL_SUCCESS
+-- was heard, the report decides. Where neither did, the take closes at `unknown`, or
+-- `failed` where the client's error line named a cause, and the run stops to be pressed
+-- again. `C_Timer.After` cannot be cancelled, so a deadline acts only for its own take and
+-- only while that take is still with the server.
+Lane.expire = function(pending)
+    if collectPending ~= pending then return end
+    pcall(observe, false)
+    if collectPending == pending and pending.closed then
+        -- The client closed the take's own index: the mail left.
+        pcall(settleTake, enumerate(), false, "taken")
+    end
+    if collectPending == pending and pending.succeeded then
+        pcall(settleTake, enumerate(), false, pending.expectEmptied and "taken" or "partial")
+    end
+    if collectPending == pending and pending.uiReason ~= nil then
+        pcall(settleTake, enumerate(), true)
+    end
+    if collectPending == pending then Lane.closeTake(pending) end
+    pcall(advanceRun, BBB)
+    -- No client event marks this, so the pane is asked to look again.
+    if callable(BBB.RefreshMailCollect) then pcall(BBB.RefreshMailCollect, BBB) end
+end
+
+-- The window a take has to show in the list, armed at the call. A take the take-money
+-- dialog holds is left to the hold's own deadline (`holdTake`).
+Lane.armDeadline = function(pending)
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or not callable(timer.After) then return false end
+    local seconds = math.max(0, tonumber(BBB.MAIL_COLLECT_OBSERVE_SECONDS) or 10)
+    return pcall(timer.After, seconds, function()
+        if pending.held then return end
+        Lane.expire(pending)
+    end)
 end
 
 -- The take the game's take-money dialog is asking the player about: held, so no list
@@ -3233,11 +3429,7 @@ local function holdTake(pending)
     local armed = pcall(timer.After, seconds, function()
         if collectPending ~= pending or not pending.held then return end
         pending.held = false
-        pcall(observe, false)
-        -- A timer never takes the next mail: a run waiting on this answer stops.
-        pcall(lapseRun)
-        -- No client event marks this, so the pane is asked to look again.
-        if callable(BBB.RefreshMailCollect) then pcall(BBB.RefreshMailCollect, BBB) end
+        Lane.expire(pending)
     end)
     pending.held = armed
 end
@@ -3255,11 +3447,38 @@ local function startListening()
         if not callable(frame.RegisterEvent) or not callable(frame.SetScript) then return end
         -- Named once rather than a closure per event: a walk hears an inbox update for
         -- every take.
-        local function heardCollect(event)
+        local function heardCollect(event, arg1, arg2)
+            -- The trace keeps an index, never an item id.
+            Lane.note("event", event, event == "CLOSE_INBOX_ITEM" and arg1 or nil)
+            -- A report fired inside the take call itself, before the call returned and
+            -- the take was recorded: kept on the take's record for the call site to read.
+            if collectAsking ~= nil and (event == COLLECT_STEP_EVENT
+                or event == COLLECT_FAILED_EVENT) then
+                if event == COLLECT_FAILED_EVENT then
+                    collectAsking.failedInside = true
+                else
+                    collectAsking.reportInside = true
+                end
+                return
+            end
+            if event == COLLECT_ERROR_EVENT then
+                -- The modern engine's payload is (errorType, message); the legacy frame's
+                -- is the message alone.
+                local message = type(arg1) == "string" and arg1 or arg2
+                local pending = collectPending or collectAsking
+                if pending ~= nil and type(message) == "string" and message ~= "" then
+                    if message == _G.ERR_INV_FULL then
+                        pending.uiReason = "inventory_full"
+                    elseif message == _G.ERR_ITEM_MAX_COUNT then
+                        pending.uiReason = "client_refused"
+                    end
+                end
+                return
+            end
             if event == COLLECT_STEP_EVENT then
                 observe(false)
-                -- The one place a Collect all run takes its next mail: the client's
-                -- own report that the last one settled.
+                -- A run takes its next part on the client's own report that the last
+                -- one settled.
                 advanceRun(BBB)
             elseif event == COLLECT_FAILED_EVENT then
                 -- The command in flight did not happen. Anything else, a send's
@@ -3282,18 +3501,39 @@ local function startListening()
             elseif COLLECT_SIGN_EVENTS[event] then
                 if event == "MAIL_SUCCESS" and collectClaimsResult(event) then
                     collectSucceededAt = frameClock()
+                    local pending = collectPending
+                    if Lane.owedSuccesses > 0 then
+                        -- A take already settled off the list: its own report, late.
+                        Lane.owedSuccesses = Lane.owedSuccesses - 1
+                    elseif pending ~= nil and frameClock() ~= pending.issuedAt
+                        and (pending.itemID == nil or arg1 == nil or arg1 == pending.itemID) then
+                        -- The take's own success, kept for the window where the list never
+                        -- shows the change. One in the take's own frame, or naming another
+                        -- item, is an earlier take's.
+                        pending.succeeded = true
+                    end
                 end
-                if collectPending ~= nil and commandPending() ~= true then
-                    observe(false, true)
+                -- The client closing the very index the take addressed: the one report
+                -- that names a mail leaving, read at the window (a close from the take
+                -- before, whose mail's index this one moved into, arrives late).
+                if event == "CLOSE_INBOX_ITEM" and collectPending ~= nil
+                    and tonumber(arg1) == collectPending.entry.index
+                    and frameClock() ~= collectPending.issuedAt then
+                    collectPending.closed = true
                 end
+                if collectPending ~= nil then observe(false) end
                 advanceRun(BBB)
             else
                 -- The visit ended. Every arm is a claim about a list that has
-                -- stopped answering, so the walk ends with it.
+                -- stopped answering, so the walk ends with it, and the mails the game
+                -- refused this visit are forgotten.
+                BBB:MailCollectVisitBegan()
                 endWalk()
             end
         end
-        frame:SetScript("OnEvent", function(_frame, event) pcall(heardCollect, event) end)
+        frame:SetScript("OnEvent", function(_frame, event, arg1, arg2)
+            pcall(heardCollect, event, arg1, arg2)
+        end)
         collectFrame = frame
     end
     if not callable(collectFrame.RegisterEvent) then return end
@@ -3302,6 +3542,8 @@ local function startListening()
     collectListeners[COLLECT_STEP_EVENT] = stepOk and "armed" or "unknown"
     local failedOk = pcall(collectFrame.RegisterEvent, collectFrame, COLLECT_FAILED_EVENT)
     collectListeners[COLLECT_FAILED_EVENT] = failedOk and "armed" or "unknown"
+    local errorOk = pcall(collectFrame.RegisterEvent, collectFrame, COLLECT_ERROR_EVENT)
+    collectListeners[COLLECT_ERROR_EVENT] = errorOk and "armed" or "unknown"
     for _, event in ipairs(COLLECT_END_EVENTS) do
         local ok = pcall(collectFrame.RegisterEvent, collectFrame, event)
         collectListeners[event] = ok and "armed" or "unknown"
@@ -3330,17 +3572,7 @@ endWalk = function(settled)
     closeRun(settled == true and collectPending == nil)
     -- A take still with the server when the visit ends cannot be observed any
     -- more: it closes at `unknown`, the honest answer, rather than as a claim.
-    if collectPending ~= nil then
-        local pending = collectPending
-        collectPending = nil
-        collectLast = {
-            id = pending.entry.id,
-            outcome = "unknown",
-            call = pending.call,
-            sender = pending.entry.sender,
-            subject = pending.entry.subject,
-        }
-    end
+    if collectPending ~= nil then Lane.closeTake(collectPending) end
     collectArmed = {}
     local heard = type(collectListeners) == "table"
         and collectListeners[COLLECT_END_EVENTS[1]] == "armed"
@@ -3377,6 +3609,7 @@ function BBB:MailCollectRows()
     ensureRegistered(self)
     if not mailFrameOpen() then
         if #collectArmed > 0 or collectPending ~= nil or collectBatch then endWalk() end
+        self:MailCollectVisitBegan()
         collectState = "idle"
         return {}
     end
@@ -3409,6 +3642,8 @@ function BBB:MailCollectRows()
             attachments = row.attachments,
             daysLeft = row.daysLeft,
             cod = row.cod,
+            isGM = row.isGM,
+            identity = row.identity,
             occurrence = row.occurrence,
             armed = armedRow[row] and true or false,
             taking = takingRow[row] and true or false,
@@ -3617,14 +3852,22 @@ end
 -- Reachable from a real OnClick and from nowhere else. Every take call in this file
 -- lives inside this function.
 
--- Which attachment slot to take. The client's own slot probe decides where one
--- exists; where it does not, the documented compaction is the fallback — a take
--- renumbers the slots above it, so the lowest is the live one. Bounded either way.
-local function firstAttachment(index)
-    local getter = _G.GetInboxItem
+-- Which attachment slot to take: the highest occupied one, by the client's own probe
+-- (`HasInboxItem`, the one Blizzard's Open All walks down from ATTACHMENTS_MAX), else by
+-- the item getter; slot 1 where the client publishes neither, because the documented
+-- compaction renumbers the slots above a take, so the lowest is the live one. Bounded
+-- either way.
+local function attachmentSlot(index)
     local cap = math.max(1, math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ATTACHMENTS) or 16))
+    local has, getter = _G.HasInboxItem, _G.GetInboxItem
+    if callable(has) then
+        for slot = cap, 1, -1 do
+            local ok, held = pcall(has, index, slot)
+            if ok == true and held == true then return slot end
+        end
+    end
     if callable(getter) then
-        for slot = 1, cap do
+        for slot = cap, 1, -1 do
             local ok, a, b, c, d, e, f, g, h = pcall(getter, index, slot)
             if ok == true and (a ~= nil or b ~= nil or c ~= nil or d ~= nil
                 or e ~= nil or f ~= nil or g ~= nil or h ~= nil) then
@@ -3635,19 +3878,30 @@ local function firstAttachment(index)
     return 1
 end
 
--- The one call a press makes for this mail, and its arguments. The whole-mail call
--- wherever the client publishes it — for a payment on delivery too, which that call
--- pays exactly as the client's own COD_CONFIRMATION_AUTO_LOOT dialog does. Where it
--- is absent, one attachment (paying a charge with it, as COD_CONFIRMATION's call
--- does) or else the money; the mail then stays armed for the press after.
+-- The item id the client names for a slot, or nil where it will not say.
+Lane.itemAt = function(index, slot)
+    local getter = _G.GetInboxItem
+    if not callable(getter) then return nil end
+    local ok, _, itemID = pcall(getter, index, slot)
+    if not ok then return nil end
+    return tonumber(itemID)
+end
+
+-- The one call a take makes for this mail, and its arguments: the calls Blizzard's own
+-- Open All makes, one command each. The gold first (`TakeInboxMoney`), else the highest
+-- occupied attachment (`TakeInboxItem`, which pays a charge on delivery exactly as the
+-- client's own COD_CONFIRMATION dialog's call does); a mail owing a charge takes an
+-- attachment first, so the press that named the charge is the one that pays it. The
+-- mail stays in the walk for its next part.
 local function takeCall(live)
-    if callable(_G.AutoLootMailItem) then
-        return TAKE_ALL_CALL, _G.AutoLootMailItem, live.index, nil
+    local owes = live.codCopper > 0
+    if live.moneyCopper > 0 and not owes and callable(_G.TakeInboxMoney) then
+        return TAKE_MONEY_CALL, _G.TakeInboxMoney, live.index, nil
     end
     if live.attachments > 0 and callable(_G.TakeInboxItem) then
-        return TAKE_ITEM_CALL, _G.TakeInboxItem, live.index, firstAttachment(live.index)
+        return TAKE_ITEM_CALL, _G.TakeInboxItem, live.index, attachmentSlot(live.index)
     end
-    if live.moneyCopper > 0 and live.codCopper <= 0 and callable(_G.TakeInboxMoney) then
+    if live.moneyCopper > 0 and callable(_G.TakeInboxMoney) then
         return TAKE_MONEY_CALL, _G.TakeInboxMoney, live.index, nil
     end
     return nil
@@ -3704,34 +3958,22 @@ local function collectCommit(self, prepared)
         return collectResult(entry, collectRefuse("adapter_unsupported"))
     end
 
-    -- THE RE-DERIVATION. The confirmation names an entry of the walk; the entry is
-    -- found in the list as it stands now, one to one, and a mail that has left
-    -- matches nothing — it is never resolved to the neighbour that moved into its
-    -- place.
+    -- THE RE-DERIVATION. The confirmation names an entry of the walk (a run's plan put it
+    -- there inside the press); the entry is found in the list as it stands now, one to
+    -- one, and a mail that has left matches nothing — it is never resolved to the
+    -- neighbour that moved into its place.
     local armed = false
     for _, held in ipairs(collectArmed) do
         if held == entry then armed = true break end
     end
-    -- A mail the press names that the walk does not hold joins it at the call, not
-    -- before: until then it is re-derived beside the walk's own entries.
-    local fresh = not armed and prepared.armsOnPress == true
-    if not armed and not fresh then
-        return collectResult(entry, collectRefuse("no_such_mail"))
-    end
+    if not armed then return collectResult(entry, collectRefuse("no_such_mail")) end
     local walk = collectArmed
-    if fresh then
-        walk = {}
-        for i, held in ipairs(collectArmed) do walk[i] = held end
-        walk[#walk + 1] = entry
-    end
     local rows = enumerate()
     local placed, changedSeat = assign(walk, rows)
     local live = placed[entry]
     if not live then
-        if not fresh then
-            retireEntry(entry)
-            if #collectArmed == 0 then endWalk() end
-        end
+        retireEntry(entry)
+        if #collectArmed == 0 then endWalk() end
         return collectResult(entry, collectRefuse("no_such_mail"))
     end
 
@@ -3788,20 +4030,23 @@ local function collectCommit(self, prepared)
     if call == nil then
         return collectResult(entry, collectRefuse("adapter_unsupported"))
     end
-    local familyBefore, classBefore = 0, 0
-    for _, row in ipairs(rows) do
-        if row.family == live.family then familyBefore = familyBefore + 1 end
-        if row.identity == live.identity then classBefore = classBefore + 1 end
+    -- The two tuples the settle reads: the mail as it is, and the mail less the part this
+    -- call takes, each counted now so a look-alike arriving meanwhile moves neither.
+    local after = {
+        sender = live.sender, subject = live.subject, moneyCopper = live.moneyCopper,
+        codCopper = live.codCopper, attachments = live.attachments,
+    }
+    if call == TAKE_MONEY_CALL then
+        after.moneyCopper = 0
+    else
+        after.attachments = math.max(0, live.attachments - 1)
+        after.codCopper = 0
     end
-
-    -- The press's own mail joins the walk here, and the record is spent: a second click
-    -- on it finds the walk's entry, or none once the take settled, and never arms again.
-    if fresh then
-        collectArmed[#collectArmed + 1] = entry
-        prepared.armsOnPress = nil
-        raiseBatch()
-        startListening()
-        collectHold = true
+    local expect = identityOf(after)
+    local classBefore, expectBefore = 0, 0
+    for _, row in ipairs(rows) do
+        if row.identity == live.identity then classBefore = classBefore + 1 end
+        if row.identity == expect then expectBefore = expectBefore + 1 end
     end
 
     -- THE CALL. Fire and observe: no answer is read from it, because the client
@@ -3814,14 +4059,23 @@ local function collectCommit(self, prepared)
         entry = entry,
         call = call,
         token = token,
+        -- The frame the call goes out in: a report dispatched in it belongs to an earlier
+        -- take, and the item the slot holds tells one item take's success from another's.
+        issuedAt = frameClock(),
+        itemID = attach ~= nil and Lane.itemAt(index, attach) or nil,
         family = live.family,
         identity = live.identity,
+        -- What the mail held as the call went out, and what it holds once the part this
+        -- call takes is gone: the settle reads which of the two the list now shows.
         money = live.moneyCopper,
-        familyBefore = familyBefore,
+        expect = expect,
+        expectEmptied = emptied(after),
         classBefore = classBefore,
-        -- The Collect all run's step this take is, which its settle answers.
+        expectBefore = expectBefore,
+        -- The run's step this take is, which its settle answers.
         step = prepared.step,
     }
+    Lane.note("take", call, index)
     collectAsking = pending
     local called
     if attach ~= nil then
@@ -3831,11 +4085,6 @@ local function collectCommit(self, prepared)
     end
     collectAsking = nil
     local verdict = takeVerdict(token)
-    if (verdict or not called) and fresh then
-        -- The call never ran: the mail leaves the walk it joined for it.
-        retireEntry(entry)
-        if #collectArmed == 0 then endWalk() end
-    end
     if verdict then
         return collectResult(entry, collectRefuse(verdict, { call = call }),
             { invoicePass = swept, invoiceRowsBefore = sweptBefore })
@@ -3844,9 +4093,20 @@ local function collectCommit(self, prepared)
         return collectResult(entry, collectRefuse("client_refused", { call = call }),
             { invoicePass = swept, invoiceRowsBefore = sweptBefore })
     end
+    if pending.failedInside then
+        -- The client said no before the call returned (MAIL_FAILED inside it): the
+        -- take's own settle books it, as one heard a frame later would be.
+        collectPending = pending
+        settleTake(enumerate(), true)
+        return collectResult(entry, collectRefusal,
+            { invoicePass = swept, invoiceRowsBefore = sweptBefore })
+    end
 
     collectPending = pending
     collectState = "taking"
+    Lane.armDeadline(pending)
+    -- A report that came inside the call is read now rather than lost.
+    if pending.reportInside then observe(false) end
     return collectResult(entry, nil, {
         outcome = "requested",
         call = call,
@@ -3857,20 +4117,27 @@ local function collectCommit(self, prepared)
     })
 end
 
---- Collect the prepared mail. Published for the surface, and reached from a real
---- press: every take call this lane makes needs one. Answers `{ ok, id, outcome =
---- "requested", call, sentence, codCopper? }` once the call is with the server, or
---- `{ ok = false, refusal = { reason, sentence, … } }`; the take's own outcome is
---- settled from the client's next report and read off `MailCollectState()`.
-function BBB:MailCollectCommit(prepared)
+--- Collect the prepared mail: a run of that one mail (the run section below), whose
+--- first take goes out inside this press and whose other parts, where the mail has gold
+--- and attachments, follow on each take's own settle. Published for the surface, and
+--- reached from a real press: every take call this lane makes needs one. Answers `{ ok,
+--- id, outcome = "requested", call, sentence, codCopper?, run }` once the call is with
+--- the server, or `{ ok = false, refusal = { reason, sentence, … } }`; the take's own
+--- outcome is settled from the client's next report and read off `MailCollectState()`
+--- and `MailCollectRunState()`.
+function BBB:MailCollectCommit(prepared, context)
     ensureRegistered(self)
-    return collectCommit(self, prepared)
+    context = type(context) == "table" and context or {}
+    return Lane.startRun(self, { single = prepared, onStep = context.onStep,
+        onEnd = context.onEnd })
 end
 
 --- Bind a confirm control to this lane's commit: the surface owns the button's look and
 --- arming, this file what its press does. `context.onResult`, when present, is handed
---- the press's answer, refusal and all. `context.held`, when it answers true, holds the
---- click: it does nothing, so a press the player has not yet read pays no charge.
+--- the press's answer, refusal and all; `context.onStep` and `context.onEnd` hear the
+--- press's run move and end, on whichever event settles a take. `context.held`, when it
+--- answers true, holds the click: it does nothing, so a press the player has not yet read
+--- pays no charge.
 function BBB:MailCollectBindCommit(button, context)
     ensureRegistered(self)
     if type(button) ~= "table" or not callable(button.SetScript) then return false end
@@ -3880,47 +4147,62 @@ function BBB:MailCollectBindCommit(button, context)
             local ok, held = pcall(context.held)
             if not ok or held ~= false and held ~= nil then return nil end
         end
-        local answer = BBB:MailCollectCommit(context.prepared)
+        local answer = BBB:MailCollectCommit(context.prepared,
+            { onStep = context.onStep, onEnd = context.onEnd })
         if callable(context.onResult) then pcall(context.onResult, answer) end
         return answer
     end)
     return true
 end
 
--- ── Collect all: ONE press, each next mail on the last one's settle ─────────
+-- ── The run: ONE press, each next take on the last one's settle ─────────────
 --
--- The warehouse move list's shape (MoveAdapter.lua's run) over this lane's walk. A take
--- needs no hardware event of its own: Blizzard's own Open All takes from its OnUpdate.
--- So the click takes the first mail the press counted, and each next one is taken only
--- in `heardCollect`, on the client's own report that the last one settled (or the take's
--- own consequence, `COLLECT_SIGN_EVENTS`); never from a timer or a surface's read, and no
--- other path settles a step's take but one that ends the run. Every step goes through
--- `collectCommit`, the single press's own door and revalidation, against the facts the
--- press was read with. A mail with a charge is never in the run. It stops on the first
--- refusal or failed take, a mail that changed, bags with no room for the next item mail
--- and no gold-only mail left, the take-money dialog unanswered or declined, a closed
--- mailbox, the player's stop, and the cap: the mails one walk reads, and a bound on the
--- take calls.
+-- The warehouse move list's shape (MoveAdapter.lua's run) over this lane's walk, for both
+-- presses: Collect all plans every mail with no charge, Collect next plans the one mail
+-- its confirmation names. A take needs no hardware event of its own: Blizzard's own Open
+-- All takes from its OnUpdate. So the click makes the first take, and each next one (the
+-- same mail's next part, else the next counted mail) is made in `heardCollect`, on the
+-- client's own report that the last one settled (the inbox, or the take's own
+-- consequence, `COLLECT_SIGN_EVENTS`), or at a deadline whose own look at the list
+-- settled it; never from a surface's read, and never from a timer that found no
+-- evidence. Where the mailbox has reported a settle but the client's command flag still
+-- reads true, the next take waits for the flag at Blizzard's own pace
+-- (`MAIL_COLLECT_FLAG_WAIT_SECONDS`): the report decided, the wait only asks when. Every
+-- step goes through `collectCommit`, the one door and revalidation, against the facts the
+-- press was read with. A mail with a charge is never in a Collect all plan. A run stops on
+-- the first refusal or failed take, a mail that changed, bags with no room for the next
+-- item mail and no gold-only mail left, the take-money dialog unanswered or declined, a
+-- take the client never answered about, a closed mailbox, the player's stop, and the cap:
+-- the mails one walk reads, and a bound on the take calls.
 
--- The run's own stop words beside the refusal set, each with a sentence.
-BBB.MAIL_COLLECT_RUN_STOPS = { "row_cap", "confirm_lapsed", "stalled", "player_stopped",
-    "unknown" }
+-- The run's own stop words beside the refusal set, each with a sentence. NO_ANSWER: the
+-- client never reported what became of a take within the window. CONFIRM_LAPSED: the
+-- game's take-money dialog asked about the take and nothing followed within its window;
+-- whether the player answered it the lane cannot hear, so the sentence claims neither.
+-- MORE_MAIL: the run took every mail the client listed, and the character has more the
+-- client did not.
+BBB.MAIL_COLLECT_RUN_STOPS = { "row_cap", "more_mail", "confirm_lapsed",
+    "player_stopped", "no_answer", "unknown" }
 
 local RUN_TEXT = {
     row_cap = function()
         return label("MAIL_COLLECT_RUN_ROW_CAP",
             "one press takes at most this many mails; press again for the rest.")
     end,
+    more_mail = function()
+        return label("MAIL_COLLECT_RUN_MORE_MAIL",
+            "the mailbox lists only part of your mail; press again once the rest has loaded.")
+    end,
     confirm_lapsed = function()
         return label("MAIL_COLLECT_RUN_CONFIRM_LAPSED",
-            "the game's confirmation went unanswered; press again to go on.")
-    end,
-    stalled = function()
-        return label("MAIL_COLLECT_RUN_STALLED",
-            "the mailbox went quiet after that mail; press again for the rest.")
+            "the game asked about that mail and nothing followed; press again to go on.")
     end,
     player_stopped = function()
         return label("MAIL_COLLECT_RUN_PLAYER_STOPPED", "you stopped it; press again to go on.")
+    end,
+    no_answer = function()
+        return label("MAIL_COLLECT_RUN_NO_ANSWER",
+            "the mailbox never said what became of that mail; look at it, then press again.")
     end,
     unknown = function() return BBB:MailCollectOutcomeText("unknown") end,
 }
@@ -3944,7 +4226,7 @@ local function runSnapshot()
     local diff = run.diff
     return {
         status = run.status, reason = run.reason, planned = run.planned, taken = run.taken,
-        calls = run.calls,
+        calls = run.calls, single = run.single == true,
         diff = diff and { field = diff.field, was = diff.was, now = diff.now } or nil,
         sentence = run.reason and BBB:MailCollectRunStopText(run.reason) or nil,
     }
@@ -3955,13 +4237,18 @@ local function tell(callback, ...)
 end
 
 -- What a press takes from `rows`, in inbox order: every mail with something to hand
--- over and no charge, and while the bags have no free slot (`full`) only those holding
--- no item. Also how many wait for that room, and how many carry a charge.
+-- over, no charge and no Game Master behind it, and while the bags have no free slot
+-- (`full`) only those holding no item. Also how many wait for that room, how many carry a
+-- charge, and how many a Game Master sent.
 local function runPlan(rows, full)
-    local plan, waiting, cod = {}, 0, 0
+    local plan, waiting, cod, gm, refused = {}, 0, 0, 0, 0
     for _, row in ipairs(rows) do
         if row.cod then
             cod = cod + 1
+        elseif row.isGM then
+            gm = gm + 1
+        elseif Lane.refused[row.identity] then
+            refused = refused + 1
         elseif not emptied(row) then
             if row.attachments > 0 and full then
                 waiting = waiting + 1
@@ -3970,18 +4257,21 @@ local function runPlan(rows, full)
             end
         end
     end
-    return plan, waiting, cod
+    return plan, waiting, cod, gm, refused
 end
 
 --- The Collect all rule over `BBB:MailCollectRows()`'s rows, for the surface to count and
 --- bind its press with: `ids` of the mails a press takes, in inbox order, with the bags
---- full (`full`) only those with no item; `room` and `cod` count the mails it leaves. The
---- press still carries the ids it counted, and a run refuses an inbox that moved since.
+--- full (`full`) only those with no item; `room`, `cod`, `gm` and `refused` count the mails
+--- it leaves (for the room, their charge, the Game Master who sent them, or an item the
+--- game refused this visit). The press still carries the ids it counted, and a run refuses
+--- an inbox that moved since.
 function BBB:MailCollectRunPlan(rows, full)
-    local plan, waiting, cod = runPlan(type(rows) == "table" and rows or {}, full == true)
+    local plan, waiting, cod, gm, refused =
+        runPlan(type(rows) == "table" and rows or {}, full == true)
     local ids = {}
     for i, row in ipairs(plan) do ids[i] = row.id end
-    return { ids = ids, room = waiting, cod = cod }
+    return { ids = ids, room = waiting, cod = cod, gm = gm, refused = refused }
 end
 
 -- The facts a step is confirmed against: what the press read, or what the run's own
@@ -3994,6 +4284,8 @@ end
 local function settleRun(status, reason, diff)
     local run = collectRun
     run.status, run.reason, run.diff, run.current = status, reason, diff, nil
+    run.flagToken = nil
+    Lane.note("stop", status, reason)
     tell(run.onEnd, runSnapshot())
 end
 
@@ -4002,17 +4294,20 @@ end
 closeRun = function(exhausted)
     if not runLive() then return end
     if exhausted then
-        if collectRun.capped then return settleRun("stopped", "row_cap") end
+        if collectRun.capped then return settleRun("stopped", collectRun.capped) end
         return settleRun("done")
     end
     settleRun("stopped", collectRun.endWord or "mailbox_closed")
 end
 
--- From the run itself: it ends, and the mails it did not reach leave the walk.
+-- From the run itself: it ends, and the mails a Collect all did not reach leave the walk.
+-- A one-mail run leaves the rest of the walk standing: its own mail was retired by the
+-- settle that took it, or stays armed for the press after a stop, as an arm does.
 local function finishRun(status, reason, diff)
     if not runLive() then return false end
+    local run = collectRun
     settleRun(status, reason, diff)
-    if collectPending == nil then endWalk() end
+    if collectPending == nil and (run.single ~= true or #collectArmed == 0) then endWalk() end
     return true
 end
 
@@ -4022,7 +4317,7 @@ local function issueStep(self)
     local run = collectRun
     local perMail = math.max(1, math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ATTACHMENTS) or 16)) + 1
     if run.calls >= run.planned * perMail then
-        finishRun("stopped", "row_cap")
+        finishRun("stopped", run.capped or "row_cap")
         return nil
     end
     local rowOf = assign(collectArmed, enumerate())
@@ -4046,12 +4341,19 @@ local function issueStep(self)
         if waits then
             finishRun("stopped", "inventory_full")
         else
-            finishRun(run.capped and "stopped" or "done", run.capped and "row_cap" or nil)
+            finishRun(run.capped and "stopped" or "done", run.capped or nil)
         end
         return nil
     end
+    -- The mailbox has said the last take settled, but the client's own flag says a
+    -- command is still with the server: wait for the flag, never decide on it.
+    if commandPending() == true then return Lane.waitForFlag(self, run) end
+    run.flagWaits, run.flagWaitFrom = 0, nil
     run.issuing = true
     pick.outcome = nil
+    -- The step is the run's current one from the call on: a report fired inside the call
+    -- itself settles it, and the settle counts only the current step's mail.
+    run.current = pick
     local ok, answer = pcall(collectCommit, self,
         { entry = pick.entry, confirm = pick.facts, step = pick })
     run.issuing = false
@@ -4064,18 +4366,54 @@ local function issueStep(self)
         finishRun("stopped", refusal.reason or "client_refused", diff)
         return answer
     end
-    run.current = pick
     run.calls = run.calls + 1
     tell(run.onStep, runSnapshot())
     return answer
 end
 
+-- The wait for the client's command flag after a settle the mailbox reported, at
+-- Blizzard's own pace and bounded by the observation window; past it the run stops with
+-- the client's silence named. A client with no timer gets the plain refusal.
+Lane.waitForFlag = function(self, run)
+    local timer = _G.C_Timer
+    if type(timer) ~= "table" or not callable(timer.After) then
+        finishRun("stopped", "take_in_flight")
+        return nil
+    end
+    local pace = math.max(0.05, tonumber(BBB.MAIL_COLLECT_FLAG_WAIT_SECONDS) or 0.15)
+    local window = math.max(pace, tonumber(BBB.MAIL_COLLECT_OBSERVE_SECONDS) or 10)
+    -- The window is measured on the frame clock where the client has one (a timer can
+    -- fire late), else counted in paces.
+    local now = frameClock()
+    local waited = (run.flagWaits or 0) + 1
+    if now ~= nil and run.flagWaitFrom == nil then run.flagWaitFrom = now end
+    local over = (now ~= nil and run.flagWaitFrom ~= nil and now - run.flagWaitFrom > window)
+        or (now == nil and waited > math.ceil(window / pace))
+    if over then
+        finishRun("stopped", "no_answer")
+        return nil
+    end
+    run.flagWaits = waited
+    local token = {}
+    run.flagToken = token
+    local armed = pcall(timer.After, pace, function()
+        if collectRun ~= run or run.flagToken ~= token or not runLive() then return end
+        run.flagToken = nil
+        if run.current ~= nil or collectPending ~= nil or run.issuing then return end
+        issueStep(self)
+    end)
+    if not armed then finishRun("stopped", "take_in_flight") end
+    return nil
+end
+
 -- What the settle of a step's own take says of the run: nil where it goes on, else the
--- word it stops on.
+-- word it stops on. A take the client never answered about stops the run on the dialog's
+-- silence where the take-money dialog had asked, else on the mailbox's.
 local function stepStop(step)
     local outcome = step.outcome
     if outcome == "taken" or outcome == "partial" then return nil end
     if outcome == "failed" then return step.refusal or "client_refused" end
+    if outcome == "unknown" then return step.asked and "confirm_lapsed" or "no_answer" end
     return "unknown"
 end
 
@@ -4090,6 +4428,10 @@ advanceRun = function(self)
     run.current = nil
     local stop = stepStop(step)
     if stop ~= nil then
+        -- The player's own Stop names the end, whatever the last take's silence said.
+        if run.status == "stopping" and (stop == "no_answer" or stop == "confirm_lapsed") then
+            stop = run.endWord or "player_stopped"
+        end
         finishRun("stopped", stop)
         return
     end
@@ -4103,21 +4445,10 @@ advanceRun = function(self)
         return
     end
     issueStep(self)
-end
-
--- The take-money dialog's deadline settled the run's take: a timer never takes the
--- next mail, so the run stops there. A take it found answered stops on `stalled`, not on
--- the dialog going unanswered.
-lapseRun = function()
-    local run = collectRun
-    if not runLive() or run.current == nil or collectPending ~= nil then return end
-    local stop = stepStop(run.current)
-    if stop == "unknown" then
-        stop = "confirm_lapsed"
-    elseif stop == nil then
-        stop = "stalled"
+    -- A take whose report came inside its own call has settled already: on to the next.
+    if runLive() and run.current ~= nil and collectPending == nil and run.current.outcome ~= nil then
+        return advanceRun(self)
     end
-    finishRun("stopped", stop)
 end
 
 -- A press refused before its run began: no `run`, so a surface never reads the last
@@ -4126,9 +4457,62 @@ local function runRefusal(reason, extra)
     return { ok = false, refusal = collectRefuse(reason, extra) }
 end
 
--- The one path that begins a run, reached only from the OnClick below. `context.ids`
--- is what the press counted, in inbox order; a press over an inbox that has moved
--- since takes nothing.
+-- The one-mail run's plan: the confirmation's own mail, re-derived in the list as it
+-- stands now and re-validated in full against what the player read (`takeStop`, the
+-- charge first), with the one-press gates a payment carries. A mail the walk does not
+-- hold joins it here, inside the press, and leaves it again where the press refuses
+-- before its call. Answers the run's order, or nil with the refusal record.
+Lane.singlePlan = function(self, prepared, rows)
+    if type(prepared) ~= "table" or type(prepared.entry) ~= "table"
+        or type(prepared.confirm) ~= "table" then
+        return nil, runRefusal("validation_failed")
+    end
+    local entry = prepared.entry
+    local armed = false
+    for _, held in ipairs(collectArmed) do
+        if held == entry then armed = true break end
+    end
+    local fresh = not armed and prepared.armsOnPress == true
+    if not armed and not fresh then return nil, runRefusal("no_such_mail") end
+    local walk = collectArmed
+    if fresh then
+        walk = {}
+        for i, held in ipairs(collectArmed) do walk[i] = held end
+        walk[#walk + 1] = entry
+    end
+    local placed, changedSeat = assign(walk, rows)
+    local live = placed[entry]
+    if not live then
+        if armed then
+            retireEntry(entry)
+            if #collectArmed == 0 then endWalk() end
+        end
+        return nil, runRefusal("no_such_mail")
+    end
+    local stop = takeStop(entry, live, changedSeat[entry], prepared.confirm)
+    if stop then return nil, { ok = false, refusal = stop } end
+    if emptied(live) then return nil, runRefusal("validation_failed") end
+    if live.cod and evidenceFull(self) then return nil, runRefusal("evidence_full") end
+    if live.cod and cannotPay(live.codCopper) then return nil, runRefusal("cod_unaffordable") end
+    local free = freeBagSlots()
+    if live.attachments > 0 and free ~= nil and free <= 0 then
+        return nil, runRefusal("inventory_full")
+    end
+    if fresh then
+        -- The press's own mail joins the walk here, and the record is spent: a second
+        -- click on it finds the walk's entry, or none once the take settled, and never
+        -- arms again. A press-armed walk holds the capture suppression for the visit.
+        collectArmed[#collectArmed + 1] = entry
+        prepared.armsOnPress = nil
+        collectHold = true
+    end
+    return { { entry = entry, facts = prepared.confirm, fresh = fresh } }, nil
+end
+
+-- The one path that begins a run, reached only from a real press. `context.ids` is
+-- what a Collect all press counted, in inbox order, and a press over an inbox that has
+-- moved since takes nothing; `context.single` is a Collect next press's prepared
+-- confirmation, a run of that one mail.
 local function startRun(self, context)
     if runLive() then return runRefusal("take_in_flight") end
     if collectDisabled() then return runRefusal("adapter_disabled") end
@@ -4140,6 +4524,27 @@ local function startRun(self, context)
         return runRefusal("take_in_flight")
     end
     local rows = enumerate()
+    if context.single ~= nil then
+        local order, refused = Lane.singlePlan(self, context.single, rows)
+        if order == nil then return refused end
+        collectRun = {
+            status = "running", order = order, planned = 1, taken = 0, calls = 0,
+            capped = nil, single = true, onStep = context.onStep, onEnd = context.onEnd,
+        }
+        raiseBatch()
+        startListening()
+        collectState = "armed"
+        local answer = issueStep(self)
+        if type(answer) ~= "table" then return { ok = false, run = runSnapshot() } end
+        if answer.ok ~= true and order[1].fresh then
+            -- The call never ran: the mail leaves the walk it joined for it.
+            retireEntry(order[1].entry)
+            if #collectArmed == 0 then endWalk() end
+        end
+        if answer.ok == true and collectPending == nil then advanceRun(self) end
+        answer.run = runSnapshot()
+        return answer
+    end
     local free = freeBagSlots()
     local plan, waiting = runPlan(rows, free ~= nil and free <= 0)
     local read = context.ids
@@ -4168,10 +4573,19 @@ local function startRun(self, context)
         end
         order[#order + 1] = { entry = entry, facts = factsOf(row) }
     end
+    -- More mail than one walk reads, or than the client lists (the rest loads as room is
+    -- made): the word the run ends on for the press after, or nil.
+    local held = inboxHeld() or 0
     local cap = math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ROWS) or 100)
+    local capped = nil
+    if held > cap then
+        capped = "row_cap"
+    elseif (self:MailInboxTotal() or 0) > held then
+        capped = "more_mail"
+    end
     collectRun = {
         status = "running", order = order, planned = #order, taken = 0, calls = 0,
-        capped = (inboxHeld() or 0) > cap,
+        capped = capped,
         onStep = context.onStep, onEnd = context.onEnd,
     }
     raiseBatch()
@@ -4179,9 +4593,11 @@ local function startRun(self, context)
     collectState = "armed"
     local answer = issueStep(self)
     if type(answer) ~= "table" then return { ok = false, run = runSnapshot() } end
+    if answer.ok == true and collectPending == nil then advanceRun(self) end
     answer.run = runSnapshot()
     return answer
 end
+Lane.startRun = startRun
 
 --- Bind the Collect all press. The surface owns its look; this file what its click
 --- DOES: take the first mail inside the click, then each next one on the last one's

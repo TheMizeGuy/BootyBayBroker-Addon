@@ -388,15 +388,22 @@ local function leftBetween(was, now)
     return content
 end
 
-local function snapshotLetter(identity, index)
-    local fallback = nil
-    for _, letter in ipairs(visit.snapshot or {}) do
-        if letter.identity == identity then
-            if letter.index == index then return letter end
-            fallback = fallback or letter
+-- The walk's reading of `letter`: the same letter, else one of its family it can have
+-- shrunk from, a take having lightened it since the walk (the collect lane takes a
+-- letter's gold and each attachment one call at a time, and every part joins the same
+-- row). The letter at the same index wins either match.
+local function snapshotLetter(letter, index)
+    local same, shrunk = nil, nil
+    for _, was in ipairs(visit.snapshot or {}) do
+        if was.identity == letter.identity then
+            if was.index == index then return was end
+            same = same or was
+        elseif same == nil and was.family == letter.family and shrunkFrom(letter, was)
+            and (shrunk == nil or was.index == index) then
+            shrunk = was
         end
     end
-    return fallback
+    return same or shrunk
 end
 
 -- Whether a take call is hooked: then a letter that left with no take behind it was
@@ -525,7 +532,7 @@ local function onTake(call, index, slot)
         content = { money = letter.money, cod = letter.cod,
             count = known and 0 or letter.count, items = known and items or nil }
     end
-    newStage(letter, kindOf(index, letter), content, snapshotLetter(letter.identity, index))
+    newStage(letter, kindOf(index, letter), content, snapshotLetter(letter, index))
 end
 
 --- Mail.lua's walk of the open mailbox, one record per letter it read (`index`,
@@ -644,7 +651,7 @@ function BBB:RecordMailOpened(entry)
     local content = { money = letter.money, cod = letter.cod,
         count = items and 0 or letter.count, items = items }
     local kind = KINDS[entry.letterKind] and entry.letterKind or kindOfHeader(letter)
-    stage = newStage(letter, kind, content, snapshotLetter(letter.identity))
+    stage = newStage(letter, kind, content, snapshotLetter(letter))
     stage.settleSeen = true
     return confirm(self, stage, content)
 end

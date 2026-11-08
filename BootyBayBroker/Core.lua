@@ -4106,6 +4106,29 @@ function slash.arms.record(self, arg)
     return true
 end
 
+-- The mailbox collection lane's own trace (MailAdapter.lua), gated on the method alone
+-- and off the help list: diffable tokens about the last presses, for a report of one
+-- that went wrong.
+function slash.arms.mailtrace(self, arg)
+    if arg ~= "" or type(self.MailCollectTrace) ~= "function" then return false end
+    local rows, dropped = self:MailCollectTrace()
+    self:Print(BBB.FormatLabel("CMD_MAILTRACE_HEADER", "Mail trace: %d rows, %d dropped",
+        #rows, tonumber(dropped) or 0))
+    if #rows == 0 then
+        self:Print(BBB.LocaleLabel("CMD_MAILTRACE_EMPTY",
+            "Nothing yet. Open a mailbox, press Collect all or Collect next, then type this again."))
+        return true
+    end
+    for i, row in ipairs(rows) do
+        -- The cells are tokens, never translated (the recorder's rows take the same shape).
+        local at = type(row.t) == "number" and ("%.1f"):format(row.t) or "nil"
+        local cells = ("t=%s k=%s a=%s b=%s p=%s n=%s"):format(at, tostring(row.k),
+            tostring(row.a), tostring(row.b), tostring(row.p), tostring(row.n))
+        self:Print("  " .. BBB.FormatLabel("CMD_MAILTRACE_ROW", "%d %s", i, cells))
+    end
+    return true
+end
+
 function slash.arms.status(self, arg)
     if arg ~= "" then return false end
     slash.statusReport(self)

@@ -1477,6 +1477,11 @@ L["RECORD_OFF"] = "Recording stopped; /bbb record dump still prints what was see
 L["RECORD_USAGE"] = "Usage: /bbb record on · /bbb record off · /bbb record dump"
 L["RECORD_EMPTY"] = "Nothing recorded yet. /bbb record on, perform the step, then dump."
 L["RECORD_HEADER"] = "Action recorder: %d rows, %d dropped, %s seconds"
+-- The mailbox collection lane's own trace (`/bbb mailtrace`): the frame is keyed, the
+-- rows are tokens and never translated.
+L["CMD_MAILTRACE_HEADER"] = "Mail trace: %d rows, %d dropped"
+L["CMD_MAILTRACE_EMPTY"] = "Nothing yet. Open a mailbox, press Collect all or Collect next, then type this again."
+L["CMD_MAILTRACE_ROW"] = "%d %s"
 L["RECORD_IDENTITY"] = "v%s · build %s · interface %s · project %s · key %s"
 L["RECORD_ROW"] = "%d %s"
 L["RECORD_REFUSAL"] = "Refused: %s · addon %s · action %s"
@@ -2996,10 +3001,16 @@ L["MAIL_COLLECT_BLOCK_COD_UNAFFORDABLE"] = "you have less gold than this charge;
 -- take-gold confirmation stood unanswered until its time ran out; STALLED: that mail was
 -- collected, but the game sent no word the run could go on from before that time ran out.
 L["MAIL_COLLECT_RUN_ROW_CAP"] = "one press takes at most this many mails; press again for the rest."
+-- MORE_MAIL: the client listed only part of the character's mail; the rest loads later.
+L["MAIL_COLLECT_RUN_MORE_MAIL"] = "the mailbox lists only part of your mail; press again once the rest has loaded."
+-- CONFIRM_LAPSED: the game's take-money dialog asked and nothing followed; the lane cannot
+-- hear whether the player answered, so the sentence says neither.
 L["MAIL_COLLECT_RUN_CONFIRM_LAPSED"] =
-    "the game's confirmation went unanswered; press again to go on."
-L["MAIL_COLLECT_RUN_STALLED"] = "the mailbox went quiet after that mail; press again for the rest."
+    "the game asked about that mail and nothing followed; press again to go on."
 L["MAIL_COLLECT_RUN_PLAYER_STOPPED"] = "you stopped it; press again to go on."
+-- NO_ANSWER: the client reported nothing about the take within the lane's window.
+L["MAIL_COLLECT_RUN_NO_ANSWER"] =
+    "the mailbox never said what became of that mail; look at it, then press again."
 -- ── The vendor family's two arms (VendorAdapter.lua) ────────────────────────
 --
 -- One sentence per refusal either arm can answer, plus the two guided-manual
@@ -3854,6 +3865,7 @@ L["LOGISTICS_COLLECT_NEXT_OF"] = "Collect next · %d of %d"
 -- Over the inbox list, and as the greyed press's reason, when every mail left asks a
 -- cash-on-delivery charge: the press never takes one unless the player selects it.
 L["LOGISTICS_COLLECT_ONLY_COD"] = "Only mail with a charge is left. Select one to pay for it and collect it."
+L["LOGISTICS_COLLECT_ONLY_BY_HAND"] = "Only mail to open yourself is left: from a Game Master, or refused by the game this visit."
 -- Over the inbox list, and as the greyed press's reason, when the mail left holds no
 -- gold and no items (a letter already emptied).
 L["LOGISTICS_COLLECT_NOTHING_LEFT"] = "Nothing is left to collect: the mail here carries no gold or items."
@@ -3902,6 +3914,8 @@ L["LOGISTICS_COLLECT_ALL_TIP"] = "Takes every mail with no charge, one after ano
     .. " once the mailbox has handed over the one before. It stops on any change and says why."
 L["LOGISTICS_COLLECT_ALL_SKIPS_COD"] = "Leaves %d with a charge on delivery; select one to pay for it."
 L["LOGISTICS_COLLECT_ALL_SKIPS_ROOM"] = "Leaves %d with items until your bags have room."
+L["LOGISTICS_COLLECT_ALL_SKIPS_GM"] = "Leaves %d from a Game Master; open them yourself."
+L["LOGISTICS_COLLECT_ALL_SKIPS_REFUSED"] = "Leaves %d the game refused this visit; open them yourself."
 -- On the result line while a Collect all press runs and after it finished: how many mails
 -- it has taken of how many it counted. No full stop.
 L["LOGISTICS_COLLECT_PROGRESS"] = "Collected %d of %d"
