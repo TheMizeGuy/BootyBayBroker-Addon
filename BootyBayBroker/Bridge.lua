@@ -12,9 +12,10 @@ local _, BBB = ...
 
 -- In-memory price index, keyed by data key ("US/Atiesh-Alliance") then itemId. A
 -- FILE-LOCAL, not a BBB field: BBB is registered with AceAddon where any addon can read
--- it, and a public index would skip currentBucket's read-time expiry check. No other
--- shipped file may even name it (test_locales' INDEX_INTERNALS). This stops automated
--- copying by another addon, not the machine's owner, who can read AppData.lua.
+-- it, and a public index would let a read skip currentBucket's read-time expiry check.
+-- No other shipped file may even name it (test_locales' INDEX_INTERNALS). Every read is
+-- public and answers only through that check: the per-item reads, and PricedItemIds,
+-- which answers ids alone.
 local priceIndex = {}
 
 -- Price chunks the desktop wrote, still undecoded, under the literal key it used
@@ -1314,9 +1315,16 @@ end
 
 -- Item ids that stand for MANY items, so no id-keyed figure describes the one held:
 -- every caged battle pet is the Pet Cage, 82800, with its species only in the link.
--- Answered as unlisted by GetPriceRow and GetField (AHSearch.lua's
--- AH_SEARCH_VARIANT_ITEM_IDS is the search's side).
+-- Answered as unlisted by GetPriceRow and GetField, and never listed by PricedItemIds
+-- (AHSearch.lua's AH_SEARCH_VARIANT_ITEM_IDS is the search's side).
 local UNPRICEABLE_ITEM_IDS = { [82800] = true }
+
+-- The not-listed verdict a WoW Forever row carries: valueFlags bit 32, read off a whole
+-- number in [0, 2^31) (Tooltip.lua's notListedNow holds the same predicate).
+local function notListedFlags(flags)
+    return type(flags) == "number" and flags >= 0 and flags < 2 ^ 31
+        and flags == math.floor(flags) and math.floor(flags / 32) % 2 == 1
+end
 
 -- WHICH source's min buyout this item draws, PER ITEM AND PER FIGURE: a partial sweep
 -- and a delivery each cover what the other may not. An item only one open source holds
@@ -1341,11 +1349,8 @@ local function deliveredReading(self, bucket, itemId)
     if not delivered then
         if not (row and col and continuousDelivery(self, bucket)) then return nil, nil, false end
         local flagsCol = bucket.fieldCol.valueFlags
-        local flags = flagsCol and row[flagsCol]
         local stamp
-        if type(flags) == "number" and flags >= 0 and flags < 2 ^ 31
-            and flags == math.floor(flags) and math.floor(flags / 32) % 2 == 1
-        then
+        if notListedFlags(flagsCol and row[flagsCol]) then
             local sweptAt, now = deliveredStamp(bucket), self:ServerNow()
             if sweptAt and type(now) == "number" and sweptAt <= now then stamp = sweptAt end
         end
@@ -1375,10 +1380,11 @@ local function arbitrateBuyout(self, bucket, itemId, scanBuyout, scanAt)
     return scanned, true
 end
 
--- The PEER source (PeerPrices.lua): a guildmate's or groupmate's scan. Its answer for
--- one item: the figure, the scan's stamp, when the source closes, and whose scan it
--- was. Contained: it arrived from another client.
-local function peerSource(self, itemId)
+-- The PEER source (PeerPrices.lua): a guildmate's or groupmate's scan, as `map, at,
+-- endsAt, from`, or nil when it may price nothing. The one validated read, so the
+-- per-item answer and PricedItemIds cannot disagree about whether it is open.
+-- Contained: it arrived from another client.
+local function openPeer(self)
     if not priceDeliveryEnabled(self) then return nil end
     if type(self.OpenPeerPrices) ~= "function" then return nil end
     local ok, map, at, endsAt, from = pcall(self.OpenPeerPrices, self)
@@ -1386,6 +1392,14 @@ local function peerSource(self, itemId)
         or type(from) ~= "string" then
         return nil
     end
+    return map, at, endsAt, from
+end
+
+-- The peer source's answer for one item: the figure, the scan's stamp, when the source
+-- closes, and whose scan it was.
+local function peerSource(self, itemId)
+    local map, at, endsAt, from = openPeer(self)
+    if not map then return nil end
     return map[itemId], at, endsAt, true, from
 end
 
@@ -1417,10 +1431,10 @@ end
 -- use if SettlePrices never ran. THE ONE READ-ELIGIBILITY AND EXPIRY CHOKE POINT:
 -- every delivered-price route reaches the index through here (HasPrices, GetPriceRow,
 -- GetField and the money accessors, PriceWindowExpiresAt/Text, PriceSurfaceExpiresAt,
--- ItemPriceQuote and ItemUnitValue through GetPriceRow; test_entitlement's
--- every_price_surface_inherits_the_one_expiry_check enumerates them), so pool and
--- window checks live here, never at a surface. Only the current realm's chunk is
--- decoded. An expired bucket stays resident but unreadable.
+-- ItemPriceQuote and ItemUnitValue through GetPriceRow, and PricedItemIds;
+-- test_entitlement's every_price_surface_inherits_the_one_expiry_check enumerates them),
+-- so pool and window checks live here, never at a surface. Only the current realm's
+-- chunk is decoded. An expired bucket stays resident but unreadable.
 local function currentBucket(self)
     -- The kill switch here at the choke, before the pool memo (which caches success).
     if not priceDeliveryEnabled(self) then return nil end
@@ -1446,6 +1460,87 @@ function BBB:HasPrices()
     if scanOpen then return true end
     local _, _, _, peerOpen = peerSource(self, nil)
     return peerOpen == true
+end
+
+-- An id a client could hold and one figure could describe: a whole number in [1, 2^31)
+-- outside UNPRICEABLE_ITEM_IDS. A disk-borne key is whatever applyPrices admitted (a
+-- string, a fraction, a negative), so the test is not decoration.
+local function listableItemId(id)
+    return type(id) == "number" and id >= 1 and id < 2 ^ 31 and id == math.floor(id)
+        and not UNPRICEABLE_ITEM_IDS[id]
+end
+
+-- Every key of a caller's array cleared, for an answer of nil: nothing it held may read
+-- as an id afterwards.
+local function emptied(into)
+    for key in pairs(into) do into[key] = nil end
+    return nil
+end
+
+--- The ids of every item an OPEN source holds a row for on this realm, written into the
+--- caller-owned array `into` at 1..n with the tail past n cleared, or nil with `into`
+--- emptied when no source is open (the kill switch, the pool gate, every window closed).
+--- Ids only, never a figure: a surface reads each row's figures through ItemPriceQuote.
+--- Returns `n, deliveredOpen, scanOpen, peerOpen`. Order is unspecified.
+function BBB:PricedItemIds(into)
+    if type(into) ~= "table" then return nil end
+    if not priceDeliveryEnabled(self) then return emptied(into) end
+    local held = #into
+    local okBucket, bucket = pcall(currentBucket, self)
+    local rows = okBucket and type(bucket) == "table" and bucket.rows or nil
+    local deliveredOpen = rows ~= nil
+    local n = 0
+    if rows then
+        for id in pairs(rows) do
+            if listableItemId(id) then
+                n = n + 1
+                into[n] = id
+            end
+        end
+    end
+    -- The player's own sweep is appended, then compacted in place against the bucket.
+    -- Open is read off the raw count: an open snapshot always holds rows (HasPrices).
+    local scanFrom, written, scanOpen = n, n, false
+    if type(self.ScanPriceIds) == "function" then
+        local okScan, m = pcall(self.ScanPriceIds, self, into, n)
+        if okScan and type(m) == "number" and m > n and m < 2 ^ 31 and m == math.floor(m) then
+            scanOpen, written = true, m
+            local kept = n
+            for i = n + 1, m do
+                local id = into[i]
+                if listableItemId(id) and not (rows and rows[id] ~= nil) then
+                    kept = kept + 1
+                    into[kept] = id
+                end
+            end
+            n = kept
+        end
+    end
+    local map = openPeer(self)
+    if map then
+        -- The sweep's ids as a set only when both it and the peer contribute.
+        local seen
+        if n > scanFrom and next(map) ~= nil then
+            seen = {}
+            for i = scanFrom + 1, n do seen[into[i]] = true end
+        end
+        for id in pairs(map) do
+            if listableItemId(id) and not (rows and rows[id] ~= nil)
+                and not (seen and seen[id]) then
+                n = n + 1
+                into[n] = id
+            end
+        end
+    end
+    if not (deliveredOpen or scanOpen or map) then return emptied(into) end
+    -- The stale tail: what the caller held, what the sweep appended, and anything past
+    -- both (a raising appender).
+    local stop, i = math.max(held, written), n + 1
+    while i <= stop or into[i] ~= nil do
+        into[i] = nil
+        i = i + 1
+    end
+    return n, deliveredOpen, scanOpen, map ~= nil
 end
 
 -- Decode the current realm's pending chunk and release every other one; from
@@ -1505,14 +1600,32 @@ function BBB:AdmitPriceTable(key, payload)
     return true, bucket ~= nil and bucket.fields == payload.fields
 end
 
+-- The callbacks NotifyPriceSourcesChanged runs, for a surface the open section's
+-- repaint cannot reach (a hidden window, the auction dock).
+local priceSourcesListeners = {}
+
+--- Call `fn()` after every NotifyPriceSourcesChanged (a live slot, a paste, a peer
+--- snapshot landing or closing), each pcall'd, after OnScanSnapshotChanged and before the
+--- open section's repaint. Answers true once registered (a second registration of the
+--- same function is the first), false for a non-function. Reads and answers no figure.
+function BBB:RegisterPriceSourcesListener(fn)
+    if type(fn) ~= "function" then return false end
+    for i = 1, #priceSourcesListeners do
+        if rawequal(priceSourcesListeners[i], fn) then return true end
+    end
+    priceSourcesListeners[#priceSourcesListeners + 1] = fn
+    return true
+end
+
 -- A delivered chunk arrived after login (a live slot, a paste): send the scan
 -- snapshot's change notification too (Bags.lua OnScanSnapshotChanged re-arms through
--- PriceSurfaceExpiresAt) and repaint the open section. Every redraw re-reads the
--- accessors.
+-- PriceSurfaceExpiresAt), run the registered listeners and repaint the open section.
+-- Every redraw re-reads the accessors.
 function BBB:NotifyPriceSourcesChanged()
     if type(self.OnScanSnapshotChanged) == "function" then
         pcall(self.OnScanSnapshotChanged, self)
     end
+    for i = 1, #priceSourcesListeners do pcall(priceSourcesListeners[i]) end
     local shell = self.UI
     if type(shell) == "table" and type(shell.RepaintOpenSection) == "function" then
         pcall(shell.RepaintOpenSection)
@@ -1572,9 +1685,14 @@ function BBB:LiveResettle(kinds)
         newer = after ~= nil and (before == nil or after > before)
         run("NotifyPriceSourcesChanged")
         ran[#ran + 1] = "PRICES"
-    elseif want.WORKFLOW_PLAN or want.APP_INFO then
-        -- A task list feeds the local-first menus too, and a policy can switch an
-        -- action family off for this addon release, so the open section repaints.
+    elseif want.APP_INFO then
+        -- A policy can close the player's own sweep (ApplyCollectionPolicy clears the
+        -- export store under a market revocation), which no PRICES line announces, so
+        -- the price surfaces hear of it as they hear of a delivered chunk; the open
+        -- section repaints inside that notification.
+        run("NotifyPriceSourcesChanged")
+    elseif want.WORKFLOW_PLAN then
+        -- A task list feeds the local-first menus too, so the open section repaints.
         local shell = self.UI
         if type(shell) == "table" and type(shell.RepaintOpenSection) == "function" then
             pcall(shell.RepaintOpenSection)
@@ -1759,19 +1877,30 @@ end
 -- every window, the scan-fresh source, the Forever continuous path and the kill switch
 -- and adds no rule of its own. Which items a menu may price is the CALLER's business
 -- (tests/support/price_fence.lua's per-file allowlist): only items the surface is
--- already about, never an arbitrary lookup.
+-- already about, never an arbitrary lookup, save the one browse surface, which lists
+-- every item an open source holds through PricedItemIds and still reads each row's
+-- figures here.
 
--- The market-value cell of a delivered row, or nil: by column NAME, the LAST occurrence
--- winning (the bucket's own rule, so two surfaces cannot read two cells), validated by
--- drawableCopper and above ZERO (a zero is no more a price than an absent cell).
-local function marketCopper(fields, row)
-    if type(fields) ~= "table" or type(row) ~= "table" then return nil end
-    local column
+-- The delivered columns a quote reads, by column NAME, the LAST occurrence winning (the
+-- bucket's own rule, so two surfaces cannot read two cells), in one pass: the market
+-- value, the auction count, the confidence, the value flags and the last-seen buyout.
+local function quoteColumns(fields)
+    local market, auctions, confidence, flags, seen
     for index, name in ipairs(fields) do
-        if name == "marketValue" then column = index end
+        if name == "marketValue" then market = index
+        elseif name == "numAuctions" then auctions = index
+        elseif name == "confidence" then confidence = index
+        elseif name == "valueFlags" then flags = index
+        elseif name == "lastSeenBuyout" then seen = index end
     end
-    local market = column and drawableCopper(row[column]) or nil
-    if market and market > 0 then return market end
+    return market, auctions, confidence, flags, seen
+end
+
+-- A copper cell validated by drawableCopper and above ZERO, or nil: a zero is no more a
+-- price than an absent cell.
+local function marketCopper(cell)
+    local copper = drawableCopper(cell)
+    if copper and copper > 0 then return copper end
     return nil
 end
 
@@ -1814,7 +1943,16 @@ end
 --- * `deliveredOpen` / `scanOpen` / `peerOpen` — the sources open for this read, so a
 ---   total can refuse when one closes mid-walk (Bags.lua's rule);
 --- * `fromPeer`, `peerFrom` — the buyout is a guildmate's or groupmate's scan, and
----   whose.
+---   whose;
+--- * `rowSource` / `rowAsOf` — the delivered row's own provenance ("continuous" or
+---   "delivered", and its stamp) whenever the bucket holds the row, whichever figure
+---   leads: what `auctions` and `lastSeen` are dated by;
+--- * `auctions` — the delivered row's auction count, a whole number in [0, 2^31) (zero
+---   is a count), else nil;
+--- * `notListed` — a WoW Forever row carries the not-listed verdict (valueFlags bit 32);
+--- * `lastSeen` — that row's last-seen buyout in copper, only where the tooltip draws its
+---   last-seen line: the verdict, a figure of at least one copper, a confidence above
+---   zero, no buyout leading, a market value, and the row's own stamp at or before now.
 --- NIL EXACTLY WHEN NO SOURCE IS OPEN; an open source that prices neither figure
 --- answers a quote with both nil ("no price for this item" differs from "no prices
 --- here now").
@@ -1836,6 +1974,8 @@ function BBB:ItemPriceQuote(itemId, into)
         quote.fromScan, quote.fromPeer = false, false
         quote.buyout, quote.market, quote.marketSource, quote.marketAsOf = nil, nil, nil, nil
         quote.fetchedAt, quote.source, quote.asOf, quote.peerFrom = nil, nil, nil, nil
+        quote.auctions, quote.rowSource, quote.rowAsOf, quote.lastSeen = nil, nil, nil, nil
+        quote.notListed = false
     else
         quote = {
             deliveredOpen = deliveredOpen and true or false,
@@ -1843,10 +1983,26 @@ function BBB:ItemPriceQuote(itemId, into)
             peerOpen = peerOpen and true or false,
             fromScan = false,
             fromPeer = false,
+            notListed = false,
         }
     end
     if type(buyout) == "number" and buyout > 0 then quote.buyout = buyout end
-    quote.market = marketCopper(fields, row)
+    local confidenceCol, seenCol
+    if type(row) == "table" and type(fields) == "table" then
+        local marketCol, auctionsCol, flagsCol
+        marketCol, auctionsCol, confidenceCol, flagsCol, seenCol = quoteColumns(fields)
+        quote.market = marketCol and marketCopper(row[marketCol]) or nil
+        quote.rowSource = deliveredContinuous and "continuous" or "delivered"
+        quote.rowAsOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
+            observedAt)
+        local count = auctionsCol and row[auctionsCol]
+        if type(count) == "number" and count >= 0 and count < 2 ^ 31
+            and count == math.floor(count) then
+            quote.auctions = count
+        end
+        quote.notListed = deliveredContinuous and notListedFlags(flagsCol and row[flagsCol])
+            or false
+    end
     if quote.market then
         quote.marketSource = deliveredContinuous and "continuous" or "delivered"
         quote.marketAsOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
@@ -1869,19 +2025,33 @@ function BBB:ItemPriceQuote(itemId, into)
         quote.asOf = deliveredQuoteStamp(self, deliveredContinuous, itemObservedAt,
             observedAt)
     end
+    -- Tooltip.lua's addLastSeenLine rule, arm for arm (a seeded case holds the two
+    -- equal): only under a promoted market value, since a buyout that leads is itself
+    -- the listing the figure would deny. itemObservedAt is the row's own stamp,
+    -- validated at or before now, and present only on a continuous delivery.
+    if quote.notListed and quote.buyout == nil and quote.market and itemObservedAt ~= nil then
+        local confidence = confidenceCol and row[confidenceCol]
+        local seen = seenCol and drawableCopper(row[seenCol])
+        if type(confidence) == "number" and confidence > 0 and seen and seen >= 1 then
+            quote.lastSeen = seen
+        end
+    end
     return quote
 end
 
 --- When the figure `basis` names in a quote from ItemPriceQuote was read, for ordering
---- figures by age: the market value's own stamp for "market", else the leading figure's.
---- A finite delivery with no observation instant falls back to when it was fetched, an
---- upper bound on when its rows were read: a figure dated before the fetch still names
---- itself oldest. nil when unstateable.
+--- figures by age: the market value's own stamp for "market", the delivered row's for
+--- "row" (its auction count), else the leading figure's. A finite delivery with no
+--- observation instant falls back to when it was fetched, an upper bound on when its
+--- rows were read: a figure dated before the fetch still names itself oldest. nil when
+--- unstateable.
 function BBB:QuoteFigureStamp(quote, basis)
     if type(quote) ~= "table" then return nil end
     local at, source
     if basis == "market" then
         at, source = quote.marketAsOf, quote.marketSource
+    elseif basis == "row" then
+        at, source = quote.rowAsOf, quote.rowSource
     else
         at, source = quote.asOf, quote.source
     end
@@ -1912,7 +2082,7 @@ end
 local TICKING_AGE = { ticking = true }
 local STILL_AGE = { units = 2 }
 
-local function continuousAgeText(self, stamp, fromScan, still)
+local function continuousAgeText(self, stamp, fromScan, still, bare)
     local unknown
     if fromScan then
         unknown = BBB.LocaleLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE_UNKNOWN",
@@ -1936,6 +2106,7 @@ local function continuousAgeText(self, stamp, fromScan, still)
             return BBB.LocaleLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE_JUST_NOW",
                 "your scan · just now"), ticking
         end
+        if bare then return BBB.LocaleLabel("STATUS_AGE_JUST_NOW", "just now"), ticking end
         return BBB.LocaleLabel("TOOLTIP_FOREVER_ITEM_AGE_JUST_NOW", "updated just now"),
             ticking
     end
@@ -1943,6 +2114,7 @@ local function continuousAgeText(self, stamp, fromScan, still)
         return BBB.FormatLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE",
             "your scan · %s ago", age), ticking
     end
+    if bare then return BBB.FormatLabel("UI_AGE_AGO", "%s ago", age), ticking end
     return BBB.FormatLabel("TOOLTIP_FOREVER_ITEM_AGE", "updated %s ago", age), ticking
 end
 
@@ -1959,23 +2131,31 @@ end
 --- The source-and-age sentence for a quote from ItemPriceQuote, or nil. Returns `text,
 --- ticking` (true for the continuous form while its stamp reads: its seconds count up,
 --- so the surface refreshes it each second). `figure` nil/"buyout" describes the
---- leading figure, "market" the market value's own provenance.
+--- leading figure, "market" the market value's own provenance, "row" the delivered
+--- row's (what dates its auction count).
 ---   continuous  "updated 3 m 12 s ago" / "your scan · …"
 ---   scan        "your scan · updated 3 h ago"
 ---   peer        "Mizeguy's scan · updated 12 m ago"
 ---   delivered   "updated 3 h ago", or "delivered 3 h ago" from `fetchedAt` alone
 --- `still` (true) is for a sentence painted once: the continuous form counts minutes
 --- at most and answers `ticking` false. A deadline is PriceSurfaceExpiresAt's.
-function BBB:PriceAgeText(quote, figure, still)
+--- `bare` (true) is the still sentence without its verb, for a cell under a column
+--- that already says "Updated": "2 m ago", "just now", "your scan · 2 m ago",
+--- "Mizeguy's scan · 12 m ago". It implies `still`. A delivery dated only by its fetch
+--- keeps "delivered": that age is when it arrived, never when the market was read.
+function BBB:PriceAgeText(quote, figure, still, bare)
     if type(quote) ~= "table" then return nil end
+    bare = bare == true
     local source, asOf, fromScan
     if figure == "market" then
         source, asOf, fromScan = quote.marketSource, quote.marketAsOf, false
+    elseif figure == "row" then
+        source, asOf, fromScan = quote.rowSource, quote.rowAsOf, false
     else
         source, asOf, fromScan = quote.source, quote.asOf, quote.fromScan == true
     end
     if source == "continuous" then
-        return continuousAgeText(self, asOf, fromScan, still == true)
+        return continuousAgeText(self, asOf, fromScan, still == true or bare, bare)
     end
     local age
     if source == "scan" or source == "delivered" or source == "peer" then
@@ -1993,11 +2173,25 @@ function BBB:PriceAgeText(quote, figure, still)
         -- Whose scan it was is part of the provenance: another player's reading, named.
         local from = type(quote.peerFrom) == "string" and BBB.SafeEcho(quote.peerFrom, 48) or ""
         if from == "" then return nil end
+        if bare then
+            return BBB.FormatLabel("CRAFT_AGE_PEER", "%s's scan · %s", from, age), false
+        end
         return BBB.FormatLabel("TOOLTIP_PEER_AGED", "%s's scan · updated %s", from, age), false
     end
     if source == "scan" then
+        if bare then
+            -- The span on ScanAgeText's own rung, in the scan row's words, possessive kept.
+            local span = BBB.AgeSpanText(self:ServerNow() - asOf)
+            if span == nil then
+                return BBB.LocaleLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE_JUST_NOW",
+                    "your scan · just now"), false
+            end
+            return BBB.FormatLabel("TOOLTIP_FOREVER_SCAN_ITEM_AGE", "your scan · %s ago", span),
+                false
+        end
         return BBB.FormatLabel("TOOLTIP_SCAN_AGED", "your scan · updated %s", age), false
     end
+    if bare then return age, false end
     return BBB.FormatLabel("TOOLTIP_DELIVERY_AGED", "updated %s", age), false
 end
 

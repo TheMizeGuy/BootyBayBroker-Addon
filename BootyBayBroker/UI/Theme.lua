@@ -99,11 +99,11 @@ end
 --
 --   L1. `text.low` sits at >= 4.5:1 on the four resting grounds only (window, panel,
 --       row, rowAlt: 5.87 / 5.52 / 5.19 / 5.37). On bg.hover (4.48) and bg.active
---       (4.12) it is under the floor, so a hovered or selected list row repaints its
+--       (3.50) it is under the floor, so a hovered or selected list row repaints its
 --       low cells to `text.mid`, which UI.List does and nothing else needs to.
 --   L2. A state WORD takes the state's hue on a panel or window ground only; inside a
 --       list row the word is `text.hi` and the glyph alone carries the hue, because a
---       row can be hovered or selected: `danger` is 4.12:1 on bg.hover and 3.79:1 on
+--       row can be hovered or selected: `danger` is 4.12:1 on bg.hover and 3.22:1 on
 --       bg.active — enough for a glyph (3:1), not for small text.
 --
 -- EVERY GROUND IS OPAQUE, the window's included: the contrast figures assume it, and a
@@ -161,7 +161,7 @@ local PALETTE = {
     -- WHERE THE PLAYER IS. The selection mark (a tab's underline, a chip's underline,
     -- the current row's leading bar in a dropdown or a list) and the focused input's
     -- edge are both the accent, never the bg.active block a plain secondary button
-    -- also wears: 9.66:1 on the window and 6.79:1 on bg.active, a graphic everywhere.
+    -- also wears: 9.66:1 on the window and 5.77:1 on bg.active, a graphic everywhere.
     ["select.mark"] = { hex = "#E8B04B" },
     ["line.focus"]  = { hex = "#E8B04B" },
     -- THE PROGRESS BAR'S TRACK, the share still to read: a graphic at 3.22:1 on the panel
@@ -393,6 +393,28 @@ function Theme.HostTheme()
         ground = spec.ground and { spec.ground[1], spec.ground[2], spec.ground[3],
             spec.ground[4] } or nil,
     }
+end
+
+-- ── Ink the palette does not own ────────────────────────────────────────────
+--
+-- A colour the client hands over (an item quality's), mixed toward white in whole-percent
+-- steps until it reads at `floor` (4.5 when nil) on the palette's `ground` as it now
+-- reads: a colour already there comes back as it was, and one no mix lifts that far
+-- comes back white. The hue stays the client's; only its lightness moves. nil for a
+-- ground this build does not ship or a channel that is not a number.
+function Theme.liftInk(r, g, b, ground, floor)
+    local gr, gg, gb = Theme.color(ground)
+    if gr == nil or type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then
+        return nil
+    end
+    local need = tonumber(floor) or 4.5
+    local base = luminanceOf(gr, gg, gb)
+    for step = 0, 100 do
+        local t = step / 100
+        local lr, lg, lb = r + (1 - r) * t, g + (1 - g) * t, b + (1 - b) * t
+        if contrastOf(luminanceOf(lr, lg, lb), base) >= need then return lr, lg, lb end
+    end
+    return 1, 1, 1
 end
 
 -- ── The state register ──────────────────────────────────────────────────────
@@ -1089,13 +1111,15 @@ end
 -- documented rather than verified (no Lua harness can resolve art), so every call site
 -- renders the state glyph where Theme.icon answers nil or the texture fails. Two families,
 -- GossipFrame's service icons and Minimap\Tracking's; INV_Misc_Coin_02 (the addon's own
--- `## IconTexture:`) and UI-GoldIcon (Bridge.lua's `coin`) are proven on every flavor.
+-- `## IconTexture:`) and UI-GoldIcon (Bridge.lua's `coin`) are proven on every flavor, and
+-- the Market's spyglass is one of the item icons every client ships.
 local ICONS = {
     dashboard  = "Interface\\Icons\\INV_Misc_Coin_02",
     task       = "Interface\\GossipFrame\\ActiveQuestIcon",
     shopping   = "Interface\\GossipFrame\\VendorGossipIcon",
     auctioning = "Interface\\Minimap\\Tracking\\Auctioneer",
     cancel     = "Interface\\GossipFrame\\IncompleteQuestIcon",
+    market     = "Interface\\Icons\\INV_Misc_Spyglass_02",
     crafting   = "Interface\\GossipFrame\\TrainerGossipIcon",
     mail       = "Interface\\Minimap\\Tracking\\Mailbox",
     vendor     = "Interface\\Minimap\\Tracking\\Repair",

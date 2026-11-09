@@ -1605,6 +1605,28 @@ end
 --- add box. The item goes on the list the Shopping pane shows (else the first of the
 --- player's lists, else a new one), and the answer is one chat sentence — what was
 --- added and where, or why nothing was.
+-- The name of the list an add from another surface would fill, in own.targetList's
+-- order but creating nothing: nil where the add would make a new list.
+function BBB:ShoppingTargetListName()
+    local listId = own.filterListId(own.filter)
+    if listId == nil then
+        local row = taskByUid(selected)
+        if isLocal(row) then listId = row.listId end
+    end
+    local lists = own.lists()
+    if listId == nil then
+        local first = lists[1]
+        if first == nil then return nil end
+        listId = first.id
+    end
+    for _, list in ipairs(lists) do
+        if list.id == listId then
+            return type(list.name) == "string" and list.name ~= "" and list.name or nil
+        end
+    end
+    return nil
+end
+
 function BBB:ShoppingSlashAdd(text)
     text = type(text) == "string" and text:match("^%s*(.-)%s*$") or ""
     local function say(sentence)

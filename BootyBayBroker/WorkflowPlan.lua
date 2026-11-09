@@ -217,7 +217,13 @@ local function canonicalNumber(v, legacy)
     if v == math.huge then return "inf" end
     if v == -math.huge then return "-inf" end
     if v == math.floor(v) and v > -2 ^ 53 and v < 2 ^ 53 then
-        if legacy then return ("%d"):format(v) end
+        if legacy then
+            -- The older spelling cast through the client's 32-bit integer: past its range
+            -- the client's x86 cast answers the indefinite value, spelled here so the
+            -- identity is the same on every host that computes it.
+            if v >= 2 ^ 31 or v < -2 ^ 31 then return "-2147483648" end
+            return ("%d"):format(v)
+        end
         if v == 0 then return "0" end
         return ("%.0f"):format(v)
     end

@@ -91,7 +91,7 @@ local DOCK_MOUNTS = { auto = true, companion = true }
 
 -- ── The sidebar nav ─────────────────────────────────────────────────────────
 --
--- Twelve sections in five groups (headers not selectable). The ORDER is the contract, in
+-- Thirteen sections in five groups (headers not selectable). The ORDER is the contract, in
 -- one array the builder, the walker and the tests read. Every label is a resolver holding
 -- its literal key and fallback (the shape test_locales reads).
 local NAV = {
@@ -107,6 +107,8 @@ local NAV = {
       text = function() return label("UI_NAV_AUCTIONING", "Auctioning") end },
     { id = "cancel", icon = "cancel",
       text = function() return label("UI_NAV_CANCEL", "Cancel scan") end },
+    { id = "market", icon = "market",
+      text = function() return label("UI_NAV_MARKET", "Market") end },
     { group = "production",
       text = function() return label("UI_GROUP_PRODUCTION", "Production") end },
     { id = "crafting", icon = "crafting",
@@ -130,7 +132,7 @@ local NAV = {
 }
 
 -- WHAT EACH SECTION IS FOR, one sentence a row's hover says under its word, so a player
--- learns the map without opening twelve sections. Where a section works is part of the
+-- learns the map without opening thirteen sections. Where a section works is part of the
 -- sentence; Tasks names the desktop app only where one has written to this install.
 local NAV_HINT = {
     dashboard = function()
@@ -158,6 +160,11 @@ local NAV_HINT = {
     cancel = function()
         return label("UI_NAV_HINT_CANCEL",
             "Checks your own auctions for undercuts while the auction house is open.")
+    end,
+    market = function()
+        return label("UI_NAV_HINT_MARKET",
+            "Prices for every item at your auction house, to search, sort and compare from"
+            .. " anywhere.")
     end,
     crafting = function()
         return label("UI_NAV_HINT_CRAFTING",
@@ -427,7 +434,7 @@ HELP_COMMANDS.gate.screen = function()
         and HELP_COMMANDS.answers("ScreenExportOffered")
 end
 
--- The twelve ids in nav order, and the closed set a stored `section` is checked
+-- The thirteen ids in nav order, and the closed set a stored `section` is checked
 -- against. Derived from NAV rather than typed twice: a section added to one and not
 -- the other is a nav row that cannot be selected, or a selection with no row.
 local SECTIONS, SECTION_SET, NAV_BY_ID = {}, {}, {}
@@ -1187,7 +1194,7 @@ local function paintNav(win)
     end
 end
 
--- ── The state vocabulary the twelve sections share ──────────────────────────
+-- ── The state vocabulary the thirteen sections share ────────────────────────
 --
 -- UI.StateView (UI/Widgets.lua) owns the rendering and the variant names; this file owns
 -- the sentences. `unsupported` has no next step (the client cannot do it at all).
@@ -1251,7 +1258,8 @@ end
 
 -- The sections whose reads are all this install's own: a sync would bring them nothing,
 -- so their error state's next step is the reload alone, standalone or not.
-local LOCAL_READS = { dashboard = true, ledger = true, shopping = true, settings = true }
+local LOCAL_READS = { dashboard = true, ledger = true, shopping = true, settings = true,
+    market = true }
 
 -- `empty` HAS NO SHARED NEXT STEP: no menu sends the player to the site to build
 -- something; a section with an in-game next step passes its own.
@@ -1318,6 +1326,9 @@ local SECTION_EMPTY = {
     cancel = function()
         return label("UI_SECTION_EMPTY_CANCEL", "You have nothing posted on this realm.")
     end,
+    market = function()
+        return label("UI_SECTION_EMPTY_MARKET", "No item has a price at this auction house yet.")
+    end,
     crafting = function()
         return label("UI_SECTION_EMPTY_CRAFTING", "Nothing is in the craft queue.")
     end,
@@ -1356,6 +1367,7 @@ local SECTION_EMPTY_TITLE = {
         return label("UI_SECTION_EMPTY_TITLE_AUCTIONING", "Nothing to post")
     end,
     cancel = function() return label("UI_SECTION_EMPTY_TITLE_CANCEL", "Nothing to cancel") end,
+    market = function() return label("UI_SECTION_EMPTY_TITLE_MARKET", "No prices yet") end,
     crafting = function() return label("UI_SECTION_EMPTY_TITLE_CRAFTING", "Nothing to craft") end,
     mail = function() return label("UI_SECTION_EMPTY_TITLE_MAIL", "Nothing to collect") end,
     vendor = function() return label("UI_SECTION_EMPTY_TITLE_VENDOR", "Nothing to trade") end,
@@ -1380,7 +1392,7 @@ local function heldMount()
     return mode
 end
 
--- The words on the dock's tab for one of the three lists it holds, in the order the
+-- The words on the dock's tab for one of the lists it holds, in the order the
 -- dock itself resolves them (UI/AHDock.lua `captionPair`): the pair the surface
 -- registered through UI.RegisterDockSurface, which wins on the tab, then the dock's
 -- own caption, then the sidebar row's word. Read at call time, so the sentence below
@@ -1516,11 +1528,13 @@ local sectionEntries = {}
 local dockEntries = {}
 local dockHeld = {}
 
--- The three sections the auction house dock takes over while it is open. They exist
--- ONCE, not twice: two instances would mean two UI.ConfirmButtons able to hold the
--- same taskUid, which is a double-execution path through the one component the
--- player-confirmation invariant rests on.
-local AH_SECTION = { shopping = true, auctioning = true, cancel = true }
+-- The sections the auction house dock takes over while it is open. They exist ONCE, not
+-- twice: two instances of a task surface would mean two UI.ConfirmButtons able to hold
+-- the same taskUid, which is a double-execution path through the one component the
+-- player-confirmation invariant rests on. The Market holds no confirm press; it is held
+-- so that one live provider drives one visible mount, and its model's work stops with
+-- the mount the player is not looking at.
+local AH_SECTION = { shopping = true, auctioning = true, cancel = true, market = true }
 
 -- The shared model for one variant on one section, with the section-specific
 -- sentences folded in. Published so a sibling surface builds its own StateView from
@@ -1803,7 +1817,7 @@ end
 
 -- ── Nav badges ──────────────────────────────────────────────────────────────
 --
--- Built on the first answer, not before (twelve dashes would be noise). An `unsupported`
+-- Built on the first answer, not before (thirteen dashes would be noise). An `unsupported`
 -- section badges NOTHING: a call for attention the player could not act on.
 
 -- Whether the sidebar is showing its labels, read off the window (what is on screen).
@@ -2446,7 +2460,9 @@ end
 -- THE SIDEBAR'S FOOT: Settings sits at the sidebar's foot (its place in NAV, and so
 -- UI.WINDOW_SECTIONS, does not move) where there is room, and in the flow where there is
 -- not (at the minimum height a bottom anchor would land on the Ledger row). Decided from
--- the sidebar's height when it changes, latched.
+-- the sidebar's height when it changes, latched. Where even the flow is taller than the
+-- sidebar, the group headers' slots give way first, never under the small face's line, so
+-- the last row stays inside it.
 local NAV_FOOT = { settings = true }
 
 local function placeNavFoot(win, sidebarHeight)
@@ -2457,6 +2473,36 @@ local function placeNavFoot(win, sidebarHeight)
     if height == nil or height <= 0 then
         local winHeight = tonumber(call(win, "GetHeight")) or UI.WindowState().height
         height = winHeight - UI.WINDOW_TITLE_BAR_HEIGHT - UI.WINDOW_STATUS_BAR_HEIGHT
+    end
+    local flow = win._navFlow
+    if type(flow) == "table" then
+        local rows, groups = 0, 0
+        for i = 1, #flow do
+            if flow[i].group then groups = groups + 1 else rows = rows + 1 end
+        end
+        local slot = rowHeight
+        local room = height - pad - rows * rowHeight
+        if groups > 0 and room < groups * rowHeight then
+            slot = math.max(math.ceil(rowHeight * 0.6), math.floor(room / groups))
+        end
+        if win._navHeaderSlot ~= slot then
+            win._navHeaderSlot, win._navFootPlaced = slot, nil
+            local offset = pad
+            for i = 1, #flow do
+                local entry = flow[i]
+                if entry.group then
+                    call(entry.frame, "ClearAllPoints")
+                    call(entry.frame, "SetPoint", "BOTTOMLEFT", win.sidebar, "TOPLEFT",
+                        entry.x, -(offset + slot - themeSpace("xs", 2)))
+                    offset = offset + slot
+                elseif not entry.foot then
+                    call(entry.frame, "ClearAllPoints")
+                    call(entry.frame, "SetPoint", "TOPLEFT", win.sidebar, "TOPLEFT", pad, -offset)
+                    offset = offset + rowHeight
+                end
+            end
+            win._navFlowEnd = offset
+        end
     end
     local atFoot = height - pad - rowHeight >= win._navFlowEnd
     if win._navFootPlaced == atFoot then return end
@@ -2485,7 +2531,7 @@ local function buildSidebar(win)
         },
     })
     if not win.sidebar then return end
-    win.navRows, win.navGroups = {}, {}
+    win.navRows, win.navGroups, win._navFlow = {}, {}, {}
     local rowHeight = themeRow("nav", 24)
     -- Where a row's icon sits, and so where a group header's word starts: the header
     -- names the rows under it, and hung four units left of their icons it read as a
@@ -2506,6 +2552,8 @@ local function buildSidebar(win)
             if header then
                 header:SetResolver(entry.text)
                 win.navGroups[entry.group] = header
+                win._navFlow[#win._navFlow + 1] = { frame = header, group = true,
+                    x = pad + iconInset }
             end
             offset = offset + rowHeight
         else
@@ -2566,15 +2614,16 @@ local function buildSidebar(win)
                 end
                 -- NO BADGE IS BUILT HERE. A row's badge is a count or a state its
                 -- SECTION owns, and a badge built now would render the muted glyph
-                -- on all twelve rows for the whole time no section has anything to
-                -- say — twelve frames and a row of dashes, both of them noise.
+                -- on all thirteen rows for the whole time no section has anything to
+                -- say — thirteen frames and a row of dashes, both of them noise.
                 win.navRows[entry.id] = row
+                win._navFlow[#win._navFlow + 1] = { frame = row, foot = NAV_FOOT[entry.id] }
             end
             -- A foot row takes no slot in the flow (placeNavFoot places it).
             if not NAV_FOOT[entry.id] then offset = offset + rowHeight end
         end
     end
-    win._navFlowEnd = offset
+    win._navFlowEnd, win._navHeaderSlot = offset, rowHeight
     placeNavFoot(win)
     local hook = type(win.sidebar.HookScript) == "function" and "HookScript" or "SetScript"
     call(win.sidebar, hook, "OnSizeChanged", function(_, _, height)
@@ -3704,7 +3753,7 @@ local function buildWindow()
     end)
 
     win._sections = {}
-    -- The twelve section shells, keyed by id. Separate from `_sections` above, which
+    -- The thirteen section shells, keyed by id. Separate from `_sections` above, which
     -- holds what a section's BUILD produced (the Settings panel, today): one is the
     -- shell's bookkeeping and the other is the section's own handle, and merging
     -- them would make `RefreshSettings` read a record rather than a panel.
@@ -3765,8 +3814,8 @@ local function buildWindow()
     end
 
     -- LAZILY, ONCE. A section's host is created on its first selection and kept for
-    -- the session: WoW frames cannot be destroyed, so twelve trees built at open are
-    -- twelve trees a player who only ever looks at the Dashboard pays for. Leaving a
+    -- the session: WoW frames cannot be destroyed, so thirteen trees built at open are
+    -- thirteen trees a player who only ever looks at the Dashboard pays for. Leaving a
     -- section stands its own timers down through `deactivate`; arriving runs
     -- `activate`. Neither edge fires for a re-selection of the section already open.
     function win:Select(id, player)
@@ -3789,7 +3838,7 @@ local function buildWindow()
         end
         -- EVERY row, not only the one just opened: a section's count changes while
         -- the player is looking at a different one, and the sidebar is where they
-        -- find out. Twelve guarded reads on a click, and no timer anywhere.
+        -- find out. Thirteen guarded reads on a click, and no timer anywhere.
         self:RefreshBadges()
         if player == true then
             UI.SaveWindowState({ section = wanted }, true)

@@ -141,21 +141,38 @@ end
 -- (Theme.SetClientFace), and back in the theme's when its text no longer does.
 local FOREIGN_SCRIPT = "[\206-\223\224\227-\239]"
 
+-- The face a region's text needs, switched only when its script changes.
+function ctl.followScript(region, foreign)
+    if (region._clientFace == true) == foreign then return end
+    region._clientFace = foreign or nil
+    local theme = themeTable()
+    if theme and type(theme.SetClientFace) == "function" then
+        pcall(theme.SetClientFace, region, foreign)
+    end
+end
+
 local function applyText(region, text)
     if type(region) ~= "table" then return false end
     local setter = region.SetText
     if type(setter) ~= "function" then return false end
     local ok = pcall(setter, region, text)
     if ok then
-        local foreign = type(text) == "string" and text:find(FOREIGN_SCRIPT) ~= nil
-        if (region._clientFace == true) ~= foreign then
-            region._clientFace = foreign or nil
-            local theme = themeTable()
-            if theme and type(theme.SetClientFace) == "function" then
-                pcall(theme.SetClientFace, region, foreign)
-            end
-        end
+        ctl.followScript(region, type(text) == "string" and text:find(FOREIGN_SCRIPT) ~= nil)
     end
+    return ok
+end
+
+-- THE FORMATTED TWIN, and the file's only SetFormattedText: the client composes `fmt` with
+-- the numbers itself, so a repaint builds no Lua string. Every format handed here is this
+-- file's own or a locale value checked to hold one `%d`, and every argument a number, so
+-- nothing off disk reaches the escape parser. False where the region has no
+-- SetFormattedText or the client refused the call; the caller then draws the same text
+-- through applyText.
+local function applyFormatted(region, fmt, ...)
+    local setter = region.SetFormattedText
+    if type(setter) ~= "function" then return false end
+    local ok = pcall(setter, region, fmt, ...)
+    if ok then ctl.followScript(region, fmt:find(FOREIGN_SCRIPT) ~= nil) end
     return ok
 end
 
@@ -902,9 +919,11 @@ function UI.Value(parent, opts)
             -- return as "the number rendered" would treat a refusal as a value.
             self._valueOk = false
             applyText(self, stateGlyph("muted"))
+            ctl.markMuted(self, true)
             return false
         end
         self._valueOk = true
+        ctl.markMuted(self, false)
         -- FLOORED, not formatted as-is: this cell renders quantities, and "%d" on a
         -- fraction is a truncation on Lua 5.1 and a raise on later ones, so doing
         -- it here states which of the two we meant.
@@ -914,8 +933,13 @@ function UI.Value(parent, opts)
     -- The untrusted sibling: a stored filter string, a plan-authored token. Same
     -- route, same fail-closed answer.
     function region:SetRaw(value, maxBytes)
+        ctl.markMuted(self, false)
         return self:SetUntrusted(value, maxBytes)
     end
+
+    region.BindCount = ctl.bindCount
+    region._inkToken = opts.color or "text.hi"
+    region.SetInk, region.SetRaised = ctl.cellSetInk, ctl.cellSetRaised
 
     return region
 end
@@ -1085,9 +1109,11 @@ function UI.MoneyText(parent, opts)
         if text == nil then
             self._copperOk = false
             applyText(self, stateGlyph("muted"))
+            ctl.markMuted(self, true)
             return false
         end
         self._copperOk = true
+        ctl.markMuted(self, false)
         return applyText(self, text)
     end
 
@@ -1106,16 +1132,243 @@ function UI.MoneyText(parent, opts)
         if text == nil then
             self._copperOk = false
             applyText(self, stateGlyph("muted"))
+            ctl.markMuted(self, true)
             return false
         end
         self._copperOk = true
+        ctl.markMuted(self, false)
         return applyText(self, "-" .. text)
     end
 
     function region:MoneyMode() return self._moneyMode end
 
+    region.BindCopper = ctl.bindCopper
+    region._inkToken = opts.color or "text.hi"
+    region.SetInk, region.SetRaised = ctl.cellSetInk, ctl.cellSetRaised
+
     return region
 end
+
+-- ── 5a. The allocation-free binders ─────────────────────────────────────────
+--
+-- For a list that repaints hundreds of figures a second: each draws through
+-- applyFormatted, a constant format and integer arguments, so a changed value costs no
+-- string. Each latches like its sibling setter, and each falls back to that setter's
+-- string where the client publishes no SetFormattedText. Padding and grouping use the
+-- precision form (`%.2d`), the one the client's own frames exercise.
+
+-- The muted glyph, read once: Theme.state builds a table per call, and a binder draws it
+-- for every refused figure a scroll reveals.
+function ctl.mutedGlyph()
+    local glyph = ctl.mutedGlyphText
+    if glyph == nil then
+        glyph = stateGlyph("muted")
+        ctl.mutedGlyphText = glyph
+    end
+    return glyph
+end
+
+-- THE MUTED INK of a figure cell (UI.Value, UI.MoneyText): the glyph a refused figure
+-- draws takes the muted state's text.low (rule L2: the glyph carries the state's hue),
+-- and the next figure takes the cell's own colour back. Rule L1 lifts a low ink to
+-- text.mid while the row under the cell is raised (UI.List calls SetRaised). Only the
+-- change into or out of the glyph paints, so a hue a caller laid on a figure stands.
+function ctl.cellInk(region)
+    local token = region._muted and "text.low" or (region._inkToken or "text.hi")
+    if token == "text.low" and region._raised then return "text.mid" end
+    return token
+end
+
+function ctl.markMuted(region, muted)
+    if (region._muted == true) == muted then return end
+    region._muted = muted or nil
+    paintText(region, ctl.cellInk(region))
+end
+
+-- region:SetInk(token): the cell's own colour, for a pooled cell a list dresses for the
+-- column it serves now.
+function ctl.cellSetInk(self, token)
+    self._inkToken = type(token) == "string" and token or "text.hi"
+    return paintText(self, ctl.cellInk(self))
+end
+
+-- region:SetRaised(raised): the row under the cell is hovered or selected (rule L1).
+function ctl.cellSetRaised(self, raised)
+    raised = raised and true or nil
+    if self._raised == raised then return false end
+    self._raised = raised
+    if self._muted or self._inkToken == "text.low" then paintText(self, ctl.cellInk(self)) end
+    return true
+end
+
+-- BindCopper's format strings for the number face's size and the client's digit-group
+-- separator: UI.CompactMoney(FormatMoneyIcons(c)) byte for byte, as five shapes (copper
+-- only, a silver lead, gold under a thousand, gold grouped once, gold grouped twice), each
+-- padded for a column and in UI.CompactMoney's short spelling. An empty separator groups
+-- nothing, so every gold figure takes the first gold shape. Rebuilt when the separator
+-- moves and on every theme broadcast (a scale may raise the number face); a list that
+-- re-binds before this listener hears the broadcast keeps the old size until it next does.
+ctl.MAX_COPPER = 10 ^ 12
+
+function ctl.moneyFormatSet()
+    local separator = BBB.DigitGroupSeparator()
+    local set = ctl.moneyFormats
+    if set ~= nil and set.separator == separator then return set end
+    local px = math.floor(numberFaceSize())
+    local function coinTail(denomination)
+        return ("|TInterface\\MoneyFrame\\UI-%sIcon:%d:%d:2:0|t"):format(denomination, px, px)
+    end
+    local gold, silver, copper = coinTail("Gold"), coinTail("Silver"), coinTail("Copper")
+    local group = separator:gsub("%%", "%%%%") .. "%.3d"
+    local function shapes(lower)
+        local tail = gold .. lower .. silver .. lower .. copper
+        return {
+            copper = "%d" .. copper,
+            silver = "%d" .. silver .. lower .. copper,
+            gold = "%d" .. tail,
+            gold2 = "%d" .. group .. tail,
+            gold3 = "%d" .. group .. group .. tail,
+        }
+    end
+    set = { separator = separator, grouped = separator ~= "",
+        padded = shapes("%.2d"), short = shapes("%d") }
+    ctl.moneyFormats = set
+    return set
+end
+
+-- region:BindCopper(copper) on UI.MoneyText's table mode: the figure SetCopper draws, or
+-- the muted glyph for what FormatMoney refuses; answers true when a figure drew. Line
+-- money, an icon-less cell and a client with no formatted setter take SetCopper itself.
+function ctl.bindCopper(self, copper)
+    if self._moneyMode ~= "table" or not self._icons
+        or type(BBB.FormatMoneyIcons) ~= "function" or type(BBB.GroupDigits) ~= "function"
+        or type(BBB.DigitGroupSeparator) ~= "function" then
+        return self:SetCopper(copper)
+    end
+    local set = ctl.moneyFormatSet()
+    if self._content == "boundMoney" and self._copper == copper and self._moneySet == set then
+        return self._copperOk == true
+    end
+    self:Revive()
+    local n = tonumber(copper)
+    if n == nil or n ~= n or n < 0 or n > ctl.MAX_COPPER then
+        self._content, self._copper, self._moneySet, self._copperOk =
+            "boundMoney", copper, set, false
+        applyText(self, ctl.mutedGlyph())
+        ctl.markMuted(self, true)
+        return false
+    end
+    ctl.markMuted(self, false)
+    n = math.floor(n)
+    local g = math.floor(n / 10000)
+    local s = math.floor((n % 10000) / 100)
+    local c = n % 100
+    local shape = self._unpadded and set.short or set.padded
+    local ok
+    if g > 0 then
+        if not set.grouped or g < 1000 then
+            ok = applyFormatted(self, shape.gold, g, s, c)
+        elseif g < 1000000 then
+            ok = applyFormatted(self, shape.gold2, math.floor(g / 1000), g % 1000, s, c)
+        else
+            ok = applyFormatted(self, shape.gold3, math.floor(g / 1000000),
+                math.floor(g / 1000) % 1000, g % 1000, s, c)
+        end
+    elseif s > 0 then
+        ok = applyFormatted(self, shape.silver, s, c)
+    else
+        ok = applyFormatted(self, shape.copper, c)
+    end
+    if not ok then return self:SetCopper(copper) end
+    self._content, self._copper, self._moneySet, self._copperOk = "boundMoney", copper, set, true
+    return true
+end
+
+-- BindCount's formats per separator: up to three groups after the first, which covers
+-- every count the client's 32-bit `%d` can print.
+ctl.COUNT_LIMIT = 2 ^ 31
+
+function ctl.countFormatSet()
+    local separator = ""
+    if type(BBB.GroupDigits) == "function" and type(BBB.DigitGroupSeparator) == "function" then
+        separator = BBB.DigitGroupSeparator()
+    end
+    local set = ctl.countFormats
+    if set ~= nil and set.separator == separator then return set end
+    local group = separator:gsub("%%", "%%%%") .. "%.3d"
+    set = { separator = separator, grouped = separator ~= "",
+        "%d", "%d" .. group, "%d" .. group .. group, "%d" .. group .. group .. group }
+    ctl.countFormats = set
+    return set
+end
+
+-- region:BindCount(n) on UI.Value: a count, floored, digit-grouped as BBB.GroupDigits
+-- groups it; the muted glyph for anything that is not a count the client can print.
+function ctl.bindCount(self, value)
+    local set = ctl.countFormatSet()
+    if self._content == "count" and self._value == value and self._countSet == set then
+        return self._valueOk == true
+    end
+    self:Revive()
+    local n = tonumber(value)
+    if n == nil or n ~= n or n < 0 or n >= ctl.COUNT_LIMIT then
+        self._content, self._value, self._countSet, self._valueOk = "count", value, set, false
+        applyText(self, ctl.mutedGlyph())
+        ctl.markMuted(self, true)
+        return false
+    end
+    ctl.markMuted(self, false)
+    n = math.floor(n)
+    local ok
+    if not set.grouped or n < 1000 then
+        ok = applyFormatted(self, set[1], n)
+    elseif n < 1000000 then
+        ok = applyFormatted(self, set[2], math.floor(n / 1000), n % 1000)
+    elseif n < 1000000000 then
+        ok = applyFormatted(self, set[3], math.floor(n / 1000000),
+            math.floor(n / 1000) % 1000, n % 1000)
+    else
+        ok = applyFormatted(self, set[4], math.floor(n / 1000000000),
+            math.floor(n / 1000000) % 1000, math.floor(n / 1000) % 1000, n % 1000)
+    end
+    if not ok then
+        local digits = ("%d"):format(n)
+        if set.grouped then digits = BBB.GroupDigits(digits) end
+        ok = applyText(self, digits)
+    end
+    self._content, self._value, self._countSet, self._valueOk = "count", value, set, ok
+    return ok
+end
+
+-- The words an unnamed row draws, "Item %d" through the client's formatter: the locale
+-- value is admitted only while it holds exactly one conversion and that one is `%d`, so
+-- a translation cannot hand the formatter a shape its numeric argument does not fit.
+-- Re-checked only when the value changes (a locale does not change within a session).
+function ctl.itemFallbackFormat()
+    local fmt = label("UI_DASH_ITEM_FALLBACK", "Item %d")
+    if ctl.itemFallbackSeen ~= fmt then
+        ctl.itemFallbackSeen = fmt
+        local conversions, plainD = 0, 0
+        for conversion in fmt:gmatch("%%(.)") do
+            if conversion ~= "%" then
+                conversions = conversions + 1
+                if conversion == "d" then plainD = plainD + 1 end
+            end
+        end
+        ctl.itemFallbackOk = conversions == 1 and plainD == 1
+    end
+    if ctl.itemFallbackOk then return fmt end
+    return nil
+end
+
+-- The binders' caches follow every theme broadcast. Held here, since the registry is weak.
+ctl.binderListener = {
+    OnThemeChanged = function()
+        ctl.moneyFormats, ctl.mutedGlyphText = nil, nil
+        ctl.qualityInks = {}
+    end,
+}
+if type(UI.OnThemeChange) == "function" then UI.OnThemeChange(ctl.binderListener) end
 
 -- ── 21. UI.AttachTooltip — the shared hover ─────────────────────────────────
 --
@@ -2407,8 +2660,45 @@ function UI.TabBar(parent, opts)
     -- plus `md` each side (never under 48), laid left to right; re-run on Refresh and
     -- SetTabShown. A HIDDEN TAB TAKES NO ROOM. Answers the bar's width; without `fit`
     -- only the places move.
-    function frame:Layout()
+    --
+    -- THE TIGHT PASS (`opts.room`, a width or a function answering one, nil for none): a
+    -- fitted row wider than its room takes `sm` each side of every word instead, each word
+    -- still whole. A row that still overruns is its owner's to make room for.
+    local function rowWidth(self, pad)
+        local total, placed = 0, 0
+        for i = 1, #self.order do
+            local button = self.tabs[self.order[i]]
+            local ok, visible = call(button, "IsShown")
+            if not ok or visible ~= false then
+                if placed > 0 then total = total + gap end
+                if not button._native then
+                    local ink = button.caption and UI.TextWidth(button.caption, 0) or 0
+                    total = total + math.max(ctl.TAB_FIT_FLOOR, math.ceil(ink + 2 * pad))
+                else
+                    local fine, measured = call(button, "GetWidth")
+                    total = total + ((fine and tonumber(measured)) or 0)
+                end
+                placed = placed + 1
+            end
+        end
+        return total
+    end
+
+    function frame:TabPadding()
         local pad = themeSpace("md", 8)
+        local room = opts.room
+        if not opts.fit or room == nil then return pad end
+        if type(room) == "function" then
+            local ok, answer = pcall(room)
+            room = ok and answer or nil
+        end
+        room = tonumber(room)
+        if room ~= nil and rowWidth(self, pad) > room then return themeSpace("sm", 4) end
+        return pad
+    end
+
+    function frame:Layout()
+        local pad = self:TabPadding()
         local left = 0
         local placed = 0
         for i = 1, #self.order do
@@ -3078,6 +3368,12 @@ end
 -- An edit box, a magnifier and a debounce: ONE timer in flight (a held key cannot
 -- queue thirty callbacks); a shift-clicked item LINK reduces to the item's name; and it
 -- ISSUES NO QUERY, it filters rows already in the list.
+--
+-- opts.onLink(itemId, link, name) makes the box a LINK TARGET: the client's inserter
+-- puts a shift-clicked link only into its own boxes, so while this box holds the
+-- keyboard the inserter's post-hook (the one UI.ItemDropTarget shares) shows the item's
+-- name here and hands the item to onLink, which then stands for that query: onChange
+-- does not hear it as well.
 UI.SEARCH_DEBOUNCE_SECONDS = 0.18
 
 -- FrameXML's own search glyph, the atlas's fallback. DOCUMENTED rather than verified
@@ -3086,14 +3382,22 @@ UI.SEARCH_DEBOUNCE_SECONDS = 0.18
 local SEARCH_ICON = "Interface\\Common\\UI-Searchbox-Icon"
 ctl.SEARCH_GLYPH = 14
 
--- The item NAME out of a client hyperlink, or the string unchanged. `%b[]` would
--- balance brackets in a name that contains one, but item names cannot, and the
--- lazy capture keeps a trailing "|h|r" out of the result.
+-- The bracketed NAME of the first item link in `text`, or nil. `%b[]` would balance
+-- brackets in a name that contains one, but item names cannot, and the lazy capture
+-- keeps a trailing "|h|r" out of the result. A Retail reagent's name carries its
+-- quality tier as an inline atlas, which is no part of the name.
+function ctl.linkName(text)
+    if type(text) ~= "string" then return nil end
+    local name = text:match("|Hitem:.-|h%[(.-)%]|h")
+    if name == nil then return nil end
+    name = name:gsub("|A.-|a", ""):gsub("|T.-|t", "")
+    return name:match("^%s*(.-)%s*$")
+end
+
+-- The item NAME out of a client hyperlink, or the string unchanged.
 local function reduceItemLink(text)
     if type(text) ~= "string" then return "" end
-    local name = text:match("|Hitem:.-|h%[(.-)%]|h")
-    if name then return name end
-    return text
+    return ctl.linkName(text) or text
 end
 
 function UI.SearchBox(parent, opts)
@@ -3256,6 +3560,19 @@ function UI.SearchBox(parent, opts)
     end
     box:UpdatePlaceholder()
 
+    if type(opts.onLink) == "function" then
+        box._onLink = opts.onLink
+        ctl.hookScript(box, "OnEditFocusGained", function(self)
+            ctl.hookLinkInsert()
+            ctl.linkSearch = self
+        end)
+        local function letGo(self)
+            if ctl.linkSearch == self then ctl.linkSearch = nil end
+        end
+        ctl.hookScript(box, "OnEditFocusLost", letGo)
+        ctl.hookScript(box, "OnHide", letGo)
+    end
+
     return box
 end
 
@@ -3305,12 +3622,14 @@ end
 -- UI.DROPDOWN_MIN_ROWS), the wheel scrolls the rest and a scrollbar says there is
 -- more. Item words may be untrusted (the sanitized route). A press anywhere else closes
 -- an open list AND reaches what it landed on, as the client's own menus do; opening
--- another closes it.
+-- another closes it; Escape closes it and leaves its window (UI.HoldEscape).
 --
 -- opts: items = { { id, key + fallback | caption = id | text = fn | untrusted = s,
--- maxBytes } }, selected, onSelect(id), width (140), popupWidth, popupMaxWidth, height
--- (Theme.control "md"), point, dynamic (may be built, or emptied, with no items),
--- emptyText (a resolver for the word shown while no item is offered), maxRows.
+-- maxBytes, indent } }, selected, onSelect(id), width (140), popupWidth, popupMaxWidth,
+-- height (Theme.control "md"), point, dynamic (may be built, or emptied, with no items),
+-- emptyText (a resolver for the word shown while no item is offered), maxRows, escape
+-- (false leaves Escape to the window). An item with `indent = true` is drawn one step in,
+-- under the item before it, and is chosen like any other.
 -- Methods: Selected(), Select(id[, quiet]), SetItems(items[, selectedId]) -> count,
 -- ItemCount(), IsOpen(), Open(), Close(), Toggle(), Refresh(), PopupSide() ("right" or
 -- "left": which way the list opened, toward the room the window leaves it),
@@ -3363,6 +3682,72 @@ function ctl.dropCatcher()
     call(catcher, "Hide")
     ctl.catcher = catcher
     return catcher
+end
+
+-- ESCAPE CLOSES AN OPEN LAYER, NOT THE WINDOW UNDER IT. The client's Escape hides a shown
+-- frame named in UIMenus before it closes any window, and UIMenus is a list of names:
+-- ONE named stand-in, shown while any holder's layer is open, is entered there once, and
+-- its hiding closes every holder's layer. Made at the first hold, so a session that opens
+-- none publishes no global; a client with no UIMenus keeps Escape as it was. A kit
+-- dropdown holds it while its list is open; any layer over a page may hold it so.
+UI.ESCAPE_PROXY_NAME = "BootyBayBrokerMenuEscape"
+ctl.escapeHolds = {}
+
+function ctl.escapeProxy()
+    if ctl.escape ~= nil then return ctl.escape end
+    local menus = rawget(_G, "UIMenus")
+    if type(menus) ~= "table" then return nil end
+    local proxy = createFrame("Frame", _G.UIParent, nil, UI.ESCAPE_PROXY_NAME)
+    if not proxy then return nil end
+    call(proxy, "SetSize", 1, 1)
+    call(proxy, "Hide")
+    call(proxy, "SetScript", "OnHide", function(self)
+        -- Hidden with UIParent rather than by Escape, it puts its own flag down too, or
+        -- the next Escape would be spent on a stand-in that holds nothing.
+        call(self, "Hide")
+        local holds = ctl.escapeHolds
+        if next(holds) == nil then return end
+        ctl.escapeHolds = {}
+        for owner, close in pairs(holds) do pcall(close, owner) end
+    end)
+    local listed = false
+    for i = 1, #menus do
+        if menus[i] == UI.ESCAPE_PROXY_NAME then listed = true end
+    end
+    if not listed then pcall(table.insert, menus, UI.ESCAPE_PROXY_NAME) end
+    ctl.escape = proxy
+    return proxy
+end
+
+-- `close(owner)` runs when Escape is pressed while `owner` holds; answers whether the
+-- client offers the stand-in at all.
+function UI.HoldEscape(owner, close)
+    if owner == nil or type(close) ~= "function" then return false end
+    local proxy = ctl.escapeProxy()
+    if proxy == nil then return false end
+    ctl.escapeHolds[owner] = close
+    call(proxy, "Show")
+    return true
+end
+
+-- The layer went by another road (a pick, a press beside it, its window hiding).
+function UI.ReleaseEscape(owner)
+    if owner == nil or ctl.escapeHolds[owner] == nil then return false end
+    ctl.escapeHolds[owner] = nil
+    if next(ctl.escapeHolds) == nil and ctl.escape ~= nil then call(ctl.escape, "Hide") end
+    return true
+end
+
+-- Hoisted, so an opening list builds no closure for its hold.
+function ctl.closeDropdown(drop) drop:Close() end
+
+-- An item drawn under the one before it (`indent = true`, a subclass under its class):
+-- its words start one more `md` in. Latched per row.
+function ctl.indentRow(row, indented, inset)
+    if row._indented == indented then return end
+    row._indented = indented
+    row._captionLeft = inset + (indented and themeSpace("md", 8) or 0)
+    if row.caption ~= nil then ctl.placeCaption(row, row.caption) end
 end
 
 -- How many rows fit between `field`'s foot and the screen's, or nil where the client
@@ -3607,6 +3992,7 @@ function UI.Dropdown(parent, opts)
             local spec = self.items[self._first + i]
             if row and spec then
                 row._itemId = spec.id
+                ctl.indentRow(row, spec.indent == true, inset)
                 ctl.itemWords(row, spec)
                 call(row, "Show")
             end
@@ -3678,9 +4064,11 @@ function UI.Dropdown(parent, opts)
         -- field, never under 320), so the player reads each whole choice. Every item is
         -- measured before the shown rows bind, so the list never widens under the pointer.
         local widest = popupWidth
-        local function measure(row)
+        local step = themeSpace("md", 8)
+        local function measure(row, spec)
             local ink = row and row.caption and UI.TextWidth(row.caption, 0) or 0
-            local need = math.ceil(ink + 2 * inset + 2)
+            local need = math.ceil(ink + 2 * inset + 2
+                + ((spec ~= nil and spec.indent == true) and step or 0))
             if need > widest then widest = need end
         end
         if count > self._visible then
@@ -3688,12 +4076,12 @@ function UI.Dropdown(parent, opts)
             if probe then
                 for i = 1, count do
                     ctl.itemWords(probe, self.items[i])
-                    measure(probe)
+                    measure(probe, self.items[i])
                 end
             end
         end
         bindWindow(self)
-        for i = 1, self._visible do measure(popup.rows[i]) end
+        for i = 1, self._visible do measure(popup.rows[i], self.items[self._first + i]) end
         if count > self._visible then widest = widest + (UI.SCROLLBAR_WIDTH or 12) end
         local ceiling = tonumber(opts.popupMaxWidth) or math.max(2 * width, 320)
         if widest > ceiling then widest = ceiling end
@@ -3784,6 +4172,7 @@ function UI.Dropdown(parent, opts)
             ctl.openDropdown = nil
             if ctl.catcher ~= nil then call(ctl.catcher, "Hide") end
             if ctl.watcher then call(ctl.watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN") end
+            UI.ReleaseEscape(self)
         end
     end
 
@@ -3826,6 +4215,7 @@ function UI.Dropdown(parent, opts)
         local shown = self:IsOpen()
         if shown then
             ctl.openDropdown = self
+            if opts.escape ~= false then UI.HoldEscape(self, ctl.closeDropdown) end
             local watcher = type(self.popup.IsMouseOver) == "function"
                 and type(self.IsMouseOver) == "function" and ctl.pressWatcher() or nil
             local catcher = watcher == nil and ctl.dropCatcher() or nil
@@ -4400,6 +4790,69 @@ local function itemIcon(id)
     return path
 end
 
+-- The icon with no item-info read: the icon reader, else GetItemInfoInstant's fifth
+-- return. Both answer from the client's own data whether or not the item is cached.
+function ctl.instantIcon(id)
+    local path = itemIcon(id)
+    if path ~= nil then return path end
+    local instant = itemApi("GetItemInfoInstant") or _G.GetItemInfoInstant
+    if type(instant) ~= "function" then return nil end
+    local ok, _, _, _, _, icon = pcall(instant, id)
+    if not ok then return nil end
+    return icon
+end
+
+-- A QUALITY'S INK: the client's colour (its reader, else ITEM_QUALITY_COLORS) lifted to
+-- the text floor on bg.active, the lightest ground a row takes (Theme.liftInk), so a
+-- rare or epic name reads on a selected row as well as at rest. Memoized per quality on
+-- the client's colour (a client may let the player recolour qualities), dropped on a
+-- theme broadcast (a host ground moves bg.active). nil where neither answers.
+ctl.qualityInks = {}
+
+function ctl.qualityInk(quality)
+    if quality == nil then return nil end
+    local reader = itemApi("GetItemQualityColor") or _G.GetItemQualityColor
+    local r, g, b
+    if type(reader) == "function" then
+        local ok, red, green, blue = pcall(reader, quality)
+        if ok then r, g, b = red, green, blue end
+    end
+    if type(r) ~= "number" then
+        local colours = _G.ITEM_QUALITY_COLORS
+        local colour = type(colours) == "table" and colours[quality] or nil
+        if type(colour) == "table" then r, g, b = colour.r, colour.g, colour.b end
+    end
+    if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then return nil end
+    local ink = ctl.qualityInks[quality]
+    if ink ~= nil and ink.r == r and ink.g == g and ink.b == b then
+        return ink[1], ink[2], ink[3]
+    end
+    local lr, lg, lb = r, g, b
+    local theme = themeTable()
+    if theme and type(theme.liftInk) == "function" then
+        local ok, nr, ng, nb = pcall(theme.liftInk, r, g, b, "bg.active")
+        if ok and type(nr) == "number" then lr, lg, lb = nr, ng, nb end
+    end
+    ink = ink or {}
+    ink.r, ink.g, ink.b, ink[1], ink[2], ink[3] = r, g, b, lr, lg, lb
+    ctl.qualityInks[quality] = ink
+    return lr, lg, lb
+end
+
+-- A name in its quality's ink. False where the quality has none, and the caller paints
+-- the ordinary text colour.
+function ctl.paintQuality(region, quality)
+    local r, g, b = ctl.qualityInk(quality)
+    if r == nil then return false end
+    return (call(region, "SetTextColor", r, g, b, 1))
+end
+
+-- An item cell's name in the low ink, text.mid while its row is raised (SetRaised).
+function ctl.paintLowInk(cell)
+    cell._lowInk = true
+    return paintText(cell.text, cell._raised and "text.mid" or "text.low")
+end
+
 -- The waiting set is bounded (a list of ten thousand uncached items would hold every
 -- cell): at the cap the whole set is dropped, the documented no-retry state. The
 -- watcher's memory of refused ids shares the cap.
@@ -4653,6 +5106,7 @@ function UI.ItemCell(parent, opts)
             -- repaints it with the client's own.
             if self._fallbackName ~= nil
                 and applyUntrusted(self.text, self._fallbackName, nil, false) then
+                self._lowInk = false
                 paintText(self.text, "text.hi")
                 return false
             end
@@ -4662,18 +5116,12 @@ function UI.ItemCell(parent, opts)
                 if ok and type(words) == "string" then text = words end
             end
             applyText(self.text, text or ("%d"):format(id))
-            paintText(self.text, "text.low")
+            ctl.paintLowInk(self)
             return false
         end
         applyText(self.text, name)
-        local qualityColour = itemApi("GetItemQualityColor") or _G.GetItemQualityColor
-        if self._quality and self._itemQuality ~= nil
-            and type(qualityColour) == "function" then
-            local ok, r, g, b = pcall(qualityColour, self._itemQuality)
-            if ok and type(r) == "number" then
-                call(self.text, "SetTextColor", r, g, b, 1)
-            end
-        else
+        self._lowInk = false
+        if not (self._quality and ctl.paintQuality(self.text, self._itemQuality)) then
             paintText(self.text, "text.hi")
         end
         return true
@@ -4708,6 +5156,7 @@ function UI.ItemCell(parent, opts)
             return self._resolved == true
         end
         self._latched = true
+        if self._bindLatched then self._bindLatched, self._boundName = false, nil end
         self._itemId, self._itemQuality, self._fallbackName = id, quality, name
         self._resolved = false
         if id == nil then
@@ -4717,10 +5166,11 @@ function UI.ItemCell(parent, opts)
             showIcon(self, false)
             if self.text then
                 if name ~= nil and applyUntrusted(self.text, name, nil, false) then
+                    self._lowInk = false
                     paintText(self.text, "text.hi")
                 else
                     applyText(self.text, stateGlyph("muted"))
-                    paintText(self.text, "text.low")
+                    ctl.paintLowInk(self)
                 end
             end
             return false
@@ -4730,7 +5180,70 @@ function UI.ItemCell(parent, opts)
         return self._resolved
     end
 
-    function frame:ItemLink() return self._link end
+    -- A name the caller already read from the client's own cache (a list's warmer that
+    -- asks the item API itself), drawn with its quality colour and icon and NO item-info
+    -- read, so a scroll asks the client nothing per row; a nil name draws "Item <id>" in
+    -- the low text (the client composes it, so the row allocates nothing) and waits for
+    -- nothing. Latched on all three; the link is read on first ask.
+    function frame:BindItem(id, name, quality)
+        if type(name) ~= "string" or name == "" then name = nil end
+        if self._bindLatched and self._itemId == id and self._boundName == name
+            and self._itemQuality == quality then
+            return name ~= nil
+        end
+        local iconStale = not self._bindLatched or self._itemId ~= id
+        self._bindLatched, self._latched = true, false
+        self._itemId, self._itemQuality, self._boundName = id, quality, name
+        self._fallbackName, self._resolved = nil, name ~= nil
+        self._link, self._linkAsked = nil, false
+        if iconStale and self.icon then
+            local path = nil
+            if id ~= nil then path = ctl.instantIcon(id) end
+            if path ~= nil then call(self.icon, "SetTexture", path) end
+            showIcon(self, path ~= nil)
+        end
+        if self.text then
+            if name == nil then
+                local fmt = type(id) == "number" and id == math.floor(id) and id >= 0
+                    and id < ctl.COUNT_LIMIT and ctl.itemFallbackFormat() or nil
+                if not (fmt and applyFormatted(self.text, fmt, id)) then
+                    applyText(self.text, ctl.mutedGlyph())
+                end
+                ctl.paintLowInk(self)
+            else
+                applyText(self.text, name)
+                self._lowInk = false
+                if not (self._quality and ctl.paintQuality(self.text, quality)) then
+                    paintText(self.text, "text.hi")
+                end
+            end
+        end
+        return name ~= nil
+    end
+
+    -- Rule L1 for a name drawn in the low ink (the "Item N" fallback, a placeholder, the
+    -- muted glyph): UI.List says whether the row under it is raised, and the low ink
+    -- rises to text.mid with it. A quality's ink already reads on the raised grounds.
+    function frame:SetRaised(raised)
+        raised = raised and true or false
+        if self._raised == raised then return false end
+        self._raised = raised
+        if self._lowInk and self.text then ctl.paintLowInk(self) end
+        return true
+    end
+
+    -- A bound cell reads its link on the first ask (a hover, a click), and only for a
+    -- named item: an unnamed one has nothing to link yet, and asking would start the
+    -- client's load outside the caller's own pacing.
+    function frame:ItemLink()
+        if self._link == nil and self._bindLatched and not self._linkAsked
+            and self._boundName ~= nil and self._itemId ~= nil then
+            self._linkAsked = true
+            local _, link = itemInfo(self._itemId)
+            if type(link) == "string" then self._link = link end
+        end
+        return self._link
+    end
 
     -- A cell built off the mouse (a list row's, which owns the click, the hover and
     -- the tooltip itself) carries no mouse script at all: none of the three could
@@ -4742,9 +5255,9 @@ function UI.ItemCell(parent, opts)
     end
 
     call(frame, "SetScript", "OnClick", function(self, ...)
-        if self._interactive and self._link ~= nil
-            and type(_G.HandleModifiedItemClick) == "function" then
-            local ok, handled = pcall(_G.HandleModifiedItemClick, self._link)
+        local link = self._interactive and self:ItemLink() or nil
+        if link ~= nil and type(_G.HandleModifiedItemClick) == "function" then
+            local ok, handled = pcall(_G.HandleModifiedItemClick, link)
             if ok and handled then return end
         end
         if type(opts.onClick) == "function" then pcall(opts.onClick, self, ...) end
@@ -4756,8 +5269,9 @@ function UI.ItemCell(parent, opts)
         if type(tip) ~= "table" or type(tip.SetOwner) ~= "function" then return end
         pcall(tip.SetOwner, tip, self, "ANCHOR_RIGHT")
         local shown = false
-        if self._link ~= nil and type(tip.SetHyperlink) == "function" then
-            shown = pcall(tip.SetHyperlink, tip, self._link)
+        local link = self:ItemLink()
+        if link ~= nil and type(tip.SetHyperlink) == "function" then
+            shown = pcall(tip.SetHyperlink, tip, link)
         end
         if not shown and self._itemId ~= nil and type(tip.SetItemByID) == "function" then
             shown = pcall(tip.SetItemByID, tip, self._itemId)
@@ -5293,13 +5807,14 @@ end
 
 local WHITE_TEXTURE = "Interface\\Buttons\\WHITE8X8"
 
-UI.SCROLLBAR_WIDTH = 12
+-- The band is the bar's whole hit area, wide enough for the pointer-target floor (WCAG
+-- 2.5.8) on a high-density display, since the rows abut it.
+UI.SCROLLBAR_WIDTH = 13
 UI.SCROLLBAR_MIN_THUMB = 20
--- The thumb's width inside the 12-unit band, which stays the hit area: a slim strip
--- centred in a gutter, the way the rows beside it read, rather than a box filling the
--- band edge to edge. It is a GRAPHIC a player has to find and grab, so its tokens
--- (`thumb`, `thumb.hover` under the pointer, `thumb.drag` while held) clear the 3:1
--- non-text floor on the gutter's ground.
+-- The thumb's width inside the band: a slim strip centred in a gutter, the way the rows
+-- beside it read, rather than a box filling the band edge to edge. It is a GRAPHIC a
+-- player has to find and grab, so its tokens (`thumb`, `thumb.hover` under the pointer,
+-- `thumb.drag` while held) clear the 3:1 non-text floor on the gutter's ground.
 UI.SCROLLBAR_THUMB_WIDTH = 4
 
 -- The thumb in the token for its state: held, under the pointer, or at rest. A build
@@ -6108,17 +6623,26 @@ local function tickClock()
     return nil
 end
 
-local function standDownRetraction(state)
-    if state.pending then state.pending.live = false end
-    state.pending = nil
+local function standDownTick(state)
     if state.ticking then state.ticking.live = false end
     state.ticking = nil
     if state.ticker then call(state.ticker, "SetScript", "OnUpdate", nil) end
 end
 
--- The deadline callback alone, leaving a pending tick for the next arm to move.
-local function standDownPending(state)
+local function standDownRetraction(state)
     if state.pending then state.pending.live = false end
+    state.pending = nil
+    standDownTick(state)
+end
+
+-- The deadline callback alone, leaving a pending tick for the next arm to move. A
+-- callback whose deadline the realm's clock has reached (`now`) is kept: that clock
+-- counts whole seconds, so the callback is due within the second, and its repaint
+-- takes the closed window's figures down long before the coarse tick would.
+local function standDownPending(state, now)
+    local pending = state.pending
+    if pending and pending.live and now ~= nil and now >= pending.deadline then return end
+    if pending then pending.live = false end
     state.pending = nil
 end
 
@@ -6258,32 +6782,33 @@ function UI.ArmPriceRetraction(owner, repaint, ownAges)
         local ok, d, o = pcall(BBB.PriceSurfaceExpiresAt, BBB)
         if ok then deadline, openEnded = d, o end
     end
+    local now = retractionNow()
     if openEnded then
         -- No deadline, but an age that keeps counting: the tick repaints it, unless the
         -- surface's own age tick already does.
         if ownAges == true then
-            standDownRetraction(state)
+            standDownPending(state, now)
+            standDownTick(state)
             return true
         end
-        standDownPending(state)
+        standDownPending(state, now)
         return fallbackTick(owner, state, nil)
     end
     if type(deadline) ~= "number" or deadline ~= deadline then
         -- No deadline the accessor could state, for a surface that just drew: the
         -- conservative poll, never silence.
-        standDownPending(state)
+        standDownPending(state, now)
         return fallbackTick(owner, state, nil)
     end
-    local now = retractionNow()
     if now == nil then
-        standDownPending(state)
+        standDownPending(state, now)
         return fallbackTick(owner, state, deadline)
     end
     local delay = deadline - now
     if delay ~= delay or delay <= 0 then
         -- Closed between the draw and this line: the repaint is owed, and the tick
         -- owes it rather than this call, whose caller is mid-paint.
-        standDownPending(state)
+        standDownPending(state, now)
         return fallbackTick(owner, state, deadline)
     end
     local pending = state.pending
@@ -6579,9 +7104,10 @@ end
 --     A surface whose LIST takes drops too calls `TakeCursorItem()` from its own
 --     OnReceiveDrag.
 --   * SHIFT-CLICK while the box has focus: the client's link inserter is post-hooked,
---     `ChatFrameUtil.InsertLink` on the modern engine, else the Classic
---     `ChatEdit_InsertLink` global (never both, so one click is one delivery). A typed
---     or pasted link is read the same way.
+--     `ChatFrameUtil.InsertLink` where the client has it, with the deprecated
+--     `ChatEdit_InsertLink` beside it only where that global is a copy of it, else the
+--     Classic global alone (ctl.hookLinkInsert: one click is one delivery). A typed or
+--     pasted link is read the same way.
 --
 -- opts: width, height, point, placeholderKey/placeholderFallback, onItem(itemId, link).
 local dropTargetFocus = nil
@@ -6601,28 +7127,67 @@ local function deliverItem(target, itemId, link)
     return true
 end
 
-local function onInsertedLink(link)
-    local target = dropTargetFocus
-    if not target then return end
-    local ok, focused = call(target, "HasFocus")
-    if ok and focused == false then return end
-    local id = linkItemId(link)
-    if id then
-        deliverItem(target, id, link)
-        target:SetContents("")
-    end
+-- Whether the client has a chat line open: it inserts a link there itself, so the link
+-- is the player's message. A client that cannot say leaves the question to the focus.
+function ctl.chatLineOpen()
+    local util = _G.ChatFrameUtil
+    local read = type(util) == "table" and util.GetActiveWindow or nil
+    if type(read) ~= "function" then read = _G.ChatEdit_GetActiveWindow end
+    if type(read) ~= "function" then return false end
+    local ok, line = pcall(read)
+    return not ok or line ~= nil
 end
 
--- Post-hook the client's link inserter, once per session. The modern namespace
--- first; the Classic global only where there is no modern one, so a Retail client
--- whose global is a wrapper over the namespace cannot deliver twice.
-local function hookLinkInsert()
+-- The focused search box that takes links (UI.SearchBox's onLink) shows the item's
+-- name through its own sanitized setter and hands the item on.
+function ctl.searchLink(link)
+    local box = ctl.linkSearch
+    if box == nil then return end
+    local ok, focused = call(box, "HasFocus")
+    if not (ok and focused == true) or ctl.chatLineOpen() then return end
+    local id, name = linkItemId(link), ctl.linkName(link)
+    if id == nil or name == nil then return end
+    -- Marked delivered before the set too: the client's SetText fires OnTextChanged, which
+    -- delivers at once where there is no timer.
+    box._delivered = name
+    name = box:SetContents(name)
+    box._delivered = box:Query()
+    pcall(box._onLink, id, link, name)
+end
+
+local function onInsertedLink(link)
+    local target = dropTargetFocus
+    if target then
+        local ok, focused = call(target, "HasFocus")
+        if not (ok and focused == false) then
+            local id = linkItemId(link)
+            if id then
+                deliverItem(target, id, link)
+                target:SetContents("")
+            end
+            return
+        end
+    end
+    ctl.searchLink(link)
+end
+
+-- Post-hook the client's link inserter, each name once per session. The namespace
+-- first. The deprecated global is hooked beside it only while it is the very function
+-- the namespace held before the hook (the client loads it as a copy, not a wrapper), so
+-- a call through either runs exactly one hook; a global that wraps the namespace already
+-- reaches the namespace's hook and is left alone. The Classic global alone where there
+-- is no namespace.
+function ctl.hookLinkInsert()
     local hook = _G.hooksecurefunc
     if type(hook) ~= "function" then return false end
     local util = _G.ChatFrameUtil
     if type(util) == "table" and type(util.InsertLink) == "function" then
         if not linkHooked.util then
+            local original = util.InsertLink
             linkHooked.util = pcall(hook, util, "InsertLink", onInsertedLink)
+            if linkHooked.util and rawequal(rawget(_G, "ChatEdit_InsertLink"), original) then
+                linkHooked.chatEdit = pcall(hook, "ChatEdit_InsertLink", onInsertedLink)
+            end
         end
         return linkHooked.util == true
     end
@@ -6684,7 +7249,7 @@ function UI.ItemDropTarget(parent, opts)
         call(self, "ClearFocus")
     end)
     ctl.hookScript(box, "OnEditFocusGained", function(self)
-        hookLinkInsert()
+        ctl.hookLinkInsert()
         dropTargetFocus = self
     end)
     ctl.hookScript(box, "OnEditFocusLost", function(self)
@@ -6717,7 +7282,9 @@ end
 -- said in the player's words (`BBB.SourceDisplayName`), "your price · 10 m ago"; no raw
 -- token reaches the screen. Neither input reads a price.
 --
--- opts: point, width, font, color, figure ("market" for the market value's own age).
+-- opts: point, width, font, color, figure ("market" for the market value's own age),
+-- still (true: the still phrase and no re-read chain of its own, for a surface that
+-- quotes the chip again on its own clock; the parent's show still re-reads).
 UI.SOURCE_AGE_COARSE_SECONDS = 60
 
 function UI.SourceAgeChip(parent, opts)
@@ -6728,11 +7295,13 @@ function UI.SourceAgeChip(parent, opts)
     })
     if not chip then return nil end
     chip._figure = opts.figure
+    chip._still = opts.still == true
 
     local function render(self)
         local text, ticking, trusted = nil, false, true
         if self._quote ~= nil then
-            local ok, t, tick = pcall(BBB.PriceAgeText, BBB, self._quote, self._figure)
+            local ok, t, tick = pcall(BBB.PriceAgeText, BBB, self._quote, self._figure,
+                self._still)
             if ok then text, ticking = t, tick == true end
         elseif self._legendName ~= nil and type(BBB.SourceAttributionText) == "function" then
             local ok, t, builtIn = pcall(BBB.SourceAttributionText, BBB, self._legendName,
@@ -6778,7 +7347,7 @@ function UI.SourceAgeChip(parent, opts)
     local function reread(self)
         self._generation = (self._generation or 0) + 1
         local text, ticking = render(self)
-        if text ~= nil then armTick(self, self._generation, ticking) end
+        if text ~= nil and not self._still then armTick(self, self._generation, ticking) end
         return text
     end
 
@@ -7204,9 +7773,10 @@ end
 -- host with a fixed height under the grid must give it up.
 --
 -- opts: point, labelMin, labelMax, valueWidth, gap (a spacing token), density,
--- foldSource.
+-- foldSource, still (every chip the grid builds is a still UI.SourceAgeChip).
 -- grid:AddRow(id, { labelKey + labelFallback | labelResolver, kind = "money" | "text"
---   | "control", control = <widget>, controlWidth, chip = true, figure }) -> row
+--   | "control", control = <widget>, controlWidth, chip = true, figure, still }) -> row
+--   (a row's own `still` wins over the grid's)
 -- grid:SetMoney(id, copper) · grid:SetValueText(id, text) · grid:SetUntrusted(id, text)
 -- grid:SetQuote(id, quote, figure) · grid:SetLegend(id, name, asOf)
 -- grid:ShowRow(id, shown) · grid:Layout() -> height · grid:ContentHeight()
@@ -7224,6 +7794,7 @@ function UI.FieldRows(parent, opts)
     frame._labelMax = tonumber(opts.labelMax) or UI.FIELD_LABEL_MAX
     frame._gap = spaceValue(opts.gap or "xs", 2)
     frame._fold = opts.foldSource == true
+    frame._still = opts.still == true
     local md = themeSpace("md", 8)
     local sm = themeSpace("sm", 4)
 
@@ -7274,7 +7845,9 @@ function UI.FieldRows(parent, opts)
             row.controlWidth = tonumber(spec.controlWidth)
         end
         if spec.chip then
-            row.chip = UI.SourceAgeChip(self, { figure = spec.figure })
+            local still = self._still
+            if spec.still ~= nil then still = spec.still == true end
+            row.chip = UI.SourceAgeChip(self, { figure = spec.figure, still = still })
             if row.chip then call(row.chip, "SetWordWrap", false) end
         end
         self._rows[id] = row
@@ -7369,6 +7942,17 @@ function UI.FieldRows(parent, opts)
         if w ~= nil and (w ~= w or w < 0) then return false end
         if self._labelWidth == w then return true end
         self._labelWidth = w
+        self:Layout()
+        return true
+    end
+
+    -- Whether a source that does not fit beside its figure folds under it (the grid
+    -- grows) or is cut beside it: a host whose height is held gives the folds up
+    -- when they would not fit.
+    function frame:SetFoldSource(fold)
+        fold = fold == true
+        if self._fold == fold then return true end
+        self._fold = fold
         self:Layout()
         return true
     end

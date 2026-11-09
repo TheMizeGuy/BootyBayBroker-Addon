@@ -81,12 +81,13 @@ UI.DOCK_MAIL_LOOKS = 2
 -- use one word.
 local TEXT = {
     status = function() return label("UI_DOCK_TAB_STATUS", "Status") end,
-    -- Forever's own tab, and the only one of these five whose surface this file
+    -- Forever's own tab, and the only one of these whose surface this file
     -- draws. See the scan section below for why it is here rather than registered.
     scan = function() return label("UI_DOCK_TAB_SCAN", "Scan") end,
     shopping = function() return label("UI_DOCK_TAB_SHOPPING", "Shopping") end,
     auctioning = function() return label("UI_DOCK_TAB_AUCTIONING", "Auctioning") end,
     cancel = function() return label("UI_DOCK_TAB_CANCEL", "Cancel scan") end,
+    market = function() return label("UI_DOCK_TAB_MARKET", "Market") end,
     -- The companion mount's toggle. It carries the ADDON'S name rather than a verb
     -- because it is drawn beside Blizzard's own tab row, where every neighbour is a
     -- noun the player reads as a place; the key is named for where the button puts
@@ -106,6 +107,7 @@ local CAPTION = {
     shopping = { "UI_DOCK_TAB_SHOPPING", "Shopping" },
     auctioning = { "UI_DOCK_TAB_AUCTIONING", "Auctioning" },
     cancel = { "UI_DOCK_TAB_CANCEL", "Cancel scan" },
+    market = { "UI_DOCK_TAB_MARKET", "Market" },
     toggle = { "UI_DOCK_IN_AH", "BootyBayBroker" },
     toggleLegacy = { "UI_DOCK_IN_AH_LEGACY", "Buying and selling" },
 }
@@ -308,8 +310,8 @@ end
 -- The two section lists. Separate constants rather than a copy-and-insert, so
 -- "the replicate lane adds one tab in front" is readable as one line and every other
 -- client's list is provably the one it always had.
-local AH_SECTIONS = { "shopping", "auctioning", "cancel" }
-local AH_SECTIONS_SCAN = { "scan", "shopping", "auctioning", "cancel" }
+local AH_SECTIONS = { "shopping", "auctioning", "cancel", "market" }
+local AH_SECTIONS_SCAN = { "scan", "shopping", "auctioning", "cancel", "market" }
 
 -- Which of the two this client carries. A function rather than a value because the
 -- auction dock asks it twice — once for the spec and once at the build that turns
@@ -1362,7 +1364,7 @@ Dock.__index = Dock
 
 local function surfaceEntry(dock, id)
     -- `UI.RegisterDockSurface` is the auction house's ONE door and it is gated on the
-    -- three auction-house section ids by design (Window.lua's `AH_SECTION`), so a
+    -- auction-house section ids by design (Window.lua's `AH_SECTION`), so a
     -- dock over a mailbox or a merchant keeps its own list rather than having its
     -- surfaces spelled as auction-house sections to become dockable.
     if dock.spec.ownSurfaces then return dock.surfaces[id] end
@@ -1747,6 +1749,12 @@ local function buildContent(dock)
     -- the toggle in Blizzard's row).
     content.tabBar = UI.TabBar(content, {
         tabs = tabs, fit = true,
+        -- The companion's compact column: a row wider than it takes the bar's tight pass
+        -- before the companion widens to it (`measureWidth`).
+        room = function()
+            if dock.mode == "embedded" then return nil end
+            return UI.DOCK_COMPACT_CONTENT_WIDTH
+        end,
         onSelect = function(id) selectTab(dock, id) end,
     })
     -- Each tab button also gets a DIRECT handle on the content frame: the bar keeps its
@@ -2332,6 +2340,26 @@ local function columnOffset(host, left, right, height)
     return -drop
 end
 
+-- THE COLUMN'S TOP HOLDS FOR THE VISIT: the highest top any tab has needed (a tall one
+-- rises to keep its foot on screen, a short one may start under the minimap) stays while
+-- the house is open, so a tab switch grows or shrinks the column downward and its tab
+-- row stays under the pointer. Kept per side and per frame the column stands against (a
+-- column that steps past the mailbox's letter starts afresh there), in UIParent's units,
+-- and let go when the house hides (`hostGone`). A column under a held top still ends on
+-- screen: the held top was a taller tab's own.
+local function heldTop(dock, side, against, top)
+    local held = dock.heldTop
+    if held ~= nil and held.side == side and held.against == against and held.top > top then
+        return held.top
+    end
+    if held == nil then
+        held = {}
+        dock.heldTop = held
+    end
+    held.side, held.against, held.top = side, against, top
+    return top
+end
+
 -- THE DOCK'S EDGES ON THE PIXEL GRID, applied and never stored: the offset that puts
 -- the dock's own corner (`from` + `offset`, in UIParent's units) on a whole physical
 -- pixel. The host sits at whatever phase its own anchor gives it, so an offset snapped
@@ -2436,11 +2464,17 @@ local function anchorCompanion(dock, host)
         local _, past, _, pastTop = hostEdges(beside)
         local offset = columnOffset(beside, past and (past + gap),
             past and (past + gap + width), height)
+        if type(pastTop) == "number" then
+            offset = heldTop(dock, side, beside, pastTop + offset) - pastTop
+        end
         call(frame, "SetPoint", "TOPLEFT", beside, "TOPRIGHT", gridOffset(frame, past, gap),
             gridOffset(frame, pastTop, offset))
     elseif side == "left" then
         local offset = columnOffset(host, left and (left - gap - width),
             left and (left - gap), height)
+        if type(top) == "number" then
+            offset = heldTop(dock, side, host, top + offset) - top
+        end
         call(frame, "SetPoint", "TOPRIGHT", host, "TOPLEFT", gridOffset(frame, left, -gap),
             gridOffset(frame, top, offset))
     else
@@ -2840,6 +2874,7 @@ end
 local function hostGone(dock)
     dock:Hide()
     if dock.toggle ~= nil then call(dock.toggle, "Hide") end
+    dock.heldTop = nil
     return true
 end
 

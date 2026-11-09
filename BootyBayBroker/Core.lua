@@ -263,6 +263,8 @@ end
 function BBB:OnNeutralFactionSelected()
     step(self, "realm registry", self.RecordRealm)  -- Bridge.lua
     step(self, "prices", self.SettlePrices)         -- Bridge.lua
+    -- The settle opened this side's chunk: every price surface already on screen hears it.
+    step(self, "price surfaces", self.NotifyPriceSourcesChanged)  -- Bridge.lua
 end
 
 -- Every collector whose wiring gate reads the game version, wired at most once per
@@ -317,6 +319,7 @@ function BBB:OnIdentitySettled()
     -- MAINLINE read as Retail until now.
     if type(self.ResetPriceIdentity) == "function" then pcall(self.ResetPriceIdentity, self) end
     step(self, "prices", self.SettlePrices)            -- Bridge.lua
+    step(self, "price surfaces", self.NotifyPriceSourcesChanged)  -- Bridge.lua
     step(self, "faction watch", self.WireNeutralFactionWatch)
     -- Forever-only events: a client that could not name its build at OnEnable was not
     -- Forever yet.
@@ -362,6 +365,7 @@ function BBB:ResetRulesetIdentity()
     if identityWiringReady then
         step(self, "realm registry", self.RecordRealm)     -- Bridge.lua
         step(self, "prices", self.SettlePrices)            -- Bridge.lua
+        step(self, "price surfaces", self.NotifyPriceSourcesChanged)  -- Bridge.lua
         step(self, "collectors", self.WireVersionGatedCollectors)
     end
     rulesetResetting = false
@@ -713,6 +717,12 @@ local function liveSlotsLoad(self)
     if type(self.LiveSlotState) ~= "function" then return false end
     local ok, live = pcall(self.LiveSlotState, self)
     return ok and type(live) == "table" and not live.exhausted and not live.restartNeeded
+end
+
+--- The same rung for a surface: true while a delivery the desktop app writes can still
+--- load in this session with no /reload (the Market's closed state words it).
+function BBB:LiveSlotsCanLoad()
+    return liveSlotsLoad(self) == true
 end
 
 -- The open-but-empty qualifier: a slot or the /reload loads what is on disk.
@@ -1637,7 +1647,7 @@ end
 local SECTION_WORDS = {
     shop = true, shopping = true, logistics = true, warehouse = true, mail = true,
     vendor = true, destroy = true, crafting = true, settings = true, options = true,
-    config = true, cancel = true,
+    config = true, cancel = true, market = true,
 }
 
 -- closedSubcommandText's rungs for the commands that read a profile section of their own
@@ -1675,10 +1685,11 @@ local function closedSectionText(self, ctx)
             "This install's saved shopping lists are unreadable, so the shop command is"
             .. " unavailable.")
     end
-    -- A bare section word (`/bbb cancel scan`, `/bbb logistics mail` included) with a
-    -- window that cannot open: the side-effect-free half of the shell's gate, as the
-    -- help block asks it.
-    local bare = input == arm or (arm == "cancel" and input == "cancelscan")
+    -- A bare section word (`/bbb cancel scan`, `/bbb logistics mail` included, and
+    -- `/bbb market` with any words, which it types into its search) with a window that
+    -- cannot open: the side-effect-free half of the shell's gate, as the help block asks
+    -- it.
+    local bare = input == arm or (arm == "cancel" and input == "cancelscan") or arm == "market"
     local sections = self.LOGISTICS_SECTIONS
     if arm == "logistics" and not bare and type(sections) == "table" then
         local word = input:sub(#"logistics" + 1)
@@ -3205,6 +3216,11 @@ function slash.helpBlock(self, ctx)
                 "check your own listings against the market, then cancel the"
                 .. " ones you choose") }
     end
+    -- The market arm's own condition: a window that can open and the Market's frames.
+    if shellOffered and type(BBB.UI) == "table" and type(BBB.UI.MarketShow) == "function" then
+        commands[#commands + 1] = { "market", BBB.LocaleLabel("CMD_HELP_MEANING_MARKET",
+            "every item with a price at your auction house; /bbb market <name> searches it") }
+    end
     -- The craft arm's own condition, read at call time (CraftAdapter.lua loads
     -- later). The row names `/bbb craft reset`: it lifts the session's refusal and gives
     -- the bar its Enable press back, so "allows another" holds without a reload.
@@ -3482,6 +3498,17 @@ function slash.arms.shop(self, arg, ctx)
     end
     slash.showSection("shopping")
     return true
+end
+
+-- The Market browser (UI/MarketFrames.lua): the dock's tab while the auction house holds
+-- it, else the window's section, with the words after the command typed into its search
+-- as the player typed them (an item link keeps its case). Only a Market that opened
+-- counts as handled; chat carries no price either way.
+function slash.arms.market(self, arg, ctx)
+    local ui = BBB.UI
+    if type(ui) ~= "table" or type(ui.MarketShow) ~= "function" then return false end
+    local ok, where = pcall(ui.MarketShow, ctx.rest)
+    return ok and where ~= nil
 end
 
 -- The post queue (UI/Auctioning.lua), gated on the method alone: a build with the
@@ -4398,9 +4425,82 @@ function slash.perfTimers()
         "timers waiting: %d (%d armed since the last reload)", waiting, armed)
 end
 
+-- The money figures the binder reading draws: every shape the binder has, none a price.
+slash.PERF_DRAWS = 1000
+
+-- The hidden table-money figure the binder reading draws into, built on its first run.
+function slash.perfDrawRegion()
+    local region = slash.drawRegion
+    if region ~= nil then return region end
+    local UI, create = BBB.UI, rawget(_G, "CreateFrame")
+    if type(UI) ~= "table" or type(UI.MoneyText) ~= "function" or type(create) ~= "function" then
+        return nil
+    end
+    local okHost, host = pcall(create, "Frame", nil, rawget(_G, "UIParent"))
+    if not okHost or type(host) ~= "table" then return nil end
+    pcall(host.Hide, host)
+    local ok, money = pcall(UI.MoneyText, host, { mode = "table" })
+    if not ok or type(money) ~= "table" or type(money.BindCopper) ~= "function"
+        or type(money.SetCopper) ~= "function" then
+        return nil
+    end
+    slash.drawRegion = money
+    return money
+end
+
+-- What `slash.PERF_DRAWS` figures drawn through `method` grow the Lua heap by, in KB. The
+-- figures differ draw to draw, so no draw is the latched repeat of the one before.
+function slash.perfDrawKB(region, method)
+    local draw = region[method]
+    draw(region, 1)
+    local before = collectgarbage("count")
+    for i = 1, slash.PERF_DRAWS do draw(region, (i * 2654435761) % 1e10) end
+    return math.max(0, collectgarbage("count") - before)
+end
+
+-- A reading for a chat row through `form`, or the dash where the reading has none.
+function slash.perfOr(value, form)
+    value = tonumber(value)
+    if value == nil or value ~= value or value < 0 or value >= math.huge then
+        return RECORD_NO_FIGURE
+    end
+    return form(value)
+end
+
+-- Row 8: the Market's items, its names known and still loading, the last build's own
+-- milliseconds, what the model holds in counts (an interpreter's bytes a slot are not
+-- known in game), and what drawing figures costs this client's Lua heap through the
+-- binder the Market draws with against the composed text it replaces, the collector held
+-- across both where the client lets an addon hold it.
+function slash.perfMarket()
+    local UI = BBB.UI
+    local read = type(UI) == "table" and UI.MarketState or nil
+    if type(read) ~= "function" then return nil end
+    local ok, state = pcall(read)
+    if not ok or type(state) ~= "table" or state.state == "idle" then
+        return BBB.LocaleLabel("CMD_PERF_MARKET_IDLE", "market: not built yet")
+    end
+    local region = slash.perfDrawRegion()
+    if region == nil then return nil end
+    local held = pcall(collectgarbage, "stop")
+    local okBound, bound = pcall(slash.perfDrawKB, region, "BindCopper")
+    local okText, text = pcall(slash.perfDrawKB, region, "SetCopper")
+    if held then pcall(collectgarbage, "restart") end
+    if not (okBound and okText) then return nil end
+    local orDash, figure = slash.perfOr, slash.perfFigure
+    return BBB.FormatLabel("CMD_PERF_MARKET",
+        "market: %s items, %s names known and %s loading; last build %s ms; holds %s rows,"
+        .. " %s sort orders and %s names; drawing %s prices costs %s KB (%s KB the plain way)",
+        orDash(state.total, groupDigits), orDash(state.namesKnown, groupDigits),
+        orDash(state.namesPending, groupDigits), orDash(state.buildMs, figure),
+        orDash(state.rowsHeld, groupDigits), orDash(state.ordersHeld, groupDigits),
+        orDash(state.namesHeld, groupDigits), groupDigits(slash.PERF_DRAWS), figure(bound),
+        figure(text))
+end
+
 -- The rows in order; each is its own pcall, so one unreadable reading costs its row.
 slash.PERF_ROWS = { "perfMemory", "perfTime", "perfFrames", "perfTimers", "perfSaved",
-    "perfLastSweep", "perfPrices" }
+    "perfLastSweep", "perfPrices", "perfMarket" }
 
 function slash.arms.perf(self, arg)
     if arg ~= "" then return false end

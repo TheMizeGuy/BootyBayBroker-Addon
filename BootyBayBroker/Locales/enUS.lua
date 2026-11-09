@@ -1022,6 +1022,9 @@ L["CMD_HELP_MEANING_SHOP"] = "work your shopping list at the auction house, one 
 L["CMD_HELP_MEANING_AUCTIONING"] = "your post queue, one confirmed post at a time"
 L["CMD_HELP_MEANING_CANCELSCAN"] = "check your own listings against the market, then cancel the"
     .. " ones you choose"
+-- /bbb help's row for /bbb market: the Market, opened with the words after it typed into
+-- its search. Lower case like its sibling rows; keep `/bbb market` as typed.
+L["CMD_HELP_MEANING_MARKET"] = "every item with a price at your auction house; /bbb market <name> searches it"
 -- No count per press: one press makes one craft on most clients and the whole batch the
 -- bags cover on WoW Forever (CRAFT_CASTS_PER_CONFIRM_BY_FLAVOR), so the row promises only
 -- that nothing is crafted without the player's press.
@@ -1858,6 +1861,9 @@ L["UI_NAV_TASKS"] = "Tasks"
 L["UI_NAV_SHOPPING"] = "Shopping"
 L["UI_NAV_AUCTIONING"] = "Auctioning"
 L["UI_NAV_CANCEL"] = "Cancel scan"
+-- The Market browser's sidebar row, the section title and the dock tab beside the auction
+-- house: one word, the place every price the addon holds for this realm can be browsed.
+L["UI_NAV_MARKET"] = "Market"
 L["UI_NAV_CRAFTING"] = "Crafting"
 L["UI_NAV_MAIL"] = "Mail"
 L["UI_NAV_VENDOR"] = "Vendor"
@@ -1884,6 +1890,9 @@ L["UI_NAV_HINT_TASKS_STANDALONE"] = "Task lists come with the desktop app; your 
 L["UI_NAV_HINT_SHOPPING"] = "Your shopping list, bought one confirmed purchase at a time at the auction house."
 L["UI_NAV_HINT_AUCTIONING"] = "Your post queue and posting rules, posted at the auction house."
 L["UI_NAV_HINT_CANCEL"] = "Checks your own auctions for undercuts while the auction house is open."
+-- The Market row's hover: what the section is for. "From anywhere": it works away from
+-- the auction house too, over the prices the addon already holds.
+L["UI_NAV_HINT_MARKET"] = "Prices for every item at your auction house, to search, sort and compare from anywhere."
 L["UI_NAV_HINT_CRAFTING"] = "Your craft queue and the materials it needs, crafted at the profession window."
 L["UI_NAV_HINT_MAIL"] = "Collect your mail and send items to your other characters at a mailbox."
 L["UI_NAV_HINT_VENDOR"] = "What you sold to merchants, and what to sell or buy while one is open."
@@ -2038,6 +2047,8 @@ L["UI_SECTION_EMPTY_TASKS"] = "No tasks are waiting."
 L["UI_SECTION_EMPTY_SHOPPING"] = "Nothing is on your shopping list yet."
 L["UI_SECTION_EMPTY_AUCTIONING"] = "Nothing is queued to post."
 L["UI_SECTION_EMPTY_CANCEL"] = "You have nothing posted on this realm."
+-- The Market with a price source open and no priced item in it.
+L["UI_SECTION_EMPTY_MARKET"] = "No item has a price at this auction house yet."
 L["UI_SECTION_EMPTY_CRAFTING"] = "Nothing is in the craft queue."
 L["UI_SECTION_EMPTY_MAIL"] = "Your mailbox has nothing this list is waiting for."
 L["UI_SECTION_EMPTY_VENDOR"] = "Nothing is queued for a vendor."
@@ -2052,6 +2063,8 @@ L["UI_SECTION_EMPTY_TITLE_TASKS"] = "All clear"
 L["UI_SECTION_EMPTY_TITLE_SHOPPING"] = "Nothing to buy"
 L["UI_SECTION_EMPTY_TITLE_AUCTIONING"] = "Nothing to post"
 L["UI_SECTION_EMPTY_TITLE_CANCEL"] = "Nothing to cancel"
+-- The title over UI_SECTION_EMPTY_MARKET.
+L["UI_SECTION_EMPTY_TITLE_MARKET"] = "No prices yet"
 L["UI_SECTION_EMPTY_TITLE_CRAFTING"] = "Nothing to craft"
 L["UI_SECTION_EMPTY_TITLE_MAIL"] = "Nothing to collect"
 L["UI_SECTION_EMPTY_TITLE_VENDOR"] = "Nothing to trade"
@@ -2210,6 +2223,9 @@ L["UI_DOCK_TAB_SCAN"] = "Scan"
 L["UI_DOCK_TAB_SHOPPING"] = "Shopping"
 L["UI_DOCK_TAB_AUCTIONING"] = "Auctioning"
 L["UI_DOCK_TAB_CANCEL"] = "Cancel scan"
+-- The Market's tab in the auction house dock, its last tab. Short: on WoW Forever the row
+-- holds five tabs in a 356-unit column.
+L["UI_DOCK_TAB_MARKET"] = "Market"
 -- The companion mount's toggle, beside the auction house window's own tab row. It carries
 -- the ADDON'S NAME because every neighbour in that row is a noun read as a place.
 -- Untranslated: a product name is the same in every locale.
@@ -3376,10 +3392,11 @@ L["CMD_HELP_MEANING_WEBSITE"] = "the website's address, ready to copy"
 -- ── /bbb perf: what the addon costs the client (Core.lua slash.arms.perf) ────
 -- A diagnostic the owner's in-client checklist pastes back, in the client's own figures:
 -- one header, then one indented row per reading, each dropped where this client cannot
--- answer it. No price and no item count anywhere. "live updates" are the desktop app's
--- live-update copies of this addon (BootyBayBroker_Live01..24). Frame time comes from the
--- game's own add-on profiler; the script profiler (`/console scriptProfile 1`) is the
--- fallback, which the addon never turns on itself.
+-- answer it. No price anywhere: the market row counts items and names, never a figure.
+-- "live updates" are the desktop app's live-update copies of this addon
+-- (BootyBayBroker_Live01..24). Frame time comes from the game's own add-on profiler; the
+-- script profiler (`/console scriptProfile 1`) is the fallback, which the addon never
+-- turns on itself.
 L["CMD_HELP_MEANING_PERF"] = "what this addon costs the game right now: memory, frame time, frames and saved data"
 L["CMD_PERF_HEADER"] = "BootyBayBroker v%s on %s:"
 L["CMD_PERF_MEMORY"] = "memory: %s KB, live updates %s KB (%d loaded)"
@@ -3394,6 +3411,12 @@ L["CMD_PERF_SAVED"] = "saved data: account file about %s KB, %d%% of what the ga
 L["CMD_PERF_LAST_SCAN"] = "last scan: %s ms at most in one frame, %s ms to pack it"
 L["CMD_PERF_PRICES_HERE"] = "price data: %d realms decoded in memory, this one included; %d waiting on disk"
 L["CMD_PERF_PRICES"] = "price data: %d realms decoded in memory, not this one; %d waiting on disk"
+-- The Market's row, ten grouped counts in this order: the items it lists, the item names
+-- it knows and those still loading, its last build's milliseconds, the rows, sort orders
+-- and names it holds, then how many prices a test draw drew and the memory that cost the
+-- addon's own way and the plain way. Before its first build, the IDLE row.
+L["CMD_PERF_MARKET"] = "market: %s items, %s names known and %s loading; last build %s ms; holds %s rows, %s sort orders and %s names; drawing %s prices costs %s KB (%s KB the plain way)"
+L["CMD_PERF_MARKET_IDLE"] = "market: not built yet"
 
 -- ── The Ledger section (UI/ViewLedger.lua) ──────────────────────────────────
 --
@@ -5333,6 +5356,130 @@ L["CMD_CLOSED_PASTE_OFF"] = "No in-game prices are drawn, so there is nothing to
 -- the app's copy, so there is nothing that install can paste. A whole sentence, like
 -- CMD_CHAR_STANDALONE_GOLD.
 L["CMD_CLOSED_PASTE_STANDALONE"] = "Paste takes the prices the desktop app copies, and this install runs without it."
+
+
+-- ── The Market browser (UI/MarketFrames.lua) ───────────────────────────────
+--
+-- Every item a price source the addon holds prices for this realm, in one table to
+-- search, sort and filter, with the selected item's figures in a band under it. Every
+-- figure names its own source and age in the tooltip's words; these strings frame them.
+--
+-- The table's column titles: the lowest buyout, the market value, the number of auctions
+-- the delivered row counted, the age of each row's leading figure, and (in a narrow room)
+-- the one price a row leads with. Short: each heads a column.
+L["MARKET_COL_BUYOUT"] = "Min buyout"
+L["MARKET_COL_MARKET"] = "Market value"
+L["MARKET_COL_AUCTIONS"] = "Auctions"
+L["MARKET_COL_UPDATED"] = "Updated"
+L["MARKET_COL_PRICE"] = "Price"
+-- The toolbar's count of priced items (%s a grouped number), filtered as "312 of 4,179";
+-- joined by " · " to the age of the newest prices and, while a search waits on them, to how
+-- many item names the game has still to send. Each `_ONE` key here and below is its count's
+-- form at one; the filtered one's is the total's ("0 of 1 item").
+L["MARKET_META_COUNT"] = "%s items"
+L["MARKET_META_COUNT_ONE"] = "%s item"
+L["MARKET_META_FILTERED"] = "%s of %s items"
+L["MARKET_META_FILTERED_ONE"] = "%s of %s item"
+L["MARKET_META_NAMES"] = "%s names loading"
+L["MARKET_META_NAMES_ONE"] = "%s name loading"
+-- The count's hover: its head; the sources follow, each on its own line with its count
+-- and its age, then the items no source can price.
+L["MARKET_STAMP_HEAD"] = "Where these prices come from"
+-- The hover's source names, each heading its own line with that source's count beside it
+-- and its age under it: the prices the desktop app delivered, the player's own scan, and a
+-- guildmate's scan (%s the guildmate's name). Labels, so each opens on a capital.
+L["MARKET_SOURCE_DELIVERED"] = "Delivered"
+L["MARKET_SOURCE_SCAN"] = "Your scan"
+L["MARKET_SOURCE_PEER"] = "%s's scan"
+-- The age under a source whose items each carry their own (WoW Forever's): its newest and
+-- its oldest item's, each %s an age with no verb ("2 m ago", "just now"). Lower case, like
+-- every age line under a figure.
+L["MARKET_STAMP_SPAN"] = "newest %s, oldest %s"
+L["MARKET_UNPRICED"] = "%s items have no price to show."
+L["MARKET_UNPRICED_ONE"] = "%s item has no price to show."
+-- The Category list: its first row, and a subclass under its class (the game's own words
+-- for both, "Trade Goods: Cloth").
+L["MARKET_CATEGORY_ALL"] = "All categories"
+L["MARKET_CATEGORY_SUB"] = "%s: %s"
+-- The two-way chip beside it: every priced item, or only those with a listing in the newest
+-- reading (an item can carry a market value and no auction up).
+L["MARKET_CHIP_ALL"] = "All"
+L["MARKET_CHIP_LISTED"] = "Listed now"
+-- The table's states. The title while the first reading of every price runs, with its bar,
+-- and under it the bar's share in words: how many items are read of how many (%s grouped
+-- counts), as the dock's scan says it (UI_DOCK_SCAN_READING).
+L["MARKET_READING_TITLE"] = "Reading prices"
+L["MARKET_READING_COUNT"] = "Read %s of %s."
+-- In-game prices are switched off in this build of the addon.
+L["MARKET_STATE_OFF_TITLE"] = "No prices to show"
+L["MARKET_STATE_OFF"] = "Prices are switched off in the addon."
+-- A realm no price reaches and where no scan is taken.
+L["MARKET_STATE_NO_POOL_TITLE"] = "No prices for this realm"
+L["MARKET_STATE_NO_POOL"] = "No price source covers this realm, so there is nothing to browse."
+-- No price is open right now: the title, then why and what opens one, by install. An install
+-- the desktop app writes waits for it (and, where the auction house is scanned, for the
+-- player's own scan too); one that runs alone is priced by its own scan; Retail's prices
+-- come only through the app. "Go to Scan" is the press to the dock's Scan tab.
+--
+-- The app's two next steps where the addon can tell how its prices will load: on their
+-- own while the desktop app runs and this session can still take a live update (as /bbb
+-- status says it), else on the player's next /reload, which the player types as written.
+-- The scan's next step in the auction house's own companion, which is open beside the
+-- house and carries the Go to Scan press (the tab is UI_DOCK_TAB_SCAN's word).
+L["MARKET_STATE_CLOSED_TITLE"] = "No prices right now"
+L["MARKET_STATE_CLOSED_APP"] = "Prices arrive from the desktop app."
+L["MARKET_STATE_CLOSED_APP_SCAN_NEXT"] = "They show here as soon as they arrive, or when you next scan the auction house."
+L["MARKET_STATE_CLOSED_APP_NEXT_LIVE"] = "They show here on their own within minutes while the desktop app is running."
+L["MARKET_STATE_CLOSED_APP_NEXT_RELOAD"] = "They load when you /reload after the desktop app has written them."
+L["MARKET_STATE_CLOSED_SCAN"] = "Prices here come from your own scan of the auction house."
+L["MARKET_STATE_CLOSED_SCAN_NEXT"] = "Scan it at an auctioneer; the Market fills when the scan finishes."
+L["MARKET_STATE_CLOSED_SCAN_NEXT_DOCK"] = "Scan it from the Scan tab; the Market fills when the scan finishes."
+L["MARKET_STATE_RETAIL_STANDALONE"] = "Retail prices arrive only through the desktop app."
+L["MARKET_GO_SCAN"] = "Go to Scan"
+-- A search, a category or the chip that leaves no row, said by what emptied it: a search
+-- nothing matches, anywhere or in one category; with no search, the Listed now chip
+-- leaving nothing, anywhere or in one category ("listed" is MARKET_CHIP_LISTED's sense: an
+-- auction up in the newest reading). Each %s in an `_IN` key is a category in the game's
+-- words. While item names are still arriving, how many (a grouped count) and when to look
+-- again. The presses: Show unlisted lifts the chip alone; Show all clears every filter.
+L["MARKET_NO_MATCH"] = "No item with a price matches your search."
+L["MARKET_NO_MATCH_IN"] = "No item in %s matches your search."
+L["MARKET_NO_MATCH_LISTED"] = "No item is listed right now."
+L["MARKET_NO_MATCH_LISTED_IN"] = "Nothing in %s is listed right now."
+L["MARKET_NO_MATCH_LOADING"] = "No item name matches yet: %s names are still loading."
+L["MARKET_NO_MATCH_LOADING_ONE"] = "No item name matches yet: %s name is still loading."
+L["MARKET_NO_MATCH_LOADING_NEXT"] = "Matches appear here as the names arrive."
+L["MARKET_SHOW_UNLISTED"] = "Show unlisted"
+L["MARKET_SHOW_ALL"] = "Show all"
+-- The band under the table: what it says with nothing selected, naming the press it offers;
+-- the same on the legacy auction house's tab, whose one-row band shows no price; and for a
+-- selected item no source prices any more.
+L["MARKET_PICK"] = "Select an item to see its prices and how many you have, or add it to a shopping list."
+L["MARKET_PICK_WELL"] = "Pick an item to see how many you have and add it to a shopping list."
+L["MARKET_GONE"] = "No price for this item right now."
+-- The band's row labels: the buyout last seen on an item the newest scan did not list, how
+-- many the player carries, and the min buyout as a share of the market value (%% is the
+-- percent sign; "market value" in MARKET_COL_MARKET's words).
+L["MARKET_LABEL_LAST_SEEN"] = "Last seen"
+L["MARKET_LABEL_HAVE"] = "You have"
+L["MARKET_LABEL_PERCENT"] = "%% of market value"
+-- The band's values: a share as a whole percent, and the player's own count where some is
+-- in the bank as well as the bags (AUC_SUB_HAVE is the bags alone).
+L["MARKET_PERCENT"] = "%d%%"
+L["MARKET_HAVE_BOTH"] = "%d in bags, %d in the bank"
+-- Beside the item's name: the player's own shopping list holding it (%s the list's name, as
+-- the player typed it), in Shopping's own words (SHOP_LINE_ON_LIST), or how many of the
+-- lists do. Before the press, where the player keeps more than one list: the list Add to
+-- shopping list fills (%s its name, as typed).
+L["MARKET_ON_LIST"] = "On your list: %s"
+L["MARKET_ON_LISTS"] = "On %d of your lists"
+L["MARKET_ADDS_TO"] = "Adds to '%s'"
+-- The band's presses: put the item on the player's shopping list (the Market stays open),
+-- then, once it is on one, go to it; and go to Auctioning while the player carries some.
+-- Shopping and Auctioning are the sidebar rows' own names.
+L["MARKET_ADD"] = "Add to shopping list"
+L["MARKET_SHOW_SHOPPING"] = "Show in Shopping"
+L["MARKET_SHOW_AUCTIONING"] = "Show in Auctioning"
 
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────

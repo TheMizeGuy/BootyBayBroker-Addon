@@ -32,9 +32,9 @@ UI.LIST_MAX_ROWS_PER_TURN = 48
 UI.LIST_WHEEL_ROWS = 3
 
 -- The table metrics (spec 2026-09-22 section 1.3): a left gutter of md, a column
--- gap of sm, and a right gutter of 8 before the 12-px scrollbar. The scrollbar's
--- band is RESERVED whether or not it is shown, so the columns do not jump sideways
--- the moment a list grows past its window.
+-- gap of sm, and a right gutter of 8 before the scrollbar's band (UI.SCROLLBAR_WIDTH).
+-- The band is RESERVED whether or not the bar is shown, so the columns do not jump
+-- sideways the moment a list grows past its window.
 UI.LIST_LEFT_GUTTER = 8
 UI.LIST_COLUMN_GAP = 4
 UI.LIST_RIGHT_GUTTER = 8
@@ -555,6 +555,12 @@ local function dressCell(cell, kind, column)
     local justify = DEFAULT_JUSTIFY[kind]
     if justify == nil or cell == nil then return end
     call(cell, "SetJustifyH", column.justify or justify)
+    -- A figure cell keeps its colour itself, so the muted glyph it may be showing
+    -- stays in its own ink.
+    if type(cell.SetInk) == "function" then
+        cell:SetInk(column.color or "text.hi")
+        return
+    end
     local r, g, b, a = themeColor(column.color or "text.hi")
     if r ~= nil then call(cell, "SetTextColor", r, g, b, a) end
 end
@@ -777,8 +783,10 @@ end
 
 -- RULE L1 (Theme.lua's palette): `text.low` is legible on the resting row grounds
 -- and not on bg.hover or bg.active, so a hovered or selected row repaints its
--- low-toned cells to `text.mid` and puts them back when it rests. Latched per row;
--- a column opts in by declaring `color = "text.low"`.
+-- low-toned cells to `text.mid` and puts them back when it rests. Latched per row. A
+-- cell that draws a low ink of its own (an item cell's "Item N", a figure cell's muted
+-- glyph) is told through its SetRaised and picks its ink itself; a text cell opts in by
+-- its column declaring `color = "text.low"`.
 local function paintLowCells(list, row)
     local raised = (row._hovered or row._selectedPaint) and true or false
     if row._lowRaised == raised then return end
@@ -793,12 +801,12 @@ local function paintLowCells(list, row)
     if columns == nil then return end
     for i = 1, #columns do
         local column = columns[i]
-        if column.color == "text.low" then
-            local cell = row.cells[column.key]
-            if cell ~= nil then
-                local r, g, b, a = themeColor(raised and "text.mid" or "text.low")
-                if r ~= nil then call(cell, "SetTextColor", r, g, b, a) end
-            end
+        local cell = row.cells[column.key]
+        if cell ~= nil and type(cell.SetRaised) == "function" then
+            cell:SetRaised(raised)
+        elseif cell ~= nil and column.color == "text.low" then
+            local r, g, b, a = themeColor(raised and "text.mid" or "text.low")
+            if r ~= nil then call(cell, "SetTextColor", r, g, b, a) end
         end
     end
 end
@@ -841,17 +849,59 @@ end
 
 -- THE HOVER FOLLOWS THE ROW, NOT THE SLOT. A wheel or a refresh rebinds the slot
 -- under a pointer that has not moved, and the client fires no OnEnter for that, so a
--- hovered row whose id changed says its hover again (the tooltip now describes the
--- item under the pointer), and a row that empties under it takes its tooltip away.
--- Nothing is built: both scripts are the list's hoisted ones.
+-- hovered row says its hover again from what it shows now (the item now under the
+-- pointer, or the same item's new figures and ages), and a row that empties under it
+-- takes its tooltip away. Nothing is built: both scripts are the list's hoisted ones.
+-- Answers whether the row was hovered.
 local function rehover(list, row)
-    if not row._hovered or row._hoverId == row._id then return end
+    if not row._hovered or list._resaying then return false end
     -- The pointer did not move, so the hover ground comes back at once rather than
-    -- fading in again under it on every wheel notch.
+    -- fading in again under it on every wheel notch. Latched, so a provider that
+    -- refreshes its own list from inside its hover cannot say it again within it.
+    list._resaying = true
     row._rehover = true
-    list._onRowLeave(row)
-    if row._visible ~= false then list._onRowEnter(row) end
+    pcall(list._onRowLeave, row)
+    if row._visible ~= false then pcall(list._onRowEnter, row) end
     row._rehover = false
+    list._resaying = false
+    return true
+end
+
+-- THE MODERN ENGINE REBUILDS A HOVERED ITEM'S TOOLTIP. When the item's data lands
+-- (TOOLTIP_DATA_UPDATE) the client clears the tooltip and processes its info again, and
+-- the lines a provider added after the row's SetHyperlink are not part of that info. One
+-- Item post-call, registered at the first item hover where the client dispatches them,
+-- writes them again for the hovered row that owns the tooltip; the row's own SetX runs
+-- the post-calls too and writes its lines itself after, so the call stands aside then.
+local rowTooltip = { armed = false }
+
+-- The owner is read raw: any frame may own the shared tooltip.
+function rowTooltip.onItem(tip, data)
+    if type(tip) ~= "table" or tip ~= _G.GameTooltip or type(tip.GetOwner) ~= "function" then
+        return
+    end
+    local ok, row = pcall(tip.GetOwner, tip)
+    if not ok or type(row) ~= "table" or rawget(row, "_settingTip")
+        or not rawget(row, "_hovered") or not rawget(row, "_tooltipShown") then
+        return
+    end
+    local list, cell = rawget(row, "_list"), rawget(row, "_itemCell")
+    if type(list) ~= "table" or list._provider == nil or type(cell) ~= "table" then return end
+    local id = type(data) == "table" and data.id or nil
+    if row._id == nil or (id ~= nil and id ~= cell._itemId) then return end
+    showHoverLines(list, row, tip, true)
+end
+
+function rowTooltip.arm()
+    if rowTooltip.armed or not BBB.HAS_MODERN_TOOLTIP then return end
+    rowTooltip.armed = true
+    local processor = _G.TooltipDataProcessor
+    local types = type(_G.Enum) == "table" and _G.Enum.TooltipDataType or nil
+    if type(processor) ~= "table" or type(processor.AddTooltipPostCall) ~= "function"
+        or type(types) ~= "table" or types.Item == nil then
+        return
+    end
+    pcall(processor.AddTooltipPostCall, types.Item, rowTooltip.onItem)
 end
 
 -- THE HOVER FADE: one alpha group per pooled row, made with the row and only played or
@@ -1050,20 +1100,31 @@ end
 
 -- Place a row's cells at the columns' laid-out x and width, hiding dropped ones. LATCHED
 -- per cell. The subline's region is built the first time a row needs one (a geometry
--- change, never a scroll), under the first column's text across the rest of the row.
+-- change, never a scroll).
+--
+-- THE SUBLINE BELONGS TO ITS OWN ROW'S NAME: its top hangs `xs` under the first cell's
+-- text (an item cell's name, else the cell itself) and it runs to the row's right gutter
+-- and down to the row's foot, its words at the top of that box. With the cells in the
+-- row's top band (positionCells), the wider gap is the one under the line, to the next
+-- row, so a line is never read as the row below's. Latched on what it hangs from.
 local function positionSubline(list, row)
     local line = row.subline
     if line == nil then return end
     local columns = list._columns
     local first = columns and columns[1] or nil
-    local x = (first and first.x or 0)
-    if first ~= nil and first.cell == "item" then x = x + iconSizeFor(list) + 4 end
-    local base = list._baseRowHeight or 20
-    if line._sublineX == x and line._sublineBase == base then return end
-    line._sublineX, line._sublineBase = x, base
+    local cell = first and row.cells[first.key] or nil
+    local name = cell ~= nil and (cell.text or cell) or nil
+    local gap = themeSpace("xs", 2)
+    if line._sublineOn == (name or row) and line._sublineGap == gap then return end
+    line._sublineOn, line._sublineGap = name or row, gap
     call(line, "ClearAllPoints")
-    call(line, "SetPoint", "LEFT", row, "LEFT", x, -base / 2)
-    call(line, "SetPoint", "RIGHT", row, "RIGHT", -(UI.LIST_RIGHT_GUTTER or 8), -base / 2)
+    if name ~= nil then
+        call(line, "SetPoint", "TOPLEFT", name, "BOTTOMLEFT", 0, -gap)
+    else
+        call(line, "SetPoint", "TOPLEFT", row, "LEFT", UI.LIST_LEFT_GUTTER, -gap)
+    end
+    call(line, "SetPoint", "BOTTOMRIGHT", row, "BOTTOMRIGHT", -(UI.LIST_RIGHT_GUTTER or 8), 0)
+    call(line, "SetJustifyV", "TOP")
 end
 
 -- `row.subline` exists only while the line is on, so a provider that writes it when
@@ -1394,7 +1455,10 @@ UI.LIST_STATE_MARGIN = 48
 -- Where the state stands. A centred one is sized to what it says and placed
 -- UI.LIST_STATE_MARGIN down; in a card too short for both margins it fills the card and
 -- centres itself there, as it always did. A top-placed one stays at the top of the card
--- (or under the kept bar) and the card ends under it. Pinned on BOTH sides: a view
+-- (or under the kept bar) and the card ends under it. A list built with `stateFill`
+-- keeps its whole card under a state and the view fills it, its block about two fifths
+-- down: a surface whose rows and their panel share one room, where a card that ended
+-- under the sentence left the rest of that room empty. Pinned on BOTH sides: a view
 -- anchored at one corner has no width, and its wrapping sentences would have nothing to
 -- wrap against. Latched.
 local function placeStateView(list)
@@ -1412,7 +1476,8 @@ local function placeStateView(list)
     -- A view that cannot say its height (a loading view with its bar) fills the card
     -- and centres itself, as it always did: a card sized round an unknown is a void
     -- with the sentence adrift below it.
-    local fixed = list._statePlacement ~= "top" and content > 0 and margin >= floorTop
+    local fixed = not list._stateFill and list._statePlacement ~= "top" and content > 0
+        and margin >= floorTop
         and content + 2 * margin <= list._headerHeight + list._bodyHeight
     local top = fixed and margin or floorTop
     if list._stateTop ~= top or list._stateFixed ~= fixed then
@@ -1433,7 +1498,7 @@ local function placeStateView(list)
     local card = nil
     if fixed then
         card = content + 2 * margin
-    elseif list._statePlacement == "top" then
+    elseif list._statePlacement == "top" and not list._stateFill then
         card = floorTop + content + pad
     end
     fitCard(list, card)
@@ -2836,6 +2901,9 @@ function UI.List(parent, opts)
     -- for a view that stands in for the rows), or "top" (`opts.statePlacement`) for a
     -- list in a pane too short to centre three lines in.
     frame._statePlacement = opts.statePlacement == "top" and "top" or "center"
+    -- `opts.stateFill`: a state keeps the list's whole card (placeStateView). NeedHeight
+    -- still answers the state's own height, for a stack that fits the list to it.
+    frame._stateFill = opts.stateFill == true
     frame._loadingModel = loadingModelFor(frame)
     -- OPT-IN (`opts.noMatchState`): true takes the kit's "No matches" with its Clear
     -- search press, a table is the caller's own model, and nil keeps the empty state
@@ -2894,12 +2962,15 @@ function UI.List(parent, opts)
         local cell = row._itemCell
         local link = cell ~= nil and type(cell.ItemLink) == "function" and cell:ItemLink() or nil
         local modified, router = _G.IsModifiedClick, _G.HandleModifiedItemClick
-        if link ~= nil and type(modified) == "function" and type(router) == "function" then
+        if link ~= nil and type(modified) == "function" then
             local okLink, chat = pcall(modified, "CHATLINK")
             local okDress, dress = pcall(modified, "DRESSUP")
             if (okLink and chat) or (okDress and dress) then
-                local ok, handled = pcall(router, link)
-                if ok and handled then return end
+                -- The click is the link's whatever the router answers: the client's
+                -- inserter answers false wherever no chat line took the link, after a
+                -- box of ours took it and picked its item.
+                if type(router) == "function" then pcall(router, link) end
+                return
             end
         end
         if row._id == nil then return end
@@ -2911,9 +2982,6 @@ function UI.List(parent, opts)
         local list = row._list
         if list == nil then return end
         row._hovered = true
-        -- Which row the hover was said for, so a rebind under a still pointer can
-        -- tell it has to be said again (rehover).
-        row._hoverId = row._id
         -- Read and cleared first, so a raise further down cannot leave it set.
         local quiet = row._rehover
         row._rehover = false
@@ -2945,14 +3013,17 @@ function UI.List(parent, opts)
             row._tooltipShown = (cut or lines) or nil
             return
         end
+        rowTooltip.arm()
         pcall(tip.SetOwner, tip, row, "ANCHOR_RIGHT")
         local shown = false
+        row._settingTip = true
         if link ~= nil and type(tip.SetHyperlink) == "function" then
             shown = pcall(tip.SetHyperlink, tip, link)
         end
         if not shown and id ~= nil and type(tip.SetItemByID) == "function" then
             shown = pcall(tip.SetItemByID, tip, id)
         end
+        row._settingTip = false
         if shown and type(tip.Show) == "function" then pcall(tip.Show, tip) end
         -- The provider's lines follow the item's own tooltip (which the row already
         -- owns, shown or not: SetOwner above took it).
@@ -3016,7 +3087,7 @@ function UI.List(parent, opts)
     -- RESERVED by the column layout (spec 1.3), so the columns never jump when the
     -- bar appears; the rows' grounds reach across it while the bar is hidden and
     -- stop at it while it shows (positionRow, updateSlider), so a short list's zebra
-    -- and hover end where the header does instead of twelve units short of it.
+    -- and hover end where the header does instead of a band short of it.
     local scrollbarWidth = UI.SCROLLBAR_WIDTH or 12
     frame._barWidth = scrollbarWidth
     frame._rowInset = 0
@@ -3287,6 +3358,19 @@ function UI.List(parent, opts)
         self._generation = self._generation + 1
         self._resumeAt = nil
         return refreshGuarded(self)
+    end
+
+    -- The hovered row's hover said again from what the row shows now, through the quiet
+    -- re-enter a rebind under a still pointer takes (no fade): for a surface that
+    -- repainted its rows in place under a resting pointer (an age tick, a rebuilt model
+    -- that kept the item in its slot), whose tooltip would otherwise keep the old words.
+    -- Answers whether a row was hovered.
+    function frame:Rehover()
+        for slot = 1, #self._rows do
+            local row = self._rows[slot]
+            if row._hovered and row._visible ~= false then return rehover(self, row) end
+        end
+        return false
     end
 
     -- Recompute the columns for the list's current width and re-place every header

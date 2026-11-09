@@ -1867,6 +1867,14 @@ local function paintBanner()
     return true
 end
 
+-- A count the footer prints through `%d`: nil, NaN, a negative, a non-finite or one past
+-- the client's 32-bit cast is refused as 0 (the cast of those is ISA-dependent).
+local function counted(value)
+    local n = tonumber(value)
+    if n == nil or n ~= n or n < 0 or n >= 2 ^ 31 then return 0 end
+    return math.floor(n)
+end
+
 local function paintFooter()
     local footer = view.footer
     if footer == nil then return false end
@@ -1878,33 +1886,34 @@ local function paintFooter()
         clear(footer.faults)
         return true
     end
-    local stored = tonumber(state.rows) or 0
+    local stored = counted(state.rows)
 
     if state.standalone then
         if stored > 0 then
             put(footer.retention, "SetUntrusted", TEXT.localKeptText(stored,
-                tonumber(state.localCapacity) or tonumber(state.capacity) or 0,
-                tonumber(state.retainDays) or 0))
+                counted(tonumber(state.localCapacity) or state.capacity),
+                counted(state.retainDays)))
         else
             clear(footer.retention)
         end
         -- A full local store is the banner's news, not a footer line.
         clear(footer.overflow)
     else
-        local history = tonumber(state.localRows) or 0
+        local history = counted(state.localRows)
         if stored > 0 or history > 0 then
             local retention
             if syncAllowed() == true then
-                retention = TEXT.retentionText(state.retainDays, stored, state.capacity)
+                retention = TEXT.retentionText(counted(state.retainDays), stored,
+                    counted(state.capacity))
             else
-                retention = TEXT.keptText(stored, tonumber(state.capacity) or 0)
+                retention = TEXT.keptText(stored, counted(state.capacity))
             end
             if history > 0 then retention = retention .. " " .. TEXT.localHistoryText(history) end
             put(footer.retention, "SetUntrusted", retention)
         else
             clear(footer.retention)
         end
-        local dropped = (tonumber(state.overflowSent) or 0) + (tonumber(state.overflowLost) or 0)
+        local dropped = counted(counted(state.overflowSent) + counted(state.overflowLost))
         if dropped > 0 then
             put(footer.overflow, "SetUntrusted", TEXT.droppedText(dropped))
         else
@@ -1932,8 +1941,8 @@ local function paintFooter()
     local lines = nil
     for i = 1, #FAULT_ORDER do
         local word = FAULT_ORDER[i]
-        local count = faultCount(word, state)
-        if count ~= nil and count > 0 then
+        local count = counted(faultCount(word, state))
+        if count > 0 then
             lines = lines or {}
             lines[#lines + 1] = FAULT_TEXT[word](count)
         end
@@ -2257,13 +2266,16 @@ local function layoutSummary(width)
         across = 2
     end
     local cellW = math.floor((w - (across - 1) * gap) / across)
+    -- The last column takes the division's remainder, so the band reaches the edge.
+    local lastW = w - (across - 1) * (cellW + gap)
+    local function widthAt(i) return ((i - 1) % across == across - 1) and lastW or cellW end
     -- Every tile in a row is as tall as the row's tallest: the captions and the
     -- sub-lines differ. The captions fold at the tile's width before they measure.
     local captionH = 14
     for i = 1, #SUMMARY_ORDER do
         local cell = band.cells[SUMMARY_ORDER[i]]
         if cell ~= nil then
-            setWidth(cell.name, cellW - 2 * TILE_PAD)
+            setWidth(cell.name, widthAt(i) - 2 * TILE_PAD)
             local h = textHeight(cell.name, 14)
             if h > captionH then captionH = h end
         end
@@ -2272,7 +2284,7 @@ local function layoutSummary(width)
     for i = 1, #SUMMARY_ORDER do
         local cell = band.cells[SUMMARY_ORDER[i]]
         if cell ~= nil then
-            local subTop = layoutTile(cell, ((i - 1) % across) * (cellW + gap), 0, cellW,
+            local subTop = layoutTile(cell, ((i - 1) % across) * (cellW + gap), 0, widthAt(i),
                 captionH)
             local h = textHeight(cell.sub, 0)
             if subTop + h > subRoom then subRoom = subTop + h end

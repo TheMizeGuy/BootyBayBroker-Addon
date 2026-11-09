@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.50.1"
+BBB.PACKAGE_VERSION = "0.51.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -1822,3 +1822,33 @@ BBB.VENDOR_HISTORY_MAX_MERCHANTS = 64
 -- the same count in APP_INFO (Bridge.lua HelperLiveSlots); it is also the most slot
 -- names this build can spell.
 BBB.LIVE_SLOT_COUNT = 24
+
+-- ── The Market browser's bounds (UI/Market.lua) ─────────────────────────────
+-- The browse surface over every price the addon holds for this realm. Each is read
+-- through BBB.StoredBound at call time; the owner's in-game reading tunes them.
+
+-- One turn: the clock budget the build and the name warmer share, the budget the first
+-- build may take while its working bar stands and the player is out of combat, the
+-- quotes a turn reads where no clock answers, and how many rows the view sorts in one go
+-- before the sort is sliced across turns (Scanner.lua's SCAN_ROWS_PER_TICK /
+-- SCAN_WORK_BUDGET_MS shape).
+BBB.MARKET_WORK_BUDGET_MS = BBB.MARKET_WORK_BUDGET_MS or 2
+BBB.MARKET_FIRST_BUILD_BUDGET_MS = BBB.MARKET_FIRST_BUILD_BUDGET_MS or 4
+BBB.MARKET_ROWS_PER_TURN = BBB.MARKET_ROWS_PER_TURN or 256
+BBB.MARKET_SYNC_SORT_ROWS = BBB.MARKET_SYNC_SORT_ROWS or 4000
+
+-- The item-name warmer: cached names read per turn, loads asked of the client per
+-- turn, loads left unanswered at once, how long an unanswered load is waited for, and
+-- how often arriving names may re-sort a view ordered by name. The client paces the
+-- server; these bound the waiting set and the burst of answers.
+BBB.MARKET_NAME_READS_PER_TURN = BBB.MARKET_NAME_READS_PER_TURN or 400
+BBB.MARKET_NAME_REQUESTS_PER_TURN = BBB.MARKET_NAME_REQUESTS_PER_TURN or 40
+BBB.MARKET_NAMES_IN_FLIGHT = BBB.MARKET_NAMES_IN_FLIGHT or 200
+BBB.MARKET_NAME_TIMEOUT_SECONDS = BBB.MARKET_NAME_TIMEOUT_SECONDS or 10
+BBB.MARKET_NAME_RESORT_SECONDS = BBB.MARKET_NAME_RESORT_SECONDS or 1
+
+-- Seconds with no Market shown before a model of at least MARKET_RELEASE_MIN_ROWS rows
+-- lets its arrays, views and session names go; the next open rebuilds them and reads
+-- the names back from the client's own cache. A smaller model is kept for the session.
+BBB.MARKET_IDLE_RELEASE_SECONDS = BBB.MARKET_IDLE_RELEASE_SECONDS or 300
+BBB.MARKET_RELEASE_MIN_ROWS = BBB.MARKET_RELEASE_MIN_ROWS or 8000

@@ -3845,17 +3845,20 @@ local function layout()
     local order = { tiles.gold, tiles.change, tiles.profit, tiles.value }
     local perRow = lay.kpiStrip(order, width, narrow)
     local tileW = math.floor((width - (perRow - 1) * GAP) / perRow)
+    -- The last column takes the division's remainder, so the strip reaches the edge.
+    local lastW = width - (perRow - 1) * (tileW + GAP)
     -- The widths first, then the height: every tile stands as tall as the tallest sub
     -- in the strip needs, never under KPI_H, so a third wrapped line is drawn rather
     -- than cut and the four tiles keep one height.
     local kpiH = KPI_H
-    for _, tile in ipairs(order) do
+    for i, tile in ipairs(order) do
         if tile then
-            call(tile.figure, "SetWidth", tileW - 2 * PAD)
-            fitFigure(tile, tileW - 2 * PAD)
-            call(tile.sub, "SetWidth", tileW - 2 * PAD)
-            subline.fit(tile, tileW - 2 * PAD)
-            call(tile.caption, "SetWidth", tileW - 2 * PAD)
+            local w = ((i - 1) % perRow == perRow - 1) and lastW or tileW
+            call(tile.figure, "SetWidth", w - 2 * PAD)
+            fitFigure(tile, w - 2 * PAD)
+            call(tile.sub, "SetWidth", w - 2 * PAD)
+            subline.fit(tile, w - 2 * PAD)
+            call(tile.caption, "SetWidth", w - 2 * PAD)
             -- Never past the sub's own three-line cap: a longer sentence is cut there
             -- (with its ellipsis) rather than growing the strip without end.
             local okLine, lineH = call(tile.sub, "GetLineHeight")
@@ -3871,7 +3874,8 @@ local function layout()
     for i, tile in ipairs(order) do
         local col = (i - 1) % perRow
         local rowIndex = math.floor((i - 1) / perRow)
-        place(tile, surface, col * (tileW + GAP), y + rowIndex * (kpiH + GAP), tileW, kpiH)
+        place(tile, surface, col * (tileW + GAP), y + rowIndex * (kpiH + GAP),
+            col == perRow - 1 and lastW or tileW, kpiH)
     end
     view.kpiHeight = kpiH
     view.kpiAcross = perRow

@@ -297,6 +297,22 @@ function BBB:ScanPriceSourceOpen()
     return prices ~= nil and open == true, continuous == true
 end
 
+-- Append the ids this device's open sweep priced to `into` after position `n`, through
+-- openScanPrices, and answer the new length (`n` itself when no snapshot is open; a
+-- position that is not a whole number from zero reads as zero). Ids only: every figure
+-- stays behind ScanPriceFor. Bridge's PricedItemIds is its reader.
+function BBB:ScanPriceIds(into, n)
+    if type(n) ~= "number" or n < 0 or n >= 2 ^ 31 or n ~= math.floor(n) then n = 0 end
+    if type(into) ~= "table" then return n end
+    local prices = openScanPrices()
+    if not prices then return n end
+    for itemId in pairs(prices) do
+        n = n + 1
+        into[n] = itemId
+    end
+    return n
+end
+
 -- The peer lane's one read (PeerPrices.lua): a copy of the open snapshot's map, stamp, key
 -- and game version, or the key alone with none open. `stampOnly` skips the copy.
 function BBB:ScanSnapshotForPeers(stampOnly)

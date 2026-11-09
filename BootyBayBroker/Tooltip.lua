@@ -805,7 +805,8 @@ end
 -- WoW Forever's last-seen line. An item the house's newest complete sweep did not list
 -- (valueFlags bit 32) may carry the buyout the last scan that listed it saw
 -- (`lastSeenBuyout`); it is drawn muted under the promoted market value with the row's own
--- age, and nothing else reads it. Fail closed: a row carrying the column without the
+-- age, and the quote's `lastSeen` field is its one other reader, under the same rule. Fail
+-- closed: a row carrying the column without the
 -- verdict, without a confidence above zero, or with a figure under one copper draws
 -- nothing extra, and an age that cannot be stated drops the line.
 local LAST_SEEN_AGE = { units = 2 }
