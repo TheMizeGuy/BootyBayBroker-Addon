@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.52.1"
+BBB.PACKAGE_VERSION = "0.53.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -1843,3 +1843,12 @@ BBB.MARKET_NAME_RESORT_SECONDS = BBB.MARKET_NAME_RESORT_SECONDS or 1
 -- the names back from the client's own cache. A smaller model is kept for the session.
 BBB.MARKET_IDLE_RELEASE_SECONDS = BBB.MARKET_IDLE_RELEASE_SECONDS or 300
 BBB.MARKET_RELEASE_MIN_ROWS = BBB.MARKET_RELEASE_MIN_ROWS or 8000
+
+-- The filters' fact reader, which runs only while a filter asks for a fact no column
+-- holds: the item tooltips it reads a turn (usable, uncollected, upgrades), the item
+-- records it reads a turn (required level, item level, expansion), and how many reads of
+-- one item may come to nothing before it is given up for the session, as the name
+-- warmer gives up an unanswered load on its second try.
+BBB.MARKET_TOOLTIP_READS_PER_TURN = BBB.MARKET_TOOLTIP_READS_PER_TURN or 40
+BBB.MARKET_ITEM_READS_PER_TURN = BBB.MARKET_ITEM_READS_PER_TURN or 400
+BBB.MARKET_TOOLTIP_TRIES = BBB.MARKET_TOOLTIP_TRIES or 2

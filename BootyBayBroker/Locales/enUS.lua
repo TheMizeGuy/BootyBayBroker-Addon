@@ -5492,6 +5492,39 @@ L["MARKET_MENU_ADD_TO"] = "Add to '%s'"
 L["MARKET_CATEGORIES_MATCH"] = "The Market's %s categories match the auction house's."
 L["MARKET_CATEGORIES_UNREAD"] = "Open the auction house first: its categories are read there."
 L["MARKET_CATEGORIES_UNCOMPARED"] = "The Market's categories could not be compared with the auction house's here."
+-- The Market's filters: the running client's own auction-house filters over the held rows,
+-- each control in the client's own words where it publishes them (FILTER, FILTERS,
+-- LEVEL_RANGE, RARITY, USABLE_ITEMS, ALL, RESET and the AUCTION_HOUSE_FILTER_* names), these
+-- the words where it does not: the modern house's Filter press, the legacy house's Filters
+-- press where its pane has no room for them, the level range's caption, the rarity's, the
+-- legacy house's Usable Items and its All, the modern house's four filters, the press that
+-- sets every filter back, and the legacy Browse pane's Reset (the search, the category and
+-- every filter let go together).
+L["MARKET_FILTER_BUTTON"] = "Filter"
+L["MARKET_FILTERS"] = "Filters"
+L["MARKET_FILTER_LEVEL_RANGE"] = "Level Range"
+L["MARKET_FILTER_RARITY"] = "Rarity"
+L["MARKET_FILTER_USABLE_ITEMS"] = "Usable Items"
+L["MARKET_FILTER_ALL"] = "All"
+L["MARKET_FILTER_UNCOLLECTED"] = "Uncollected Only"
+L["MARKET_FILTER_USABLE"] = "Usable Only"
+L["MARKET_FILTER_EXPANSION"] = "Current Expansion Only"
+L["MARKET_FILTER_UPGRADES"] = "Upgrades Only"
+L["MARKET_FILTER_CLEAR"] = "Clear filters"
+L["MARKET_FILTER_RESET"] = "Reset"
+-- The filters leave no row: with no search typed, said by the filters (one alone named in
+-- its control's words, %s; in a picked category, the category's words first, as
+-- MARKET_NO_MATCH_IN names it). While a filter's facts are read for the rows (whether an
+-- item is usable, collected or an upgrade, read from its tooltip): the table's title with
+-- how many items are left (a grouped count), and the line the stamp's hover adds.
+L["MARKET_NO_MATCH_FILTERS"] = "No item matches these filters."
+L["MARKET_NO_MATCH_FILTERS_IN"] = "No item in %s matches these filters."
+L["MARKET_NO_MATCH_FILTER"] = "No item matches the filter %s."
+L["MARKET_NO_MATCH_FILTER_IN"] = "No item in %s matches the filter %s."
+L["MARKET_FILTER_READING"] = "Checking %s items for you…"
+L["MARKET_FILTER_READING_ONE"] = "Checking %s item for you…"
+L["MARKET_FILTER_PENDING"] = "%s items still being checked"
+L["MARKET_FILTER_PENDING_ONE"] = "%s item still being checked"
 
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────

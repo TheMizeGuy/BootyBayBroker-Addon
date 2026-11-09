@@ -3363,6 +3363,105 @@ function UI.ChainFocus(boxes)
     return #chain
 end
 
+-- ── 12c. UI.LevelRange — the client's two level boxes ───────────────────────
+--
+-- The modern house's LevelRangeFrameTemplate and the legacy Browse pane's BrowseMinLevel
+-- and BrowseMaxLevel: two numeric boxes of three digits, a dash between, Tab moving from
+-- one to the other. A box is committed on Enter (which lets the keyboard go), when its
+-- focus leaves and on Commit(); with `clamp`, a minimum above a set maximum comes down to
+-- it at a commit, the modern house's FixLevelRange (the legacy house's boxes go as
+-- typed). An empty box is 0, no bound.
+-- opts: point, height (Theme.control "md"), boxWidth (UI.LEVEL_BOX_WIDTH), clamp,
+-- onChange(min, max) after a commit that moved either, onEscape(range) for Escape in a box
+-- (default: the box lets the keyboard go).
+-- Methods: SetRange(min, max) shows a range and reports nothing, Range() -> the committed
+-- min and max, Commit() -> whether it moved, SetClamp(on), Measure() -> the width the boxes
+-- and the dash take, ClearFocus(); `min` and `max` are the boxes and `dash` the label
+-- between.
+UI.LEVEL_BOX_WIDTH = 36
+
+function ctl.levelOf(box)
+    if box == nil then return 0 end
+    local n = tonumber(box:GetContents():match("^%s*(%d+)%s*$") or "")
+    if n == nil or n < 0 then return 0 end
+    return math.floor(n)
+end
+
+function ctl.showLevel(box, n)
+    if box == nil then return end
+    local text = n > 0 and tostring(n) or ""
+    if box:GetContents() ~= text then box:SetContents(text) end
+end
+
+function UI.LevelRange(parent, opts)
+    opts = options(opts) or {}
+    local height = tonumber(opts.height) or ctl.control("md", 22)
+    local boxWidth = tonumber(opts.boxWidth) or UI.LEVEL_BOX_WIDTH
+    local gap = 2 * themeSpace("sm", 4) + 6
+    local frame = UI.Frame(parent, { point = opts.point, width = 2 * boxWidth + gap,
+        height = height })
+    if not frame then return nil end
+    frame._min, frame._max = 0, 0
+    frame._clamp = opts.clamp == true
+
+    function frame:SetClamp(on) self._clamp = on == true end
+
+    function frame:Commit()
+        local lo, hi = ctl.levelOf(self.min), ctl.levelOf(self.max)
+        if self._clamp and hi ~= 0 and lo > hi then lo = hi end
+        ctl.showLevel(self.min, lo)
+        ctl.showLevel(self.max, hi)
+        if lo == self._min and hi == self._max then return false end
+        self._min, self._max = lo, hi
+        if type(opts.onChange) == "function" then pcall(opts.onChange, lo, hi) end
+        return true
+    end
+
+    local function escape(box)
+        call(box, "ClearFocus")
+        if type(opts.onEscape) == "function" then pcall(opts.onEscape, frame) end
+    end
+
+    local function makeBox()
+        local box = UI.EditBox(frame, { width = boxWidth, height = height, numeric = true,
+            maxLetters = 3, onEnter = function() frame:Commit() end })
+        if box == nil then return nil end
+        call(box, "SetJustifyH", "CENTER")
+        call(box, "SetScript", "OnEscapePressed", escape)
+        ctl.hookScript(box, "OnEnterPressed", function(self) call(self, "ClearFocus") end)
+        ctl.hookScript(box, "OnEditFocusLost", function() frame:Commit() end)
+        return box
+    end
+    frame.min = makeBox()
+    frame.max = makeBox()
+    if frame.min then call(frame.min, "SetPoint", "LEFT", frame, "LEFT", 0, 0) end
+    if frame.max then call(frame.max, "SetPoint", "LEFT", frame, "LEFT", boxWidth + gap, 0) end
+    frame.dash = UI.Label(frame, { font = "body", color = "text.mid", justify = "CENTER",
+        width = gap, point = { "LEFT", frame, "LEFT", boxWidth, 0 } })
+    if frame.dash then applyText(frame.dash, "-") end
+    UI.ChainFocus({ frame.min, frame.max })
+
+    function frame:SetRange(lo, hi)
+        lo = math.max(0, math.floor(tonumber(lo) or 0))
+        hi = math.max(0, math.floor(tonumber(hi) or 0))
+        self._min, self._max = lo, hi
+        ctl.showLevel(self.min, lo)
+        ctl.showLevel(self.max, hi)
+        return true
+    end
+
+    function frame:Range() return self._min, self._max end
+
+    function frame:Measure() return 2 * boxWidth + gap end
+
+    function frame:ClearFocus()
+        call(self.min, "ClearFocus")
+        call(self.max, "ClearFocus")
+    end
+
+    return frame
+end
+
 -- ── 13. UI.SearchBox ────────────────────────────────────────────────────────
 --
 -- An edit box, a magnifier and a debounce: ONE timer in flight (a held key cannot
@@ -3636,7 +3735,8 @@ end
 -- picked and is reported even when it is already the choice, so the caller can step back
 -- to its parent and hand the list its new rows (SetItems, which brings the choice into view
 -- on that refill; any other refill of an open list keeps its place unless the choice
--- moved). `indent = true` stands for level 2.
+-- moved). `indent = true` stands for level 2. An item's `quality` (an item quality, 0
+-- Poor and up) draws its words in that quality's ink in the list.
 -- Methods: Selected(), Select(id[, quiet]), SetItems(items[, selectedId]) -> count,
 -- ItemCount(), IsOpen(), Open(), Close(), Toggle(), Refresh(), PopupSide() ("right" or
 -- "left": which way the list opened, toward the room the window leaves it),
@@ -3664,7 +3764,10 @@ function ctl.pressWatcher()
         if open == nil then return end
         local _, onField = call(open, "IsMouseOver")
         local _, onList = call(open.popup, "IsMouseOver")
-        if onField ~= true and onList ~= true then open:Close() end
+        -- A menu opened under its button leaves the press on that button to the button,
+        -- which closes it; closed here first, the button's click would open it again.
+        local onAnchor = open._anchor ~= nil and select(2, call(open._anchor, "IsMouseOver"))
+        if onField ~= true and onList ~= true and onAnchor ~= true then open:Close() end
     end)
     ctl.watcher = watcher
     return watcher
@@ -3801,10 +3904,15 @@ function ctl.inkChoice(row)
     elseif row._empty then
         words = row._low
     end
-    if row._words ~= words then
-        row._words = words
+    -- An item quality's words keep its ink in every state, as an item's name does.
+    local quality = row._quality
+    if row._words ~= words or row._inked ~= quality then
+        row._words, row._inked = words, quality
         row._textToken = words
-        if row.caption ~= nil and row._uiEnabled ~= false then paintText(row.caption, words) end
+        if row.caption ~= nil and row._uiEnabled ~= false
+            and (quality == nil or not ctl.paintQuality(row.caption, quality)) then
+            paintText(row.caption, words)
+        end
         if row.glyph ~= nil then ctl.tintGlyph(row.glyph, words) end
     end
     if row.count ~= nil then row.count:SetRaised(raised) end
@@ -4128,9 +4236,15 @@ function UI.Dropdown(parent, opts)
 
     local function bindItem(row, spec, tree)
         row._itemId, row._spec = spec.id, spec
+        row._quality = tonumber(spec.quality)
         ctl.bindChoice(row, spec.level or (spec.indent == true and 2 or 1), spec.glyph,
             spec.count, tree, spec.open)
         ctl.itemWords(row, spec)
+        -- The words' region may be made by the first words written: the ink after them.
+        if row._quality ~= nil then
+            row._words = nil
+            ctl.inkChoice(row)
+        end
     end
 
     -- The first item to show so the choice is in view, centred where the list has rows
@@ -4767,11 +4881,25 @@ end
 -- keyboard. A second Open moves it. Each Open draws it at its owner's effective scale.
 -- UI.Menu(owner, opts) answers a handle and builds nothing.
 -- Handle: Open(entries, at) -> shown, entries = { { text = words | resolver, onPress,
--- disabled }, .. } and `at` the point to open at in UIParent's units ({ x, y }) or nil for
--- the pointer (GetCursorPosition over the menu's effective scale), the owner's centre where
--- the client cannot say; Close(); IsOpen(); OwnerIs(frame).
+-- disabled }, .. } and `at` the point to open at in UIParent's units ({ x, y }), or
+-- { below = region } to hang under that region from its left edge (above it where the
+-- screen has no room below; a press on it is left to it), or nil for the pointer
+-- (GetCursorPosition over the menu's effective scale), the owner's centre where the client
+-- cannot say; Rebind(entries) lays a new list in the open menu without moving it; Close();
+-- IsOpen(); OwnerIs(frame).
+-- THE CLIENT'S FILTER MENU's entries beside the plain press: `kind = "title"`, words that
+-- head the entries under them and take no press; `kind = "check"`, a box before the words,
+-- `checked` (a boolean, or a function answering one) and onToggle(checked); `kind =
+-- "radio"`, one choice among its neighbours, marked as the current choice while `checked`
+-- answers true, its onPress run; `kind = "range"`, a UI.LevelRange showing `min` and `max`
+-- with onChange(min, max) and its `clamp`, committed on Enter, when a box's focus leaves
+-- and as the menu closes, Escape in a box closing the menu; `kind = "gap"`, a strip of
+-- space between groups. A check, a radio and a press with `keepOpen` leave the menu open,
+-- and every row reads its `checked` again after them. `quality` draws a check's or a
+-- radio's words in that item quality's ink.
 UI.MENU_MIN_WIDTH = 140
 UI.MENU_MAX_WIDTH = 320
+UI.MENU_BOX_SIZE = 14
 
 ctl.menuMethods = {}
 ctl.menuMeta = { __index = ctl.menuMethods }
@@ -4799,10 +4927,54 @@ function ctl.menuMethods.Close(menu)
     return true
 end
 
+function ctl.menuChecked(entry)
+    local checked = entry.checked
+    if type(checked) == "function" then
+        local ok, value = pcall(checked)
+        return ok and value == true
+    end
+    return checked == true
+end
+
+-- A press that keeps the menu open: a check flips (a plain `checked` flips in place), a
+-- radio or a keepOpen press runs, and every row reads its state again.
 function ctl.menuPress(row)
     local entry = row._entry
+    if type(entry) ~= "table" then return end
+    local kind = entry.kind
+    if kind == "check" then
+        local now = not ctl.menuChecked(entry)
+        if type(entry.checked) ~= "function" then entry.checked = now end
+        if type(entry.onToggle) == "function" then pcall(entry.onToggle, now) end
+        ctl.menuMarks(ctl.menuFrame)
+        return
+    end
+    if kind == "radio" or entry.keepOpen == true then
+        if type(entry.onPress) == "function" then pcall(entry.onPress) end
+        ctl.menuMarks(ctl.menuFrame)
+        return
+    end
     ctl.menuFrame:Close()
-    if type(entry) == "table" and type(entry.onPress) == "function" then pcall(entry.onPress) end
+    if type(entry.onPress) == "function" then pcall(entry.onPress) end
+end
+
+-- Each shown check's box and each radio's current-choice pair, from its entry.
+function ctl.menuMarks(frame)
+    if frame == nil or not ctl.menuShown() then return end
+    for i = 1, #frame.rows do
+        local row = frame.rows[i]
+        local entry = row._entry
+        local kind = type(entry) == "table" and entry.kind or nil
+        local checked = (kind == "check" or kind == "radio") and ctl.menuChecked(entry)
+        if row.box ~= nil then row.box:SetChecked(kind == "check" and checked) end
+        local current = kind == "radio" and checked
+        if row.selection then call(row.selection, current and "Show" or "Hide") end
+        if row.mark then call(row.mark, current and "Show" or "Hide") end
+        if row._current ~= current then
+            row._current = current
+            ctl.inkChoice(row)
+        end
+    end
 end
 
 function ctl.buildMenu()
@@ -4819,6 +4991,17 @@ function ctl.buildMenu()
     menu.popup = menu
     menu.rows = {}
     function menu:Close()
+        -- The level boxes' last words are the range's, as the client's own menu fixes its
+        -- range as it hides.
+        local range = self.range
+        if range ~= nil and range._entry ~= nil and not self._closing then
+            self._closing = true
+            range:ClearFocus()
+            range:Commit()
+            self._closing = nil
+        end
+        if range ~= nil then range._entry = nil end
+        self._anchor, self._entries = nil, nil
         if ctl.openDropdown == self then
             ctl.openDropdown = nil
             if ctl.catcher ~= nil then call(ctl.catcher, "Hide") end
@@ -4908,6 +5091,179 @@ function ctl.menuPoint(menu, at, width, height)
     return left, top
 end
 
+-- The menu hung on `region`: under it from its left edge, over it where the screen has no
+-- room below, from its right edge where the screen has none to the right. Placed on the
+-- screen where the client can say where the region is, as a menu at the pointer is (a
+-- layer of its own over the window); anchored to the region where it cannot.
+function ctl.anchorBelow(frame, region, width, height)
+    local edge = ctl.onePixel(frame)
+    local scale = ctl.scaleOf(frame) or 1
+    local own = (ctl.scaleOf(region) or scale) / scale
+    local root = _G.UIParent
+    local okLeft, left = call(region, "GetLeft")
+    local okRight, right = call(region, "GetRight")
+    local okTop, top = call(region, "GetTop")
+    local okBottom, bottom = call(region, "GetBottom")
+    if okLeft and okRight and okTop and okBottom and type(left) == "number"
+        and type(right) == "number" and type(top) == "number" and type(bottom) == "number"
+        and left == left and bottom == bottom then
+        local ratio = (ctl.scaleOf(root) or 1) / scale
+        local okWidth, rootWidth = call(root, "GetWidth")
+        rootWidth = (okWidth and type(rootWidth) == "number") and rootWidth * ratio
+            or (left * own + width)
+        local x = left * own
+        if x + width > rootWidth then x = right * own - width end
+        if x < 0 then x = 0 end
+        local y = bottom * own - edge
+        if y - height < 0 then y = top * own + edge + height end
+        call(frame, "ClearAllPoints")
+        call(frame, "SetPoint", "TOPLEFT", root, "BOTTOMLEFT", x, y)
+        frame._left, frame._top = x, y
+        return
+    end
+    call(frame, "ClearAllPoints")
+    call(frame, "SetPoint", "TOPLEFT", region, "BOTTOMLEFT", 0, -edge)
+end
+
+-- An entry's height in the menu: a nav row, a title a little less, the level boxes a
+-- control and a step of space each side, a gap a step.
+function ctl.menuEntryHeight(entry, rowHeight)
+    local kind = entry.kind
+    if kind == "range" then return ctl.control("md", 22) + 2 * themeSpace("sm", 4) end
+    if kind == "title" then return rowHeight - themeSpace("sm", 4) end
+    if kind == "gap" then return themeSpace("sm", 4) end
+    return rowHeight
+end
+
+-- One pooled row bound to `entry`'s kind; answers the width its words need.
+function ctl.bindMenuRow(frame, row, entry, inset)
+    local kind = entry.kind
+    row._entry = entry
+    row._quality = (kind == "check" or kind == "radio") and tonumber(entry.quality) or nil
+    row._restPlain = kind == "title" and "text.mid" or "text.hi"
+    ctl.bindChoice(row, 1, nil, nil, false, false)
+    if kind == "check" then
+        if row.box == nil then
+            row.box = UI.CheckBox(row, { size = UI.MENU_BOX_SIZE,
+                point = { "LEFT", row, "LEFT", inset, 0 } })
+            -- The row takes the click; the box is its picture.
+            if row.box then
+                call(row.box, "EnableMouse", false)
+                call(row.box, "SetScript", "OnClick", nil)
+            end
+        end
+        local left = inset + UI.MENU_BOX_SIZE + themeSpace("sm", 4)
+        if row._captionLeft ~= left then
+            row._captionLeft = left
+            if row.caption ~= nil then ctl.placeCaption(row, row.caption) end
+        end
+    end
+    if row.box ~= nil then call(row.box, kind == "check" and "Show" or "Hide") end
+    if kind == "gap" or kind == "range" then
+        row:SetUntrusted(nil)
+    elseif type(entry.text) == "function" then
+        row:SetWords(entry.text)
+    else
+        row:SetUntrusted(entry.text ~= nil and tostring(entry.text) or nil)
+    end
+    local pressable = kind ~= "title" and kind ~= "gap" and kind ~= "range"
+    row:SetUIEnabled(not pressable or entry.disabled ~= true)
+    call(row, "EnableMouse", pressable and entry.disabled ~= true)
+    -- SetUIEnabled paints the words in the row's own token: the state's ink again.
+    row._words = nil
+    ctl.inkChoice(row)
+    if kind == "range" then
+        local range = frame.range
+        return range and (range:Measure() + 2 * inset + 2) or 0
+    end
+    return ctl.choiceNeed(row)
+end
+
+-- The menu's level boxes, made at the first range entry and shared by every menu.
+function ctl.menuRange(frame)
+    if frame.range ~= nil then return frame.range or nil end
+    local range = UI.LevelRange(frame, {
+        onChange = function(lo, hi)
+            local entry = frame.range and frame.range._entry
+            if entry ~= nil and type(entry.onChange) == "function" then
+                pcall(entry.onChange, lo, hi)
+            end
+        end,
+        onEscape = function() if ctl.menuShown() then frame:Close() end end,
+    })
+    frame.range = range or false
+    if range then call(range, "Hide") end
+    return range
+end
+
+-- `entries` laid in the menu frame: rows bound, sized and placed, the level boxes on a
+-- range entry's place. Answers the width and height, or nil where a row cannot be made.
+function ctl.layMenu(frame, entries)
+    local rowHeight = themeRow("nav", 24)
+    local inset = themeSpace("md", 8)
+    local edge = ctl.onePixel(frame)
+    local widest = UI.MENU_MIN_WIDTH
+    local range = nil
+    for i = 1, #entries do
+        local row = frame.rows[i]
+        if row == nil then
+            row = ctl.choiceRow(frame, { inset = inset, height = rowHeight,
+                width = UI.MENU_MIN_WIDTH - 2 * edge, hover = { "bg.active", 0.5 },
+                onClick = ctl.menuPress })
+            if row == nil then return nil end
+            frame.rows[i] = row
+            frame["row" .. i] = row
+        end
+        local entry = entries[i]
+        if entry.kind == "range" and range == nil then
+            range = ctl.menuRange(frame)
+            if range then
+                range._entry = entry
+                range:SetClamp(entry.clamp)
+                range:SetRange(entry.min, entry.max)
+            end
+        end
+        local need = ctl.bindMenuRow(frame, row, entry, inset)
+        if need > widest then widest = need end
+    end
+    if frame.range and range == nil then
+        frame.range._entry = nil
+        call(frame.range, "Hide")
+    end
+    if widest > UI.MENU_MAX_WIDTH then widest = UI.MENU_MAX_WIDTH end
+    local y = edge
+    for i = 1, #frame.rows do
+        local row = frame.rows[i]
+        local entry = entries[i]
+        if entry ~= nil then
+            local height = ctl.menuEntryHeight(entry, rowHeight)
+            local kind = entry.kind
+            -- A gap is space, and the level boxes stand on the menu itself: no press
+            -- lies under either.
+            if kind == "gap" or kind == "range" then
+                call(row, "Hide")
+            else
+                call(row, "ClearAllPoints")
+                call(row, "SetPoint", "TOPLEFT", frame, "TOPLEFT", edge, -y)
+                call(row, "SetSize", widest - 2 * edge, height)
+                call(row, "Show")
+            end
+            if kind == "range" and range ~= nil and range._entry == entry then
+                call(range, "ClearAllPoints")
+                call(range, "SetPoint", "LEFT", frame, "TOPLEFT", edge + inset, -(y + height / 2))
+                call(range, "Show")
+            end
+            y = y + height
+        else
+            row._entry = nil
+            call(row, "Hide")
+        end
+    end
+    frame._entries = entries
+    ctl.menuMarks(frame)
+    return widest, y + edge
+end
+
 function ctl.menuMethods.Open(menu, entries, at)
     if type(entries) ~= "table" or #entries == 0 then
         menu:Close()
@@ -4917,57 +5273,29 @@ function ctl.menuMethods.Open(menu, entries, at)
     if frame == nil then return false end
     local other = ctl.openDropdown
     if other ~= nil and other ~= frame then other:Close() end
+    -- Another menu's level boxes are committed to their own entry before this one's
+    -- rows take the frame.
+    if ctl.menuOwner ~= nil and ctl.menuOwner ~= menu and ctl.menuShown() then frame:Close() end
     -- The one frame is UIParent's child: it takes its owner's scale, so a window the
     -- player scaled opens a menu as large as the rows it opens over.
     local ownerScale, rootScale = ctl.scaleOf(menu._owner), ctl.scaleOf(_G.UIParent)
     if ownerScale ~= nil and rootScale ~= nil then
         ctl.scaleMenu(frame, ownerScale / rootScale)
     end
-    local rowHeight = themeRow("nav", 24)
-    local inset = themeSpace("md", 8)
-    local edge = ctl.onePixel(frame)
-    local widest = UI.MENU_MIN_WIDTH
-    for i = 1, #entries do
-        local row = frame.rows[i]
-        if row == nil then
-            row = ctl.choiceRow(frame, { inset = inset, height = rowHeight,
-                width = UI.MENU_MIN_WIDTH - 2 * edge, hover = { "bg.active", 0.5 },
-                onClick = ctl.menuPress })
-            if row == nil then return false end
-            frame.rows[i] = row
-            frame["row" .. i] = row
-        end
-        local entry = entries[i]
-        row._entry = entry
-        ctl.bindChoice(row, 1, nil, nil, false, false)
-        if type(entry.text) == "function" then
-            row:SetWords(entry.text)
-        else
-            row:SetUntrusted(entry.text ~= nil and tostring(entry.text) or nil)
-        end
-        row:SetUIEnabled(entry.disabled ~= true)
-        local need = ctl.choiceNeed(row)
-        if need > widest then widest = need end
-    end
-    if widest > UI.MENU_MAX_WIDTH then widest = UI.MENU_MAX_WIDTH end
-    local height = #entries * rowHeight + 2 * edge
+    local widest, height = ctl.layMenu(frame, entries)
+    if widest == nil then return false end
     call(frame, "SetSize", widest, height)
-    for i = 1, #frame.rows do
-        local row = frame.rows[i]
-        if i <= #entries then
-            call(row, "ClearAllPoints")
-            call(row, "SetPoint", "TOPLEFT", frame, "TOPLEFT", edge, -edge - (i - 1) * rowHeight)
-            call(row, "SetWidth", widest - 2 * edge)
-            call(row, "Show")
-        else
-            row._entry = nil
-            call(row, "Hide")
-        end
+    local below = type(at) == "table" and type(at.below) == "table" and at.below or nil
+    if below ~= nil then
+        ctl.anchorBelow(frame, below, widest, height)
+    else
+        local left, top = ctl.menuPoint(menu, at, widest, height)
+        if left == nil then return false end
+        call(frame, "ClearAllPoints")
+        call(frame, "SetPoint", "TOPLEFT", _G.UIParent, "BOTTOMLEFT", left, top)
+        frame._left, frame._top = left, top
     end
-    local left, top = ctl.menuPoint(menu, at, widest, height)
-    if left == nil then return false end
-    call(frame, "ClearAllPoints")
-    call(frame, "SetPoint", "TOPLEFT", _G.UIParent, "BOTTOMLEFT", left, top)
+    frame._anchor = below
     ctl.menuOwner = menu
     if not menu._watchingOwner and menu._owner ~= nil then
         menu._watchingOwner = true
@@ -4977,6 +5305,8 @@ function ctl.menuMethods.Open(menu, entries, at)
     end
     if not ctl.menuShown() then ctl.showFaded(frame) end
     if not ctl.menuShown() then return false end
+    -- Shown: the boxes and the marks read now.
+    ctl.menuMarks(frame)
     if ctl.openDropdown ~= frame then
         ctl.openDropdown = frame
         UI.HoldEscape(frame, ctl.closeDropdown)
@@ -4992,6 +5322,41 @@ function ctl.menuMethods.Open(menu, entries, at)
         end
     end
     return true
+end
+
+-- A new list in the open menu, its top-left kept (raised only as far as the screen's foot
+-- needs). The level boxes keep the words being typed in them.
+function ctl.menuMethods.Rebind(menu, entries)
+    local frame = ctl.menuFrame
+    if frame == nil or frame._closing or not menu:IsOpen() then return false end
+    if type(entries) ~= "table" or #entries == 0 then
+        menu:Close()
+        return false
+    end
+    local range = frame.range
+    local typing = range and range._entry ~= nil and { range.min:GetContents(),
+        range.max:GetContents() } or nil
+    local widest, height = ctl.layMenu(frame, entries)
+    if widest == nil then return false end
+    if typing ~= nil and range._entry ~= nil then
+        ctl.showLevelText(range.min, typing[1])
+        ctl.showLevelText(range.max, typing[2])
+    end
+    call(frame, "SetSize", widest, height)
+    if frame._anchor ~= nil then
+        ctl.anchorBelow(frame, frame._anchor, widest, height)
+        return true
+    end
+    local top = frame._top or height
+    if top - height < 0 then top = height end
+    frame._top = top
+    call(frame, "ClearAllPoints")
+    call(frame, "SetPoint", "TOPLEFT", _G.UIParent, "BOTTOMLEFT", frame._left or 0, top)
+    return true
+end
+
+function ctl.showLevelText(box, text)
+    if box ~= nil and box:GetContents() ~= text then box:SetContents(text) end
 end
 
 -- ── 15. UI.ProgressBar ──────────────────────────────────────────────────────

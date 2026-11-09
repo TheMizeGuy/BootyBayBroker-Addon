@@ -254,6 +254,101 @@ function TEXT.itemFallback(id)
     return BBB.FormatLabel("UI_DASH_ITEM_FALLBACK", "Item %d", id)
 end
 
+-- The filters' words: the client's own where it publishes them (its auction house's own
+-- captions), ours where it does not.
+function TEXT.client(name)
+    local value = rawget(_G, name)
+    if type(value) == "string" and value ~= "" then return value end
+    return nil
+end
+
+TEXT.filterButton = function()
+    return TEXT.client("FILTER") or label("MARKET_FILTER_BUTTON", "Filter")
+end
+TEXT.filtersButton = function()
+    return TEXT.client("FILTERS") or label("MARKET_FILTERS", "Filters")
+end
+TEXT.levelRange = function()
+    return TEXT.client("LEVEL_RANGE") or label("MARKET_FILTER_LEVEL_RANGE", "Level Range")
+end
+TEXT.levelRangeModern = function()
+    return TEXT.client("AUCTION_HOUSE_FILTER_DROP_DOWN_LEVEL_RANGE") or TEXT.levelRange()
+end
+TEXT.rarity = function()
+    return TEXT.client("RARITY") or label("MARKET_FILTER_RARITY", "Rarity")
+end
+TEXT.rarityModern = function()
+    return TEXT.client("AUCTION_HOUSE_FILTER_CATEGORY_RARITY") or TEXT.rarity()
+end
+TEXT.usableItems = function()
+    return TEXT.client("USABLE_ITEMS") or label("MARKET_FILTER_USABLE_ITEMS", "Usable Items")
+end
+TEXT.filterAll = function()
+    return TEXT.client("ALL") or label("MARKET_FILTER_ALL", "All")
+end
+TEXT.filterClear = function() return label("MARKET_FILTER_CLEAR", "Clear filters") end
+TEXT.reset = function()
+    return TEXT.client("RESET") or label("MARKET_FILTER_RESET", "Reset")
+end
+
+-- A modern house's filter by its id, where the resolver gives no word of its own.
+TEXT.FILTER_WORDS = {
+    uncollected = function()
+        return TEXT.client("AUCTION_HOUSE_FILTER_UNCOLLECTED_ONLY")
+            or label("MARKET_FILTER_UNCOLLECTED", "Uncollected Only")
+    end,
+    usable = function()
+        return TEXT.client("AUCTION_HOUSE_FILTER_USABLE_ONLY")
+            or label("MARKET_FILTER_USABLE", "Usable Only")
+    end,
+    expansion = function()
+        return TEXT.client("AUCTION_HOUSE_FILTER_CURRENTEXPANSION_ONLY")
+            or label("MARKET_FILTER_EXPANSION", "Current Expansion Only")
+    end,
+    upgrades = function()
+        return TEXT.client("AUCTION_HOUSE_FILTER_UPGRADES_ONLY")
+            or label("MARKET_FILTER_UPGRADES", "Upgrades Only")
+    end,
+}
+
+-- An item quality's name in the client's words, or nil: a quality the client cannot name
+-- is left out, as a category is.
+function TEXT.quality(q)
+    return TEXT.client("ITEM_QUALITY" .. q .. "_DESC")
+end
+
+-- The filters leave nothing: by name where one alone is set, in the category where one is
+-- picked.
+function TEXT.noMatchFilters(word, one)
+    if one ~= nil and word ~= nil then
+        return BBB.FormatLabel("MARKET_NO_MATCH_FILTER_IN", "No item in %s matches the filter %s.",
+            word, one)
+    elseif one ~= nil then
+        return BBB.FormatLabel("MARKET_NO_MATCH_FILTER", "No item matches the filter %s.", one)
+    elseif word ~= nil then
+        return BBB.FormatLabel("MARKET_NO_MATCH_FILTERS_IN", "No item in %s matches these filters.",
+            word)
+    end
+    return label("MARKET_NO_MATCH_FILTERS", "No item matches these filters.")
+end
+
+-- While the filters' facts are read: the table's working title and the stamp's hover line.
+function TEXT.filterReading(n)
+    if n == 1 then
+        return BBB.FormatLabel("MARKET_FILTER_READING_ONE", "Checking %s item for you…",
+            TEXT.count(n))
+    end
+    return BBB.FormatLabel("MARKET_FILTER_READING", "Checking %s items for you…", TEXT.count(n))
+end
+
+function TEXT.filterPending(n)
+    if n == 1 then
+        return BBB.FormatLabel("MARKET_FILTER_PENDING_ONE", "%s item still being checked",
+            TEXT.count(n))
+    end
+    return BBB.FormatLabel("MARKET_FILTER_PENDING", "%s items still being checked", TEXT.count(n))
+end
+
 -- ── Client and shell reads ──────────────────────────────────────────────────
 
 function F.call(object, method, ...)
@@ -715,8 +810,18 @@ end
 
 -- The working state the model stands on the first build, titled in the Market's words,
 -- the count its bar draws written under the title (the model fills `progress`).
+-- Over an open model the working state is the filters' facts being read: titled with how
+-- many are left.
 function F.workingModel()
-    local model = { titleResolver = TEXT.reading, progress = {} }
+    local model = { progress = {} }
+    model.titleResolver = function()
+        if market.state() ~= "open" then return TEXT.reading() end
+        local progress = model.progress
+        local left = (tonumber(progress.total) or 0) - (tonumber(progress.done) or 0)
+        if left <= 0 then left = F.pending(nil) end
+        if left <= 0 then left = tonumber((market.counts())) or 0 end
+        return TEXT.filterReading(math.max(1, left))
+    end
     model.becauseResolver = function() return TEXT.readCount(model.progress) end
     return model
 end
@@ -840,7 +945,7 @@ function F.build(container, host)
         query = "", raw = "", node = nil, nodeKey = false, listed = false,
         linkId = false, selectedId = nil, goneId = nil, kind = nil, set = nil,
         latch = nil, declared = nil, dirty = true, built = false, geo = {},
-        rows = {}, fieldItems = {} }
+        rows = {}, fieldItems = {}, f = F.defaultFilters({}) }
     local root = UI.Frame(container, {})
     if root == nil then return nil end
     view.root = root
@@ -850,6 +955,8 @@ function F.build(container, host)
     F.call(root, "SetPoint", "TOPLEFT", container, "TOPLEFT", 0, 0)
     F.call(root, "SetPoint", "BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
     F.buildToolbar(view, root)
+    view.fset = F.filterSet()
+    F.buildFilterButton(view, root)
     view.empty = F.emptyModel()
     local list = UI.List(root, {
         emptyState = view.empty, selectionMode = "single",
@@ -886,6 +993,7 @@ function F.build(container, host)
     view.goScan = { captionResolver = TEXT.goScan, onClick = function() F.goTo(view, "scan") end }
     view.noMatch = F.noMatchModel(view, false)
     view.noMatchListed = F.noMatchModel(view, true)
+    view.noMatchFilters = F.noMatchModel(view, false, true)
     view.scanModel = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedScan,
         nextResolver = TEXT.closedScanNext }
     view.retract = function() F.refresh(view) end
@@ -908,7 +1016,7 @@ function F.build(container, host)
     view.p = market.attach(list, F.COLUMN_SETS[view.set], {
         mode = (view.kind == "well" and "band") or (F.compactSet(view.set) and "compact")
             or "wide",
-        working = F.workingModel(), sort = sort,
+        working = F.workingModel(), reading = F.workingModel(), sort = sort,
     })
     F.call(list, "SetSubline", view.set == "compact")
     F.watch(view)
@@ -918,7 +1026,7 @@ function F.build(container, host)
             view.bandNeed, view.updatedNeed, view.foldsOff = nil, nil, nil
             view.bandWidth, view.bandHeld = nil, nil
             view.measured, view.categoryFor, view.captionW = nil, nil, nil
-            view.paneWant, view.fullNeed = nil, nil
+            view.paneWant, view.fullNeed, view.blockNeed = nil, nil, nil
             F.UPD.known, F.floorKnown = false, false
             F.relayout(view)
         end
@@ -1028,7 +1136,7 @@ end
 -- takes them on (the hand-off press lands on the view the player left). Session state
 -- only: nothing here reaches SavedVariables.
 F.session = { gen = 0, from = nil, query = "", raw = "", linked = nil, node = false,
-    listed = false, selectedId = nil, firstId = nil }
+    listed = false, filters = nil, selectedId = nil, firstId = nil }
 
 -- One field written by `view`, which is then current with it. A mount behind the session
 -- (built, or last shown, before the other wrote) writes nothing until it takes it on.
@@ -1061,6 +1169,11 @@ function F.adoptInto(view, s)
     if s.node ~= view.nodeKey then
         F.applyNode(view, s.node and F.nodeAt(s.node) or nil)
         view.categoriesOwed = true
+    end
+    local filters = s.filters or F.DEFAULT_FILTERS
+    if not F.sameFilters(filters, view.f) then
+        F.copyFilters(filters, view.f)
+        F.pushFilters(view)
     end
     if s.listed ~= view.listed then
         view.listed = s.listed
@@ -1102,6 +1215,7 @@ end
 -- One refresh a show: the window's arrival edge and the show itself land in one frame.
 function F.onShown(view)
     if not F.visible(view) then return end
+    F.refreshFilterSet(view)
     F.adopt(view)
     local now = F.frameNow()
     if now ~= nil and view.shownAt == now and not view.dirty then return end
@@ -1116,6 +1230,7 @@ function F.releaseHidden(view)
     view.dirty = true
     view.shownAt = nil
     F.closeMenu(view)
+    F.closeFilterMenu(view)
     if view.built and view.p ~= nil and market.state() == "open" then
         local first = (tonumber(F.call(view.list, "Offset")) or 0) + 1
         F.note(view, "firstId", market.idAt(view.p, first))
@@ -1302,41 +1417,68 @@ function F.layout(view)
     -- The pane where the room holds it (F.paneWidth across, then the height floor); with
     -- it the Category field leaves the toolbar.
     view.pass = (view.pass or 0) + 1
+    local set = open and view.fset or nil
+    local legacy = set ~= nil and set.house == "legacy"
     local paneW = open and F.paneWidth(view, kind, width) or nil
+    local inPane = false
     if paneW ~= nil then
         local paneTop = ctrl + md
         if kind ~= "well" then
             paneTop = F.titleHeight(view) + (chipsShown and (sm + ctrl) or 0) + md
         end
         local listH = F.tableRoom(view, kind, width, height, paneTop)
-        if listH < UI.MARKET_PANE_MIN_ROWS * F.navRow() then paneW = nil end
+        local least = UI.MARKET_PANE_MIN_ROWS * F.navRow()
+        if listH < least then paneW = nil end
+        -- The legacy house's filters stand over the categories where the column still
+        -- holds the categories' least rows under them.
+        inPane = paneW ~= nil and legacy and listH - F.blockHeight(view) - md >= least
     end
     view.paneW = paneW
     local field = open and paneW == nil
     F.shown(view.category, field)
     F.shown(view.chips, chipsShown)
     local chipsWidth = chipsShown and (tonumber(F.call(view.chips, "Layout")) or 0) or 0
+    -- The legacy house's filters stand in the pane, else behind the toolbar's Filters
+    -- press; the modern house's behind its Filter press beside the search.
+    local button = set ~= nil and not inPane
+    view.filterPlace = set ~= nil and (inPane and "pane" or "button") or nil
+    F.shown(view.filterButton, button)
+    if not button then F.closeFilterMenu(view) end
+    local buttonW = button and F.filterButtonWidth(view) or 0
     local top
     if kind == "wide" or kind == "narrow" then
         F.shown(view.title, true)
         local titleH = F.titleHeight(view)
         local mid = -titleH / 2
         local reserve = math.min(math.ceil(F.textWidth(view.title)), UI.SECTION_TITLE_MIN or 120)
-        local searchW = F.searchWidth(view, width - reserve - md,
+        -- The modern press stands right of the search, as the client's Filter button does;
+        -- the legacy one beside the Category field where that stands.
+        local right = width
+        if button and not (legacy and field) then
+            right = width - buttonW - sm
+            F.place(view.filterButton, root, right + sm, mid + ctrl / 2, buttonW, ctrl)
+        end
+        local searchW = F.searchWidth(view, right - reserve - md,
             math.min(UI.SECTION_SEARCH_WIDTH or 220, math.floor(width * 0.4)),
             F.SEARCH_FLOOR.window)
-        F.place(view.search, root, width - searchW, mid + ctrl / 2, searchW, ctrl)
-        local metaW = F.fitMeta(view, math.max(1, width - searchW - md - reserve - md))
-        F.line(view.meta, root, width - searchW - md - metaW, mid, metaW)
-        F.line(view.title, root, 0, mid, math.max(1, width - searchW - md - metaW - md))
+        F.place(view.search, root, right - searchW, mid + ctrl / 2, searchW, ctrl)
+        local metaW = F.fitMeta(view, math.max(1, right - searchW - md - reserve - md))
+        F.line(view.meta, root, right - searchW - md - metaW, mid, metaW)
+        F.line(view.title, root, 0, mid, math.max(1, right - searchW - md - metaW - md))
         top = titleH
         if field then
             top = top + sm
+            local fieldButton = (button and legacy) and (buttonW + md) or 0
             local catW = math.min(F.categoryWidth(view, 180),
-                width - (chipsShown and (chipsWidth + md) or 0))
+                width - (chipsShown and (chipsWidth + md) or 0) - fieldButton)
             F.place(view.category, root, 0, -top, catW, ctrl)
             F.fitCaption(view, catW)
-            F.place(view.chips, root, catW + md, -top, nil, ctrl)
+            local x = catW + md
+            if fieldButton > 0 then
+                F.place(view.filterButton, root, x, -top, buttonW, ctrl)
+                x = x + fieldButton
+            end
+            F.place(view.chips, root, x, -top, nil, ctrl)
             top = top + ctrl
         elseif chipsShown then
             top = top + sm
@@ -1353,8 +1495,14 @@ function F.layout(view)
         local searchW = width - (catW > 0 and (catW + md) or 0)
         F.place(view.search, root, 0, 0, searchW, ctrl)
         top = ctrl + sm
-        F.place(view.chips, root, 0, -top, nil, ctrl)
-        local metaX = chipsShown and (chipsWidth + md) or 0
+        -- The compact dock's Filter press opens its chip row.
+        local x = 0
+        if button then
+            F.place(view.filterButton, root, 0, -top, buttonW, ctrl)
+            x = buttonW + md
+        end
+        F.place(view.chips, root, x, -top, nil, ctrl)
+        local metaX = x + (chipsShown and (chipsWidth + md) or 0)
         F.fitMeta(view, math.max(1, width - metaX))
         F.line(view.meta, root, metaX, -(top + ctrl / 2), math.max(1, width - metaX))
         -- With nothing to filter or count, the second row is empty and takes no room.
@@ -1365,6 +1513,10 @@ function F.layout(view)
         F.place(view.category, root, 0, 0, catW, ctrl)
         F.fitCaption(view, catW)
         local x = catW > 0 and (catW + md) or 0
+        if button then
+            F.place(view.filterButton, root, x, 0, buttonW, ctrl)
+            x = x + buttonW + md
+        end
         F.place(view.chips, root, x, 0, nil, ctrl)
         if chipsShown then x = x + chipsWidth + md end
         local searchW = F.searchWidth(view, width - x - md,
@@ -2537,6 +2689,9 @@ end
 function F.noteFilters(view)
     F.note(view, "node", view.nodeKey)
     F.note(view, "listed", view.listed)
+    if not F.sameFilters(F.session.filters or F.DEFAULT_FILTERS, view.f) then
+        F.note(view, "filters", F.copyFilters(view.f, {}))
+    end
 end
 
 -- The chip off, the search and the category kept: "Show unlisted".
@@ -2545,13 +2700,18 @@ function F.showUnlisted(view)
     F.onChip(view, "all")
 end
 
--- Every filter off: the search, the category and the chip.
+-- Every filter off: the search, the category, the chip and the client's filters.
 function F.showAll(view)
     F.call(view.search, "SetContents", "")
     view.query, view.raw, view.selectedAt = "", "", nil
     if view.p ~= nil then
         if view.linkId then market.setLinkFilter(view.p, nil) end
         market.setChip(view.p, "listed", false)
+    end
+    if F.filtersOn(view) then
+        F.defaultFilters(view.f)
+        F.pushFilters(view)
+        F.rebindFilterMenu(view)
     end
     F.applyNode(view, nil)
     view.linkId, view.listed = false, false
@@ -2902,7 +3062,18 @@ function F.paintPane(view)
     F.call(tree, "SetSelected", view.nodeKey or nil)
 end
 
+-- The pane's column: on the legacy house its filters over the tree, as the client's Browse
+-- pane holds its own over its category list.
 function F.placePane(view, paneW, top, height)
+    local blockH = paneW ~= nil and view.filterPlace == "pane" and F.blockHeight(view) or 0
+    local block = blockH > 0 and F.ensureBlock(view) or nil
+    if block ~= nil then
+        F.place(block, view.root, 0, -top, paneW, blockH)
+        F.layoutBlock(view, paneW)
+        local gap = F.space("md", 8)
+        top, height = top + blockH + gap, height - blockH - gap
+    end
+    if view.block then F.shown(view.block, block ~= nil) end
     if paneW == nil then
         if view.pane then F.shown(view.pane, false) end
         return
@@ -2958,6 +3129,503 @@ function F.paneTotal(view)
         tonumber(reading) or 0)
     view.paneTotal = total
     return total
+end
+
+-- ── The filters ─────────────────────────────────────────────────────────────
+--
+-- The running client's own auction-house filters (UI/MarketFilters.lua answers which:
+-- UI.MarketFilterSet), over the Market's held rows through the model's P.setFilters. One
+-- state for the session, held as the chip is: `minLevel` and `maxLevel` (0 no bound),
+-- the four flags, the legacy house's `rarity` (-1 All, else the least quality) and the
+-- modern house's `qualities`, a mask over qualities 0 to 8. A quality the client's menu
+-- does not offer keeps its bit, so every row of it passes as at the client's house.
+
+F.FILTER_FIELDS = { "minLevel", "maxLevel", "usable", "uncollected", "upgrades", "expansion",
+    "rarity", "qualities" }
+F.FLAGS = { usable = true, uncollected = true, upgrades = true, expansion = true }
+F.ALL_QUALITIES = 511
+
+function F.defaultFilters(into)
+    into.minLevel, into.maxLevel = 0, 0
+    into.usable, into.uncollected, into.upgrades, into.expansion = false, false, false, false
+    into.rarity, into.qualities = -1, F.ALL_QUALITIES
+    return into
+end
+
+F.DEFAULT_FILTERS = F.defaultFilters({})
+
+function F.copyFilters(from, into)
+    for _, field in ipairs(F.FILTER_FIELDS) do into[field] = from[field] end
+    return into
+end
+
+function F.sameFilters(a, b)
+    for _, field in ipairs(F.FILTER_FIELDS) do
+        if a[field] ~= b[field] then return false end
+    end
+    return true
+end
+
+function F.filtersOn(view)
+    return view.f ~= nil and not F.sameFilters(view.f, F.DEFAULT_FILTERS)
+end
+
+function F.qualityBit(q) return 2 ^ q end
+
+function F.qualityOn(mask, q)
+    return math.floor((tonumber(mask) or 0) / F.qualityBit(q)) % 2 == 1
+end
+
+-- The client's set, or nil where no resolver answers one: no filter control is drawn.
+function F.filterSet()
+    local resolve = UI.MarketFilterSet
+    if type(resolve) ~= "function" then return nil end
+    local ok, set = pcall(resolve)
+    if not ok or type(set) ~= "table" then return nil end
+    if set.house ~= "legacy" and set.house ~= "modern" then return nil end
+    return set
+end
+
+-- Read again at each show and each open of the menu: the house's own table may answer
+-- only once the house has loaded.
+function F.refreshFilterSet(view)
+    local set = F.filterSet()
+    if set == nil then return end
+    if view.fset == nil or view.fset.house ~= set.house then view.blockNeed = nil end
+    view.fset = set
+end
+
+-- The qualities a set offers, each the client can name, in order.
+function F.offeredQualities(set)
+    local out = {}
+    local rarity = type(set) == "table" and set.rarity or nil
+    if type(rarity) ~= "table" or type(rarity.qualities) ~= "table" then return out end
+    for _, q in ipairs(rarity.qualities) do
+        if type(q) == "number" and q >= 0 and q <= 8 and TEXT.quality(q) ~= nil then
+            out[#out + 1] = q
+        end
+    end
+    return out
+end
+
+-- The model's mask takes the state; the controls show it.
+function F.pushFilters(view)
+    local p = view.p
+    if p ~= nil and type(p.setFilters) == "function" then pcall(p.setFilters, p, view.f) end
+    view.selectedAt = nil
+    F.syncBlock(view)
+    F.paintFilterDot(view)
+end
+
+-- A change the player made: the model's mask, the session's state, the paint, and the
+-- open menu laid again (its Clear row comes and goes).
+function F.applyFilters(view)
+    F.pushFilters(view)
+    F.noteFilters(view)
+    F.paint(view)
+    F.rebindFilterMenu(view)
+end
+
+function F.setLevels(view, lo, hi)
+    local f = view.f
+    if f.minLevel == lo and f.maxLevel == hi then return end
+    f.minLevel, f.maxLevel = lo, hi
+    F.applyFilters(view)
+end
+
+function F.setFlag(view, field, on)
+    if not F.FLAGS[field] or view.f[field] == (on == true) then return end
+    view.f[field] = on == true
+    F.applyFilters(view)
+end
+
+function F.setRarity(view, q)
+    q = tonumber(q) or -1
+    if view.f.rarity == q then return end
+    view.f.rarity = q
+    F.applyFilters(view)
+end
+
+function F.setQuality(view, q, on)
+    local f = view.f
+    if F.qualityOn(f.qualities, q) == (on == true) then return end
+    f.qualities = f.qualities + (on and 1 or -1) * F.qualityBit(q)
+    F.applyFilters(view)
+end
+
+function F.clearFilters(view)
+    if not F.filtersOn(view) then return end
+    F.defaultFilters(view.f)
+    F.applyFilters(view)
+end
+
+-- What the model says leaves the mount's view empty (Market.lua's filterBlame): nil,
+-- "reading", "search", "filters" or the one filter's id.
+function F.blame(view)
+    local read = market.filterBlame
+    if type(read) ~= "function" or view.p == nil then return nil end
+    local ok, blame = pcall(read, view.p)
+    if ok and type(blame) == "string" then return blame end
+    return nil
+end
+
+-- The one filter that leaves nothing, in the words its control draws, or nil.
+function F.blameWord(view)
+    local blame = F.blame(view)
+    if blame == nil or blame == "filters" or blame == "search" or blame == "reading" then
+        return nil
+    end
+    local set = view.fset
+    local modern = type(set) == "table" and set.house == "modern"
+    if blame == "level" then return modern and TEXT.levelRangeModern() or TEXT.levelRange() end
+    if blame == "rarity" then return modern and TEXT.rarityModern() or TEXT.rarity() end
+    if blame == "usable" and not modern then return TEXT.usableItems() end
+    return F.flagWord(set, blame)
+end
+
+-- A modern filter's word: the resolver's, else the client's, else ours.
+function F.flagWord(set, id)
+    for _, group in ipairs(type(set) == "table" and set.groups or {}) do
+        for _, filter in ipairs(type(group) == "table" and group.filters or {}) do
+            if type(filter) == "table" and filter.id == id and type(filter.label) == "function" then
+                local ok, word = pcall(filter.label)
+                if ok and type(word) == "string" and word ~= "" then return word end
+            end
+        end
+    end
+    local fallback = TEXT.FILTER_WORDS[id]
+    return fallback and fallback() or id
+end
+
+-- How many rows the model still reads a filter's fact for (the model's filterReading,
+-- pending first), 0 where it says nothing.
+function F.pending(view)
+    local read = market.filterReading
+    if type(read) ~= "function" then return 0 end
+    local ok, n = pcall(read, view and view.p or nil)
+    n = ok and tonumber(n) or 0
+    if n == nil or n ~= n or n <= 0 then return 0 end
+    return math.floor(n)
+end
+
+-- ── The toolbar's Filter press and its menu ─────────────────────────────────
+
+-- The press: the modern house's Filter, the legacy house's Filters where its pane does not
+-- stand; a dot on its corner while any filter is set, a press of its own that clears them
+-- as the client's red X on its Filter button does: a hit square of a control's least size
+-- in the press's top right corner, the mark at its own corner, and its hover says so.
+function F.buildFilterButton(view, root)
+    local button = UI.Button(root, { kind = "secondary", fit = true, height = F.control(),
+        onClick = function() F.toggleFilters(view) end })
+    view.filterButton = button
+    root.filterButton = button
+    if button == nil then return end
+    F.shown(button, false)
+    local dot = UI.Frame(button, { kind = "Button", width = F.DOT_HIT, height = F.DOT_HIT,
+        point = { "TOPRIGHT", button, "TOPRIGHT", 0, 0 } })
+    button.dot = dot
+    if dot == nil then return end
+    dot.mark = UI.Frame(dot, { width = F.DOT, height = F.DOT, bg = "accent",
+        point = { "TOPRIGHT", dot, "TOPRIGHT", -3, -3 } })
+    F.call(dot, "SetScript", "OnClick", function() F.clearFilters(view) end)
+    UI.AttachTooltip(dot, { captionFn = TEXT.filterClear })
+    F.shown(dot, false)
+end
+
+F.DOT, F.DOT_HIT = 6, 20
+
+function F.filterButtonWidth(view)
+    local button = view.filterButton
+    if button == nil then return 0 end
+    local legacy = view.fset ~= nil and view.fset.house == "legacy"
+    local words = legacy and TEXT.filtersButton or TEXT.filterButton
+    if view.buttonWords ~= words then
+        view.buttonWords = words
+        button:SetWords(words)
+    end
+    return tonumber(F.call(button, "FitWidth")) or 72
+end
+
+function F.paintFilterDot(view)
+    local button = view.filterButton
+    if button ~= nil then F.shown(button.dot, F.filtersOn(view)) end
+end
+
+function F.ensureFilterMenu(view)
+    if view.filterMenu ~= nil then return view.filterMenu or nil end
+    local menu = type(UI.Menu) == "function" and UI.Menu(view.root, {}) or nil
+    view.filterMenu = type(menu) == "table" and menu or false
+    view.root.filterMenu = view.filterMenu or nil
+    return view.filterMenu or nil
+end
+
+function F.toggleFilters(view)
+    local menu = F.ensureFilterMenu(view)
+    if menu == nil then return end
+    if menu:IsOpen() then
+        menu:Close()
+        return
+    end
+    F.refreshFilterSet(view)
+    if view.fset == nil then return end
+    menu:Open(F.filterEntries(view), { below = view.filterButton })
+end
+
+function F.closeFilterMenu(view)
+    local menu = view.filterMenu
+    if menu and menu:IsOpen() then menu:Close() end
+end
+
+function F.rebindFilterMenu(view)
+    local menu = view.filterMenu
+    if menu and menu:IsOpen() then menu:Rebind(F.filterEntries(view)) end
+end
+
+-- The menu in the client's order: the level range, then on the modern house each of its
+-- groups under the client's title (the qualities in their inks), on the legacy house the
+-- rarity's radio and Usable Items; Clear filters while any is set.
+function F.filterEntries(view)
+    local set, f = view.fset, view.f
+    local out = {}
+    local modern = set.house == "modern"
+    out[#out + 1] = { kind = "title", text = modern and TEXT.levelRangeModern or TEXT.levelRange }
+    -- The modern menu fixes an inverted range as it closes; the legacy boxes go as typed.
+    out[#out + 1] = { kind = "range", min = f.minLevel, max = f.maxLevel, clamp = modern,
+        onChange = function(lo, hi) F.setLevels(view, lo, hi) end }
+    if modern then
+        F.modernEntries(view, set, out)
+    else
+        out[#out + 1] = { kind = "gap" }
+        out[#out + 1] = { kind = "title", text = TEXT.rarity }
+        out[#out + 1] = { kind = "radio", text = TEXT.filterAll,
+            checked = function() return view.f.rarity == -1 end,
+            onPress = function() F.setRarity(view, -1) end }
+        -- Plain words, as the client's own Rarity radio draws them.
+        for _, q in ipairs(F.offeredQualities(set)) do
+            out[#out + 1] = { kind = "radio", text = TEXT.quality(q),
+                checked = function() return view.f.rarity == q end,
+                onPress = function() F.setRarity(view, q) end }
+        end
+        out[#out + 1] = { kind = "gap" }
+        out[#out + 1] = F.flagEntry(view, "usable", TEXT.usableItems)
+    end
+    if F.filtersOn(view) then
+        out[#out + 1] = { kind = "gap" }
+        out[#out + 1] = { text = TEXT.filterClear, keepOpen = true,
+            onPress = function() F.clearFilters(view) end }
+    end
+    return out
+end
+
+function F.flagEntry(view, field, words)
+    return { kind = "check", text = words, checked = function() return view.f[field] end,
+        onToggle = function(on) F.setFlag(view, field, on) end }
+end
+
+-- Each group the client's engine offers, its title where it has one and its filters the
+-- Market can read, in the engine's order; the qualities stand under the client's Rarity
+-- title where the resolver says the engine files them (before `groups[rarity.index]`),
+-- else last.
+function F.modernEntries(view, set, out)
+    local qualities = F.offeredQualities(set)
+    local rarity = set.rarity
+    if type(rarity) ~= "table" or rarity.kind ~= "set" or #qualities == 0 then rarity = nil end
+    local groups = type(set.groups) == "table" and set.groups or {}
+    local at = rarity and tonumber(rarity.index) or nil
+    if at == nil or at < 1 or at > #groups then at = #groups + 1 end
+    for i = 1, #groups + 1 do
+        if rarity and i == at then
+            out[#out + 1] = { kind = "gap" }
+            out[#out + 1] = { kind = "title", text = function() return F.rarityTitle(rarity) end }
+            F.qualityEntries(view, qualities, out)
+        end
+        local group = groups[i]
+        if type(group) == "table" then
+            local rows = {}
+            for _, filter in ipairs(type(group.filters) == "table" and group.filters or {}) do
+                if type(filter) == "table" and F.FLAGS[filter.id] then
+                    local id = filter.id
+                    rows[#rows + 1] = F.flagEntry(view, id, function() return F.flagWord(set, id) end)
+                end
+            end
+            if #rows > 0 then
+                local title = F.groupTitle(group)
+                out[#out + 1] = { kind = "gap" }
+                if title ~= nil then out[#out + 1] = { kind = "title", text = title } end
+                for _, row in ipairs(rows) do out[#out + 1] = row end
+            end
+        end
+    end
+end
+
+-- The quality section's title: the resolver's (the client's for the engine's Rarity
+-- category), else the client's Rarity.
+function F.rarityTitle(rarity)
+    return F.groupTitle(rarity) or TEXT.rarityModern()
+end
+
+function F.qualityEntries(view, qualities, out)
+    for _, q in ipairs(qualities) do
+        out[#out + 1] = { kind = "check", text = TEXT.quality(q), quality = q,
+            checked = function() return F.qualityOn(view.f.qualities, q) end,
+            onToggle = function(on) F.setQuality(view, q, on) end }
+    end
+end
+
+-- A group's title in the client's words, nil for its untitled group.
+function F.groupTitle(group)
+    if type(group.title) ~= "function" then return nil end
+    local ok, title = pcall(group.title)
+    if ok and type(title) == "string" and title ~= "" then return title end
+    return nil
+end
+
+-- ── The legacy house's filters over the pane ────────────────────────────────
+--
+-- The client's Browse pane in its own order: Level Range and its two boxes, Rarity's
+-- dropdown (All, then each quality the client names), Usable Items and its Reset, one card
+-- over the categories.
+
+-- The Rarity field at the client's own Browse width, its list never narrower.
+F.RARITY_WIDTH = 130
+
+function F.ensureBlock(view)
+    if view.block ~= nil then return view.block or nil end
+    local block = UI.Panel(view.root, { bg = "bg.panel", border = "line.hard" })
+    view.block = block or false
+    view.root.filters = block
+    if block == nil then return nil end
+    block.levelLabel = UI.Label(block, { font = "small", color = "text.mid" })
+    F.call(block.levelLabel, "SetWordWrap", false)
+    if block.levelLabel then block.levelLabel:SetResolver(TEXT.levelRange) end
+    block.range = UI.LevelRange(block, {
+        onChange = function(lo, hi) F.setLevels(view, lo, hi) end })
+    block.rarityLabel = UI.Label(block, { font = "small", color = "text.mid" })
+    F.call(block.rarityLabel, "SetWordWrap", false)
+    if block.rarityLabel then block.rarityLabel:SetResolver(TEXT.rarity) end
+    -- The list is filled at its first open (F.fillRarity): until then the field names the
+    -- pick and builds no row.
+    block.rarity = UI.Dropdown(block, { dynamic = true, items = {}, width = F.RARITY_WIDTH,
+        height = F.control(), emptyText = function() return F.rarityWord(view) end,
+        onSelect = function(id) F.setRarity(view, id) end })
+    if block.rarity ~= nil then
+        local open = block.rarity.Open
+        block.rarity.Open = function(self)
+            F.fillRarity(view)
+            return open(self)
+        end
+    end
+    block.usable = UI.CheckBox(block, { row = true, text = TEXT.usableItems,
+        onToggle = function(on) F.setFlag(view, "usable", on) end })
+    -- The Browse pane's Reset: the search, the category and the filters let go together,
+    -- as Show all lets them go, and pressable only while one of them is set.
+    block.reset = UI.Button(block, { kind = "secondary", fit = true, height = F.control(),
+        onClick = function() F.showAll(view) end })
+    if block.reset then block.reset:SetWords(TEXT.reset) end
+    F.syncBlock(view)
+    return block
+end
+
+-- The block's height: two captions over their controls, then the check row and the
+-- Reset row, each separated as the field rows are.
+function F.blockHeight(view)
+    if view.blockNeed == nil then
+        local md, sm, xs = F.space("md", 8), F.space("sm", 4), F.space("xs", 2)
+        local probe = F.probe(view, "small")
+        F.call(probe, "SetResolver", TEXT.levelRange)
+        local caption = math.ceil(F.textHeight(probe, 12))
+        local ctrl = F.control()
+        view.blockCaption = caption
+        view.blockNeed = md + 2 * (caption + xs + ctrl + sm) + ctrl + sm + ctrl + md
+    end
+    return view.blockNeed
+end
+
+-- The Browse pane's BrowseResetButton_OnUpdate: Reset is pressable while the search, the
+-- category, the chip, a held link or a filter is set.
+function F.paintReset(view)
+    local block = view.block
+    local reset = block and block.reset
+    if not reset then return end
+    local owed = view.query ~= "" or view.node ~= nil or view.listed == true
+        or view.linkId ~= false or F.filtersOn(view)
+    if reset._mkOwed ~= owed then
+        reset._mkOwed = owed
+        F.call(reset, "SetUIEnabled", owed)
+    end
+end
+
+function F.layoutBlock(view, width)
+    local block = view.block
+    if not block then return end
+    local md, sm, xs = F.space("md", 8), F.space("sm", 4), F.space("xs", 2)
+    local ctrl, caption = F.control(), view.blockCaption or 14
+    local inner = math.max(1, width - 2 * md)
+    local y = md
+    F.line(block.levelLabel, block, md, -(y + caption / 2), inner)
+    y = y + caption + xs
+    F.place(block.range, block, md, -y, nil, ctrl)
+    y = y + ctrl + sm
+    F.line(block.rarityLabel, block, md, -(y + caption / 2), inner)
+    y = y + caption + xs
+    F.place(block.rarity, block, md, -y, math.min(inner, F.RARITY_WIDTH), ctrl)
+    y = y + ctrl + sm
+    F.place(block.usable, block, md, -y, inner, ctrl)
+    y = y + ctrl + sm
+    local resetW = tonumber(F.call(block.reset, "FitWidth")) or 64
+    F.place(block.reset, block, md, -y, math.min(inner, resetW), ctrl)
+    F.paintReset(view)
+end
+
+-- The controls show the state: a change from the other mount or a Clear lands here.
+function F.syncBlock(view)
+    local block = view.block
+    if not block then return end
+    local f = view.f
+    if block.range then
+        local lo, hi = block.range:Range()
+        if lo ~= f.minLevel or hi ~= f.maxLevel then block.range:SetRange(f.minLevel, f.maxLevel) end
+    end
+    local drop = block.rarity
+    if drop ~= nil then
+        if view.rarityItems == nil then
+            if view.rarityShown ~= f.rarity then
+                view.rarityShown = f.rarity
+                pcall(drop.SetItems, drop, {}, nil)
+            end
+        else
+            F.fillRarity(view)
+        end
+    end
+    if block.usable ~= nil and block.usable:GetChecked() ~= f.usable then
+        block.usable:SetChecked(f.usable)
+    end
+    F.paintReset(view)
+end
+
+-- The Rarity list's items, All then each quality the client names in plain words, as the
+-- client's own radio draws them; made again where the offered qualities moved.
+function F.fillRarity(view)
+    local drop = view.block and view.block.rarity
+    if not drop then return end
+    local f = view.f
+    local qualities = F.offeredQualities(view.fset)
+    local offered = table.concat(qualities, ",")
+    if view.rarityItems == nil or view.rarityFor ~= offered then
+        local items = { { id = -1, text = TEXT.filterAll } }
+        for _, q in ipairs(qualities) do items[#items + 1] = { id = q, untrusted = TEXT.quality(q) } end
+        view.rarityItems, view.rarityFor = items, offered
+        pcall(drop.SetItems, drop, items, f.rarity)
+    elseif drop:Selected() ~= f.rarity then
+        drop:Select(f.rarity, true)
+    end
+end
+
+-- The Rarity pick's words: All, or the quality picked.
+function F.rarityWord(view)
+    local q = view.f.rarity
+    if q == -1 then return TEXT.filterAll() end
+    return TEXT.quality(q) or TEXT.filterAll()
 end
 
 -- ── The row menu ────────────────────────────────────────────────────────────
@@ -3039,14 +3707,17 @@ end
 
 -- Nothing shown, worded by the filter in force: with the Listed now chip on it is the
 -- chip that leaves nothing, and the narrowest way back lifts it alone ("Show unlisted",
--- the search and the category kept); else the search, and Show all clears every filter.
-function F.noMatchModel(view, listed)
+-- the search and the category kept); the client's filters (`filters`) where they leave out
+-- what the rest keeps, named where one alone does, and Clear filters lifts them alone; else
+-- the search, and Show all clears every filter.
+function F.noMatchModel(view, listed, filters)
     local model = {
         titleResolver = TEXT.noMatchTitle,
         becauseResolver = function()
             local pending = F.namesMatching(view)
             if pending > 0 then return TEXT.noMatchLoading(pending) end
             if listed then return TEXT.noMatchListed(view.categoryWord) end
+            if filters then return TEXT.noMatchFilters(view.categoryWord, F.blameWord(view)) end
             -- With no search, the picked category is what holds nothing.
             if view.node ~= nil and view.query == "" and view.linkId == false then
                 return TEXT.categoryEmpty(view.categoryWord)
@@ -3061,10 +3732,23 @@ function F.noMatchModel(view, listed)
     if listed then
         model.action = { captionResolver = TEXT.showUnlisted,
             onClick = function() F.showUnlisted(view) end }
+    elseif filters then
+        model.action = { captionResolver = TEXT.filterClear,
+            onClick = function() F.clearFilters(view) end }
     else
         model.action = { captionResolver = TEXT.showAll, onClick = function() F.showAll(view) end }
     end
     return model
+end
+
+-- The no-match a filtered view stands: the chip's, the client's filters' where the model
+-- says they leave out every row the search, the category and the chip keep, else the
+-- search's.
+function F.noMatchFor(view, blame)
+    if view.listed then return view.noMatchListed end
+    if blame == nil then blame = F.blame(view) end
+    if blame ~= nil and blame ~= "search" and blame ~= "reading" then return view.noMatchFilters end
+    return view.noMatch
 end
 
 -- The names still loading where they decide what is shown: under a text search or the
@@ -3137,16 +3821,33 @@ function F.paintState(view)
     elseif state == "open" then
         local rows = market.counts(view.p)
         if rows > 0 and F.filtering(view) then
-            variant, model = "empty", view.listed and view.noMatchListed or view.noMatch
+            local blame = F.blame(view)
+            -- Rows still read may list: the model's working state stands.
+            if blame == "reading" then return end
+            variant, model = "empty", F.noMatchFor(view, blame)
         end
     end
     local ok, heldVariant, heldModel = pcall(view.list.HostState, view.list)
-    if ok and heldVariant == variant and heldModel == model then return end
+    -- A no-match held again is said again: its words follow the search and the category
+    -- picked since.
+    if ok and heldVariant == variant and heldModel == model and not F.saysFilters(view, model) then
+        return
+    end
+    -- Over an open model only the model stands the working state (its reading of the
+    -- filters' facts), and only the model takes it down.
+    if ok and heldVariant == "working" and state == "open" then return end
     F.call(view.list, "SetState", variant, model)
 end
 
 function F.filtering(view)
     return view.query ~= "" or view.linkId ~= false or view.nodeKey ~= false or view.listed
+        or F.filtersOn(view)
+end
+
+-- Whether `model` is one of the mount's no-match states, whose words read the view.
+function F.saysFilters(view, model)
+    return model ~= nil and (model == view.noMatch or model == view.noMatchFilters
+        or model == view.noMatchListed)
 end
 
 -- ── The toolbar's stamp ─────────────────────────────────────────────────────
@@ -3293,6 +3994,9 @@ function F.stampBody(view, tip)
         if from ~= "" then F.tipSource(tip, TEXT.sourcePeer(from), peer.rows, F.sourceAge(peer)) end
     end
     if (unpriced or 0) > 0 then F.tipLine(tip, TEXT.unpriced(unpriced), "text.low") end
+    -- The rows the filters leave out until their facts are read.
+    local pending = F.pending(view)
+    if pending > 0 then F.tipLine(tip, TEXT.filterPending(pending), "text.low") end
 end
 
 -- A source's age with no source word (the line above it names the source): its newest
@@ -3360,6 +4064,7 @@ function F.paint(view)
     F.applyColumns(view, (F.size(view)))
     F.paintState(view)
     F.paintMeta(view)
+    F.paintReset(view)
     F.paintBand(view)
     pcall(F.layout, view)
     F.armRetraction(view)
@@ -3437,6 +4142,18 @@ F.onModel = function(reason, provider, id)
             end
         elseif reason == "names" then
             F.onNames(view)
+        elseif reason == "facts" then
+            -- The model handed the list back from its reading: the state, the stamp and the
+            -- layout alone, since a change of the frames' own may still be painting.
+            if provider == view.p then
+                if F.visible(view) then
+                    F.paintState(view)
+                    F.paintMeta(view)
+                    pcall(F.layout, view)
+                else
+                    view.dirty = true
+                end
+            end
         elseif reason == "progress" then
             -- A first build out of the closed state brings the open chrome back with
             -- its working state; under the bar, its count follows it.
@@ -3444,7 +4161,11 @@ F.onModel = function(reason, provider, id)
                 if F.visible(view) then F.paint(view) else view.dirty = true end
             elseif F.visible(view) and F.call(view.list, "StateVariant") == "working" then
                 local state = view.list.stateView
-                if type(state) == "table" then F.call(state.because, "Refresh") end
+                if type(state) == "table" then
+                    F.call(state.because, "Refresh")
+                    -- Over an open model the title counts the filters' rows still read.
+                    if market.state() == "open" then F.call(state.title, "Refresh") end
+                end
             end
         else
             if reason == "refresh" then
@@ -3490,17 +4211,28 @@ function F.onNames(view)
     end
     F.recount(view)
     if not F.visible(view) or view.metaFn == nil then return end
-    if view.query == "" and F.call(view.list, "SortKey") ~= "item" then return end
+    -- Under the client's filters a re-mask after a fact was read moves the stamp's count.
+    if view.query == "" and F.call(view.list, "SortKey") ~= "item" and not F.filtersOn(view) then
+        return
+    end
     local pending = market.namesPending()
     if type(pending) == "number" and pending <= 0 then
-        F.paintMeta(view)
-        pcall(F.layout, view)
+        F.paintNames(view)
         return
     end
     if view.metaArmed then return end
     view.metaArmed = true
     local beat = math.max(0, tonumber(BBB.MARKET_NAME_RESORT_SECONDS) or 1)
     if not BBB.ClientAfter(beat, view.metaFn) then view.metaFn() end
+end
+
+-- What names landing move: the stamp, and under the client's filters the table's own
+-- state, since a re-mask after a name can move what leaves the view empty from the search
+-- to a filter.
+function F.paintNames(view)
+    F.paintMeta(view)
+    if F.filtersOn(view) then F.paintState(view) end
+    pcall(F.layout, view)
 end
 
 -- A name landing can class an item the build counted unclassed, moving its category's
@@ -3626,10 +4358,7 @@ local entry = {
         if view == nil then return false end
         view.metaFn = function()
             view.metaArmed = false
-            if F.visible(view) then
-                F.paintMeta(view)
-                pcall(F.layout, view)
-            end
+            if F.visible(view) then F.paintNames(view) end
         end
         F.fillCategories(view)
         -- A mount built after the other was used opens on the session's view.
@@ -3732,7 +4461,8 @@ function F.settleEnter(view)
     end
 end
 
--- The category and the chip let go, the search kept.
+-- The category, the chip and the client's filters let go, the search kept: a level range
+-- or a rarity left from browsing would hide the item the words name.
 function F.dropFilters(view)
     if view.node ~= nil or view.listed then
         F.applyNode(view, nil)
@@ -3740,6 +4470,11 @@ function F.dropFilters(view)
         if view.p ~= nil then market.setChip(view.p, "listed", false) end
         F.call(view.chips, "Select", "all", true)
         F.fillCategories(view)
+    end
+    if F.filtersOn(view) then
+        F.defaultFilters(view.f)
+        F.pushFilters(view)
+        F.closeFilterMenu(view)
     end
     F.noteFilters(view)
 end
@@ -3783,5 +4518,8 @@ function UI.MarketState(mount)
         selectedId = view.selectedId, mount = view.dock and "dock" or "window",
         set = view.set, band = view.bandState,
         buildMs = buildMs, rowsHeld = held, ordersHeld = orders, namesHeld = names,
+        filters = F.copyFilters(view.f, {}), filtersOn = F.filtersOn(view),
+        filterHouse = view.fset and view.fset.house or nil, filterPlace = view.filterPlace,
+        factsPending = F.pending(view),
     }
 end

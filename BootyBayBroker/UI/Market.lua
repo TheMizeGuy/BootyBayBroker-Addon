@@ -16,12 +16,14 @@ local UI = BBB.UI
 local label = BBB.LocaleLabel
 
 local floor = math.floor
-local find, lower, gsub, match = string.find, string.lower, string.gsub, string.match
+local find, lower, gsub, match, slice, byte = string.find, string.lower, string.gsub,
+    string.match, string.sub, string.byte
 
 local M = {}   -- the model, its build and its mounts
 local W = {}   -- the name warmer
 local S = {}   -- the sort permutations
 local P = {}   -- the provider's methods, copied onto each provider
+local R = {}   -- the filters' fact reader
 
 -- Every bound is read through StoredBound when it is used, so AppData.lua and a test can
 -- move it.
@@ -57,6 +59,12 @@ local PROBE_ITEM = 25
 local QUALITY_UNREAD = 255
 -- An item key's units per class: a key below it names no class.
 local CLASS_STEP = 16384
+-- Every quality's bit (0 to 8) set: the modern house's quality filters all ticked.
+local QUALITY_ALL = 511
+-- M.facts' field values: a required level and an expansion the record did not say, and
+-- the two-bit states of usable, uncollected and upgrade.
+local LEVEL_UNREAD, EXPAC_UNREAD = 255, 15
+local UNKNOWN, NO, YES, UNREADABLE = 0, 1, 2, 3
 
 -- ── The search fold ─────────────────────────────────────────────────────────
 --
@@ -178,6 +186,9 @@ M.spent, M.sliceAt, M.buildMs = false, false, false
 -- low byte 0 where unread and the quality byte 0 where unread (QUALITY_UNREAD once read
 -- twice for nothing). Every part keeps its range, so the whole stays under 2^30.
 M.names, M.folded, M.keys, M.meta, M.classless = {}, {}, {}, {}, {}
+-- Each item's filter facts as one number (M.pack), read only while a filter asks for
+-- them: absent until the item's record is read.
+M.facts = {}
 -- Bumped when an item is classed after its row was counted: every node's count and
 -- accept set is made again from the recounted keys.
 M.keyGen = 0
@@ -378,7 +389,7 @@ end
 function M.workRemains()
     if M.dirty or M.building or M.sawClosed or W.landed then return true end
     if M.state == "open" and M.liveSortOwed() then return true end
-    return W.hasWork() or W.followDue()
+    return W.hasWork() or R.hasWork() or W.followDue()
 end
 
 function M.runTurn()
@@ -405,6 +416,7 @@ function M.runTurn()
     if M.building then M.timedStep() end
     if not M.building and M.state == "open" then S.continueLive() end
     W.bulkPass()
+    R.pass()
     if W.landed then M.namesMoved() end
     W.followUp()
 end
@@ -979,6 +991,7 @@ function M.swap()
         local p = mounts[k]
         M.rebuildView(p)
         M.clearWorking(p)
+        M.noteReading(p)
     end
     for k = 1, #mounts do M.restore(mounts[k]) end
     -- With every name known there is no walk to start over.
@@ -1036,11 +1049,13 @@ function M.release()
     M.live, M.next = M.newSet(), M.newSet()
     M.scratch = {}
     M.names, M.folded, M.keys, M.meta, M.classless = {}, {}, {}, {}, {}
+    M.facts = {}
     M.seen = {}
     M.clearIntern()
     S.tmp = {}
     S.vals, S.ids = S.NONE, S.NONE
     W.release()
+    R.release()
     M.state, M.dirty = "idle", true
     M.building, M.phase, M.first = false, 0, false
     M.gen = M.gen + 1
@@ -1049,6 +1064,8 @@ function M.release()
     for k = 1, #mounts do
         local p = mounts[k]
         p.view, p.viewN, p.viewHigh, p.viewGen = {}, 0, 0, -1
+        p.unread, p.unreadN, p.unreadAt, p.preN, p.readDone = {}, 0, 1, 0, 0
+        M.noteReading(p)
     end
     M.notify("released")
 end
@@ -1670,7 +1687,7 @@ end
 -- ── Views ───────────────────────────────────────────────────────────────────
 
 function M.filtering(p)
-    return p.linkId or p.chipListed or p.node or p.text ~= ""
+    return p.linkId or p.chipListed or p.node or p.text ~= "" or p.fOn
 end
 
 -- Row `i`'s item key (M.keyOf), or false: the set's column first, else the item's meta
@@ -1801,13 +1818,15 @@ function M.permFor(p, previous)
     return set.perm[field], set.cut[field]
 end
 
--- Whether `p`'s view may be narrowed from itself: a search (no digits or link) that
--- contains the one the view was built with, under the same node and chip, model, names,
--- order and direction. Arriving names only add matches, and a name that matched the old
--- search (or an item classed late under a node) marked the view stale.
+-- Whether `p`'s view may be narrowed from itself: a search (no digits, link or quotes)
+-- that contains the one the view was built with, under the same node, chip and filters
+-- (none of them asking for a fact), model, names, order and direction. Arriving names
+-- only add matches, and a name that matched the old search (or an item classed late
+-- under a node) marked the view stale.
 function M.narrows(p)
     local text = p.text
     return text ~= "" and p.builtText ~= "" and not (p.digitsId or p.linkId or p.namesStale)
+        and not (p.exact or p.builtExact or p.fOn) and p.builtF == p.fGen
         and p.node == p.builtNode and p.chipListed == p.builtChip
         and p.viewGen == M.gen and p.builtPerm == M.permGen
         and p.builtOrder == p.orderField and p.builtDir == p.sortDir
@@ -1817,16 +1836,22 @@ end
 -- The view: the order's rows (the permutation ascending, or its present block backwards
 -- then its absent block, or the set's own order) read through the filter: a linked item
 -- alone, else the chip (an arbitrated buyout draws), the node's accept set (a row with no
--- key matches no node), and the text in the folded name or the id. A row with no name
--- yet matches no text. The walk reads the set's dense columns with no call per row.
+-- key matches no node), the text in the folded name (the whole name under quotes) or the
+-- id, then the player's filters (the quality and the level range inline, M.admit where a
+-- filter reads a tooltip fact or the expansion). A row with no name yet matches no text. A
+-- row whose fact is not read yet is left out and, while it can still be read, kept in
+-- `p.unread` in the view's own order, which the reader walks from the top. The walk reads
+-- the set's dense columns and calls nothing per row but that predicate.
 function M.rebuildView(p)
+    if R.resetOwed then R.applyReset() end
     local view, n = p.view, 0
     local set = M.live
     local previous = p.orderField
     p.orderField = p.sortField
-    local text = p.text
-    local linkId, chip, node = p.linkId, p.chipListed, p.node
-    local searchOnly = text ~= "" and not (linkId or chip or node)
+    local text, exact = p.text, p.exact
+    local linkId, chip, node, fOn = p.linkId, p.chipListed, p.node, p.fOn
+    local searchOnly = text ~= "" and not (linkId or chip or node or fOn)
+    local pre, un = 0, 0
     if M.state == "open" and set.n > 0 and not p.detached then
         local perm, cut = M.permFor(p, previous)
         local ids, dense, byId = set.ids, set.folded, M.folded
@@ -1852,6 +1877,11 @@ function M.rebuildView(p)
                 S.classAt
             local accept = node and M.compile(node) or false
             p.accept = accept
+            local pf, unread, admit, facts, metas, failed = p.f, p.unread, M.admit, M.facts,
+                M.meta, W.failed
+            local current = (fOn and pf.expansion) and M.expansionNow() or nil
+            local fast, levels, lo, hi, qPass = p.fFast, p.fLevels, p.fLo, p.fHi, p.qPass
+            local unreadLevel = LEVEL_UNREAD * 1048576
             for k = 1, total do
                 local i
                 if perm == nil then
@@ -1868,7 +1898,11 @@ function M.rebuildView(p)
                         f = byId[ids[i]]
                         if f then dense[i] = f end
                     end
-                    kept = (f and find(f, text, 1, true)) or (digitsId and ids[i] == digitsId)
+                    if exact then
+                        kept = f == text
+                    else
+                        kept = (f and find(f, text, 1, true)) or (digitsId and ids[i] == digitsId)
+                    end
                 elseif mode == 3 then
                     if linkId then
                         kept = ids[i] == linkId
@@ -1884,7 +1918,44 @@ function M.rebuildView(p)
                                 f = byId[ids[i]]
                                 if f then dense[i] = f end
                             end
-                            kept = f and find(f, text, 1, true) and true or false
+                            if exact then
+                                kept = f == text
+                            else
+                                kept = f and find(f, text, 1, true) and true or false
+                            end
+                        end
+                        if kept and fOn then
+                            pre = pre + 1
+                            local id = ids[i]
+                            local verdict
+                            if fast then
+                                local meta = metas[id]
+                                if meta ~= nil and not qPass[meta % 256] then
+                                    verdict = 0
+                                elseif not levels then
+                                    verdict = 1
+                                else
+                                    local known = facts[id]
+                                    if known == nil then
+                                        verdict = 2
+                                    elseif known >= unreadLevel then
+                                        verdict = 3
+                                    elseif known >= lo and known < hi then
+                                        verdict = 1
+                                    else
+                                        verdict = 0
+                                    end
+                                end
+                            else
+                                verdict = admit(pf, metas[id], facts[id], current)
+                            end
+                            if verdict ~= 1 then
+                                kept = false
+                                if verdict == 2 and not failed[id] then
+                                    un = un + 1
+                                    unread[un] = i
+                                end
+                            end
                         end
                     end
                 end
@@ -1896,8 +1967,13 @@ function M.rebuildView(p)
         end
     end
     for k = n + 1, p.viewHigh do view[k] = nil end
+    local unread = p.unread
+    for k = un + 1, p.unreadN do unread[k] = nil end
     p.viewN, p.viewHigh, p.viewGen = n, n, M.gen
+    p.unreadN, p.unreadAt, p.readDone = un, 1, 0
+    p.preN = fOn and pre or n
     p.builtText = (text ~= "" and not linkId) and text or ""
+    p.builtExact, p.builtF = exact, p.fGen
     p.builtNode, p.builtChip = node, chip
     p.builtPerm, p.builtOrder, p.builtDir = M.permGen, p.orderField, p.sortDir
     p.namesStale = false
@@ -1907,6 +1983,8 @@ function M.rebuildView(p)
         W.resetBulk()
         if W.hasWork() then M.arm() end
     end
+    if un > 0 and M.visible(p.list) then M.arm() end
+    M.noteReading(p)
 end
 
 -- ── The provider (UI.List's contract) ───────────────────────────────────────
@@ -2037,18 +2115,350 @@ function P.sort(self, key, dir)
     return true
 end
 
--- The spaces around the words are no part of the search.
+-- The spaces around the words are no part of the search. Words in quotes ask for the
+-- whole name, as both houses read them.
 function P.setFilter(self, text)
     text = type(text) == "string" and match(text, "^%s*(.-)%s*$") or ""
     if text == self.rawText and self.viewGen == M.gen and not self.namesStale then return true end
     self.rawText = text
+    -- A curly quote's lead byte opens it and its last byte closes it: only then is the
+    -- house asked.
+    local curly = byte(text, 1) == 226 or byte(text, -1) == 157
+    local whole = M.dequote(text, curly and M.curlyQuotes())
+    self.exact = whole ~= nil and whole ~= ""
+    if whole ~= nil then text = whole end
     self.text = text ~= "" and M.fold(text) or ""
-    local digits = match(text, "^(%d+)$") or match(text, "|Hitem:(%d+)")
+    local digits = not self.exact and (match(text, "^(%d+)$") or match(text, "|Hitem:(%d+)"))
     self.digitsId = digits and tonumber(digits) or false
     local linked = match(text, "|Hitem:(%d+)")
     if linked then M.seedName(tonumber(linked)) end
     M.rebuildView(self)
     return true
+end
+
+-- ── The player's filters ────────────────────────────────────────────────────
+--
+-- The running client's own auction-house filters (UI/MarketFilters.lua names them), held
+-- per mount in `p.f` and applied over the held rows in the view's one mask pass. Each is a
+-- fact read off the client for this character, never an auction query.
+
+-- An item's facts as one number under 2^28, exact in a double on both interpreters: the
+-- required level (8 bits, LEVEL_UNREAD where the record did not say), the item level
+-- (10), the expansion (4, EXPAC_UNREAD), then usable, uncollected and upgrade, two bits
+-- each (UNKNOWN, NO, YES, UNREADABLE).
+function M.pack(level, ilvl, expac, usable, uncollected, upgrade)
+    return ((((level * 1024 + ilvl) * 16 + expac) * 4 + usable) * 4 + uncollected) * 4 + upgrade
+end
+
+function M.unpackFacts(facts)
+    return floor(facts / 1048576), floor(facts / 1024) % 1024, floor(facts / 64) % 16,
+        floor(facts / 16) % 4, floor(facts / 4) % 4, facts % 4
+end
+
+-- Each quality's bit in the modern set.
+M.QBIT = { [0] = 1, 2, 4, 8, 16, 32, 64, 128, 256 }
+
+-- The mask's verdict for one row: 1 listed, 0 a fact read off the client fails it, 2 a
+-- fact it needs is not read yet (left out while it is read), 3 the client could not say
+-- one (left out, not waited for). A failing fact outranks one unread. A quality not read
+-- yet passes both rarity filters: it is read at the row's next bind.
+function M.admit(f, meta, facts, current)
+    local low = (meta or 0) % 256
+    if low > 0 and low <= 9 then
+        local quality = low - 1
+        if quality < f.rarity then return 0 end
+        local set = f.qualities
+        if set ~= QUALITY_ALL and floor(set / M.QBIT[quality]) % 2 == 0 then return 0 end
+    end
+    local min, max = f.minLevel, f.maxLevel
+    local levels = min > 0 or max > 0
+    if not (levels or f.expansion or f.usable or f.uncollected or f.upgrades) then return 1 end
+    if facts == nil then return 2 end
+    local verdict = 1
+    if levels then
+        local level = floor(facts / 1048576)
+        if level == LEVEL_UNREAD then
+            verdict = 3
+        elseif level < min or (max > 0 and level > max) then
+            return 0
+        end
+    end
+    if f.expansion then
+        local expac = floor(facts / 64) % 16
+        if expac == EXPAC_UNREAD or current == nil then
+            verdict = 3
+        elseif expac ~= current then
+            return 0
+        end
+    end
+    for pick = 1, 3 do
+        local state = nil
+        if pick == 1 and f.usable then
+            state = floor(facts / 16) % 4
+        elseif pick == 2 and f.uncollected then
+            state = floor(facts / 4) % 4
+        elseif pick == 3 and f.upgrades then
+            state = facts % 4
+        end
+        if state == NO then
+            return 0
+        elseif state == UNREADABLE then
+            verdict = 3
+        elseif state == UNKNOWN and verdict == 1 then
+            verdict = 2
+        end
+    end
+    return verdict
+end
+
+-- The expansion the house's own filter means, or nil where the client does not say: the
+-- realm's (GetServerExpansionLevel), else the client's current one, else the expansion
+-- the account plays (GetExpansionLevel). MF-10 reads which the house compares with.
+function M.expansionNow()
+    local level = M.wholeLevel(_G.GetServerExpansionLevel)
+    if level == nil then level = M.wholeLevel(_G.LE_EXPANSION_LEVEL_CURRENT) end
+    if level == nil then level = M.wholeLevel(_G.GetExpansionLevel) end
+    return level
+end
+
+-- A whole expansion level from a client function or constant, or nil.
+function M.wholeLevel(source)
+    local level = source
+    if type(source) == "function" then
+        local ok, answer = pcall(source)
+        if not ok then return nil end
+        level = answer
+    end
+    if type(level) == "number" and level >= 0 and level == floor(level) then return level end
+    return nil
+end
+
+-- The words inside a quoted search, or nil, as DequoteString reads them: an opening
+-- straight quote, left curly quote or left guillemet, and a closing straight quote, right
+-- curly quote or right guillemet. The modern house's own parse turns guillemets into
+-- straight quotes and reads no curly ones, so `curly` is the legacy house.
+function M.dequote(text, curly)
+    local a, b, c = byte(text, 1, 3)
+    local open = 0
+    if a == 34 then
+        open = 1
+    elseif curly and a == 226 and b == 128 and c == 156 then
+        open = 3
+    elseif a == 194 and b == 171 then
+        open = 2
+    end
+    if open == 0 then return nil end
+    -- The bytes read by position, so an unquoted search allocates nothing.
+    local n = #text
+    local room = n - open
+    local z, y, x = byte(text, n), byte(text, n - 1), byte(text, n - 2)
+    local close = 0
+    if room >= 1 and z == 34 then
+        close = 1
+    elseif curly and room >= 3 and x == 226 and y == 128 and z == 157 then
+        close = 3
+    elseif room >= 2 and y == 194 and z == 187 then
+        close = 2
+    end
+    if close == 0 then return nil end
+    return slice(text, open + 1, n - close)
+end
+
+-- Whether this client's house reads curly quotes: the legacy one, and any the ladder
+-- cannot name.
+function M.curlyQuotes()
+    local read = BBB.AuctionGeneration
+    if type(read) ~= "function" then return true end
+    local ok, generation = pcall(read, BBB)
+    return not (ok and generation == "modern")
+end
+
+-- A level box's number: a whole level from 0 (unset) to the box's three digits.
+function M.levelOf(value)
+    value = tonumber(value)
+    if value == nil or value ~= value or value <= 0 then return 0 end
+    if value > 999 then return 999 end
+    return floor(value)
+end
+
+-- Qualities the client offers no filter for stay ticked, so a set filters only by the
+-- ones the player can untick (UI.MarketFilterSet's own list, where it answers).
+function M.offeredOnly(set)
+    if set == QUALITY_ALL then return set end
+    local resolve = UI.MarketFilterSet
+    if type(resolve) ~= "function" then return set end
+    local ok, answer = pcall(resolve)
+    local rarity = ok and type(answer) == "table" and answer.rarity or nil
+    local listed = type(rarity) == "table" and rarity.kind == "set" and rarity.qualities or nil
+    if type(listed) ~= "table" then return set end
+    local offered, qbit = 0, M.QBIT
+    for k = 1, #listed do
+        local q = tonumber(listed[k])
+        if q and q >= 0 and q <= 8 and q == floor(q) and floor(offered / qbit[q]) % 2 == 0 then
+            offered = offered + qbit[q]
+        end
+    end
+    for q = 0, 8 do
+        if floor(offered / qbit[q]) % 2 == 0 and floor(set / qbit[q]) % 2 == 0 then
+            set = set + qbit[q]
+        end
+    end
+    return set
+end
+
+-- The house the client's filter set is for ("legacy" or "modern"), or nil.
+function M.filterHouse()
+    local resolve = UI.MarketFilterSet
+    if type(resolve) ~= "function" then return nil end
+    local ok, answer = pcall(resolve)
+    if ok and type(answer) == "table" then return answer.house end
+    return nil
+end
+
+-- The player's filters for this mount, copied and held to the client's own rules (on the
+-- modern house a floor over a set ceiling comes down to it, as
+-- LevelRangeFrameMixin:FixLevelRange does; the legacy house's boxes go as typed, and an
+-- inverted range admits nothing), then the view re-masked from its top. The same filters
+-- again redo nothing.
+function P.setFilters(self, f)
+    if type(self) ~= "table" or type(self.f) ~= "table" then return false end
+    if type(f) ~= "table" then f = {} end
+    local min, max = M.levelOf(f.minLevel), M.levelOf(f.maxLevel)
+    if max > 0 and min > max and M.filterHouse() == "modern" then min = max end
+    local rarity = tonumber(f.rarity)
+    if rarity == nil or rarity ~= floor(rarity) or rarity < 0 or rarity > 8 then rarity = -1 end
+    local set = tonumber(f.qualities)
+    if set == nil or set ~= floor(set) or set < 0 or set > QUALITY_ALL then set = QUALITY_ALL end
+    set = M.offeredOnly(set)
+    local usable, uncollected = f.usable == true, f.uncollected == true
+    local upgrades, expansion = f.upgrades == true, f.expansion == true
+    local held = self.f
+    if held.minLevel == min and held.maxLevel == max and held.rarity == rarity
+        and held.qualities == set and held.usable == usable
+        and held.uncollected == uncollected and held.upgrades == upgrades
+        and held.expansion == expansion and self.viewGen == M.gen and not self.namesStale then
+        return true
+    end
+    held.minLevel, held.maxLevel, held.rarity, held.qualities = min, max, rarity, set
+    held.usable, held.uncollected = usable, uncollected
+    held.upgrades, held.expansion = upgrades, expansion
+    self.fGen = self.fGen + 1
+    M.noteFilters(self)
+    return M.remask(self)
+end
+
+-- What the mask pass decides inline, once per change: a quality pass per meta low byte
+-- (an unread quality passes), and the required level's bounds over the packed facts (its
+-- top bits: a level is within [min, max] where the number is within [lo, hi)). Only a
+-- filter on a tooltip fact or the expansion takes the predicate's call per row.
+function M.noteFilters(p)
+    local f = p.f
+    p.fOn = f.minLevel > 0 or f.maxLevel > 0 or f.rarity >= 0 or f.qualities ~= QUALITY_ALL
+        or f.usable or f.uncollected or f.upgrades or f.expansion
+    p.fFast = not (f.usable or f.uncollected or f.upgrades or f.expansion)
+    p.fLevels = f.minLevel > 0 or f.maxLevel > 0
+    p.fLo = f.minLevel * 1048576
+    p.fHi = (f.maxLevel > 0 and f.maxLevel + 1 or LEVEL_UNREAD) * 1048576
+    local pass, set, qbit = p.qPass, f.qualities, M.QBIT
+    for low = 0, 255 do
+        local q = low - 1
+        pass[low] = low == 0 or low > 9
+            or (q >= f.rarity and (set == QUALITY_ALL or floor(set / qbit[q]) % 2 == 1))
+    end
+    R.watch()
+end
+
+-- The filters standing apart from the client's defaults, in the order its own pane or
+-- menu lists them (the legacy rarity before usable, the modern quality set last), into
+-- the mount's own list, answered with their count.
+function M.filtersActive(p)
+    if type(p) ~= "table" or type(p.f) ~= "table" then return nil, 0 end
+    local out, f, n = p.fIds, p.f, 0
+    if f.minLevel > 0 or f.maxLevel > 0 then
+        n = n + 1
+        out[n] = "level"
+    end
+    if f.rarity >= 0 then
+        n = n + 1
+        out[n] = "rarity"
+    end
+    if f.uncollected then
+        n = n + 1
+        out[n] = "uncollected"
+    end
+    if f.usable then
+        n = n + 1
+        out[n] = "usable"
+    end
+    if f.expansion then
+        n = n + 1
+        out[n] = "expansion"
+    end
+    if f.upgrades then
+        n = n + 1
+        out[n] = "upgrades"
+    end
+    if f.qualities ~= QUALITY_ALL and f.rarity < 0 then
+        n = n + 1
+        out[n] = "rarity"
+    end
+    for k = n + 1, #out do out[k] = nil end
+    return out, n
+end
+
+-- The rows a mount's filters still wait on (a fact not read yet, the item named or its
+-- name still loading), the rows decided, and the rows the search, category and chip keep:
+-- what the stamp's hover and the working state say.
+function M.filterReading(p)
+    if type(p) ~= "table" or not p.fOn or M.state ~= "open" or p.detached then
+        return 0, 0, 0
+    end
+    local pending = p.unreadN - p.readDone
+    if pending < 0 then pending = 0 end
+    local total = p.preN
+    return pending, total - pending, total
+end
+
+-- What leaves a mount's view empty under the player's filters, for the words that say
+-- so: nil (rows listed, a held link, or no filter standing), "reading" (rows still read
+-- may list), "search" (the search, category or chip leave nothing before the filters),
+-- the one filter that stands alone, or "filters".
+function M.filterBlame(p)
+    if type(p) ~= "table" or not p.fOn or p.linkId or p.viewN > 0 or M.state ~= "open" then
+        return nil
+    end
+    if M.filterReading(p) > 0 then return "reading" end
+    if p.preN == 0 then return "search" end
+    local ids, n = M.filtersActive(p)
+    if n == 1 then return ids[1] end
+    return "filters"
+end
+
+-- The reading's working state, in the list's own card, which shows a state only while it
+-- holds no row: it stands while every row the filters keep is still read and goes as the
+-- first ones list. Never over the first build's own.
+function M.noteReading(p)
+    local pending, done, total = M.filterReading(p)
+    local model = p.reading
+    local progress = model.progress
+    progress.pending, progress.done, progress.total = pending, done, total
+    local want = pending > 0 and p.viewN == 0 and not p.workingShown
+    if want == p.readingShown then
+        local view = want and p.list.stateView
+        if type(view) == "table" and type(view.SetProgress) == "function" then
+            pcall(view.SetProgress, view, done, total)
+        end
+        return
+    end
+    p.readingShown = want
+    if want then
+        pcall(p.list.SetState, p.list, "working", model)
+    else
+        -- Handed back with the frames' own state painted in the same step: a filter that
+        -- left nothing says so, never the list's empty words.
+        pcall(p.list.SetState, p.list, nil)
+        M.notify("facts", p)
+    end
 end
 
 function P.hoverHead(self, id)
@@ -2177,6 +2587,12 @@ function M.attach(list, columns, opts)
     if type(working) ~= "table" then
         working = { titleResolver = UI.ListLoadingTitle, progress = {} }
     end
+    -- The working state while the filters' facts are read: the frames' own words.
+    local reading = opts.reading
+    if type(reading) ~= "table" then
+        reading = { titleResolver = UI.ListLoadingTitle }
+    end
+    if type(reading.progress) ~= "table" then reading.progress = {} end
     local p = {
         columns = columns, cache = UI.RowCache(columns), list = list,
         mode = opts.mode == "compact" and "compact" or (opts.mode == "band" and "band" or "wide"),
@@ -2187,7 +2603,13 @@ function M.attach(list, columns, opts)
         working = working, workingShown = false, namesStale = false, detached = false,
         anchorId = false, held = false, subRoom = false, subFit = {},
         builtText = "", builtPerm = -1, builtOrder = false, builtDir = false,
-        builtNode = false, builtChip = false,
+        builtNode = false, builtChip = false, exact = false, builtExact = false,
+        f = { minLevel = 0, maxLevel = 0, usable = false, uncollected = false,
+            upgrades = false, expansion = false, rarity = -1, qualities = QUALITY_ALL },
+        fOn = false, fGen = 0, builtF = 0, fIds = {},
+        fFast = true, fLevels = false, fLo = 0, fHi = 0, qPass = {},
+        unread = {}, unreadN = 0, unreadAt = 1, preN = 0, readDone = 0,
+        reading = reading, readingShown = false,
         defaultSort = { key = "auctions", dir = "desc" },
         hoverHeadKeys = { item = true },
     }
@@ -2222,6 +2644,8 @@ function M.detach(p)
     end
     M.clearWorking(p)
     p.detached = true
+    M.noteReading(p)
+    R.watch()
     if M.hooked[p.list] == p then M.hooked[p.list] = false end
     M.onHidden()
     return true
@@ -2328,7 +2752,8 @@ end
 -- first build moved), "refresh" (a rebuild started behind the standing model and the
 -- rows on screen re-read their quotes), "swap", "closed", "error", "released", "tick"
 -- (the ages moved), "names" (session names landed, or a view they reached was re-masked
--- after them) and "gone" (a selected item left the data: the provider and the id).
+-- after them), "facts" (the filters' reading handed the provider's list back) and "gone"
+-- (a selected item left the data: the provider and the id).
 function M.onChange(fn)
     if type(fn) ~= "function" then return false end
     for k = 1, #M.changeFns do
@@ -2425,15 +2850,19 @@ function M.learn(id, name)
     -- The asks it took matter only while the item is unnamed.
     W.tries[id] = nil
     -- A name can only add matches: a view whose search (and node) it matches is redone at
-    -- the follow-up, and no other.
+    -- the follow-up, and no other; so is a view whose filters wait on unread rows, since
+    -- a named item's facts can now be read.
+    if R.recordsWanted and M.facts[id] == nil then R.readRecord(id) end
     if M.state == "open" then
         local key = M.keyOf(M.meta[id])
         local mounts = M.mounts
         for k = 1, #mounts do
             local p = mounts[k]
             local text = p.text
-            if text ~= "" and not p.linkId and find(folded, text, 1, true)
-                and (not p.node or (key and p.accept and p.accept[key])) then
+            if (text ~= "" and not p.linkId
+                and (p.exact and folded == text or not p.exact and find(folded, text, 1, true))
+                and (not p.node or (key and p.accept and p.accept[key])))
+                or p.unreadN > 0 then
                 p.namesStale = true
                 W.followOwed = true
             end
@@ -2638,10 +3067,12 @@ function W.bulkPass()
     while W.bulkStage ~= 3 do
         local id, at = nil, nil
         if W.bulkStage == 1 then
-            if p == nil or W.bulkCursor > p.viewN then
+            -- The view on screen, then the rows its filters wait on, in its order.
+            if p == nil or W.bulkCursor > p.viewN + p.unreadN then
                 W.bulkStage, W.bulkCursor = 2, 1
             else
-                at = p.view[W.bulkCursor]
+                local cursor = W.bulkCursor
+                if cursor <= p.viewN then at = p.view[cursor] else at = p.unread[cursor - p.viewN] end
                 id = live.ids[at]
             end
         elseif W.bulkCursor > live.n then
@@ -2757,7 +3188,20 @@ end
 -- came.
 function M.namesMoved()
     W.landed = false
-    if M.state == "open" and M.wanted("name") then W.followOwed = true end
+    if M.state == "open" then
+        if M.wanted("name") then W.followOwed = true end
+        -- A row the filters wait on whose name was given up leaves their reading at the
+        -- next re-mask, as a row whose name landed joins it.
+        local mounts = M.mounts
+        for k = 1, #mounts do
+            local p = mounts[k]
+            if p.unreadN > 0 then
+                p.namesStale = true
+                W.followOwed = true
+                if W.drained() then R.followNow = true end
+            end
+        end
+    end
     M.notify("names")
 end
 
@@ -2773,16 +3217,17 @@ end
 
 function W.followDue()
     if not W.followOwed or M.state ~= "open" or M.building then return false end
-    if W.drained() or not W.lastFollow then return true end
+    if R.followNow or (W.drained() and not R.hasWork()) or not W.lastFollow then return true end
     local now = M.frameNow()
     return now ~= nil and now - W.lastFollow >= bound(BBB.MARKET_NAME_RESORT_SECONDS, 1)
 end
 
 -- The name order and every name search on screen redone, at most once per throttle while
--- names arrive and once when the warmer drains: the name order as a sliced job under the
--- turn's clock (a mount sorted by name is redrawn when it stands), a search only where a
--- landed name matched it. A hidden mount keeps its mark and is redone when it shows; a
--- re-sort waits while another order is being made.
+-- names or filter facts arrive, and once when the warmer drains, the reader finishes its
+-- rows or an event moves a fact: the name order as a sliced job under the turn's clock (a
+-- mount sorted by name is redrawn when it stands), a view only where a landed name
+-- matched its search or its filters waited on a fact. A hidden mount keeps its mark and
+-- is redone when it shows; a re-sort waits while another order is being made.
 function W.followUp()
     if not W.followDue() then return end
     local job = S.job
@@ -2796,7 +3241,7 @@ function W.followUp()
         end
     end
     if resort and S.job ~= nil then return end
-    W.followOwed = false
+    W.followOwed, R.followNow = false, false
     W.lastFollow = M.frameNow() or false
     for k = 1, #mounts do
         local p = mounts[k]
@@ -2838,6 +3283,524 @@ function W.release()
     W.countsDirty = true
 end
 
+-- ── The filters' fact reader ────────────────────────────────────────────────
+--
+-- The facts a filter reads that no column holds, per item for the session: the item's
+-- record (required level, item level, expansion) and what its tooltip tells this
+-- character (usable, uncollected), with the upgrade measured from them. Read only while a
+-- filter asks for one, over the rows the visible mount's filters wait on, in its view's
+-- order from the top: at most MARKET_TOOLTIP_READS_PER_TURN tooltips and
+-- MARKET_ITEM_READS_PER_TURN records a turn, inside the turn's clock. Only a named item
+-- is read, its data cached so its tooltip is whole; one read for nothing is read once
+-- more, then given up for the session (MARKET_TOOLTIP_TRIES). The events that can move a
+-- tooltip fact send it back to unknown before the next mask, and the views reading it
+-- are redone at the follow-up.
+
+R.frame, R.listening = false, false
+R.recordsWanted, R.tipsWanted = false, false
+-- A follow-up owed at once: the reader finished its rows, or an event moved a fact.
+R.followNow = false
+R.resetOwed, R.resetUsable, R.resetUncollected, R.resetUpgrade = false, false, false, false
+R.tries = {}
+-- The equipped item level per equipment slot (0 empty, false unreadable), read again
+-- after the equipment moved.
+R.equip, R.equipRead = {}, false
+-- The client's ranged slot (false where it has none), asked once.
+R.ranged = nil
+R.tip = nil
+R.TIP_NAME = "BootyBayBrokerMarketScanTooltip"
+-- No item tooltip is this long; a count claiming more is not walked further.
+R.MAX_LINES = 64
+
+-- The events, and the facts each moves: 1 usable (and the upgrade measured from it),
+-- 2 uncollected, 3 both, 4 the equipped levels an upgrade is measured against. The
+-- profession window's own list update is not one: it fires while the window is open, and
+-- the skill and recipe events already move what it would.
+R.EVENTS = { "PLAYER_LEVEL_UP", "SKILL_LINES_CHANGED", "NEW_RECIPE_LEARNED",
+    "PLAYER_EQUIPMENT_CHANGED", "TRANSMOG_COLLECTION_UPDATED", "NEW_MOUNT_ADDED",
+    "NEW_PET_ADDED", "NEW_TOY_ADDED" }
+R.MOVES = { PLAYER_LEVEL_UP = 1, SKILL_LINES_CHANGED = 1, NEW_RECIPE_LEARNED = 3,
+    PLAYER_EQUIPMENT_CHANGED = 4, TRANSMOG_COLLECTION_UPDATED = 2, NEW_MOUNT_ADDED = 2,
+    NEW_PET_ADDED = 2, NEW_TOY_ADDED = 2 }
+
+-- Enum.InventoryType to the equipment slots an item of it goes in: both rings, both
+-- trinkets, a one-hand weapon either hand. A ranged type goes in the ranged slot where
+-- the client has one, else the main hand.
+R.SLOTS = { [1] = { 1 }, [2] = { 2 }, [3] = { 3 }, [4] = { 4 }, [5] = { 5 }, [6] = { 6 },
+    [7] = { 7 }, [8] = { 8 }, [9] = { 9 }, [10] = { 10 }, [11] = { 11, 12 },
+    [12] = { 13, 14 }, [13] = { 16, 17 }, [14] = { 17 }, [16] = { 15 }, [17] = { 16 },
+    [19] = { 19 }, [20] = { 5 }, [21] = { 16 }, [22] = { 17 }, [23] = { 17 } }
+R.RANGED = { [15] = true, [25] = true, [26] = true, [28] = true }
+R.RANGED_SLOT, R.MAIN_HAND = { 18 }, { 16 }
+
+-- What the mounts' filters ask for. The events are heard from the first filter that asks
+-- for a tooltip fact for the rest of the session: a fact read while nothing listened
+-- could not be trusted.
+function R.watch()
+    local records, tips = false, false
+    local mounts = M.mounts
+    for k = 1, #mounts do
+        local f = mounts[k].f
+        if f.usable or f.uncollected or f.upgrades then tips = true end
+        if f.minLevel > 0 or f.maxLevel > 0 or f.expansion then records = true end
+    end
+    R.recordsWanted, R.tipsWanted = records or tips, tips
+    if tips then R.listen(true) end
+end
+
+function R.listen(on)
+    if on == R.listening then return end
+    if on and not R.frame then
+        local create = _G.CreateFrame
+        if type(create) ~= "function" then return end
+        local ok, frame = pcall(create, "Frame")
+        if not ok or type(frame) ~= "table" then return end
+        if type(frame.SetScript) == "function" then
+            pcall(frame.SetScript, frame, "OnEvent", R.onEvent)
+        end
+        R.frame = frame
+    end
+    local frame = R.frame
+    if not frame then return end
+    local method = on and frame.RegisterEvent or frame.UnregisterEvent
+    if type(method) ~= "function" then return end
+    -- Each under its own pcall: a client that does not know one refuses it alone.
+    local events = R.EVENTS
+    for k = 1, #events do pcall(method, frame, events[k]) end
+    R.listening = on
+end
+
+-- An event that can move a fact: the fact goes back to unknown before the next mask, and
+-- each mount whose filters read it is redone at the follow-up.
+R.onEvent = function(_, event)
+    local moves = R.MOVES[event]
+    if moves == nil then return end
+    if moves == 4 then
+        R.equipRead, R.resetUpgrade = false, true
+    else
+        if moves ~= 2 then R.resetUsable = true end
+        if moves ~= 1 then R.resetUncollected = true end
+    end
+    R.resetOwed = true
+    local any = false
+    local mounts = M.mounts
+    for k = 1, #mounts do
+        local p = mounts[k]
+        local f = p.f
+        if (f.upgrades and moves ~= 2) or (f.usable and (moves == 1 or moves == 3))
+            or (f.uncollected and (moves == 2 or moves == 3)) then
+            p.namesStale = true
+            any = true
+        end
+    end
+    if any then
+        W.followOwed, R.followNow = true, true
+        if M.anyVisible() then M.arm() end
+    end
+end
+
+-- The moved facts back to unknown in one walk, before any mask reads them.
+function R.applyReset()
+    local usable, uncollected = R.resetUsable, R.resetUncollected
+    local upgrade = R.resetUpgrade or usable
+    R.resetOwed, R.resetUsable, R.resetUncollected, R.resetUpgrade = false, false, false, false
+    local facts = M.facts
+    for id, f in pairs(facts) do
+        local low = f % 64
+        local keep = low
+        if usable then keep = keep - (floor(low / 16) % 4) * 16 end
+        if uncollected then keep = keep - (floor(low / 4) % 4) * 4 end
+        if upgrade then keep = keep - low % 4 end
+        if keep ~= low then facts[id] = f - low + keep end
+    end
+end
+
+-- The first mount on screen whose filters still wait on rows, in the mounts' order.
+function R.next()
+    if M.state ~= "open" or not R.recordsWanted then return nil end
+    local mounts = M.mounts
+    for k = 1, #mounts do
+        local p = mounts[k]
+        if p.fOn and p.unreadAt <= p.unreadN and M.visible(p.list) then return p end
+    end
+    return nil
+end
+
+function R.hasWork()
+    return R.next() ~= nil
+end
+
+-- One read of the item `id` that came to nothing: true once it has had its tries.
+function R.spent(id)
+    local tries = (R.tries[id] or 0) + 1
+    R.tries[id] = tries
+    return tries >= bound(BBB.MARKET_TOOLTIP_TRIES, 2)
+end
+
+-- Each mount on screen whose filters wait on rows, from where the last turn stopped:
+-- records first, then a tooltip where its filters need one, under the turn's budgets and
+-- clock, which is read before the first row (the warmer or a rebuild may have spent it).
+-- Only a tooltip scan spends the tooltip budget. A fact read for one mount settles the
+-- same item in every other, so each mount still waiting is redone at the follow-up.
+function R.pass()
+    if not R.hasWork() then return end
+    if R.resetOwed then R.applyReset() end
+    local tips = bound(BBB.MARKET_TOOLTIP_READS_PER_TURN, 40)
+    local records = bound(BBB.MARKET_ITEM_READS_PER_TURN, 400)
+    local ids, names, facts, metas = M.live.ids, M.names, M.facts, M.meta
+    local any, steps, stop = false, 0, false
+    local p = R.next()
+    while p ~= nil and not stop do
+        local f, unread = p.f, p.unread
+        local wantTip = f.usable or f.uncollected or f.upgrades
+        local current = f.expansion and M.expansionNow() or nil
+        local read, decided = false, 0
+        while p.unreadAt <= p.unreadN do
+            if M.t0 and steps % 8 == 0 and M.over() then
+                stop = true
+                break
+            end
+            local id = ids[unread[p.unreadAt]]
+            if id ~= nil and names[id] ~= nil then
+                local known = facts[id]
+                if known == nil then
+                    if records <= 0 then
+                        stop = true
+                        break
+                    end
+                    records = records - 1
+                    read = true
+                    known = R.readRecord(id)
+                end
+                if known ~= nil and wantTip and R.tipOwed(f, known) then
+                    if R.scanOwed(f, known) then
+                        if tips <= 0 then
+                            stop = true
+                            break
+                        end
+                        tips = tips - 1
+                    end
+                    read = true
+                    known = R.readTip(id, known, f)
+                end
+                if known ~= nil and M.admit(f, metas[id], known, current) ~= 2 then
+                    decided = decided + 1
+                end
+            end
+            p.unreadAt = p.unreadAt + 1
+            steps = steps + 1
+        end
+        p.readDone = p.readDone + decided
+        if read or decided > 0 then
+            any = true
+            p.namesStale = true
+            W.followOwed = true
+            -- The last waiting row read: the view is redone now, not at the next beat.
+            if p.unreadAt > p.unreadN then R.followNow = true end
+            M.noteReading(p)
+        end
+        if not stop then p = R.next() end
+    end
+    if not any then return end
+    local mounts = M.mounts
+    for k = 1, #mounts do
+        if mounts[k].unreadN > 0 then mounts[k].namesStale = true end
+    end
+    M.notify("progress")
+end
+
+-- The item's record off the client: its required level, item level (the effective one
+-- where the client says it) and expansion. Nil while it may still be read; a record the
+-- client keeps refusing is stored unread.
+function R.readRecord(id)
+    local ns = _G.C_Item
+    local info = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
+    local name, ilvl, level, expac = nil, nil, nil, nil
+    if type(info) == "function" then
+        local ok, n, _, _, il, lv, _, _, _, _, _, _, _, _, _, ex = pcall(info, id)
+        if ok then name, ilvl, level, expac = n, il, lv, ex end
+    end
+    if type(name) ~= "string" and not R.spent(id) then return nil end
+    ilvl = R.effectiveLevel(id) or ilvl
+    level = R.whole(level, 254) or LEVEL_UNREAD
+    expac = R.whole(expac, 14) or EXPAC_UNREAD
+    local packed = M.pack(level, R.whole(ilvl, 1023, true) or 0, expac, UNKNOWN, UNKNOWN,
+        UNKNOWN)
+    M.facts[id] = packed
+    return packed
+end
+
+-- A whole number from 0 to `top`, or nil; above `top` it is `top` where `clamp` says so.
+function R.whole(value, top, clamp)
+    if type(value) ~= "number" or value ~= value or value < 0 then return nil end
+    value = floor(value)
+    if value > top then return clamp and top or nil end
+    return value
+end
+
+-- The effective item level the client gives an item or a link, or nil.
+function R.effectiveLevel(item)
+    local ns = _G.C_Item
+    local read = type(ns) == "table" and ns.GetDetailedItemLevelInfo or nil
+    if type(read) ~= "function" then read = _G.GetDetailedItemLevelInfo end
+    if type(read) ~= "function" then return nil end
+    local ok, level = pcall(read, item)
+    if ok and type(level) == "number" and level == level and level >= 0 then return floor(level) end
+    return nil
+end
+
+-- Whether a tooltip fact the filters need is still unknown.
+function R.tipOwed(f, known)
+    local usable = floor(known / 16) % 4
+    if (f.usable or f.upgrades) and usable == UNKNOWN then return true end
+    if f.uncollected and floor(known / 4) % 4 == UNKNOWN then return true end
+    return f.upgrades and known % 4 == UNKNOWN
+end
+
+-- Whether a tooltip must be scanned for a fact the filters need: usable (an upgrade is
+-- measured from it) or uncollected still unknown.
+function R.scanOwed(f, known)
+    return ((f.usable or f.upgrades) and floor(known / 16) % 4 == UNKNOWN)
+        or (f.uncollected and floor(known / 4) % 4 == UNKNOWN) or false
+end
+
+-- Usable and uncollected off one tooltip read, then the upgrade measured from them.
+function R.readTip(id, known, f)
+    local low = known % 64
+    local usable, uncollected, upgrade = floor(low / 16), floor(low / 4) % 4, low % 4
+    if R.scanOwed(f, known) then
+        local ok, red, appearance, learnt = pcall(R.scanTooltip, id)
+        if R.tip then pcall(R.tip.Hide, R.tip) end
+        if not ok or red == nil then
+            if R.spent(id) then
+                if usable == UNKNOWN then usable = UNREADABLE end
+                if uncollected == UNKNOWN then uncollected = UNREADABLE end
+            end
+        else
+            R.tries[id] = nil
+            usable = red and NO or YES
+            uncollected = R.uncollected(id, appearance, learnt)
+        end
+    end
+    if f.upgrades and upgrade == UNKNOWN then upgrade = R.upgrade(id, known, usable) end
+    local packed = known - low + usable * 16 + uncollected * 4 + upgrade
+    M.facts[id] = packed
+    return packed
+end
+
+-- A string that may be read, or nil: comparing a secret value raises.
+function R.words(value)
+    local isSecret = _G.issecretvalue
+    if type(isSecret) == "function" then
+        local ok, secret = pcall(isSecret, value)
+        if not ok or secret then return nil end
+    end
+    if type(value) ~= "string" then return nil end
+    return value
+end
+
+-- The client's own red (RED_FONT_COLOR), within 0.05 a channel.
+function R.redRGB(r, g, b)
+    if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then return false end
+    local want = _G.RED_FONT_COLOR
+    local wr, wg, wb = 1, 0.125, 0.125
+    if type(want) == "table" and type(want.r) == "number" and type(want.g) == "number"
+        and type(want.b) == "number" then
+        wr, wg, wb = want.r, want.g, want.b
+    end
+    return math.abs(r - wr) <= 0.05 and math.abs(g - wg) <= 0.05 and math.abs(b - wb) <= 0.05
+end
+
+-- A tooltip data line's side: red where it holds words drawn in the client's red.
+function R.redSide(text, color)
+    if R.words(text) == nil or text == "" or type(color) ~= "table" then return false end
+    local r, g, b = color.r, color.g, color.b
+    if type(r) ~= "number" and type(color.GetRGB) == "function" then r, g, b = color:GetRGB() end
+    return R.redRGB(r, g, b)
+end
+
+-- The same of a line on the hidden tooltip.
+function R.redRegion(region)
+    if type(region) ~= "table" or type(region.GetText) ~= "function"
+        or type(region.GetTextColor) ~= "function" then
+        return false
+    end
+    local text = R.words(region:GetText())
+    if text == nil or text == "" then return false end
+    return R.redRGB(region:GetTextColor())
+end
+
+-- The item's tooltip for this character: whether a line is drawn in the client's red (a
+-- requirement this character does not meet), whether it shows the client's
+-- appearance-unknown line, and whether its known line (nil where the client has no such
+-- words). Nil where the tooltip cannot be read: no first line, or the client still
+-- retrieving the item. C_TooltipInfo where the client has it, else a hidden tooltip.
+function R.scanTooltip(id)
+    local unknownWords = R.words(_G.TRANSMOGRIFY_TOOLTIP_APPEARANCE_UNKNOWN)
+    local knownWords = R.words(_G.ITEM_SPELL_KNOWN)
+    local retrieving = R.words(_G.RETRIEVING_ITEM_INFO)
+    local red, appearance, learnt = false, false, false
+    local info = _G.C_TooltipInfo
+    local byId = type(info) == "table" and info.GetItemByID or nil
+    if type(byId) == "function" then
+        local data = byId(id)
+        local lines = type(data) == "table" and data.lines or nil
+        if type(lines) ~= "table" then return nil end
+        local count = #lines
+        if count > R.MAX_LINES then count = R.MAX_LINES end
+        for i = 1, count do
+            local line = lines[i]
+            local text = type(line) == "table" and R.words(line.leftText) or nil
+            if i == 1 and (text == nil or text == "" or text == retrieving) then return nil end
+            if text ~= nil then
+                if text == unknownWords then appearance = true end
+                if text == knownWords then learnt = true end
+                if R.redSide(text, line.leftColor) or R.redSide(line.rightText, line.rightColor) then
+                    red = true
+                end
+            end
+        end
+        if count < 1 then return nil end
+    else
+        local tip = R.privateTip()
+        if not tip then return nil end
+        tip:SetOwner(_G.WorldFrame or _G.UIParent, "ANCHOR_NONE")
+        if type(tip.ClearLines) == "function" then tip:ClearLines() end
+        if type(tip.SetItemByID) == "function" then
+            tip:SetItemByID(id)
+        elseif type(tip.SetHyperlink) == "function" then
+            tip:SetHyperlink("item:" .. id)
+        else
+            return nil
+        end
+        local count = tonumber(tip:NumLines()) or 0
+        if count < 1 then return nil end
+        if count > R.MAX_LINES then count = R.MAX_LINES end
+        for i = 1, count do
+            local left = _G[R.TIP_NAME .. "TextLeft" .. i]
+            local text = type(left) == "table" and type(left.GetText) == "function"
+                and R.words(left:GetText()) or nil
+            if i == 1 and (text == nil or text == "" or text == retrieving) then return nil end
+            if text ~= nil then
+                if text == unknownWords then appearance = true end
+                if text == knownWords then learnt = true end
+            end
+            if R.redRegion(left) or R.redRegion(_G[R.TIP_NAME .. "TextRight" .. i]) then
+                red = true
+            end
+        end
+    end
+    if knownWords == nil then learnt = nil end
+    return red, appearance, learnt
+end
+
+-- The private tooltip, built on first use: its lines are globals named after it.
+function R.privateTip()
+    if R.tip ~= nil then return R.tip or nil end
+    R.tip = false
+    local create = _G.CreateFrame
+    if type(create) ~= "function" then return nil end
+    local ok, tip = pcall(create, "GameTooltip", R.TIP_NAME, nil, "GameTooltipTemplate")
+    if ok and type(tip) == "table" then R.tip = tip end
+    return R.tip or nil
+end
+
+-- Uncollected: the tooltip says this character lacks its appearance, or the item teaches
+-- something (a recipe, a mount, a companion, a toy) its tooltip does not call known.
+-- Anything else is collected or not collectable, as the client's own filter leaves it out.
+function R.uncollected(id, appearance, learnt)
+    if appearance then return YES end
+    if not R.teaches(id) then return NO end
+    if learnt == nil then return UNREADABLE end
+    return learnt and NO or YES
+end
+
+function R.teaches(id)
+    local key = M.keyOf(M.meta[id])
+    if key then
+        local class, subclass = M.classOf(key), M.subOf(key)
+        if class == 9 or (class == 15 and (subclass == 5 or subclass == 2)) then return true end
+    end
+    local box = _G.C_ToyBox
+    local toy = type(box) == "table" and box.GetToyInfo or nil
+    if type(toy) ~= "function" then return false end
+    local ok, answer = pcall(toy, id)
+    return ok and answer ~= nil
+end
+
+-- An upgrade: usable, equipped in a slot, and above the lowest level equipped in the slots
+-- its type goes in, an empty slot counting 0.
+function R.upgrade(id, known, usable)
+    if usable ~= YES then return usable end
+    local key = M.keyOf(M.meta[id])
+    if not key then return UNREADABLE end
+    local kind = M.slotOf(key)
+    local slots = R.SLOTS[kind]
+    if slots == nil and R.RANGED[kind] then
+        slots = R.hasRanged() and R.RANGED_SLOT or R.MAIN_HAND
+    end
+    if slots == nil then return NO end
+    local ilvl = floor(known / 1024) % 1024
+    if ilvl == 0 then return UNREADABLE end
+    local lowest = nil
+    for k = 1, #slots do
+        local level = R.equipped(slots[k])
+        if level == false then return UNREADABLE end
+        if lowest == nil or level < lowest then lowest = level end
+    end
+    return ilvl > lowest and YES or NO
+end
+
+function R.hasRanged()
+    if R.ranged == nil then
+        local read = _G.GetInventorySlotInfo
+        local ok, slot = false, nil
+        if type(read) == "function" then ok, slot = pcall(read, "RANGEDSLOT") end
+        R.ranged = ok and type(slot) == "number"
+    end
+    return R.ranged
+end
+
+-- The level equipped in `slot`: 0 empty, false where the client cannot say.
+function R.equipped(slot)
+    local equip = R.equip
+    if not R.equipRead then
+        for k in pairs(equip) do equip[k] = nil end
+        R.equipRead = true
+    end
+    local level = equip[slot]
+    if level == nil then
+        level = R.readEquipped(slot)
+        equip[slot] = level
+    end
+    return level
+end
+
+function R.readEquipped(slot)
+    local link = _G.GetInventoryItemLink
+    if type(link) ~= "function" then return false end
+    local ok, item = pcall(link, "player", slot)
+    if not ok then return false end
+    if item == nil then return 0 end
+    local level = R.effectiveLevel(item)
+    if level == nil then
+        local ns = _G.C_Item
+        local info = (type(ns) == "table" and ns.GetItemInfo) or _G.GetItemInfo
+        if type(info) == "function" then
+            local read, _, _, _, ilvl = pcall(info, item)
+            if read then level = R.whole(ilvl, 1023, true) end
+        end
+    end
+    return level or false
+end
+
+-- Every fact goes with the model's names; the events stay heard for the filters still set.
+function R.release()
+    R.tries = {}
+    R.resetOwed, R.resetUsable, R.resetUncollected, R.resetUpgrade = false, false, false, false
+    R.equipRead = false
+end
+
 -- ── The seam UI/MarketFrames.lua takes ──────────────────────────────────────
 
 BBB._marketShared = {
@@ -2861,6 +3824,11 @@ BBB._marketShared = {
     countFor = M.countFor,
     setChip = M.setChip,
     setLinkFilter = M.setLinkFilter,
+    setFilters = function(p, f) return P.setFilters(p, f) end,
+    filtering = function(p) return type(p) == "table" and p.fOn == true end,
+    filtersActive = M.filtersActive,
+    filterReading = M.filterReading,
+    filterBlame = M.filterBlame,
     anchor = M.anchor,
     restore = M.restore,
     onChange = M.onChange,
