@@ -2741,6 +2741,7 @@ L["MARKET_STATE_RETAIL_STANDALONE"] = "Цены Retail приходят толь
 L["MARKET_GO_SCAN"] = "К сканированию"
 L["MARKET_NO_MATCH"] = "Нет предметов с ценой по вашему запросу."
 L["MARKET_NO_MATCH_IN"] = "В категории %s нет предметов по вашему запросу."
+L["MARKET_NO_MATCH_CATEGORY_EMPTY"] = "В категории %s нет предметов с ценой на этом аукционе."
 L["MARKET_NO_MATCH_LISTED"] = "Сейчас нет предметов в продаже."
 L["MARKET_NO_MATCH_LISTED_IN"] = "В категории %s сейчас нет предметов в продаже."
 L["MARKET_NO_MATCH_LOADING"] = "Пока нет совпадений по названию: ещё загружается имён: %s."
@@ -2762,6 +2763,10 @@ L["MARKET_ADDS_TO"] = "Добавится в «%s»"
 L["MARKET_ADD"] = "В список покупок"
 L["MARKET_SHOW_SHOPPING"] = "Показать в Покупках"
 L["MARKET_SHOW_AUCTIONING"] = "Показать в Торгах"
+L["MARKET_MENU_ADD_TO"] = "Добавить в «%s»"
+L["MARKET_CATEGORIES_MATCH"] = "Все категории Рынка (%s) совпадают с категориями аукциона."
+L["MARKET_CATEGORIES_UNREAD"] = "Сначала откройте аукцион: его категории читаются там."
+L["MARKET_CATEGORIES_UNCOMPARED"] = "Здесь не удалось сравнить категории Рынка с категориями аукциона."
 
 
 _G.BINDING_HEADER_BOOTYBAYBROKER = "BootyBayBroker"

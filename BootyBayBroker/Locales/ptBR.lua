@@ -2741,6 +2741,7 @@ L["MARKET_STATE_RETAIL_STANDALONE"] = "Os preços do Retail só chegam pelo apli
 L["MARKET_GO_SCAN"] = "Ir para Varredura"
 L["MARKET_NO_MATCH"] = "Nenhum item com preço corresponde à sua busca."
 L["MARKET_NO_MATCH_IN"] = "Nenhum item em %s corresponde à sua busca."
+L["MARKET_NO_MATCH_CATEGORY_EMPTY"] = "Nenhum item em %s tem preço nesta Casa de Leilões."
 L["MARKET_NO_MATCH_LISTED"] = "Nenhum item está à venda agora."
 L["MARKET_NO_MATCH_LISTED_IN"] = "Nada em %s está à venda agora."
 L["MARKET_NO_MATCH_LOADING"] = "Nenhum nome corresponde ainda: %s nomes ainda estão carregando."
@@ -2762,6 +2763,10 @@ L["MARKET_ADDS_TO"] = "Vai para '%s'"
 L["MARKET_ADD"] = "Adicionar à lista de compras"
 L["MARKET_SHOW_SHOPPING"] = "Ver em Compras"
 L["MARKET_SHOW_AUCTIONING"] = "Ver em Leiloar"
+L["MARKET_MENU_ADD_TO"] = "Adicionar a '%s'"
+L["MARKET_CATEGORIES_MATCH"] = "As %s categorias do Mercado correspondem às da Casa de Leilões."
+L["MARKET_CATEGORIES_UNREAD"] = "Abra a Casa de Leilões primeiro: as categorias dela são lidas lá."
+L["MARKET_CATEGORIES_UNCOMPARED"] = "Aqui não foi possível comparar as categorias do Mercado com as da Casa de Leilões."
 
 
 _G.BINDING_HEADER_BOOTYBAYBROKER = "BootyBayBroker"

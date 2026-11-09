@@ -22,6 +22,12 @@ local SECTION_ID = "market"
 
 -- The subline rows the dock's table holds for the visit, above the detail band.
 UI.MARKET_COMPACT_LIST_ROWS = 10
+-- The categories pane: its width's floor and cap (between them, what its widest name
+-- measures; never under what the All row and the total's count measure), and the nav rows
+-- under which it gives way to the toolbar's Category field.
+UI.MARKET_PANE_MIN = 140
+UI.MARKET_PANE_MAX = 240
+UI.MARKET_PANE_MIN_ROWS = 7
 
 local F = {}      -- every function of the file (the 200-local ceiling)
 local TEXT = {}   -- every string, as a resolver holding its literal key and fallback
@@ -168,6 +174,17 @@ end
 
 function TEXT.categorySub(class, sub)
     return BBB.FormatLabel("MARKET_CATEGORY_SUB", "%s: %s", class, sub)
+end
+
+-- The picked category holds no priced item, with no search or chip in force.
+function TEXT.categoryEmpty(word)
+    return BBB.FormatLabel("MARKET_NO_MATCH_CATEGORY_EMPTY",
+        "No item in %s has a price at this auction house.", word)
+end
+
+-- The row menu's add, naming the list it fills where the player keeps several.
+function TEXT.menuAddTo(name)
+    return BBB.FormatLabel("MARKET_MENU_ADD_TO", "Add to '%s'", name)
 end
 
 function TEXT.noMatch(word)
@@ -396,6 +413,8 @@ F.SPANS = {
     continuous = { 23 * 3600 + 59 * 60, 13 * 86400 + 23 * 3600 },
     peer = { 59 * 60, 2 * 3600 },
 }
+-- A guildmate planned with no name: the longest the peer lane keeps, in the widest letter.
+F.PEER_NAME_WIDEST = string.rep("W", 48)
 
 -- The phrases the sources open now can show: `texts` as the Updated column draws them,
 -- `chips` as the band's chips do and `rowChips` only the delivered rows' (what dates a
@@ -447,22 +466,32 @@ function F.refreshPhrases()
     -- A model building, released or closed keeps the phrases of the one it replaces: the
     -- widths they decide (the Updated column, the band's held height) describe the
     -- sources about to come back, and a dock held for a visit must not measure shorter
-    -- while its table refills.
-    if per == nil and U.known then return end
-    local d = per ~= nil and F.holds(per.delivered)
-    local c = per ~= nil and F.holds(per.continuous)
-    local s = per ~= nil and F.holds(per.scan)
-    local p = per ~= nil and F.holds(per.peer)
-    local scanStamp = s and per.scan.stamp or nil
-    local scanCont = type(scanStamp) == "table" and scanStamp.source == "continuous"
-    local from = p and type(per.peer.stamp) == "table" and per.peer.stamp.peerFrom or false
+    -- while its table refills. Before any model stood they are the phrases of the sources
+    -- the enumeration found able to lead, the guildmate by the name it gave (by the longest
+    -- name the peer lane keeps where it gave none).
+    local planned = per == nil
+    if planned and U.known and not U.planned then return end
+    local d, c, s, p, scanCont, from
+    if planned then
+        local ahead = type(now) == "number" and market.sourcesAhead
+        if type(ahead) == "function" then d, c, s, p, scanCont, from = ahead() end
+        d, c, s, p, scanCont = d == true, c == true, s == true, p == true, scanCont == true
+        from = p and (type(from) == "string" and from or F.PEER_NAME_WIDEST) or false
+    else
+        d, c = F.holds(per.delivered), F.holds(per.continuous)
+        s, p = F.holds(per.scan), F.holds(per.peer)
+        local scanStamp = s and per.scan.stamp or nil
+        scanCont = type(scanStamp) == "table" and scanStamp.source == "continuous"
+        from = p and type(per.peer.stamp) == "table" and per.peer.stamp.peerFrom or false
+    end
     local finite = (d or s or p) and not c and not scanCont
-    local minute = finite and math.floor(now / 60) or false
+    local minute = finite and not planned and math.floor(now / 60) or false
     if U.known and U.d == d and U.c == c and U.s == s and U.p == p and U.scanCont == scanCont
         and U.from == from and U.minute == minute then
+        U.planned = planned
         return
     end
-    U.known, U.now = true, now
+    U.known, U.now, U.planned = true, now, planned
     U.d, U.c, U.s, U.p, U.scanCont, U.from, U.minute = d, c, s, p, scanCont, from, minute
     for _, list in ipairs(U.lists) do
         for k = #list, 1, -1 do list[k] = nil end
@@ -477,7 +506,7 @@ function F.refreshPhrases()
             scanCont and "continuous" or "scan", true)
     end
     if type(from) == "string" then F.addSpans(F.SPANS.peer, "peer", false, from) end
-    if finite then
+    if finite and not planned then
         for _, name in ipairs(F.FINITE) do
             local entry = per[name]
             if F.holds(entry) then
@@ -620,9 +649,12 @@ end
 F.SOURCES = { "delivered", "continuous", "scan", "peer" }
 F.FINITE = { "delivered", "scan", "peer" }
 
--- Whether the open model's rows lead from more than one source, or from a continuous one.
+-- Whether the open model's rows lead from more than one source, or from a continuous one;
+-- before a model stands, whether the next swap's rows will (F.plansUpdated).
 function F.wantsUpdated()
-    if market.state() ~= "open" then return false end
+    local state = market.state()
+    if state == "building" or state == "idle" then return F.plansUpdated() end
+    if state ~= "open" then return false end
     local _, _, _, perSource = market.counts()
     if type(perSource) ~= "table" then return false end
     local sources = 0
@@ -630,6 +662,19 @@ function F.wantsUpdated()
         if F.holds(perSource[name]) then sources = sources + 1 end
     end
     return sources > 1 or F.holds(perSource.continuous)
+end
+
+-- The open rule, answered from the kinds of source the next swap's rows can lead from, so
+-- the pane and the columns stand from the first paint as the swap will leave them. Where
+-- no enumeration has answered, the Updated set: should the swap bring the other one, the
+-- pane keeps its width or widens, never narrows.
+function F.plansUpdated()
+    local ahead = market.sourcesAhead
+    if type(ahead) ~= "function" then return true end
+    local finite, continuous, sweep, peer = ahead()
+    if finite == nil then return true end
+    if continuous then return true end
+    return (finite and 1 or 0) + (sweep and 1 or 0) + (peer and 1 or 0) > 1
 end
 
 -- Whether one finite source prices every row, each by its min buyout: one phrase words
@@ -721,7 +766,7 @@ function F.buildToolbar(view, root)
     local category = UI.Dropdown(root, {
         dynamic = true, items = { { id = "all", text = TEXT.categoryAll } }, selected = "all",
         width = 180, popupWidth = 240, height = F.control(),
-        onSelect = function(id) F.onCategory(view, id) end,
+        onSelect = function(id) F.pick(view, id) end,
     })
     root.category = category
     view.category = category
@@ -792,9 +837,10 @@ end
 
 function F.build(container, host)
     local view = { container = container, host = host, dock = isDockHost(host),
-        query = "", raw = "", classID = false, subclassID = false, listed = false,
+        query = "", raw = "", node = nil, nodeKey = false, listed = false,
         linkId = false, selectedId = nil, goneId = nil, kind = nil, set = nil,
-        latch = nil, declared = nil, dirty = true, built = false, geo = {} }
+        latch = nil, declared = nil, dirty = true, built = false, geo = {},
+        rows = {}, fieldItems = {} }
     local root = UI.Frame(container, {})
     if root == nil then return nil end
     view.root = root
@@ -809,6 +855,8 @@ function F.build(container, host)
         emptyState = view.empty, selectionMode = "single",
         height = 240, width = 600, follow = false, stateFill = true,
         onSelectionChanged = function(announced) F.onSelect(view, announced) end,
+        -- A right-click picks its row, then opens the row menu at the pointer.
+        onContext = function(id) F.onContext(view, id) end,
     })
     if list == nil then return nil end
     root.list = list
@@ -846,7 +894,12 @@ function F.build(container, host)
     view.gen = F.gen
     local width = F.size(view)
     view.kind = F.kindFor(view, width)
-    view.updatedWanted, view.oneWanted = F.wantsUpdated(), F.wantsOneSource()
+    -- The attach enumerates before the first paint, which plans the set again: a market no
+    -- enumeration has planned attaches under the wide set rather than build a column the
+    -- plan may drop at once.
+    local ahead = market.sourcesAhead
+    view.updatedWanted = type(ahead) == "function" and ahead() ~= nil and F.wantsUpdated()
+    view.oneWanted = F.wantsOneSource()
     view.set = F.columnSet(view.kind, view.updatedWanted, F.updatedFits(view, width),
         view.oneWanted)
     view.oneSource = view.set == "compactOne"
@@ -865,6 +918,7 @@ function F.build(container, host)
             view.bandNeed, view.updatedNeed, view.foldsOff = nil, nil, nil
             view.bandWidth, view.bandHeld = nil, nil
             view.measured, view.categoryFor, view.captionW = nil, nil, nil
+            view.paneWant, view.fullNeed = nil, nil
             F.UPD.known, F.floorKnown = false, false
             F.relayout(view)
         end
@@ -973,8 +1027,8 @@ end
 -- stamped with the generation of its last write, and a mount shown after another wrote
 -- takes them on (the hand-off press lands on the view the player left). Session state
 -- only: nothing here reaches SavedVariables.
-F.session = { gen = 0, from = nil, query = "", raw = "", linked = nil, classID = false,
-    subclassID = false, listed = false, selectedId = nil, firstId = nil }
+F.session = { gen = 0, from = nil, query = "", raw = "", linked = nil, node = false,
+    listed = false, selectedId = nil, firstId = nil }
 
 -- One field written by `view`, which is then current with it. A mount behind the session
 -- (built, or last shown, before the other wrote) writes nothing until it takes it on.
@@ -1004,9 +1058,8 @@ end
 
 function F.adoptInto(view, s)
     local p = view.p
-    if s.classID ~= view.classID or s.subclassID ~= view.subclassID then
-        view.classID, view.subclassID = s.classID, s.subclassID
-        market.setCategory(p, s.classID or nil, s.subclassID or nil)
+    if s.node ~= view.nodeKey then
+        F.applyNode(view, s.node and F.nodeAt(s.node) or nil)
         view.categoriesOwed = true
     end
     if s.listed ~= view.listed then
@@ -1062,6 +1115,7 @@ function F.releaseHidden(view)
     if F.visible(view) then return end
     view.dirty = true
     view.shownAt = nil
+    F.closeMenu(view)
     if view.built and view.p ~= nil and market.state() == "open" then
         local first = (tonumber(F.call(view.list, "Offset")) or 0) + 1
         F.note(view, "firstId", market.idAt(view.p, first))
@@ -1245,14 +1299,27 @@ function F.layout(view)
     local ctrl = F.control()
     local open = not view.noSource
     local chipsShown = open and view.chipsWanted == true
-    F.shown(view.category, open)
+    -- The pane where the room holds it (F.paneWidth across, then the height floor); with
+    -- it the Category field leaves the toolbar.
+    view.pass = (view.pass or 0) + 1
+    local paneW = open and F.paneWidth(view, kind, width) or nil
+    if paneW ~= nil then
+        local paneTop = ctrl + md
+        if kind ~= "well" then
+            paneTop = F.titleHeight(view) + (chipsShown and (sm + ctrl) or 0) + md
+        end
+        local listH = F.tableRoom(view, kind, width, height, paneTop)
+        if listH < UI.MARKET_PANE_MIN_ROWS * F.navRow() then paneW = nil end
+    end
+    view.paneW = paneW
+    local field = open and paneW == nil
+    F.shown(view.category, field)
     F.shown(view.chips, chipsShown)
     local chipsWidth = chipsShown and (tonumber(F.call(view.chips, "Layout")) or 0) or 0
     local top
     if kind == "wide" or kind == "narrow" then
         F.shown(view.title, true)
-        local titleH = math.max(UI.SECTION_TITLE_ROW or 24,
-            math.ceil(F.textHeight(view.title, 0)))
+        local titleH = F.titleHeight(view)
         local mid = -titleH / 2
         local reserve = math.min(math.ceil(F.textWidth(view.title)), UI.SECTION_TITLE_MIN or 120)
         local searchW = F.searchWidth(view, width - reserve - md,
@@ -1263,13 +1330,17 @@ function F.layout(view)
         F.line(view.meta, root, width - searchW - md - metaW, mid, metaW)
         F.line(view.title, root, 0, mid, math.max(1, width - searchW - md - metaW - md))
         top = titleH
-        if open then
+        if field then
             top = top + sm
             local catW = math.min(F.categoryWidth(view, 180),
                 width - (chipsShown and (chipsWidth + md) or 0))
             F.place(view.category, root, 0, -top, catW, ctrl)
             F.fitCaption(view, catW)
             F.place(view.chips, root, catW + md, -top, nil, ctrl)
+            top = top + ctrl
+        elseif chipsShown then
+            top = top + sm
+            F.place(view.chips, root, 0, -top, nil, ctrl)
             top = top + ctrl
         end
         top = top + md
@@ -1290,7 +1361,7 @@ function F.layout(view)
         top = open and (top + ctrl + md) or (ctrl + md)
     else
         F.shown(view.title, false)
-        local catW = open and F.categoryWidth(view, 150) or 0
+        local catW = field and F.categoryWidth(view, 150) or 0
         F.place(view.category, root, 0, 0, catW, ctrl)
         F.fitCaption(view, catW)
         local x = catW > 0 and (catW + md) or 0
@@ -1303,9 +1374,60 @@ function F.layout(view)
         F.line(view.meta, root, x, -ctrl / 2, math.max(1, width - searchW - md - x))
         top = ctrl + md
     end
-    F.placeTable(view, kind, width, height, top)
+    F.placeTable(view, kind, width, height, top, paneW)
     view.laidKind, view.laidWidth = kind, width
     return true
+end
+
+function F.titleHeight(view)
+    return math.max(UI.SECTION_TITLE_ROW or 24, math.ceil(F.textHeight(view.title, 0)))
+end
+
+function F.navRow()
+    local t = UI.Theme
+    if type(t) == "table" and type(t.row) == "function" then
+        local ok, value = pcall(t.row, "nav")
+        if ok and type(value) == "number" then return value end
+    end
+    return 24
+end
+
+-- The pane's room across `width`: at what its names measure, with every column beside it
+-- where they fit, else with Market value dropped (the list's own drop order); else
+-- narrower, down to the All row's own need, its names cut, beside the columns Market value
+-- leaves; else none. A wider room gives Market value back first; room past what the names
+-- measure goes to the table. Only the window's wide layout and the legacy house's well can
+-- hold it.
+function F.paneWidth(view, kind, width)
+    if kind ~= "wide" and kind ~= "well" then return nil end
+    local _, short = F.setNeeds(view)
+    if short == nil then return nil end
+    local gap = F.space("md", 8)
+    local want = F.paneWant(view)
+    if width - gap - want >= short then return want end
+    if width - gap - view.paneFloor >= short then return math.floor(width - gap - short) end
+    return nil
+end
+
+-- What the wide layout's columns need: all of them, and with Market value dropped.
+-- Measured again once the sources or the face move.
+function F.setNeeds(view)
+    if type(UI.ListDeclaredWidth) ~= "function" then return nil, nil end
+    local set = view.updatedWanted and "updated" or "wide"
+    if view.fullNeed == nil or view.fullFor ~= set or view.fullGen ~= F.gen then
+        local ok, measured = pcall(UI.ListDeclaredWidth, F.COLUMN_SETS[set])
+        view.fullNeed = (ok and tonumber(measured)) or false
+        view.fullFor, view.fullGen = set, F.gen
+    end
+    local short
+    if set == "updated" then
+        F.updatedFits(view, 0)
+        short = view.updatedNeed
+    else
+        short = F.wideNeed(view)
+    end
+    if not view.fullNeed or not short then return nil, nil end
+    return view.fullNeed, short
 end
 
 -- The room a compact row's subline has (UI.List: from its row's name to the right gutter,
@@ -1341,29 +1463,25 @@ function F.searchWidth(view, room, most, least)
     return math.max(math.min(least, most), math.min(most, fit))
 end
 
--- The Category field: as wide as its widest caption and the field's own insets (md each
--- side, and the chevron's room on its right), measured once per filled list, capped;
--- `fallback` where nothing measures.
+-- The Category field: as wide as the tree's widest caption (a deeper node's "Parent: Node",
+-- a category's own name) and the field's own insets (md each side, and the chevron's room
+-- on its right), over every node, so a pick never moves it; measured again as the tree's
+-- nodes move, capped; `fallback` where nothing measures.
 F.CATEGORY_MAX = 240
 F.DROPDOWN_MARK = 8
 
 function F.categoryWidth(view, fallback)
-    local dropdown = view.category
-    local items = type(dropdown) == "table" and dropdown.items or nil
-    if type(items) ~= "table" then return fallback end
-    if view.categoryFor ~= items then
-        local widest = 0
-        for _, spec in ipairs(items) do
-            local w = 0
-            if type(spec.untrusted) == "string" then
-                w = F.measure(view, spec.untrusted, "body", true)
-            elseif type(spec.text) == "function" then
-                local ok, text = pcall(spec.text)
-                if ok then w = F.measure(view, text, "body") end
+    local tree = F.TREE
+    F.treeRoots()
+    if view.categoryFor ~= tree.version then
+        local widest = F.measure(view, TEXT.categoryAll(), "body")
+        for _, node in pairs(tree.byKey) do
+            if not node.hidden and type(node.name) == "string" then
+                local w = F.measure(view, F.nodeWord(node), "body", true)
+                if w > widest then widest = w end
             end
-            if w > widest then widest = w end
         end
-        view.categoryFor = items
+        view.categoryFor = tree.version
         view.categoryNeed = widest > 0 and math.min(F.CATEGORY_MAX, math.ceil(widest
             + 2 * F.space("md", 8) + F.space("sm", 4) + F.DROPDOWN_MARK + 2)) or nil
     end
@@ -1450,7 +1568,53 @@ end
 -- keeps the well's foot and takes what its whole rows leave. Where the table holds no row
 -- to pick and nothing is picked, the band hides and the table's own state takes the
 -- room; a search that matched nothing keeps it, blank.
-function F.placeTable(view, kind, width, height, top)
+-- Beside the pane the table keeps its whole room and its card the frame's height, so a
+-- pick that leaves few rows never moves the pane under the pointer and both cards end on
+-- one line; the band spans the content under both.
+function F.placeTable(view, kind, width, height, top, paneW)
+    local md = F.space("md", 8)
+    local listH, bandH, gap, bandShown, rows = F.tableRoom(view, kind, width, height, top)
+    local header, pitch = F.listPitch(view)
+    local fill = paneW ~= nil
+    if view.cardFill ~= fill then
+        view.cardFill = fill
+        F.call(view.list, "SetCardFill", fill)
+    end
+    if bandShown and rows > 0 and kind ~= "well" and paneW == nil then
+        local fit = math.floor((listH - header) / pitch + 1e-6)
+        if rows < fit then listH = header + rows * pitch end
+    end
+    listH = math.max(F.rowHeight() + 22, listH)
+    local x = paneW ~= nil and (paneW + md) or 0
+    F.placeList(view.list, view.root, x, -top, width - x, listH)
+    F.placePane(view, paneW, top, listH)
+    F.shown(view.band, bandShown)
+    if bandShown then
+        F.place(view.band, view.root, 0, -(top + listH + gap), width, bandH)
+        F.layoutBand(view, kind, width, bandH)
+    end
+end
+
+-- The table's height under `top` (whole rows over the band, or the room where the band
+-- steps aside), the band's, the gap between them, whether the band shows, and the rows
+-- the table holds now. Measured once a layout pass for one `top`.
+function F.tableRoom(view, kind, width, height, top)
+    local held = view.room
+    if held ~= nil and held.pass == view.pass and held.top == top then
+        return held.listH, held.bandH, held.gap, held.bandShown, held.rows
+    end
+    local listH, bandH, gap, bandShown, rows = F.measureRoom(view, kind, width, height, top)
+    if held == nil then
+        held = {}
+        view.room = held
+    end
+    held.pass, held.top = view.pass, top
+    held.listH, held.bandH, held.gap, held.bandShown, held.rows = listH, bandH, gap, bandShown,
+        rows
+    return listH, bandH, gap, bandShown, rows
+end
+
+function F.measureRoom(view, kind, width, height, top)
     local md, sm = F.space("md", 8), F.space("sm", 4)
     local header, pitch = F.listPitch(view)
     local rows = F.shownRows(view)
@@ -1471,17 +1635,7 @@ function F.placeTable(view, kind, width, height, top)
         local fit = math.max(1, math.floor((room - gap - bandH - header) / pitch + 1e-6))
         listH = header + fit * pitch
     end
-    if bandShown and rows > 0 and kind ~= "well" then
-        local fit = math.floor((listH - header) / pitch + 1e-6)
-        if rows < fit then listH = header + rows * pitch end
-    end
-    listH = math.max(F.rowHeight() + 22, listH)
-    F.placeList(view.list, view.root, 0, -top, width, listH)
-    F.shown(view.band, bandShown)
-    if bandShown then
-        F.place(view.band, view.root, 0, -(top + listH + gap), width, bandH)
-        F.layoutBand(view, kind, width, bandH)
-    end
+    return listH, bandH, gap, bandShown, rows
 end
 
 -- ── The detail band ─────────────────────────────────────────────────────────
@@ -1960,7 +2114,8 @@ function F.clearBand(view)
 end
 
 -- The player's own lists, read again only when one changed: item id -> the lists naming it
--- (how many, and the first one's name, id and line key), and how many lists there are.
+-- (how many, every one's name, and the first one's name, id and line key), and how many
+-- lists there are.
 function F.listsHolding(id)
     local generation = F.ask("ShoppingLocalGeneration")
     if F.listMemo == nil or F.listGeneration ~= generation then
@@ -1975,13 +2130,14 @@ function F.listsHolding(id)
                         local entry = memo[itemId]
                         if entry == nil then
                             entry = { count = 0, name = list.name, listId = list.id,
-                                key = line.key }
+                                key = line.key, names = {} }
                             memo[itemId] = entry
                         end
                         if entry.last ~= list.id then
                             entry.count = entry.count + 1
                             entry.last = list.id
                         end
+                        if type(list.name) == "string" then entry.names[list.name] = true end
                     end
                 end
             end
@@ -2151,14 +2307,24 @@ function F.onPrimary(view)
             and now - added < F.ADD_SETTLE_SECONDS then
             return
         end
-        -- Shopping opens on the item's own line, on the list that holds it.
-        if held ~= nil and held.key ~= nil then
-            F.ask("ShoppingPickList", "local:" .. tostring(held.listId))
-            F.ask("ShoppingSelect", held.key)
-        end
-        F.goTo(view, "shopping")
+        F.showInShopping(view, held)
         return
     end
+    F.addToList(view, id)
+end
+
+-- Shopping, open on the item's own line on the list that holds it.
+function F.showInShopping(view, held)
+    if held ~= nil and held.key ~= nil then
+        F.ask("ShoppingPickList", "local:" .. tostring(held.listId))
+        F.ask("ShoppingSelect", held.key)
+    end
+    F.goTo(view, "shopping")
+end
+
+-- The item onto the list an add fills; a list that will not take it says why on the
+-- band, until another pick.
+function F.addToList(view, id)
     view.refusal = nil
     view.addedAt = F.frameNow()
     if type(BBB.ShoppingAddItem) == "function" then
@@ -2229,9 +2395,14 @@ function F.onQuery(view, query, link)
     local raw = F.call(view.search, "GetContents")
     raw = type(raw) == "string" and raw or ""
     -- A link handed over (the client's inserter, /bbb market) stands while the box still
-    -- holds its name.
+    -- holds its name; it filters by itself, so it lets the picked category go.
     if type(link) == "string" then
         view.linked, view.linkedRaw = link, raw
+        if view.node ~= nil then
+            F.applyNode(view, nil)
+            F.noteFilters(view)
+            view.categoriesOwed = true
+        end
     elseif view.linkedRaw ~= raw then
         view.linked, view.linkedRaw = nil, nil
     end
@@ -2334,6 +2505,8 @@ function F.onSelect(view, announced)
     local selection = F.call(announced or view.list, "Selection")
     local id = type(selection) == "table" and selection[1] or nil
     if id ~= view.selectedId then view.addedAt = nil end
+    -- A press on another row closes the menu and does what it did.
+    if view.menuFor ~= nil and view.menuFor ~= id then F.closeMenu(view) end
     view.selectedId = id
     if id ~= nil then view.goneId, view.goneFresh = nil, false end
     if view.refusal ~= nil and view.refusal.id ~= id then view.refusal = nil end
@@ -2353,18 +2526,6 @@ function F.onSelect(view, announced)
     F.armRetraction(view)
 end
 
--- "c<class>" or "c<class>.<subclass>", or "all".
-function F.onCategory(view, id)
-    local class, sub = tostring(id or ""):match("^c(%d+)%.?(%d*)$")
-    view.classID = tonumber(class) or false
-    view.subclassID = (view.classID and tonumber(sub)) or false
-    view.selectedAt = nil
-    if view.p ~= nil then market.setCategory(view.p, view.classID or nil, view.subclassID or nil) end
-    F.noteFilters(view)
-    F.fillCategories(view)
-    F.paint(view)
-end
-
 function F.onChip(view, id)
     view.listed = id == "listed"
     view.selectedAt = nil
@@ -2374,8 +2535,7 @@ function F.onChip(view, id)
 end
 
 function F.noteFilters(view)
-    F.note(view, "classID", view.classID)
-    F.note(view, "subclassID", view.subclassID)
+    F.note(view, "node", view.nodeKey)
     F.note(view, "listed", view.listed)
 end
 
@@ -2391,10 +2551,10 @@ function F.showAll(view)
     view.query, view.raw, view.selectedAt = "", "", nil
     if view.p ~= nil then
         if view.linkId then market.setLinkFilter(view.p, nil) end
-        market.setCategory(view.p, nil, nil)
         market.setChip(view.p, "listed", false)
     end
-    view.linkId, view.classID, view.subclassID, view.listed = false, false, false, false
+    F.applyNode(view, nil)
+    view.linkId, view.listed = false, false
     view.linked, view.linkedRaw, view.enterOwed = nil, nil, nil
     F.call(view.chips, "Select", "all", true)
     F.call(view.list, "SetFilter", "")
@@ -2406,47 +2566,472 @@ function F.showAll(view)
     F.paint(view)
 end
 
--- The Category list: every class holding a row, each with its subclasses indented under
--- it from the first open (a class's rows are its subclasses' rows, so the finer filter is
--- in view before a class is chosen), each in the client's own words.
-function F.fillCategories(view)
-    local dropdown = view.category
-    if dropdown == nil then return end
-    local items = { { id = "all", text = TEXT.categoryAll } }
-    local held = false
-    for _, entry in ipairs(market.categories()) do
-        local className = F.className(entry.classID)
-        if className ~= nil then
-            items[#items + 1] = { id = "c" .. entry.classID, untrusted = className }
-            if view.classID == entry.classID then held = true end
-            for _, leaf in ipairs(entry.subclasses or {}) do
-                local subName = F.className(entry.classID, leaf.subclassID)
-                if subName ~= nil and subName ~= className then
-                    items[#items + 1] = { id = "c" .. entry.classID .. "." .. leaf.subclassID,
-                        untrusted = TEXT.categorySub(className, subName), indent = true }
+-- ── The categories ──────────────────────────────────────────────────────────
+--
+-- The running client's own auction-house tree (UI/MarketCategories.lua), one for the
+-- session so a node's key means the same on every mount: each node a set of (class,
+-- subclass, slot) tuples, keyed by the client's index path. Where no spec resolves, the
+-- classes and subclasses the Market's rows hold, in the client's words, keyed
+-- "c<class>" and "c<class>.<subclass>". `gen` moves with every row set the model swaps;
+-- `version` with every node added or shown or hidden, which the pane indexes again.
+F.TREE = { roots = nil, byKey = {}, size = 0, observed = false, gen = 0, version = 0 }
+F.MAX_CLASS, F.MAX_SUBCLASS = 20, 31
+
+-- Read the first time a mount needs it, so the client's own lists shape the whole tree
+-- before any price is read and the pane is measured once. The rung under those lists, the
+-- subclasses the Market holds, is filled once the model first stands open: a category
+-- whose list answered nothing gains its held subclasses then, and the tree is fixed for
+-- the session after. Where no spec resolves, the classes the rows hold are read at each
+-- open model.
+function F.treeRoots()
+    local tree = F.TREE
+    if tree.roots == nil then
+        tree.roots = F.clientTree()
+        tree.observed = tree.roots == nil
+        if tree.observed then tree.roots = {} end
+        tree.version = tree.version + 1
+    end
+    if market.state() ~= "open" then return tree.roots end
+    if not tree.filled then
+        tree.filled = true
+        if not tree.observed then F.fillTree(tree) end
+    end
+    if tree.observed and tree.seen ~= tree.gen then
+        tree.seen = tree.gen
+        F.observe(tree)
+    end
+    return tree.roots
+end
+
+function F.clientTree()
+    local source = UI.MarketCategoryTree
+    if type(source) ~= "function" then return nil end
+    local ok, tree = pcall(source, F.heldSubclasses)
+    if not ok or type(tree) ~= "table" or type(tree[1]) ~= "table" then return nil end
+    F.indexNodes(tree)
+    return tree
+end
+
+-- The resolver's held rung, once: where it added nodes the tree is indexed again and the
+-- pane and the field measure it again.
+function F.fillTree(tree)
+    local fill = UI.MarketCategoryTreeFill
+    if type(fill) ~= "function" then return end
+    local ok, added = pcall(fill, F.heldSubclasses)
+    if not ok or type(added) ~= "number" or added <= 0 then return end
+    for key in pairs(tree.byKey) do tree.byKey[key] = nil end
+    tree.size = 0
+    F.indexNodes(tree.roots)
+    tree.version = tree.version + 1
+end
+
+-- The subclasses of `classID` the Market holds a row under, in id order; none while the
+-- model is not open.
+function F.heldSubclasses(classID)
+    local out = {}
+    if type(classID) ~= "number" or market.state() ~= "open" then return out end
+    for sub = 0, F.MAX_SUBCLASS do
+        if (F.countOf({ filters = { { classID = classID, subClassID = sub } } }) or 0) > 0 then
+            out[#out + 1] = sub
+        end
+    end
+    return out
+end
+
+function F.indexNodes(nodes)
+    local tree = F.TREE
+    for _, node in ipairs(nodes) do
+        if type(node) == "table" and node.key ~= nil then
+            tree.byKey[tostring(node.key)] = node
+            tree.size = tree.size + 1
+            if type(node.children) == "table" then F.indexNodes(node.children) end
+        end
+    end
+end
+
+-- Every class the client names, in id order, and once a class holds a row its subclasses
+-- (a subclass named as its class is the class itself).
+function F.observe(tree)
+    for classID = 0, F.MAX_CLASS do
+        local key = "c" .. classID
+        local node = tree.byKey[key]
+        if node == nil then
+            local name = F.className(classID)
+            if name ~= nil then
+                node = { key = key, level = 1, name = name, classID = classID,
+                    filters = { { classID = classID } } }
+                local at = #tree.roots + 1
+                for k, other in ipairs(tree.roots) do
+                    if at > k and (other.classID or 0) > classID then at = k end
                 end
+                table.insert(tree.roots, at, node)
+                tree.byKey[key], tree.size = node, tree.size + 1
+                tree.version = tree.version + 1
+            end
+        end
+        if node ~= nil and node.children == nil and (F.countOf(node) or 0) > 0 then
+            node.children = {}
+            for sub = 0, F.MAX_SUBCLASS do
+                local name = F.className(classID, sub)
+                if name ~= nil and name ~= node.name then
+                    local child = { key = key .. "." .. sub, level = 2, name = name, parent = node,
+                        filters = { { classID = classID, subClassID = sub } } }
+                    node.children[#node.children + 1] = child
+                    tree.byKey[child.key], tree.size = child, tree.size + 1
+                end
+            end
+            tree.version = tree.version + 1
+        end
+    end
+end
+
+-- The observed tree lists only the nodes holding a row, and every node a mount has picked
+-- or opens on the way to its pick: the others are hidden, as a spec hides the token.
+function F.shade(tree)
+    for _, node in pairs(tree.byKey) do
+        local hide = nil
+        if F.countOf(node) == 0 then
+            hide = true
+            for _, view in ipairs(views) do
+                if F.onPath(node, view.node) then hide = nil end
+            end
+        end
+        if node.hidden ~= hide then
+            node.hidden = hide
+            tree.version = tree.version + 1
+        end
+    end
+end
+
+function F.nodeAt(key)
+    if key == nil or key == false then return nil end
+    F.treeRoots()
+    return F.TREE.byKey[tostring(key)]
+end
+
+-- How many of the Market's rows a node holds (nil: every row): a count of items, or nil
+-- while the model is not open, so a row being read again draws no count rather than 0.
+function F.countOf(node)
+    if market.state() ~= "open" then return nil end
+    if node == nil then return tonumber((market.counts())) or 0 end
+    local ok, n = pcall(market.countFor, node)
+    return ok and tonumber(n) or 0
+end
+
+function F.applyNode(view, node)
+    view.node = node
+    view.nodeKey = node ~= nil and node.key or false
+    view.selectedAt = nil
+    if view.p ~= nil then market.setNode(view.p, node) end
+end
+
+-- The node `key` names put in force (nil or "all": none), the way the pane reports a pick:
+-- its tree list already applied the client's rule (a pick opens, a node on the open path
+-- steps back to its parent, All lets go). A held link cannot compose with a node: a pick
+-- lets it go, and plain words stay.
+function F.choose(view, key)
+    local node = nil
+    if key ~= nil and key ~= "all" then node = F.nodeAt(key) end
+    if node == view.node then
+        F.fillCategories(view)
+        return
+    end
+    F.applyNode(view, node)
+    if node ~= nil and (view.linkId or view.linked ~= nil) then
+        F.call(view.search, "SetContents", "")
+        F.onQuery(view, "")
+    end
+    F.noteFilters(view)
+    F.fillCategories(view)
+    F.paint(view)
+end
+
+-- A pick in the Category field: its list reports a node on the open path as itself, so
+-- the step back to that node's parent (the client's OnFilterClicked, All for a category)
+-- is taken here.
+function F.pick(view, key)
+    local node = nil
+    if key ~= nil and key ~= "all" then node = F.nodeAt(key) end
+    if node ~= nil and F.onPath(node, view.node) then node = node.parent end
+    F.choose(view, node ~= nil and node.key or nil)
+end
+
+-- Whether `node` is `picked` or one of its parents: the open path.
+function F.onPath(node, picked)
+    while picked ~= nil do
+        if picked == node then return true end
+        picked = picked.parent
+    end
+    return false
+end
+
+-- The rows a reader sees with the node `key` names picked, depth first into `out` (emptied
+-- first): every shown node of the top level, and under each node of the picked path its
+-- shown children. The field's list and the published rows read it; the pane's tree list
+-- walks the same rule.
+function F.treeRows(roots, key, out)
+    for k = #out, 1, -1 do out[k] = nil end
+    F.walkRows(roots, F.nodeAt(key), out)
+    return out
+end
+
+function F.walkRows(nodes, picked, out)
+    if type(nodes) ~= "table" then return end
+    for _, node in ipairs(nodes) do
+        if type(node) == "table" and node.hidden ~= true then
+            out[#out + 1] = node
+            if node.children ~= nil and F.onPath(node, picked) then
+                F.walkRows(node.children, picked, out)
             end
         end
     end
-    -- A chosen class no row holds any more is let go, filter and all, while the model is
-    -- open (a closed one lists no class, and keeps the player's choice for its return).
-    if view.classID and not held and market.state() == "open" then
-        view.classID, view.subclassID = false, false
-        if view.p ~= nil then market.setCategory(view.p, nil, nil) end
+end
+
+function F.opens(node)
+    if type(node.children) ~= "table" then return false end
+    for _, child in ipairs(node.children) do
+        if type(child) == "table" and child.hidden ~= true then return true end
     end
-    local selected = "all"
-    if view.classID then
-        selected = "c" .. view.classID
-        if view.subclassID then selected = selected .. "." .. view.subclassID end
+    return false
+end
+
+-- One row of the field's list: its level, its disclosure glyph, its count, the open
+-- path's ink, and whether a pick of it keeps the list open (a node that opens, or a node
+-- on the open path stepping back).
+function F.describe(view, node)
+    local descs = view.descs
+    if descs == nil then
+        descs = {}
+        view.descs = descs
     end
-    pcall(dropdown.SetItems, dropdown, items, selected)
-    view.categoryWord, view.categorySub, view.captionItems = nil, nil, nil
-    if view.classID then
-        local className = F.className(view.classID)
-        local subName = view.subclassID and F.className(view.classID, view.subclassID) or nil
-        view.categoryWord = (className and subName) and TEXT.categorySub(className, subName)
-            or className
-        if className and subName and subName ~= className then view.categorySub = subName end
+    local d = descs[node]
+    if d == nil then
+        d = { id = node.key, untrusted = node.name, level = node.level or 1 }
+        descs[node] = d
+    end
+    local opens = F.opens(node)
+    local onPath = F.onPath(node, view.node)
+    d.glyph = opens and (onPath and "chevronDown" or "chevronRight") or nil
+    d.open = onPath and node ~= view.node
+    d.keepOpen = (opens or node == view.node) or nil
+    d.count = F.countOf(node)
+    return d
+end
+
+-- The shown categories' counts summed, or nil while the model is not open: the sum a
+-- mount drew (`view.countSum`) against the model's now (F.recount).
+function F.countSum()
+    if market.state() ~= "open" then return nil end
+    local sum = 0
+    for _, node in ipairs(F.treeRoots()) do
+        if node.hidden ~= true then sum = sum + (F.countOf(node) or 0) end
+    end
+    return sum
+end
+
+-- The node's words where it is named: a category alone, a deeper node after its parent
+-- ("Cloth: Chest").
+function F.nodeWord(node)
+    if node == nil then return nil end
+    if node.parent ~= nil and type(node.parent.name) == "string" then
+        return TEXT.categorySub(node.parent.name, node.name)
+    end
+    return node.name
+end
+
+-- The field's list and the pane's rows, read again after a pick and at every swap (the
+-- counts move); the picked node is kept across swaps, empty or not. While the model is
+-- not open no count is drawn and the observed tree keeps the nodes it last showed.
+function F.fillCategories(view)
+    local roots = F.treeRoots()
+    if F.TREE.observed and market.state() == "open" then F.shade(F.TREE) end
+    local rows = F.treeRows(roots, view.nodeKey, view.rows)
+    local items = view.fieldItems
+    for k = #items, 1, -1 do items[k] = nil end
+    local all = view.allItem
+    if all == nil then
+        all = { id = "all", text = TEXT.categoryAll, level = 1 }
+        view.allItem = all
+    end
+    all.count = F.countOf(nil)
+    items[1] = all
+    -- F.countSum, from the counts the shown categories just read.
+    local sum = all.count ~= nil and 0 or nil
+    for _, node in ipairs(rows) do
+        local d = F.describe(view, node)
+        items[#items + 1] = d
+        if sum ~= nil and node.parent == nil then sum = sum + (d.count or 0) end
+    end
+    view.countSum, view.recountAt = sum, F.frameNow()
+    local dropdown = view.category
+    if dropdown ~= nil then pcall(dropdown.SetItems, dropdown, items, view.nodeKey or "all") end
+    view.categoryWord, view.categorySub, view.captionItems = F.nodeWord(view.node), nil, nil
+    if view.node ~= nil and view.node.parent ~= nil then view.categorySub = view.node.name end
+    F.paintPane(view)
+end
+
+-- ── The pane ────────────────────────────────────────────────────────────────
+
+-- The kit's tree list on the content's left, as tall as the table beside it, built the
+-- first time a layout gives it room. A press on its rows follows the client's rule, which
+-- the list keeps; the frames put the node it lands on in force.
+function F.ensurePane(view)
+    if view.pane ~= nil then return view.pane or nil end
+    local pane = type(UI.TreeList) == "function" and UI.TreeList(view.root, {
+        onPick = function(key) F.choose(view, key) end, allText = TEXT.categoryAll }) or false
+    view.pane = pane
+    view.root.pane = pane or nil
+    if not pane then return nil end
+    F.call(pane, "SetCounts", F.countOf)
+    F.paintPane(view)
+    return pane
+end
+
+-- The tree again only when a node was added, shown or hidden; else the counts re-read.
+function F.paintPane(view)
+    local tree = view.pane or nil
+    if tree == nil then return end
+    local roots = F.treeRoots()
+    local version = F.TREE.version
+    if tree._mkVersion ~= version or tree._mkRoots ~= roots then
+        tree._mkVersion, tree._mkRoots = version, roots
+        F.call(tree, "SetNodes", roots)
+    else
+        F.call(tree, "SetCounts", F.countOf)
+    end
+    F.call(tree, "SetSelected", view.nodeKey or nil)
+end
+
+function F.placePane(view, paneW, top, height)
+    if paneW == nil then
+        if view.pane then F.shown(view.pane, false) end
+        return
+    end
+    local pane = F.ensurePane(view)
+    if pane == nil then return end
+    F.place(pane, view.root, 0, -top, paneW, height)
+    F.shown(pane, true)
+end
+
+-- What the pane's widest row measures: the name at its level's indent (24, 36, 48), the
+-- count column at the total's digits and the scrollbar's band, over every node it can
+-- list, so a pick never moves it; at most the cap, and never under the floor nor the All
+-- row's own need (`view.paneFloor`: the way back is never cut). Measured again on a theme
+-- change, when the tree's nodes move and when the total gains a digit.
+function F.paneWant(view)
+    local tree = F.TREE
+    F.treeRoots()
+    local total = F.paneTotal(view)
+    local digits, rest = 1, math.floor(total)
+    while rest >= 10 do
+        digits, rest = digits + 1, math.floor(rest / 10)
+    end
+    if view.paneWant ~= nil and view.paneDigits == digits
+        and view.paneVersion == tree.version then
+        return view.paneWant
+    end
+    local widest = 0
+    for _, node in pairs(tree.byKey) do
+        if not node.hidden and type(node.name) == "string" then
+            local w = 12 * ((node.level or 1) + 1) + F.measure(view, node.name, "body", true)
+            if w > widest then widest = w end
+        end
+    end
+    local md = F.space("md", 8)
+    local tail = md + F.measure(view, TEXT.count(total), "small") + md
+        + (UI.SCROLLBAR_WIDTH or 12) + 2
+    local floor = math.max(UI.MARKET_PANE_MIN,
+        math.ceil(24 + F.measure(view, TEXT.categoryAll(), "body") + tail))
+    view.paneFloor = floor
+    view.paneWant = math.max(floor, math.min(UI.MARKET_PANE_MAX, math.ceil(widest + tail)))
+    view.paneDigits, view.paneVersion = digits, tree.version
+    return view.paneWant
+end
+
+-- The total the count column is sized for: the largest this mount has stood under, the
+-- open model's, the ids a build reads (some may hold no figure) and every earlier one, so
+-- a first build sizes it for what it reads, the swap keeps the width the build stood at,
+-- and neither a rebuild nor a delivery that leaves fewer rows ever narrows the pane.
+function F.paneTotal(view)
+    local _, reading = market.progress()
+    local total = math.max(tonumber(view.paneTotal) or 0, F.countOf(nil) or 0,
+        tonumber(reading) or 0)
+    view.paneTotal = total
+    return total
+end
+
+-- ── The row menu ────────────────────────────────────────────────────────────
+--
+-- A right-click on a row picks it, then opens the kit's menu at the pointer: the band's
+-- own presses on that item, each only where it acts. Nothing here buys, posts or queries.
+
+function F.onContext(view, id)
+    if id == nil or market.state() ~= "open" then return end
+    local entries = F.menuEntries(view, id)
+    if #entries == 0 then return end
+    local menu = F.ensureMenu(view)
+    if menu == nil then return end
+    view.menuFor = id
+    F.call(menu, "Open", entries, nil)
+end
+
+-- One handle a mount, kept on its root where the frame walk finds it; the kit holds the
+-- one frame every handle opens.
+function F.ensureMenu(view)
+    if view.menu ~= nil then return view.menu or nil end
+    local menu = type(UI.Menu) == "function" and UI.Menu(view.root, {}) or nil
+    view.menu = type(menu) == "table" and menu or false
+    view.root.menu = view.menu or nil
+    return view.menu or nil
+end
+
+function F.closeMenu(view)
+    if view.menuFor == nil then return end
+    view.menuFor = nil
+    local menu = view.menu
+    if menu and F.call(menu, "IsOpen") == true then F.call(menu, "Close") end
+end
+
+-- Add (naming the list where the player keeps several) unless the item is on the list an
+-- add fills; Show in Shopping where a list holds it; Show in Auctioning where the player
+-- carries some. A caption naming a list is a string, which the menu writes through the
+-- sanitized setter; the others are resolvers.
+function F.menuEntries(view, id)
+    local entries = view.menuList
+    if entries == nil then
+        entries = {}
+        view.menuList = entries
+        view.menuAdd = { onPress = function() F.menuPress(view, "add") end }
+        view.menuShop = { onPress = function() F.menuPress(view, "shopping") end,
+            text = TEXT.showShopping }
+        view.menuGo = { onPress = function() F.menuPress(view, "auctioning") end,
+            text = TEXT.showAuctioning }
+    end
+    for k = #entries, 1, -1 do entries[k] = nil end
+    local held = F.listsHolding(id)
+    local target = F.targetList()
+    local onTarget = held ~= nil and (target == nil or held.names[target] == true)
+    if not onTarget then
+        view.menuAdd.text = target ~= nil and TEXT.menuAddTo(target) or TEXT.add
+        entries[#entries + 1] = view.menuAdd
+    end
+    if held ~= nil then entries[#entries + 1] = view.menuShop end
+    if F.itemCounts(id) > 0 and F.canGo(view, "auctioning") then
+        entries[#entries + 1] = view.menuGo
+    end
+    return entries
+end
+
+function F.menuPress(view, what)
+    local id = view.menuFor
+    F.closeMenu(view)
+    if id == nil then return end
+    if what == "add" then
+        F.addToList(view, id)
+    elseif what == "shopping" then
+        F.showInShopping(view, F.listsHolding(id))
+    else
+        F.goTo(view, "auctioning")
     end
 end
 
@@ -2459,13 +3044,17 @@ function F.noMatchModel(view, listed)
     local model = {
         titleResolver = TEXT.noMatchTitle,
         becauseResolver = function()
-            local pending = F.namesWaiting(view)
+            local pending = F.namesMatching(view)
             if pending > 0 then return TEXT.noMatchLoading(pending) end
             if listed then return TEXT.noMatchListed(view.categoryWord) end
+            -- With no search, the picked category is what holds nothing.
+            if view.node ~= nil and view.query == "" and view.linkId == false then
+                return TEXT.categoryEmpty(view.categoryWord)
+            end
             return TEXT.noMatch(view.categoryWord)
         end,
         nextResolver = function()
-            if F.namesWaiting(view) > 0 then return TEXT.noMatchLoadingNext() end
+            if F.namesMatching(view) > 0 then return TEXT.noMatchLoadingNext() end
             return nil
         end,
     }
@@ -2485,6 +3074,13 @@ function F.namesWaiting(view)
     if view.query == "" and not byName then return 0 end
     local pending = market.namesPending()
     return type(pending) == "number" and pending or 0
+end
+
+-- The names still loading where they decide whether a row is shown at all: under a text
+-- search alone, since the name order only orders the rows a pick or a chip keeps.
+function F.namesMatching(view)
+    if view.query == "" then return 0 end
+    return F.namesWaiting(view)
 end
 
 F.OFF = { titleResolver = TEXT.offTitle, becauseResolver = TEXT.off }
@@ -2550,7 +3146,7 @@ function F.paintState(view)
 end
 
 function F.filtering(view)
-    return view.query ~= "" or view.linkId ~= false or view.classID ~= false or view.listed
+    return view.query ~= "" or view.linkId ~= false or view.nodeKey ~= false or view.listed
 end
 
 -- ── The toolbar's stamp ─────────────────────────────────────────────────────
@@ -2830,9 +3426,11 @@ F.RESET_REASONS = { swap = true, closed = true, released = true, error = true }
 F.onModel = function(reason, provider, id)
     -- A model stood once this session: an idle one after it was released, not never built.
     if reason == "swap" then F.swapped = true end
+    if F.RESET_REASONS[reason] then F.TREE.gen = F.TREE.gen + 1 end
     for _, view in ipairs(views) do
         if reason == "gone" then
             if provider == view.p then
+                if view.menuFor == id then F.closeMenu(view) end
                 view.goneId, view.goneFresh, view.selectedId = id, true, nil
                 view.selectedAt, view.refusal = nil, nil
                 if F.visible(view) then F.paint(view) else view.dirty = true end
@@ -2858,6 +3456,11 @@ F.onModel = function(reason, provider, id)
             elseif F.RESET_REASONS[reason] then
                 view.rebuilding, view.categoriesOwed, view.selectedAt = false, true, nil
                 if reason == "swap" then
+                    -- The menu goes with an item that left the data.
+                    if view.menuFor ~= nil and (view.p == nil
+                        or view.p:indexOfId(view.menuFor) == nil) then
+                        F.closeMenu(view)
+                    end
                     F.settleGone(view)
                     F.settleOwed(view, true)
                 elseif reason ~= "error" then
@@ -2885,6 +3488,7 @@ function F.onNames(view)
         view.enterFn = view.enterFn or function() F.settleEnter(view) end
         if not BBB.ClientAfter(0, view.enterFn) then F.settleEnter(view) end
     end
+    F.recount(view)
     if not F.visible(view) or view.metaFn == nil then return end
     if view.query == "" and F.call(view.list, "SortKey") ~= "item" then return end
     local pending = market.namesPending()
@@ -2897,6 +3501,26 @@ function F.onNames(view)
     view.metaArmed = true
     local beat = math.max(0, tonumber(BBB.MARKET_NAME_RESORT_SECONDS) or 1)
     if not BBB.ClientAfter(beat, view.metaFn) then view.metaFn() end
+end
+
+-- A name landing can class an item the build counted unclassed, moving its category's
+-- count with no swap: the counts are summed again at most once a follow-up's beat while
+-- names arrive, and at once when the last one lands, and drawn again where the sum moved.
+function F.recount(view)
+    local pending, now = market.namesPending(), F.frameNow()
+    local beat = math.max(0, tonumber(BBB.MARKET_NAME_RESORT_SECONDS) or 1)
+    if type(pending) == "number" and pending > 0 and now ~= nil and view.recountAt ~= nil
+        and now - view.recountAt < beat then
+        return
+    end
+    view.recountAt = now
+    local sum = F.countSum()
+    if sum == nil or sum == view.countSum then return end
+    if F.visible(view) then
+        F.fillCategories(view)
+    else
+        view.categoriesOwed, view.dirty = true, true
+    end
 end
 market.onChange(F.onModel)
 
@@ -3110,16 +3734,27 @@ end
 
 -- The category and the chip let go, the search kept.
 function F.dropFilters(view)
-    if view.classID or view.listed then
-        view.classID, view.subclassID, view.listed = false, false, false
-        if view.p ~= nil then
-            market.setCategory(view.p, nil, nil)
-            market.setChip(view.p, "listed", false)
-        end
+    if view.node ~= nil or view.listed then
+        F.applyNode(view, nil)
+        view.listed = false
+        if view.p ~= nil then market.setChip(view.p, "listed", false) end
         F.call(view.chips, "Select", "all", true)
         F.fillCategories(view)
     end
     F.noteFilters(view)
+end
+
+-- The category rows the mount lists now: each key, name, level and count of items (nil
+-- while the model is not open, as the pane draws none), and which is picked and which are
+-- open.
+function F.stateRows(view)
+    local out = {}
+    for _, node in ipairs(view.rows) do
+        out[#out + 1] = { key = node.key, name = node.name, level = node.level or 1,
+            count = F.countOf(node), picked = node == view.node,
+            open = F.onPath(node, view.node) }
+    end
+    return out
 end
 
 --- What a Market mount shows, in counts and words, never a figure: `mount` names the
@@ -3142,7 +3777,8 @@ function UI.MarketState(mount)
         state = released and "released" or state, released = released,
         mode = view.kind, rows = shown, total = rows,
         namesPending = pending, namesKnown = known, query = view.query,
-        category = view.categoryWord,
+        category = view.categoryWord, categoryKey = view.nodeKey or nil,
+        pane = view.paneW or false, categories = F.stateRows(view),
         sortKey = F.call(view.list, "SortKey"), sortDir = F.call(view.list, "SortDirection"),
         selectedId = view.selectedId, mount = view.dock and "dock" or "window",
         set = view.set, band = view.bandState,

@@ -2741,6 +2741,7 @@ L["MARKET_STATE_RETAIL_STANDALONE"] = "Retail-Preise kommen nur über die Deskto
 L["MARKET_GO_SCAN"] = "Zum Scannen"
 L["MARKET_NO_MATCH"] = "Kein Gegenstand mit Preis passt zu deiner Suche."
 L["MARKET_NO_MATCH_IN"] = "Kein Gegenstand in %s passt zu deiner Suche."
+L["MARKET_NO_MATCH_CATEGORY_EMPTY"] = "In %s hat kein Gegenstand einen Preis in diesem Auktionshaus."
 L["MARKET_NO_MATCH_LISTED"] = "Gerade wird kein Gegenstand angeboten."
 L["MARKET_NO_MATCH_LISTED_IN"] = "In %s wird gerade nichts angeboten."
 L["MARKET_NO_MATCH_LOADING"] = "Noch passt kein Gegenstandsname: %s Namen werden noch geladen."
@@ -2762,6 +2763,10 @@ L["MARKET_ADDS_TO"] = "Kommt auf die Liste '%s'"
 L["MARKET_ADD"] = "Auf die Einkaufsliste"
 L["MARKET_SHOW_SHOPPING"] = "In Einkaufen zeigen"
 L["MARKET_SHOW_AUCTIONING"] = "In Auktionieren zeigen"
+L["MARKET_MENU_ADD_TO"] = "Auf die Liste '%s'"
+L["MARKET_CATEGORIES_MATCH"] = "Die %s Kategorien des Markts stimmen mit denen des Auktionshauses überein."
+L["MARKET_CATEGORIES_UNREAD"] = "Öffne zuerst das Auktionshaus: Seine Kategorien werden dort gelesen."
+L["MARKET_CATEGORIES_UNCOMPARED"] = "Die Kategorien des Markts ließen sich hier nicht mit denen des Auktionshauses vergleichen."
 
 
 _G.BINDING_HEADER_BOOTYBAYBROKER = "BootyBayBroker"

@@ -5441,6 +5441,9 @@ L["MARKET_GO_SCAN"] = "Go to Scan"
 -- again. The presses: Show unlisted lifts the chip alone; Show all clears every filter.
 L["MARKET_NO_MATCH"] = "No item with a price matches your search."
 L["MARKET_NO_MATCH_IN"] = "No item in %s matches your search."
+-- A category picked with no search and no chip, and no priced item in it (%s the category,
+-- in the game's own words, as MARKET_NO_MATCH_IN names it).
+L["MARKET_NO_MATCH_CATEGORY_EMPTY"] = "No item in %s has a price at this auction house."
 L["MARKET_NO_MATCH_LISTED"] = "No item is listed right now."
 L["MARKET_NO_MATCH_LISTED_IN"] = "Nothing in %s is listed right now."
 L["MARKET_NO_MATCH_LOADING"] = "No item name matches yet: %s names are still loading."
@@ -5477,6 +5480,18 @@ L["MARKET_ADDS_TO"] = "Adds to '%s'"
 L["MARKET_ADD"] = "Add to shopping list"
 L["MARKET_SHOW_SHOPPING"] = "Show in Shopping"
 L["MARKET_SHOW_AUCTIONING"] = "Show in Auctioning"
+-- The right-click menu on a Market row, where the player keeps more than one shopping list:
+-- the add press naming the list it fills (%s the list's name, as the player typed it, as
+-- MARKET_ADDS_TO names it). With one list or none the menu says MARKET_ADD.
+L["MARKET_MENU_ADD_TO"] = "Add to '%s'"
+-- /bbb market categories: the Market's category list held to the one the auction house
+-- builds while its own window is loaded. The words are the same, %s the number of
+-- categories compared; else the house must be opened before its list can be read; else
+-- the two could not be compared (the Market lists its own classes on this game version,
+-- or the house's list is not in the shape it reads).
+L["MARKET_CATEGORIES_MATCH"] = "The Market's %s categories match the auction house's."
+L["MARKET_CATEGORIES_UNREAD"] = "Open the auction house first: its categories are read there."
+L["MARKET_CATEGORIES_UNCOMPARED"] = "The Market's categories could not be compared with the auction house's here."
 
 
 -- ── Key binding (Bindings.xml) ──────────────────────────────────────────────

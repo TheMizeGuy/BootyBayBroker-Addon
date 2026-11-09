@@ -1481,7 +1481,13 @@ end
 --- caller-owned array `into` at 1..n with the tail past n cleared, or nil with `into`
 --- emptied when no source is open (the kill switch, the pool gate, every window closed).
 --- Ids only, never a figure: a surface reads each row's figures through ItemPriceQuote.
---- Returns `n, deliveredOpen, scanOpen, peerOpen`. Order is unspecified.
+--- Returns `n, deliveredOpen, scanOpen, peerOpen, scanLeads, peerLeads, peerFrom`.
+--- `scanLeads` and `peerLeads` say whether that open source can lead a row's buyout:
+--- beside a finite delivery with an observation stamp, false is proved (every item the
+--- source holds is delivered with a buyout of its own observed no earlier than the scan,
+--- so arbitrateBuyout gives each to the delivery), and true may be more than the rows
+--- show; elsewhere they are the open bits. `peerFrom` names whose scan the peer source is.
+--- Order is unspecified.
 function BBB:PricedItemIds(into)
     if type(into) ~= "table" then return nil end
     if not priceDeliveryEnabled(self) then return emptied(into) end
@@ -1489,6 +1495,11 @@ function BBB:PricedItemIds(into)
     local okBucket, bucket = pcall(currentBucket, self)
     local rows = okBucket and type(bucket) == "table" and bucket.rows or nil
     local deliveredOpen = rows ~= nil
+    -- The stamp a finite delivery proves its buyouts by, and their column.
+    local deliveredAt = rows and not continuousDelivery(self, bucket) and deliveredStamp(bucket)
+        or nil
+    local col = deliveredAt and type(bucket.fieldCol) == "table" and bucket.fieldCol.minBuyout
+        or nil
     local n = 0
     if rows then
         for id in pairs(rows) do
@@ -1500,24 +1511,41 @@ function BBB:PricedItemIds(into)
     end
     -- The player's own sweep is appended, then compacted in place against the bucket.
     -- Open is read off the raw count: an open snapshot always holds rows (HasPrices).
-    local scanFrom, written, scanOpen = n, n, false
+    local scanFrom, written, scanOpen, scanLeads, scanAt = n, n, false, false, nil
     if type(self.ScanPriceIds) == "function" then
         local okScan, m = pcall(self.ScanPriceIds, self, into, n)
         if okScan and type(m) == "number" and m > n and m < 2 ^ 31 and m == math.floor(m) then
-            scanOpen, written = true, m
+            scanOpen, written, scanLeads = true, m, true
+            if deliveredAt then
+                local okAt, _, at = pcall(scanSource, self, nil)
+                scanAt = okAt and validExpiry(at) and at or nil
+                scanLeads = scanAt == nil or scanAt > deliveredAt
+            end
             local kept = n
             for i = n + 1, m do
                 local id = into[i]
-                if listableItemId(id) and not (rows and rows[id] ~= nil) then
-                    kept = kept + 1
-                    into[kept] = id
+                if listableItemId(id) then
+                    local row = rows and rows[id]
+                    if row == nil then
+                        kept = kept + 1
+                        into[kept] = id
+                    elseif not scanLeads then
+                        -- An older sweep still leads a row priced by its market value alone.
+                        local own = col and drawableCopper(row[col])
+                        scanLeads = own == nil or own <= 0
+                    end
                 end
             end
             n = kept
+            if n > scanFrom then scanLeads = true end
         end
     end
-    local map = openPeer(self)
+    local map, peerAt, _, peerFrom = openPeer(self)
+    local peerLeads = false
     if map then
+        -- Newer than the delivery, or than a sweep that leads, it can displace either.
+        peerLeads = not deliveredAt or peerAt > deliveredAt
+            or (scanLeads and (scanAt == nil or peerAt > scanAt))
         -- The sweep's ids as a set only when both it and the peer contribute.
         local seen
         if n > scanFrom and next(map) ~= nil then
@@ -1525,10 +1553,20 @@ function BBB:PricedItemIds(into)
             for i = scanFrom + 1, n do seen[into[i]] = true end
         end
         for id in pairs(map) do
-            if listableItemId(id) and not (rows and rows[id] ~= nil)
-                and not (seen and seen[id]) then
-                n = n + 1
-                into[n] = id
+            if listableItemId(id) then
+                local row = rows and rows[id]
+                if row == nil and not (seen and seen[id]) then
+                    n = n + 1
+                    into[n] = id
+                    peerLeads = true
+                elseif not peerLeads then
+                    if row == nil then
+                        peerLeads = scanAt == nil or peerAt > scanAt
+                    else
+                        local own = col and drawableCopper(row[col])
+                        peerLeads = own == nil or own <= 0
+                    end
+                end
             end
         end
     end
@@ -1540,7 +1578,7 @@ function BBB:PricedItemIds(into)
         into[i] = nil
         i = i + 1
     end
-    return n, deliveredOpen, scanOpen, map ~= nil
+    return n, deliveredOpen, scanOpen, map ~= nil, scanLeads, peerLeads, map and peerFrom or nil
 end
 
 -- Decode the current realm's pending chunk and release every other one; from

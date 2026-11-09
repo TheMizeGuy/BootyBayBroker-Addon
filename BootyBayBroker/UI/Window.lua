@@ -97,6 +97,8 @@ local DOCK_MOUNTS = { auto = true, companion = true }
 local NAV = {
     { id = "dashboard", icon = "dashboard",
       text = function() return label("UI_NAV_DASHBOARD", "Dashboard") end },
+    { id = "market", icon = "market",
+      text = function() return label("UI_NAV_MARKET", "Market") end },
     { id = "tasks", icon = "task",
       text = function() return label("UI_NAV_TASKS", "Tasks") end },
     { group = "ah",
@@ -107,8 +109,6 @@ local NAV = {
       text = function() return label("UI_NAV_AUCTIONING", "Auctioning") end },
     { id = "cancel", icon = "cancel",
       text = function() return label("UI_NAV_CANCEL", "Cancel scan") end },
-    { id = "market", icon = "market",
-      text = function() return label("UI_NAV_MARKET", "Market") end },
     { group = "production",
       text = function() return label("UI_GROUP_PRODUCTION", "Production") end },
     { id = "crafting", icon = "crafting",

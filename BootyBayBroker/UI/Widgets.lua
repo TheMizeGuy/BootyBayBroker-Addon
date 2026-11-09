@@ -3625,11 +3625,18 @@ end
 -- another closes it; Escape closes it and leaves its window (UI.HoldEscape).
 --
 -- opts: items = { { id, key + fallback | caption = id | text = fn | untrusted = s,
--- maxBytes, indent } }, selected, onSelect(id), width (140), popupWidth, popupMaxWidth,
--- height (Theme.control "md"), point, dynamic (may be built, or emptied, with no items),
--- emptyText (a resolver for the word shown while no item is offered), maxRows, escape
--- (false leaves Escape to the window). An item with `indent = true` is drawn one step in,
--- under the item before it, and is chosen like any other.
+-- maxBytes, level, glyph, count, open, keepOpen } }, selected, onSelect(id), width (140),
+-- popupWidth, popupMaxWidth, height (Theme.control "md"), point, dynamic (may be built,
+-- or emptied, with no items), emptyText (a resolver for the word shown while no item is
+-- offered), maxRows, escape (false leaves Escape to the window).
+-- A TREE IN THE LIST (any item naming a `level`): an item stands ctl.TREE_STEP in per
+-- level past the first, every row keeps a disclosure glyph's slot, `glyph` names the
+-- glyph ("chevronRight", "chevronDown"), `count` draws a dimmed count at the row's end
+-- and `open` marks the open path's ink. A `keepOpen` item leaves the list open when it is
+-- picked and is reported even when it is already the choice, so the caller can step back
+-- to its parent and hand the list its new rows (SetItems, which brings the choice into view
+-- on that refill; any other refill of an open list keeps its place unless the choice
+-- moved). `indent = true` stands for level 2.
 -- Methods: Selected(), Select(id[, quiet]), SetItems(items[, selectedId]) -> count,
 -- ItemCount(), IsOpen(), Open(), Close(), Toggle(), Refresh(), PopupSide() ("right" or
 -- "left": which way the list opened, toward the room the window leaves it),
@@ -3741,13 +3748,151 @@ end
 -- Hoisted, so an opening list builds no closure for its hold.
 function ctl.closeDropdown(drop) drop:Close() end
 
--- An item drawn under the one before it (`indent = true`, a subclass under its class):
--- its words start one more `md` in. Latched per row.
-function ctl.indentRow(row, indented, inset)
-    if row._indented == indented then return end
-    row._indented = indented
-    row._captionLeft = inset + (indented and themeSpace("md", 8) or 0)
-    if row.caption ~= nil then ctl.placeCaption(row, row.caption) end
+-- ── The choice row: the dropdown's list, the tree pane and the row menu ──────
+--
+-- ONE ROW for every list of choices the kit draws: a flat press a nav row high, its words
+-- at the inset, the hover ground, and the current choice's pair (the bg.active ground and
+-- the accent leading bar) hidden until a host marks it. A row in a tree carries a
+-- disclosure glyph and a count, each made the first bind that names one, so a plain list
+-- builds what it always did. Its words rest at `rest` (`treeRest` in a tree) and lift to
+-- text.hi under the pointer, on the current choice and along the open path; an empty
+-- node's words and every count rest at `low` and lift with the row (rule L1). Only the
+-- pane's own ground (bg.panel) takes text.low; a list on bg.hover keeps `low` at text.mid.
+-- opts: width, height, point, inset, onClick, hover = { token, alpha } (the flat press's
+-- bg.hover when nil), rest ("text.hi"), treeRest ("text.mid"), low ("text.mid").
+ctl.TREE_STEP = 12
+
+function ctl.choiceRow(parent, opts)
+    local rest = opts.rest or "text.hi"
+    local row = UI.Button(parent, {
+        kind = "flat", justify = "LEFT", captionLeft = opts.inset, textColor = rest,
+        width = opts.width, height = opts.height, point = opts.point, onClick = opts.onClick,
+    })
+    if row == nil then return nil end
+    if row.hoverTexture and opts.hover then
+        paintTexture(row.hoverTexture, opts.hover[1], opts.hover[2])
+    end
+    row.selection = createTexture(row, "BACKGROUND")
+    if row.selection then
+        call(row.selection, "SetAllPoints", row)
+        paintTexture(row.selection, "bg.active")
+        call(row.selection, "Hide")
+    end
+    row.mark = ctl.rule(row, "ARTWORK", "select.mark", "w", ctl.mark(2))
+    if row.mark then
+        call(row.mark, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, 0)
+        call(row.mark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+        call(row.mark, "Hide")
+    end
+    row._inset, row._restPlain = opts.inset, rest
+    row._restTree, row._low = opts.treeRest or "text.mid", opts.low or "text.mid"
+    row._rest, row._words = rest, rest
+    ctl.hookScript(row, "OnEnter", ctl.choiceEnter)
+    ctl.hookScript(row, "OnLeave", ctl.choiceLeave)
+    return row
+end
+
+-- The row's inks for its state, each latched.
+function ctl.inkChoice(row)
+    local raised = row._hovered == true or row._current == true
+    local words = row._rest
+    if raised or row._open then
+        words = "text.hi"
+    elseif row._empty then
+        words = row._low
+    end
+    if row._words ~= words then
+        row._words = words
+        row._textToken = words
+        if row.caption ~= nil and row._uiEnabled ~= false then paintText(row.caption, words) end
+        if row.glyph ~= nil then ctl.tintGlyph(row.glyph, words) end
+    end
+    if row.count ~= nil then row.count:SetRaised(raised) end
+end
+
+-- Whether the client cut the row's words short.
+function ctl.choiceCut(row)
+    local caption = row.caption
+    if caption == nil then return false end
+    local ok, cut = call(caption, "IsTruncated")
+    if ok and type(cut) == "boolean" then return cut end
+    local okWidth, width = call(caption, "GetWidth")
+    return okWidth and type(width) == "number" and UI.TextWidth(caption, 0) > width + 0.5
+end
+
+-- Hoisted, shared by every choice row. A name cut short says itself whole on hover, as
+-- the client's own category list does (TruncatedTooltipScript_OnEnter); a whole one draws
+-- no tooltip at all.
+function ctl.choiceEnter(row)
+    row._hovered = true
+    ctl.inkChoice(row)
+    if not ctl.choiceCut(row) then return end
+    local tip = _G.GameTooltip
+    if type(tip) ~= "table" or type(tip.SetOwner) ~= "function"
+        or type(tip.AddLine) ~= "function" or type(tip.Show) ~= "function" then
+        return
+    end
+    pcall(drawTooltip, tip, row, row:GetText(), nil, nil)
+end
+
+function ctl.choiceLeave(row)
+    row._hovered = nil
+    ctl.inkChoice(row)
+end
+
+-- Bind a row's shape: `level`'s indent (ctl.TREE_STEP a level), the disclosure `glyph`
+-- ("chevronRight", "chevronDown" or nil) and the `count` (a number, or nil for none). In a
+-- `tree` every row keeps the glyph's slot, so a node without children lines up with its
+-- siblings. `open` is the open path's ink. The words are the caller's to bind after.
+function ctl.bindChoice(row, level, glyph, count, tree, open)
+    level = tonumber(level) or 1
+    if level < 1 then level = 1 end
+    count = tonumber(count)
+    if glyph ~= nil and row.glyph == nil then
+        row.glyph = UI.Glyph(row, nil, { size = ctl.GLYPH_UNITS })
+        if row.glyph ~= nil then ctl.tintGlyph(row.glyph, row._words) end
+        row._glyphX = nil
+    end
+    if count ~= nil and row.count == nil then
+        row.count = UI.Value(row, { font = "small", color = row._low, justify = "RIGHT",
+            point = { "RIGHT", row, "RIGHT", -row._inset, 0 } })
+    end
+    local x = row._inset + (level - 1) * ctl.TREE_STEP
+    if row.glyph ~= nil then
+        if row._glyphX ~= x then
+            row._glyphX = x
+            call(row.glyph, "ClearAllPoints")
+            call(row.glyph, "SetPoint", "LEFT", row, "LEFT", x, 0)
+        end
+        ctl.setGlyph(row.glyph, glyph)
+    end
+    local right = 0
+    if row.count ~= nil then
+        if count ~= nil then
+            row.count:BindCount(count)
+            call(row.count, "Show")
+            right = UI.TextWidth(row.count, 0) + themeSpace("md", 8)
+        else
+            call(row.count, "Hide")
+        end
+    end
+    local left = tree and (x + ctl.GLYPH_UNITS + themeSpace("sm", 4)) or x
+    if row._captionLeft ~= left or row._captionRight ~= right then
+        row._captionLeft, row._captionRight = left, right
+        if row.caption ~= nil then ctl.placeCaption(row, row.caption) end
+    end
+    row._rest = tree and row._restTree or row._restPlain
+    row._open = open == true
+    row._empty = count == 0
+    ctl.inkChoice(row)
+end
+
+-- The width a list needs for a bound row's words whole: its lead, the words, its count's
+-- room, the inset after and a unit of the list's edge each side.
+function ctl.choiceNeed(row)
+    local ink = row.caption and UI.TextWidth(row.caption, 0) or 0
+    return math.ceil((row._captionLeft or row._inset) + ink + (row._captionRight or 0)
+        + row._inset + 2)
 end
 
 -- How many rows fit between `field`'s foot and the screen's, or nil where the client
@@ -3917,43 +4062,48 @@ function UI.Dropdown(parent, opts)
         return (wide or self._popupWidth or popupWidth) - 2 * edge - band
     end
 
+    -- A pick: a `keepOpen` item stays open and is reported even when it is the choice
+    -- already; any other is chosen and the list closes.
+    local function pickRow(row)
+        local spec = row._spec
+        if spec ~= nil and spec.keepOpen == true then
+            -- Select writes the choice before it reports, so the caller's refill finds it
+            -- unchanged: the flag asks that refill to bring it into view.
+            frame._pickRefill = true
+            if frame._selectedId == row._itemId then
+                if type(opts.onSelect) == "function" then pcall(opts.onSelect, row._itemId) end
+            else
+                frame:Select(row._itemId)
+            end
+            frame._pickRefill = nil
+            return
+        end
+        frame:Select(row._itemId)
+        frame:Close()
+    end
+
     local function ensureRow(index)
         local row = popup.rows[index]
         if row ~= nil then return row end
-        row = UI.Button(popup, {
-            kind = "flat", justify = "LEFT", captionLeft = inset, textColor = "text.hi",
-            width = rowWidth(frame), height = rowHeight,
-            point = { "TOPLEFT", popup, "TOPLEFT", edge, -edge - (index - 1) * rowHeight },
-            onClick = function(self)
-                frame:Select(self._itemId)
-                frame:Close()
-            end,
-        })
-        if row == nil then return nil end
         -- The list's ground is already bg.hover, so a row under the pointer steps half
         -- way on to bg.active: the whole step is the current choice's alone, and two rows
         -- never wear the same ground while one is only under the pointer.
-        if row.hoverTexture then paintTexture(row.hoverTexture, "bg.active", 0.5) end
-        -- The current choice's marks: the selected nav row's own pair, the bg.active
-        -- ground over the hover and the accent bar at the leading edge.
-        row.selection = createTexture(row, "BACKGROUND")
-        if row.selection then
-            call(row.selection, "SetAllPoints", row)
-            paintTexture(row.selection, "bg.active")
-            call(row.selection, "Hide")
-        end
-        row.mark = ctl.rule(row, "ARTWORK", "select.mark", "w", ctl.mark(2))
-        if row.mark then
-            call(row.mark, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, 0)
-            call(row.mark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
-            call(row.mark, "Hide")
-        end
+        -- At the latched row width, so a row pooled while the list grows past its visible
+        -- rows is as wide as the rows before it; the next applyWidth resizes them together.
+        row = ctl.choiceRow(popup, {
+            inset = inset, width = frame._rowWidth or rowWidth(frame), height = rowHeight,
+            point = { "TOPLEFT", popup, "TOPLEFT", edge, -edge - (index - 1) * rowHeight },
+            hover = { "bg.active", 0.5 }, onClick = pickRow,
+        })
+        if row == nil then return nil end
         popup.rows[index] = row
         -- A HANDLE as well as the pool entry, so the derived frame walk reaches it.
         popup["row" .. index] = row
         return row
     end
 
+    -- The current choice's marks: the selected nav row's own pair, the bg.active ground
+    -- over the hover and the accent bar at the leading edge.
     local function markRows(self)
         if not popup then return end
         for i = 1, #popup.rows do
@@ -3961,7 +4111,41 @@ function UI.Dropdown(parent, opts)
             local current = i <= self._visible and row._itemId == self._selectedId
             if row.selection then call(row.selection, current and "Show" or "Hide") end
             if row.mark then call(row.mark, current and "Show" or "Hide") end
+            if row._current ~= current then
+                row._current = current
+                ctl.inkChoice(row)
+            end
         end
+    end
+
+    -- Whether any item names a level: the list is a tree.
+    local function isTree(self)
+        for i = 1, #self.items do
+            if self.items[i].level ~= nil then return true end
+        end
+        return false
+    end
+
+    local function bindItem(row, spec, tree)
+        row._itemId, row._spec = spec.id, spec
+        ctl.bindChoice(row, spec.level or (spec.indent == true and 2 or 1), spec.glyph,
+            spec.count, tree, spec.open)
+        ctl.itemWords(row, spec)
+    end
+
+    -- The first item to show so the choice is in view, centred where the list has rows
+    -- either side of it.
+    local function revealFirst(self, visible)
+        local first = self._first
+        for i = 1, #self.items do
+            if self.items[i].id == self._selectedId then
+                if i <= first or i > first + visible then
+                    first = i - math.ceil(visible / 2)
+                end
+                break
+            end
+        end
+        return first
     end
 
     -- Latched on the list's width AND the rows' (the band comes and goes with the
@@ -3987,18 +4171,17 @@ function UI.Dropdown(parent, opts)
         if limit < 0 then limit = 0 end
         if self._first > limit then self._first = limit end
         if self._first < 0 then self._first = 0 end
+        local tree = self._tree
         for i = 1, visible do
             local row = ensureRow(i)
             local spec = self.items[self._first + i]
             if row and spec then
-                row._itemId = spec.id
-                ctl.indentRow(row, spec.indent == true, inset)
-                ctl.itemWords(row, spec)
+                bindItem(row, spec, tree)
                 call(row, "Show")
             end
         end
         for i = visible + 1, #popup.rows do
-            popup.rows[i]._itemId = nil
+            popup.rows[i]._itemId, popup.rows[i]._spec = nil, nil
             call(popup.rows[i], "Hide")
         end
         call(popup, "SetHeight", rowHeight * math.max(visible, 1) + 2 * edge)
@@ -4060,28 +4243,28 @@ function UI.Dropdown(parent, opts)
         if not popup then return end
         local count = #self.items
         self._visible = math.min(count, self._rowCap or maxRows)
+        self._tree = isTree(self)
         -- THE LIST IS AS WIDE AS ITS LONGEST WORD, up to `popupMaxWidth` (twice the
-        -- field, never under 320), so the player reads each whole choice. Every item is
-        -- measured before the shown rows bind, so the list never widens under the pointer.
+        -- field, never under 320), so the player reads each whole choice: its lead, its
+        -- words and its count. Every item is measured before the shown rows bind, so the
+        -- list never widens under the pointer.
         local widest = popupWidth
-        local step = themeSpace("md", 8)
-        local function measure(row, spec)
-            local ink = row and row.caption and UI.TextWidth(row.caption, 0) or 0
-            local need = math.ceil(ink + 2 * inset + 2
-                + ((spec ~= nil and spec.indent == true) and step or 0))
+        local function measure(row)
+            if row == nil then return end
+            local need = ctl.choiceNeed(row)
             if need > widest then widest = need end
         end
         if count > self._visible then
             local probe = ensureRow(1)
             if probe then
                 for i = 1, count do
-                    ctl.itemWords(probe, self.items[i])
-                    measure(probe, self.items[i])
+                    bindItem(probe, self.items[i], self._tree)
+                    measure(probe)
                 end
             end
         end
         bindWindow(self)
-        for i = 1, self._visible do measure(popup.rows[i], self.items[self._first + i]) end
+        for i = 1, self._visible do measure(popup.rows[i]) end
         if count > self._visible then widest = widest + (UI.SCROLLBAR_WIDTH or 12) end
         local ceiling = tonumber(opts.popupMaxWidth) or math.max(2 * width, 320)
         if widest > ceiling then widest = ceiling end
@@ -4136,12 +4319,16 @@ function UI.Dropdown(parent, opts)
 
     -- A new list, and which of it is chosen. The choice stays where it was when that
     -- item is still offered, else lands on `selectedId`, else the first item; a list
-    -- with none shows `emptyText`. The caller is driving, so nothing is reported.
+    -- with none shows `emptyText`. The caller is driving, so nothing is reported. An open
+    -- list keeps its place unless the choice moved or a drill-down pick asked for it.
     function frame:SetItems(list, selectedId)
+        local fromPick = self._pickRefill
+        self._pickRefill = nil
         self.items = ctl.dropdownItems(list)
         bindRows(self)
+        local before = self._selectedId
         local want = selectedId
-        if want == nil then want = self._selectedId end
+        if want == nil then want = before end
         self._selectedId = nil
         if not self:Select(want, true) then
             if #self.items > 0 then
@@ -4155,6 +4342,9 @@ function UI.Dropdown(parent, opts)
                 markRows(self)
                 self:Close()
             end
+        end
+        if self:IsOpen() and (fromPick or self._selectedId ~= before) then
+            self:ScrollTo(revealFirst(self, self._visible))
         end
         return #self.items
     end
@@ -4180,6 +4370,11 @@ function UI.Dropdown(parent, opts)
         if not self.popup then return false end
         standDown(self)
         ctl.hideFaded(self.popup)
+        -- A hidden row hears no leave, so none keeps the pointer's lift for the next open.
+        for i = 1, #self.popup.rows do
+            local row = self.popup.rows[i]
+            if row._hovered then ctl.choiceLeave(row) end
+        end
         return true
     end
 
@@ -4194,15 +4389,7 @@ function UI.Dropdown(parent, opts)
         if fit ~= nil and fit < cap then cap = math.max(UI.DROPDOWN_MIN_ROWS, fit) end
         if cap > maxRows then cap = maxRows end
         local visible = math.min(#self.items, cap)
-        local first = self._first
-        for i = 1, #self.items do
-            if self.items[i].id == self._selectedId then
-                if i <= first or i > first + visible then
-                    first = i - math.ceil(visible / 2)
-                end
-                break
-            end
-        end
+        local first = revealFirst(self, visible)
         placeEdges(self)
         if cap ~= self._rowCap or visible ~= self._visible then
             self._rowCap, self._first = cap, first
@@ -4266,6 +4453,545 @@ function UI.Dropdown(parent, opts)
         frame:Select(items[1].id)
     end
     return frame
+end
+
+-- ── 14b. UI.TreeList — a tree of choices, docked open ───────────────────────
+--
+-- The pane form of the tree a dropdown also opens: one pooled choice row per visible node
+-- under an "All" row, the client's own selection rule (a pick filters to the node and
+-- opens its children, a press on any node of the open path steps back to that node's
+-- parent, only the picked path is open), its own scrollbar in a band it always keeps, and
+-- no keyboard.
+--
+-- Nodes: { key, level (1..3), name (untrusted words), children = { node, .. } | nil,
+-- parent = node | nil, hidden = true | nil }; a hidden node and everything under it never
+-- shows. SetNodes(roots) takes the WHOLE tree (its level-1 nodes in order) and indexes it
+-- by key; each selection flattens the open path into one reused array, so a paint after
+-- the first allocates nothing.
+-- opts: onPick(key | nil) when a pick moved the selection (nil is All), allText (the All
+-- row's words as a resolver; MARKET_CATEGORY_ALL), bg and border (the card's ground and
+-- edge: bg.panel and line.hard, false for none), width, height, point.
+-- Methods: SetNodes(roots), SetSelected(key) -> moved, Selected() -> key | nil,
+-- SetCounts(fn) (fn(node) a node's count, fn(nil) the All row's; a non-number shows no
+-- count), ContentHeight(), VisibleRows(), ScrollOffset(), ScrollTo(first - 1), and
+-- `rows[i]` the pooled rows, row._node the node each shows (nil on the All row).
+function ctl.onPath(node, selected)
+    local up = selected
+    while up ~= nil do
+        if up == node then return true end
+        up = up.parent
+    end
+    return false
+end
+
+-- Every node a reader sees for `selected`, depth first, into `out` from `n + 1`; answers
+-- the last index filled.
+function ctl.flattenTree(nodes, selected, out, n)
+    if type(nodes) ~= "table" then return n end
+    for i = 1, #nodes do
+        local node = nodes[i]
+        if type(node) == "table" and node.hidden ~= true then
+            n = n + 1
+            out[n] = node
+            if node.children ~= nil and ctl.onPath(node, selected) then
+                n = ctl.flattenTree(node.children, selected, out, n)
+            end
+        end
+    end
+    return n
+end
+
+function ctl.indexTree(nodes, byKey)
+    if type(nodes) ~= "table" then return end
+    for i = 1, #nodes do
+        local node = nodes[i]
+        if type(node) == "table" and node.hidden ~= true then
+            if node.key ~= nil then byKey[node.key] = node end
+            ctl.indexTree(node.children, byKey)
+        end
+    end
+end
+
+function ctl.hasShownChild(node)
+    local children = node.children
+    if type(children) ~= "table" then return false end
+    for i = 1, #children do
+        if type(children[i]) == "table" and children[i].hidden ~= true then return true end
+    end
+    return false
+end
+
+function ctl.treeAllText() return label("MARKET_CATEGORY_ALL", "All categories") end
+
+function UI.TreeList(parent, opts)
+    opts = options(opts) or {}
+    local ground, border = opts.bg, opts.border
+    if ground == nil then ground = "bg.panel" end
+    if border == nil then border = "line.hard" end
+    local frame = UI.Frame(parent, { width = opts.width, height = opts.height,
+        point = opts.point, bg = ground or nil, border = border or nil })
+    if not frame then return nil end
+    local rowHeight = themeRow("nav", 24)
+    local inset = themeSpace("md", 8)
+    local allText = type(opts.allText) == "function" and opts.allText or ctl.treeAllText
+    frame.rows = {}
+    frame._flat = {}
+    frame._byKey = {}
+    frame._roots, frame._selected, frame._countFn = nil, nil, nil
+    frame._total, frame._first, frame._visible = 1, 0, 0
+
+    local function rowWidth()
+        local ok, width = call(frame, "GetWidth")
+        if not ok or type(width) ~= "number" then width = 0 end
+        local w = width - 2 * ctl.onePixel(frame) - UI.SCROLLBAR_WIDTH
+        if w < 0 then w = 0 end
+        return w
+    end
+
+    -- The display index `i` (1 is All) as a node, nil for All.
+    local function nodeAt(i) return i > 1 and frame._flat[i - 1] or nil end
+
+    local function bindRow(row, i)
+        local node = nodeAt(i)
+        local selected = frame._selected
+        local countFn = frame._countFn
+        local count = nil
+        if countFn ~= nil then
+            local ok, value = pcall(countFn, node)
+            if ok and type(value) == "number" then count = value end
+        end
+        row._node = node
+        row._current = node == selected
+        -- The words are written only when they change: the untrusted route sanitizes, and a
+        -- paint that only moved the selection writes none.
+        if node == nil then
+            ctl.bindChoice(row, 1, nil, count, true, false)
+            if row._allRow ~= true then
+                row._allRow, row._name = true, nil
+                row:SetWords(allText)
+            end
+        else
+            local glyph = nil
+            local open = ctl.onPath(node, selected)
+            if ctl.hasShownChild(node) then glyph = open and "chevronDown" or "chevronRight" end
+            ctl.bindChoice(row, node.level, glyph, count, true, open and node ~= selected)
+            if row._name ~= node.name or row._allRow then
+                row._allRow, row._name = nil, node.name
+                row:SetUntrusted(node.name)
+            end
+        end
+        local current = row._current
+        if row.selection then call(row.selection, current and "Show" or "Hide") end
+        if row.mark then call(row.mark, current and "Show" or "Hide") end
+    end
+
+    local onRowClick
+
+    local function ensureRow(index)
+        local row = frame.rows[index]
+        if row ~= nil then return row end
+        local edge = ctl.onePixel(frame)
+        row = ctl.choiceRow(frame, {
+            inset = inset, width = rowWidth(), height = rowHeight,
+            point = { "TOPLEFT", frame, "TOPLEFT", edge, -edge - (index - 1) * rowHeight },
+            rest = "text.mid", treeRest = "text.mid", low = "text.low", onClick = onRowClick,
+        })
+        if row == nil then return nil end
+        frame.rows[index] = row
+        frame["row" .. index] = row
+        return row
+    end
+
+    local function bindWindow()
+        local limit = frame._total - frame._visible
+        if limit < 0 then limit = 0 end
+        if frame._first > limit then frame._first = limit end
+        if frame._first < 0 then frame._first = 0 end
+        for i = 1, frame._visible do
+            local row = ensureRow(i)
+            if row ~= nil then
+                bindRow(row, frame._first + i)
+                call(row, "Show")
+            end
+        end
+        for i = frame._visible + 1, #frame.rows do call(frame.rows[i], "Hide") end
+        local bar = frame.scrollBar
+        if bar ~= nil then
+            bar:SetTrackHeight(rowHeight * frame._visible)
+            bar:SetRange(frame._total, frame._visible)
+            bar:SetOffset(frame._first)
+        end
+    end
+
+    -- THE POOL FOLLOWS THE CARD: as many rows as its height holds whole, each as wide as
+    -- the card less its edges and the scrollbar's band. Latched on the size.
+    local function layout()
+        local okHeight, height = call(frame, "GetHeight")
+        if not okHeight or type(height) ~= "number" then height = 0 end
+        local width = rowWidth()
+        local edge = ctl.onePixel(frame)
+        local fit = math.floor((height - 2 * edge) / rowHeight)
+        if fit < 0 then fit = 0 end
+        frame._fit = fit
+        frame._visible = math.min(fit, frame._total)
+        if frame._rowWidth ~= width then
+            frame._rowWidth = width
+            for i = 1, #frame.rows do call(frame.rows[i], "SetWidth", width) end
+        end
+        bindWindow()
+    end
+
+    -- The display index of `node` (All is 1), or nil where it is not shown.
+    local function indexOf(node)
+        if node == nil then return 1 end
+        for i = 1, frame._total - 1 do
+            if frame._flat[i] == node then return i + 1 end
+        end
+        return nil
+    end
+
+    local function flatten()
+        local n = ctl.flattenTree(frame._roots, frame._selected, frame._flat, 0)
+        for i = #frame._flat, n + 1, -1 do frame._flat[i] = nil end
+        frame._total = n + 1
+        frame._visible = math.min(frame._fit or 0, frame._total)
+    end
+
+    -- `top`: the client's forceSelectionIntoView, the picked node at the pane's top unless
+    -- every row fits; otherwise it is only brought into view. All keeps the pane's place
+    -- (the client's RetainScrollPosition), which bindWindow clamps.
+    local function reveal(node, top)
+        if node == nil then return end
+        local index = indexOf(node) or 1
+        local first = frame._first
+        if top and frame._total > frame._visible then
+            first = index - 1
+        elseif index <= first then
+            first = index - 1
+        elseif index > first + frame._visible then
+            first = index - frame._visible
+        end
+        frame._first = first
+    end
+
+    local function select(node, top)
+        if node == frame._selected then return false end
+        frame._selected = node
+        flatten()
+        reveal(node, top)
+        bindWindow()
+        return true
+    end
+
+    -- The client's OnFilterClicked holds every node of the open path picked, so a press on
+    -- any of them steps back to its parent; a category it lands on comes to the top.
+    function onRowClick(row)
+        local node = row._node
+        local target = node
+        if node ~= nil and ctl.onPath(node, frame._selected) then target = node.parent end
+        local moved = select(target, target ~= nil and target.level == 1)
+        if moved and type(opts.onPick) == "function" then
+            pcall(opts.onPick, target and target.key or nil)
+        end
+    end
+
+    function frame:SetNodes(roots)
+        self._roots = type(roots) == "table" and roots or nil
+        for key in pairs(self._byKey) do self._byKey[key] = nil end
+        ctl.indexTree(self._roots, self._byKey)
+        local kept = self._selected and self._byKey[self._selected.key] or nil
+        self._selected = kept
+        flatten()
+        reveal(kept, false)
+        bindWindow()
+        return self._total - 1
+    end
+
+    function frame:SetSelected(key)
+        local node = key ~= nil and self._byKey[key] or nil
+        return select(node, false)
+    end
+
+    function frame:Selected() return self._selected and self._selected.key or nil end
+
+    function frame:SetCounts(fn)
+        self._countFn = type(fn) == "function" and fn or nil
+        bindWindow()
+        return true
+    end
+
+    function frame:ContentHeight()
+        return self._total * rowHeight + 2 * ctl.onePixel(self)
+    end
+
+    function frame:VisibleRows() return self._visible end
+    function frame:ScrollOffset() return self._first end
+
+    function frame:ScrollTo(first)
+        first = math.floor((tonumber(first) or 0) + 0.5)
+        local limit = self._total - self._visible
+        if limit < 0 then limit = 0 end
+        if first > limit then first = limit end
+        if first < 0 then first = 0 end
+        if first == self._first then return false end
+        self._first = first
+        bindWindow()
+        return true
+    end
+
+    frame.scrollBar = UI.ScrollBar(frame, {
+        point = { { "TOPRIGHT", frame, "TOPRIGHT", -ctl.onePixel(frame), -ctl.onePixel(frame) },
+            { "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -ctl.onePixel(frame), ctl.onePixel(frame) } },
+        onChange = function(offset) frame:ScrollTo(offset) end,
+    })
+    call(frame, "EnableMouseWheel", true)
+    call(frame, "SetScript", "OnMouseWheel", function(self, delta)
+        self:ScrollTo(self._first - (tonumber(delta) or 0) * UI.STACK_WHEEL_ROWS)
+    end)
+    ctl.hookScript(frame, "OnSizeChanged", function() layout() end)
+    layout()
+    return frame
+end
+
+-- ── 14c. UI.Menu — a few presses at the pointer ─────────────────────────────
+--
+-- A menu over a row, opened where the player's pointer is: ONE pooled frame for the
+-- session, built at the first Open and shared by every menu (one layer is open at a time),
+-- its rows the kit's choice rows. It opens toward the room (right and down, else left or
+-- up, inside the screen), as wide as its widest words (UI.MENU_MIN_WIDTH to
+-- UI.MENU_MAX_WIDTH, cut words saying themselves on hover), and shares the dropdown's one
+-- open layer: opening it closes an open list and the reverse. Escape closes it and leaves
+-- the window (UI.HoldEscape); a press elsewhere closes it and goes on to what it landed
+-- on (where the client has no GLOBAL_MOUSE_DOWN, the catcher closes it and takes that
+-- press); its owner hiding closes it; a press on a row closes it, then runs the row. No
+-- keyboard. A second Open moves it. Each Open draws it at its owner's effective scale.
+-- UI.Menu(owner, opts) answers a handle and builds nothing.
+-- Handle: Open(entries, at) -> shown, entries = { { text = words | resolver, onPress,
+-- disabled }, .. } and `at` the point to open at in UIParent's units ({ x, y }) or nil for
+-- the pointer (GetCursorPosition over the menu's effective scale), the owner's centre where
+-- the client cannot say; Close(); IsOpen(); OwnerIs(frame).
+UI.MENU_MIN_WIDTH = 140
+UI.MENU_MAX_WIDTH = 320
+
+ctl.menuMethods = {}
+ctl.menuMeta = { __index = ctl.menuMethods }
+
+function UI.Menu(owner, opts)
+    return setmetatable({ _owner = owner, _opts = options(opts) or {} }, ctl.menuMeta)
+end
+
+function ctl.menuShown()
+    local frame = ctl.menuFrame
+    if frame == nil then return false end
+    local ok, shown = call(frame, "IsShown")
+    return ok and shown == true
+end
+
+function ctl.menuMethods.IsOpen(menu) return ctl.menuOwner == menu and ctl.menuShown() end
+
+function ctl.menuMethods.OwnerIs(menu, frame)
+    return menu._owner == frame and menu:IsOpen()
+end
+
+function ctl.menuMethods.Close(menu)
+    if ctl.menuOwner ~= menu or ctl.menuFrame == nil then return false end
+    ctl.menuFrame:Close()
+    return true
+end
+
+function ctl.menuPress(row)
+    local entry = row._entry
+    ctl.menuFrame:Close()
+    if type(entry) == "table" and type(entry.onPress) == "function" then pcall(entry.onPress) end
+end
+
+function ctl.buildMenu()
+    local root = _G.UIParent
+    if type(root) ~= "table" then return nil end
+    local menu = UI.Frame(root, { bg = "bg.hover", border = "line.hard", strata = "DIALOG",
+        width = UI.MENU_MIN_WIDTH, height = themeRow("nav", 24) })
+    if menu == nil then return nil end
+    call(menu, "Hide")
+    local okLevel, level = call(menu, "GetFrameLevel")
+    if not okLevel or type(level) ~= "number" or level < 2 then call(menu, "SetFrameLevel", 2) end
+    menu._fade = ctl.fadeIn(menu, ctl.OPEN_FADE_SECONDS)
+    -- The press watcher reads an open layer's field and list: the menu is both.
+    menu.popup = menu
+    menu.rows = {}
+    function menu:Close()
+        if ctl.openDropdown == self then
+            ctl.openDropdown = nil
+            if ctl.catcher ~= nil then call(ctl.catcher, "Hide") end
+            if ctl.watcher then call(ctl.watcher, "UnregisterEvent", "GLOBAL_MOUSE_DOWN") end
+            UI.ReleaseEscape(self)
+        end
+        ctl.menuOwner = nil
+        ctl.hideFaded(self)
+        for i = 1, #self.rows do
+            if self.rows[i]._hovered then ctl.choiceLeave(self.rows[i]) end
+        end
+    end
+    -- However it went (a pick, Escape, its owner or the screen hiding), the layer goes.
+    ctl.hookScript(menu, "OnHide", function(self)
+        if ctl.openDropdown == self or ctl.menuOwner ~= nil then self:Close() end
+    end)
+    ctl.menuFrame = menu
+    return menu
+end
+
+-- A region's effective scale, nil where the client cannot say.
+function ctl.scaleOf(region)
+    local ok, scale = call(region, "GetEffectiveScale")
+    if not ok or type(scale) ~= "number" or scale <= 0 or scale ~= scale then return nil end
+    return scale
+end
+
+-- The menu frame at `scale` (over UIParent's). Its edge and marks are one physical pixel
+-- sized at the old scale, so a move re-sizes the hairlines on the new grid.
+function ctl.scaleMenu(frame, scale)
+    local ok, current = call(frame, "GetScale")
+    if ok and type(current) == "number" and math.abs(current - scale) < 1e-6 then return end
+    if not call(frame, "SetScale", scale) then return end
+    local theme = themeTable()
+    if theme and type(theme.ResnapHairlines) == "function" then pcall(theme.ResnapHairlines) end
+end
+
+-- Where the menu's top-left goes, in the menu frame's own units (its owner's scale): at
+-- the point, toward the room.
+function ctl.menuPoint(menu, at, width, height)
+    local root = _G.UIParent
+    local rootScale = ctl.scaleOf(root) or 1
+    local scale = ctl.scaleOf(ctl.menuFrame) or rootScale
+    -- UIParent's units over the menu's.
+    local ratio = rootScale / scale
+    local x, y
+    if type(at) == "table" then
+        x, y = tonumber(at.x or at[1]), tonumber(at.y or at[2])
+        if x ~= nil and y ~= nil then x, y = x * ratio, y * ratio end
+    end
+    if (x == nil or y == nil) and type(_G.GetCursorPosition) == "function" then
+        local ok, cx, cy = pcall(_G.GetCursorPosition)
+        if ok and type(cx) == "number" and type(cy) == "number" then
+            x, y = cx / scale, cy / scale
+        end
+    end
+    local owner = menu._owner
+    if (x == nil or y == nil) and type(owner) == "table"
+        and type(owner.GetCenter) == "function" then
+        local okCentre, cx, cy = pcall(owner.GetCenter, owner)
+        if okCentre and type(cx) == "number" and type(cy) == "number" then
+            local own = (ctl.scaleOf(owner) or scale) / scale
+            x, y = cx * own, cy * own
+        end
+    end
+    if x == nil or y == nil then return nil end
+    local okWidth, rootWidth = call(root, "GetWidth")
+    local okHeight, rootHeight = call(root, "GetHeight")
+    if okWidth and type(rootWidth) == "number" then
+        rootWidth = rootWidth * ratio
+    else
+        rootWidth = x + width
+    end
+    if okHeight and type(rootHeight) == "number" then
+        rootHeight = rootHeight * ratio
+    else
+        rootHeight = y
+    end
+    local left = x
+    if left + width > rootWidth then left = x - width end
+    if left + width > rootWidth then left = rootWidth - width end
+    if left < 0 then left = 0 end
+    local top = y
+    if top - height < 0 then top = y + height end
+    if top > rootHeight then top = rootHeight end
+    if top - height < 0 then top = height end
+    return left, top
+end
+
+function ctl.menuMethods.Open(menu, entries, at)
+    if type(entries) ~= "table" or #entries == 0 then
+        menu:Close()
+        return false
+    end
+    local frame = ctl.menuFrame or ctl.buildMenu()
+    if frame == nil then return false end
+    local other = ctl.openDropdown
+    if other ~= nil and other ~= frame then other:Close() end
+    -- The one frame is UIParent's child: it takes its owner's scale, so a window the
+    -- player scaled opens a menu as large as the rows it opens over.
+    local ownerScale, rootScale = ctl.scaleOf(menu._owner), ctl.scaleOf(_G.UIParent)
+    if ownerScale ~= nil and rootScale ~= nil then
+        ctl.scaleMenu(frame, ownerScale / rootScale)
+    end
+    local rowHeight = themeRow("nav", 24)
+    local inset = themeSpace("md", 8)
+    local edge = ctl.onePixel(frame)
+    local widest = UI.MENU_MIN_WIDTH
+    for i = 1, #entries do
+        local row = frame.rows[i]
+        if row == nil then
+            row = ctl.choiceRow(frame, { inset = inset, height = rowHeight,
+                width = UI.MENU_MIN_WIDTH - 2 * edge, hover = { "bg.active", 0.5 },
+                onClick = ctl.menuPress })
+            if row == nil then return false end
+            frame.rows[i] = row
+            frame["row" .. i] = row
+        end
+        local entry = entries[i]
+        row._entry = entry
+        ctl.bindChoice(row, 1, nil, nil, false, false)
+        if type(entry.text) == "function" then
+            row:SetWords(entry.text)
+        else
+            row:SetUntrusted(entry.text ~= nil and tostring(entry.text) or nil)
+        end
+        row:SetUIEnabled(entry.disabled ~= true)
+        local need = ctl.choiceNeed(row)
+        if need > widest then widest = need end
+    end
+    if widest > UI.MENU_MAX_WIDTH then widest = UI.MENU_MAX_WIDTH end
+    local height = #entries * rowHeight + 2 * edge
+    call(frame, "SetSize", widest, height)
+    for i = 1, #frame.rows do
+        local row = frame.rows[i]
+        if i <= #entries then
+            call(row, "ClearAllPoints")
+            call(row, "SetPoint", "TOPLEFT", frame, "TOPLEFT", edge, -edge - (i - 1) * rowHeight)
+            call(row, "SetWidth", widest - 2 * edge)
+            call(row, "Show")
+        else
+            row._entry = nil
+            call(row, "Hide")
+        end
+    end
+    local left, top = ctl.menuPoint(menu, at, widest, height)
+    if left == nil then return false end
+    call(frame, "ClearAllPoints")
+    call(frame, "SetPoint", "TOPLEFT", _G.UIParent, "BOTTOMLEFT", left, top)
+    ctl.menuOwner = menu
+    if not menu._watchingOwner and menu._owner ~= nil then
+        menu._watchingOwner = true
+        ctl.hookScript(menu._owner, "OnHide", function()
+            if ctl.menuOwner == menu then ctl.menuFrame:Close() end
+        end)
+    end
+    if not ctl.menuShown() then ctl.showFaded(frame) end
+    if not ctl.menuShown() then return false end
+    if ctl.openDropdown ~= frame then
+        ctl.openDropdown = frame
+        UI.HoldEscape(frame, ctl.closeDropdown)
+        local watcher = type(frame.IsMouseOver) == "function" and ctl.pressWatcher() or nil
+        local catcher = watcher == nil and ctl.dropCatcher() or nil
+        if watcher then call(watcher, "RegisterEvent", "GLOBAL_MOUSE_DOWN") end
+        if catcher then
+            local okLevel, level = call(frame, "GetFrameLevel")
+            if okLevel and type(level) == "number" and level >= 2 then
+                call(catcher, "SetFrameLevel", level - 1)
+            end
+            call(catcher, "Show")
+        end
+    end
+    return true
 end
 
 -- ── 15. UI.ProgressBar ──────────────────────────────────────────────────────

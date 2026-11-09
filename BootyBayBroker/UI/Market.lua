@@ -55,6 +55,8 @@ local INLINE_TURN_CAP = 4096
 local PROBE_ITEM = 25
 -- An item's quality byte once its second read found nothing either: drawn plain.
 local QUALITY_UNREAD = 255
+-- An item key's units per class: a key below it names no class.
+local CLASS_STEP = 16384
 
 -- ── The search fold ─────────────────────────────────────────────────────────
 --
@@ -122,8 +124,8 @@ end
 -- every search that finds a name the column still lacks; `nameGen` is the count of names
 -- learned when its name order was made. `withMarket` and `withAuctions` count the rows
 -- carrying a market value and an auction count: a column none carries orders nothing.
--- `class` is each row's (class + 1) * 256 + subclass, false where unread, and
--- `classRows` / `subRows` count the rows per class (keyed class + 1) and per that key.
+-- `class` is each row's item key (M.keyOf), false where unread; `keyRows` counts the rows
+-- per key, and `classKeys[class + 1]` lists the keys of each class, made at the swap.
 -- `everyMinute` counts the rows a continuous source dates (their words move each
 -- minute); `rowNewest` / `rowOldest` bound the finite delivered rows' own stamps, which
 -- date their market values and counts whichever figure leads.
@@ -134,7 +136,7 @@ function M.newSet()
         perm = {}, cut = {}, order = {},
         unpriced = 0, marketOnly = 0, marketOnlyBy = { 0, 0, 0, 0 },
         withMarket = 0, withAuctions = 0,
-        classRows = {}, subRows = {}, classStale = false,
+        keyRows = {}, classKeys = {}, classStale = false,
         everyMinute = 0, rowNewest = false, rowOldest = false,
         opened = false, openD = false, openS = false, openP = false,
         rows = { 0, 0, 0, 0 }, newest = { false, false, false, false },
@@ -171,10 +173,19 @@ M.t0, M.budget = false, 2
 -- open slice's start, and the last swapped build's total. False where no clock answers.
 M.spent, M.sliceAt, M.buildMs = false, false, false
 -- Session names, their fold, their name-order key where it differs from the fold
--- (M.collate), and each item's class, subclass and quality as one number:
--- (class + 1) * 65536 + subclass * 256 + quality + 1, the class part 0 where unread and
--- the quality byte 0 where unread (QUALITY_UNREAD once read twice for nothing).
+-- (M.collate), and each item's class, subclass, inventory slot and quality as one number:
+-- (((class + 1) * 256 + subclass) * 64 + slot) * 256 + quality + 1, the key above the
+-- low byte 0 where unread and the quality byte 0 where unread (QUALITY_UNREAD once read
+-- twice for nothing). Every part keeps its range, so the whole stays under 2^30.
 M.names, M.folded, M.keys, M.meta, M.classless = {}, {}, {}, {}, {}
+-- Bumped when an item is classed after its row was counted: every node's count and
+-- accept set is made again from the recounted keys.
+M.keyGen = 0
+-- Per node the frames hand over: its count and accept set as of a model and key
+-- generation. Weak keys, so a tree the frames let go takes its entries with it.
+M.nodeMemo = setmetatable({}, { __mode = "k" })
+-- Each key's stamp from the last walk that counted it, so overlapping tuples count it once.
+M.seen, M.seenStamp = {}, 0
 -- The Updated cell's bare phrase per (source, own scan, stamp basis, whole minutes), the
 -- guildmate a peer phrase names, and the compact subline per (figure word, phrase).
 M.intern, M.internFrom = {}, {}
@@ -196,6 +207,15 @@ M.perSource = {
     marketOnly = 0, withMarket = 0, withAuctions = 0,
 }
 M.newestStamp = false
+-- What the next swap's rows can lead from, before any row is read: the sources the last
+-- enumeration found open and able to lead, the guildmate it named, whether this edition's
+-- delivery dates each row apart, and those answers as one key. Kept across a release, so a
+-- rebuild plans by them until its own enumeration answers.
+M.aheadKnown, M.aheadD, M.aheadS, M.aheadP, M.aheadDated = false, false, false, false, false
+M.aheadFrom, M.aheadKey = false, false
+-- The kinds of source the last swap's rows led from, and the key of the enumeration they
+-- stood under: while it answers the same, they are what the next swap's rows lead from.
+M.ledKey, M.ledFrom, M.ledD, M.ledC, M.ledS, M.ledP = false, false, false, false, false, false
 
 -- The drawn text of a cell, through the label's own resolver: a hoisted reader of one
 -- slot, so a bind hands an interned string over without building anything.
@@ -464,15 +484,22 @@ function M.clearSet(set)
         set.rows[code], set.newest[code], set.marketOnlyBy[code] = 0, false, 0
         set.oldest[code] = false
     end
-    M.clearClasses(set)
+    M.clearKeys(set)
     M.dropPerms(set)
 end
 
-function M.clearClasses(set)
-    local byClass, bySub = set.classRows, set.subRows
-    for key in pairs(byClass) do byClass[key] = nil end
-    for key in pairs(bySub) do bySub[key] = nil end
+function M.clearKeys(set)
+    local rows = set.keyRows
+    for key in pairs(rows) do rows[key] = nil end
+    M.clearClassKeys(set)
     set.classStale = false
+end
+
+-- The per-class key lists are emptied in place and refilled at the next swap.
+function M.clearClassKeys(set)
+    for _, keys in pairs(set.classKeys) do
+        for k = #keys, 1, -1 do keys[k] = nil end
+    end
 end
 
 function M.dropPerms(set)
@@ -491,8 +518,16 @@ function M.phase0()
     if M.switchedOff() then return M.close("off") end
     if type(BBB.PricedItemIds) ~= "function" then return M.close("closed") end
     M.sliceAt = M.clockNow() or false
-    local ok, n, openD, openS, openP = pcall(BBB.PricedItemIds, BBB, M.scratch)
+    local ok, n, openD, openS, openP, leadS, leadP, from =
+        pcall(BBB.PricedItemIds, BBB, M.scratch)
     if not ok or type(n) ~= "number" then return M.close("closed") end
+    -- A scan the enumeration proves leads no row is not planned for.
+    M.aheadKnown, M.aheadD = true, openD == true
+    M.aheadS, M.aheadP = openS == true and leadS ~= false, openP == true and leadP ~= false
+    M.aheadFrom = openP == true and type(from) == "string" and from or false
+    M.aheadDated = M.datedEdition()
+    M.aheadKey = (M.aheadD and 1 or 0) + (openS == true and 2 or 0) + (openP == true and 4 or 0)
+        + (M.aheadS and 8 or 0) + (M.aheadP and 16 or 0) + (M.aheadDated and 32 or 0)
     M.dropClosedSources(openD, openS, openP)
     if S.job ~= nil and S.job.set == M.next then S.dropJob() end
     M.clearSet(M.next)
@@ -526,14 +561,32 @@ function M.clockOut()
     if now ~= nil and now >= at then M.spent = M.spent + (now - at) end
 end
 
--- Class and subclass from the client's own data at first sight, so the category list is
--- exact at the swap; quality waits for the name.
+-- The client's equip-location words (GetItemInfoInstant's fourth answer) by
+-- Enum.InventoryType, each the word C_Item.GetItemInventorySlotKey gives its number; ""
+-- and the modern clients' non-equip word are IndexNonEquipType.
+M.INVTYPE = {
+    [""] = 0, INVTYPE_NON_EQUIP_IGNORE = 0,
+    INVTYPE_HEAD = 1, INVTYPE_NECK = 2, INVTYPE_SHOULDER = 3, INVTYPE_BODY = 4,
+    INVTYPE_CHEST = 5, INVTYPE_WAIST = 6, INVTYPE_LEGS = 7, INVTYPE_FEET = 8,
+    INVTYPE_WRIST = 9, INVTYPE_HAND = 10, INVTYPE_FINGER = 11, INVTYPE_TRINKET = 12,
+    INVTYPE_WEAPON = 13, INVTYPE_SHIELD = 14, INVTYPE_RANGED = 15, INVTYPE_CLOAK = 16,
+    INVTYPE_2HWEAPON = 17, INVTYPE_BAG = 18, INVTYPE_TABARD = 19, INVTYPE_ROBE = 20,
+    INVTYPE_WEAPONMAINHAND = 21, INVTYPE_WEAPONOFFHAND = 22, INVTYPE_HOLDABLE = 23,
+    INVTYPE_AMMO = 24, INVTYPE_THROWN = 25, INVTYPE_RANGEDRIGHT = 26, INVTYPE_QUIVER = 27,
+    INVTYPE_RELIC = 28, INVTYPE_PROFESSION_TOOL = 29, INVTYPE_PROFESSION_GEAR = 30,
+    INVTYPE_EQUIPABLESPELL_OFFENSIVE = 31, INVTYPE_EQUIPABLESPELL_UTILITY = 32,
+    INVTYPE_EQUIPABLESPELL_DEFENSIVE = 33, INVTYPE_EQUIPABLESPELL_WEAPON = 34,
+}
+
+-- Class, subclass and inventory slot from the client's own data at first sight, so the
+-- category counts are exact at the swap; quality waits for the name. The slot is the
+-- same answer's equip location: only a word the table does not name costs a second call.
 function W.instantClass(id)
     local ns = _G.C_Item
     local read = type(ns) == "table" and ns.GetItemInfoInstant or nil
     if type(read) ~= "function" then read = _G.GetItemInfoInstant end
     if type(read) ~= "function" then return nil end
-    local ok, itemID, _, _, _, _, classID, subclassID = pcall(read, id)
+    local ok, itemID, _, _, equipLoc, _, classID, subclassID = pcall(read, id)
     if not ok or itemID == nil or type(classID) ~= "number" or classID < 0
         or classID ~= floor(classID) or classID > 254 then
         return nil
@@ -542,18 +595,51 @@ function W.instantClass(id)
         or subclassID ~= floor(subclassID) then
         subclassID = 0
     end
-    return classID, subclassID
+    local slot = M.INVTYPE[equipLoc]
+    if slot == nil then slot = W.inventoryType(id) end
+    return classID, subclassID, slot
+end
+
+-- The client's Enum.InventoryType for an item, or 0 (IndexNonEquipType).
+function W.inventoryType(id)
+    local ns = _G.C_Item
+    local read = type(ns) == "table" and ns.GetItemInventoryTypeByID or nil
+    if type(read) ~= "function" then return 0 end
+    local ok, slot = pcall(read, id)
+    if ok and type(slot) == "number" and slot >= 0 and slot < 64 and slot == floor(slot) then
+        return slot
+    end
+    return 0
+end
+
+-- An item's key off its meta: ((class + 1) * 256 + subclass) * 64 + slot, or false where
+-- its class was not read.
+function M.keyOf(meta)
+    if meta == nil or meta < CLASS_STEP * 256 then return false end
+    return floor(meta / 256)
+end
+
+function M.classOf(key)
+    return floor(key / CLASS_STEP) - 1
+end
+
+function M.subOf(key)
+    return floor(key / 64) % 256
+end
+
+function M.slotOf(key)
+    return key % 64
 end
 
 function M.noteClass(id)
     local meta = M.meta[id]
-    if (meta ~= nil and meta >= 65536) or M.classless[id] then return end
-    local class, sub = W.instantClass(id)
+    if M.keyOf(meta) or M.classless[id] then return end
+    local class, sub, slot = W.instantClass(id)
     if class == nil then
         M.classless[id] = true
         return
     end
-    M.meta[id] = (class + 1) * 65536 + sub * 256 + (meta or 0) % 256
+    M.meta[id] = (((class + 1) * 256 + sub) * 64 + slot) * 256 + (meta or 0) % 256
 end
 
 -- One row of phase 1, read off the build's quote.
@@ -607,14 +693,11 @@ function M.addRow(set, id, q)
         end
     end
     M.noteClass(id)
-    local meta = M.meta[id]
-    local class = (meta ~= nil and meta >= 65536) and floor(meta / 256) or false
-    set.class[n] = class
-    if class then
-        local byClass, bySub = set.classRows, set.subRows
-        local top = floor(class / 256)
-        byClass[top] = (byClass[top] or 0) + 1
-        bySub[class] = (bySub[class] or 0) + 1
+    local key = M.keyOf(M.meta[id])
+    set.class[n] = key
+    if key then
+        local rows = set.keyRows
+        rows[key] = (rows[key] or 0) + 1
     end
 end
 
@@ -825,6 +908,34 @@ function M.dropClosedSources(openD, openS, openP)
     M.newestStamp = newest
 end
 
+-- Bridge.lua and ScanPrices.lua grant the open-ended provenance on WoW Forever alone, where
+-- the delivery dates each row apart and the sweep has no window: before any row is read,
+-- the edition is what says the rows will carry it.
+function M.datedEdition()
+    local read = BBB.GetGameVersion
+    if type(read) ~= "function" then return false end
+    local ok, version = pcall(read, BBB)
+    return ok and version == "forever"
+end
+
+-- What the next swap's rows can lead from, before any row is read: a finite delivery, a
+-- continuous one (each row dated apart), the player's own sweep, a guildmate's, whether
+-- that sweep is open-ended, and the guildmate's name (false where none leads). The kinds
+-- the last swap's rows led from while the enumeration answers as it did then, else the
+-- kinds it found able to lead. Nil before any enumeration answered.
+function M.sourcesAhead()
+    if not M.aheadKnown then return nil end
+    local dated, from = M.aheadDated, M.aheadFrom
+    local d, c, sweep, peer
+    if M.ledKey == M.aheadKey and M.ledFrom == from then
+        d, c, sweep, peer = M.ledD, M.ledC, M.ledS, M.ledP
+    else
+        d, c = M.aheadD and not dated, M.aheadD and dated
+        sweep, peer = M.aheadS, M.aheadP
+    end
+    return d, c, sweep, peer, sweep and dated, peer and from or false
+end
+
 -- Phase 3: the build becomes the model in one step.
 function M.swap()
     M.clockOut()
@@ -848,6 +959,7 @@ function M.swap()
         live.auctions[i], live.age[i], live.folded[i], live.class[i] = nil, nil, nil, nil
     end
     live.high = live.n
+    if live.classStale then M.recountKeys(live) else M.indexKeys(live) end
     local order = live.order
     for k = #order, 1, -1 do order[k] = nil end
     for k = 1, #M.needKeys do order[k] = M.needKeys[k] end
@@ -856,6 +968,9 @@ function M.swap()
     M.building, M.phase, M.first = false, 0, false
     M.clearIntern()
     M.fillPerSource()
+    M.ledKey, M.ledFrom = M.aheadKey, M.aheadFrom
+    M.ledD, M.ledC = live.rows[DELIVERED] > 0, live.rows[CONTINUOUS] > 0
+    M.ledS, M.ledP = live.rows[SCAN] > 0, live.rows[PEER] > 0
     W.countsDirty = true
     -- The ring holds rows bound before the swap; the restore's binds queue the rows on
     -- screen again.
@@ -921,6 +1036,7 @@ function M.release()
     M.live, M.next = M.newSet(), M.newSet()
     M.scratch = {}
     M.names, M.folded, M.keys, M.meta, M.classless = {}, {}, {}, {}, {}
+    M.seen = {}
     M.clearIntern()
     S.tmp = {}
     S.vals, S.ids = S.NONE, S.NONE
@@ -1554,19 +1670,119 @@ end
 -- ── Views ───────────────────────────────────────────────────────────────────
 
 function M.filtering(p)
-    return p.linkId or p.chipListed or p.classID or p.text ~= ""
+    return p.linkId or p.chipListed or p.node or p.text ~= ""
 end
 
--- Row `i`'s class key ((class + 1) * 256 + subclass), or false: the set's column first,
--- else the item's meta once its class was read late, written back.
+-- Row `i`'s item key (M.keyOf), or false: the set's column first, else the item's meta
+-- once its class was read late, written back.
 function S.classAt(set, i)
-    local class = set.class[i]
-    if class then return class end
-    local meta = M.meta[set.ids[i]]
-    if meta == nil or meta < 65536 then return false end
-    class = floor(meta / 256)
-    set.class[i] = class
-    return class
+    local key = set.class[i]
+    if key then return key end
+    key = M.keyOf(M.meta[set.ids[i]])
+    if key then set.class[i] = key end
+    return key
+end
+
+-- ── Nodes: the client's category tuples over the item keys ──────────────────
+--
+-- A node is a table whose `filters` list holds { classID, subClassID, inventoryType }
+-- tuples, a nil field matching anything: an item is under the node when one tuple
+-- matches its key. Nothing else of the node is read.
+
+-- The keys each class holds, off the row counts: what a node's count and mask walk.
+function M.indexKeys(set)
+    M.clearClassKeys(set)
+    local byClass = set.classKeys
+    for key in pairs(set.keyRows) do
+        local top = floor(key / CLASS_STEP)
+        local keys = byClass[top]
+        if keys == nil then
+            keys = {}
+            byClass[top] = keys
+        end
+        keys[#keys + 1] = key
+    end
+end
+
+-- The row counts made again from the dense column after an item was classed late.
+function M.recountKeys(set)
+    local rows, classAt = set.keyRows, S.classAt
+    for key in pairs(rows) do rows[key] = nil end
+    for i = 1, set.n do
+        local key = classAt(set, i)
+        if key then rows[key] = (rows[key] or 0) + 1 end
+    end
+    set.classStale = false
+    M.indexKeys(set)
+end
+
+function M.memoOf(node)
+    local e = M.nodeMemo[node]
+    if e == nil then
+        e = { count = 0, countGen = -1, countKeys = -1, accept = {}, acceptGen = -1,
+            acceptKeys = -1 }
+        M.nodeMemo[node] = e
+    end
+    return e
+end
+
+-- The live keys one of `node`'s tuples matches, each once: their rows summed, and each
+-- marked in `accept` where one is given.
+function M.tally(node, accept)
+    local filters = node.filters
+    if type(filters) ~= "table" then return 0 end
+    local live = M.live
+    local rows, byClass, seen = live.keyRows, live.classKeys, M.seen
+    local stamp = M.seenStamp + 1
+    M.seenStamp = stamp
+    local total = 0
+    for t = 1, #filters do
+        local tuple = filters[t]
+        local class = type(tuple) == "table" and tuple.classID or nil
+        local keys = type(class) == "number" and byClass[class + 1] or nil
+        if keys ~= nil then
+            local sub, slot = tuple.subClassID, tuple.inventoryType
+            for k = 1, #keys do
+                local key = keys[k]
+                if seen[key] ~= stamp and (sub == nil or floor(key / 64) % 256 == sub)
+                    and (slot == nil or key % 64 == slot) then
+                    seen[key] = stamp
+                    total = total + (rows[key] or 0)
+                    if accept then accept[key] = true end
+                end
+            end
+        end
+    end
+    return total
+end
+
+-- The rows the model holds under `node`, whatever the search or the chip.
+function M.countFor(node)
+    if type(node) ~= "table" or M.state ~= "open" or M.switchedOff() then return 0 end
+    local live = M.live
+    if live.classStale then M.recountKeys(live) end
+    local e = M.memoOf(node)
+    if e.countGen ~= M.gen or e.countKeys ~= M.keyGen then
+        e.count = M.tally(node)
+        e.countGen, e.countKeys = M.gen, M.keyGen
+    end
+    return e.count
+end
+
+-- `node`'s accept set over the live keys (key -> true), one table per node made again in
+-- place for each model and key generation, so every mount holding the node shares it.
+function M.compile(node)
+    local live = M.live
+    if live.classStale then M.recountKeys(live) end
+    local e = M.memoOf(node)
+    local accept = e.accept
+    if e.acceptGen ~= M.gen or e.acceptKeys ~= M.keyGen then
+        for key in pairs(accept) do accept[key] = nil end
+        e.count = M.tally(node, accept)
+        e.countGen, e.countKeys = M.gen, M.keyGen
+        e.acceptGen, e.acceptKeys = M.gen, M.keyGen
+    end
+    return accept
 end
 
 -- The order a view reads: its sort's, else the order it already stood in while that sort
@@ -1586,14 +1802,13 @@ function M.permFor(p, previous)
 end
 
 -- Whether `p`'s view may be narrowed from itself: a search (no digits or link) that
--- contains the one the view was built with, under the same category and chip, model,
--- names, order and direction. Arriving names only add matches, and a name that matched
--- the old search (or a class that reached the category) marked the view stale.
+-- contains the one the view was built with, under the same node and chip, model, names,
+-- order and direction. Arriving names only add matches, and a name that matched the old
+-- search (or an item classed late under a node) marked the view stale.
 function M.narrows(p)
     local text = p.text
     return text ~= "" and p.builtText ~= "" and not (p.digitsId or p.linkId or p.namesStale)
-        and p.classID == p.builtClass and p.subclassID == p.builtSub
-        and p.chipListed == p.builtChip
+        and p.node == p.builtNode and p.chipListed == p.builtChip
         and p.viewGen == M.gen and p.builtPerm == M.permGen
         and p.builtOrder == p.orderField and p.builtDir == p.sortDir
         and find(text, p.builtText, 1, true) ~= nil
@@ -1601,17 +1816,17 @@ end
 
 -- The view: the order's rows (the permutation ascending, or its present block backwards
 -- then its absent block, or the set's own order) read through the filter: a linked item
--- alone, else the chip (an arbitrated buyout draws), the category, and the text in the
--- folded name or the id. A row with no name yet matches no text. The walk reads the
--- set's dense columns with no call per row.
+-- alone, else the chip (an arbitrated buyout draws), the node's accept set (a row with no
+-- key matches no node), and the text in the folded name or the id. A row with no name
+-- yet matches no text. The walk reads the set's dense columns with no call per row.
 function M.rebuildView(p)
     local view, n = p.view, 0
     local set = M.live
     local previous = p.orderField
     p.orderField = p.sortField
     local text = p.text
-    local linkId, chip, classID = p.linkId, p.chipListed, p.classID
-    local searchOnly = text ~= "" and not (linkId or chip or classID)
+    local linkId, chip, node = p.linkId, p.chipListed, p.node
+    local searchOnly = text ~= "" and not (linkId or chip or node)
     if M.state == "open" and set.n > 0 and not p.detached then
         local perm, cut = M.permFor(p, previous)
         local ids, dense, byId = set.ids, set.folded, M.folded
@@ -1635,12 +1850,8 @@ function M.rebuildView(p)
             if searchOnly then mode = 2 elseif M.filtering(p) then mode = 3 end
             local digitsId, buyoutCol, classCol, classAt = p.digitsId, set.buyout, set.class,
                 S.classAt
-            local lo, hi = false, false
-            if classID then
-                lo = (classID + 1) * 256
-                hi = lo + 255
-                if p.subclassID then lo, hi = lo + p.subclassID, lo + p.subclassID end
-            end
+            local accept = node and M.compile(node) or false
+            p.accept = accept
             for k = 1, total do
                 local i
                 if perm == nil then
@@ -1664,9 +1875,8 @@ function M.rebuildView(p)
                     elseif chip and buyoutCol[i] == false then
                         kept = false
                     else
-                        if lo then
-                            local class = classCol[i] or classAt(set, i)
-                            kept = class and class >= lo and class <= hi or false
+                        if accept then
+                            kept = accept[classCol[i] or classAt(set, i)] and true or false
                         end
                         if kept and text ~= "" and not (digitsId and ids[i] == digitsId) then
                             local f = dense[i]
@@ -1688,7 +1898,7 @@ function M.rebuildView(p)
     for k = n + 1, p.viewHigh do view[k] = nil end
     p.viewN, p.viewHigh, p.viewGen = n, n, M.gen
     p.builtText = (text ~= "" and not linkId) and text or ""
-    p.builtClass, p.builtSub, p.builtChip = classID, p.subclassID, chip
+    p.builtNode, p.builtChip = node, chip
     p.builtPerm, p.builtOrder, p.builtDir = M.permGen, p.orderField, p.sortDir
     p.namesStale = false
     -- The new view's unnamed rows go first in line; with every name known there is no
@@ -1973,11 +2183,11 @@ function M.attach(list, columns, opts)
         view = {}, viewN = 0, viewHigh = 0, viewGen = -1,
         sortKey = "auctions", sortDir = "desc", sortField = "auctions", orderField = false,
         rawText = "", text = "", digitsId = false, linkId = false,
-        classID = false, subclassID = false, chipListed = false,
+        node = false, accept = false, chipListed = false,
         working = working, workingShown = false, namesStale = false, detached = false,
         anchorId = false, held = false, subRoom = false, subFit = {},
         builtText = "", builtPerm = -1, builtOrder = false, builtDir = false,
-        builtClass = false, builtSub = false, builtChip = false,
+        builtNode = false, builtChip = false,
         defaultSort = { key = "auctions", dir = "desc" },
         hoverHeadKeys = { item = true },
     }
@@ -2065,7 +2275,7 @@ function M.qualityOf(id)
     return low - 1
 end
 
--- A category, chip or linked-item change re-masks the view and starts it at its top.
+-- A node, chip or linked-item change re-masks the view and starts it at its top.
 function M.remask(p)
     M.rebuildView(p)
     local list = p.list
@@ -2073,11 +2283,17 @@ function M.remask(p)
     return true
 end
 
-function M.setCategory(p, classID, subclassID)
+-- The view held to a node's items, or (nil) to every category. The accept set is left to
+-- the rebuild: a new node rebuilds in full, and the node already held keeps its own.
+function M.setNode(p, node)
     if type(p) ~= "table" then return false end
-    p.classID = type(classID) == "number" and classID or false
-    p.subclassID = (p.classID and type(subclassID) == "number") and subclassID or false
+    p.node = type(node) == "table" and node or false
     return M.remask(p)
+end
+
+function M.nodeOf(p)
+    if type(p) ~= "table" then return nil end
+    return p.node or nil
 end
 
 function M.setChip(p, name, on)
@@ -2106,46 +2322,6 @@ function M.seedName(id)
     M.learn(id, own)
     -- A link's item may not be a row: the counts are made again.
     W.countsDirty = true
-end
-
--- The classes, and in each the subclasses, that hold a row: ids and row counts, read off
--- the counts the build kept (made again once after a late classing), never the rows.
-function M.categories()
-    local out = {}
-    if M.state ~= "open" then return out end
-    local live = M.live
-    if live.classStale then M.recountClasses(live) end
-    local byClass = {}
-    for top, rows in pairs(live.classRows) do
-        local entry = { classID = top - 1, rows = rows, subclasses = {} }
-        byClass[top] = entry
-        out[#out + 1] = entry
-    end
-    for key, rows in pairs(live.subRows) do
-        local entry = byClass[floor(key / 256)]
-        if entry ~= nil then
-            entry.subclasses[#entry.subclasses + 1] = { subclassID = key % 256, rows = rows }
-        end
-    end
-    table.sort(out, M.byClassID)
-    for _, entry in ipairs(out) do table.sort(entry.subclasses, M.bySubclassID) end
-    return out
-end
-
-M.byClassID = function(a, b) return a.classID < b.classID end
-M.bySubclassID = function(a, b) return a.subclassID < b.subclassID end
-
-function M.recountClasses(set)
-    M.clearClasses(set)
-    local byClass, bySub, classAt = set.classRows, set.subRows, S.classAt
-    for i = 1, set.n do
-        local class = classAt(set, i)
-        if class then
-            local top = floor(class / 256)
-            byClass[top] = (byClass[top] or 0) + 1
-            bySub[class] = (bySub[class] or 0) + 1
-        end
-    end
 end
 
 -- `fn(reason, provider, id)` after each change the frames draw from: "progress" (the
@@ -2248,40 +2424,37 @@ function M.learn(id, name)
     M.nameGen = M.nameGen + 1
     -- The asks it took matter only while the item is unnamed.
     W.tries[id] = nil
-    -- A name can only add matches: a view whose search (and category) it matches is
-    -- redone at the follow-up, and no other.
+    -- A name can only add matches: a view whose search (and node) it matches is redone at
+    -- the follow-up, and no other.
     if M.state == "open" then
-        local meta = M.meta[id]
-        local key = (meta ~= nil and meta >= 65536) and floor(meta / 256) or false
+        local key = M.keyOf(M.meta[id])
         local mounts = M.mounts
         for k = 1, #mounts do
             local p = mounts[k]
             local text = p.text
             if text ~= "" and not p.linkId and find(folded, text, 1, true)
-                and (not p.classID or (key and floor(key / 256) - 1 == p.classID
-                    and (not p.subclassID or key % 256 == p.subclassID))) then
+                and (not p.node or (key and p.accept and p.accept[key])) then
                 p.namesStale = true
                 W.followOwed = true
             end
         end
     end
     -- An item whose instant record was missing at first sight is classed now its data
-    -- landed: the class counts are made again, and a view filtered to that class takes it
-    -- at the follow-up.
+    -- landed: the key counts are made again, and every view held to a node is redone at
+    -- the follow-up.
     if M.classless[id] then
         M.classless[id] = nil
         M.noteClass(id)
-        local classed = M.meta[id]
-        if classed ~= nil and classed >= 65536 then
+        if M.keyOf(M.meta[id]) then
             M.live.classStale, M.next.classStale = true, true
-        end
-        if classed ~= nil and classed >= 65536 and M.state == "open" then
-            local class = floor(classed / 65536) - 1
-            local mounts = M.mounts
-            for k = 1, #mounts do
-                if mounts[k].classID == class then
-                    mounts[k].namesStale = true
-                    W.followOwed = true
+            M.keyGen = M.keyGen + 1
+            if M.state == "open" then
+                local mounts = M.mounts
+                for k = 1, #mounts do
+                    if mounts[k].node then
+                        mounts[k].namesStale = true
+                        W.followOwed = true
+                    end
                 end
             end
         end
@@ -2673,6 +2846,7 @@ BBB._marketShared = {
     validate = M.validate,
     invalidate = function() M.trigger() end,
     progress = M.progress,
+    sourcesAhead = M.sourcesAhead,
     lastBuildMs = M.lastBuildMs,
     footprint = M.footprint,
     namesPending = W.namesPending,
@@ -2682,10 +2856,11 @@ BBB._marketShared = {
     qualityOf = M.qualityOf,
     sublineWidth = M.sublineWidth,
     sortKeys = SORT_KEYS,
-    setCategory = M.setCategory,
+    setNode = M.setNode,
+    nodeOf = M.nodeOf,
+    countFor = M.countFor,
     setChip = M.setChip,
     setLinkFilter = M.setLinkFilter,
-    categories = M.categories,
     anchor = M.anchor,
     restore = M.restore,
     onChange = M.onChange,

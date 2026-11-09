@@ -3504,12 +3504,35 @@ end
 -- The Market browser (UI/MarketFrames.lua): the dock's tab while the auction house holds
 -- it, else the window's section, with the words after the command typed into its search
 -- as the player typed them (an item link keeps its case). Only a Market that opened
--- counts as handled; chat carries no price either way.
+-- counts as handled; chat carries no price either way. The word `categories` alone holds
+-- the Market's category list to the auction house's own (UI/MarketCategories.lua).
 function slash.arms.market(self, arg, ctx)
+    if ctx.rest:lower() == "categories" and type(self.MarketCategoriesDiff) == "function" then
+        self:Print(slash.marketCategories(self))
+        return true
+    end
     local ui = BBB.UI
     if type(ui) ~= "table" or type(ui.MarketShow) ~= "function" then return false end
     local ok, where = pcall(ui.MarketShow, ctx.rest)
     return ok and where ~= nil
+end
+
+-- The first place the two lists part, in the client's words (sanitized), else why none
+-- was found.
+function slash.marketCategories(self)
+    local ok, difference, why, count = pcall(self.MarketCategoriesDiff, self)
+    if ok and type(difference) == "string" then return echoable(difference, 240) end
+    if ok and why == "match" then
+        return BBB.FormatLabel("MARKET_CATEGORIES_MATCH",
+            "The Market's %s categories match the auction house's.",
+            BBB.GroupDigits(tostring(tonumber(count) or 0)))
+    end
+    if ok and why == "unloaded" then
+        return BBB.LocaleLabel("MARKET_CATEGORIES_UNREAD",
+            "Open the auction house first: its categories are read there.")
+    end
+    return BBB.LocaleLabel("MARKET_CATEGORIES_UNCOMPARED",
+        "The Market's categories could not be compared with the auction house's here.")
 end
 
 -- The post queue (UI/Auctioning.lua), gated on the method alone: a build with the

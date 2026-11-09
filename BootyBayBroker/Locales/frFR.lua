@@ -2741,6 +2741,7 @@ L["MARKET_STATE_RETAIL_STANDALONE"] = "Les prix de Retail n'arrivent que par l'a
 L["MARKET_GO_SCAN"] = "Aller au Scan"
 L["MARKET_NO_MATCH"] = "Aucun objet avec un prix ne correspond à votre recherche."
 L["MARKET_NO_MATCH_IN"] = "Aucun objet de %s ne correspond à votre recherche."
+L["MARKET_NO_MATCH_CATEGORY_EMPTY"] = "Aucun objet de %s n'a de prix dans cet hôtel des ventes."
 L["MARKET_NO_MATCH_LISTED"] = "Aucun objet n'est en vente pour l'instant."
 L["MARKET_NO_MATCH_LISTED_IN"] = "Rien dans %s n'est en vente pour l'instant."
 L["MARKET_NO_MATCH_LOADING"] = "Aucun nom ne correspond encore : %s noms sont encore en chargement."
@@ -2762,6 +2763,10 @@ L["MARKET_ADDS_TO"] = "S'ajoute à '%s'"
 L["MARKET_ADD"] = "Ajouter à la liste d'achats"
 L["MARKET_SHOW_SHOPPING"] = "Voir dans Achats"
 L["MARKET_SHOW_AUCTIONING"] = "Voir dans Mise en vente"
+L["MARKET_MENU_ADD_TO"] = "Ajouter à '%s'"
+L["MARKET_CATEGORIES_MATCH"] = "Les %s catégories du Marché correspondent à celles de l'hôtel des ventes."
+L["MARKET_CATEGORIES_UNREAD"] = "Ouvrez d'abord l'hôtel des ventes : ses catégories y sont lues."
+L["MARKET_CATEGORIES_UNCOMPARED"] = "Les catégories du Marché n'ont pas pu être comparées ici à celles de l'hôtel des ventes."
 
 
 _G.BINDING_HEADER_BOOTYBAYBROKER = "BootyBayBroker"

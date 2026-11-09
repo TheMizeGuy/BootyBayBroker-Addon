@@ -1425,12 +1425,13 @@ local function tellStack(list)
 end
 
 -- THE CARD ENDS AT ITS CONTENT: its ground and edge reach `height` units under its top
--- (the header and the rows, or the state standing in for them), the whole frame for nil
--- or a height the frame cannot hold; the frame itself keeps its layout size. LATCHED, so
--- a scroll moves nothing.
+-- (the header and the rows, or the state standing in for them), the whole frame for nil,
+-- a height the frame cannot hold, or a list whose card is held to its frame
+-- (SetCardFill); the frame itself keeps its layout size. LATCHED, so a scroll moves
+-- nothing.
 local function fitCard(list, height)
     local total = (list._headerHeight or 0) + (list._bodyHeight or 0)
-    if height ~= nil and height >= total then height = nil end
+    if list._cardFill or (height ~= nil and height >= total) then height = nil end
     if list._cardHeight == height then return end
     list._cardHeight = height
     for i = 1, 2 do
@@ -2921,6 +2922,9 @@ function UI.List(parent, opts)
     frame._onActivate = type(opts.onActivate) == "function" and opts.onActivate or nil
     frame._onSelectionChanged = type(opts.onSelectionChanged) == "function"
         and opts.onSelectionChanged or nil
+    -- `opts.onContext(id, index, row)`: a right-click on a row picks that row (never lets
+    -- one go) and then calls it, for a list that offers a menu over its rows.
+    frame._onContext = type(opts.onContext) == "function" and opts.onContext or nil
     frame._density = opts.density
     frame._subline = opts.subline == true
     -- The order every new provider starts in, with its arrow (applyDeclaredSort).
@@ -2954,9 +2958,10 @@ function UI.List(parent, opts)
     -- ── The hoisted scripts ────────────────────────────────────────────────
     -- Built once per LIST and shared by every row (a closure per row would allocate per
     -- pool resize). THE ROW OWNS THE MOUSE: a modified click on a row holding an item goes
-    -- to the client's link router first (shift links, ctrl dresses); every other click
-    -- selects. Both reads are feature-detected.
-    frame._onRowClick = function(row)
+    -- to the client's link router first (shift links, ctrl dresses); a right-click on a
+    -- list with a context hook picks the row and calls the hook; every other click
+    -- toggles the row's selection. Both reads are feature-detected.
+    frame._onRowClick = function(row, button)
         local list = row._list
         if list == nil then return end
         local cell = row._itemCell
@@ -2974,6 +2979,18 @@ function UI.List(parent, opts)
             end
         end
         if row._id == nil then return end
+        if button == "RightButton" and list._onContext ~= nil then
+            -- The menu acts on what the list shows selected, so the row is picked first.
+            if list._selected[row._id] == nil then
+                if list._selectionMode == "multi" then
+                    list:ToggleSelection(row._id)
+                else
+                    list:SetSelection({ row._id })
+                end
+            end
+            pcall(list._onContext, row._id, row._index, row)
+            return
+        end
         list:ToggleSelection(row._id)
     end
     -- The hover: the row's ground, the L1 repaint of its low cells, and the item tooltip,
@@ -3483,6 +3500,22 @@ function UI.List(parent, opts)
     end
 
     function frame:HasSubline() return self._subline == true end
+
+    -- THE CARD HELD TO THE FRAME: on, the ground and the edge reach the frame's foot under
+    -- a few rows too, for a list whose neighbour's card runs to the same foot; off, the
+    -- card ends at its content again. Nothing inside moves. Answers whether it changed.
+    function frame:SetCardFill(on)
+        on = on == true
+        if (self._cardFill == true) == on then return false end
+        self._cardFill = on or nil
+        if on then
+            fitCard(self, nil)
+        else
+            refreshGuarded(self)
+            placeStateView(self)
+        end
+        return true
+    end
 
     function frame:SetDensity(density)
         self._density = density
