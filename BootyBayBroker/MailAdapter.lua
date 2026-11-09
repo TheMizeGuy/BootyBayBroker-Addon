@@ -3469,7 +3469,10 @@ local function startListening()
                 if pending ~= nil and type(message) == "string" and message ~= "" then
                     if message == _G.ERR_INV_FULL then
                         pending.uiReason = "inventory_full"
-                    elseif message == _G.ERR_ITEM_MAX_COUNT then
+                    elseif message == _G.ERR_ITEM_MAX_COUNT
+                        or message == _G.ERR_MAIL_DATABASE_ERROR then
+                        -- The mail server's own refusal ("Internal mail database error") is
+                        -- said only here: the game refused that take.
                         pending.uiReason = "client_refused"
                     end
                 end

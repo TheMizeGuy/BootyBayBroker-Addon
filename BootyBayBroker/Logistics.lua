@@ -3300,6 +3300,17 @@ function S.paintCollectAll(self, pane, reading, offReason)
     local run = ask(self, "MailCollectRunState")
     local live = type(run) == "table" and (run.status == "running" or run.status == "stopping")
     pane.allRunning = live
+    local openAll = ask(self, "MailOpenAllState")
+    if not live and type(openAll) == "table" and openAll.active then
+        -- The game's own Open All is taking: two walkers on one inbox would take the same
+        -- letter, so the press waits for it and says so.
+        pane.allPlan, pane.roomHeld = nil, nil
+        call(press, "SetScript", "OnClick", nil)
+        press:SetKey("LOGISTICS_COLLECT_ALL", "Collect all")
+        call(press, "SetWidth", math.max(UI.ACTION_BAR_PRIMARY_WIDTH or 150, press:FitWidth()))
+        return press:SetReason("LOGISTICS_COLLECT_OPEN_ALL_RUNNING",
+            "The game's own Open All is running; this press waits for it.")
+    end
     if live then
         pane.allPlan, pane.roomHeld = nil, nil
         press:SetWords(function() return label("LOGISTICS_COLLECT_RUN_STOP", "Stop") end)
@@ -3366,6 +3377,9 @@ function S.paintCollectAll(self, pane, reading, offReason)
         onStep = function() S.collectRunMoved() end,
         onEnd = function() S.collectRunMoved() end,
         onResult = function(answer)
+            -- The lane's own press takes the line back from a finished Open All, whatever
+            -- it answers: a refusal must not be painted over by that run's count.
+            ask(self, "MailOpenAllForget")
             if type(answer) == "table" and type(answer.run) == "table" then
                 pane.runShown, pane.awaitingTake = true, nil
                 pane.runStartedAt = type(_G.GetTime) == "function" and _G.GetTime() or nil
@@ -3546,8 +3560,20 @@ function S.paintCollect(self, pane, reading)
         noTarget = target.cod and COLLECT_TEXT.onlyCod or COLLECT_TEXT.nothingLeft
     end
     if pane.banner then
-        -- A mailbox with nothing listed says so in its list, once.
-        say(pane.banner, refusalText or (noTarget and noTarget()) or nil)
+        -- A mailbox with nothing listed says so in its list, once. An update the running
+        -- client has not fully loaded outranks every state sentence: the lane under this
+        -- pane is then half the release, and only a restart mends it.
+        local awaiting = type(BBB.UpdateAwaitingRestart) == "function"
+            and BBB.UpdateAwaitingRestart() or nil
+        local rest = refusalText or (noTarget and noTarget()) or nil
+        if awaiting ~= nil then
+            local notice = BBB.FormatLabel("UPDATE_RESTART_NEEDED", "Updated to %s while "
+                .. "World of Warcraft was running. Restart the game to finish the update; "
+                .. "/reload is not enough.", awaiting)
+            say(pane.banner, rest ~= nil and (notice .. "\n" .. rest) or notice)
+        else
+            say(pane.banner, rest)
+        end
     end
     -- The collect row stands only over mail it can act on; away from the mailbox its
     -- presses would only be grey. The pane itself never hides.
@@ -3575,7 +3601,15 @@ function S.paintCollect(self, pane, reading)
         if payKey ~= pane.payKey then
             pane.payKey, pane.payShownAt = payKey, payKey and S.frameNow() or nil
         end
-        if type(prepared) == "table"
+        local openAll = ask(self, "MailOpenAllState")
+        if type(openAll) == "table" and openAll.active then
+            -- The game's own Open All is taking: the one-mail press waits for it too, with no
+            -- click of its own left standing from an earlier paint.
+            call(pane.confirm, "SetScript", "OnClick", nil)
+            S.collectCaption(self, pane, nil, target.position, target.count)
+            pane.confirm:SetReason("LOGISTICS_COLLECT_OPEN_ALL_RUNNING",
+                "The game's own Open All is running; this press waits for it.")
+        elseif type(prepared) == "table"
             and ask(self, "MailCollectBindCommit", pane.confirm, {
                 prepared = prepared,
                 held = function()
@@ -3584,6 +3618,7 @@ function S.paintCollect(self, pane, reading)
                         and (now - shown) < (UI.CONFIRM_SETTLE_SECONDS or 0.4)
                 end,
                 onResult = function(answer)
+                    ask(self, "MailOpenAllForget")
                     pane.runShown = nil
                     renderCollectResult(self, pane, answer)
                     pane.repaint()
@@ -3653,8 +3688,17 @@ function S.paintCollect(self, pane, reading)
     if type(run) == "table" and (run.status == "running" or run.status == "stopping") then
         pane.runShown = true
     end
+    local openAll = ask(self, "MailOpenAllState")
+    if type(openAll) == "table" and pane.openAllSeen ~= openAll.id then
+        -- Blizzard's own Open All began: its count takes the line from any earlier press.
+        pane.openAllSeen = openAll.id
+        pane.runShown, pane.awaitingTake = nil, nil
+    end
     if pane.runShown and S.paintRunLine(self, pane, state) then
         pane.awaitingTake = nil
+    elseif type(openAll) == "table" then
+        -- Blizzard's own Open All, running or finished this visit: its count.
+        S.paintOpenAllLine(pane, openAll)
     elseif pane.awaitingTake and type(state) == "table" and state.held == true then
         setCollectResult(pane, "info", ask(self, "MailCollectConfirmText"))
     elseif pane.awaitingTake and type(state) == "table" and state.inFlight ~= true
@@ -3778,9 +3822,22 @@ function S.buildMailDock(self, container)
     return true
 end
 
+-- The result line over Blizzard's own Open All, as Mail.lua observed it
+-- (`BBB:MailOpenAllState`): the letters that left since it began, of the letters listed
+-- then; info while it runs, settled once it stops. Read here, never driven.
+function S.paintOpenAllLine(pane, openAll)
+    local started = tonumber(openAll.started) or 0
+    local taken = math.min(math.max(tonumber(openAll.taken) or 0, 0), started)
+    setCollectResult(pane, openAll.active and "info" or "ok",
+        BBB.FormatLabel("LOGISTICS_COLLECT_PROGRESS", "Collected %d of %d", taken, started))
+    return true
+end
+
 -- The visit's vouch: nil where no visit was seen, false between MAIL_SHOW and the first
 -- MAIL_INBOX_UPDATE, true after. Armed when the dock surface is published, before the
--- dock wires its own MAIL_SHOW; it sets one flag and paints nothing.
+-- dock wires its own MAIL_SHOW; it sets one flag and paints nothing. The same frame drives
+-- Mail.lua's Open All observer (hook at each show, progress at each update, forgotten at
+-- the close), ungated: `InitMail` runs only under a consent the observer must not need.
 function S.watchMailVisit()
     if S.mailVisitFrame ~= nil or type(_G.CreateFrame) ~= "function" then return end
     local ok, frame = pcall(_G.CreateFrame, "Frame")
@@ -3791,18 +3848,60 @@ function S.watchMailVisit()
     frame:SetScript("OnEvent", function(_, event)
         if event == "MAIL_SHOW" then
             S.mailVisit = false
+            ask(BBB, "MailOpenAllWatch")
         elseif event == "MAIL_CLOSED" then
             S.mailVisit = nil
-        elseif S.mailVisit == false then
-            -- Only inside a visit: the update also fires for mail arriving far from
-            -- any mailbox, where the inbox answers nothing.
-            S.mailVisit = true
+            ask(BBB, "MailOpenAllForget")
+        else
+            ask(BBB, "MailOpenAllNote")
+            if S.mailVisit == false then
+                -- Only inside a visit: the update also fires for mail arriving far from
+                -- any mailbox, where the inbox answers nothing.
+                S.mailVisit = true
+            end
         end
     end)
     for _, event in ipairs({ "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED" }) do
         pcall(frame.RegisterEvent, frame, event)
     end
     S.mailVisitFrame = frame
+    ask(BBB, "MailOpenAllWatch")
+end
+
+--- The mailbox panel's paint state as tokens, for `/bbb mailtrace`: which pane is on
+--- screen, what its result line holds and where it sits. Our own words and figures only.
+function BBB:MailDockDiagnostic()
+    local out = {}
+    local function num(frame, method)
+        local value = tonumber((call(frame, method)))
+        return value ~= nil and ("%.0f"):format(value) or "nil"
+    end
+    local function shown(frame)
+        if frame == nil then return "nil" end
+        return tostring((call(frame, "IsShown")))
+    end
+    local function describe(name, pane)
+        if type(pane) ~= "table" then
+            out[#out + 1] = name .. ": none"
+            return
+        end
+        local line = pane.result
+        local text = line ~= nil and line.text ~= nil and call(line.text, "GetText") or nil
+        local pressText = pane.all ~= nil and call(pane.all, "GetText") or nil
+        local openAll = ask(BBB, "MailOpenAllState")
+        out[#out + 1] = ("%s: visible=%s runShown=%s awaitingTake=%s openAll=%s pane.h=%s"
+            .. " result.shown=%s result.h=%s result.top=%s result.bottom=%s result.text=%q"
+            .. " press=%q"):format(name, tostring(onScreen(pane)), tostring(pane.runShown),
+            tostring(pane.awaitingTake),
+            openAll and (openAll.active and "active" or "ended") or "nil",
+            num(pane, "GetHeight"), shown(line), line and num(line, "GetHeight") or "nil",
+            line and num(line, "GetTop") or "nil", line and num(line, "GetBottom") or "nil",
+            tostring(text), tostring(pressText))
+    end
+    describe("dock", S.mailDock)
+    local view = views.mail
+    describe("window", view and view.collect or nil)
+    return out
 end
 
 --- The mailbox dock's surface entry (UI/AHDock.lua's `Dock:AddSurface` contract), shaped

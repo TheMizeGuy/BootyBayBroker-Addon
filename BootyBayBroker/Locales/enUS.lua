@@ -3947,6 +3947,8 @@ L["LOGISTICS_COLLECT_RUN_STOPPED"] = "Stopped at %d of %d: %s"
 -- once pressed). A caption, then a sentence.
 L["LOGISTICS_COLLECT_RUN_STOP"] = "Stop"
 L["LOGISTICS_COLLECT_STOP_TIP"] = "The mail already asked for still arrives; nothing after it is taken."
+-- The game's own Open All is taking the inbox: two walkers would take the same letter.
+L["LOGISTICS_COLLECT_OPEN_ALL_RUNNING"] = "The game's own Open All is running; this press waits for it."
 -- A Collect all press that stopped because the mailbox changed between reading the press
 -- and clicking it: the mails it counted, then the mails it would count now.
 L["LOGISTICS_COLLECT_MOVED_COUNT"] = "Mails to collect: %d when read, %d now."

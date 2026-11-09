@@ -4144,7 +4144,6 @@ function slash.arms.mailtrace(self, arg)
     if #rows == 0 then
         self:Print(BBB.LocaleLabel("CMD_MAILTRACE_EMPTY",
             "Nothing yet. Open a mailbox, press Collect all or Collect next, then type this again."))
-        return true
     end
     for i, row in ipairs(rows) do
         -- The cells are tokens, never translated (the recorder's rows take the same shape).
@@ -4152,6 +4151,13 @@ function slash.arms.mailtrace(self, arg)
         local cells = ("t=%s k=%s a=%s b=%s p=%s n=%s"):format(at, tostring(row.k),
             tostring(row.a), tostring(row.b), tostring(row.p), tostring(row.n))
         self:Print("  " .. BBB.FormatLabel("CMD_MAILTRACE_ROW", "%d %s", i, cells))
+    end
+    -- The panel's own paint state, so a report says what was on screen (tokens too).
+    if type(self.MailDockDiagnostic) == "function" then
+        local ok, lines = pcall(self.MailDockDiagnostic, self)
+        if ok and type(lines) == "table" then
+            for _, line in ipairs(lines) do self:Print("  " .. tostring(line)) end
+        end
     end
     return true
 end

@@ -1128,8 +1128,147 @@ local function wireMailbox(self)
     return true
 end
 
+-- ── Blizzard's own Open All, observed ───────────────────────────────────────
+-- `OpenAllMail` (OpenAllMailMixin on every client) takes the inbox from its OnUpdate; the
+-- mailbox panel counts that run as it counts its own, so post-hooks on the button's start
+-- and stop methods record it here: `started` letters listed at its start, `taken` the most
+-- that have left since (read at each inbox update), `active` until the button stops. Read
+-- only: nothing here calls the button or takes a mail. The mailbox closing forgets it.
+local openAll = nil
+local openAllRuns = 0
+local openAllHooked = false
+
+local function openAllRepaint()
+    if type(BBB.RefreshMailCollect) == "function" then pcall(BBB.RefreshMailCollect, BBB) end
+end
+
+-- The letters Blizzard's Open All will take, as the lane's own plan reads them (no charge,
+-- not a Game Master's, holding gold or items), counted by identity so a twin arriving
+-- mid-run is not mistaken for one that left. nil where the lane is not loaded.
+local function openAllLetters()
+    local rowsFn, planFn = BBB.MailCollectRows, BBB.MailCollectRunPlan
+    if type(rowsFn) ~= "function" or type(planFn) ~= "function" then return nil end
+    local okRows, rows = pcall(rowsFn, BBB)
+    if not okRows or type(rows) ~= "table" then return nil end
+    local okPlan, plan = pcall(planFn, BBB, rows, false)
+    if not okPlan or type(plan) ~= "table" or type(plan.ids) ~= "table" then return nil end
+    local byId = {}
+    for _, row in ipairs(rows) do byId[row.id] = row.identity end
+    local letters, n = {}, 0
+    for _, id in ipairs(plan.ids) do
+        local identity = byId[id]
+        if identity ~= nil then
+            letters[identity] = (letters[identity] or 0) + 1
+            n = n + 1
+        end
+    end
+    return letters, n
+end
+
+-- How many of the run's letters the list no longer shows, or nil where the lane cannot say.
+local function openAllGone()
+    local rowsFn = BBB.MailCollectRows
+    if openAll == nil or openAll.letters == nil or type(rowsFn) ~= "function" then return nil end
+    local ok, rows = pcall(rowsFn, BBB)
+    if not ok or type(rows) ~= "table" then return nil end
+    local now = {}
+    for _, row in ipairs(rows) do now[row.identity] = (now[row.identity] or 0) + 1 end
+    local gone = 0
+    for identity, count in pairs(openAll.letters) do
+        local here = now[identity] or 0
+        if here < count then gone = gone + (count - here) end
+    end
+    return gone
+end
+
+-- The letters that left since the button began, read off the list it is emptying.
+local function noteOpenAllProgress()
+    if openAll == nil or not openAll.active then return end
+    local gone = openAllGone()
+    if gone == nil then
+        local count = _G.GetInboxNumItems
+        local held = type(count) == "function" and tonumber((count())) or nil
+        if held == nil then return end
+        gone = openAll.started - held
+    end
+    if gone > openAll.taken then openAll.taken = math.min(gone, openAll.started) end
+end
+
+local function watchOpenAll()
+    if openAllHooked then return true end
+    local button, hook = _G.OpenAllMail, _G.hooksecurefunc
+    if type(button) ~= "table" or type(button.StartOpening) ~= "function"
+        or type(button.StopOpening) ~= "function" or type(hook) ~= "function" then
+        return false
+    end
+    local ok = pcall(hook, button, "StartOpening", function()
+        local letters, n = openAllLetters()
+        if letters == nil then
+            local count = _G.GetInboxNumItems
+            n = type(count) == "function" and tonumber((count())) or 0
+        end
+        -- Start calls Stop at once where nothing can be taken (full bags, nothing free), and
+        -- post-hooks run after their calls, so the stop hook has run before this one: the
+        -- button's own state says whether a run is going at all (Start disables it, Stop
+        -- enables it again). A run that stopped before it began is no run.
+        local stopped = false
+        if type(button.IsEnabled) == "function" then
+            local okEnabled, enabled = pcall(button.IsEnabled, button)
+            stopped = okEnabled and enabled == true
+        end
+        if stopped then
+            openAll = nil
+        else
+            openAllRuns = openAllRuns + 1
+            openAll = { id = openAllRuns, active = true, started = n or 0, taken = 0,
+                letters = letters }
+        end
+        openAllRepaint()
+    end)
+    ok = ok and pcall(hook, button, "StopOpening", function()
+        if openAll ~= nil then
+            noteOpenAllProgress()
+            openAll.active = false
+        end
+        openAllRepaint()
+    end)
+    openAllHooked = ok
+    return ok
+end
+
+--- Blizzard's own Open All as this file saw it this visit, or nil: `id` (this session's
+--- nth run), `active`, `started` (letters listed when it began) and `taken` (the most that
+--- have left since). A fresh table.
+function BBB:MailOpenAllState()
+    if openAll == nil then return nil end
+    return { id = openAll.id, active = openAll.active, started = openAll.started,
+        taken = openAll.taken }
+end
+
+--- Forget a finished run: the lane's own press takes the panel's line back. A run still
+--- going is kept, so the presses it holds stay held: two walkers would take one letter.
+function BBB:MailOpenAllForget()
+    if openAll ~= nil and openAll.active then return false end
+    openAll = nil
+    return true
+end
+
+--- Hook the button where it stands now; false where it is not there yet. The panel's own
+--- ungated listener calls this at each MAIL_SHOW, so an install with no consent to the
+--- gold capture (which gates `InitMail`) still counts the game's run.
+function BBB:MailOpenAllWatch()
+    return watchOpenAll()
+end
+
+--- Read the run's progress off the list, for the same ungated listener's inbox updates.
+function BBB:MailOpenAllNote()
+    noteOpenAllProgress()
+    return openAll ~= nil
+end
+
 -- The gold arms' seam; the gold record is still written only under a granted gold tier.
 function BBB:InitMail()
+    watchOpenAll()
     return wireMailbox(self)
 end
 
@@ -1152,6 +1291,8 @@ end
 function BBB:OnMailShow()
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = true
+    -- A client that builds its mail window late is hooked at the first show.
+    watchOpenAll()
     -- The collection lane's per-visit memory (the mails the game refused) starts over.
     if type(self.MailCollectVisitBegan) == "function" then pcall(self.MailCollectVisitBegan, self) end
     -- MAIL_SHOW is the request; MAIL_INBOX_UPDATE is the answer that vouches for the list.
@@ -1183,6 +1324,7 @@ function BBB:OnMailInboxUpdate()
     claimStateFor(self:GetCharacterKey())
     if not state.mailOpen then return end
     state.inboxVouched = true
+    noteOpenAllProgress()
     rescanInboxThrottled(self)
 end
 
@@ -1206,6 +1348,7 @@ function BBB:OnMailClosed()
     -- A take no absence answered this visit must not retire a mail the next visit merely
     -- stops showing.
     state.invoiceTakes = {}
+    openAll = nil
 end
 
 -- The public entry point for the /bbb surfaces and the suite: always the non-close path.
