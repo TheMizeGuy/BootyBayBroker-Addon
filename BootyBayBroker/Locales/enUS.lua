@@ -646,9 +646,9 @@ L["CMD_STATUS_IDENTITY"] = "v%s · %s · realm %s"
 -- The action families the website switched off for this addon release, by their /bbb
 -- tasks adapters names, so a pasted status names exactly what stopped.
 L["CMD_STATUS_RELEASE_OFF"] = "switched off for this addon release: %s"
--- The files on disk are a newer release than the manifest the game read at its start
--- (a Lua-only update that landed while it ran): a fact appended to the identity line, never
--- an instruction. The first %s is the version on disk, the second the one the game read.
+-- The compiled release differs from the manifest's ## Version: the game reports: a fact
+-- appended to the identity line, never an instruction. The first %s is the version on
+-- disk, the second the one the game read.
 L["CMD_STATUS_FILES_NEWER"] = "Files on disk v%s; this session read v%s"
 -- The one row a UI suite's skin earns: the addon took the suite's font, accent and ground
 -- (UI/HostSkin.lua). Absent otherwise, so a standalone or Forever status says nothing of it.
@@ -5305,9 +5305,9 @@ L["PEER_GETTING"] = "Getting %s's scan of this auction house, about %s."
 -- ── Live slots and paste (lanes A and C) ────────────────────────────────────
 --
 -- LiveSlots.lua's two once-per-session chat lines, each a whole sentence, also the
--- /bbb status row in those two states: slots the desktop app created after launch need a
--- game restart (not a /reload), and a session loads each of its slots once.
-L["LIVE_RESTART_NEEDED"] = "Live updates from the desktop app begin the next time the game starts."
+-- /bbb status row in those two states: slots the desktop app created after this session
+-- loaded are known after the next /reload, and a session loads each of its slots once.
+L["LIVE_RELOAD_NEEDED"] = "Live updates from the desktop app begin after your next /reload."
 L["LIVE_SLOTS_EXHAUSTED"] = "Live updates are used up for this session; /reload resets them."
 -- `/bbb status`'s slot row, a fragment of a " · " report. An update loads on its own
 -- timer, so the row names when the next one loads. LIVE_STATUS: how long ago the newest

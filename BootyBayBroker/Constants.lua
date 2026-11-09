@@ -8,13 +8,13 @@ local ADDON_NAME, BBB = ...
 BBB.ADDON_NAME = ADDON_NAME
 
 local GetAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or _G.GetAddOnMetadata
--- The manifest's `## Version:`, as the client parsed it: once per process.
+-- The manifest's `## Version:`, as the client read it at this session's load.
 local manifestVersion = GetAddOnMetadata and GetAddOnMetadata(ADDON_NAME, "Version")
 BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.52.0"
+BBB.PACKAGE_VERSION = "0.52.1"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -926,21 +926,19 @@ function BBB.ClientAfterCounts()
 end
 
 -- ── Files on disk newer than the manifest the client read ───────────────────
--- The client parses a TOC once per process, so a /reload after an update swapped in while
--- the game ran loads the new Lua under the OLD manifest, whose `## Version:` is then stale
--- metadata over working code. `/bbb status` states the two versions as a fact; nothing
--- tells the player to restart (the desktop app holds an update that changes the file list
--- until the game is closed, so a mismatch here is a Lua-only update). No reading (a raw
--- checkout, no metadata API) is no mismatch.
-local awaitingRestart = type(manifestVersion) == "string" and manifestVersion ~= ""
+-- A /reload re-reads the TOC, so the compiled release and the manifest's `## Version:`
+-- agree after one; they differ only where a client kept an older manifest, which
+-- `/bbb status` states as a fact, never as an instruction. No reading (a raw checkout, no
+-- metadata API) is no mismatch.
+local filesNewer = type(manifestVersion) == "string" and manifestVersion ~= ""
     and manifestVersion ~= BBB.PACKAGE_VERSION and BBB.PACKAGE_VERSION or nil
 
 -- The compiled version where it differs from the manifest's, or nil.
-function BBB.UpdateAwaitingRestart()
-    return awaitingRestart
+function BBB.FilesNewerThanManifest()
+    return filesNewer
 end
 
--- The `## Version:` the client read at launch, or nil where it has no reading.
+-- The `## Version:` the client read at this session's load, or nil where it has no reading.
 function BBB.LoadedManifestVersion()
     if type(manifestVersion) == "string" and manifestVersion ~= "" then return manifestVersion end
     return nil

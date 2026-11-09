@@ -35,7 +35,7 @@ local LIVE_TRIGGER_SPACING_SECS = 60
 local state = {
     attempted = {}, spentWindow = nil, emptyWindow = nil, used = 0, lastAt = nil,
     triggerAt = nil, loginAt = nil, lastSlot = nil, loadedAt = nil,
-    restartNeeded = false, restartSaid = false, exhaustedSaid = false,
+    reloadNeeded = false, reloadSaid = false, exhaustedSaid = false,
     pending = nil, tickArmed = false, timerDue = nil, heldUntil = nil,
 }
 
@@ -153,12 +153,12 @@ local function say(self, text)
     if type(self.Print) == "function" then pcall(self.Print, self, text) end
 end
 
-local function reportRestart(self)
-    state.restartNeeded = true
-    if state.restartSaid then return end
-    state.restartSaid = true
-    say(self, BBB.LocaleLabel("LIVE_RESTART_NEEDED",
-        "Live updates from the desktop app begin the next time the game starts."))
+local function reportReloadNeeded(self)
+    state.reloadNeeded = true
+    if state.reloadSaid then return end
+    state.reloadSaid = true
+    say(self, BBB.LocaleLabel("LIVE_RELOAD_NEEDED",
+        "Live updates from the desktop app begin after your next /reload."))
 end
 
 local function reportExhausted(self)
@@ -192,7 +192,7 @@ end
 
 -- Load this window's slot (windowSlot; passing over one the client reports loaded spends
 -- nothing) when every gate holds. Answers true and the slot's index when a slot landed
--- data, else false and one word: kill_switch, standalone, not_offered, restart_needed,
+-- data, else false and one word: kill_switch, standalone, not_offered, reload_needed,
 -- instance (the timer only, in an arena or a battleground: nothing is spent and it tries
 -- again a window later), combat (the attempt waits for the fight to end), clockless,
 -- not_due (the timer inside a window of the last load or inside its back-off, a trigger
@@ -207,7 +207,7 @@ end
 function BBB:ConsumeLiveSlot(reason)
     local count, window, why = offered(self)
     if not count then return false, why end
-    if state.restartNeeded then return false, "restart_needed" end
+    if state.reloadNeeded then return false, "reload_needed" end
     local timer = reason == "timer"
     -- Before the combat probe, so a fight there leaves no held load for its end.
     if timer and pvpInstance() then return false, "instance" end
@@ -239,8 +239,8 @@ function BBB:ConsumeLiveSlot(reason)
     end
     local name = slotName(index)
     if clientKnows(name) == false then
-        reportRestart(self)
-        return false, "restart_needed"
+        reportReloadNeeded(self)
+        return false, "reload_needed"
     end
     local load = addOnsApi("LoadAddOn")
     if load == nil then return false, "load_failed" end
@@ -262,7 +262,7 @@ function BBB:ConsumeLiveSlot(reason)
     -- A load the client refused or that raised lands nothing it may have run.
     local kinds, refusal, empty = self:EndLiveReceive(not (okLoad and loaded))
     if not okLoad or not loaded then
-        if okLoad and loadReason == "MISSING" then reportRestart(self) end
+        if okLoad and loadReason == "MISSING" then reportReloadNeeded(self) end
         return false, "load_failed"
     end
     if refusal and empty then
@@ -304,7 +304,7 @@ local function triggerNextAt(now, count, window)
 end
 
 -- ONE timer, whatever is open: armed for the timer's next load and re-armed by its own
--- fire until the session's slots are spent, a restart is needed or the slots stop being
+-- fire until the session's slots are spent, a /reload is needed or the slots stop being
 -- offered. Never at less than five seconds.
 local armTick
 local function tick()
@@ -326,7 +326,7 @@ end
 armTick = function(self, wait)
     if state.tickArmed then return false end
     local count, window = offered(self)
-    if not count or state.restartNeeded then return false end
+    if not count or state.reloadNeeded then return false end
     if slotsLeft(count) == 0 then
         reportExhausted(self)
         return false
@@ -396,7 +396,7 @@ function BBB:LiveSlotState()
         nextAt = now and triggerNextAt(now, count, window) or nil,
         timerAt = now and state.tickArmed
             and math.max(timerDueAt(now, count, window), state.heldUntil or now, now) or nil,
-        restartNeeded = state.restartNeeded, exhausted = left == 0,
+        reloadNeeded = state.reloadNeeded, exhausted = left == 0,
     }
 end
 
@@ -417,9 +417,9 @@ end
 function BBB:LiveStatusText()
     local live = self:LiveSlotState()
     if live == nil then return nil end
-    if live.restartNeeded then
-        return BBB.LocaleLabel("LIVE_RESTART_NEEDED",
-            "Live updates from the desktop app begin the next time the game starts.")
+    if live.reloadNeeded then
+        return BBB.LocaleLabel("LIVE_RELOAD_NEEDED",
+            "Live updates from the desktop app begin after your next /reload.")
     end
     if live.exhausted then
         return BBB.LocaleLabel("LIVE_SLOTS_EXHAUSTED",

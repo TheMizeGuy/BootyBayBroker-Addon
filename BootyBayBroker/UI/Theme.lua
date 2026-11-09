@@ -582,21 +582,11 @@ local function clientLocale()
     return cachedLocale or nil
 end
 
--- Files this release added are invisible to a client that took the update while it ran
--- (Constants.lua's UpdateAwaitingRestart): a font the client cannot see answers false
--- and falls back on its own, but a texture answers nothing, so the shipped files stand
--- down together until the restart.
-local function shippedFilesUnseen()
-    local fn = BBB.UpdateAwaitingRestart
-    return type(fn) == "function" and fn() ~= nil
-end
-
 -- One weight refused means the install is short a file: both weights stand down, so the
 -- window never mixes two faces.
 local function shippedFace(weight)
     local path = SHIPPED_FACES[weight]
     if path == nil or not SHIPPED_FACE_LOCALES[clientLocale() or ""] then return nil end
-    if shippedFilesUnseen() then return nil end
     if refusedFaces[SHIPPED_FACES.medium] or refusedFaces[SHIPPED_FACES.regular] then
         return nil
     end
@@ -1166,7 +1156,7 @@ local glyphCache = {}
 
 function Theme.glyph(name)
     local index = type(name) == "string" and GLYPH_INDEX[name] or nil
-    if index == nil or GLYPH_PATH == nil or shippedFilesUnseen() then return nil end
+    if index == nil or GLYPH_PATH == nil then return nil end
     local cached = glyphCache[name]
     if cached ~= nil then return cached end
     local column = index % GLYPH_COLUMNS

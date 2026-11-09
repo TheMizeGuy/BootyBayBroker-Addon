@@ -716,7 +716,7 @@ end
 local function liveSlotsLoad(self)
     if type(self.LiveSlotState) ~= "function" then return false end
     local ok, live = pcall(self.LiveSlotState, self)
-    return ok and type(live) == "table" and not live.exhausted and not live.restartNeeded
+    return ok and type(live) == "table" and not live.exhausted and not live.reloadNeeded
 end
 
 --- The same rung for a surface: true while a delivery the desktop app writes can still
@@ -2629,12 +2629,12 @@ function slash.statusReport(self)
     -- price row's spelling, so one block never names the realm two ways), through
     -- `self` so a scoped copy of the addon table can redirect it. /bbb probe keeps the
     -- data key itself, the space-stripped spelling a bug report compares.
-    -- Files newer than the manifest the client read (Constants.lua) ride this row as a
-    -- fact, so no reader of the row count or the last row moves.
+    -- A compiled release that differs from the manifest the client reports (Constants.lua)
+    -- rides this row as a fact, so no reader of the row count or the last row moves.
     local identity = { BBB.FormatLabel("CMD_STATUS_IDENTITY", "v%s · %s · realm %s",
         BBB.version, slash.gameVersionName(self),
         self:GetRegionKey() .. "/" .. displayRealmKey(self)) }
-    local newer = BBB.UpdateAwaitingRestart and BBB.UpdateAwaitingRestart()
+    local newer = BBB.FilesNewerThanManifest and BBB.FilesNewerThanManifest()
     if newer then
         local loaded = BBB.LoadedManifestVersion and BBB.LoadedManifestVersion() or "?"
         identity[2] = BBB.FormatLabel("CMD_STATUS_FILES_NEWER",
