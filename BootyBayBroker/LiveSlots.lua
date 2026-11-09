@@ -158,7 +158,7 @@ local function reportRestart(self)
     if state.restartSaid then return end
     state.restartSaid = true
     say(self, BBB.LocaleLabel("LIVE_RESTART_NEEDED",
-        "Live updates from the desktop app start after you restart the game."))
+        "Live updates from the desktop app begin the next time the game starts."))
 end
 
 local function reportExhausted(self)
@@ -419,7 +419,7 @@ function BBB:LiveStatusText()
     if live == nil then return nil end
     if live.restartNeeded then
         return BBB.LocaleLabel("LIVE_RESTART_NEEDED",
-            "Live updates from the desktop app start after you restart the game.")
+            "Live updates from the desktop app begin the next time the game starts.")
     end
     if live.exhausted then
         return BBB.LocaleLabel("LIVE_SLOTS_EXHAUSTED",

@@ -5307,7 +5307,7 @@ L["PEER_GETTING"] = "Getting %s's scan of this auction house, about %s."
 -- LiveSlots.lua's two once-per-session chat lines, each a whole sentence, also the
 -- /bbb status row in those two states: slots the desktop app created after launch need a
 -- game restart (not a /reload), and a session loads each of its slots once.
-L["LIVE_RESTART_NEEDED"] = "Live updates from the desktop app start after you restart the game."
+L["LIVE_RESTART_NEEDED"] = "Live updates from the desktop app begin the next time the game starts."
 L["LIVE_SLOTS_EXHAUSTED"] = "Live updates are used up for this session; /reload resets them."
 -- `/bbb status`'s slot row, a fragment of a " · " report. An update loads on its own
 -- timer, so the row names when the next one loads. LIVE_STATUS: how long ago the newest
