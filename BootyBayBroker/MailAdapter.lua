@@ -4179,19 +4179,16 @@ end
 -- client never reported what became of a take within the window. CONFIRM_LAPSED: the
 -- game's take-money dialog asked about the take and nothing followed within its window;
 -- whether the player answered it the lane cannot hear, so the sentence claims neither.
--- MORE_MAIL: the run took every mail the client listed, and the character has more the
--- client did not.
-BBB.MAIL_COLLECT_RUN_STOPS = { "row_cap", "more_mail", "confirm_lapsed",
+-- ROW_CAP: the run made more take calls than its plan allows. A run that took every mail
+-- it planned is done, whatever the client's two inbox counts read: they disagree for a
+-- moment while the list loads, and the mails listed afterwards are the next press's count.
+BBB.MAIL_COLLECT_RUN_STOPS = { "row_cap", "confirm_lapsed",
     "player_stopped", "no_answer", "unknown" }
 
 local RUN_TEXT = {
     row_cap = function()
         return label("MAIL_COLLECT_RUN_ROW_CAP",
             "one press takes at most this many mails; press again for the rest.")
-    end,
-    more_mail = function()
-        return label("MAIL_COLLECT_RUN_MORE_MAIL",
-            "the mailbox lists only part of your mail; press again once the rest has loaded.")
     end,
     confirm_lapsed = function()
         return label("MAIL_COLLECT_RUN_CONFIRM_LAPSED",
@@ -4293,10 +4290,7 @@ end
 -- settle with nothing in flight.
 closeRun = function(exhausted)
     if not runLive() then return end
-    if exhausted then
-        if collectRun.capped then return settleRun("stopped", collectRun.capped) end
-        return settleRun("done")
-    end
+    if exhausted then return settleRun("done") end
     settleRun("stopped", collectRun.endWord or "mailbox_closed")
 end
 
@@ -4317,7 +4311,7 @@ local function issueStep(self)
     local run = collectRun
     local perMail = math.max(1, math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ATTACHMENTS) or 16)) + 1
     if run.calls >= run.planned * perMail then
-        finishRun("stopped", run.capped or "row_cap")
+        finishRun("stopped", "row_cap")
         return nil
     end
     local rowOf = assign(collectArmed, enumerate())
@@ -4341,7 +4335,7 @@ local function issueStep(self)
         if waits then
             finishRun("stopped", "inventory_full")
         else
-            finishRun(run.capped and "stopped" or "done", run.capped or nil)
+            finishRun("done")
         end
         return nil
     end
@@ -4529,7 +4523,7 @@ local function startRun(self, context)
         if order == nil then return refused end
         collectRun = {
             status = "running", order = order, planned = 1, taken = 0, calls = 0,
-            capped = nil, single = true, onStep = context.onStep, onEnd = context.onEnd,
+            single = true, onStep = context.onStep, onEnd = context.onEnd,
         }
         raiseBatch()
         startListening()
@@ -4573,19 +4567,8 @@ local function startRun(self, context)
         end
         order[#order + 1] = { entry = entry, facts = factsOf(row) }
     end
-    -- More mail than one walk reads, or than the client lists (the rest loads as room is
-    -- made): the word the run ends on for the press after, or nil.
-    local held = inboxHeld() or 0
-    local cap = math.floor(tonumber(BBB.MAIL_COLLECT_MAX_ROWS) or 100)
-    local capped = nil
-    if held > cap then
-        capped = "row_cap"
-    elseif (self:MailInboxTotal() or 0) > held then
-        capped = "more_mail"
-    end
     collectRun = {
         status = "running", order = order, planned = #order, taken = 0, calls = 0,
-        capped = capped,
         onStep = context.onStep, onEnd = context.onEnd,
     }
     raiseBatch()

@@ -3437,6 +3437,15 @@ function S.paintRunLine(self, pane, state)
     return true
 end
 
+-- Whether the client's own mail window is on screen: the one reading of "at a mailbox"
+-- this file makes, for the inbox list's state and for which list the Mail tab opens on.
+local function mailboxOpen()
+    local frame = _G.MailFrame
+    if type(frame) ~= "table" or type(frame.IsShown) ~= "function" then return false end
+    local ok, shown = pcall(frame.IsShown, frame)
+    return ok and shown and true or false
+end
+
 -- Paint ONE inbox pane from `reading`. The pane's own focus, result line and charge
 -- are its own; the lane is one, so two panes on screen show one inbox.
 function S.paintCollect(self, pane, reading)
@@ -3461,12 +3470,7 @@ function S.paintCollect(self, pane, reading)
     if not capable then
         inboxState = "unsupported"
     elseif #rows == 0 then
-        local frame = _G.MailFrame
-        local open = false
-        if type(frame) == "table" and type(frame.IsShown) == "function" then
-            local ok, shown = pcall(frame.IsShown, frame)
-            open = ok and shown and true or false
-        end
+        local open = mailboxOpen()
         local idle = type(state) ~= "table" or state.state == "idle"
         if open and S.mailVisit == false then
             -- The mailbox has not answered yet: between MAIL_SHOW and the first
@@ -5368,6 +5372,28 @@ function S.mailListing(view)
     return nil
 end
 
+-- Which list the Mail tab shows, read from the mailbox: away from one the inbox pane
+-- has nothing to say, so the tab opens on the Opened list; at one, on the mailbox pane.
+-- Re-read only when the mailbox opens or closes, so a chip picked by hand holds while its
+-- state stands: the opening brings the mailbox pane whatever showed, the closing hands
+-- only the mailbox pane back to Opened. Answers whether the list changed.
+function S.deriveMailList(view)
+    if view.mailHistory == nil then return false end
+    local open = mailboxOpen()
+    if view.mailboxWas == open then return false end
+    local first = view.mailboxWas == nil
+    view.mailboxWas = open
+    local kind = view.mailList
+    if open then
+        kind = "mailbox"
+    elseif first or view.mailList == "mailbox" or view.mailList == nil then
+        kind = "opened"
+    end
+    if kind == view.mailList then return false end
+    view.mailList = kind
+    return true
+end
+
 -- Show the list `view.mailList` names in the inbox pane's place, the chips on both panes
 -- saying which.
 function S.showMailList(view)
@@ -5701,7 +5727,8 @@ function BBB:RefreshLogisticsSection(sectionId)
 
     -- The inbox pane repaints with its section, and only ever with its own section:
     -- it reads the client's mailbox rather than the plan, so a warehouse repaint has
-    -- nothing to say about it.
+    -- nothing to say about it. The mailbox opening or closing picks the tab's list first.
+    if sectionId == "mail" and S.deriveMailList(view) then S.showMailList(view) end
     if view.collect ~= nil then self:RefreshMailCollect() end
     reflow(view)
     return true
@@ -6554,6 +6581,7 @@ local function buildSection(self, sectionId, container, win)
         if view.mailHistory ~= nil then
             view.historySpec = { min = INBOX_LIST_MIN }
             stack:Add(container.mailHistory, view.historySpec)
+            S.deriveMailList(view)
             S.showMailList(view)
         end
         stack:Add(container.room, view.roomSpec)

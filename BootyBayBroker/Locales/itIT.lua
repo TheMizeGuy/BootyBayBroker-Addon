@@ -1373,7 +1373,6 @@ L["MAIL_COLLECT_COST"] = "Ritira tutto ritira ogni messaggio senza contrassegno,
 L["MAIL_COLLECT_PAYS"] = "Questo clic salda il pagamento alla consegna. Non ci sarà una seconda richiesta."
 L["MAIL_COLLECT_BLOCK_COD_UNAFFORDABLE"] = "hai meno oro di questo contrassegno; non è stato pagato nulla."
 L["MAIL_COLLECT_RUN_ROW_CAP"] = "un clic ritira al massimo questo numero di messaggi; fai di nuovo clic per il resto."
-L["MAIL_COLLECT_RUN_MORE_MAIL"] = "la cassetta postale mostra solo parte della tua posta; premi di nuovo quando il resto sarà caricato."
 L["MAIL_COLLECT_RUN_CONFIRM_LAPSED"] = "il gioco ha chiesto conferma per quel messaggio e non è seguito nulla; fai di nuovo clic per continuare."
 L["MAIL_COLLECT_RUN_PLAYER_STOPPED"] = "l'hai fermato; fai di nuovo clic per continuare."
 L["MAIL_COLLECT_RUN_NO_ANSWER"] = "la cassetta postale non ha mai detto che fine ha fatto quella lettera; guardala, poi premi di nuovo."

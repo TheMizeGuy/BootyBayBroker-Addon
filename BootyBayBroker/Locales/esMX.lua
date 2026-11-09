@@ -1373,7 +1373,6 @@ L["MAIL_COLLECT_COST"] = "Recoger todo recoge cada correo sin cobro, uno tras ot
 L["MAIL_COLLECT_PAYS"] = "Este clic paga el contra reembolso. No hay una segunda confirmación."
 L["MAIL_COLLECT_BLOCK_COD_UNAFFORDABLE"] = "tienes menos oro que este cobro; no se pagó nada."
 L["MAIL_COLLECT_RUN_ROW_CAP"] = "un clic recoge como máximo esta cantidad de correos; vuelve a hacer clic para el resto."
-L["MAIL_COLLECT_RUN_MORE_MAIL"] = "el buzón solo muestra parte de tu correo; vuelve a presionar cuando se haya cargado el resto."
 L["MAIL_COLLECT_RUN_CONFIRM_LAPSED"] = "el juego preguntó por ese correo y no pasó nada después; vuelve a hacer clic para seguir."
 L["MAIL_COLLECT_RUN_PLAYER_STOPPED"] = "lo detuviste; vuelve a hacer clic para seguir."
 L["MAIL_COLLECT_RUN_NO_ANSWER"] = "el buzón nunca dijo qué pasó con ese correo; revísalo y vuelve a presionar."

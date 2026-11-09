@@ -1373,7 +1373,6 @@ L["MAIL_COLLECT_COST"] = "Coletar todas coleta cada carta sem cobrança, uma ap�
 L["MAIL_COLLECT_PAYS"] = "Este clique paga o valor a cobrar. Não há uma segunda confirmação."
 L["MAIL_COLLECT_BLOCK_COD_UNAFFORDABLE"] = "você tem menos ouro que esta cobrança; nada foi pago."
 L["MAIL_COLLECT_RUN_ROW_CAP"] = "um clique coleta no máximo essa quantidade de cartas; clique de novo para o resto."
-L["MAIL_COLLECT_RUN_MORE_MAIL"] = "a caixa de correio lista só parte do seu correio; pressione de novo quando o resto tiver carregado."
 L["MAIL_COLLECT_RUN_CONFIRM_LAPSED"] = "o jogo perguntou sobre essa carta e nada aconteceu depois; clique de novo para continuar."
 L["MAIL_COLLECT_RUN_PLAYER_STOPPED"] = "você parou; clique de novo para continuar."
 L["MAIL_COLLECT_RUN_NO_ANSWER"] = "a caixa de correio nunca disse o que aconteceu com essa carta; olhe para ela e depois pressione de novo."

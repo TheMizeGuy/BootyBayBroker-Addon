@@ -1373,7 +1373,6 @@ L["MAIL_COLLECT_COST"] = "Alle abholen holt jeden Brief ohne Nachnahme nacheinan
 L["MAIL_COLLECT_PAYS"] = "Dieser Klick bezahlt die Nachnahme. Es gibt keine zweite Abfrage."
 L["MAIL_COLLECT_BLOCK_COD_UNAFFORDABLE"] = "du hast weniger Gold als diese Nachnahme; es wurde nichts bezahlt."
 L["MAIL_COLLECT_RUN_ROW_CAP"] = "ein Klick holt höchstens so viele Briefe ab; klicke erneut für den Rest."
-L["MAIL_COLLECT_RUN_MORE_MAIL"] = "der Briefkasten zeigt nur einen Teil deiner Post; klicke erneut, sobald der Rest geladen ist."
 L["MAIL_COLLECT_RUN_CONFIRM_LAPSED"] = "das Spiel hat zu diesem Brief nachgefragt und nichts folgte; klicke erneut, um weiterzumachen."
 L["MAIL_COLLECT_RUN_PLAYER_STOPPED"] = "du hast angehalten; klicke erneut, um weiterzumachen."
 L["MAIL_COLLECT_RUN_NO_ANSWER"] = "der Briefkasten hat nie gesagt, was aus diesem Brief wurde; sieh ihn dir an und klicke dann erneut."

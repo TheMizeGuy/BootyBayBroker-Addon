@@ -3017,8 +3017,6 @@ L["MAIL_COLLECT_BLOCK_COD_UNAFFORDABLE"] = "you have less gold than this charge;
 -- take-gold confirmation stood unanswered until its time ran out; STALLED: that mail was
 -- collected, but the game sent no word the run could go on from before that time ran out.
 L["MAIL_COLLECT_RUN_ROW_CAP"] = "one press takes at most this many mails; press again for the rest."
--- MORE_MAIL: the client listed only part of the character's mail; the rest loads later.
-L["MAIL_COLLECT_RUN_MORE_MAIL"] = "the mailbox lists only part of your mail; press again once the rest has loaded."
 -- CONFIRM_LAPSED: the game's take-money dialog asked and nothing followed; the lane cannot
 -- hear whether the player answered, so the sentence says neither.
 L["MAIL_COLLECT_RUN_CONFIRM_LAPSED"] =
