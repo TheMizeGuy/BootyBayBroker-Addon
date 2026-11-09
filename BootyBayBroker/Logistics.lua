@@ -3560,20 +3560,8 @@ function S.paintCollect(self, pane, reading)
         noTarget = target.cod and COLLECT_TEXT.onlyCod or COLLECT_TEXT.nothingLeft
     end
     if pane.banner then
-        -- A mailbox with nothing listed says so in its list, once. An update the running
-        -- client has not fully loaded outranks every state sentence: the lane under this
-        -- pane is then half the release, and only a restart mends it.
-        local awaiting = type(BBB.UpdateAwaitingRestart) == "function"
-            and BBB.UpdateAwaitingRestart() or nil
-        local rest = refusalText or (noTarget and noTarget()) or nil
-        if awaiting ~= nil then
-            local notice = BBB.FormatLabel("UPDATE_RESTART_NEEDED", "Updated to %s while "
-                .. "World of Warcraft was running. Restart the game to finish the update; "
-                .. "/reload is not enough.", awaiting)
-            say(pane.banner, rest ~= nil and (notice .. "\n" .. rest) or notice)
-        else
-            say(pane.banner, rest)
-        end
+        -- A mailbox with nothing listed says so in its list, once.
+        say(pane.banner, refusalText or (noTarget and noTarget()) or nil)
     end
     -- The collect row stands only over mail it can act on; away from the mailbox its
     -- presses would only be grey. The pane itself never hides.

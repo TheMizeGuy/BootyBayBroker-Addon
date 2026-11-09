@@ -646,16 +646,13 @@ L["CMD_STATUS_IDENTITY"] = "v%s · %s · realm %s"
 -- The action families the website switched off for this addon release, by their /bbb
 -- tasks adapters names, so a pasted status names exactly what stopped.
 L["CMD_STATUS_RELEASE_OFF"] = "switched off for this addon release: %s"
--- The game reads an addon's file list only when it starts, so an update installed while
--- it ran is half loaded until a restart; a /reload does not finish it. UPDATE_RESTART_NEEDED
--- is the chat line said once per load (%s is the installed version, "0.44.0");
--- CMD_STATUS_UPDATE_RESTART is the same fact appended to the identity line above, where
--- "v%s" is that version.
-L["CMD_STATUS_UPDATE_RESTART"] = "Restart the game to finish the update to v%s"
+-- The files on disk are a newer release than the manifest the game read at its start
+-- (a Lua-only update that landed while it ran): a fact appended to the identity line, never
+-- an instruction. The first %s is the version on disk, the second the one the game read.
+L["CMD_STATUS_FILES_NEWER"] = "Files on disk v%s; this session read v%s"
 -- The one row a UI suite's skin earns: the addon took the suite's font, accent and ground
 -- (UI/HostSkin.lua). Absent otherwise, so a standalone or Forever status says nothing of it.
 L["CMD_STATUS_HOST_SKIN_MATCHING"] = "Matching EllesmereUI's look"
-L["UPDATE_RESTART_NEEDED"] = "Updated to %s while World of Warcraft was running. Restart the game to finish the update; /reload is not enough."
 -- That middle field on a client the version map cannot place (an interface major with no
 -- row): the slug stays classic-era there, so the reading rides with it and an unmapped
 -- client does not read as a genuine Era one. "interface" is the client's own word for

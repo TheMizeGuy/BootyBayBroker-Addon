@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.51.2"
+BBB.PACKAGE_VERSION = "0.51.3"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -925,32 +925,25 @@ function BBB.ClientAfterCounts()
     return waiting, timerSeam.armed
 end
 
--- ── An update the running client has not fully loaded ───────────────────────
--- The client parses a TOC once per process, so files an update swapped in while the
--- game ran load after a /reload under the OLD manifest: the entries the new release
--- added never load, and the metadata still answers the old `## Version:`. Only a
--- restart repairs that. No reading (a raw checkout, no metadata API) is no mismatch.
+-- ── Files on disk newer than the manifest the client read ───────────────────
+-- The client parses a TOC once per process, so a /reload after an update swapped in while
+-- the game ran loads the new Lua under the OLD manifest, whose `## Version:` is then stale
+-- metadata over working code. `/bbb status` states the two versions as a fact; nothing
+-- tells the player to restart (the desktop app holds an update that changes the file list
+-- until the game is closed, so a mismatch here is a Lua-only update). No reading (a raw
+-- checkout, no metadata API) is no mismatch.
 local awaitingRestart = type(manifestVersion) == "string" and manifestVersion ~= ""
     and manifestVersion ~= BBB.PACKAGE_VERSION and BBB.PACKAGE_VERSION or nil
 
--- The release waiting on that restart, or nil; `/bbb status` names it.
+-- The compiled version where it differs from the manifest's, or nil.
 function BBB.UpdateAwaitingRestart()
     return awaitingRestart
 end
 
--- Said once per load, from a timer so the locale tables and AceConsole's Print (both
--- later in the TOC) are there; a file that failed to load does not stop it.
-if awaitingRestart then
-    clientAfter(0, function()
-        local text = BBB.FormatLabel("UPDATE_RESTART_NEEDED", "Updated to %s while "
-            .. "World of Warcraft was running. Restart the game to finish the update; "
-            .. "/reload is not enough.", awaitingRestart)
-        if type(BBB.Print) == "function" then
-            pcall(BBB.Print, BBB, text)
-        else
-            print("BootyBayBroker: " .. text)
-        end
-    end)
+-- The `## Version:` the client read at launch, or nil where it has no reading.
+function BBB.LoadedManifestVersion()
+    if type(manifestVersion) == "string" and manifestVersion ~= "" then return manifestVersion end
+    return nil
 end
 
 -- The faction as evidence: what UnitFactionGroup said, or nil (the upload half of the

@@ -2629,15 +2629,16 @@ function slash.statusReport(self)
     -- price row's spelling, so one block never names the realm two ways), through
     -- `self` so a scoped copy of the addon table can redirect it. /bbb probe keeps the
     -- data key itself, the space-stripped spelling a bug report compares.
-    -- An update the running client loaded under its old manifest (Constants.lua) rides
-    -- this row, so no reader of the row count or the last row moves.
+    -- Files newer than the manifest the client read (Constants.lua) ride this row as a
+    -- fact, so no reader of the row count or the last row moves.
     local identity = { BBB.FormatLabel("CMD_STATUS_IDENTITY", "v%s · %s · realm %s",
         BBB.version, slash.gameVersionName(self),
         self:GetRegionKey() .. "/" .. displayRealmKey(self)) }
-    local awaiting = BBB.UpdateAwaitingRestart and BBB.UpdateAwaitingRestart()
-    if awaiting then
-        identity[2] = BBB.FormatLabel("CMD_STATUS_UPDATE_RESTART",
-            "Restart the game to finish the update to v%s", awaiting)
+    local newer = BBB.UpdateAwaitingRestart and BBB.UpdateAwaitingRestart()
+    if newer then
+        local loaded = BBB.LoadedManifestVersion and BBB.LoadedManifestVersion() or "?"
+        identity[2] = BBB.FormatLabel("CMD_STATUS_FILES_NEWER",
+            "Files on disk v%s; this session read v%s", newer, loaded)
     end
     report(identity)
 
