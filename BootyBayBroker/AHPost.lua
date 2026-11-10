@@ -26,6 +26,10 @@ BBB.AH_POST_MULTISELL_ENABLED = BBB.AH_POST_MULTISELL_ENABLED == true
 -- declared once for the whole auction lane: the buy lane's check 10 reads it too.
 BBB.COPPER_PER_SILVER = BBB.COPPER_PER_SILVER or 100
 
+-- The least deposit WoW Forever's house charges for one auction, whatever its deposit
+-- formula comes to (BBB:AHHouseDeposit is the one place that applies it).
+BBB.FOREVER_MIN_DEPOSIT_COPPER = BBB.FOREVER_MIN_DEPOSIT_COPPER or 100
+
 -- ── Closed vocabularies ─────────────────────────────────────────────────────
 
 -- Every word this adapter can refuse with, each a member of the wire's `task_blocked`
@@ -313,6 +317,22 @@ function BBB:AHPostPriceGrain()
     -- conservative direction, because a copper value that silently fails posts an
     -- auction at a price nobody confirmed.
     return BBB.COPPER_PER_SILVER, "unknown"
+end
+
+--- The deposit the house charges for `auctions` listings (one where absent) whose deposit
+--- the client priced at `copper` in all: on WoW Forever never under the least per listing
+--- (`BBB.FOREVER_MIN_DEPOSIT_COPPER`), elsewhere the figure unchanged. A listing is one
+--- auction: a commodity post or a legacy stack is one, a modern item post of N is N. Nil
+--- stays nil; `AHHouseDeposit(0, n)` is the least the house can charge for n listings.
+function BBB:AHHouseDeposit(copper, auctions)
+    copper = tonumber(copper)
+    if copper == nil then return nil end
+    if not callable(self.GetGameVersion) then return copper end
+    local ok, version = pcall(self.GetGameVersion, self)
+    if not ok or version ~= "forever" then return copper end
+    local least = (positiveInt(auctions) or 1) * (tonumber(BBB.FOREVER_MIN_DEPOSIT_COPPER) or 0)
+    if copper < least then return least end
+    return copper
 end
 
 -- The unit price this post will actually carry, or nil plus the skip word.
@@ -701,9 +721,10 @@ end
 -- stackSize, numStacks)` for the item in the sell slot (Blizzard_AuctionUI's
 -- UpdateDeposit, prices as stack totals), read only once this post's stack is staged;
 -- `CalculateAuctionDeposit(runTime)` times the stacks is the fallback. A raise is
--- absence: the row says "deposit unknown" rather than block. `context` is
--- `{ durationIndex, itemId, stackSize, numStacks, bid, buyout }` on legacy and
--- `{ durationIndex, itemId | item, location?, quantity, commodity }` on modern.
+-- absence: the row says "deposit unknown" rather than block. The answer is what the house
+-- charges (BBB:AHHouseDeposit), which on WoW Forever may exceed the client's own figure.
+-- `context` is `{ durationIndex, itemId, stackSize, numStacks, bid, buyout }` on legacy
+-- and `{ durationIndex, itemId | item, location?, quantity, commodity }` on modern.
 function BBB:AHPostDeposit(context)
     context = type(context) == "table" and context or {}
     local index = context.durationIndex
@@ -725,7 +746,7 @@ function BBB:AHPostDeposit(context)
         end
         local deposit = ok and tonumber(value) or nil
         if deposit == nil or deposit < 0 then return nil, "unknown" end
-        return deposit
+        return self:AHHouseDeposit(deposit, stacks)
     end
     local ns = modernNamespace()
     if not ns then return nil, "unknown" end
@@ -753,24 +774,31 @@ function BBB:AHPostDeposit(context)
     end
     local deposit = ok and tonumber(value) or nil
     if deposit == nil or deposit < 0 then return nil, "unknown" end
-    return deposit
+    -- One commodity post is one auction; an item post of N is N (the client's multisell).
+    local auctions = context.commodity and 1 or positiveInt(context.quantity)
+    return self:AHHouseDeposit(deposit, auctions)
 end
 
--- Whether the player can cover `deposit x stacks`, and the purse read. An unreadable
--- purse is not a refusal: the client's own check is then the only gate and the row
--- says so.
-local function fundsShort(deposit, stacks)
-    if deposit == nil then return false end
+-- Whether the player cannot cover the post's `deposit`, and the purse read. An unread
+-- deposit is still at least the house's least for its `auctions`, which only WoW
+-- Forever's sets. An unreadable purse is not a refusal: the client's own check is then
+-- the only gate and the row says so.
+local function fundsShort(deposit, auctions)
+    local need = deposit
+    if need == nil then need = BBB:AHHouseDeposit(0, auctions) end
+    if need == nil or need <= 0 then return false end
     local ok, money = guarded(_G.GetMoney)
     if not ok or type(money) ~= "number" then return false end
-    return money < deposit * stacks, money
+    return money < need, money
 end
 
 -- The funds refusal's figures: the deposit and the purse it was read against, and the
--- sentence that names both in coins (the generic one where either will not format).
--- The deposit is said as the game's own sell frame shows it, rounded up to whole silver
--- on a house that takes no copper; the check itself reads the client's own figure.
+-- sentence that names both in coins (the generic one where either will not format, and
+-- where the deposit itself was unread). The deposit is said as the game's own sell frame
+-- shows it, rounded up to whole silver on a house that takes no copper; the check itself
+-- reads the house's figure unrounded.
 local function fundsRefusal(deposit, have)
+    if deposit == nil then return {} end
     local grain = BBB:AHPostPriceGrain()
     if grain > 1 then deposit = math.ceil(deposit / grain) * grain end
     local extra = { needed = deposit, have = have }
@@ -943,7 +971,7 @@ function BBB:AHPostPrepare(request)
         })
         prepared.depositCopper = deposit
         prepared.depositState = deposit and "known" or (depositReason or "unknown")
-        local short, purse = fundsShort(deposit, 1)
+        local short, purse = fundsShort(deposit, commodity and 1 or quantity)
         if short then return refuse("insufficient_funds", fundsRefusal(deposit, purse)) end
     else
         -- The legacy deposit is read AFTER staging: its quantity scope is [H] and
@@ -1321,7 +1349,7 @@ local function commit(prepared)
         })
         prepared.depositCopper = deposit
         prepared.depositState = deposit and "known" or (depositReason or "unknown")
-        local short, purse = fundsShort(deposit, 1)
+        local short, purse = fundsShort(deposit, prepared.numStacks)
         if short then
             -- The third place a refusal can leave the bags changed: on the split branch
             -- the stack is already split, and `CancelSell` hands the portion back as a
