@@ -382,11 +382,12 @@ local function payloadLanesClosedText(self)
             "Only gold is collected on this game version.")
     end
     -- A standalone install (Bridge.lua IsStandalone) is waiting for nothing and has no
-    -- switch to turn on, so the sentence asks for nothing.
+    -- switch to turn on, so the sentence asks for nothing. It scopes this list only: the
+    -- Dashboard keeps each character's bags and listings on this computer either way.
     if self:IsStandalone() then
         return BBB.LocaleLabel("CMD_CHAR_STANDALONE_GOLD",
-            "Gold is recorded on this computer for each character; inventory and"
-            .. " auctions only with the desktop app.")
+            "This list keeps each character's gold on this computer; bags and auctions"
+            .. " join it only while the desktop app is in use.")
     end
     local region = self:GetUploadRegionKey()
     local localOnly = ""
@@ -446,6 +447,16 @@ function BBB:AuctionCompletenessText(auctions)
         return BBB.FormatLabel("CMD_CHAR_LISTINGS_ONE", "%d listing", stored)
     end
     return BBB.FormatLabel("CMD_CHAR_LISTINGS_MANY", "%d listings", stored)
+end
+
+-- The auctions cell of /bbb characters and its roster, with the reading's own age: the
+-- record's capturedAt is re-stamped by every collector, so it dates nothing here.
+local function auctionsCell(self, auctions)
+    local text = self:AuctionCompletenessText(auctions)
+    if text == nil then return "—" end
+    if type(auctions.at) ~= "number" then return text end
+    return text .. BBB.FormatLabel("CMD_CHAR_AUCTIONS_SEEN", ", seen at the auction house %s",
+        ageText(self, auctions.at))
 end
 
 -- The stored inventory count, or nil for an unreadable payload. Singular at one, like
@@ -538,7 +549,7 @@ function BBB:PrintCharacterRoster(chars, currentKey)
         cells[#cells + 1] = self:InventoryCountText(row.entry.inventory) or "—"
         local mailCell = self:MailboxCountText(row.entry.mail)
         if mailCell then cells[#cells + 1] = mailCell end
-        cells[#cells + 1] = self:AuctionCompletenessText(row.entry.auctions) or "—"
+        cells[#cells + 1] = auctionsCell(self, row.entry.auctions)
         -- 0 folds back to nil ("never") here, unlike the BMAH printer: a character record
         -- legitimately has no capturedAt when the client publishes no clock.
         cells[#cells + 1] = ageText(self, row.at ~= 0 and row.at or nil)
@@ -568,7 +579,7 @@ function BBB:PrintCharacterStatus()
         -- Each payload is type-guarded to its own depth: `#` on a scalar would throw out
         -- of a slash handler AceConsole does not wrap.
         local inv = self:InventoryCountText(me.inventory) or "—"
-        local auc = self:AuctionCompletenessText(me.auctions) or "—"
+        local auc = auctionsCell(self, me.auctions)
         -- The age is owed: Gold.lua and Inventory.lua keep a stale value rather than trust
         -- a suspicious read, so the cell can be hours old. Handed over raw, so the ladder
         -- applies its own rules to it.

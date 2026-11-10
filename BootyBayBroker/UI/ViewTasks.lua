@@ -47,7 +47,8 @@ end
 local TITLE_BYTES = 480
 local CHARACTER_BYTES = 192
 -- And MAX_WORKFLOW_BODY_BYTES for a task's body, drawn in at most DETAIL_LINES lines:
--- the wire's 500 characters fold into three at the default window.
+-- the wire's longest body needs more at the default window, so the block's hover carries
+-- the whole of it.
 local BODY_BYTES = 2000
 local DETAIL_LINES = 3
 
@@ -327,11 +328,12 @@ local function noteSyncText(sync)
     return TEXT.noteSyncUnknown()
 end
 
--- The choke's refusal sentence for a row, or nil where it has none.
+-- The choke's refusal sentence for a row, or nil where it has none: another character's
+-- task names that character where the list does.
 local function blockedText(row)
     local fn = BBB.LogisticsBlockedText
     if type(fn) ~= "function" then return nil end
-    local ok, text = pcall(fn, BBB, row.reason)
+    local ok, text = pcall(fn, BBB, row.reason, row.family, row.assigned)
     if ok and type(text) == "string" then return text end
     return nil
 end
@@ -1803,10 +1805,7 @@ local function build(container, win)
                 or call(list, "IsShown") ~= true then
                 return nil
             end
-            local need = list:NeedHeight()
-            -- A hair over: UI.List counts the rows it shows as floor(body / pitch), and
-            -- N snapped pitches summed in floating point can land just under N of them.
-            return type(need) == "number" and need + 0.001 or need
+            return list:NeedHeight()
         end
         -- THE STACK'S FILL: the list takes the body's height in the same pass, not a
         -- frame later from its own size follow.

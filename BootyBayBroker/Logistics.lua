@@ -3396,10 +3396,10 @@ function S.paintCollectAll(self, pane, reading, offReason)
 end
 
 -- The stops nothing failed in: the player's own, the mailbox never answering, the cap,
--- the game's own confirmation lapsing.
+-- the game's own confirmation lapsing, the game's own Open All taking over.
 local CALM_STOPS = {
     player_stopped = true, no_answer = true, confirm_lapsed = true,
-    row_cap = true, unknown = true,
+    row_cap = true, unknown = true, open_all = true,
 }
 
 -- The result line over a one-mail press's run: the mail is one, so the line says what

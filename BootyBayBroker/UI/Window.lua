@@ -199,12 +199,13 @@ local NAV_HINT = {
     end,
 }
 
--- The key the player bound to one of Bindings.xml's bindings (BBB_TOGGLE_WINDOW,
--- BBB_PRESS_AUCTION_BAR) in the client's own words, or nil while none is.
+-- The key bound to one of Bindings.xml's bindings (BBB_TOGGLE_WINDOW,
+-- BBB_PRESS_AUCTION_BAR), another addon's override binding included, in the client's own
+-- words, or nil while none is.
 local function boundKey(binding)
     local get = rawget(_G, "GetBindingKey")
     if type(get) ~= "function" then return nil end
-    local ok, key = pcall(get, binding)
+    local ok, key = pcall(get, binding, true)
     if not ok or type(key) ~= "string" or key == "" then return nil end
     local spell = rawget(_G, "GetBindingText")
     if type(spell) == "function" then
@@ -619,11 +620,11 @@ local function clampOffset(raw)
     return value
 end
 
--- Where the player dropped the auction-house dock, as the offset of its top-left from the
--- house's top-right (UI/AHDock.lua `ensurePanel` measures it so), or nil, nil for a dock
--- nobody moved. The dock stores both cells through UI.SaveWindowState; this file bounds
--- the read and clears it (UI.ResetDockPosition). (0, 0) is a place, so absent is not zero,
--- and both cells or neither are used.
+-- A stored place for the auction-house dock, as the offset of its top-left from the
+-- house's top-right, or nil, nil where none is stored. Nothing writes the pair: a drag on
+-- the dock is kept for the session only (the dock's `moved`), so a pair here is one an
+-- older install stored, which this bounds and UI.ResetDockPosition clears. (0, 0) is a
+-- place, so absent is not zero, and both cells or neither are used.
 local function storedDockOffset()
     local x = BBB.StoredBound(storedField("dockX"), nil)
     local y = BBB.StoredBound(storedField("dockY"), nil)

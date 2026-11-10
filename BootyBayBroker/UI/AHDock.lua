@@ -543,10 +543,6 @@ end
 -- own listener runs first (priority 10 against 40) and may have opened this visit's
 -- record, so a visit in flight moves the stamp back to its own start.
 local visitSince = nil
--- The first such instant of the SESSION. The lane's record outlives a reload, so a
--- verdict reached inside the allowance window may belong to a sweep the last session
--- already wrote out at its reload; only one this session reached is still unsaved.
-local sessionSince = nil
 
 local function markVisit()
     local now = tonumber(ask("ServerNow"))
@@ -556,15 +552,10 @@ local function markVisit()
         if started ~= nil and (now == nil or started < now) then now = started end
     end
     visitSince = now
-    if sessionSince == nil then sessionSince = now end
 end
 
--- Is the lane's last verdict this house's to show? `scanner.lastVisit` is account-wide
--- and outlives the session, so a verdict stands only for the house it was reached at
--- (the record's own `key`) and only while it is this market's freshest reading: reached
--- this visit, or inside the allowance window (Scanner.lua's rule for the legacy verdict).
-local function recordIsThisHouses(last)
-    if type(last) ~= "table" then return false end
+-- This house's market key, spelled as the lane's record spells it, or nil.
+local function thisHouseKey()
     local region = ask("GetUploadRegionKey")
     local realm
     if neutralKeyed() then
@@ -573,36 +564,38 @@ local function recordIsThisHouses(last)
     else
         realm = ask("GetRealmKey")
     end
-    if type(region) ~= "string" or type(realm) ~= "string" then return false end
-    return last.key == region .. "/" .. realm
+    if type(region) ~= "string" or type(realm) ~= "string" then return nil end
+    return region .. "/" .. realm
+end
+
+-- Is the lane's last verdict this house's to show? `scanner.lastVisit` is account-wide
+-- and outlives the session, so a verdict stands only for the house it was reached at
+-- (the record's own `key`) and only while it is this market's freshest reading: reached
+-- this visit, or inside an allowance window the lane's own answer opened (Scanner.lua's
+-- rule for the legacy verdict). Another addon's answer spends the window too
+-- (`BBB:ReplicateWindowForeign`), over a record that can be sessions old.
+local function recordIsThisHouses(last)
+    if type(last) ~= "table" then return false end
+    local key = thisHouseKey()
+    return key ~= nil and last.key == key
 end
 
 local function verdictIsThisVisits(last)
     if not recordIsThisHouses(last) then return false end
     local started = tonumber(last.visitStartedAt)
     if started ~= nil and visitSince ~= nil and started >= visitSince then return true end
-    return replicateWait() ~= nil
+    return replicateWait() ~= nil and ask("ReplicateWindowForeign") ~= true
 end
 
--- Was a sweep reached THIS session, at this house, that banked rows? Only then is there
--- something a reload writes out, so only then does the save sentence (and press) show.
--- The record has no `stored` field, so "captured" is read off its stop reason, rows
--- banked and visit start.
-local CAPTURED = {
-    ["replicate-complete"] = true, ["replicate-unresolved"] = true,
-    ["replicate-row-cap"] = true,
-}
-
--- Not `verdictIsThisVisits`: that decides what the STATE LINE may claim, while a sweep
--- settled earlier this session is still unwritten until a reload, so the save sentence
--- stays up on every later visit to this house in the session.
+-- Did the store take a sweep at this house THIS session? Only that is unwritten until a
+-- reload or logout, so only then does the save sentence (and press) show. The lane's own
+-- reading (`BBB:ReplicateSweepUnsaved`), never the last verdict: a visit the store
+-- refused left nothing to save, and a refusal after a stored sweep leaves that sweep
+-- unsaved. Not `verdictIsThisVisits` either: the save sentence stays up on every later
+-- visit to this house in the session.
 local function scanCaptured()
-    local last = ask("ReplicateLastVisit")
-    if not recordIsThisHouses(last) or not CAPTURED[last.stopReason] then return false end
-    if (tonumber(last.rowsBanked) or 0) <= 0 then return false end
-    local started = tonumber(last.visitStartedAt)
-    if started == nil or sessionSince == nil then return false end
-    return started >= sessionSince
+    local key = thisHouseKey()
+    return key ~= nil and ask("ReplicateSweepUnsaved", key) == true
 end
 
 -- Is the player in combat? `BBB:RequestSync` refuses a reload there (into chat, behind

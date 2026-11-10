@@ -341,10 +341,11 @@ local function ackQuestion(prompt)
     end
     if prompt.kind == ACK.capStale then
         -- Both spans in the shared age form ("2 h ago", "1 h"), never a minutes-only
-        -- count that reads "1440m ago" for a day.
+        -- count that reads "1440m ago" for a day. The age keeps its next unit down, so
+        -- it never reads as the allowance it is past.
         local ageSeconds, maxSeconds = prompt.ageSeconds or 0, prompt.maxAgeSeconds or 0
         return function()
-            local age = BBB.AgeAgoText(ageSeconds) or ""
+            local age = BBB.AgeAgoText(ageSeconds, { units = 2 }) or ""
             local allowed = BBB.AgeSpanText(maxSeconds) or BBB.AgeAgoText(maxSeconds) or ""
             return TEXT.capStale(age, allowed)
         end
@@ -844,6 +845,9 @@ end
 function own.togglePicker(view)
     own.pickerOpen = not own.pickerOpen
     own.pickerOffset = 0
+    -- The layout places the run strip from the picker's state: at the column's foot
+    -- under the open popup, under the card once it closes.
+    if own.layoutView ~= nil and viewIsVisible(view) then pcall(own.layoutView, view) end
     own.paintPicker(view)
 end
 

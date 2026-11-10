@@ -348,6 +348,8 @@ local function readLegacyOwned()
     -- full-cost iterations with nothing collected.
     local walk = math.min(num, cap * 4)
     local rows, incomplete = {}, false
+    -- Rows that name no item, or no quantity while unsold: none is a listing to store.
+    local dropped = 0
     for index = 1, walk do
         if #rows >= cap then break end
         local _, _, _, count, _, _, _, _, _, _, buyout, bid,
@@ -374,9 +376,12 @@ local function readLegacyOwned()
             rows[#rows + 1] = ownedEntry({ index = index, itemId = itemId,
                 count = count, buyout = buyout, bid = bid, band = band,
                 saleStatus = status, link = type(link) == "string" and link or nil })
+        elseif not (itemId and itemId > 0) or status ~= 1 then
+            dropped = dropped + 1
         end
     end
-    return rows, nil, incomplete
+    -- Rows answered and none readable is a shape failure, never "nothing posted": a slice.
+    return rows, nil, incomplete or (#rows == 0 and dropped > 0)
 end
 
 -- The modern owned list, through the reader every modern owned-list reader shares
@@ -401,7 +406,8 @@ local function readModernOwned()
         if not ok or type(read) ~= "table" then return nil, "owned_unreadable" end
         list, complete = read, true
     end
-    local rows = {}
+    -- `dropped` as readLegacyOwned counts it.
+    local rows, dropped = {}, 0
     for index, row in ipairs(list) do
         if #rows >= cap then break end
         local itemId = type(row.itemKey) == "table" and tonumber(row.itemKey.itemID) or nil
@@ -421,9 +427,11 @@ local function readModernOwned()
                     and BBB.OwnedAuctionTimeLeftBand(row) or nil,
                 saleStatus = row.status,
                 auctionId = row.auctionID })
+        elseif not (itemId and itemId > 0) or tonumber(row.status) ~= 1 then
+            dropped = dropped + 1
         end
     end
-    return rows, nil, not complete
+    return rows, nil, not complete or (#rows == 0 and dropped > 0)
 end
 
 -- Whether the lane's own wait on an owned query still stands: past AH_OWNED_QUERY_GRACE it
@@ -721,7 +729,11 @@ function BBB:OnAHCancelOwnedUpdate(_event)
         armSkipFollowUp(self)
         return
     end
-    ownedSkips = 0
+    -- Only a whole read ends the wait: one stored because the budget ran out leaves it
+    -- spent for the rest of the visit (OnAHCancelShow starts the next).
+    if not incomplete and (generation ~= "modern" or modernOwnedReady()) then
+        ownedSkips = 0
+    end
     storeOwned(generation, rows, incomplete)
     -- The queue follows the list: a listing the player cancelled in Blizzard's own
     -- window, or one that sold or ended, leaves it here (reconcileQueue).

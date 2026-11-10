@@ -479,6 +479,15 @@ end
 -- ── Recording ───────────────────────────────────────────────────────────────
 
 local visit = nil      -- the visit in progress, or the last one
+-- How many visits this Lua session has opened: each visit's `serial`, which tells one visit
+-- from the next where its sales cannot (a clear takes their rows and a later sale reuses one).
+local visitsOpened = 0
+-- The closed visits before `visit` that proved a sale, oldest first: `BBB:VendorVisit`
+-- still answers for them by serial, so a sell row is still credited with their sales after
+-- another merchant opened, and a buyback there still marks the sale in the visit that made
+-- it. At most BUYBACK_WINDOW of them: with a sale each they fill the buyback list, so an
+-- older visit's sale can no longer be bought back.
+local pastVisits = {}
 -- This session's recorded sales, oldest first, at most BUYBACK_WINDOW of them: the
 -- list holds no more, so an older sale cannot still be in it.
 local session = {}
@@ -585,8 +594,8 @@ local function recordSale(self, sale)
         while #session > BUYBACK_WINDOW do table.remove(session, 1) end
     end
     if visit ~= nil then
-        local made = { index = index, itemId = sale.itemId, qty = sale.qty,
-            total = sale.total, bound = sale.bound, name = sale.name,
+        local made = { index = index, itemId = sale.itemId, variant = sale.variant or 0,
+            qty = sale.qty, total = sale.total, bound = sale.bound, name = sale.name,
             entryName = sale.entryName }
         visit.sales[#visit.sales + 1] = made
         visit.proceeds = visit.proceeds + sale.total
@@ -652,16 +661,18 @@ local function takeFrom(list, entry)
     return false
 end
 
-local function flagBoughtBack(store, index)
+-- `made` is the visit that sold the row, where it is not this one.
+local function flagBoughtBack(store, index, made)
     local row = unpackRow(store.rows[index])
     if row == nil or hasFlag(row.flags, FLAG_BOUGHT_BACK) then return false end
     row.flags = withFlag(row.flags, FLAG_BOUGHT_BACK)
     store.rows[index] = packRow(row)
-    if visit ~= nil then
-        visit.boughtBack = visit.boughtBack + 1
-        -- This visit's own sale of that row stops counting as sold, and its warning stops
+    if visit ~= nil then visit.boughtBack = visit.boughtBack + 1 end
+    made = made or visit
+    if made ~= nil then
+        -- That visit's own sale of the row stops counting as sold, and its warning stops
         -- asking for a buyback that already happened.
-        for _, sale in ipairs(visit.sales) do
+        for _, sale in ipairs(made.sales) do
             if sale.index == index then sale.boughtBack = true end
         end
     end
@@ -680,7 +691,7 @@ local function markBoughtBack(self, entry)
     if store == nil then return false end
     for i = #session, 1, -1 do
         local sale = session[i]
-        if entryNamesSale(entry, sale) and flagBoughtBack(store, sale.index) then
+        if entryNamesSale(entry, sale) and flagBoughtBack(store, sale.index, sale.visit) then
             table.remove(session, i)
             if sale.visit ~= visit then
                 bookLedger(self, "vendor_purchase_observed", sale.itemId, sale.name,
@@ -697,6 +708,21 @@ local function markBoughtBack(self, entry)
             if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale) then
                 sale.boughtBack = true
                 visit.boughtBack = visit.boughtBack + 1
+                return true
+            end
+        end
+    end
+    -- An earlier visit's sale the history could not keep has no row either; that visit
+    -- booked it, so the purchase is booked back.
+    for v = #pastVisits, 1, -1 do
+        local sales = pastVisits[v].sales
+        for i = #sales, 1, -1 do
+            local sale = sales[i]
+            if sale.index == nil and not sale.boughtBack and entryNamesSale(entry, sale) then
+                sale.boughtBack = true
+                if visit ~= nil then visit.boughtBack = visit.boughtBack + 1 end
+                bookLedger(self, "vendor_purchase_observed", sale.itemId, sale.name,
+                    entry.qty, entry.price)
                 return true
             end
         end
@@ -764,12 +790,32 @@ local function keyForEntry(entry)
     return visit.byName[entry.name]
 end
 
+-- Whether buyback `entry` names units a press's money proof already recorded (`reconcile`):
+-- the entry arrived after the press, so it comes off those units and is no second sale. A
+-- merchant pays one price per unit, so the entry is told by its item and that price.
+local function takeProved(entry)
+    for key, qty in pairs(visit.proved) do
+        local held = visit.seen[key]
+        local named = held ~= nil and (entry.itemId ~= nil and held.id == entry.itemId
+            or entry.itemId == nil and visit.byName[entry.name] == key)
+        if named and qty >= entry.qty
+            and (sellValue(held.id) or 0) * entry.qty == entry.price then
+            visit.proved[key] = qty > entry.qty and qty - entry.qty or nil
+            return true
+        end
+    end
+    return false
+end
+
 -- One buyback entry, taken as a sale only with the proof that this visit saw its stack
 -- leave the bags. Answers true where settled, false where the drop is not seen yet (held,
 -- and unconfirmed at the visit's close): a reorderable entry alone is never a sale.
 local function takeEntry(self, entry)
     local key = keyForEntry(entry)
     local pending = key and visit.pending[key] or 0
+    -- A stack of exactly the entry's size that has left the bags is the entry's own; short
+    -- of that, the entry names units the money already proved before it names a new sale.
+    if pending ~= entry.qty and takeProved(entry) then return true end
     if pending <= 0 then return false end
     local take = math.min(pending, entry.qty)
     visit.pending[key] = pending - take
@@ -815,6 +861,9 @@ local function reconcile(self, final)
     local gained = (now ~= nil and visit.openMoney ~= nil)
         and (now - visit.openMoney - visit.recorded + visit.buybackCost) or nil
     if priced and candidate > 0 and gained == candidate then
+        -- Before the visit's end, a readable buyback list can still show these stacks'
+        -- entries: the units are kept for `takeProved` to meet them.
+        local listed = not final and visit.buyback ~= nil
         for key, qty in pairs(visit.pending) do
             if qty > 0 then
                 local held = visit.seen[key]
@@ -823,6 +872,7 @@ local function reconcile(self, final)
                     total = unit * qty, quality = held.quality, bound = held.bound,
                     name = held.name, byItemValue = true })
                 visit.recorded = visit.recorded + unit * qty
+                if listed then visit.proved[key] = (visit.proved[key] or 0) + qty end
             end
         end
         visit.pending = {}
@@ -837,10 +887,13 @@ end
 -- One settle: compare what the client says now with the visit's last reading. The bags are
 -- walked again only at the close and on BAG_UPDATE_DELAYED, which follows every bag change;
 -- the money and the buyback list settle against the visit's reading, and a drop they
--- arrive ahead of is met by its candidate at that event.
+-- arrive ahead of is met by its candidate at that event. While units a press's money proved
+-- wait on their entries (`visit.proved`) every settle walks the bags: an arriving entry is
+-- told from the next sale's by whether a stack has left for it (`takeEntry`).
 local function settle(self, final, bagsMoved)
     if visit == nil or not visit.open then return end
-    local bags = (final or bagsMoved or visit.bags == nil) and snapshotBags() or visit.bags
+    local bags = (final or bagsMoved or visit.bags == nil or next(visit.proved) ~= nil)
+        and snapshotBags() or visit.bags
     for key, held in pairs(bags.byKey) do
         local seen = visit.seen[key]
         if seen == nil then
@@ -916,6 +969,11 @@ local function settle(self, final, bagsMoved)
 end
 
 local function openVisit(self)
+    -- Only a visit that closed has booked its sales, and only a booked sale may be credited.
+    if visit ~= nil and not visit.open and #visit.sales > 0 then
+        pastVisits[#pastVisits + 1] = visit
+        while #pastVisits > BUYBACK_WINDOW do table.remove(pastVisits, 1) end
+    end
     if BBB.VENDOR_HISTORY_ENABLED == false then
         visit = nil
         return
@@ -925,11 +983,12 @@ local function openVisit(self)
     for key, held in pairs(bags.byKey) do seen[key] = held end
     local byName = {}
     for name, key in pairs(bags.byName) do byName[name] = key end
+    visitsOpened = visitsOpened + 1
     visit = {
-        open = true, openedAt = serverNow(self), merchant = merchantText(),
-        openMoney = money(), bags = bags, seen = seen, byName = byName,
-        buyback = readBuyback(), pending = {}, expected = {}, candidates = {}, sales = {},
-        warnings = {}, proceeds = 0, recorded = 0, buybackCost = 0, boughtBack = 0,
+        open = true, serial = visitsOpened, openedAt = serverNow(self),
+        merchant = merchantText(), openMoney = money(), bags = bags, seen = seen, byName = byName,
+        buyback = readBuyback(), pending = {}, expected = {}, proved = {}, candidates = {},
+        sales = {}, warnings = {}, proceeds = 0, recorded = 0, buybackCost = 0, boughtBack = 0,
         unconfirmed = 0, unrecorded = 0,
     }
     -- The first reading this session: whatever it holds was sold before a /reload.
@@ -1153,7 +1212,7 @@ function BBB:VendorHistoryClearCount(before)
 end
 
 -- This session's bookkeeping, pointed at the rows' new places after a clear (`moved[old]`
--- is a kept row's new index). A session sale whose row went leaves the session; the
+-- is a kept row's new index). A session sale whose row went leaves the session; its
 -- visit's copy keeps the sale without an index. The open visit's merchant is re-interned.
 local function afterClear(store, moved)
     local kept = {}
@@ -1165,6 +1224,11 @@ local function afterClear(store, moved)
         end
     end
     session = kept
+    for _, held in ipairs(pastVisits) do
+        for _, sale in ipairs(held.sales) do
+            if sale.index ~= nil then sale.index = moved[sale.index] end
+        end
+    end
     if visit == nil then return end
     for _, sale in ipairs(visit.sales) do
         if sale.index ~= nil then sale.index = moved[sale.index] end
@@ -1229,31 +1293,63 @@ function BBB:VendorHistoryClear(before)
     return true, removed
 end
 
---- The visit in progress, or this session's last: `open`, `merchant`, `sales` (oldest
---- first; `index` nil where the history could not keep one), `proceeds`, `boughtBack`,
+--- The visit in progress, or this session's last: `open`, `serial` (this session's count of
+--- visits at this one, never renumbered), `merchant`, `sales` (oldest first; `index` nil
+--- where the history could not keep one, `variant` 0 for none), `proceeds`, `boughtBack`,
 --- `unconfirmed` (units not proved sold), `unrecorded` (proved sales a full history
 --- refused) and `warnings` (as at each sale; re-value before showing). nil before any.
-function BBB:VendorVisit()
-    if visit == nil then return nil end
+--- With `serial`, the visit of that serial instead: the same one, or an earlier visit that
+--- proved a sale and is still held (`pastVisits`), as its sales read now; nil for any other.
+--- `before` is the serial of the newest held visit earlier than the one answered, or nil.
+function BBB:VendorVisit(serial)
+    local of, before = visit, pastVisits[#pastVisits]
+    if serial ~= nil and (of == nil or of.serial ~= serial) then
+        of, before = nil, nil
+        for i, held in ipairs(pastVisits) do
+            if held.serial == serial then of, before = held, pastVisits[i - 1] end
+        end
+    end
+    if of == nil then return nil end
     local sales = {}
-    for i, sale in ipairs(visit.sales) do
-        sales[i] = { index = sale.index, itemId = sale.itemId, qty = sale.qty,
-            total = sale.total, bound = sale.bound, name = sale.name,
+    for i, sale in ipairs(of.sales) do
+        sales[i] = { index = sale.index, itemId = sale.itemId, variant = sale.variant or 0,
+            qty = sale.qty, total = sale.total, bound = sale.bound, name = sale.name,
             boughtBack = sale.boughtBack == true }
     end
     -- A warning whose sale was bought back is no longer this visit's to say.
     local warnings = {}
-    for _, warning in ipairs(visit.warnings) do
+    for _, warning in ipairs(of.warnings) do
         if not (type(warning.sale) == "table" and warning.sale.boughtBack) then
             warnings[#warnings + 1] = warning
         end
     end
     return {
-        open = visit.open, merchant = visit.merchant, sales = sales,
-        proceeds = visit.proceeds, boughtBack = visit.boughtBack,
-        unconfirmed = visit.unconfirmed, unrecorded = visit.unrecorded or 0,
-        warnings = warnings,
+        open = of.open, serial = of.serial, merchant = of.merchant, sales = sales,
+        proceeds = of.proceeds, boughtBack = of.boughtBack,
+        unconfirmed = of.unconfirmed, unrecorded = of.unrecorded or 0,
+        warnings = warnings, before = before and before.serial or nil,
     }
+end
+
+--- Bring the open visit up to what the bags, the buyback list and the money say now: the
+--- sell press asks before it reads what the visit proved, so a sale whose events have not
+--- arrived yet still counts. A buyback list with room always shows a sale's entry, so a
+--- stack it does not explain yet waits for that entry, as at any other settle. A full list
+--- can hide one (`diffBuyback`): there the press follows a finished sale, a stack the list
+--- does not explain is proved now by the money, as the visit's end would prove it, and an
+--- entry that still shows for it afterwards settles against that sale (`takeProved`). It
+--- books nothing; the visit books at its end. Answers whether a visit is open.
+function BBB:VendorVisitSettle()
+    if visit == nil or not visit.open then return false end
+    local fine = pcall(function()
+        settle(self, false, true)
+        if visit.buyback ~= nil and #visit.buyback >= BUYBACK_WINDOW then
+            reconcile(self, false)
+        end
+    end)
+    if not fine then visit = nil end
+    announce()
+    return visit ~= nil
 end
 
 -- ── Prices: the quote tier, and only for the player's own items ─────────────
@@ -1475,31 +1571,6 @@ function BBB:VendorDockShouldShow()
     return false
 end
 
--- Money in a chat sentence: FormatMoney's coin letters without its leading zero
--- denominations ("2s 60c", never "0g 2s 60c"), copper always, and the gold grouped as the
--- dock's own figures are. FormatMoney's three-part form stays for what reads it back.
-local function chatMoney(self, copper)
-    if not callable(self.FormatMoney) then return nil end
-    local text, _, gold, silver, coppers = self:FormatMoney(copper)
-    if type(text) ~= "string" then return nil end
-    if type(gold) ~= "number" or type(silver) ~= "number" or type(coppers) ~= "number" then
-        return text
-    end
-    local g, s, c = text:match("^%d+(%S*) %d+(%S*) %d+(%S*)$")
-    if g == nil then return text end
-    local copperPart = coppers .. c
-    if gold > 0 then
-        local digits = ("%d"):format(gold)
-        if gold >= 1000 and callable(BBB.GroupDigits) then
-            local ok, grouped = pcall(BBB.GroupDigits, digits)
-            if ok and type(grouped) == "string" then digits = grouped end
-        end
-        return digits .. g .. " " .. silver .. s .. " " .. copperPart
-    end
-    if silver > 0 then return silver .. s .. " " .. copperPart end
-    return copperPart
-end
-
 --- The warning as a sentence. `after` says it about a sale already made, with the
 --- Buyback pointer; otherwise it is the warning before the sale. The auction figure
 --- carries its source and age beside it; nil where the age cannot be stated, since a
@@ -1513,9 +1584,9 @@ function BBB:VendorWarningText(warning, after, icons)
     if icons and callable(self.FormatMoneyIcons) then
         worth = self:FormatMoneyIcons(warning.auctionTotal)
         paid = self:FormatMoneyIcons(warning.vendorTotal)
-    else
-        worth = chatMoney(self, warning.auctionTotal)
-        paid = chatMoney(self, warning.vendorTotal)
+    elseif callable(self.FormatChatMoney) then
+        worth = self:FormatChatMoney(warning.auctionTotal)
+        paid = self:FormatChatMoney(warning.vendorTotal)
     end
     local age = figureAge(self, warning.quote, warning.basis)
     if worth == nil or paid == nil or age == nil then return nil end
@@ -1693,6 +1764,12 @@ local function formatDate(format, at)
 end
 
 local function whenText(self, at)
+    -- The kit's stamp where the window's kit loaded: the time alone for a sale today, the
+    -- day and time for another day, the day and year for another year.
+    if callable(UI.WhenText) then
+        local ok, text = pcall(UI.WhenText, at, serverNow(self))
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
     local month = tonumber(formatDate("%m", at))
     -- The kit's day and clock where the window's kit loaded (UI/Widgets.lua): no leading
     -- zero, and the clock the player chose; the plain forms otherwise.

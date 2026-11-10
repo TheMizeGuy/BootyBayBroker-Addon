@@ -232,6 +232,12 @@ end
 -- degrades to the generic sentence, never to silence.
 function BBB:CraftBlockedText(code)
     if type(code) ~= "string" or code == "" then return nil end
+    -- The queue's word for another player's book: the press's own condition-5 sentence.
+    if code == "foreign_book" and type(self.CraftStopText) == "function" then
+        local ok, text = pcall(self.CraftStopText, self, "house_closed",
+            { condition = 5, field = "foreign" })
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
     if type(self.CraftRefusalText) == "function" then
         local ok, text = pcall(self.CraftRefusalText, self, code)
         if ok and type(text) == "string" and text ~= "" then return text end
@@ -976,10 +982,20 @@ local function familyVerified(self)
     return verdict == "available" or verdict == "harness_only"
 end
 
+--- Whether the open profession window shows another player's book (linked, guild or
+--- order) under this character's profession name: every press over it stops at the craft
+--- adapter's condition 5. A predicate that raises has not said so.
+function view.foreignBook(self)
+    if not callable(self.CraftForeignWindow) then return false end
+    local ok, foreign = pcall(self.CraftForeignWindow, self)
+    return ok and foreign == true
+end
+
 --- One row record for the queue. Identity, quantity and state, with NO money key
 --- at all: tier (i) of the fence above is a property of this table's SHAPE, so a
---- queued row cannot render a figure it was never handed.
-local function rowRecord(self, task, carried, open, openChild)
+--- queued row cannot render a figure it was never handed. `foreign` is
+--- `view.foreignBook`, read once per paint.
+local function rowRecord(self, task, carried, open, openChild, foreign)
     local action, reason = nil, nil
     if callable(self.WorkflowActionTask) then
         local ok, a, r = pcall(self.WorkflowActionTask, self, task.taskUid)
@@ -1137,6 +1153,12 @@ local function rowRecord(self, task, carried, open, openChild)
         row.produces = "target"
         row.status = "elsewhere"
     end
+    -- Another player's book: a row it would let start is blocked on the press's own stop.
+    -- The task is still this character's, so it waits and its materials still count.
+    if foreign and (row.status == "ready" or row.status == "short") then
+        row.status, row.why = "blocked", "foreign_book"
+        row.blocked, row.waiting = true, true
+    end
     row.key = row.taskUid
     return row
 end
@@ -1152,6 +1174,7 @@ function BBB:CraftQueueRows(carried)
 
     if type(carried) ~= "table" then carried = self:CraftCarried() end
     local open, openChild = openProfession()
+    local foreign = view.foreignBook(self)
     local rows, skipped = {}, 0
     for index = 1, #tasks do
         local task = tasks[index]
@@ -1160,7 +1183,7 @@ function BBB:CraftQueueRows(carried)
         elseif task.kind ~= QUEUE_KIND then
             skipped = skipped + 1
         else
-            rows[#rows + 1] = rowRecord(self, task, carried, open, openChild)
+            rows[#rows + 1] = rowRecord(self, task, carried, open, openChild, foreign)
         end
     end
 
@@ -4359,7 +4382,7 @@ end
 -- the whole queued count's ("ready 2/5"); `makes` decides whether it is ready at all.
 local QUEUE_KEY_PREFIX = "q:"
 
-local function localQueueRecord(self, entry, carried, open)
+local function localQueueRecord(self, entry, carried, open, foreign)
     local liveRow, liveLine = nil, nil
     if callable(self.CraftLiveRow) then
         local ok, found, line = pcall(self.CraftLiveRow, self, entry.key)
@@ -4431,6 +4454,10 @@ local function localQueueRecord(self, entry, carried, open)
         row.slotted = true
         row.status = "elsewhere"
     end
+    -- Another player's book holds the row on the press's own stop (`rowRecord`'s rule).
+    if foreign and (row.status == "ready" or row.status == "short") then
+        row.status, row.why = "blocked", "foreign_book"
+    end
     return row
 end
 
@@ -4440,12 +4467,13 @@ end
 function BBB:CraftQueueViewRows(carried, memo, planRows)
     if type(carried) ~= "table" then carried = self:CraftCarried() end
     local open = openProfession()
+    local foreign = view.foreignBook(self)
     local locals = {}
     if callable(self.CraftQueueLocalRows) then
         local ok, entries = pcall(self.CraftQueueLocalRows, self)
         if ok and type(entries) == "table" then
             for _, entry in ipairs(entries) do
-                local row = localQueueRecord(self, entry, carried, open)
+                local row = localQueueRecord(self, entry, carried, open, foreign)
                 attachMath(self, row, memo)
                 locals[#locals + 1] = row
             end
@@ -4519,12 +4547,16 @@ function BBB:CraftQueueBannerText(rows, localCount, state, detail, total, why, c
     local open = openProfession()
     if open == nil then return self:CraftStateText("window-closed") end
     if not familyEnabled(self) then return self:CraftStateText("adapter-off") end
-    local task = false
+    local task, held = false, 0
     for index = 1, count do
-        if self:CraftQueueRowStartable(rows[index]) then
-            task = task or rows[index].origin == "plan"
-        end
+        local row = rows[index]
+        if self:CraftQueueRowStartable(row) then task = task or row.origin == "plan" end
+        if row.why == "foreign_book" then held = held + 1 end
     end
+    -- Another player's book holds every row that could start: the banner names the book
+    -- rather than counting crafts no press can make, and counts only the rows it holds,
+    -- never one blocked on its own word.
+    if held > 0 then return self:CraftStateText("blocked", held, count, "foreign_book") end
     -- A task is crafted over its own pane, so with nothing selected and no row of the
     -- player's own ready, no press shows until the player picks one: the banner asks.
     if task and view.pickNeeded(self, rows) then
@@ -4621,11 +4653,16 @@ end
 
 -- The first of the player's own rows that one press can craft now: the target of
 -- "Craft next" while nothing is selected. Never a plan task's: a task is crafted
--- over the pane that shows its own attributed figures, so it is selected first.
+-- over the pane that shows its own attributed figures, so it is selected first. A row
+-- another player's book holds, with the bags covering a craft, stays the target, so the
+-- press stands greyed over it saying whose book is open.
 local function nextLocalRow(rows)
     for index = 1, #rows do
         local row = rows[index]
-        if row.origin == "local" and row.status == "ready" then return row end
+        if row.origin == "local" and (row.status == "ready"
+            or (row.why == "foreign_book" and (tonumber(row.covered) or 0) >= 1)) then
+            return row
+        end
     end
     return nil
 end

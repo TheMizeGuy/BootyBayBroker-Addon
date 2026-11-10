@@ -148,31 +148,43 @@ function IF.parseGuid(guid)
     return nil
 end
 
--- Whether `name` is one of this account's own characters on this realm, from the roster
--- the addon keeps, compared case-blind and with any `-Realm` suffix ignored (a character
--- name has no hyphen; a realm name may).
+-- A realm name as the roster's keys spell it, compared case-blind: without spaces, `-` or `.`.
+function IF.realmKey(realm)
+    if type(realm) ~= "string" then return nil end
+    local key = realm:gsub("[%s%-%.]", ""):lower()
+    if key == "" then return nil end
+    return key
+end
+
+-- Whether `name` is one of this account's own characters, from the roster the addon keeps,
+-- compared case-blind. A `-Realm` suffix names the character's realm (a character name has
+-- no hyphen; a realm name may); a bare name is on this realm.
 function IF.ownCharacter(name)
     name = IF.plain(name)
     if type(name) ~= "string" or name == "" then return false end
     local lowered = name:lower()
-    local bare = lowered:match("^([^%-]+)%-") or lowered
+    local bare, suffix = lowered:match("^([^%-]+)%-(.*)$")
+    bare = bare or lowered
+    local here = IF.realmKey(IF.first(BBB.GetUploadRealmName, BBB))
+    local realm = here
+    if suffix then realm = IF.realmKey(suffix) end
     local player = BBB:GetPlayerName()
-    if type(player) == "string" and (player:lower() == lowered or player:lower() == bare) then
+    if type(player) == "string" and player:lower() == bare
+        and (suffix == nil or (realm ~= nil and realm == here)) then
         return true
     end
     local db = BBB.db
     local roster = db and db.global and db.global.characters
     if type(roster) ~= "table" then return false end
     local region = IF.first(BBB.GetUploadRegionKey, BBB)
-    local realm = IF.first(BBB.GetUploadRealmName, BBB)
-    if type(region) ~= "string" or type(realm) ~= "string" then return false end
-    local prefix = (region .. "/" .. realm .. "/"):lower()
+    if type(region) ~= "string" or realm == nil then return false end
+    local prefix = (region .. "/"):lower()
     for key in pairs(roster) do
         if type(key) == "string" then
             local lowkey = key:lower()
             if lowkey:sub(1, #prefix) == prefix then
-                local own = lowkey:sub(#prefix + 1)
-                if own == lowered or own == bare then return true end
+                local keyRealm, own = lowkey:sub(#prefix + 1):match("^([^/]*)/(.*)$")
+                if own == bare and IF.realmKey(keyRealm) == realm then return true end
             end
         end
     end
@@ -224,20 +236,21 @@ function IF.recentCast(now)
 end
 
 -- The source of an item-GUID loot window: a salvage's yield when a salvage cast is in
--- flight or just finished (the id is the item that went in), otherwise an opened container
--- (the id is the container's, where the client names it).
+-- flight or just finished and its own yield window has not closed (the id is the item that
+-- went in), otherwise an opened container (the id is the container's, where the client
+-- names it).
 function IF.itemSource(guid, now)
     local cast = IF.recentCast(now)
-    if cast and cast.reason then
+    if cast and cast.reason and not cast.yielded then
         IF.salvageInput(cast)
-        return { kind = "salvage", id = cast.inputId }
+        return { kind = "salvage", id = cast.inputId, cast = cast }
     end
     local id = nil
     local ns = rawget(_G, "C_Item")
     if type(ns) == "table" and callable(ns.GetItemIDByGUID) then
         id = IF.count(IF.first(ns.GetItemIDByGUID, guid), 2147483647)
     end
-    if cast == nil and id ~= nil then IF.opened = { id = id, at = now } end
+    if (cast == nil or cast.yielded) and id ~= nil then IF.opened = { id = id, at = now } end
     return { kind = "item", id = id }
 end
 
@@ -282,6 +295,7 @@ function IF.readLootSlots(session)
                 for i = 1, pairs_.n, 2 do
                     local source = IF.readSource(pairs_[i], session.at, session.fishing)
                     source.qty = IF.count(pairs_[i + 1])
+                    if source.cast then session.salvage = source.cast end
                     groups[#groups + 1] = source
                 end
                 if session.fishing and #groups == 0 then groups[1] = { kind = "fishing" } end
@@ -335,10 +349,16 @@ function IF.onLootSlotCleared(slot)
     if held then held.cleared = true end
 end
 
+-- A salvage's yield window closing ends that cast's claim on later windows and lines: a
+-- container opened next is the container's. Not at the first read, so a multi-slot yield
+-- and a repeated LOOT_READY stay the salvage's.
 function IF.onLootClosed()
     local session = IF.loot
     IF.loot = nil
-    if session then session.closedAt = IF.now() or session.at end
+    if session then
+        session.closedAt = IF.now() or session.at
+        if session.salvage then session.salvage.yielded = true end
+    end
     IF.lootClosed = session
 end
 
@@ -375,7 +395,7 @@ function IF.onLootLine(text)
         end
     end
     local cast = IF.recentCast(now)
-    if cast and cast.reason then
+    if cast and cast.reason and not cast.yielded then
         IF.salvageInput(cast)
         IF.record("loot_observed", { basis = "client_event", itemId = id, qty = qty,
             source = { kind = "salvage", id = cast.inputId } })

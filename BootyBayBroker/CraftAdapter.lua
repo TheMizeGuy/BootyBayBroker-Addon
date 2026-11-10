@@ -122,8 +122,7 @@ local REFUSAL_TEXT = {
     -- `/bbb craft reset`), and a
     -- version of WoW with no craft call this addon makes. Asked through the published
     -- reader at call time: the latch is declared further down this file. Enable is named
-    -- only where it shows: the game's refusal holds it hidden for the rest of the session,
-    -- and the reset alone leaves the press the player's own move.
+    -- only where it shows: the game's refusal holds it hidden until the reset gives it back.
     adapter_unsupported = function()
         if BBB:CraftLatched() then
             if tryOffered ~= nil and tryOffered() then
@@ -133,7 +132,7 @@ local REFUSAL_TEXT = {
             end
             return label("CRAFT_BLOCKED_LATCHED_RELOAD",
                 "the game refused a craft call this session; craft it in the profession"
-                    .. " window, or reload to let the addon try again.")
+                    .. " window, or type /bbb craft reset to let the addon try again.")
         end
         return label("CRAFT_UNSUPPORTED_CLIENT",
             "this version of WoW has no crafting call the addon can make; craft it in the"
@@ -2617,7 +2616,7 @@ function BBB:CraftSlashCommand(arg)
     if latched then
         self:Print(label("CRAFT_BLOCKED_LATCHED_RELOAD",
             "the game refused a craft call this session; craft it in the profession"
-                .. " window, or reload to let the addon try again."))
+                .. " window, or type /bbb craft reset to let the addon try again."))
     end
     return true
 end

@@ -197,9 +197,11 @@ local function freshState(owner)
         -- against (the bank's seeded from the stored width; OnLocationsBankOpened).
         widest = {},
         -- Per bank VISIT (cleared by OnLocationsBankOpened): the first bank-group read's
-        -- frame time and the blocks installed (walkContainers' narrow-read refusal).
+        -- frame time and the blocks installed (walkContainers' narrow-read refusal), and
+        -- the visit's one re-read of a held-back read (armBankRecheck).
         bankFirstReadAt = nil,
         bankInstalled = {},
+        bankRecheck = nil,
     }
 end
 state = freshState(nil)
@@ -433,6 +435,21 @@ end
 -- The blocks only an open bank frame can read.
 local BANK_GROUP = { bank = true, reagent_bank = true, warband_bank = true }
 
+local capture
+
+-- A held-back narrow read is re-read once its separation has passed, at most once per
+-- visit: a player standing at an unchanged bank fires no other bank event, so the held
+-- rows would otherwise stand until one came.
+local function armBankRecheck(self, delay)
+    if state.bankRecheck then return end
+    local visit = {}
+    state.bankRecheck = visit
+    BBB.ClientAfter(delay, function()
+        if state.bankRecheck ~= visit or not state.bankOpen then return end
+        capture(self, "bank")
+    end)
+end
+
 local function walkContainers(self, block, containers, at, scope, budget, liveness, resume)
     local progress = resume and resume.progress
     if progress and progress.loc ~= block.loc then progress = nil end
@@ -498,7 +515,11 @@ local function walkContainers(self, block, containers, at, scope, budget, livene
         -- stored bank width.
         if bankGroup and not state.bankInstalled[block.loc] then
             local separation = math.max(0, BBB.StoredBound(BBB.BANK_NARROW_MIN_SEPARATION, 10))
-            if (frameSeconds() - state.bankFirstReadAt) < separation then return false end
+            local waited = frameSeconds() - state.bankFirstReadAt
+            if waited < separation then
+                armBankRecheck(self, separation - waited)
+                return false
+            end
         end
         complete = false
     else
@@ -1043,7 +1064,7 @@ resumeSweep = function() runSweepTurn(BBB) end
 
 -- Start (or extend) a sweep over the blocks a trigger invalidates. `trigger` is one
 -- TRIGGER_BLOCKS name or a list of them, whose blocks are walked as one union.
-local function capture(self, trigger)
+capture = function(self, trigger)
     local region = grant(self)
     if not region then return false end
     if state.batch then
@@ -1241,11 +1262,13 @@ function BBB:OnLocationsBankOpened()
     local key = self:GetCharacterKey()
     claimStateFor(key)
     state.bankOpen = true
-    -- A new visit resets the separation anchor and the installed set. The floor is not
-    -- per visit: with no bank read this session it starts from the stored width, so
-    -- the session's first (likeliest narrow) read is guarded.
+    -- A new visit resets the separation anchor, the installed set and the re-read (a
+    -- timer the last visit armed stands down). The floor is not per visit: with no bank
+    -- read this session it starts from the stored width, so the session's first
+    -- (likeliest narrow) read is guarded.
     state.bankFirstReadAt = nil
     state.bankInstalled = {}
+    state.bankRecheck = nil
     if not state.widest.bank then state.widest.bank = storedBankWidth(self, key) end
     capture(self, "bank")
 end

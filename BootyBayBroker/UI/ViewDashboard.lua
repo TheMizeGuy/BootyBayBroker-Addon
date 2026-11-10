@@ -962,6 +962,46 @@ local function selectWindowSection(id)
     return (pcall(win.Select, win, id, true))
 end
 
+-- The gold chart's own measures and helpers, and the pixel, glyph and ink helpers every
+-- line and mark this page draws goes through, in one table: this file's main chunk sits
+-- near Lua 5.1's 200-local ceiling.
+local chart = {
+    -- Rules down the plot where a character joins or leaves the total, newest first.
+    EVENT_MARKS = 8,
+    -- Over an axis that does not start at zero, the area is a band this tall under the
+    -- edge, down to the lower of a step's two sides: filled to a raised floor, a small
+    -- move would read as a doubling.
+    BAND = 14,
+    -- How near, in plot units, the cursor snaps to a bucket whose roster changed.
+    SNAP = 6,
+    -- The area's accent under the line where the client draws a vertical gradient (to
+    -- nothing at the foot), and the flat fill where it cannot.
+    FILL_TOP = 0.22,
+    FILL_FLAT = 0.28,
+    -- The edge line's thickness, in physical pixels.
+    EDGE_PIXELS = 2,
+    -- The hover ground's fade-in, in seconds.
+    HOVER_FADE = 0.10,
+}
+
+-- Every texture this page paints once from a token, with the token, the alpha it asked
+-- for and the colour it wears: a host theme can move a token with the page up, and
+-- chart.retint paints it again. Weak-keyed; an entry names no frame.
+chart.inks = setmetatable({}, { __mode = "k" })
+
+-- Paint `texture` from `token`, at `alpha` or the token's own.
+function chart.ink(texture, token, alpha)
+    if type(texture) ~= "table" then return false end
+    local r, g, b, a = themeColor(token)
+    local entry = chart.inks[texture]
+    if entry == nil then
+        entry = {}
+        chart.inks[texture] = entry
+    end
+    entry.token, entry.alpha, entry.r, entry.g, entry.b, entry.a = token, alpha, r, g, b, a
+    return paint(texture, r, g, b, alpha or a)
+end
+
 -- THE HEADER IS THE KIT'S SECTION BAND, PINNED ABOVE THE SCROLL: row 1 the nav name, row 2
 -- the range (UI.ChipGroup) and the scope field. The scope field wears UI.Dropdown's closed
 -- control, but its list is this page's own paged picker (the roll-up keeps fifty
@@ -1106,7 +1146,7 @@ local function buildHeader(container)
                     -- bg.active ground over the hover, and the accent bar at the edge.
                     row.selection = newTexture(row, "BACKGROUND")
                     call(row.selection, "SetAllPoints", row)
-                    paint(row.selection, themeColor("bg.active"))
+                    chart.ink(row.selection, "bg.active")
                     row.mark = newTexture(row, "ARTWORK")
                     call(row.mark, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, 0)
                     call(row.mark, "SetPoint", "BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
@@ -1116,7 +1156,7 @@ local function buildHeader(container)
                         or not pcall(theme.SetPixelSize, row.mark, 2, "w") then
                         call(row.mark, "SetWidth", 2)
                     end
-                    paint(row.mark, themeColor("select.mark"))
+                    chart.ink(row.mark, "select.mark")
                     row.text = newLabel(row, "body", "text.hi", "LEFT", { width = POPUP_MIN_W - 22 })
                     call(row.text, "SetPoint", "LEFT", row, "LEFT", 8, 0)
                     -- The character's gold, dim at the right: the list's order (playing,
@@ -1178,28 +1218,6 @@ local function buildTile(surface, captionResolver)
 end
 
 -- ── The gold chart ──────────────────────────────────────────────────────────
-
--- The gold chart's own measures and helpers, and the pixel and glyph helpers every line
--- and mark this page draws goes through, in one table: this file's main chunk sits near
--- Lua 5.1's 200-local ceiling.
-local chart = {
-    -- Rules down the plot where a character joins or leaves the total, newest first.
-    EVENT_MARKS = 8,
-    -- Over an axis that does not start at zero, the area is a band this tall under the
-    -- edge, down to the lower of a step's two sides: filled to a raised floor, a small
-    -- move would read as a doubling.
-    BAND = 14,
-    -- How near, in plot units, the cursor snaps to a bucket whose roster changed.
-    SNAP = 6,
-    -- The area's accent under the line where the client draws a vertical gradient (to
-    -- nothing at the foot), and the flat fill where it cannot.
-    FILL_TOP = 0.22,
-    FILL_FLAT = 0.28,
-    -- The edge line's thickness, in physical pixels.
-    EDGE_PIXELS = 2,
-    -- The hover ground's fade-in, in seconds.
-    HOVER_FADE = 0.10,
-}
 
 -- Physical pixels per unit of `frame`; 1 where the theme cannot say.
 function chart.ratio(frame)
@@ -1448,6 +1466,31 @@ function chart.ensureGold(plot, n)
     end
 end
 
+-- The theme's broadcast: every inked texture whose token now reads otherwise is painted
+-- again, and where the accent moved the gold chart's pools wear it, the members a range
+-- grows later included (plot.accent). Nothing is painted for a token that did not move.
+function chart.retint()
+    for texture, entry in pairs(chart.inks) do
+        local r, g, b, a = themeColor(entry.token)
+        if r ~= nil and (r ~= entry.r or g ~= entry.g or b ~= entry.b or a ~= entry.a) then
+            entry.r, entry.g, entry.b, entry.a = r, g, b, a
+            paint(texture, r, g, b, entry.alpha or a)
+        end
+    end
+    local plot = view.gold and view.gold.plot
+    local accent = plot and plot.accent
+    if accent == nil then return end
+    local r, g, b = themeColor("accent")
+    if r == nil or (r == accent[1] and g == accent[2] and b == accent[3]) then return end
+    accent[1], accent[2], accent[3] = r, g, b
+    for i = 1, #plot.columns do chart.fill(plot.columns[i], r, g, b) end
+    for _, pool in ipairs({ plot.segments or false, plot.caps or false, plot.risers or false }) do
+        if pool then
+            for i = 1, #pool do paint(pool[i], r, g, b, 1) end
+        end
+    end
+end
+
 local function buildGoldCard(surface)
     local card = newCard(surface, TEXT.goldCard)
     if card == nil then return nil end
@@ -1456,11 +1499,10 @@ local function buildGoldCard(surface)
     local plot = card.plot
     if plot == nil then return card end
     local ar, ag, ab = themeColor("accent")
-    local sr, sg, sb = themeColor("line.soft")
     plot.grid, plot.marks, plot.columns, plot.caps = {}, {}, {}, {}
     for i = 1, GRID_LINES do
         local line = newTexture(plot, "BACKGROUND")
-        paint(line, sr, sg, sb, 1)
+        chart.ink(line, "line.soft", 1)
         chart.hairline(line, 1, "h")
         plot.grid[i] = line
         local mark = newLabel(card, "small", "text.low", "RIGHT", { width = 60 })
@@ -1481,13 +1523,12 @@ local function buildGoldCard(surface)
     end
     if plot.segments == nil then plot.risers = {} end
     plot.cursor = newTexture(plot, "OVERLAY")
-    paint(plot.cursor, themeColor("text.mid"))
+    chart.ink(plot.cursor, "text.mid")
     chart.hairline(plot.cursor, 1, "w")
     plot.events = {}
-    local lr, lg, lb = themeColor("text.low")
     for i = 1, chart.EVENT_MARKS do
         local rule = newTexture(plot, "ARTWORK")
-        paint(rule, lr, lg, lb, 0.8)
+        chart.ink(rule, "text.low", 0.8)
         chart.hairline(rule, 1, "w")
         plot.events[i] = rule
     end
@@ -1546,10 +1587,10 @@ local function buildFlowCard(surface)
         end
         chart.tintFlow(plot)
         plot.zero = newTexture(plot, "OVERLAY")
-        paint(plot.zero, themeColor("line.hard"))
+        chart.ink(plot.zero, "line.hard")
         chart.hairline(plot.zero, 1, "h")
         plot.cursor = newTexture(plot, "BACKGROUND")
-        paint(plot.cursor, themeColor("bg.hover"))
+        chart.ink(plot.cursor, "bg.hover")
         plot.cursorFade = chart.fadeIn(plot.cursor, chart.HOVER_FADE)
     end
     card.markUp = newLabel(card, "small", "text.low", "RIGHT", { width = 44 })
@@ -1679,9 +1720,9 @@ local band = {}
 function band.build(card, specs)
     card.headGround = newTexture(card, "BACKGROUND")
     call(card.headGround, "SetDrawLayer", "BACKGROUND", 1)
-    paint(card.headGround, themeColor("bg.window"))
+    chart.ink(card.headGround, "bg.window")
     card.rule = newTexture(card, "ARTWORK")
-    paint(card.rule, themeColor("line.hard"))
+    chart.ink(card.rule, "line.hard")
     -- Held to the band's foot rather than placed, so a re-snap that changes its unit
     -- height leaves it on the foot.
     if card.headGround ~= nil then
@@ -1761,7 +1802,7 @@ local function buildRecentCard(surface)
     for i = 1, RECENT_ROWS do
         local row = {}
         row.stripe = newTexture(card, "BACKGROUND")
-        paint(row.stripe, themeColor(i % 2 == 0 and "bg.rowAlt" or "bg.row"))
+        chart.ink(row.stripe, i % 2 == 0 and "bg.rowAlt" or "bg.row")
         row.when = newLabel(card, "small", "text.mid", "LEFT", { width = 72 })
         row.item = UI.ItemCell(card, { size = 16, width = 200, height = ROW_H,
             placeholder = TEXT.itemFallback,
@@ -1887,7 +1928,7 @@ local function buildCharsCard(surface)
     -- The total row is the table's foot: a hard rule over it and the header band's own
     -- ground under it, so it never reads as one more character.
     card.totalRule = newTexture(card, "ARTWORK")
-    paint(card.totalRule, themeColor("line.hard"))
+    chart.ink(card.totalRule, "line.hard")
     chart.hairline(card.totalRule, 1, "h")
     card.rows = {}
     for i = 1, CHAR_ROWS + 1 do
@@ -1904,9 +1945,9 @@ local function buildCharsCard(surface)
         row.stripe = newTexture(card, "BACKGROUND")
         if i > CHAR_ROWS then
             call(row.stripe, "SetDrawLayer", "BACKGROUND", 1)
-            paint(row.stripe, themeColor("bg.window"))
+            chart.ink(row.stripe, "bg.window")
         else
-            paint(row.stripe, themeColor(i % 2 == 0 and "bg.rowAlt" or "bg.row"))
+            chart.ink(row.stripe, i % 2 == 0 and "bg.rowAlt" or "bg.row")
         end
         row.name = newLabel(card, "body", "text.hi", "LEFT")
         row.gold = newLabel(card, "num", "text.hi", "RIGHT")
@@ -4388,6 +4429,7 @@ end
 local themeListener = {
     OnThemeChanged = function()
         if view.container == nil then return end
+        chart.retint()
         BBB:RefreshDashboardView()
     end,
 }

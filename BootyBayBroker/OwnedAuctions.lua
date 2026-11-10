@@ -1087,6 +1087,8 @@ local function readModern(self, trailing)
     local agreed = ready and (complete or boundCut) and not contradicted(self, list)
     local whole = agreed and complete
     local entries = {}
+    -- Rows that name no item, or no quantity while unsold: none is a listing it can store.
+    local undecodable = 0
     for _, a in ipairs(list) do
         if #entries >= cap then break end
         -- A caged battle pet keys to the Pet Cage item (82800): the wire has one id cell.
@@ -1105,7 +1107,18 @@ local function readModern(self, trailing)
                 clampBand(BBB.OwnedAuctionTimeLeftBand(a)),
                 clampStatus(a.status),
             }
+        elseif not (itemId and itemId > 0) or clampStatus(a.status) ~= 1 then
+            undecodable = undecodable + 1
         end
+    end
+    -- Rows answered and none readable is a shape failure, never "no auctions": declared a
+    -- slice, which the store refuses over a held ledger, and said once, as readLegacy does.
+    local unreadable = #entries == 0 and undecodable > 0
+    if unreadable and not self._ownedDecodeWarned then
+        self._ownedDecodeWarned = true
+        self:Print(BBB.FormatLabel("CMD_OWNED_DECODE_FAILED",
+            "The owner list reported %d auctions but none"
+            .. " could be read. Nothing was stored.", #list))
     end
     recordEntryNames(self, entries)
     self:StoreOwnedAuctions("modern", entries, trailing, {
@@ -1114,7 +1127,8 @@ local function readModern(self, trailing)
         -- ladders, which prefer an exact covered total. A contradicted empty read is a
         -- slice, which the store refuses.
         listingsTotal = agreed and total or nil,
-        truncated = (not whole) or (#entries >= cap),
+        truncated = (not whole) or (#entries >= cap) or unreadable,
+        unattributable = unreadable and undecodable or nil,
     })
 end
 

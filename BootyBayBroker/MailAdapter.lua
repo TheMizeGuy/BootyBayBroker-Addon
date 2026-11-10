@@ -4175,18 +4175,21 @@ end
 -- press was read with. A mail with a charge is never in a Collect all plan. A run stops on
 -- the first refusal or failed take, a mail that changed, bags with no room for the next
 -- item mail and no gold-only mail left, the take-money dialog unanswered or declined, a
--- take the client never answered about, a closed mailbox, the player's stop, and the cap:
--- the mails one walk reads, and a bound on the take calls.
+-- take the client never answered about, a closed mailbox, the player's stop, the game's
+-- own Open All starting, and the cap: the mails one walk reads, and a bound on the take
+-- calls.
 
 -- The run's own stop words beside the refusal set, each with a sentence. NO_ANSWER: the
 -- client never reported what became of a take within the window. CONFIRM_LAPSED: the
 -- game's take-money dialog asked about the take and nothing followed within its window;
 -- whether the player answered it the lane cannot hear, so the sentence claims neither.
--- ROW_CAP: the run made more take calls than its plan allows. A run that took every mail
--- it planned is done, whatever the client's two inbox counts read: they disagree for a
--- moment while the list loads, and the mails listed afterwards are the next press's count.
+-- ROW_CAP: the run made more take calls than its plan allows. OPEN_ALL: the game's own
+-- Open All began, and two walkers on one inbox would take the same letter. A run that
+-- took every mail it planned is done, whatever the client's two inbox counts read: they
+-- disagree for a moment while the list loads, and the mails listed afterwards are the
+-- next press's count.
 BBB.MAIL_COLLECT_RUN_STOPS = { "row_cap", "confirm_lapsed",
-    "player_stopped", "no_answer", "unknown" }
+    "player_stopped", "no_answer", "open_all", "unknown" }
 
 local RUN_TEXT = {
     row_cap = function()
@@ -4203,6 +4206,10 @@ local RUN_TEXT = {
     no_answer = function()
         return label("MAIL_COLLECT_RUN_NO_ANSWER",
             "the mailbox never said what became of that mail; look at it, then press again.")
+    end,
+    open_all = function()
+        return label("MAIL_COLLECT_RUN_OPEN_ALL",
+            "Open All, the game's own button, took over; it collects the rest.")
     end,
     unknown = function() return BBB:MailCollectOutcomeText("unknown") end,
 }
@@ -4308,6 +4315,13 @@ local function finishRun(status, reason, diff)
     return true
 end
 
+-- Whether the game's own Open All is taking right now, as Mail.lua observes it.
+Lane.openAllRunning = function()
+    if not callable(BBB.MailOpenAllState) then return false end
+    local ok, state = pcall(BBB.MailOpenAllState, BBB)
+    return ok and type(state) == "table" and state.active == true
+end
+
 -- Take the next mail the press counted, or end the run where none can go. Answers the
 -- commit's own answer, or nil where nothing was asked of the client.
 local function issueStep(self)
@@ -4340,6 +4354,11 @@ local function issueStep(self)
         else
             finishRun("done")
         end
+        return nil
+    end
+    -- The game's own Open All is taking from the same inbox: never a second walker.
+    if Lane.openAllRunning() then
+        finishRun("stopped", "open_all")
         return nil
     end
     -- The mailbox has said the last take settled, but the client's own flag says a
@@ -4425,7 +4444,8 @@ advanceRun = function(self)
     run.current = nil
     local stop = stepStop(step)
     if stop ~= nil then
-        -- The player's own Stop names the end, whatever the last take's silence said.
+        -- The stand-down (the player's Stop, or the game's Open All) names the end,
+        -- whatever the last take's silence said.
         if run.status == "stopping" and (stop == "no_answer" or stop == "confirm_lapsed") then
             stop = run.endWord or "player_stopped"
         end
@@ -4611,21 +4631,35 @@ function BBB:MailCollectRunState()
     return runSnapshot()
 end
 
---- The player's own Stop. A take already with the server still lands and is counted;
---- nothing after it is asked for. Answers whether there was a run to stop.
-function BBB:MailCollectRunStop()
-    ensureRegistered(self)
+-- A running run stands down and ends on `word`: a take already with the server still
+-- lands and is counted; nothing after it is asked for.
+Lane.standDown = function(word)
     if not runLive() or collectRun.status ~= "running" then return false end
-    collectRun.endWord = "player_stopped"
-    -- The press settles a take the client says it is done with; the run's listener may
+    collectRun.endWord = word
+    -- A take the client says it is done with is settled here; the run's listener may
     -- never hear of it again.
     if collectPending ~= nil and commandPending() == false then observe(false) end
     if collectPending == nil then
-        finishRun("stopped", "player_stopped")
+        finishRun("stopped", word)
         return true
     end
     collectRun.status = "stopping"
     return true
+end
+
+--- The player's own Stop. A take already with the server still lands and is counted;
+--- nothing after it is asked for. Answers whether there was a run to stop.
+function BBB:MailCollectRunStop()
+    ensureRegistered(self)
+    return Lane.standDown("player_stopped")
+end
+
+--- The game's own Open All began (Mail.lua's observer): two walkers on one inbox would
+--- take the same letter, so a running run stands down as at the player's Stop and ends
+--- `open_all`. Answers whether there was a run to end.
+function BBB:MailCollectRunOpenAllBegan()
+    ensureRegistered(self)
+    return Lane.standDown("open_all")
 end
 
 --- A read-only view of the collection lane, for the surface and the harness. Fresh

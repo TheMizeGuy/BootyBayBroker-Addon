@@ -1888,25 +1888,28 @@ end
 
 -- The next instant the drawable set can change: the EARLIEST open source's deadline, or
 -- nil when none is finite; the second return is true only for an explicit open-ended
--- source. The bag line, the one persistent price surface, arms one callback for it that
--- recomputes: waking early costs a recompute, waking late left a closed source's figure
--- on screen for hours. Each half resolves through its own choke.
+-- source, the third whether any source is open at all. The bag line, the one persistent
+-- price surface, arms one callback for it that recomputes: waking early costs a
+-- recompute, waking late left a closed source's figure on screen for hours. Each half
+-- resolves through its own choke.
 function BBB:PriceSurfaceExpiresAt()
     local delivered = self:PriceWindowExpiresAt()
     local scanOpen, scanned, scanContinuous = scanSourceState(self)
     -- The peer source's window is always finite (live lanes § 3), so it is a third
     -- candidate for the earliest deadline on every edition, Forever included.
-    local _, _, peerEnds = peerSource(self, nil)
+    local _, _, peerEnds, peerOpen = peerSource(self, nil)
     local earliest = delivered
     if scanned and (earliest == nil or scanned < earliest) then earliest = scanned end
     if peerEnds and (earliest == nil or peerEnds < earliest) then earliest = peerEnds end
-    if earliest then return earliest end
+    if earliest then return earliest, false, true end
 
     -- Why there is no deadline: nil can be a transiently unreadable finite source (the
     -- bag line keeps its fallback poll), true an open-ended source with nothing to poll.
+    -- With no source open at all nothing is drawn, and a source opening is announced
+    -- (NotifyPriceSourcesChanged, the scan snapshot's listeners).
     local bucket = currentBucket(self)
     local openEnded = continuousDelivery(self, bucket) or (scanOpen and scanContinuous)
-    return nil, openEnded and true or false
+    return nil, openEnded and true or false, bucket ~= nil or scanOpen or peerOpen == true
 end
 
 -- ── The local-first surfaces' price read ────────────────────────────────────
@@ -2306,6 +2309,31 @@ function BBB:FormatMoneyIcons(copper)
     if silver > 0 then
         return coin(silver, "Silver") .. " " .. copperPart
     end
+    return copperPart
+end
+
+-- Money in a chat sentence: FormatMoneyIcons' rule in FormatMoney's coin letters ("2s 60c",
+-- never "0g 2s 60c"), the gold grouped as the coin form's is. nil for whatever FormatMoney
+-- refuses. FormatMoney's three-part form stays for what reads it back (ParseMoneyText).
+function BBB:FormatChatMoney(copper)
+    if type(self.FormatMoney) ~= "function" then return nil end
+    local text, _, gold, silver, coppers = self:FormatMoney(copper)
+    if type(text) ~= "string" then return nil end
+    if type(gold) ~= "number" or type(silver) ~= "number" or type(coppers) ~= "number" then
+        return text
+    end
+    local g, s, c = text:match("^%d+(%S*) %d+(%S*) %d+(%S*)$")
+    if g == nil then return text end
+    local copperPart = coppers .. c
+    if gold > 0 then
+        local digits = ("%d"):format(gold)
+        if gold >= 1000 and type(BBB.GroupDigits) == "function" then
+            local ok, grouped = pcall(BBB.GroupDigits, digits)
+            if ok and type(grouped) == "string" then digits = grouped end
+        end
+        return digits .. g .. " " .. silver .. s .. " " .. copperPart
+    end
+    if silver > 0 then return silver .. s .. " " .. copperPart end
     return copperPart
 end
 

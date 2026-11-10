@@ -16,14 +16,16 @@ local UI = BBB.UI
 -- reached. Answers whether a press was handed the key; false where none was.
 --
 -- A global is reachable from a /run macro or another addon too, and a call the client
--- refuses there is booked as its verdict on the whole family. The binding's body runs
--- only under a key the player bound to it, so while the client says none is bound this
--- call is not the key's and presses nothing. A client that cannot answer leaves the key
--- working.
-function _G.BBB_PressAuctionBar()
+-- refuses there is booked as its verdict on the whole family. Only the binding's body
+-- hands on the key's state, so a call without "down" is not the key's and presses
+-- nothing. The body runs only under a key bound to it, the player's own or another
+-- addon's override, so while the client says none is bound the call presses nothing
+-- either. A client that cannot answer leaves the key working.
+function _G.BBB_PressAuctionBar(keystate)
+    if keystate ~= "down" then return false end
     local bound = rawget(_G, "GetBindingKey")
     if type(bound) == "function" then
-        local read, key = pcall(bound, "BBB_PRESS_AUCTION_BAR")
+        local read, key = pcall(bound, "BBB_PRESS_AUCTION_BAR", true)
         if read and (type(key) ~= "string" or key == "") then return false end
     end
     local press = UI.PressAuctionBar

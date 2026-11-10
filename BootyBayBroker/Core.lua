@@ -115,6 +115,11 @@ function BBB:ApplyCollectionPolicy()
             self.db.global.characters = {}
         end
     end
+    if self.appInfo.professionsSyncEnabled == false and type(BBB.CharacterDb) == "function" then
+        -- The lane's own store, in the per-character file; capture is gated on the same key.
+        local db = BBB.CharacterDb()
+        if type(db) == "table" then db.professions = nil end
+    end
 end
 
 -- AceAddon runs OnInitialize/OnEnable under safecall, which protects the caller but not
@@ -855,8 +860,8 @@ function BBB:CharacterSummaryText()
     local key = self.GetCharacterKey and self:GetCharacterKey()
     local me = key and type(chars[key]) == "table" and chars[key] or nil
     if me then
-        -- FormatMoney answers nil for anything that is not a sane copper amount.
-        local gold = (self.FormatMoney and self:FormatMoney(me.gold)) or "—"
+        -- FormatChatMoney answers nil for anything that is not a sane copper amount.
+        local gold = (self.FormatChatMoney and self:FormatChatMoney(me.gold)) or "—"
         line = line .. BBB.FormatLabel("STATUS_CHARACTERS_GOLD", " · this character: %s", gold)
     end
     if not (self:CharacterCollectionAllowed() or self:LocalGoldCaptureAllowed()) then
@@ -2038,19 +2043,19 @@ end
 -- gold cell uses for one: layout rather than a sentence, so it carries no key.
 local RECORD_NO_FIGURE = "—"
 
--- One money cell for a chat read-out. FormatMoney (Bridge.lua) answers nil for anything
--- that is not a sane copper amount and refuses negatives, so a loss gets
+-- One money cell for a chat read-out. FormatChatMoney (Bridge.lua) answers nil for
+-- anything that is not a sane copper amount and refuses negatives, so a loss gets
 -- UI/ViewLedger's own sign word after the number.
 local function moneyText(self, copper)
     local amount = tonumber(copper)
     if amount == nil or amount ~= amount then return RECORD_NO_FIGURE end
-    if type(self.FormatMoney) ~= "function" then return RECORD_NO_FIGURE end
+    if type(self.FormatChatMoney) ~= "function" then return RECORD_NO_FIGURE end
     if amount < 0 then
-        local ok, text = pcall(self.FormatMoney, self, -amount)
+        local ok, text = pcall(self.FormatChatMoney, self, -amount)
         if not ok or type(text) ~= "string" then return RECORD_NO_FIGURE end
         return text .. " " .. BBB.LocaleLabel("UI_LEDGER_NET_DOWN", "down")
     end
-    local ok, text = pcall(self.FormatMoney, self, amount)
+    local ok, text = pcall(self.FormatChatMoney, self, amount)
     if not ok or type(text) ~= "string" then return RECORD_NO_FIGURE end
     return text
 end
@@ -2324,6 +2329,14 @@ local function dashboardLines(self)
         -- recorded": the page's other blocks still stand.
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_GOLD_UNREADABLE",
             "Gold: could not be read.")
+    elseif listed > 0 then
+        -- Characters are listed and none has a balance read: they are recorded, so "no
+        -- character has been recorded" would contradict the list beside it.
+        lines[#lines + 1] = listed == 1
+            and BBB.FormatLabel("CMD_DASHBOARD_GOLD_UNREAD_ONE",
+                "Gold: no balance read yet for the %d character listed.", listed)
+            or BBB.FormatLabel("CMD_DASHBOARD_GOLD_UNREAD",
+                "Gold: no balance read yet for the %d characters listed.", listed)
     else
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_GOLD_NONE",
             "Gold: no character has been recorded on this computer yet.")
@@ -2435,9 +2448,22 @@ local function dashboardLines(self)
         lines[#lines + 1] = BBB.LocaleLabel("CMD_DASHBOARD_AUCTIONS_PENDING",
             "Your auctions: nothing has been read from your auction house yet. Open it once.")
     else
-        lines[#lines + 1] = BBB.FormatLabel("CMD_DASHBOARD_AUCTIONS",
+        local line = BBB.FormatLabel("CMD_DASHBOARD_AUCTIONS",
             "your auctions: %d listed, %s asked in total",
             countOf(auctions.count), moneyText(self, auctions.asked))
+        -- What the window's card says under the same figures: a reading that may be short
+        -- of the whole list, and the oldest reading's age.
+        if auctions.partial then
+            line = line .. BBB.LocaleLabel("CMD_DASHBOARD_AUCTIONS_PARTIAL",
+                " (at least: the list may be longer)")
+        end
+        if type(auctions.at) == "number" and type(self.ScanAgeText) == "function" then
+            local fine, age = pcall(self.ScanAgeText, self, auctions.at)
+            if fine and type(age) == "string" then
+                line = line .. BBB.FormatLabel("CMD_DASHBOARD_AUCTIONS_READ", ", read %s", age)
+            end
+        end
+        lines[#lines + 1] = line
     end
 
     -- What is waiting, section by section, in the sidebar's own words.

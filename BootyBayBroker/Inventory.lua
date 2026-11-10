@@ -53,6 +53,7 @@ end
 --   bankSlotsSeen    — width of the last read this visit installed (the close-path test)
 --   bankSlotsSeenMax — the widest bank this character is known to have: the floor
 --   bankFirstReadAt  — this visit's first read past the bails: the separation's anchor
+--   bankRecheck      — the visit's one re-read of a held-back read (armBankRecheck)
 --   overflowWarned   — the cap message is owed once per character
 local function freshState(owner)
     return {
@@ -65,6 +66,7 @@ local function freshState(owner)
         bankSlotsSeen = nil,
         bankSlotsSeenMax = nil,
         bankFirstReadAt = nil,
+        bankRecheck = nil,
         overflowWarned = false,
     }
 end
@@ -87,6 +89,22 @@ local function slotFacts(bag, slot)
     local itemId, count, isBound = BBB.Containers.slotItem(bag, slot)
     if isBound == nil then isBound = true end
     return itemId, count, isBound
+end
+
+-- A held-back narrow read is read again once its separation has passed, at most once per
+-- visit: a player standing at an unchanged bank fires no other bank event, so the record
+-- would otherwise keep the held reading until one came.
+local function armBankRecheck(self, delay)
+    if state.bankRecheck then return end
+    local visit = {}
+    state.bankRecheck = visit
+    BBB.ClientAfter(delay, function()
+        -- claimStateFor and OnBankOpened replace the token; an installed read answered it.
+        if state.bankRecheck ~= visit or not state.bankOpen or state.bankSlotsSeen then
+            return
+        end
+        self:CaptureInventory()
+    end)
 end
 
 -- Rebuild the bank cache from the live containers, installed only once the read is
@@ -139,7 +157,11 @@ local function scanBankIntoCache(self, atClose)
     if partial and not state.bankSlotsSeen then
         -- A window: never shortened by an unreadable value; an explicit 0 adopts at once.
         local separation = math.max(0, BBB.StoredBound(BBB.BANK_NARROW_MIN_SEPARATION, 10))
-        if (nowSeconds() - state.bankFirstReadAt) < separation then return end
+        local waited = nowSeconds() - state.bankFirstReadAt
+        if waited < separation then
+            armBankRecheck(self, separation - waited)
+            return
+        end
     end
     state.bankSlotsSeen = slotsSeen
     if not widest or slotsSeen > widest then state.bankSlotsSeenMax = slotsSeen end
@@ -322,10 +344,12 @@ end
 function BBB:OnBankOpened()
     claimStateFor(self:GetCharacterKey())
     state.bankOpen = true
-    -- Per-visit state: the throttle window, the close-path floor, the separation anchor.
+    -- Per-visit state: the throttle window, the close-path floor, the separation anchor
+    -- and its re-read (a timer the last visit armed stands down).
     state.bankRescanAt = nil
     state.bankSlotsSeen = nil
     state.bankFirstReadAt = nil
+    state.bankRecheck = nil
     -- The completeness floor is per character, not per visit: it starts from the width
     -- the rows were read at (the RAM cache, else inventory.bankSlots off disk).
     state.bankSlotsSeenMax = (state.bankCache and state.bankCache.slots)

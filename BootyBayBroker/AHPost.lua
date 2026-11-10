@@ -4969,8 +4969,9 @@ end
 -- (observeTail); otherwise it is ignored. Blizzard's own item sell frame refuses a post
 -- while any multisell runs (`CanPostItem` reads `multisellInProgress`, set on START), and
 -- this lane refuses its own presses while its multisell lists (multisellListing), so two
--- of its posts never list at once. That leaves a hand multisell begun between this lane's
--- call and its START as the one overlap it cannot tell apart.
+-- of its posts never list at once. That leaves two overlaps it cannot tell apart: a hand
+-- multisell begun between this lane's call and its START, and a hand post of the same item
+-- and listing size created while observeTail follows a multisell its window closed on.
 local function observeMultisell(self, row, event, first, second)
     if (tonumber(row.listings) or 1) <= 1 then return end
     if event == "AUCTION_MULTISELL_FAILURE" then
@@ -6156,8 +6157,7 @@ function BBB:AHPostConfirm(taskUid, opts)
         -- (AUC-D10 step 8) until its state next moves: the surface's detail line
         -- words a row from its reason code, which cannot carry this.
         row.splitStranded = result.refusal.stagedSplit == true or nil
-        if result.refusal.needed ~= nil and not row.splitStranded
-            and type(result.refusal.sentence) == "string" then
+        if result.refusal.needed ~= nil and type(result.refusal.sentence) == "string" then
             row.sentence = result.refusal.sentence
             row.funds = { needed = result.refusal.needed, have = result.refusal.have }
         end

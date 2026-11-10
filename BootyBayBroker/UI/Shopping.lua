@@ -472,6 +472,13 @@ TEXT.idle = {
         return label("SHOP_BUY_OVER_CEILING_SAMPLE",
             "No listing checked so far fits your max total for the whole purchase.")
     end,
+    -- The cheapest tier holds units of another of the player's characters, in a number
+    -- the game does not say: the lane never buys it, nor anything past it.
+    heldTier = function()
+        return label("SHOP_BUY_HELD_TIER", "The cheapest price holds another of your"
+            .. " characters' units; buy in the auction house's own window or cancel that"
+            .. " listing.")
+    end,
 }
 
 -- Read for the locale scanner: the guided row's try press, greyed after the game
@@ -3448,7 +3455,7 @@ local function observeLane()
             call(button, "Settle", "confirmed")
         elseif outcome.outcome == "failed" then
             notice = { taskUid = held.taskUid, kind = "failure", code = outcome.failure,
-                clientError = outcome.clientError }
+                clientError = outcome.clientError, attemptKey = held.attemptKey }
             call(button, "Settle", "failed",
                 outcome.failure == "protection_refused" and "refused_by_client"
                     or "purchase_failed")
@@ -4861,6 +4868,17 @@ local function paintNoticeOn(view, task)
             return false
         end
     end
+    -- A failure the lane booked afterwards, its completion heard late: the purchase it
+    -- confirmed, from the same outcome record.
+    if notice.kind == "failure" and notice.attemptKey ~= nil then
+        local outcome = ask("AHBuyOutcome")
+        if type(outcome) == "table" and outcome.attemptKey == notice.attemptKey
+            and outcome.outcome == "confirmed" then
+            notice = { taskUid = notice.taskUid, kind = "confirmed",
+                count = tonumber(outcome.count), total = tonumber(outcome.totalCopper),
+                quoted = tonumber(outcome.quotedCopper) }
+        end
+    end
     -- Three kinds, each in the lane's own vocabulary: a purchase it confirmed, one
     -- the house did not complete, and a press it refused before any money moved.
     local kind, code = notice.kind, notice.code
@@ -5202,12 +5220,20 @@ local function paintView(view)
             -- partial and says so. Each in a sentence of its own (TEXT.idle), not the
             -- status column's one-word chip. The whole-purchase ceiling, where it is what
             -- ruled the stacks out, says so instead, as the pane does. Ranked rows with
-            -- none a purchase may arm are listings at the max that cannot be bought.
+            -- none a purchase may arm are listings at the max that cannot be bought:
+            -- where the cheapest is a tier held by another of the player's characters,
+            -- the press names that.
             if type(result) == "table" and type(result.rows) == "table"
                 and #result.rows > 0 then
-                own.standDownTry(paintIdlePress(detail, bar, "AH_BUY_NOT_BUYABLE",
-                    "nothing can be bought for this task"), "AH_BUY_NOT_BUYABLE",
-                    "nothing can be bought for this task")
+                local first = result.rows[1]
+                local key = "AH_BUY_NOT_BUYABLE"
+                local fallback = "nothing can be bought for this task"
+                if type(first) == "table" and first.ownerUnread == true then
+                    key = "SHOP_BUY_HELD_TIER"
+                    fallback = "The cheapest price holds another of your characters' units;"
+                        .. " buy in the auction house's own window or cancel that listing."
+                end
+                own.standDownTry(paintIdlePress(detail, bar, key, fallback), key, fallback)
             elseif overCeiling == "whole" then
                 own.standDownTry(paintIdlePress(detail, bar, "SHOP_BUY_OVER_CEILING",
                     "No listing fits your max total for the whole purchase."),

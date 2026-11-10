@@ -48,6 +48,12 @@ local REPLICATE_RESEND_GRACE_SECONDS = 15
 -- is ignored, not refused (see allowanceWait).
 local REPLICATE_ALLOWANCE_SECONDS = 900
 
+-- The park's fallback, as the owned-list asker's: the ready edge may never come, so a
+-- parked request re-reads the gate every GATE_RECHECK_SECONDS, at most GATE_RECHECK_MAX
+-- times a visit; past that the park waits on the edge and the answer deadline alone.
+local GATE_RECHECK_SECONDS = 1
+local GATE_RECHECK_MAX = 30
+
 -- Hot-loop escape: the extract resolves this once per row.
 local floor = math.floor
 
@@ -79,6 +85,22 @@ local eventFrame = nil
 -- beside Scanner.lua's IsAuctionHouseOpen, so a visit can tell it was sent away from an
 -- auctioneer (houseSeenNow).
 local houseOpen = false
+
+-- The record keys the store took a sweep of this lane's under this session: unwritten
+-- until the next reload or logout, since SavedVariables reach disk only then. A
+-- withdrawal of this session's exports (InitReplicateScan's listener) empties it.
+local unsavedKeys = {}
+
+-- Whether requestMarket is sending this lane's own request, so the post-hook on
+-- ReplicateItems tells another addon's request from ours (noteForeignRequest).
+local sendingOwn = false
+
+-- The server-clock instant another addon's whole-market request was seen, or nil: its
+-- answer spends the account's allowance as ours does (OnReplicateListUpdate).
+local foreignAskedAt = nil
+
+-- Whether that post-hook is installed (InitReplicateScan, once a session).
+local replicateHooked = false
 
 -- ── Reading the client without trusting it ──────────────────────────────────
 
@@ -274,14 +296,17 @@ local function allowanceWait()
 end
 
 -- Stamp the account's answered request, which supersedes every stamp an earlier build
--- kept per character.
-local function stampAllowance()
+-- kept per character. `foreign` marks another addon's answer, which spends the allowance
+-- too but opens the window over no verdict of this lane's (ReplicateWindowForeign); it is
+-- saved beside the stamp, so a reload inside the window keeps it.
+local function stampAllowance(foreign)
     local scanner = scannerSection()
     if not scanner then return end
     local now = BBB:ServerNow()
     if type(now) ~= "number" or now ~= now then return end
     scanner.lastReplicateAt = now
     scanner.lastReplicateBy = nil
+    scanner.lastReplicateForeign = foreign and true or nil
 end
 
 -- debugprofilestop's reading in ms, or nil where the client has none.
@@ -326,18 +351,20 @@ end
 -- itemID, unnamed`: `resolved` is false when the client has the auction but not the item
 -- (queued for a bounded retry), and `unnamed` when it gave no item id (none, NaN, or zero
 -- or below, the client's "no item"), so the listing could be any item's (keepWholeItems);
--- an id past the protocol's range still names an item no export carries. The caller
--- resolves `info` and `timeLeftAt` once per pass.
+-- an id past the protocol's range still names an item no export carries. A fifth,
+-- `loading`, is true when the row waits on the client (no reader, a raise, or the item
+-- not loaded yet) rather than answering cells out of contract. The caller resolves
+-- `info` and `timeLeftAt` once per pass.
 local function extractRow(index, info, timeLeftAt)
-    if not info then return nil, false, nil, true end
+    if not info then return nil, false, nil, true, true end
     local ok, _, _, count, _, _, _, _, minBid, _, buyoutPrice, _, _, _, _, _, _,
         itemID, hasAllInfo = pcall(info, index)
-    if not ok then return nil, false, nil, true end
+    if not ok then return nil, false, nil, true, true end
     local unnamed = type(itemID) ~= "number" or itemID ~= itemID or itemID <= 0
     -- hasAllInfo false: the item is not cached, and the row is not trustworthy until it
     -- is. Queued, not guessed.
     itemID = boundedInteger(itemID, 1, INT4_MAX)
-    if hasAllInfo == false then return nil, false, itemID, unnamed end
+    if hasAllInfo == false then return nil, false, itemID, unnamed, true end
     count = boundedInteger(count, 1, INT4_MAX)
     if not itemID then return nil, false, nil, unnamed end
     if not count then return nil, false, itemID end
@@ -677,11 +704,12 @@ settle = function(stopReason, complete)
     -- an unconsented one does not rest on a check made a minute earlier.
     if not BBB:ScanSweepAllowed(region) then
         if record then record.stopReason = "no-consent" end
-        BBB.ScanRecords.settleEmpty(current.manual)
+        -- What was read is counted, so the verdict says "read, not stored".
+        BBB.ScanRecords.settleEmpty(current.manual, nil, current.listingsSeen)
         return "no-consent"
     end
     local storeStartedAt = profileNow()
-    local _, refused = BBB.ScanRecords.store(rows, {
+    local stored, refused = BBB.ScanRecords.store(rows, {
         region = region,
         -- The visit's own tag, never re-read here: the house may have closed long since.
         house = current.house,
@@ -712,6 +740,11 @@ settle = function(stopReason, complete)
             seen = current.listingsSeen,
         },
     })
+    if stored and record and type(record.key) == "string" then
+        unsavedKeys[record.key] = true
+        -- Surfaces repainted on the store's own report, before the key was noted.
+        notifyScanState()
+    end
     local storedAt = storeStartedAt and profileNow()
     if storedAt then
         local spent = storedAt - storeStartedAt
@@ -907,11 +940,12 @@ local function queuePending(index, itemID, tail, unnamed)
 end
 
 -- Re-read one queued entry and bank it if the client now answers; answers whether it left
--- the queue. An unreadable row stays queued, and completeness is refused if it never resolves.
+-- the queue and, if not, whether it still waits on the client (extractRow's `loading`).
+-- An unreadable row stays queued, and completeness is refused if it never resolves.
 local function retryEntry(entry, info, timeLeftAt)
     if entry.done then return true end
-    local row = extractRow(entry.index, info, timeLeftAt)
-    if not row then return false end
+    local row, _, _, _, loading = extractRow(entry.index, info, timeLeftAt)
+    if not row then return false, loading end
     entry.done = true
     visit.pendingCount = visit.pendingCount - 1
     if entry.tail then visit.tailPendingCount = visit.tailPendingCount - 1 end
@@ -932,9 +966,10 @@ local function retryList(list)
 end
 
 -- The backstop pass over every entry still queued; answers how many remain. An item's
--- rows wait on one load, so the first the client still cannot answer stands for the rest
--- of its item this pass: a pass costs a read per waiting item, not per waiting row, and
--- the retry may run many passes.
+-- rows wait on one load, so the first still waiting on the client stands for the rest of
+-- its item this pass: a pass costs a read per waiting item, not per waiting row, and the
+-- retry may run many passes. A row whose cells are out of contract waits on nothing, so
+-- it stands for nothing.
 local function sweepPending()
     local info = houseCall("GetReplicateItemInfo")
     local timeLeftAt = houseCall("GetReplicateItemTimeLeft")
@@ -943,9 +978,8 @@ local function sweepPending()
         local entry = list[i]
         local itemID = entry.itemID
         if not (itemID and waiting[itemID]) then
-            if not retryEntry(entry, info, timeLeftAt) and itemID then
-                waiting[itemID] = true
-            end
+            local left, loading = retryEntry(entry, info, timeLeftAt)
+            if not left and loading and itemID then waiting[itemID] = true end
         end
         if not entry.done then remaining[#remaining + 1] = entry end
     end
@@ -1258,6 +1292,37 @@ local function wireEvents()
     end
 end
 
+-- The post-hook on ReplicateItems: a request this lane did not send is another addon's.
+-- One sent inside the spent window is ignored by the server, so only one past it is
+-- noted, and the events are wired so its answer is heard.
+local function noteForeignRequest()
+    if sendingOwn or not replicateLaneSupported() or allowanceWait() then return end
+    foreignAskedAt = BBB:ServerNow()
+    wireEvents()
+end
+
+-- The park's re-read of the gate: once it no longer reads shut, the parked request takes
+-- the ready edge's own path (OnReplicateThrottleReady), a closed house included. One
+-- timer at a time, GATE_RECHECK_MAX a visit.
+local function armGateRecheck()
+    if not visit or visit.gateRecheckArmed then return end
+    if (visit.gateRechecks or 0) >= GATE_RECHECK_MAX then return end
+    local forGeneration = visit.generation
+    visit.gateRecheckArmed = true
+    local armed = BBB.ClientAfter and BBB.ClientAfter(GATE_RECHECK_SECONDS, function()
+        if not visit or visit.generation ~= forGeneration then return end
+        visit.gateRecheckArmed = false
+        if not visit.waitingForThrottle or visit.requested or visit.read then return end
+        visit.gateRechecks = (visit.gateRechecks or 0) + 1
+        if throttleReady() == false then
+            armGateRecheck()
+            return
+        end
+        pcall(BBB.OnReplicateThrottleReady, BBB)
+    end)
+    if not armed then visit.gateRecheckArmed = false end
+end
+
 -- Put the visit's one whole-market request on the wire, or park on the throttle. Answers
 -- whether anything is now in flight. `announce` is a player waiting on this call; the
 -- automatic path never passes it.
@@ -1282,8 +1347,10 @@ local function requestMarket(announce)
     -- Before the park as well: the throttle's reopening is heard on the same frame.
     wireEvents()
     if throttleReady() == false then
-        -- The server is busy: park on AUCTION_HOUSE_THROTTLED_SYSTEM_READY, no polling.
+        -- The server is busy: park on AUCTION_HOUSE_THROTTLED_SYSTEM_READY, with the
+        -- bounded re-read of the gate for an edge that never comes (armGateRecheck).
         visit.waitingForThrottle = true
+        armGateRecheck()
         -- Armed at the first park only, or a chatty client could extend the bound one
         -- edge at a time.
         if visit.answerArm == nil then armAnswerDeadline() end
@@ -1295,7 +1362,9 @@ local function requestMarket(announce)
     end
     visit.waitingForThrottle = false
     visit.requested = true
+    sendingOwn = true
     local ok = pcall(replicate)
+    sendingOwn = false
     if not ok then
         settle("replicate-refused", false)
         return false
@@ -1529,8 +1598,9 @@ local function houseSeenClosed()
     return ok and open == false
 end
 
--- The throttled message window reopened: the parked request goes out; a second ready
--- edge asks for nothing (`requested` is set).
+-- The throttled message window reopened (the edge, or the park's re-read finding it
+-- open): the parked request goes out; a second ready edge asks for nothing (`requested`
+-- is set).
 function BBB:OnReplicateThrottleReady()
     if not visit or not visit.waitingForThrottle or visit.read then return end
     -- A player who asked hears the start; a still-shut gate parks again silently.
@@ -1611,9 +1681,22 @@ end
 
 -- The market arrived. Read it once: the client may fire this again for the same result
 -- set. Only into a visit whose own request went out: a parked visit's tag names the house
--- it will ask, and a late answer is another house's listing.
+-- it will ask, and a late answer is another house's listing. Another addon's answer
+-- (noteForeignRequest) is never read, but spends the account's allowance all the same,
+-- so the window is stamped: only for an answer such a request preceded inside the answer
+-- bound, since the client may fire an old list again.
 function BBB:OnReplicateListUpdate()
-    if not visit or visit.read or not visit.requested then return end
+    if not visit or not visit.requested then
+        local age = foreignAskedAt and stampAge(foreignAskedAt, BBB:ServerNow())
+        foreignAskedAt = nil
+        if age and age <= ANSWER_DEADLINE_SECONDS then
+            stampAllowance(true)
+            notifyScanState()
+        end
+        return
+    end
+    if visit.read then return end
+    foreignAskedAt = nil
     visit.read = true
     local forGeneration = visit.generation
     -- Contained like a read turn: once `read` is set the answer deadline no longer
@@ -1672,6 +1755,20 @@ function BBB:InitReplicateScan()
         -- The logout half of completeReadNow; Scanner.lua forwards the close.
         self:AddEventListener("PLAYER_LOGOUT", "OnReplicatePlayerLogout")
     end
+    -- Another addon's whole-market request, heard through a post-hook on the client's own
+    -- member (noteForeignRequest).
+    local hook = rawget(_G, "hooksecurefunc")
+    if not replicateHooked and type(hook) == "function" and houseCall("ReplicateItems") then
+        replicateHooked = pcall(hook, rawget(_G, "C_AuctionHouse"), "ReplicateItems",
+            function() pcall(noteForeignRequest) end)
+    end
+    -- Called with no key when this session's exports are withdrawn: none is left for a
+    -- reload to write.
+    if type(self.RegisterExportStoredListener) == "function" then
+        self:RegisterExportStoredListener(function(key)
+            if key == nil then unsavedKeys = {} end
+        end)
+    end
 end
 
 -- Whether this client's scan lane is this one, for Scanner.lua's routing.
@@ -1700,11 +1797,27 @@ function BBB:ResetReplicateVisitRegion()
     if not agrees then visit.region = nil end
 end
 
+-- Whether this session stored a sweep of this lane's under the record key `key`, which
+-- only the next reload or logout writes out (unsavedKeys), for the dock's save sentence.
+function BBB:ReplicateSweepUnsaved(key)
+    return type(key) == "string" and unsavedKeys[key] == true
+end
+
 -- Seconds until the account's replicate allowance refills, or nil (allowanceWait), for
 -- Scanner.lua's OnAuctionHouseShow.
 function BBB:ReplicateThrottleWait()
     if not replicateLaneSupported() then return nil end
     return allowanceWait()
+end
+
+-- Whether the allowance window now open was spent by another addon's answer
+-- (stampAllowance's `foreign`), for the dock's verdict: the last visit on record is not
+-- that window's. A stamp that does not say is this lane's, the only kind an earlier build
+-- wrote.
+function BBB:ReplicateWindowForeign()
+    if not replicateLaneSupported() or not allowanceWait() then return false end
+    local scanner = scannerSection()
+    return scanner ~= nil and scanner.lastReplicateForeign == true
 end
 
 -- The visit in flight as a copy of its scalars, or nil.

@@ -2247,14 +2247,18 @@ local function refillQueue()
         local held = queueProvider.memo[index]
         if held == nil or held.stackSize ~= stackSize or held.numStacks ~= numStacks
             or held.have ~= have or held.hours ~= hours or held.source ~= source
-            or held.sub ~= sub then
+            or held.sub ~= sub or held.commodity ~= model.commodity then
             queueProvider.memo[index] = { stackSize = stackSize, numStacks = numStacks,
-                have = have, hours = hours, source = source, sub = sub }
+                have = have, hours = hours, source = source, sub = sub,
+                commodity = model.commodity }
             -- A row with no stack shape (a task the choke refused before it read one)
-            -- says the task's own count, or nothing rather than "0".
+            -- says the task's own count, or nothing rather than "0". A commodity is one
+            -- post of every unit, so it says that one count, never stacks.
             local asked = model.source == "plan" and tonumber(model.qty) or nil
             queueProvider.cache:Set(index, "qty",
-                (stackSize > 0 and quantityText(stackSize, numStacks))
+                (stackSize > 0 and (model.commodity == true
+                    and quantityText(stackSize * numStacks, 1)
+                    or quantityText(stackSize, numStacks)))
                 or (asked ~= nil and asked > 0 and tostring(math.floor(asked))) or "")
             -- What the row draws on from the bags: a bag row's free count, a plan
             -- row's own share of the item, so the two add up to what the bags hold. A
@@ -6152,16 +6156,21 @@ function surface.watchGate()
     end
 end
 
-function surface.gateWake()
-    if surface.gateWait ~= nil and visitOpen and ask("AHPostGateOpen") == false then
-        surface.watchGate()
-        return
-    end
+-- Ends the wait without a repaint, for a caller that repaints at once itself.
+function surface.gateRelease()
     surface.gateWait = nil
     if surface.gateHeard and listener ~= nil then
         pcall(listener.UnregisterEvent, listener, "AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
     end
     surface.gateHeard = nil
+end
+
+function surface.gateWake()
+    if surface.gateWait ~= nil and visitOpen and ask("AHPostGateOpen") == false then
+        surface.watchGate()
+        return
+    end
+    surface.gateRelease()
     scheduleRefresh()
 end
 
@@ -6207,7 +6216,7 @@ local function ensureListener()
             surface.lastPosted, surface.notPosted, surface.typedMoved = nil, nil, nil
             surface.handOn = nil
             surface.sweepWatch.shown = nil
-            surface.gateWake()
+            surface.gateRelease()
             -- The game's refusal of Post next was this visit's: the next one offers the
             -- try press again.
             if type(UI.ForgetMechanismRefusal) == "function" then

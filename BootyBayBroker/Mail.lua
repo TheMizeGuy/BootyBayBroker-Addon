@@ -301,6 +301,24 @@ local function attachmentRows(pass)
     return rows
 end
 
+-- Whether two item readings hold the same rows and flag, whatever their stamps.
+local function sameMailItems(previous, current)
+    if type(previous) ~= "table" or type(current) ~= "table" then return false end
+    if previous.truncated ~= current.truncated then return false end
+    local before, after = previous.items, current.items
+    if type(before) ~= "table" or type(after) ~= "table" or #before ~= #after then
+        return false
+    end
+    for index = 1, #after do
+        local was, now = before[index], after[index]
+        if type(was) ~= "table" or type(now) ~= "table"
+            or was[1] ~= now[1] or was[2] ~= now[2] then
+            return false
+        end
+    end
+    return true
+end
+
 -- Whether the FULL characters grant holds for this client's upload region, the predicate
 -- EnsureCharacterEntry decides `inventory` on; false for anything but a readable yes.
 local function fullCollection(self)
@@ -999,12 +1017,20 @@ local function sweepInbox(self, atClose)
         if self.RecordGoldSample then self:RecordGoldSample(entry.gold, entry.mailGoldAt, entry.mailGold, entry.mailGoldTruncated) end
     end
     if writeItems then
+        local previous = entry.mail
         -- REPLACED whole: a mail taken since the last sweep must not keep counting.
         entry.mail = {
             at = stamp,
             truncated = truncated or attachments.partial,
             items = attachmentRows(attachments),
         }
+        -- Under the characters grant the open Dashboard values this record and stands its
+        -- own mailbox reads down, so the store is what tells it; the same items stored
+        -- again tell it nothing, so an idle page never repaints on the clock.
+        if not sameMailItems(previous, entry.mail)
+            and type(self.NotifyDashboardItems) == "function" then
+            pcall(self.NotifyDashboardItems, self)
+        end
     end
 
     -- Locations.lua's `mail` block re-reads what was just written, so it is told after the
@@ -1222,6 +1248,10 @@ local function watchOpenAll()
             openAllRuns = openAllRuns + 1
             openAll = { id = openAllRuns, active = true, started = n or 0, taken = 0,
                 letters = letters }
+            -- Two walkers on one inbox would take the same letter: the lane's own run ends.
+            if type(BBB.MailCollectRunOpenAllBegan) == "function" then
+                pcall(BBB.MailCollectRunOpenAllBegan, BBB)
+            end
         end
         openAllRepaint()
     end)

@@ -15,13 +15,14 @@ BBB.GOLD_DEBOUNCE = BBB.GOLD_DEBOUNCE or 10 -- seconds
 -- the latest PLAYER_MONEY itself read it. A reader running as the world is left that
 -- cannot vouch for its own read takes the last vouched one, with that read's stamp.
 
--- Per character, claimed like the halves' own state: the last vouched reading, and
--- `zero` for the latest PLAYER_MONEY having read 0.
-local held = { owner = nil, copper = nil, at = nil, zero = false }
+-- Per character, claimed like the halves' own state: the last vouched reading, `zero`
+-- for the latest PLAYER_MONEY having read 0, and `leaving` from PLAYER_LEAVING_WORLD
+-- until the next PLAYER_ENTERING_WORLD.
+local held = { owner = nil, copper = nil, at = nil, zero = false, leaving = false }
 
 local function claimHeldFor(key)
     if not key or key == held.owner then return end
-    held = { owner = key, copper = nil, at = nil, zero = false }
+    held = { owner = key, copper = nil, at = nil, zero = false, leaving = false }
 end
 
 -- GetMoney in the wire's Copper shape, or nil. A failed read is NOT a zero balance, and
@@ -49,7 +50,8 @@ local function vouchedGold(teardown)
     return nil
 end
 
--- Every gold event either half hears.
+-- Every gold event either half hears. PLAYER_LEAVING_WORLD arrives on the local half's
+-- frame, which hears it whatever the player shares.
 local function noteGoldEvent(event)
     claimHeldFor(BBB:GetCharacterKey())
     if event == "PLAYER_MONEY" then
@@ -57,7 +59,10 @@ local function noteGoldEvent(event)
         held.zero = copper == 0
         if copper ~= nil then held.copper, held.at = copper, BBB:ServerNow() end
     elseif event == "PLAYER_ENTERING_WORLD" then
+        held.leaving = false
         vouchedGold(false)
+    elseif event == "PLAYER_LEAVING_WORLD" then
+        held.leaving = true
     end
 end
 
@@ -110,7 +115,9 @@ function BBB:OnGoldEvent(event)
     local delay = BBB.StoredBound(BBB.GOLD_DEBOUNCE, 10)
     local scheduled = BBB.ClientAfter(delay, function()
         armed.pending = false
-        self:CaptureGold()
+        -- Firing as the world is left, this capture is a teardown reader: the logout
+        -- flush no longer sees it pending, so it is the one that can file the balance.
+        self:CaptureGold(held.leaving)
     end)
     -- No timer: capture now, then unwind. A bare clear would lose the logout flush, which
     -- is gated on `pending`; what an unarmable client loses is only the collapsing.
@@ -120,7 +127,8 @@ function BBB:OnGoldEvent(event)
     end
 end
 
--- `teardown`: the logout flush, which files the balance read before the world was left.
+-- `teardown`: the logout flush, or a debounce firing as the world is left, which files the
+-- balance read before the world was left.
 function BBB:CaptureGold(teardown)
     -- Refused before the upsert, so an unreadable client does not re-date the record.
     local copper, at = vouchedGold(teardown)

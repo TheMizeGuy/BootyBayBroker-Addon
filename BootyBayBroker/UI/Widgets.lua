@@ -7695,6 +7695,8 @@ end
 --     surface that re-arms in its repaint.
 --   * `ownAges` (true): the surface moves its own ages, so an open-ended source, which
 --     has nothing else to retract, arms nothing here.
+--   * NO SOURCE OPEN AT ALL (the accessor's third return, false) arms no tick: there is
+--     no figure to retract, and the announcement of a source opening repaints the owner.
 -- Answers true when a repaint is scheduled (or already was).
 UI.RETRACTION_TICK_SECONDS = 30
 
@@ -7744,6 +7746,7 @@ function UI.StandDownPriceRetraction(owner)
     if state then
         standDownRetraction(state)
         state.owed = nil
+        state.awaitingSource = nil
     end
 end
 
@@ -7756,10 +7759,12 @@ local function retractionNow()
 end
 
 -- What the hide leaves owed: the pending callback's deadline, or `false` for a tick
--- (whose deadline is unknown, or measured on every tick). nil when nothing was armed.
+-- (whose deadline is unknown, or measured on every tick) and for an owner waiting on a
+-- source to open, whose show repaints as a tick would. nil when nothing was armed.
 local function owedAtHide(state)
     if state.pending and state.pending.live then return state.pending.deadline end
     if state.ticking then return state.ticking.deadline or false end
+    if state.awaitingSource then return false end
     return nil
 end
 
@@ -7790,6 +7795,46 @@ local function retractionState(owner)
         end)
     end
     return state
+end
+
+-- A price source opened or moved: every owner the retraction stood down with no source
+-- open repaints (its repaint arms whatever the new source needs), or owes that repaint to
+-- its next show. Gathered first, since a repaint can stand an owner down again.
+local function wakeAwaitingSource()
+    local waiting = {}
+    for owner, state in pairs(retractions) do
+        if state.awaitingSource then waiting[#waiting + 1] = owner end
+    end
+    for _, owner in ipairs(waiting) do
+        local state = retractions[owner]
+        if state and state.awaitingSource then
+            state.awaitingSource = nil
+            if not ownerShown(owner) then
+                state.owed = { deadline = false }
+            elseif type(state.repaint) == "function" then
+                pcall(state.repaint)
+            end
+        end
+    end
+end
+
+-- Whether a source opening will wake a stood-down owner, registered once: a delivery,
+-- a paste or a peer snapshot announce themselves through NotifyPriceSourcesChanged, the
+-- player's own sweep through the scan snapshot's listeners. Wherever no announcement
+-- can reach it, the retraction keeps its poll.
+local sourceWake = { wired = false }
+
+local function wireSourceWake()
+    if sourceWake.wired then return true end
+    if type(BBB.RegisterPriceSourcesListener) ~= "function" then return false end
+    local ok, registered = pcall(BBB.RegisterPriceSourcesListener, BBB, wakeAwaitingSource)
+    if not ok or registered ~= true then return false end
+    if type(BBB.RegisterScanSnapshotListener) == "function" then
+        ok, registered = pcall(BBB.RegisterScanSnapshotListener, BBB, wakeAwaitingSource)
+        if not ok or registered ~= true then return false end
+    end
+    sourceWake.wired = true
+    return true
 end
 
 -- The coarse tick. `deadline` is the window's end where one is known, nil where the
@@ -7868,12 +7913,21 @@ function UI.ArmPriceRetraction(owner, repaint, ownAges)
     state.repaint = repaint
     -- A fresh arm supersedes whatever an earlier hide left owed.
     state.owed = nil
-    local deadline, openEnded
+    state.awaitingSource = nil
+    local deadline, openEnded, anyOpen
     if type(BBB.PriceSurfaceExpiresAt) == "function" then
-        local ok, d, o = pcall(BBB.PriceSurfaceExpiresAt, BBB)
-        if ok then deadline, openEnded = d, o end
+        local ok, d, o, a = pcall(BBB.PriceSurfaceExpiresAt, BBB)
+        if ok then deadline, openEnded, anyOpen = d, o, a end
     end
     local now = retractionNow()
+    if deadline == nil and not openEnded and anyOpen == false and wireSourceWake() then
+        -- No source open, so no figure to retract and nothing to poll for: the source
+        -- that opens next wakes the owner. A deadline callback already due is kept.
+        standDownPending(state, now)
+        standDownTick(state)
+        state.awaitingSource = true
+        return state.pending ~= nil
+    end
     if openEnded then
         -- No deadline, but an age that keeps counting: the tick repaints it, unless the
         -- surface's own age tick already does.

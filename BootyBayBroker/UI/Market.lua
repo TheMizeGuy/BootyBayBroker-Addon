@@ -1065,6 +1065,7 @@ function M.release()
         local p = mounts[k]
         p.view, p.viewN, p.viewHigh, p.viewGen = {}, 0, 0, -1
         p.unread, p.unreadN, p.unreadAt, p.preN, p.readDone = {}, 0, 1, 0, 0
+        p.recheck, p.recheckN, p.recheckAt = {}, 0, 1
         M.noteReading(p)
     end
     M.notify("released")
@@ -1840,10 +1841,12 @@ end
 -- id, then the player's filters (the quality and the level range inline, M.admit where a
 -- filter reads a tooltip fact or the expansion). A row with no name yet matches no text. A
 -- row whose fact is not read yet is left out and, while it can still be read, kept in
--- `p.unread` in the view's own order, which the reader walks from the top. The walk reads
--- the set's dense columns and calls nothing per row but that predicate.
+-- `p.unread` in the view's own order, which the reader walks from the top; a row decided
+-- by an answer an event made stale keeps that answer and is kept in `p.recheck`, read
+-- again after them. The walk reads the set's dense columns and calls nothing per row but
+-- that predicate.
 function M.rebuildView(p)
-    if R.resetOwed then R.applyReset() end
+    if R.moved > 0 then R.markStale() end
     local view, n = p.view, 0
     local set = M.live
     local previous = p.orderField
@@ -1851,7 +1854,7 @@ function M.rebuildView(p)
     local text, exact = p.text, p.exact
     local linkId, chip, node, fOn = p.linkId, p.chipListed, p.node, p.fOn
     local searchOnly = text ~= "" and not (linkId or chip or node or fOn)
-    local pre, un = 0, 0
+    local pre, un, rn = 0, 0, 0
     if M.state == "open" and set.n > 0 and not p.detached then
         local perm, cut = M.permFor(p, previous)
         local ids, dense, byId = set.ids, set.folded, M.folded
@@ -1879,6 +1882,7 @@ function M.rebuildView(p)
             p.accept = accept
             local pf, unread, admit, facts, metas, failed = p.f, p.unread, M.admit, M.facts,
                 M.meta, W.failed
+            local stale, recheck, cleared = R.stale, p.recheck, R.cleared
             local current = (fOn and pf.expansion) and M.expansionNow() or nil
             local fast, levels, lo, hi, qPass = p.fFast, p.fLevels, p.fLo, p.fHi, p.qPass
             local unreadLevel = LEVEL_UNREAD * 1048576
@@ -1948,6 +1952,12 @@ function M.rebuildView(p)
                                 end
                             else
                                 verdict = admit(pf, metas[id], facts[id], current)
+                                local mark = stale[id]
+                                if mark ~= nil and verdict ~= 2 and admit(pf, metas[id],
+                                    cleared(facts[id], mark), current) == 2 then
+                                    rn = rn + 1
+                                    recheck[rn] = i
+                                end
                             end
                             if verdict ~= 1 then
                                 kept = false
@@ -1967,10 +1977,12 @@ function M.rebuildView(p)
         end
     end
     for k = n + 1, p.viewHigh do view[k] = nil end
-    local unread = p.unread
+    local unread, recheck = p.unread, p.recheck
     for k = un + 1, p.unreadN do unread[k] = nil end
+    for k = rn + 1, p.recheckN do recheck[k] = nil end
     p.viewN, p.viewHigh, p.viewGen = n, n, M.gen
     p.unreadN, p.unreadAt, p.readDone = un, 1, 0
+    p.recheckN, p.recheckAt = rn, 1
     p.preN = fOn and pre or n
     p.builtText = (text ~= "" and not linkId) and text or ""
     p.builtExact, p.builtF = exact, p.fGen
@@ -1983,7 +1995,7 @@ function M.rebuildView(p)
         W.resetBulk()
         if W.hasWork() then M.arm() end
     end
-    if un > 0 and M.visible(p.list) then M.arm() end
+    if (un > 0 or rn > 0) and M.visible(p.list) then M.arm() end
     M.noteReading(p)
 end
 
@@ -2609,6 +2621,7 @@ function M.attach(list, columns, opts)
         fOn = false, fGen = 0, builtF = 0, fIds = {},
         fFast = true, fLevels = false, fLo = 0, fHi = 0, qPass = {},
         unread = {}, unreadN = 0, unreadAt = 1, preN = 0, readDone = 0,
+        recheck = {}, recheckN = 0, recheckAt = 1,
         reading = reading, readingShown = false,
         defaultSort = { key = "auctions", dir = "desc" },
         hoverHeadKeys = { item = true },
@@ -3292,15 +3305,20 @@ end
 -- order from the top: at most MARKET_TOOLTIP_READS_PER_TURN tooltips and
 -- MARKET_ITEM_READS_PER_TURN records a turn, inside the turn's clock. Only a named item
 -- is read, its data cached so its tooltip is whole; one read for nothing is read once
--- more, then given up for the session (MARKET_TOOLTIP_TRIES). The events that can move a
--- tooltip fact send it back to unknown before the next mask, and the views reading it
--- are redone at the follow-up.
+-- more, then given up for the session (MARKET_TOOLTIP_TRIES). An event that can move a
+-- tooltip fact marks it stale on every item holding an answer for it: the mask keeps that
+-- answer while the reader reads the item again, and a view is redone only where a read
+-- changed one.
 
 R.frame, R.listening = false, false
 R.recordsWanted, R.tipsWanted = false, false
 -- A follow-up owed at once: the reader finished its rows, or an event moved a fact.
 R.followNow = false
-R.resetOwed, R.resetUsable, R.resetUncollected, R.resetUpgrade = false, false, false, false
+-- The facts the events moved since the last walk marked them, and per item the facts
+-- moved since it was last read, as bits: 1 usable, 2 uncollected, 4 the upgrade.
+R.moved, R.stale = 0, {}
+-- What a re-read must answer, reused (R.wants).
+R.want = {}
 R.tries = {}
 -- The equipped item level per equipment slot (0 empty, false unreadable), read again
 -- after the equipment moved.
@@ -3370,18 +3388,20 @@ function R.listen(on)
     R.listening = on
 end
 
--- An event that can move a fact: the fact goes back to unknown before the next mask, and
--- each mount whose filters read it is redone at the follow-up.
+-- An event that can move a fact: the fact is marked stale before the next mask, and each
+-- mount whose filters read it is redone at the follow-up, which queues its rows to be
+-- read again.
 R.onEvent = function(_, event)
     local moves = R.MOVES[event]
     if moves == nil then return end
     if moves == 4 then
-        R.equipRead, R.resetUpgrade = false, true
+        R.equipRead = false
+        R.moved = R.union(R.moved, 4)
     else
-        if moves ~= 2 then R.resetUsable = true end
-        if moves ~= 1 then R.resetUncollected = true end
+        -- The upgrade is measured from usable, so it moves with it.
+        if moves ~= 2 then R.moved = R.union(R.moved, 5) end
+        if moves ~= 1 then R.moved = R.union(R.moved, 2) end
     end
-    R.resetOwed = true
     local any = false
     local mounts = M.mounts
     for k = 1, #mounts do
@@ -3399,29 +3419,75 @@ R.onEvent = function(_, event)
     end
 end
 
--- The moved facts back to unknown in one walk, before any mask reads them.
-function R.applyReset()
-    local usable, uncollected = R.resetUsable, R.resetUncollected
-    local upgrade = R.resetUpgrade or usable
-    R.resetOwed, R.resetUsable, R.resetUncollected, R.resetUpgrade = false, false, false, false
-    local facts = M.facts
-    for id, f in pairs(facts) do
-        local low = f % 64
-        local keep = low
-        if usable then keep = keep - (floor(low / 16) % 4) * 16 end
-        if uncollected then keep = keep - (floor(low / 4) % 4) * 4 end
-        if upgrade then keep = keep - low % 4 end
-        if keep ~= low then facts[id] = f - low + keep end
+function R.has(bits, one)
+    return floor(bits / one) % 2 == 1
+end
+
+function R.union(a, b)
+    if R.has(b, 1) and not R.has(a, 1) then a = a + 1 end
+    if R.has(b, 2) and not R.has(a, 2) then a = a + 2 end
+    if R.has(b, 4) and not R.has(a, 4) then a = a + 4 end
+    return a
+end
+
+-- The moved facts marked stale in one walk, before any mask reads them, on every item
+-- holding an answer for one: the answer stands until the item is read again.
+function R.markStale()
+    local moved, stale = R.moved, R.stale
+    R.moved = 0
+    local usable, uncollected, upgrade = R.has(moved, 1), R.has(moved, 2), R.has(moved, 4)
+    for id, packed in pairs(M.facts) do
+        local low, bits = packed % 64, 0
+        if usable and floor(low / 16) ~= UNKNOWN then bits = bits + 1 end
+        if uncollected and floor(low / 4) % 4 ~= UNKNOWN then bits = bits + 2 end
+        if upgrade and low % 4 ~= UNKNOWN then bits = bits + 4 end
+        if bits > 0 then stale[id] = R.union(stale[id] or 0, bits) end
     end
 end
 
--- The first mount on screen whose filters still wait on rows, in the mounts' order.
+-- `known` with the facts `bits` names unknown; usable takes the upgrade measured from it.
+function R.cleared(known, bits)
+    local low = known % 64
+    local usable, uncollected, upgrade = floor(low / 16), floor(low / 4) % 4, low % 4
+    if R.has(bits, 1) then usable, upgrade = UNKNOWN, UNKNOWN end
+    if R.has(bits, 2) then uncollected = UNKNOWN end
+    if R.has(bits, 4) then upgrade = UNKNOWN end
+    return known - low + usable * 16 + uncollected * 4 + upgrade
+end
+
+-- What a re-read answers: the filters' facts and every fact the mark names.
+function R.wants(f, bits)
+    local want = R.want
+    want.usable = f.usable or R.has(bits, 1)
+    want.uncollected = f.uncollected or R.has(bits, 2)
+    want.upgrades = f.upgrades or R.has(bits, 4)
+    return want
+end
+
+-- A stale item read again from `probe` (its facts with the moved ones unknown) for what
+-- `want` names. Where the client cannot answer yet the last answers stand and the mark
+-- stays, so the item's next re-mask queues it again.
+function R.reread(id, known, probe, want)
+    local packed = R.readTip(id, probe, want)
+    if R.tipOwed(want, packed) then
+        M.facts[id] = known
+        return known
+    end
+    R.stale[id] = nil
+    return packed
+end
+
+-- The first mount on screen whose filters still wait on rows or have rows to read again,
+-- in the mounts' order.
 function R.next()
     if M.state ~= "open" or not R.recordsWanted then return nil end
     local mounts = M.mounts
     for k = 1, #mounts do
         local p = mounts[k]
-        if p.fOn and p.unreadAt <= p.unreadN and M.visible(p.list) then return p end
+        if p.fOn and (p.unreadAt <= p.unreadN or p.recheckAt <= p.recheckN)
+            and M.visible(p.list) then
+            return p
+        end
     end
     return nil
 end
@@ -3441,14 +3507,15 @@ end
 -- records first, then a tooltip where its filters need one, under the turn's budgets and
 -- clock, which is read before the first row (the warmer or a rebuild may have spent it).
 -- Only a tooltip scan spends the tooltip budget. A fact read for one mount settles the
--- same item in every other, so each mount still waiting is redone at the follow-up.
+-- same item in every other, so each mount still waiting is redone at the follow-up. Then
+-- the rows standing on a stale answer are read again under the same budgets.
 function R.pass()
     if not R.hasWork() then return end
-    if R.resetOwed then R.applyReset() end
+    if R.moved > 0 then R.markStale() end
     local tips = bound(BBB.MARKET_TOOLTIP_READS_PER_TURN, 40)
     local records = bound(BBB.MARKET_ITEM_READS_PER_TURN, 400)
-    local ids, names, facts, metas = M.live.ids, M.names, M.facts, M.meta
-    local any, steps, stop = false, 0, false
+    local ids, names, facts, metas, stale = M.live.ids, M.names, M.facts, M.meta, R.stale
+    local any, changed, steps, stop = false, false, 0, false
     local p = R.next()
     while p ~= nil and not stop do
         local f, unread = p.f, p.unread
@@ -3472,7 +3539,21 @@ function R.pass()
                     read = true
                     known = R.readRecord(id)
                 end
-                if known ~= nil and wantTip and R.tipOwed(f, known) then
+                local mark = nil
+                if known ~= nil and wantTip then mark = stale[id] end
+                if mark ~= nil then
+                    -- Its moved facts are read again with the rest, in the same scan.
+                    local probe, want = R.cleared(known, mark), R.wants(f, mark)
+                    if R.scanOwed(want, probe) then
+                        if tips <= 0 then
+                            stop = true
+                            break
+                        end
+                        tips = tips - 1
+                    end
+                    read = true
+                    known = R.reread(id, known, probe, want)
+                elseif known ~= nil and wantTip and R.tipOwed(f, known) then
                     if R.scanOwed(f, known) then
                         if tips <= 0 then
                             stop = true
@@ -3499,12 +3580,46 @@ function R.pass()
             if p.unreadAt > p.unreadN then R.followNow = true end
             M.noteReading(p)
         end
+        local recheck, again = p.recheck, false
+        while not stop and p.recheckAt <= p.recheckN do
+            if M.t0 and steps % 8 == 0 and M.over() then
+                stop = true
+                break
+            end
+            local id = ids[recheck[p.recheckAt]]
+            local known, mark = facts[id], stale[id]
+            if id ~= nil and known ~= nil and mark ~= nil then
+                local probe, want = R.cleared(known, mark), R.wants(f, mark)
+                if R.scanOwed(want, probe) then
+                    if tips <= 0 then
+                        stop = true
+                        break
+                    end
+                    tips = tips - 1
+                end
+                -- A read that changed an answer, or still owes one, re-masks the view.
+                local answer = R.reread(id, known, probe, want)
+                if answer ~= known or stale[id] ~= nil then again = true end
+            end
+            p.recheckAt = p.recheckAt + 1
+            steps = steps + 1
+        end
+        if again then
+            any, changed = true, true
+            p.namesStale = true
+            W.followOwed = true
+        end
+        -- The last row read again: a view a read changed in this walk is redone now.
+        if p.namesStale and p.recheckN > 0 and p.recheckAt > p.recheckN then
+            R.followNow = true
+        end
         if not stop then p = R.next() end
     end
     if not any then return end
     local mounts = M.mounts
     for k = 1, #mounts do
-        if mounts[k].unreadN > 0 then mounts[k].namesStale = true end
+        local q = mounts[k]
+        if q.unreadN > 0 or (changed and q.recheckN > 0) then q.namesStale = true end
     end
     M.notify("progress")
 end
@@ -3797,7 +3912,7 @@ end
 -- Every fact goes with the model's names; the events stay heard for the filters still set.
 function R.release()
     R.tries = {}
-    R.resetOwed, R.resetUsable, R.resetUncollected, R.resetUpgrade = false, false, false, false
+    R.moved, R.stale = 0, {}
     R.equipRead = false
 end
 

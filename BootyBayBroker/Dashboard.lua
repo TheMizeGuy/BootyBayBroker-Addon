@@ -2459,7 +2459,7 @@ end
 local EVENTS = {
     "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD",
     "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED",
-    "OWNED_AUCTIONS_UPDATED", "AUCTION_OWNED_LIST_UPDATE",
+    "AUCTION_HOUSE_SHOW", "OWNED_AUCTIONS_UPDATED", "AUCTION_OWNED_LIST_UPDATE",
     "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_SUCCESS", "CLOSE_INBOX_ITEM", "MAIL_CLOSED",
 }
 
@@ -2559,9 +2559,15 @@ end
 
 handlers.BANKFRAME_CLOSED = function() bankOpen = false end
 
+-- Partial readings refused over a held one since the house opened or a whole reading
+-- landed.
+local ownedRefusals = 0
+
 -- A listings reading is kept only when it can be the player's list: an empty one with
--- the frame shut is a dropped list (`StoreOwnedAuctions` refuses the same), and a partial
--- one never replaces a held reading (the client re-fires as it finishes).
+-- the frame shut is a dropped list (`StoreOwnedAuctions` refuses the same), an empty
+-- partial one is never kept, and a partial one replaces a held reading only past the
+-- collector's own refusal budget (OWNED_AUCTIONS_PENDING_SKIP_MAX): the client re-fires
+-- as it finishes, but a list that never finishes would keep the first reading all session.
 local function ownedChanged()
     if not ownReadsNeeded() then return end
     local s = claimSession()
@@ -2569,13 +2575,21 @@ local function ownedChanged()
     local reading = readOwned()
     if reading == nil then return end
     if #reading.rows == 0 and auctionHouseVisible() == false then return end
-    if reading.partial and (#reading.rows == 0 or s.auctions ~= nil) then return end
+    if not reading.partial then
+        ownedRefusals = 0
+    elseif #reading.rows == 0 then
+        return
+    elseif s.auctions ~= nil then
+        ownedRefusals = ownedRefusals + 1
+        if ownedRefusals <= BBB.StoredBudget(BBB.OWNED_AUCTIONS_PENDING_SKIP_MAX) then return end
+    end
     s.auctions = reading
     notifyItems()
 end
 
 handlers.OWNED_AUCTIONS_UPDATED = ownedChanged
 handlers.AUCTION_OWNED_LIST_UPDATE = ownedChanged
+handlers.AUCTION_HOUSE_SHOW = function() ownedRefusals = 0 end
 
 -- The throttle's clock, in seconds: the client's frame clock where it has one.
 local function clockSeconds()
@@ -2678,12 +2692,14 @@ BBB._seams.DashboardSessionState = function()
     return out
 end
 
--- Codecs published for the suites' round-trip cases only.
-BBB._dashboardCodec = {
-    enc = enc, dec = dec, parseRollup = parseRollup, parseItems = parseItems,
-    packRollup = packRollupFields, packItems = packItems,
-    hours = ROLLUP_HOURS, days = ROLLUP_DAYS,
-}
+-- The pure codecs, for the suites' round-trip cases and their store planters.
+BBB._seams.DashboardCodec = function()
+    return {
+        enc = enc, dec = dec, parseRollup = parseRollup, parseItems = parseItems,
+        packRollup = packRollupFields, packItems = packItems,
+        hours = ROLLUP_HOURS, days = ROLLUP_DAYS,
+    }
+end
 
 do
     -- The event entry point; the frame below is its only caller. Scoped to this block,

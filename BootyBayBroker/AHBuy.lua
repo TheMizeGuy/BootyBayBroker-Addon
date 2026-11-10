@@ -796,12 +796,17 @@ function BBB:AHBuyRefusalText(reason, detail)
         end
         -- A task for another character names whose it is, as the task's own row does:
         -- check 3b's assigned name, or the name in check 3's `<REGION>:<Name>-<Realm>-
-        -- <Faction>` key (a character name carries no hyphen).
+        -- <Faction>` key (a character name carries no hyphen). A key no name can be
+        -- taken from, or the player's own name (read unanswered when the check ran),
+        -- names nobody.
         -- Plan text off disk, so its `|` escapes are stripped before it renders.
         if type(detail) == "table" and detail.field == "character"
             and type(detail.was) == "string" and detail.was ~= "" then
-            local name = BBB.SafeEcho(detail.was:match("^%a+:([^%-]+)%-") or detail.was,
-                UNCONFIRMED_ELSEWHERE_NAME_MAX)
+            local raw = detail.was:match("^%a+:([^%-]+)%-")
+            if raw == nil and not detail.was:find("^%a+:") then raw = detail.was end
+            local okName, player = guarded(self.GetPlayerName, self)
+            if raw ~= nil and okName and raw == player then raw = nil end
+            local name = raw and BBB.SafeEcho(raw, UNCONFIRMED_ELSEWHERE_NAME_MAX) or ""
             if name ~= "" then
                 return BBB.FormatLabel("AH_BUY_NOT_AVAILABLE_CHARACTER_NAMED",
                     "this task belongs to %s", name)

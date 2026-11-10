@@ -1351,6 +1351,9 @@ L["CMD_CHAR_LISTINGS_OF"] = "%d of %d listings"
 L["CMD_CHAR_LISTINGS_AT_LEAST"] = "%d+ listings"
 L["CMD_CHAR_LISTINGS_ONE"] = "%d listing"
 L["CMD_CHAR_LISTINGS_MANY"] = "%d listings"
+-- After the auctions cell on /bbb characters and its roster: when the listings were read
+-- (%s is the shared age ladder, "2h ago"), which the line's "updated" does not date.
+L["CMD_CHAR_AUCTIONS_SEEN"] = ", seen at the auction house %s"
 L["CMD_CHAR_ITEMS_ONE"] = "%d item"
 L["CMD_CHAR_ITEMS_MANY"] = "%d items"
 -- Appended when the capture covered the bank as well as the bags.
@@ -3022,6 +3025,9 @@ L["MAIL_COLLECT_RUN_PLAYER_STOPPED"] = "you stopped it; press again to go on."
 -- NO_ANSWER: the client reported nothing about the take within the lane's window.
 L["MAIL_COLLECT_RUN_NO_ANSWER"] =
     "the mailbox never said what became of that mail; look at it, then press again."
+-- OPEN_ALL: the game's own Open All began during the run, which ended so the two never
+-- take the same mail. Opens on that button's name.
+L["MAIL_COLLECT_RUN_OPEN_ALL"] = "Open All, the game's own button, took over; it collects the rest."
 -- ── The vendor family's two arms (VendorAdapter.lua) ────────────────────────
 --
 -- One sentence per refusal either arm can answer, plus the two guided-manual
@@ -3235,11 +3241,11 @@ L["CRAFT_BLOCKED_CAST_FAILED"] =
 L["CRAFT_BLOCKED_LATCHED"] = "the game refused a craft call this session; press Enable on the"
     .. " bar to try once more, or type /bbb craft reset."
 -- CRAFT_BLOCKED_LATCHED where no Enable press is offered: after the game's refusal it stays
--- hidden for the rest of the session, and /bbb craft prints this with no bar at all. The
--- recipe can still be crafted by hand in the game's profession window; a reload (/reload)
--- starts a session in which the addon may try its craft call again.
+-- hidden until a reset, and /bbb craft prints this with no bar at all. The recipe can still
+-- be crafted by hand in the game's profession window; /bbb craft reset (a command, never
+-- translated) lets the addon try its craft call again without a reload.
 L["CRAFT_BLOCKED_LATCHED_RELOAD"] = "the game refused a craft call this session; craft it in the"
-    .. " profession window, or reload to let the addon try again."
+    .. " profession window, or type /bbb craft reset to let the addon try again."
 -- The `/bbb craft` ladder and its one action, `/bbb craft reset`. The latch is
 -- session state a player clears deliberately, so both halves of clearing it are
 -- said: what set it (the game refusing a craft call, never the refusal's token), and
@@ -3362,7 +3368,15 @@ L["CMD_DASHBOARD_GOLD_ONE"] = "gold: %s for %d character on this game version"
 -- only the characters whose balance was read, of how many there are.
 L["CMD_DASHBOARD_GOLD_OF"] = "gold: %s across %d of %d characters on this game version"
 L["CMD_DASHBOARD_GOLD_NONE"] = "Gold: no character has been recorded on this computer yet."
+-- Characters are listed and none has a balance read yet (%d is how many are listed).
+L["CMD_DASHBOARD_GOLD_UNREAD_ONE"] = "Gold: no balance read yet for the %d character listed."
+L["CMD_DASHBOARD_GOLD_UNREAD"] = "Gold: no balance read yet for the %d characters listed."
 L["CMD_DASHBOARD_AUCTIONS"] = "your auctions: %d listed, %s asked in total"
+-- Appended to it, in this order, as the mailbox cell's are: the clause for a reading that
+-- may be short of the whole list (UI_DASH_AUC_PARTIAL), then the oldest reading's age
+-- (%s, the shared age ladder, "2h ago").
+L["CMD_DASHBOARD_AUCTIONS_PARTIAL"] = " (at least: the list may be longer)"
+L["CMD_DASHBOARD_AUCTIONS_READ"] = ", read %s"
 L["CMD_DASHBOARD_AUCTIONS_CLIENT"] = "Your auctions: not tracked here."
 L["CMD_DASHBOARD_AUCTIONS_PENDING"] = "Your auctions: nothing has been read from your auction house yet. Open it once."
 L["CMD_DASHBOARD_UNBUILT"] = "The dashboard could not be built here, so there is nothing to read."
@@ -4118,6 +4132,10 @@ L["SHOP_BOUGHT_CHARGED"] = "bought %d %s for %s; the auction house quoted %s"
 -- with the figure. _SAMPLE: only the listings read so far were checked.
 L["SHOP_BUY_OVER_CEILING"] = "No listing fits your max total for the whole purchase."
 L["SHOP_BUY_OVER_CEILING_SAMPLE"] = "No listing checked so far fits your max total for the whole purchase."
+-- Why Buy next is greyed when the cheapest price of a stackable item also holds units of
+-- another of the player's characters (the game does not say how many), on the press's
+-- hover: Buy next never buys there, nor at any price above it.
+L["SHOP_BUY_HELD_TIER"] = "The cheapest price holds another of your characters' units; buy in the auction house's own window or cancel that listing."
 -- The Shopping bar's title over a task this auction house refuses outright (a neutral
 -- goblin house: the task is for the faction's house). A title, not a failure ("Not done"
 -- read as an attempt that went wrong).
@@ -5177,14 +5195,15 @@ L["UI_DASH_GOLD_RULES"] = "A vertical line marks where a character joins or leav
 -- arrive only through the app), or no scan lane at all. "Uploaded" is what the desktop
 -- app does with scans; scans shared with the guild travel in game and are not uploads.
 -- CMD_CHAR_STANDALONE_GOLD and CMD_BMAH_STANDALONE replace the unwritten-settings wait on
--- /bbb characters and /bbb bmah. Gold is recorded on this computer (each character's own
--- history); the rest is RECORDED only when the app is in use, never "shared with" the
--- app: a standalone install captures none of it.
+-- /bbb characters and /bbb bmah. The first scopes the /bbb characters list: gold for each
+-- character, and bags and auctions only while the app is in use (the Dashboard keeps
+-- them on this computer either way). Black Market data is RECORDED only when the app is
+-- in use, never "shared with" the app: a standalone install captures none of it.
 L["STATUS_STANDALONE"] = "Running without the desktop app: prices come from your scans and your guild's, and nothing is uploaded"
 L["STATUS_STANDALONE_RETAIL"] = "Running without the desktop app: nothing is shared, and Retail prices arrive only through the desktop app"
 L["STATUS_STANDALONE_NO_SCAN"] = "Running without the desktop app: nothing is shared"
-L["CMD_CHAR_STANDALONE_GOLD"] = "Gold is recorded on this computer for each character;"
-    .. " inventory and auctions only with the desktop app."
+L["CMD_CHAR_STANDALONE_GOLD"] = "This list keeps each character's gold on this computer;"
+    .. " bags and auctions join it only while the desktop app is in use."
 L["CMD_BMAH_STANDALONE"] = "Black Market data is recorded only when the desktop app is in use, and this install runs without it."
 -- For an install with no app to wait on. CMD_TASKS_NONE_STANDALONE_HERE replaces
 -- CMD_TASKS_NONE_HERE on /bbb tasks, /bbb tasks ack and the Tasks section (lowercase, no

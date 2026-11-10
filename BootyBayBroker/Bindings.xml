@@ -14,13 +14,15 @@
   loads this file even when the addon's Lua never published the globals they call
   (BBB_ToggleWindow in UI/Window.lua, BBB_PressAuctionBar in UI/Confirm.lua). The second
   presses the auction bar's plain Buy next, Post next or Cancel next through that
-  press's own click path, and does nothing over any other state of the bar.
+  press's own click path, and does nothing over any other state of the bar. It hands
+  on the key's state, which only a binding's body is given, so the same global called
+  without it from a macro or another addon presses nothing.
 -->
 <Bindings>
   <Binding name="BBB_TOGGLE_WINDOW" header="BOOTYBAYBROKER" category="BINDING_CATEGORY_ADDONS">
     if BBB_ToggleWindow then BBB_ToggleWindow() end
   </Binding>
   <Binding name="BBB_PRESS_AUCTION_BAR" category="BINDING_CATEGORY_ADDONS">
-    if BBB_PressAuctionBar then BBB_PressAuctionBar() end
+    if BBB_PressAuctionBar then BBB_PressAuctionBar(keystate) end
   </Binding>
 </Bindings>
