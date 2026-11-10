@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.54.0"
+BBB.PACKAGE_VERSION = "0.55.0"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -489,7 +489,8 @@ end
 -- ignores it. The desktop reads tuples with an exact-length parser and skips an
 -- envelope stamped above its MAX_SUPPORTED_SV_SCHEMA (savedvars.rs): bump only when an
 -- older desktop build cannot read the shape. 2 is the flat `auctionsFlat` scan row
--- container. `db.global.svSchema` (Core:StampSchema) is a DB-root stamp nothing reads.
+-- container. `db.global.svSchema` (Core:StampSchema) is a DB-root stamp; only the
+-- first-login note reads it, for whether it was there at load.
 -- SCAN_SV_SCHEMA_PACKED is the scan envelope's packed shape (`auctionsPacked`,
 -- Scanner.lua), written only when BBB:HelperMaxSvSchema() says the helper reads it;
 -- character and BMAH envelopes stay at SV_SCHEMA.

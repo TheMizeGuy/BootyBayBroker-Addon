@@ -97,7 +97,12 @@ local TEXT = {
     valueClosed = function()
         return label("UI_DASH_VALUE_CLOSED", "No prices right now: they arrive from the desktop app")
     end,
+    -- A Mac runs no desktop app: the tile says which computer one runs on.
     valueRetailStandalone = function()
+        if type(BBB.GameRunsOnMac) == "function" and BBB:GameRunsOnMac() then
+            return label("UI_DASH_VALUE_RETAIL_STANDALONE_MAC",
+                "Retail prices arrive only through the Windows desktop app")
+        end
         return label("UI_DASH_VALUE_RETAIL_STANDALONE",
             "Retail prices arrive only through the desktop app")
     end,

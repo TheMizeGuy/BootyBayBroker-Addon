@@ -3241,6 +3241,10 @@ function BBB:CraftNoFiguresText(cause)
         return label("CRAFT_NO_PRICES_NO_SCAN",
             "No market prices yet; counts and materials still work.")
     elseif cause == "app_only" then
+        if callable(self.GameRunsOnMac) and self:GameRunsOnMac() then
+            return label("CRAFT_NO_PRICES_APP_ONLY_WORK_MAC", "Retail prices arrive only through"
+                .. " the desktop app, which runs on Windows; counts and materials still work.")
+        end
         return label("CRAFT_NO_PRICES_APP_ONLY_WORK",
             "Retail prices arrive only through the desktop app; counts and materials still work.")
     end
@@ -5122,9 +5126,20 @@ local function paintNeedsDetail(self, rows)
     end
     if #lines == 0 then
         -- The places CraftBomPrerequisites counts: this character's banks and mail,
-        -- the account's shared banks, and the other characters.
-        lines[1] = label("CRAFT_NEEDS_HELD_NOWHERE",
-            "None in your banks, your mail or on your other characters.")
+        -- the account's shared banks, and the other characters. Recorded only under the
+        -- characters lane, so without it the empty answer claims nothing; an unreadable
+        -- lane is read as closed.
+        local okLane, lane = false, nil
+        if callable(self.CharacterCollectionAllowed) then
+            okLane, lane = pcall(self.CharacterCollectionAllowed, self)
+        end
+        if okLane and lane == true then
+            lines[1] = label("CRAFT_NEEDS_HELD_NOWHERE",
+                "None in your banks, your mail or on your other characters.")
+        else
+            lines[1] = label("CRAFT_NEEDS_NOT_COUNTED",
+                "This list does not count your banks, mail or other characters.")
+        end
     end
     for index = 1, #panel.lines do panel.lines[index]:SetUntrusted(lines[index]) end
     return row

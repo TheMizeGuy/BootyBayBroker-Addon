@@ -193,6 +193,10 @@ function BBB:SavedVariablesWasTooLarge()
     return savedVariablesTooLarge
 end
 
+-- The first-login note (OnLoginNote). `fresh`: the account file held no schema stamp at
+-- load, so this load created it, or an earlier load owed the line and saved before saying it.
+local loginNote = { delay = 8, stamp = "loginNoteSaid", owed = "loginNoteOwed" }
+
 -- Each realm-registry row's lastSeen as this load found it on disk, before RecordRealm
 -- restamps the current realm: what the desktop app plans from until the next flush.
 local realmSeenOnDisk = {}
@@ -210,6 +214,12 @@ end
 
 function BBB:OnInitialize()
     self.db = LibStub("AceDB-3.0"):New("BootyBayBrokerDB", DB_DEFAULTS, true)
+    -- Before the stamp, which every load writes: only a new account file lacks it.
+    local okFresh, fresh = pcall(function()
+        local g = self.db.global
+        return rawget(g, "svSchema") == nil or rawget(g, loginNote.owed) == true
+    end)
+    loginNote.fresh = okFresh and fresh == true
     -- Through step(): evaluating `self.db.global` runs AceDB's copyDefaults, which
     -- throws on a hand-edited `global = "x"`. Before the policy step so the stamp
     -- exists even if that step throws.
@@ -491,6 +501,11 @@ function BBB:OnEnable()
     -- it did at the last logout, said at login where a print can be read.
     step(self, "saved data budget", self.InitSavedVarsBudget)  -- SavedVarsBudget.lua
     step(self, "saved data report", self.ReportSavedVarsBudget)
+    -- The first-login note (OnLoginNote), on the shared fan-out like every other
+    -- PLAYER_ENTERING_WORLD handler.
+    if type(self.AddEventListener) == "function" then
+        pcall(self.AddEventListener, self, "PLAYER_ENTERING_WORLD", "OnLoginNote")
+    end
     -- Last: arm the repair latch, re-register the watches (a :Disable() dropped them
     -- and OnInitialize does not re-run), then consume any identity edge announced
     -- before the latch.
@@ -805,11 +820,17 @@ end
 -- The green verdict of a standalone install, or nil elsewhere; /bbb status and the
 -- auction panel show it in place of "collection is on". One sentence per what the
 -- client can do: its own scans and its guild's price it (and nothing is uploaded);
--- Retail is never scanned, so its prices come only through the desktop app; anything
--- else claims nothing about prices. No sentence sends a player to the website.
+-- Retail is never scanned, so its prices come only through the desktop app, which a Mac
+-- does not run; anything else claims nothing about prices. No sentence sends a player to
+-- the website.
 function BBB:StandaloneStatusText()
     if not (self.IsStandalone and self:IsStandalone()) then return nil end
     if self:GetGameVersion() == "retail" then
+        if type(self.GameRunsOnMac) == "function" and self:GameRunsOnMac() then
+            return BBB.LocaleLabel("STATUS_STANDALONE_RETAIL_MAC",
+                "Running without the desktop app: nothing is shared, and Retail prices"
+                .. " arrive only through the desktop app, which runs on Windows")
+        end
         return BBB.LocaleLabel("STATUS_STANDALONE_RETAIL",
             "Running without the desktop app: nothing is shared, and"
             .. " Retail prices arrive only through the desktop app")
@@ -821,6 +842,94 @@ function BBB:StandaloneStatusText()
     end
     return BBB.LocaleLabel("STATUS_STANDALONE_NO_SCAN",
         "Running without the desktop app: nothing is shared")
+end
+
+-- ── The first-login note ────────────────────────────────────────────────────
+-- One chat line at a new standalone account's first login, and never again: the step that
+-- makes the addon useful here, by the rule the Dashboard's first step reads. An account
+-- that existed before this load spends the stamp without a word. The stamp is set before
+-- the print, so a session that never saves (a crash) says it once more. Delayed past the
+-- login chatter of other addons.
+
+local function loginNoteStore(self)
+    local ok, g = pcall(function() return self.db.global end)
+    if ok and type(g) == "table" then return g end
+    return nil
+end
+
+local function loginNoteDue(self)
+    local g = loginNoteStore(self)
+    if not g or g[loginNote.stamp] ~= nil then return nil end
+    local ok, alone = pcall(self.IsStandalone, self)
+    if not (ok and alone == true) then return nil end
+    return g
+end
+
+-- A new account: no schema stamp at load, and no scan of its own, which an account file
+-- older than the stamp can hold. A file the client refused as too large opens empty and is
+-- not new.
+local function loginNoteFresh(self)
+    if not loginNote.fresh or savedVariablesTooLarge then return false end
+    local ok, at = pcall(function() return self:GetLastScanAt() end)
+    return not (ok and type(at) == "number")
+end
+
+-- How a scan of the player's own prices the tooltips here: "opens" where the house is
+-- swept when it opens, "press" where the sweep waits for Scan now, nil where no sweep can
+-- price a tooltip line (Retail, a realm with no market, prices switched off, the line
+-- hidden).
+local function loginNoteScan(self)
+    if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED or type(self.GetLastScanAt) ~= "function" then
+        return nil
+    end
+    local function answer(name)
+        if type(self[name]) ~= "function" then return nil end
+        local ok, value = pcall(self[name], self)
+        return ok and value or nil
+    end
+    if answer("HasSweepLane") ~= true or answer("ScanSweepAllowed") ~= true
+        or answer("IsAuctionHouseScannable") ~= true then
+        return nil
+    end
+    local tooltipPref = type(self.ProfileTable) == "function" and self:ProfileTable("tooltip")
+    if priceDisplayState(tooltipPref or nil) ~= nil then return nil end
+    return answer("AutoscanEnabled") == true and "opens" or "press"
+end
+
+local function loginNoteText(self)
+    local scan = loginNoteScan(self)
+    if scan == "opens" then
+        return BBB.LocaleLabel("LOGIN_NOTE_SCAN_OPENS", "Open the auction house once: when its"
+            .. " scan finishes, your item tooltips show prices from your own scan. Type /bbb to"
+            .. " open the window.")
+    elseif scan == "press" then
+        return BBB.LocaleLabel("LOGIN_NOTE_SCAN_PRESS", "Open the auction house and press Scan"
+            .. " now: when the scan finishes, your item tooltips show prices from your own scan."
+            .. " Type /bbb to open the window.")
+    end
+    return BBB.LocaleLabel("LOGIN_NOTE_WINDOW",
+        "Type /bbb to open your ledger, shopping lists and crafting queue.")
+end
+
+-- On the PLAYER_ENTERING_WORLD fan-out (OnEnable): armed once a session, said once an
+-- account.
+function BBB:OnLoginNote()
+    if loginNote.armed then return end
+    local due = loginNoteDue(self)
+    if not due then return end
+    -- A session that saves before the timer fires leaves the schema stamp on disk; the owed
+    -- mark keeps the next load from reading this account as an old one.
+    if loginNote.fresh then due[loginNote.owed] = true end
+    loginNote.armed = true
+    local armed = BBB.ClientAfter(loginNote.delay, function()
+        local g = loginNoteDue(self)
+        if not g then return end
+        g[loginNote.stamp] = true
+        g[loginNote.owed] = nil
+        if not loginNoteFresh(self) then return end
+        pcall(function() self:Print(loginNoteText(self)) end)
+    end)
+    if not armed then loginNote.armed = false end
 end
 
 -- The characters-tracked cell, shared by the auction panel and /bbb characters. An
@@ -1924,6 +2033,35 @@ local function registryRowAgedOut(self)
     local row = type(realms) == "table" and realms[key] or nil
     return true, type(row) == "table" and type(row.lastSeen) == "number"
         and row.lastSeen > seen
+end
+
+-- Whether the desktop app has yet to plan this realm: an install it delivers with no scan
+-- on TBC, MoP Classic or Season of Discovery, whose realm had no registry row on disk at
+-- load and has one now for the next flush to carry (a game folder names no faction, so
+-- only the registry plans a Classic realm). Never Retail or WoW Forever, which the app
+-- plans from the game's folders. Promises no time.
+local function realmAwaitsFlush(self)
+    local okVersion, version = pcall(self.GetGameVersion, self)
+    if not okVersion or (version ~= "tbc" and version ~= "mists" and version ~= "classic-era") then
+        return false
+    end
+    local okPool, pool = pcall(self.HasPricePool, self)
+    local okDelivered, delivered = pcall(self.PricesDeliveredWithoutScan, self)
+    local okConsent, consent = pcall(self.MarketCollectionConsented, self)
+    if not (okPool and pool == true and okDelivered and delivered == true
+        and okConsent and consent == true) then
+        return false
+    end
+    local okKey, key = pcall(self.GetDataKey, self)
+    if not okKey or type(key) ~= "string" or realmSeenOnDisk[key] ~= nil then return false end
+    local okRealms, realms = pcall(self.GlobalTable, self, "realms")
+    return okRealms and type(realms) == "table" and type(realms[key]) == "table"
+end
+
+--- The same rung for a surface: true while this realm waits on the registry row the
+--- player's next /reload or logout saves (the Market's closed state words it).
+function BBB:RealmAwaitsFlush()
+    return realmAwaitsFlush(self) == true
 end
 
 -- The /bbb status price row on a market whose sweeps stay local: the open scan-fresh
@@ -3030,6 +3168,12 @@ function slash.statusReport(self)
                     -- above names the policy the app has still to write.
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_SHUT",
                         "in-game prices: none right now")
+                elseif delivers and realmAwaitsFlush(self) then
+                    -- A Classic realm the app has not planned yet: this login's registry
+                    -- row reaches it at the next flush.
+                    none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_AFTER_FLUSH",
+                        "in-game prices: none yet; the desktop app delivers this realm's"
+                        .. " prices after your next /reload or logout")
                 elseif (delivers or not self.StartScan) and liveSlotsLoad(self) then
                     none = BBB.LocaleLabel("CMD_STATUS_PRICES_NONE_DELIVERED_LIVE",
                         "in-game prices: none right now; the desktop app delivers them,"

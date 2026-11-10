@@ -1002,6 +1002,13 @@ function BBB:IsStandalone()
     return g.appDataPolicySequenceFloor == nil
 end
 
+-- Does the game run on a Mac, where the desktop app does not? The client's IsMacClient,
+-- feature-detected: absent or raising answers false, so the sentences that name the app
+-- as a source keep their ordinary wording.
+function BBB:GameRunsOnMac()
+    return BBB.ClientCall(rawget(_G, "IsMacClient")) == true
+end
+
 -- Fetch a db.global sub-table, healing a corrupt one first: AceDB's copyDefaults leaves
 -- a pre-existing truthy non-table scalar in place, and the first index would throw
 -- inside a safecalled handler, silently stopping the lane. The `type(g)` guard covers a
@@ -1036,16 +1043,19 @@ end
 
 -- Do prices reach this install with no scan? Only on an install the desktop app writes
 -- (IsStandalone false) whose app says it delivers that way (HelperDeliveryWithoutScan), or
--- on WoW Forever, whose delivery never needed a scan under any desktop app. The one rule
--- behind the automatic scan's default and every sentence that tells the player the app
--- delivers their prices; elsewhere the player's own scan prices the realm, and on an older
--- app's Classic install it still earns the window. Read at call time. An unreadable
--- install answers false, so nothing promises a delivery it cannot vouch for.
+-- on WoW Forever, whose delivery never needed a scan under any desktop app; never on a
+-- market only the player's own sweep prices (LocalSweepOnlyMarket). The one rule behind
+-- the automatic scan's default and every sentence that tells the player the app delivers
+-- their prices; elsewhere the player's own scan prices the realm, and on an older app's
+-- Classic install it still earns the window. Read at call time. An unreadable install
+-- answers false, so nothing promises a delivery it cannot vouch for.
 function BBB:PricesDeliveredWithoutScan()
     if not self:HelperDeliveryWithoutScan() then
         local okVersion, version = pcall(self.GetGameVersion, self)
         if not (okVersion and version == "forever") then return false end
     end
+    local okLocal, sweepsLocally = pcall(self.LocalSweepOnlyMarket, self)
+    if okLocal and sweepsLocally == true then return false end
     local ok, alone = pcall(self.IsStandalone, self)
     return ok and alone == false
 end
@@ -1848,7 +1858,8 @@ function BBB:PriceWindowExpiresAt()
 end
 
 -- How long until `endsAt`, in the one phrasing for a window's remainder, with the
--- client's own unit letters (BBB.DurationUnitText).
+-- client's own unit letters (BBB.DurationUnitText). From a day up it is days and hours,
+-- the minutes dropped.
 local function remainingText(self, endsAt)
     local now = self:ServerNow()
     if type(now) ~= "number" then return nil end
@@ -1856,14 +1867,19 @@ local function remainingText(self, endsAt)
     if minutes < 1 then minutes = 1 end
     local hours, rest = math.floor(minutes / 60), minutes % 60
     local unit = BBB.DurationUnitText
+    if hours >= 24 then
+        local days, hoursLeft = math.floor(hours / 24), hours % 24
+        if hoursLeft == 0 then return unit("day", days) end
+        return unit("day", days) .. " " .. unit("hour", hoursLeft)
+    end
     if hours == 0 then return unit("minute", rest) end
     if rest == 0 then return unit("hour", hours) end
     return unit("hour", hours) .. " " .. unit("minute", rest)
 end
 
--- How long the current realm's window has left ("2 h 47 m"), or nil when none is open;
--- for /bbb status. Rounded UP and floored at one minute ("0 m" would read as expired
--- while tooltips still draw). The second return says whether the window holds rows,
+-- How long the current realm's window has left ("2 h 47 m", "6 d 20 h"), or nil when none
+-- is open; for /bbb status. Under a day, whole minutes rounded UP and floored at one minute
+-- ("0 m" would read as expired while tooltips still draw); from a day up, days and hours. The second return says whether the window holds rows,
 -- from the same bucket, so the two cannot contradict each other.
 function BBB:PriceWindowText()
     local bucket = currentBucket(self)

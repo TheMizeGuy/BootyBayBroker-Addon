@@ -169,6 +169,10 @@ function BBB:CraftOverlayNoFiguresText(cause)
     elseif cause == "no_scan" or cause == "delivered" then
         return label("CRAFT_OVERLAY_NO_PRICES_NO_SCAN", "No market prices yet.")
     elseif cause == "app_only" then
+        if callable(self.GameRunsOnMac) and self:GameRunsOnMac() then
+            return label("CRAFT_NO_PRICES_APP_ONLY_MAC",
+                "Retail prices arrive only through the desktop app, which runs on Windows.")
+        end
         return label("CRAFT_NO_PRICES_APP_ONLY",
             "Retail prices arrive only through the desktop app.")
     end

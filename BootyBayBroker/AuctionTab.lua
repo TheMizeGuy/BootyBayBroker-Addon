@@ -661,9 +661,14 @@ local function verdictLine()
 end
 
 -- The panel's one pointer at the site when nothing is consented: the plain address on
--- every install, never a line advertising what the app adds.
+-- every install, never a line advertising what the app adds. A standalone Mac, which runs
+-- no desktop app, is told which computer one runs on instead; an install an app writes
+-- keeps the address.
 local function appSourceLine()
     if not nothingConsented() then return nil end
+    if grants(BBB.IsStandalone, false) and grants(BBB.GameRunsOnMac, false) then
+        return label("AH_TAB_APP_SOURCE_MAC", "The desktop app runs on Windows")
+    end
     return label("AH_TAB_APP_SOURCE", "The desktop app is at bootybaybroker.com")
 end
 

@@ -66,6 +66,10 @@ TEXT.closedAppScanNext = function()
     return label("MARKET_STATE_CLOSED_APP_SCAN_NEXT",
         "They show here as soon as they arrive, or when you next scan the auction house.")
 end
+TEXT.closedAppScanFlush = function()
+    return label("MARKET_STATE_CLOSED_APP_SCAN_FLUSH", "They arrive after your next /reload or"
+        .. " logout, or show here when you next scan the auction house.")
+end
 TEXT.closedScan = function()
     return label("MARKET_STATE_CLOSED_SCAN",
         "Prices here come from your own scan of the auction house.")
@@ -79,6 +83,10 @@ TEXT.closedScanNextDock = function()
         "Scan it from the Scan tab; the Market fills when the scan finishes.")
 end
 TEXT.retail = function()
+    if F.answers("GameRunsOnMac") then
+        return label("MARKET_STATE_RETAIL_STANDALONE_MAC",
+            "Retail prices arrive only through the desktop app, which runs on Windows.")
+    end
     return label("MARKET_STATE_RETAIL_STANDALONE",
         "Retail prices arrive only through the desktop app.")
 end
@@ -3771,13 +3779,15 @@ F.OFF = { titleResolver = TEXT.offTitle, becauseResolver = TEXT.off }
 F.NO_POOL = { titleResolver = TEXT.noPoolTitle, becauseResolver = TEXT.noPool }
 -- An install the desktop app writes: its prices load on their own while a live slot can
 -- still carry them in this session (the rung /bbb status words), else at the next
--- /reload; where a scan can run, it prices the realm at once.
+-- /reload; where a scan can run, it prices the realm at once. A Classic realm the app has
+-- not planned yet waits on the next /reload or logout first, the status row's rung too.
 function F.appNext()
     if F.answers("LiveSlotsCanLoad") then return TEXT.closedAppLive() end
     return TEXT.closedAppReload()
 end
 
 function F.appScanNext()
+    if F.answers("RealmAwaitsFlush") then return TEXT.closedAppScanFlush() end
     if F.answers("LiveSlotsCanLoad") then return TEXT.closedAppScanNext() end
     return TEXT.closedAppReload()
 end

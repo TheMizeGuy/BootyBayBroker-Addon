@@ -14,9 +14,9 @@ local localStoreOnly = shared.localStoreOnly
 local scanMaxRows, scanPriceWindowMax = shared.scanMaxRows, shared.scanPriceWindowMax
 local exportStoredListeners = shared.exportStoredListeners
 
--- How long the player's own banked sweep may price this realm's in-game surfaces: the
--- server's earned window (180 minutes), so the two agree. An explicit zero or less
--- switches the source off on every edition, Forever included.
+-- How long the player's own banked sweep may price this realm's in-game surfaces where a
+-- delivered window exists: the server's earned window (180 minutes), so the two agree.
+-- An explicit zero or less switches the source off on every edition, Forever included.
 BBB.SCAN_PRICE_WINDOW_SECONDS = BBB.SCAN_PRICE_WINDOW_SECONDS or 3 * 60 * 60
 
 -- ── The scan-fresh in-game price source ─────────────────────────────────────
@@ -208,6 +208,18 @@ local function rebuildScanPrices(armRetry)
     installScanPrices(prices, key, envelope)
 end
 
+-- Whether no delivered window exists to agree with: a standalone install, or a market
+-- only the player's own sweep prices. Read on every call, never memoized, like the choke's
+-- other per-read terms; the market is the open snapshot's own key, which the choke has
+-- just matched to this client, so no identity is re-derived per read.
+local function noDeliveredWindow()
+    local okAlone, alone = pcall(BBB.IsStandalone, BBB)
+    if okAlone and alone == true then return true end
+    local okLocal, sweepsLocally = pcall(BBB.LocalSweepOnlyMarket, BBB,
+        scanPriceKey:match("^(.-)/"))
+    return okLocal and sweepsLocally == true
+end
+
 -- The read-eligibility and window choke for this source: every accessor, and Bridge's
 -- through them, reaches the map only here. It mirrors Bridge.currentBucket (a device
 -- reading under an addon-bounded window) and fails closed on: no snapshot; no canonical
@@ -267,8 +279,9 @@ local function openScanPrices()
     if continuous then return scanPriceMap, at, nil, true, true end
     -- A ceiling too, which StoredBound cannot supply: a replaced AppData.lua could set a
     -- window of 1e12. Seven days matches the desktop's sanity bound on a delivered chunk.
+    -- With no delivered window to agree with, the ceiling alone bounds the source.
     local ceiling = scanPriceWindowMax()
-    if window > ceiling then window = ceiling end
+    if window > ceiling or noDeliveredWindow() then window = ceiling end
     if now - at >= window then return nil end
     return scanPriceMap, at, at + window, true, false
 end

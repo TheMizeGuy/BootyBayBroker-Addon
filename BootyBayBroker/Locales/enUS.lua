@@ -624,6 +624,9 @@ L["AH_TAB_BMAH"] = "Black Market: %d markets"
 -- Where to get the desktop app, shown only while nothing is shared yet: a fresh install's
 -- verdict names the app, which a player who installed the addon alone does not have.
 L["AH_TAB_APP_SOURCE"] = "The desktop app is at bootybaybroker.com"
+-- The same line on a Mac (the client's IsMacClient), where the desktop app does not run:
+-- which computer it runs on, no address, and no promise of a Mac version.
+L["AH_TAB_APP_SOURCE_MAC"] = "The desktop app runs on Windows"
 -- The desktop helper's own version, dimmed beside the diagnostic identity: it tells a
 -- player whether the app is talking to this install at all. The version only, never an
 -- age.
@@ -771,6 +774,11 @@ L["CMD_STATUS_PRICES_NONE_DELIVERED_LIVE"] = "in-game prices: none right now; th
 -- row was last seen too long ago (a returning player), and this login's fresh stamp
 -- reaches the app only at the next /reload or logout. Names no number of days.
 L["CMD_STATUS_PRICES_NONE_AFTER_RELOAD"] = "in-game prices: none yet; the desktop app delivers this realm's prices within the hour after your next /reload or logout"
+-- The delivered form for a TBC, MoP Classic or Season of Discovery realm the desktop app
+-- has not planned yet: only the realm list this addon saves plans a Classic realm, and
+-- this login's entry reaches the app at the next /reload or logout. Names no time.
+L["CMD_STATUS_PRICES_NONE_AFTER_FLUSH"] = "in-game prices: none yet; the desktop app delivers"
+    .. " this realm's prices after your next /reload or logout"
 L["CMD_STATUS_PRICES_NONE_SHUT"] = "in-game prices: none right now"
 -- The realm key and the time left. The region is on the identity line above. On
 -- Classic the key carries the faction, because a window is per realm AND faction
@@ -906,6 +914,18 @@ L["SV_BUDGET_LOGIN_END"] = "."
 L["SV_BUDGET_LOGIN_BREACH"] = "At your last logout your saved data was still over the size the game can safely load after"
     .. " dropping what it could (%s of %s). See /bbb status."
 L["SV_BUDGET_LOGIN_FAULT"] = "The saved-data check failed at your last logout: %s"
+-- The one chat line an install running without the desktop app prints at its first login,
+-- once per account: where opening the auction house scans it (_SCAN_OPENS), where the
+-- scan waits for the "Scan now" press (_SCAN_PRESS, AH_TAB_SCAN / UI_DOCK_SCAN_NOW, the
+-- press's own words), and where no scan prices a tooltip (_WINDOW: Retail, a realm with no
+-- market, prices or the tooltip line switched off), which promises no price. Names neither
+-- the website nor the desktop app.
+L["LOGIN_NOTE_SCAN_OPENS"] = "Open the auction house once: when its scan finishes, your item"
+    .. " tooltips show prices from your own scan. Type /bbb to open the window."
+L["LOGIN_NOTE_SCAN_PRESS"] = "Open the auction house and press Scan now: when the scan"
+    .. " finishes, your item tooltips show prices from your own scan. Type /bbb to open the"
+    .. " window."
+L["LOGIN_NOTE_WINDOW"] = "Type /bbb to open your ledger, shopping lists and crafting queue."
 -- The scan lane's own readings on the report: a neutral house the lane stands down at
 -- (Scanner.lua's readAuctionHouseKind), and the rows a replicate visit could not read,
 -- the first three by item id.
@@ -4456,6 +4476,9 @@ L["CRAFT_NEEDS_FOOTER"] = "%d materials · %d short"
 L["CRAFT_NEEDS_FOOTER_ONE"] = "%d material · %d short"
 L["CRAFT_NEEDS_NO_SELECTION"] = "Select a material to see where else you hold it."
 L["CRAFT_NEEDS_HELD_NOWHERE"] = "None in your banks, your mail or on your other characters."
+-- The same place where character sync is off or no desktop app is in use: this list then
+-- reads none of those places, so it says so rather than claim the player holds none.
+L["CRAFT_NEEDS_NOT_COUNTED"] = "This list does not count your banks, mail or other characters."
 L["CRAFT_NEEDS_SHOP"] = "Shop missing"
 L["CRAFT_NEEDS_SHOP_NONE"] = "nothing on your queue is short."
 L["CRAFT_NEEDS_UNPRICED"] = "plus %d with no price"
@@ -4469,6 +4492,10 @@ L["CRAFT_NO_PRICES_NO_SCAN"] = "No market prices yet; counts and materials still
 -- its one price source and none arrives. The owner-voiced clause of STATUS_STANDALONE_RETAIL.
 L["CRAFT_NO_PRICES_APP_ONLY_WORK"] = "Retail prices arrive only through the desktop app; counts"
     .. " and materials still work."
+-- The same on a Mac (the client's IsMacClient), where the desktop app does not run. No
+-- promise of a Mac version.
+L["CRAFT_NO_PRICES_APP_ONLY_WORK_MAC"] = "Retail prices arrive only through the desktop app,"
+    .. " which runs on Windows; counts and materials still work."
 L["CRAFT_FIGURE_EACH_SOURCE"] = "each · %s"
 L["CRAFT_FIGURE_EACH_BARE"] = "each"
 L["CRAFT_NEEDS_NOT_LISTED"] = "Open %s once so the game lists what your queue takes."
@@ -4504,6 +4531,8 @@ L["CRAFT_OVERLAY_NO_PRICES_NO_POOL"] = "This realm has no market prices."
 L["CRAFT_OVERLAY_NO_PRICES_NO_SCAN"] = "No market prices yet."
 -- The same, short, for the overlay, vendor history and the warehouse.
 L["CRAFT_NO_PRICES_APP_ONLY"] = "Retail prices arrive only through the desktop app."
+L["CRAFT_NO_PRICES_APP_ONLY_MAC"] = "Retail prices arrive only through the desktop app, which"
+    .. " runs on Windows."
 -- Retail's quality tiers: the block's cost takes the cheapest priced tier of each
 -- material, which the form's own "Use Best Quality Reagents" allocation need not
 -- match, so the block says which it priced.
@@ -5152,6 +5181,9 @@ L["UI_DASH_RECENT_OTHER"] = "Shown in the Ledger when you play %s."
 -- prices come only from the app, so none will arrive (the /bbb status line's own words).
 -- It names the source only: no list of what the app adds.
 L["UI_DASH_VALUE_RETAIL_STANDALONE"] = "Retail prices arrive only through the desktop app"
+-- The same tile on a Mac (the client's IsMacClient), where the desktop app does not run:
+-- short, for the tile. No promise of a Mac version.
+L["UI_DASH_VALUE_RETAIL_STANDALONE_MAC"] = "Retail prices arrive only through the Windows desktop app"
 -- The value beside "Price data" (UI_DASH_STATUS_PRICES) on Retail: no price is open and
 -- the desktop app delivers them (_NOT_YET), or no desktop app is set up for this
 -- install, so they only ever come through one (_APP_ONLY_SHORT). A few words: it sits
@@ -5201,6 +5233,9 @@ L["UI_DASH_GOLD_RULES"] = "A vertical line marks where a character joins or leav
 -- in use, never "shared with" the app: a standalone install captures none of it.
 L["STATUS_STANDALONE"] = "Running without the desktop app: prices come from your scans and your guild's, and nothing is uploaded"
 L["STATUS_STANDALONE_RETAIL"] = "Running without the desktop app: nothing is shared, and Retail prices arrive only through the desktop app"
+-- The Retail verdict on a Mac (the client's IsMacClient), where the desktop app does not
+-- run. No promise of a Mac version.
+L["STATUS_STANDALONE_RETAIL_MAC"] = "Running without the desktop app: nothing is shared, and Retail prices arrive only through the desktop app, which runs on Windows"
 L["STATUS_STANDALONE_NO_SCAN"] = "Running without the desktop app: nothing is shared"
 L["CMD_CHAR_STANDALONE_GOLD"] = "This list keeps each character's gold on this computer;"
     .. " bags and auctions join it only while the desktop app is in use."
@@ -5445,12 +5480,16 @@ L["MARKET_STATE_NO_POOL"] = "No price source covers this realm, so there is noth
 L["MARKET_STATE_CLOSED_TITLE"] = "No prices right now"
 L["MARKET_STATE_CLOSED_APP"] = "Prices arrive from the desktop app."
 L["MARKET_STATE_CLOSED_APP_SCAN_NEXT"] = "They show here as soon as they arrive, or when you next scan the auction house."
+-- The next step for a TBC, MoP Classic or Season of Discovery realm the desktop app has not
+-- planned yet (CMD_STATUS_PRICES_NONE_AFTER_FLUSH's rung): no time is promised.
+L["MARKET_STATE_CLOSED_APP_SCAN_FLUSH"] = "They arrive after your next /reload or logout, or show here when you next scan the auction house."
 L["MARKET_STATE_CLOSED_APP_NEXT_LIVE"] = "They show here on their own within minutes while the desktop app is running."
 L["MARKET_STATE_CLOSED_APP_NEXT_RELOAD"] = "They load when you /reload after the desktop app has written them."
 L["MARKET_STATE_CLOSED_SCAN"] = "Prices here come from your own scan of the auction house."
 L["MARKET_STATE_CLOSED_SCAN_NEXT"] = "Scan it at an auctioneer; the Market fills when the scan finishes."
 L["MARKET_STATE_CLOSED_SCAN_NEXT_DOCK"] = "Scan it from the Scan tab; the Market fills when the scan finishes."
 L["MARKET_STATE_RETAIL_STANDALONE"] = "Retail prices arrive only through the desktop app."
+L["MARKET_STATE_RETAIL_STANDALONE_MAC"] = "Retail prices arrive only through the desktop app, which runs on Windows."
 L["MARKET_GO_SCAN"] = "Go to Scan"
 -- A search, a category or the chip that leaves no row, said by what emptied it: a search
 -- nothing matches, anywhere or in one category; with no search, the Listed now chip
