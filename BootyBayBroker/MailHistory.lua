@@ -2,12 +2,12 @@
 -- tab's Opened and Sent lists: the capture, the store, the reads and the pane.
 --
 -- A row exists only where the client answered. An opened letter is a take (whoever
--- pressed it: the collect lane's press, a click on the mailbox, another addon's call)
--- that a later inbox walk saw change the letter, or that the collect lane settled; a
--- letter that leaves with no take behind it (returned, deleted, expired) is not one. A
--- sent letter is a `SendMail` the server confirmed. Both directions go through one
--- writer each (`RecordMailOpened`, `RecordMailSent`), which a take or send reported by
--- two observers writes once.
+-- pressed it: the game's Open All, a click on the mailbox, another addon's call) that a
+-- later inbox walk saw change the letter, or, where a letter just like it took its place
+-- in the list, that the character's mail total counted out; a letter that leaves with no
+-- take behind it (returned, deleted, expired) is not one. A sent letter is a `SendMail`
+-- the server confirmed. Both directions go through one writer each (`RecordMailOpened`,
+-- `RecordMailSent`), which a take or send reported by two observers writes once.
 --
 -- `mailHistory` (BootyBayBrokerCharDB) is the player's own record: never uploaded and
 -- never read by the desktop app, never a money figure (the ledger books mail money), and
@@ -280,11 +280,37 @@ end
 
 -- ── The mailbox visit ───────────────────────────────────────────────────────
 
--- The last inbox walk's letters, and the takes no walk or settle has answered yet.
-local visit = { snapshot = nil, stages = {} }
+-- The last inbox walk's letters, the takes no walk or settle has answered yet, and what
+-- the visit's answered takes handed over. The sums run as takes are answered: `stages`
+-- keeps only the newest MAX_STAGES, fewer than one full inbox's Open All makes.
+-- `total` is the character's mail count at the last walk, and `owed` how many letters
+-- that count says left the character that no walk has seen leave the list (below zero
+-- while the walks are ahead of the count).
+local function freshVisit()
+    return { snapshot = nil, stages = {}, letters = 0, money = 0, cod = 0, items = 0,
+        total = nil, owed = 0 }
+end
+
+local visit = freshVisit()
 
 local function resetVisit()
-    visit = { snapshot = nil, stages = {} }
+    visit = freshVisit()
+end
+
+-- One take's part in the visit's sums, added (`sign` 1) or taken back (-1). Its items are
+-- the stacks the client named, else the attachments it could not name, as `paint` counts.
+local function tallyPart(content, sign)
+    visit.money = visit.money + sign * content.money
+    visit.cod = visit.cod + sign * content.cod
+    local items = content.items == nil and content.count or countOf(content.items)
+    visit.items = visit.items + sign * items
+end
+
+-- The mailbox pane repaints on mail events, and a sweep's deferred pass confirms takes
+-- with none behind it: so it is told here. Contained: it runs inside a walk or a report.
+local function visitChanged()
+    local poke = BBB.OnMailVisitChanged
+    if callable(poke) then pcall(poke, BBB) end
 end
 
 local function familyOf(sender, subject) return sender .. SEP .. subject end
@@ -357,12 +383,16 @@ local function sameItems(a, b)
     return true
 end
 
--- Whether `now` can be `was` after a take: nothing on it grew, and a charge it still
--- shows is the one it had.
+-- Whether `now` can be `was` after a take. A take hands over all of a letter's gold or
+-- none of it, and whole attachments: the gold is what it was or gone, a charge it still
+-- shows is the one it had, no attachment was added, and a letter with as many
+-- attachments as before holds the same ones.
 local function shrunkFrom(now, was)
-    if now.money > was.money or now.count > was.count then return false end
+    if now.money ~= was.money and now.money ~= 0 then return false end
+    if now.count > was.count then return false end
     if now.cod > 0 and now.cod ~= was.cod then return false end
     if now.items ~= nil and was.items ~= nil then
+        if now.count == was.count then return sameItems(now, was) end
         for id, n in pairs(now.items) do
             if n > (was.items[id] or 0) then return false end
         end
@@ -389,9 +419,9 @@ local function leftBetween(was, now)
 end
 
 -- The walk's reading of `letter`: the same letter, else one of its family it can have
--- shrunk from, a take having lightened it since the walk (the collect lane takes a
--- letter's gold and each attachment one call at a time, and every part joins the same
--- row). The letter at the same index wins either match.
+-- shrunk from, a take having lightened it since the walk (the game's Open All takes a
+-- letter's gold, then one attachment per step, and every part joins the same row). The
+-- letter at the same index wins either match.
 local function snapshotLetter(letter, index)
     local same, shrunk = nil, nil
     for _, was in ipairs(visit.snapshot or {}) do
@@ -422,6 +452,8 @@ local function newStage(letter, kind, content, link)
         identity = letter.identity, family = letter.family, sender = letter.sender,
         subject = letter.subject, kind = kind, content = content, letter = link,
         confirmed = false, walkSeen = false, settleSeen = false,
+        -- Made since the last walk: its letter was there after that walk.
+        recent = true,
     }
     local stages = visit.stages
     stages[#stages + 1] = stage
@@ -443,24 +475,36 @@ local function stageFor(identity, seen)
     return nil
 end
 
--- A take answered: its letter's row takes what it handed over, a second take on the
--- same letter joining that row and a second observer's reading replacing the first's.
-local function confirm(self, stage, content)
+-- A take answered: its letter's row takes what it handed over. `held` is the row of the
+-- letter the take was on (nil where nothing was taken from it before): a second take on
+-- one letter joins its row, a take on a letter just like it never does, and a second
+-- observer's reading of one take replaces the first's. The visit's sums are kept apart
+-- from the row: a letter the full list refused a row is still a letter of the visit.
+-- Answers whether the letter is on the list.
+local function confirm(self, stage, content, held)
     stage.confirmed = true
-    local state = stage.state or (stage.letter and stage.letter.state) or nil
+    local letters, money, cod, items = visit.letters, visit.money, visit.cod, visit.items
+    local state = stage.state or held
     if state == nil then
         if emptyContent(content) then return false end
-        local row = append({ k = "o", at = serverNow(self) or 1, who = stage.sender,
-            sub = stage.subject, t = stage.kind, c = 0, cod = 0 })
-        if row == nil then return false end
-        state = { row = row, parts = {} }
-        if stage.letter then stage.letter.state = state end
+        state = { parts = {}, row = append({ k = "o", at = serverNow(self) or 1,
+            who = stage.sender, sub = stage.subject, t = stage.kind, c = 0, cod = 0 }) }
+        visit.letters = visit.letters + 1
     end
     stage.state = state
+    local replaced = state.parts[stage]
+    if replaced ~= nil then tallyPart(replaced, -1) end
     state.parts[stage] = content
-    paint(state)
-    announce()
-    return true
+    tallyPart(content, 1)
+    if state.row ~= nil then
+        paint(state)
+        announce()
+    end
+    if visit.letters ~= letters or visit.money ~= money or visit.cod ~= cod
+        or visit.items ~= items then
+        visitChanged()
+    end
+    return state.row ~= nil
 end
 
 -- One take, read at the call: the post-hook runs before the server's answer reaches the
@@ -522,24 +566,130 @@ local function onTake(call, index, slot)
             end
         end
     end
+    -- `left` is the letter as the take leaves it, where the server grants it.
     local content
+    local left = { sender = letter.sender, subject = letter.subject, money = letter.money,
+        cod = letter.cod, count = letter.count }
     if call == "TakeInboxMoney" then
         content = { money = letter.money, cod = 0, count = 0, items = {} }
+        left.money = 0
     elseif call == "TakeInboxItem" then
         content = { money = 0, cod = letter.cod, count = known and 0 or 1,
             items = known and items or nil }
+        left.cod, left.count = 0, math.max(0, letter.count - 1)
     else
         content = { money = letter.money, cod = letter.cod,
             count = known and 0 or letter.count, items = known and items or nil }
+        left.money, left.cod, left.count = 0, 0, 0
     end
-    newStage(letter, kindOf(index, letter), content, snapshotLetter(letter, index))
+    local stage = newStage(letter, kindOf(index, letter), content, snapshotLetter(letter, index))
+    stage.after = identityOf(left)
+    stage.empties = left.money == 0 and left.cod == 0 and left.count == 0
+end
+
+-- A walk's reading of a changed letter covers every take on it since the last walk:
+-- the takes that followed `stage` on that letter, down to the identity the letter now
+-- shows (`upTo`, nil where it left), are answered by it and add nothing of their own.
+local function coverFollowing(stage, upTo)
+    local at = stage.after
+    while at ~= nil and at ~= upTo do
+        local following = nil
+        for _, held in ipairs(visit.stages) do
+            if held.identity == at and held.after ~= nil and not held.confirmed
+                and not held.walkSeen then
+                following = held
+                break
+            end
+        end
+        if following == nil then return end
+        following.confirmed, following.walkSeen, following.state = true, true, stage.state
+        at = following.after
+    end
+end
+
+local function file(into, letter)
+    local list = into[letter.identity]
+    if list == nil then list = {} into[letter.identity] = list end
+    list[#list + 1] = letter
+end
+
+-- The newest letter of `list`, removed from it: one read as unchanged where there is one,
+-- else one read as an earlier letter grown lighter.
+local function pull(list)
+    if list == nil then return nil end
+    for i = #list, 1, -1 do
+        if list[i].unchanged then return table.remove(list, i) end
+    end
+    return table.remove(list)
+end
+
+-- Answer `stage` with what its hook read, on the row of the letter it was on. That letter
+-- is one the walk read as still there, which is then a newcomer and loses the row it was
+-- handed; or one another take, still waiting, left as this take found it, and that take
+-- is answered with this one; or one that arrived and left between two walks. Waiting
+-- takes alike in what they read stand in for each other (a take the server refused
+-- waits for good), so the other take is the nearest before this one, else the first after.
+local function answerUnseen(self, stage, kept, fresh)
+    stage.walkSeen = true
+    local held = nil
+    local twin = pull(kept[stage.identity])
+    if twin ~= nil then
+        held = twin.state
+        twin.state, twin.unchanged = nil, nil
+        file(fresh, twin)
+    else
+        local earlier, passed = nil, false
+        for _, other in ipairs(visit.stages) do
+            if other == stage then
+                passed = true
+            elseif other.after == stage.identity and not other.confirmed
+                and not other.walkSeen then
+                if passed and earlier ~= nil then break end
+                earlier = other
+                if passed then break end
+            end
+        end
+        if earlier ~= nil then held = answerUnseen(self, earlier, kept, fresh) end
+    end
+    confirm(self, stage, stage.content, held)
+    return stage.state
+end
+
+-- The takes a walk's own comparison cannot answer: a letter just like the taken one
+-- arrived in the same interval (the mail window refills a list the character's mail
+-- overflows), so the two walks read one list, or the letter arrived and left between
+-- them. `kept` holds, per identity, the letters this walk read as an earlier letter
+-- (unchanged, or grown lighter); `fresh`, the letters it matched to none; `listed`, every
+-- identity it read. A take needs one witness besides its hook: the letter as the take
+-- leaves it standing among the newcomers, or, for a take that empties its letter, a
+-- departure the character's mail total counted that no walk saw. Oldest first; a take
+-- made before the last walk on a letter nothing listed now is like (one the server
+-- refused waits for good) comes after the rest.
+local function answerMasked(self, kept, fresh, listed)
+    for _, likely in ipairs({ true, false }) do
+        for _, stage in ipairs(visit.stages) do
+            if stage.after ~= nil and not stage.confirmed and not stage.walkSeen
+                and (listed[stage.identity] or stage.recent or false) == likely then
+                local lighter = fresh[stage.after]
+                local landed = lighter and table.remove(lighter, 1) or nil
+                if landed ~= nil then
+                    landed.state = answerUnseen(self, stage, kept, fresh)
+                    file(kept, landed)
+                elseif stage.empties and visit.owed > 0 then
+                    visit.owed = visit.owed - 1
+                    answerUnseen(self, stage, kept, fresh)
+                end
+            end
+        end
+    end
 end
 
 --- Mail.lua's walk of the open mailbox, one record per letter it read (`index`,
 --- `sender`, `subject`, `money`, `cod`, `count`, `returned`, `canReply`, `isGM`, and
---- `items` `{ [itemId] = count }` where the client named them all). A letter that shrank
+--- `items` `{ [itemId] = count }` where the client named them all), and `total`, how
+--- many mails the character has (nil where the client did not say). A letter that shrank
 --- or left since the last walk, with a take behind it, is an opened letter.
-function BBB:MailHistoryObserveInbox(letters)
+function BBB:MailHistoryObserveInbox(letters, total)
     if type(letters) ~= "table" then return end
     local now = {}
     for _, raw in ipairs(letters) do
@@ -548,6 +698,13 @@ function BBB:MailHistoryObserveInbox(letters)
     end
     local was = visit.snapshot
     visit.snapshot = now
+    total = whole(total, 0, MAX_COUNT)
+    if total ~= nil then
+        if visit.total ~= nil and total < visit.total then
+            visit.owed = visit.owed + (visit.total - total)
+        end
+        visit.total = total
+    end
     if was == nil then return end
 
     local byFamily, order = {}, {}
@@ -567,6 +724,8 @@ function BBB:MailHistoryObserveInbox(letters)
         list[#list + 1] = letter
     end
     local hookedNow = takesHooked()
+    local kept, fresh, listed = {}, {}, {}
+    for _, letter in ipairs(now) do listed[letter.identity] = true end
     for _, family in ipairs(order) do
         local after = byFamily[family] or {}
         local claimed, changed = {}, {}
@@ -582,6 +741,8 @@ function BBB:MailHistoryObserveInbox(letters)
             if hit then
                 claimed[hit] = true
                 after[hit].state = after[hit].state or p.state
+                after[hit].unchanged = true
+                file(kept, after[hit])
             else
                 changed[#changed + 1] = p
             end
@@ -595,6 +756,7 @@ function BBB:MailHistoryObserveInbox(letters)
                     break
                 end
             end
+            if c == nil then visit.owed = visit.owed - 1 end
             local content = leftBetween(p, c)
             if not emptyContent(content) then
                 local stage = stageFor(p.identity, "walkSeen")
@@ -603,21 +765,42 @@ function BBB:MailHistoryObserveInbox(letters)
                 end
                 if stage ~= nil then
                     stage.walkSeen = true
-                    stage.letter = stage.letter or p
-                    confirm(self, stage, content)
+                    -- The row is the changed letter's own, never the one the take's hook
+                    -- read at that index: the list moves between a take and this walk.
+                    confirm(self, stage, content, p.state)
                     p.state = p.state or stage.state
+                    coverFollowing(stage, c and c.identity or nil)
                 end
             end
-            if c ~= nil then c.state = c.state or p.state end
+            if c ~= nil then
+                c.state = c.state or p.state
+                file(kept, c)
+            end
+        end
+        for j, c in ipairs(after) do
+            if not claimed[j] then file(fresh, c) end
         end
     end
+    if hookedNow then answerMasked(self, kept, fresh, listed) end
+    for _, stage in ipairs(visit.stages) do stage.recent = nil end
+    -- A departure the total counted and no waiting take explains answers no later one.
+    if visit.owed > 0 then visit.owed = 0 end
 end
 
---- Record an opened letter: the collect lane's settle (`sender`, `subject`,
---- `moneyCopper`, `codCopper`, `attachments` as the letter stood before the take, and
---- `outcome`), or a caller's own. A take an inbox walk already recorded is the same row.
---- `items` (`{ itemId, qty }`) and `letterKind` describe a letter no take hook read.
---- Answers whether the letter is on record.
+-- A reported take, answered with what its hook read. Its row is the one the last walk's
+-- reading of that letter holds, and that reading keeps it for the walk that follows.
+local function settle(self, stage)
+    local letter = stage.letter
+    local recorded = confirm(self, stage, stage.content, letter and letter.state or nil)
+    if letter ~= nil then letter.state = letter.state or stage.state end
+    return recorded
+end
+
+--- Record an opened letter a caller reports (`sender`, `subject`, `moneyCopper`,
+--- `codCopper`, `attachments` as the letter stood before the take, and `outcome`). A take
+--- an inbox walk already recorded is the same row. `items` (`{ itemId, qty }`) and
+--- `letterKind` describe a letter no take hook read. Answers whether the letter is on
+--- record.
 function BBB:RecordMailOpened(entry)
     if type(entry) ~= "table" then return false end
     if entry.outcome ~= nil and entry.outcome ~= "taken" and entry.outcome ~= "partial" then
@@ -630,7 +813,7 @@ function BBB:RecordMailOpened(entry)
     if stage ~= nil then
         stage.settleSeen = true
         if stage.confirmed then return true end
-        return confirm(self, stage, stage.content)
+        return settle(self, stage)
     end
     -- With the take calls hooked, a letter whose take is on record was reported before.
     if takesHooked() then
@@ -653,7 +836,7 @@ function BBB:RecordMailOpened(entry)
     local kind = KINDS[entry.letterKind] and entry.letterKind or kindOfHeader(letter)
     stage = newStage(letter, kind, content, snapshotLetter(letter))
     stage.settleSeen = true
-    return confirm(self, stage, content)
+    return settle(self, stage)
 end
 
 -- ── Sent ────────────────────────────────────────────────────────────────────
@@ -761,6 +944,24 @@ local function dropUnsent()
     if outgoing ~= nil and outgoing.written == nil then outgoing = nil end
 end
 
+-- A failure naming an item, with no send waiting, is a refused take of that item: it
+-- handed nothing over, so the newest waiting take of the item is answered by no walk.
+local function onMailFailed(itemID)
+    if outgoing ~= nil and outgoing.written == nil then return dropUnsent() end
+    local id = whole(itemID, 1, MAX_COUNT)
+    if id == nil then return end
+    local stages = visit.stages
+    for i = #stages, 1, -1 do
+        local stage = stages[i]
+        local items = stage.content.items
+        if stage.after ~= nil and not stage.confirmed and not stage.walkSeen
+            and ((items == nil and stage.content.count > 0) or (items ~= nil and items[id] ~= nil)) then
+            table.remove(stages, i)
+            return
+        end
+    end
+end
+
 --- Record a sent letter the mail lane confirmed (`recipient`, `subject`, `items` as
 --- `{ itemId, qty }`, `moneyCopper`, `codCopper`). The send's own hook and this report
 --- describe one mail: it is one row, with the lane's items where the frame read none.
@@ -830,7 +1031,7 @@ local HANDLERS = {
         dropUnsent()
     end,
     MAIL_SEND_SUCCESS = function() onSendSuccess(BBB) end,
-    MAIL_FAILED = dropUnsent,
+    MAIL_FAILED = onMailFailed,
     SECURE_TRANSFER_CANCEL = dropUnsent,
 }
 
@@ -841,9 +1042,9 @@ do
         local ok, frame = pcall(create, "Frame")
         if ok and type(frame) == "table" and callable(frame.SetScript)
             and callable(frame.RegisterEvent) then
-            frame:SetScript("OnEvent", function(_, event)
+            frame:SetScript("OnEvent", function(_, event, ...)
                 local handler = HANDLERS[event]
-                if handler then pcall(handler) end
+                if handler then pcall(handler, ...) end
             end)
             for _, event in ipairs({ "MAIL_SHOW", "PLAYER_ENTERING_WORLD", "MAIL_SEND_SUCCESS",
                 "MAIL_FAILED", "SECURE_TRANSFER_CANCEL" }) do
@@ -886,6 +1087,21 @@ function BBB:MailHistorySummary()
         end
     end
     return summary
+end
+
+--- What this mailbox visit's answered takes handed over, whoever made them (the game's
+--- Open All, a click, another addon), as a fresh table: `letters` opened, `money` taken,
+--- `cod` paid on delivery, and `items` (the stacks' counts where the client named them,
+--- else the attachments). A take counts when it is answered (by an inbox walk, or
+--- reported through `RecordMailOpened`), whether or not the Opened list had room for its
+--- row; the sums start over when a mailbox opens.
+function BBB:MailHistoryVisit()
+    return {
+        letters = visit.letters,
+        money = math.min(visit.money, MAX_COPPER - 1),
+        cod = math.min(visit.cod, MAX_COPPER - 1),
+        items = visit.items,
+    }
 end
 
 -- ── The pane ────────────────────────────────────────────────────────────────

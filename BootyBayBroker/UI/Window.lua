@@ -172,7 +172,8 @@ local NAV_HINT = {
     end,
     mail = function()
         return label("UI_NAV_HINT_MAIL",
-            "Collect your mail and send items to your other characters at a mailbox.")
+            "Your mailbox, the mail you opened and sent, and items to send to your other "
+                .. "characters at a mailbox.")
     end,
     vendor = function()
         return label("UI_NAV_HINT_VENDOR",
@@ -1377,7 +1378,7 @@ local SECTION_EMPTY_TITLE = {
     cancel = function() return label("UI_SECTION_EMPTY_TITLE_CANCEL", "Nothing to cancel") end,
     market = function() return label("UI_SECTION_EMPTY_TITLE_MARKET", "No prices yet") end,
     crafting = function() return label("UI_SECTION_EMPTY_TITLE_CRAFTING", "Nothing to craft") end,
-    mail = function() return label("UI_SECTION_EMPTY_TITLE_MAIL", "Nothing to collect") end,
+    mail = function() return label("UI_SECTION_EMPTY_TITLE_MAIL", "Nothing to send") end,
     vendor = function() return label("UI_SECTION_EMPTY_TITLE_VENDOR", "Nothing to trade") end,
     warehouse = function() return label("UI_SECTION_EMPTY_TITLE_WAREHOUSE", "Nothing to move") end,
     destroy = function() return label("UI_SECTION_EMPTY_TITLE_DESTROY", "Nothing to destroy") end,

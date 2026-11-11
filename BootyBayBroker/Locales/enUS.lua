@@ -1531,11 +1531,6 @@ L["RECORD_OFF"] = "Recording stopped; /bbb record dump still prints what was see
 L["RECORD_USAGE"] = "Usage: /bbb record on · /bbb record off · /bbb record dump"
 L["RECORD_EMPTY"] = "Nothing recorded yet. /bbb record on, perform the step, then dump."
 L["RECORD_HEADER"] = "Action recorder: %d rows, %d dropped, %s seconds"
--- The mailbox collection lane's own trace (`/bbb mailtrace`): the frame is keyed, the
--- rows are tokens and never translated.
-L["CMD_MAILTRACE_HEADER"] = "Mail trace: %d rows, %d dropped"
-L["CMD_MAILTRACE_EMPTY"] = "Nothing yet. Open a mailbox, press Collect all or Collect next, then type this again."
-L["CMD_MAILTRACE_ROW"] = "%d %s"
 L["RECORD_IDENTITY"] = "v%s · build %s · interface %s · project %s · key %s"
 L["RECORD_ROW"] = "%d %s"
 L["RECORD_REFUSAL"] = "Refused: %s · addon %s · action %s"
@@ -1945,7 +1940,7 @@ L["UI_NAV_HINT_CANCEL"] = "Checks your own auctions for undercuts while the auct
 -- the auction house too, over the prices the addon already holds.
 L["UI_NAV_HINT_MARKET"] = "Prices for every item at your auction house, to search, sort and compare from anywhere."
 L["UI_NAV_HINT_CRAFTING"] = "Your craft queue and the materials it needs, crafted at the profession window."
-L["UI_NAV_HINT_MAIL"] = "Collect your mail and send items to your other characters at a mailbox."
+L["UI_NAV_HINT_MAIL"] = "Your mailbox, the mail you opened and sent, and items to send to your other characters at a mailbox."
 L["UI_NAV_HINT_VENDOR"] = "What you sold to merchants, and what to sell or buy while one is open."
 L["UI_NAV_HINT_WAREHOUSE"] = "Rules for what stays in your bags and what goes to the bank; Move all works at the bank."
 L["UI_NAV_HINT_DESTROY"] = "Items to break down into materials, one at a time, by hand."
@@ -2117,7 +2112,7 @@ L["UI_SECTION_EMPTY_TITLE_CANCEL"] = "Nothing to cancel"
 -- The title over UI_SECTION_EMPTY_MARKET.
 L["UI_SECTION_EMPTY_TITLE_MARKET"] = "No prices yet"
 L["UI_SECTION_EMPTY_TITLE_CRAFTING"] = "Nothing to craft"
-L["UI_SECTION_EMPTY_TITLE_MAIL"] = "Nothing to collect"
+L["UI_SECTION_EMPTY_TITLE_MAIL"] = "Nothing to send"
 L["UI_SECTION_EMPTY_TITLE_VENDOR"] = "Nothing to trade"
 L["UI_SECTION_EMPTY_TITLE_WAREHOUSE"] = "Nothing to move"
 L["UI_SECTION_EMPTY_TITLE_DESTROY"] = "Nothing to destroy"
@@ -2770,7 +2765,7 @@ L["LOGISTICS_STATE_READY"] = "Ready."
 L["LOGISTICS_STATE_BLOCKED"] = "%d of %d cannot start right now."
 L["LOGISTICS_STATE_INTERRUPTED"] = "This stopped part-done: %d of %d."
 L["LOGISTICS_STATE_IN_FLIGHT"] = "In progress: %d of %d."
-L["LOGISTICS_MAIL_PLAN_NONE"] = "Nothing to send from a task list. Your mailbox below works on its own."
+L["LOGISTICS_MAIL_PLAN_NONE"] = "Nothing to send from a task list."
 L["LOGISTICS_DESTROY_NONE_TITLE"] = "Nothing to destroy"
 L["LOGISTICS_RELOAD"] = "Reload"
 L["LOGISTICS_MOVES_FOOTER_ONE"] = "%d move"
@@ -3031,66 +3026,6 @@ L["MAIL_SEND_SECURE_CONFIRM"] = "the game is asking you to confirm this mail; an
 L["MAIL_SEND_OUTCOME_UNKNOWN"] =
     "the game never said whether the mail went; check your mailbox"
 L["MAIL_SEND_TRY_AGAIN"] = "Try sending again"
--- ── The inbox collection lane (MailAdapter.lua, second half) ────────────────
---
--- One sentence per refusal the walk can reach, the five outcomes a press and its settle
--- can answer, the cost line, and the line a cash-on-delivery confirmation carries. The
--- send half's words are not reused: a mail being sent and a mail being emptied fail in
--- different ways.
-L["MAIL_COLLECT_BLOCK_ADAPTER_DISABLED"] = "collecting mail is switched off."
-L["MAIL_COLLECT_BLOCK_ADAPTER_UNSUPPORTED"] =
-    "the game cannot empty a mailbox through the addon."
-L["MAIL_COLLECT_BLOCK_MAILBOX_CLOSED"] = "open a mailbox first."
-L["MAIL_COLLECT_BLOCK_IN_COMBAT"] = "not while you are in combat."
-L["MAIL_COLLECT_BLOCK_VALIDATION_FAILED"] = "this row is not collectable."
-L["MAIL_COLLECT_BLOCK_NO_SUCH_MAIL"] = "that mail is no longer in your inbox."
-L["MAIL_COLLECT_BLOCK_NOT_ARMED"] = "pick that mail first."
-L["MAIL_COLLECT_BLOCK_REVALIDATION_DIFF"] =
-    "this mail changed since you read it; nothing was taken."
--- The record queue is full: it frees once the desktop app has collected what is waiting
--- (read at a /reload or logout) and synced, not at the reload itself.
-L["MAIL_COLLECT_BLOCK_EVIDENCE_FULL"] =
-    "there is no room to record this; /reload or log out, then try again once the desktop app has synced."
-L["MAIL_COLLECT_BLOCK_TAKE_IN_FLIGHT"] =
-    "a mail is already being collected; wait for it to finish."
-L["MAIL_COLLECT_BLOCK_INVENTORY_FULL"] = "your bags are full; make room and try again."
-L["MAIL_COLLECT_BLOCK_CLIENT_REFUSED"] = "the game refused this mail."
-L["MAIL_COLLECT_BLOCK_ACTION_BLOCKED"] =
-    "the game blocked this action; it may not be allowed here."
-L["MAIL_COLLECT_BLOCK_ACTION_FORBIDDEN"] = "the game refused this action for the addon."
-L["MAIL_COLLECT_BLOCK_DECLINED"] =
-    "you declined the game's confirmation; the gold is still in the mail."
-L["MAIL_COLLECT_OUTCOME_REQUESTED"] = "collecting; the mailbox will answer in a moment"
-L["MAIL_COLLECT_OUTCOME_TAKEN"] = "the mail was collected"
-L["MAIL_COLLECT_OUTCOME_PARTIAL"] = "part of that mail is still in your inbox"
-L["MAIL_COLLECT_OUTCOME_FAILED"] = "the mailbox did not hand that mail over; it is still there"
-L["MAIL_COLLECT_OUTCOME_UNKNOWN"] =
-    "the game never said whether the mail was collected; check your mailbox"
-L["MAIL_COLLECT_SECURE_CONFIRM"] =
-    "the game is asking you to confirm taking this gold; answer its own dialog"
--- Over the inbox list: what the two collect presses take. The press names are the
--- captions LOGISTICS_COLLECT_ALL and LOGISTICS_COLLECT_NEXT, in the same words.
-L["MAIL_COLLECT_COST"] = "Collect all takes each mail with no charge in turn; Collect next takes one."
-L["MAIL_COLLECT_PAYS"] = "This press pays the charge on delivery. There is no second prompt."
--- A charge on delivery the player's gold does not cover, said before the press is offered.
-L["MAIL_COLLECT_BLOCK_COD_UNAFFORDABLE"] = "you have less gold than this charge; nothing was paid."
--- Why a Collect all run stopped, beside the refusal sentences above, each a clause in
--- lower case after "Stopped at 2 of 5:" (LOGISTICS_COLLECT_RUN_STOPPED). ROW_CAP: one press
--- reads at most the mails one walk of the mailbox lists; CONFIRM_LAPSED: the game's own
--- take-gold confirmation stood unanswered until its time ran out; STALLED: that mail was
--- collected, but the game sent no word the run could go on from before that time ran out.
-L["MAIL_COLLECT_RUN_ROW_CAP"] = "one press takes at most this many mails; press again for the rest."
--- CONFIRM_LAPSED: the game's take-money dialog asked and nothing followed; the lane cannot
--- hear whether the player answered, so the sentence says neither.
-L["MAIL_COLLECT_RUN_CONFIRM_LAPSED"] =
-    "the game asked about that mail and nothing followed; press again to go on."
-L["MAIL_COLLECT_RUN_PLAYER_STOPPED"] = "you stopped it; press again to go on."
--- NO_ANSWER: the client reported nothing about the take within the lane's window.
-L["MAIL_COLLECT_RUN_NO_ANSWER"] =
-    "the mailbox never said what became of that mail; look at it, then press again."
--- OPEN_ALL: the game's own Open All began during the run, which ended so the two never
--- take the same mail. Opens on that button's name.
-L["MAIL_COLLECT_RUN_OPEN_ALL"] = "Open All, the game's own button, took over; it collects the rest."
 -- ── The vendor family's two arms (VendorAdapter.lua) ────────────────────────
 --
 -- One sentence per refusal either arm can answer, plus the two guided-manual
@@ -3933,55 +3868,18 @@ L["DESTROY_REFUSAL_MIN_STACK_SHORT_COUNTS"] = "you have %d of this item; one go 
 
 -- ── The Mail section's inbox pane (Logistics.lua) ───────────────────────────
 --
--- The surface half of MailAdapter.lua's collection lane. The cost sentence is the
--- adapter's own (MAIL_COLLECT_COST, through BBB:MailCollectCostText()).
+-- What the mailbox holds, read from the game's own list. The addon takes no mail: the
+-- game's own Open All, or a click on a mail, does.
 L["LOGISTICS_COLLECT_HEADING"] = "Your mailbox"
 L["LOGISTICS_COLLECT_EMPTY_TITLE"] = "Mailbox empty"
 L["LOGISTICS_COLLECT_READING_TITLE"] = "Reading your mailbox"
-L["LOGISTICS_COLLECT_SHUT"] = "Open a mailbox to collect what is waiting in it."
-L["LOGISTICS_COLLECT_EMPTY"] = "Your mailbox is empty."
-L["LOGISTICS_COLLECT_UNSUPPORTED"] = "The game will not let an addon empty a mailbox. Use the mailbox itself."
-L["LOGISTICS_COLLECT_CHARGE"] = "You will pay"
-L["LOGISTICS_COLLECT_CHARGE_TO"] = "You will pay %s"
+L["LOGISTICS_COLLECT_SHUT"] = "Open a mailbox to see what is waiting in it."
 -- An inbox row's state word, in its State column: the inbox's own words, not the
 -- shared status words (UI_STATUS_*), whose tones mean other things. "In mailbox" is a
--- mail waiting in the mailbox, "Collecting" the one being taken now, and "On delivery"
--- a cash-on-delivery mail. Labels: capitalised, no full stop.
+-- mail waiting in the mailbox and "On delivery" a cash-on-delivery mail. Labels:
+-- capitalised, no full stop.
 L["LOGISTICS_COLLECT_ROW_COD"] = "On delivery"
 L["LOGISTICS_COLLECT_ROW_IN_MAILBOX"] = "In mailbox"
-L["LOGISTICS_COLLECT_ROW_TAKING"] = "Collecting"
-L["LOGISTICS_COLLECT_NEXT"] = "Collect next"
-L["LOGISTICS_COLLECT_PAY_NEXT"] = "Pay %s and collect"
--- The inbox pane's one collect press over a mail with no charge: it takes one whole
--- mail per press, the selected one or else the first in the list. The first number is
--- that mail's place among the mails with no charge, the second how many there are
--- ("Collect next · 1 of 96"). A caption: no full stop.
-L["LOGISTICS_COLLECT_NEXT_OF"] = "Collect next · %d of %d"
--- Over the inbox list, and as the greyed press's reason, when every mail left asks a
--- cash-on-delivery charge: the press never takes one unless the player selects it.
-L["LOGISTICS_COLLECT_ONLY_COD"] = "Only mail with a charge is left. Select one to pay for it and collect it."
-L["LOGISTICS_COLLECT_ONLY_BY_HAND"] = "Only mail to open yourself is left: from a Game Master, or refused by the game this visit."
--- Over the inbox list, and as the greyed press's reason, when the mail left holds no
--- gold and no items (a letter already emptied).
-L["LOGISTICS_COLLECT_NOTHING_LEFT"] = "Nothing is left to collect: the mail here carries no gold or items."
--- The greyed collect press's reason while the line over the inbox list says why it
--- cannot take the mail (one is already being collected, the charge is more than the
--- player's gold, the mail changed).
-L["LOGISTICS_COLLECT_HELD_WHY"] = "Nothing can be collected right now; the line above says why."
--- After a collect press stopped because the mail changed under it (the line
--- MAIL_COLLECT_BLOCK_REVALIDATION_DIFF, then this): the cash-on-delivery charge the
--- player read, then the one the mail asks now, each as coins. A sentence.
-L["LOGISTICS_COLLECT_MOVED_COD"] = "Its charge was %s; it is now %s."
--- The same stop over the gold the mail carries: the gold read, then the gold now.
-L["LOGISTICS_COLLECT_MOVED_MONEY"] = "The gold on it was %s; it is now %s."
--- The same stop over the mail's attachments: how many it held, then how many now.
-L["LOGISTICS_COLLECT_MOVED_ITEMS"] = "It held %d attachments; it now holds %d."
--- The inbox pane's collect press while the mail it took is still with the mailbox
--- (greyed until the mailbox answers; the result line says it is collecting). A caption:
--- no full stop.
-L["LOGISTICS_COLLECT_TAKING"] = "Collecting…"
--- That greyed press's reason, on its hover. A sentence.
-L["LOGISTICS_COLLECT_TAKING_WHY"] = "The mailbox is still answering the last press; press again once it has."
 -- The inbox list's column heads (the window's; the dock shows Gold, not Days left). Gold is
 -- each mail's own money, a cash-on-delivery charge shown with a minus; Days left the whole
 -- days before the mail is returned or deleted. Short: a column head.
@@ -3999,33 +3897,15 @@ L["LOGISTICS_COLLECT_HEAD_ONE_NO_GOLD"] = "1 mail"
 -- load as mail is taken or when the mailbox is opened again.
 L["LOGISTICS_COLLECT_OVER_CAP"] = "%d more wait; they load as you make room, or reopen the mailbox."
 L["LOGISTICS_COLLECT_OVER_CAP_ONE"] = "1 more waits; it loads as you make room, or reopen the mailbox."
--- The inbox pane's leading press: one press takes every mail with no charge, each next one
--- once the mailbox has handed over the one before. The number is how many it takes
--- ("Collect all · 4"). Captions: no full stop.
-L["LOGISTICS_COLLECT_ALL"] = "Collect all"
-L["LOGISTICS_COLLECT_ALL_OF"] = "Collect all · %d"
--- Its hover: what it does, then, when there are any, how many mails it leaves and why.
-L["LOGISTICS_COLLECT_ALL_TIP"] = "Takes every mail with no charge, one after another, each"
-    .. " once the mailbox has handed over the one before. It stops on any change and says why."
-L["LOGISTICS_COLLECT_ALL_SKIPS_COD"] = "Leaves %d with a charge on delivery; select one to pay for it."
-L["LOGISTICS_COLLECT_ALL_SKIPS_ROOM"] = "Leaves %d with items until your bags have room."
-L["LOGISTICS_COLLECT_ALL_SKIPS_GM"] = "Leaves %d from a Game Master; open them yourself."
-L["LOGISTICS_COLLECT_ALL_SKIPS_REFUSED"] = "Leaves %d the game refused this visit; open them yourself."
--- On the result line while a Collect all press runs and after it finished: how many mails
--- it has taken of how many it counted. No full stop.
-L["LOGISTICS_COLLECT_PROGRESS"] = "Collected %d of %d"
--- After it stopped: how many it had taken of how many, then why, a clause in lower case
--- (MAIL_COLLECT_BLOCK_* or MAIL_COLLECT_RUN_*).
-L["LOGISTICS_COLLECT_RUN_STOPPED"] = "Stopped at %d of %d: %s"
--- The leading press while the run goes, and its hover (also the greyed press's reason
--- once pressed). A caption, then a sentence.
-L["LOGISTICS_COLLECT_RUN_STOP"] = "Stop"
-L["LOGISTICS_COLLECT_STOP_TIP"] = "The mail already asked for still arrives; nothing after it is taken."
--- The game's own Open All is taking the inbox: two walkers would take the same letter.
-L["LOGISTICS_COLLECT_OPEN_ALL_RUNNING"] = "The game's own Open All is running; this press waits for it."
--- A Collect all press that stopped because the mailbox changed between reading the press
--- and clicking it: the mails it counted, then the mails it would count now.
-L["LOGISTICS_COLLECT_MOVED_COUNT"] = "Mails to collect: %d when read, %d now."
+-- Over the inbox list once mail has left the inbox during this visit, whoever took it (the
+-- game's own Open All, a click on a mail, another addon): how many mails. The gold and the
+-- items taken follow after " · " (coin icons; MAIL_HISTORY_ITEMS). A label: no full stop.
+L["LOGISTICS_COLLECT_VISIT_ONE"] = "Collected this visit: %d mail"
+L["LOGISTICS_COLLECT_VISIT_MANY"] = "Collected this visit: %d mails"
+-- Under the head line while the mailbox holds mail that button takes: where the mail is
+-- collected. %s is the game's own caption for its Open All button, read from the game;
+-- keep it whole.
+L["LOGISTICS_COLLECT_OPEN_ALL_HINT"] = "The mailbox's own %s button collects your mail."
 
 -- ── The four logistics slash arms (Core.lua) ────────────────────────────────
 --
@@ -4882,10 +4762,11 @@ L["LOGISTICS_DESTROY_HOW_PROSPECT"] = "disenchant or prospect"
 -- One method: Classic Era and WoW Forever.
 L["LOGISTICS_DESTROY_HOW_DISENCHANT"] = "disenchant"
 L["LOGISTICS_DESTROY_NO_SYNC_LANE"] = "Task lists, which put stacks to destroy here, are not available on this version of WoW. Cast the spell from your spellbook instead."
--- The Mail section's line over its inbox where no task list can ever arrive (no desktop
--- app, or a version of WoW without task lists): what the pane below does, and where to
--- send from. "Send Mail" is the name of the mailbox's own tab; use the client's word.
-L["LOGISTICS_MAIL_LOCAL_ONLY"] = "Collect your mail below; send from the mailbox's own Send Mail tab."
+-- The Mail section's line where no task list can ever arrive (no desktop app, or a
+-- version of WoW without task lists): where to send from. It stands over the mailbox, the
+-- Opened list and the Sent list alike, so it names none of them. "Send Mail" is the name
+-- of the mailbox's own tab; use the client's word.
+L["LOGISTICS_MAIL_LOCAL_ONLY"] = "To send mail, use the mailbox's own Send Mail tab."
 -- Joined after the Destroy section's no-list sentence while a fight greys its Reload press.
 L["LOGISTICS_RELOAD_AFTER_FIGHT"] = "In combat: reload once the fight ends."
 -- The note under the Warehouse list naming the item whose task-list moves the player's
@@ -4900,7 +4781,7 @@ L["LOGISTICS_NOTE_COVERED_ITEM"] = "%d task-list moves of %s are left to your ow
 -- that banner, and LOGISTICS_ROW_PAUSED the row's own state word in its list, in
 -- Auctioning's word for the same switch (AUC_ROW_PAUSED).
 L["LOGISTICS_PAUSED_WAREHOUSE"] = "Moving stacks between your bags and bank is paused for now. Drag them yourself meanwhile."
-L["LOGISTICS_PAUSED_MAIL"] = "Collecting and sending mail is paused for now. Use the mailbox's own window meanwhile."
+L["LOGISTICS_PAUSED_MAIL"] = "Sending mail from this list is paused for now. Use the mailbox's own window meanwhile."
 L["LOGISTICS_PAUSED_VENDOR"] = "Selling and buying from this list is paused for now. Use the merchant's own window meanwhile."
 L["LOGISTICS_PAUSED_VENDOR_SELL"] = "Selling from this list is paused for now. Use the merchant's own window meanwhile."
 L["LOGISTICS_PAUSED_VENDOR_BUY"] = "Buying from this list is paused for now. Use the merchant's own window meanwhile."

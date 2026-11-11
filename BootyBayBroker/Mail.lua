@@ -258,12 +258,17 @@ end
 
 -- Walk one mail's slots into `letter.items` (MailHistory.lua's reading of that letter),
 -- and, for an answering non-COD mail (`counted`), into the character's mail reading.
-local function observeAttachments(pass, index, rawItemCount, letter, counted)
+-- A header that answered (`spoke`) with no count is a mail with nothing attached, as
+-- Blizzard's inbox reads it (`hasItem = itemCount`; Open All takes an item only where
+-- `itemCount and itemCount > 0`), so no slot is read; a header that answered nothing at
+-- all says nothing about its slots, which are walked.
+local function observeAttachments(pass, index, rawItemCount, letter, counted, spoke)
     if not pass.readable then
         if counted then pass.partial = true end
         letter.partial = true
         return
     end
+    if rawItemCount == nil and spoke then return end
     local want = readCount(rawItemCount)
     if want == 0 then return end
     local seen = 0
@@ -936,6 +941,10 @@ local function sweepInbox(self, atClose)
         local cod = (rawCod == nil) and 0 or readCopper(rawCod)
         -- A real boolean: `headerOk and money and cod` would be a number when true.
         local answered = headerOk and money ~= nil and cod ~= nil
+        -- Whether the header answered any cell at all, which is what lets a nil count mean
+        -- "nothing attached".
+        local spoke = rawSender ~= nil or rawSubject ~= nil or rawMoney ~= nil or rawCod ~= nil
+            or rawDaysLeft ~= nil
         local letter = nil
         if answered then
             letter = { index = i, sender = rawSender, subject = rawSubject, money = money,
@@ -952,11 +961,11 @@ local function sweepInbox(self, atClose)
             -- A COD mail is not the player's until paid: its copper and attachments are
             -- skipped, but it counts as read.
             read = read + 1
-            if attachments then observeAttachments(attachments, i, rawItemCount, letter, false) end
+            if attachments then observeAttachments(attachments, i, rawItemCount, letter, false, spoke) end
         else
             read = read + 1
             copper = copper + money
-            if attachments then observeAttachments(attachments, i, rawItemCount, letter, true) end
+            if attachments then observeAttachments(attachments, i, rawItemCount, letter, true, spoke) end
         end
         -- Invoices on every answering mail, COD included: a sale happened either way.
         if answered and invoices then
@@ -980,7 +989,7 @@ local function sweepInbox(self, atClose)
     -- The mail history reads letters leaving only from a walk that covered every mail
     -- the client holds, at an open mailbox: a slice would read as letters taken.
     if refused == 0 and walk == n and state.mailOpen then
-        addonAnswer(self, "MailHistoryObserveInbox", letters)
+        addonAnswer(self, "MailHistoryObserveInbox", letters, readCount(rawTotal))
     end
 
     -- Gate three: the mailbox answered but no mail did, a shape change or a wholesale
@@ -1154,151 +1163,8 @@ local function wireMailbox(self)
     return true
 end
 
--- ── Blizzard's own Open All, observed ───────────────────────────────────────
--- `OpenAllMail` (OpenAllMailMixin on every client) takes the inbox from its OnUpdate; the
--- mailbox panel counts that run as it counts its own, so post-hooks on the button's start
--- and stop methods record it here: `started` letters listed at its start, `taken` the most
--- that have left since (read at each inbox update), `active` until the button stops. Read
--- only: nothing here calls the button or takes a mail. The mailbox closing forgets it.
-local openAll = nil
-local openAllRuns = 0
-local openAllHooked = false
-
-local function openAllRepaint()
-    if type(BBB.RefreshMailCollect) == "function" then pcall(BBB.RefreshMailCollect, BBB) end
-end
-
--- The letters Blizzard's Open All will take, as the lane's own plan reads them (no charge,
--- not a Game Master's, holding gold or items), counted by identity so a twin arriving
--- mid-run is not mistaken for one that left. nil where the lane is not loaded.
-local function openAllLetters()
-    local rowsFn, planFn = BBB.MailCollectRows, BBB.MailCollectRunPlan
-    if type(rowsFn) ~= "function" or type(planFn) ~= "function" then return nil end
-    local okRows, rows = pcall(rowsFn, BBB)
-    if not okRows or type(rows) ~= "table" then return nil end
-    local okPlan, plan = pcall(planFn, BBB, rows, false)
-    if not okPlan or type(plan) ~= "table" or type(plan.ids) ~= "table" then return nil end
-    local byId = {}
-    for _, row in ipairs(rows) do byId[row.id] = row.identity end
-    local letters, n = {}, 0
-    for _, id in ipairs(plan.ids) do
-        local identity = byId[id]
-        if identity ~= nil then
-            letters[identity] = (letters[identity] or 0) + 1
-            n = n + 1
-        end
-    end
-    return letters, n
-end
-
--- How many of the run's letters the list no longer shows, or nil where the lane cannot say.
-local function openAllGone()
-    local rowsFn = BBB.MailCollectRows
-    if openAll == nil or openAll.letters == nil or type(rowsFn) ~= "function" then return nil end
-    local ok, rows = pcall(rowsFn, BBB)
-    if not ok or type(rows) ~= "table" then return nil end
-    local now = {}
-    for _, row in ipairs(rows) do now[row.identity] = (now[row.identity] or 0) + 1 end
-    local gone = 0
-    for identity, count in pairs(openAll.letters) do
-        local here = now[identity] or 0
-        if here < count then gone = gone + (count - here) end
-    end
-    return gone
-end
-
--- The letters that left since the button began, read off the list it is emptying.
-local function noteOpenAllProgress()
-    if openAll == nil or not openAll.active then return end
-    local gone = openAllGone()
-    if gone == nil then
-        local count = _G.GetInboxNumItems
-        local held = type(count) == "function" and tonumber((count())) or nil
-        if held == nil then return end
-        gone = openAll.started - held
-    end
-    if gone > openAll.taken then openAll.taken = math.min(gone, openAll.started) end
-end
-
-local function watchOpenAll()
-    if openAllHooked then return true end
-    local button, hook = _G.OpenAllMail, _G.hooksecurefunc
-    if type(button) ~= "table" or type(button.StartOpening) ~= "function"
-        or type(button.StopOpening) ~= "function" or type(hook) ~= "function" then
-        return false
-    end
-    local ok = pcall(hook, button, "StartOpening", function()
-        local letters, n = openAllLetters()
-        if letters == nil then
-            local count = _G.GetInboxNumItems
-            n = type(count) == "function" and tonumber((count())) or 0
-        end
-        -- Start calls Stop at once where nothing can be taken (full bags, nothing free), and
-        -- post-hooks run after their calls, so the stop hook has run before this one: the
-        -- button's own state says whether a run is going at all (Start disables it, Stop
-        -- enables it again). A run that stopped before it began is no run.
-        local stopped = false
-        if type(button.IsEnabled) == "function" then
-            local okEnabled, enabled = pcall(button.IsEnabled, button)
-            stopped = okEnabled and enabled == true
-        end
-        if stopped then
-            openAll = nil
-        else
-            openAllRuns = openAllRuns + 1
-            openAll = { id = openAllRuns, active = true, started = n or 0, taken = 0,
-                letters = letters }
-            -- Two walkers on one inbox would take the same letter: the lane's own run ends.
-            if type(BBB.MailCollectRunOpenAllBegan) == "function" then
-                pcall(BBB.MailCollectRunOpenAllBegan, BBB)
-            end
-        end
-        openAllRepaint()
-    end)
-    ok = ok and pcall(hook, button, "StopOpening", function()
-        if openAll ~= nil then
-            noteOpenAllProgress()
-            openAll.active = false
-        end
-        openAllRepaint()
-    end)
-    openAllHooked = ok
-    return ok
-end
-
---- Blizzard's own Open All as this file saw it this visit, or nil: `id` (this session's
---- nth run), `active`, `started` (letters listed when it began) and `taken` (the most that
---- have left since). A fresh table.
-function BBB:MailOpenAllState()
-    if openAll == nil then return nil end
-    return { id = openAll.id, active = openAll.active, started = openAll.started,
-        taken = openAll.taken }
-end
-
---- Forget a finished run: the lane's own press takes the panel's line back. A run still
---- going is kept, so the presses it holds stay held: two walkers would take one letter.
-function BBB:MailOpenAllForget()
-    if openAll ~= nil and openAll.active then return false end
-    openAll = nil
-    return true
-end
-
---- Hook the button where it stands now; false where it is not there yet. The panel's own
---- ungated listener calls this at each MAIL_SHOW, so an install with no consent to the
---- gold capture (which gates `InitMail`) still counts the game's run.
-function BBB:MailOpenAllWatch()
-    return watchOpenAll()
-end
-
---- Read the run's progress off the list, for the same ungated listener's inbox updates.
-function BBB:MailOpenAllNote()
-    noteOpenAllProgress()
-    return openAll ~= nil
-end
-
 -- The gold arms' seam; the gold record is still written only under a granted gold tier.
 function BBB:InitMail()
-    watchOpenAll()
     return wireMailbox(self)
 end
 
@@ -1321,27 +1187,11 @@ end
 function BBB:OnMailShow()
     claimStateFor(self:GetCharacterKey())
     state.mailOpen = true
-    -- A client that builds its mail window late is hooked at the first show.
-    watchOpenAll()
-    -- The collection lane's per-visit memory (the mails the game refused) starts over.
-    if type(self.MailCollectVisitBegan) == "function" then pcall(self.MailCollectVisitBegan, self) end
-    -- MAIL_SHOW is the request; MAIL_INBOX_UPDATE is the answer that vouches for the list.
+    -- MAIL_SHOW is the request (Blizzard's own mail window makes it; the addon asks the
+    -- server for nothing); MAIL_INBOX_UPDATE is the answer that vouches for the list.
     state.inboxVouched = false
     -- A fresh throttle window per visit.
     state.rescanAt = nil
-    -- Blizzard's own mail window asks the server for the list on every show, and the
-    -- modern engine throttles the request (`C_Mail.CanCheckInbox`) and answers a second
-    -- one later with the same list; asked here only where that window is absent and the
-    -- client says it may be.
-    if type(_G.MailFrame) ~= "table" then
-        local ns = _G.C_Mail
-        local allowed = true
-        if type(ns) == "table" and type(ns.CanCheckInbox) == "function" then
-            local ok, can = pcall(ns.CanCheckInbox)
-            allowed = not ok or can ~= false
-        end
-        if allowed then BBB.ClientCall(_G.CheckInbox) end
-    end
     -- NO SWEEP HERE: the request has only just gone out, so the inbox reads 0 mails whether
     -- empty or unanswered, and gate one would trust that zero.
 end
@@ -1354,7 +1204,6 @@ function BBB:OnMailInboxUpdate()
     claimStateFor(self:GetCharacterKey())
     if not state.mailOpen then return end
     state.inboxVouched = true
-    noteOpenAllProgress()
     rescanInboxThrottled(self)
 end
 
@@ -1378,7 +1227,6 @@ function BBB:OnMailClosed()
     -- A take no absence answered this visit must not retire a mail the next visit merely
     -- stops showing.
     state.invoiceTakes = {}
-    openAll = nil
 end
 
 -- The public entry point for the /bbb surfaces and the suite: always the non-close path.
@@ -1403,4 +1251,63 @@ function BBB:MailInvoiceState()
         refused = faultCount(self.ledgerInvoiceRefusals),
         claimedByGuidedBuy = faultCount(self.ledgerInvoicesClaimed),
     }
+end
+
+-- ── The inbox, as the mailbox pane lists it ─────────────────────────────────
+
+--- Every mail the client lists now, for the mailbox pane: `index`, `sender`, `subject`,
+--- `moneyCopper`, `codCopper`, `attachments`, `daysLeft` (nil where unreadable), `cod`
+--- and `isGM`, as fresh tables. `{}` while Blizzard's mail window is not shown, nil where
+--- the client publishes no inbox reader. Header reads only: no attachment, no invoice,
+--- no command, nothing stored, so it costs nothing beside anybody's takes.
+---
+--- NO NUMBER HERE COMES FROM A PRICE SOURCE: a row's money is the copper the mail itself
+--- carries.
+function BBB:MailInboxRows()
+    if type(_G.GetInboxNumItems) ~= "function" or type(_G.GetInboxHeaderInfo) ~= "function" then
+        return nil
+    end
+    local frame = _G.MailFrame
+    if type(frame) ~= "table" or type(frame.IsShown) ~= "function" then return {} end
+    local shownOk, shown = pcall(frame.IsShown, frame)
+    if not shownOk or not shown then return {} end
+    local ok, rawNum = BBB.ClientCallAll(_G.GetInboxNumItems)
+    local n = ok and readCount(rawNum) or nil
+    if not n then return {} end
+    local walk = math.min(n, math.max(0, BBB.StoredBound(BBB.MAIL_MAX_MAILS, 100)))
+    local rows = {}
+    for i = 1, walk do
+        local headerOk, _, _, sender, subject, money, cod, rawDaysLeft, itemCount,
+            _, _, _, _, isGM = BBB.ClientCallAll(_G.GetInboxHeaderInfo, i)
+        if headerOk and (type(sender) == "string" or type(subject) == "string") then
+            local days = tonumber(rawDaysLeft)
+            if days ~= nil and (days ~= days or days < 0 or days > 1e6) then days = nil end
+            local codCopper = readCopper(cod) or 0
+            rows[#rows + 1] = {
+                index = i,
+                sender = type(sender) == "string" and sender or "",
+                subject = type(subject) == "string" and subject or "",
+                moneyCopper = readCopper(money) or 0,
+                codCopper = codCopper,
+                attachments = readCount(itemCount) or 0,
+                daysLeft = days,
+                cod = codCopper > 0,
+                isGM = isGM == true,
+            }
+        end
+    end
+    return rows
+end
+
+--- How many mails the character has, the client's second answer, or nil. For what a
+--- surface says, never what a walk addresses: the client holds at most its own inbox
+--- size and hands the rest over as mails are taken.
+function BBB:MailInboxTotal()
+    local fn = _G.GetInboxNumItems
+    if type(fn) ~= "function" then return nil end
+    local ok, _, total = pcall(fn)
+    if not ok then return nil end
+    local number = tonumber(total)
+    if type(number) ~= "number" or number ~= number or number < 0 then return nil end
+    return math.floor(number)
 end

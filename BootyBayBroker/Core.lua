@@ -173,6 +173,8 @@ function BBB:StampSchema()
     local g = self.db and self.db.global
     if type(g) ~= "table" then return end
     g.svSchema = BBB.SV_SCHEMA   -- DB-ROOT shape stamp (per-envelope svSchema is separate)
+    -- A retired diagnostic ring nothing reads; AceDB would keep it in the account file.
+    g.mailtrace = nil
 end
 
 -- Session-only: set when the client announces this addon's SavedVariables were too
@@ -4383,35 +4385,6 @@ function slash.arms.record(self, arg)
     local word = arg:match("^(%a*)$")
     if word == nil or not self.RunActionRecorder then return false end
     self:RunActionRecorder(word)
-    return true
-end
-
--- The mailbox collection lane's own trace (MailAdapter.lua), gated on the method alone
--- and off the help list: diffable tokens about the last presses, for a report of one
--- that went wrong.
-function slash.arms.mailtrace(self, arg)
-    if arg ~= "" or type(self.MailCollectTrace) ~= "function" then return false end
-    local rows, dropped = self:MailCollectTrace()
-    self:Print(BBB.FormatLabel("CMD_MAILTRACE_HEADER", "Mail trace: %d rows, %d dropped",
-        #rows, tonumber(dropped) or 0))
-    if #rows == 0 then
-        self:Print(BBB.LocaleLabel("CMD_MAILTRACE_EMPTY",
-            "Nothing yet. Open a mailbox, press Collect all or Collect next, then type this again."))
-    end
-    for i, row in ipairs(rows) do
-        -- The cells are tokens, never translated (the recorder's rows take the same shape).
-        local at = type(row.t) == "number" and ("%.1f"):format(row.t) or "nil"
-        local cells = ("t=%s k=%s a=%s b=%s p=%s n=%s"):format(at, tostring(row.k),
-            tostring(row.a), tostring(row.b), tostring(row.p), tostring(row.n))
-        self:Print("  " .. BBB.FormatLabel("CMD_MAILTRACE_ROW", "%d %s", i, cells))
-    end
-    -- The panel's own paint state, so a report says what was on screen (tokens too).
-    if type(self.MailDockDiagnostic) == "function" then
-        local ok, lines = pcall(self.MailDockDiagnostic, self)
-        if ok and type(lines) == "table" then
-            for _, line in ipairs(lines) do self:Print("  " .. tostring(line)) end
-        end
-    end
     return true
 end
 
