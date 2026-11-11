@@ -2497,8 +2497,8 @@ local function workflowSearchSpend(self)
     return spent, ceiling
 end
 
--- Is the contribution sweep holding the slot? On Retail there is no scanner, which
--- reads as false rather than raising.
+-- Is the contribution sweep holding the slot? Where no scanner is loaded this reads as
+-- false rather than raising.
 local function workflowScanInFlight(self)
     if type(self.GetScanProgress) ~= "function" then return false end
     local ok, progress = pcall(self.GetScanProgress, self)

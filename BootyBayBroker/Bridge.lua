@@ -1043,16 +1043,19 @@ end
 
 -- Do prices reach this install with no scan? Only on an install the desktop app writes
 -- (IsStandalone false) whose app says it delivers that way (HelperDeliveryWithoutScan), or
--- on WoW Forever, whose delivery never needed a scan under any desktop app; never on a
--- market only the player's own sweep prices (LocalSweepOnlyMarket). The one rule behind
--- the automatic scan's default and every sentence that tells the player the app delivers
--- their prices; elsewhere the player's own scan prices the realm, and on an older app's
--- Classic install it still earns the window. Read at call time. An unreadable install
--- answers false, so nothing promises a delivery it cannot vouch for.
+-- on WoW Forever and Retail, whose delivery never needed a scan under any desktop app;
+-- never on a market only the player's own sweep prices (LocalSweepOnlyMarket). The one
+-- rule behind every sentence that tells the player the app delivers their prices, and the
+-- automatic scan's default off Retail (AutoscanEnabled); elsewhere the player's own scan
+-- prices the realm, and on an older app's Classic install it still earns the window. Read
+-- at call time. An unreadable install answers false, so nothing promises a delivery it
+-- cannot vouch for.
 function BBB:PricesDeliveredWithoutScan()
     if not self:HelperDeliveryWithoutScan() then
         local okVersion, version = pcall(self.GetGameVersion, self)
-        if not (okVersion and version == "forever") then return false end
+        if not (okVersion and (version == "forever" or version == "retail")) then
+            return false
+        end
     end
     local okLocal, sweepsLocally = pcall(self.LocalSweepOnlyMarket, self)
     if okLocal and sweepsLocally == true then return false end
@@ -1062,16 +1065,21 @@ end
 
 -- Does the auction house get scanned on its own when it opens, and whose choice is that
 -- ("player" or "default")? The one rule every automatic start and every sentence about
--- it reads. A boolean `scanner.enabled` is the player's `/bbb autoscan on|off`; unset,
--- an install the app delivers with no scan (PricesDeliveredWithoutScan) waits for the
--- player's press, and every other install scans, its own sweep pricing the realm. Read
--- at call time, so the app's write moves the default with it. Nil where the preference
--- is unreadable; a predicate that raises counts as no delivery, so the scan stays on.
+-- it reads. A boolean `scanner.enabled` is the player's `/bbb autoscan on|off`; unset, a
+-- Retail market takes RETAIL_AUTOSCAN_DEFAULT on every install, an install the app
+-- delivers with no scan (PricesDeliveredWithoutScan) waits for the player's press, and
+-- every other install scans, its own sweep pricing the realm. Read at call time, so the
+-- app's write moves the default with it. Nil where the preference is unreadable; a
+-- predicate that raises counts as no delivery, so the scan stays on.
 function BBB:AutoscanEnabled()
     local sc = self:ProfileTable("scanner")
     if not sc then return nil end
     local set = sc.enabled
     if set == true or set == false then return set, "player" end
+    local okRetail, retail = pcall(self.RetailOwnScanMarket, self)
+    if okRetail and retail == true then
+        return self.RETAIL_AUTOSCAN_DEFAULT == true, "default"
+    end
     local ok, delivered = pcall(self.PricesDeliveredWithoutScan, self)
     return not (ok and delivered == true), "default"
 end
@@ -1092,14 +1100,14 @@ end
 -- ReplicateScan.lua's visit and write). Two disjoint ways in: a consented install
 -- sweeps for the upload (ScanCollectionAllowed), and a STANDALONE install sweeps for
 -- its own prices into the local store the helper never reads. Both need
--- IsScanUploadSupported. A market with no scan lane sweeps only into that local store
--- (Constants.lua LocalSweepOnlyMarket), unless the desktop app's policy turns the
--- market off: Core.lua ApplyCollectionPolicy clears that store at every load under
--- it, so a sweep there would be lost at the next /reload. Retail never sweeps. What a
--- sweep may upload still asks ScanCollectionAllowed.
+-- IsScanUploadSupported. A market with no scan lane, and a Retail market, sweep only into
+-- that local store (Constants.lua LocalSweepOnlyMarket, RetailOwnScanMarket), unless the
+-- desktop app's policy turns the market off: Core.lua ApplyCollectionPolicy clears that
+-- store at every load under it, so a sweep there would be lost at the next /reload. What
+-- a sweep may upload still asks ScanCollectionAllowed.
 function BBB:ScanSweepAllowed(region)
     if self:ScanCollectionAllowed(region) then return true end
-    if self:LocalSweepOnlyMarket(region) then
+    if self:LocalSweepOnlyMarket(region) or self:RetailOwnScanMarket(region) then
         local p = policy(self)
         return not (p and p.marketCollectionEnabled == false)
     end
@@ -1242,8 +1250,8 @@ local MAX_COPPER = 10 ^ 12
 -- after the next /reload. Scanner.lua owns that snapshot and its own read-time window
 -- (openScanPrices, a mirror of currentBucket); what lives HERE is which source each
 -- item's figure is drawn from, in the shared accessors so the tooltip and the bag total
--- cannot disagree. The scan accessors are feature-detected (Scanner.lua is absent on
--- Retail).
+-- cannot disagree. The scan accessors are feature-detected (a client whose TOC loads
+-- no ScanPrices.lua has none).
 
 -- When the delivered bucket's data was observed, or nil. `observedAt` only: the fetch
 -- instant (downloadTime) always follows the upload of the sweep that earned the window,

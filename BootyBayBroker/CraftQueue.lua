@@ -1195,11 +1195,11 @@ function BBB:CraftQuote(itemId, memo, vendor)
 end
 
 --- Why a paint shows no figure: `off` (the addon's price switch), `no_pool` (no market
---- prices here: Classic Era in China), `no_scan` (priced only by delivery: Retail),
---- `delivered` (an install the desktop app delivers with no scan, on a realm it
---- delivers, which a scan may also price) or `scan` (a scan prices it: an install running
---- without the app, one an older app writes, and the own-sweep markets; no window open
---- yet or one lapsed). Reads no price.
+--- prices here: Classic Era in China), `no_scan` (a client with no scanner, priced only
+--- by what arrives), `delivered` (an install the desktop app delivers with no scan, on a
+--- realm it delivers, which a scan may also price) or `scan` (a scan prices it: an install
+--- running without the app, Retail included, one an older app writes, and the own-sweep
+--- markets; no window open yet or one lapsed). Reads no price.
 function BBB:CraftNoFiguresCause()
     if not self.IN_GAME_PRICE_DELIVERY_ENABLED then return "off" end
     local pool = nil
@@ -1214,15 +1214,8 @@ function BBB:CraftNoFiguresCause()
             if not (okLocal and sweepsLocally == true) then return "no_pool" end
         end
     end
-    local okAlone, alone = false, nil
-    if callable(self.IsStandalone) then okAlone, alone = pcall(self.IsStandalone, self) end
-    -- The scanner is loaded only where a sweep can price this realm (Classic and WoW
-    -- Forever; never Retail), so its init entry says whether a scan could help. Without
-    -- one, delivery is the only source, and a standalone install has no app to deliver.
-    if not callable(self.InitScanner) then
-        if okAlone and alone == true then return "app_only" end
-        return "no_scan"
-    end
+    -- Without a scanner, what arrives is the only source.
+    if not callable(self.InitScanner) then return "no_scan" end
     -- An app that delivers with no scan (Bridge.lua PricesDeliveredWithoutScan) reaches
     -- the installs it writes, scan or none, so the sentence there names no scan; a scan
     -- prices the realm everywhere else, an older app's install included.
@@ -1264,13 +1257,6 @@ function BBB:NoFiguresReasonText(cause)
         return label("CRAFT_OVERLAY_NO_PRICES_NO_POOL", "This realm has no market prices.")
     elseif cause == "no_scan" or cause == "delivered" then
         return label("CRAFT_OVERLAY_NO_PRICES_NO_SCAN", "No market prices yet.")
-    elseif cause == "app_only" then
-        if callable(self.GameRunsOnMac) and self:GameRunsOnMac() then
-            return label("CRAFT_NO_PRICES_APP_ONLY_MAC",
-                "Retail prices arrive only through the desktop app, which runs on Windows.")
-        end
-        return label("CRAFT_NO_PRICES_APP_ONLY",
-            "Retail prices arrive only through the desktop app.")
     end
     return nil
 end

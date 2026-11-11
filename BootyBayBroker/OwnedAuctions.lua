@@ -179,7 +179,7 @@ end
 
 -- Blizzard's own auction frame per generation: the owner-list getters answer only while
 -- it is up, so the frame is the readability signal (the asker's frame hears
--- AUCTION_HOUSE_CLOSED on the modern arm; the fan-out only where no scanner ships).
+-- AUCTION_HOUSE_CLOSED on the modern arm; the fan-out only where no scanner is loaded).
 local AUCTION_FRAMES = { "AuctionHouseFrame", "AuctionFrame" }
 
 -- true = open, false = closed, nil = no recognised frame ("cannot tell", never "closed").
@@ -954,7 +954,7 @@ function BBB:InitOwnedAuctions()
     elseif auctionHouseMember("QueryOwnedAuctions") then
         self._ownedApi = "modern"
         self:RegisterEvent("OWNED_AUCTIONS_UPDATED", "OnOwnedAuctionsModernUpdate")
-        -- Without the scanner (Retail) the window closes on AUCTION_HOUSE_CLOSED itself,
+        -- Where no scanner is loaded the window closes on AUCTION_HOUSE_CLOSED itself,
         -- deterministically; probed by the scanner's handler, not the flavor.
         if not self.OnAuctionHouseClosed then
             self:AddEventListener("AUCTION_HOUSE_CLOSED", "OnOwnedAuctionsClosed")
@@ -962,7 +962,7 @@ function BBB:InitOwnedAuctions()
     end
 end
 
--- Retail only, where no scanner ships — see InitOwnedAuctions. The asker's own frame
+-- Only where no scanner is loaded — see InitOwnedAuctions. The asker's own frame
 -- hears the same close; both are idempotent.
 function BBB:OnOwnedAuctionsClosed()
     closeVisit()

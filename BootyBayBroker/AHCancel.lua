@@ -263,7 +263,7 @@ local function frameVisible()
 end
 
 -- Is an auction house open in front of the player? `true`, `false`, or nil for "cannot
--- tell", from four sources in order (Retail loads no Scanner.lua): the scanner's
+-- tell", from four sources in order (a client may load no Scanner.lua): the scanner's
 -- three-state read verbatim; else the collector's close through its fan-out; else this
 -- lane's own AUCTION_HOUSE_CLOSED; and wherever those answered nil, Blizzard's frame.
 function BBB:AHVisitOpen()

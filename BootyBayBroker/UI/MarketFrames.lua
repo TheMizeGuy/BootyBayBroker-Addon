@@ -82,14 +82,6 @@ TEXT.closedScanNextDock = function()
     return label("MARKET_STATE_CLOSED_SCAN_NEXT_DOCK",
         "Scan it from the Scan tab; the Market fills when the scan finishes.")
 end
-TEXT.retail = function()
-    if F.answers("GameRunsOnMac") then
-        return label("MARKET_STATE_RETAIL_STANDALONE_MAC",
-            "Retail prices arrive only through the desktop app, which runs on Windows.")
-    end
-    return label("MARKET_STATE_RETAIL_STANDALONE",
-        "Retail prices arrive only through the desktop app.")
-end
 TEXT.goScan = function() return label("MARKET_GO_SCAN", "Go to Scan") end
 TEXT.showAll = function() return label("MARKET_SHOW_ALL", "Show all") end
 TEXT.showUnlisted = function() return label("MARKET_SHOW_UNLISTED", "Show unlisted") end
@@ -3796,7 +3788,6 @@ F.APP = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
     nextResolver = F.appNext }
 F.APP_SCAN = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.closedApp,
     nextResolver = F.appScanNext }
-F.RETAIL = { titleResolver = TEXT.closedTitle, becauseResolver = TEXT.retail }
 
 -- The closed state's words, by what this install can be priced by. The enumeration has
 -- already said no source is open; these answers only say why, and what would open one.
@@ -3812,7 +3803,8 @@ function F.closedModel(view)
     end
     if not F.answers("IsStandalone") then return "empty", sweep and F.APP_SCAN or F.APP end
     if sweep then return "empty", scanModel end
-    return "empty", F.RETAIL
+    -- No scan can run here, so only a delivery could price this realm.
+    return "empty", F.APP
 end
 
 -- The table's own state for what the model says: switched off, closed, a raise, or a

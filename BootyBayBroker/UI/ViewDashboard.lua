@@ -92,19 +92,9 @@ local TEXT = {
     valueOff = function()
         return label("UI_DASH_VALUE_OFF", "Prices are switched off in the addon")
     end,
-    -- An install the desktop app delivers, scan or none (and Retail, where no scan prices
-    -- anything).
+    -- An install the desktop app delivers, scan or none.
     valueClosed = function()
         return label("UI_DASH_VALUE_CLOSED", "No prices right now: they arrive from the desktop app")
-    end,
-    -- A Mac runs no desktop app: the tile says which computer one runs on.
-    valueRetailStandalone = function()
-        if type(BBB.GameRunsOnMac) == "function" and BBB:GameRunsOnMac() then
-            return label("UI_DASH_VALUE_RETAIL_STANDALONE_MAC",
-                "Retail prices arrive only through the Windows desktop app")
-        end
-        return label("UI_DASH_VALUE_RETAIL_STANDALONE",
-            "Retail prices arrive only through the desktop app")
     end,
     valueClosedScan = function()
         return label("UI_DASH_VALUE_CLOSED_SCAN", "No prices right now: scan the auction house")
@@ -234,10 +224,6 @@ local TEXT = {
     lastScan = function() return label("UI_DASH_STATUS_SCAN", "Your own scan") end,
     app = function() return label("UI_DASH_STATUS_APP", "Desktop app") end,
     noneOpen = function() return label("UI_DASH_STATUS_NONE_OPEN", "None right now") end,
-    -- The same line on Retail, where the desktop app is the one source of prices: short,
-    -- beside its label; the item value tile says the sentence.
-    waitApp = function() return label("UI_DASH_STATUS_NOT_YET", "Not yet") end,
-    appOnly = function() return label("UI_DASH_STATUS_APP_ONLY_SHORT", "Desktop app only") end,
     unpricedHead = function() return label("UI_DASH_VALUE_UNPRICED_HEAD", "Without a price") end,
     scopeNote = function()
         return label("UI_DASH_SCOPE_NOTE", "All characters on this game version.")
@@ -2165,9 +2151,6 @@ local function valueReason(items)
         if type(status) ~= "table" then status = {} end
         if status.delivered then return TEXT.valueClosed end
         if flavorScans() then return TEXT.valueClosedScan end
-        -- Where no scan prices anything (Retail), prices come from the desktop app
-        -- alone, and an install no app has written never gets them.
-        if status.standalone then return TEXT.valueRetailStandalone end
         return TEXT.valueClosed
     end
     if state == "elsewhere" then return TEXT.valueNotHere end
@@ -3064,17 +3047,13 @@ local function paintStatus(model)
     local status = type(model.status) == "table" and model.status or {}
     local items = type(model.items) == "table" and model.items or {}
     local prices
-    -- Retail scans nothing: its prices come from the desktop app alone.
-    local appSourced = not flavorScans() and items.pool ~= false
     if items.state == "off" or status.pricesOff then
         prices = TEXT.off()
-    elseif appSourced and status.standalone and (items.state == "closed" or items.state == "empty") then
-        prices = TEXT.appOnly()
     elseif items.state == "closed" then
         if items.pool == false then
             prices = TEXT.valueNoPool()
         else
-            prices = appSourced and TEXT.waitApp() or TEXT.noneOpen()
+            prices = TEXT.noneOpen()
         end
     else
         -- The OLDEST price's own sentence: no price on the page is older, which is the

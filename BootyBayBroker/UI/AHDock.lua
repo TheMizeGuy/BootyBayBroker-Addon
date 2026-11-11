@@ -619,23 +619,34 @@ end
 -- Did the sweep that just settled become what this realm's tooltips and bag line read?
 -- The store took it (a refusal keeps the older export), and the scan-fresh source is
 -- open on it; never with in-game prices switched off. Answers the sentence naming the
--- lines the player has switched on (chat's SCANMSG_CAPTURE_PRICED family), or nil.
+-- lines the player has switched on (chat's SCANMSG_CAPTURE_PRICED family), or nil. A
+-- Retail scan keeps one figure per item, so there the sentence chat adds about gear and
+-- battle pets follows it.
 local function scanPricedText()
     if not BBB.IN_GAME_PRICE_DELIVERY_ENABLED then return nil end
     local outcome = ask("GetLastScanOutcome")
     if type(outcome) ~= "table" or outcome.stored ~= true then return nil end
     -- A neutral house's own market prices nothing on this client.
     if outcome.house ~= nil then return nil end
+    if ask("ScanPriceSourceOpen") ~= true then return nil end
     local tooltip, bags = priceLineShown("tooltip"), priceLineShown("bags")
-    if not (tooltip or bags) or ask("ScanPriceSourceOpen") ~= true then return nil end
+    local priced = nil
     if tooltip and bags then
-        return label("UI_DOCK_SCAN_PRICED",
+        priced = label("UI_DOCK_SCAN_PRICED",
             "Your item tooltips and bags now use this scan's prices.")
     elseif tooltip then
-        return label("UI_DOCK_SCAN_PRICED_TOOLTIPS",
+        priced = label("UI_DOCK_SCAN_PRICED_TOOLTIPS",
             "Your item tooltips now use this scan's prices.")
+    elseif bags then
+        priced = label("UI_DOCK_SCAN_PRICED_BAGS", "Your bags now use this scan's prices.")
     end
-    return label("UI_DOCK_SCAN_PRICED_BAGS", "Your bags now use this scan's prices.")
+    if ask("RetailOwnScanMarket") == true then
+        local variants = label("SCANMSG_CAPTURE_VARIANTS_UNPRICED",
+            "Gear and battle pets are not priced from a scan: their price depends"
+            .. " on the exact item.")
+        priced = priced and (priced .. " " .. variants) or variants
+    end
+    return priced
 end
 
 -- The state line: the lane's own sentence for what this house is doing (or last did),
@@ -659,6 +670,12 @@ local function scanVerdict()
             -- The TOTAL carries the noun, through the shared phrase, so "10,185
             -- listings" is grouped and pluralised here exactly as it is in chat.
             local total = BBB.ListingPhrase and BBB:ListingPhrase(live.listingsSeen)
+            -- A Retail read is kept only whole, and a close can take its list away.
+            if total and ask("RetailOwnScanMarket", live.region) == true then
+                return BBB.FormatLabel("UI_DOCK_SCAN_READING_KEEP_OPEN", "Read %s of %s. Keep"
+                    .. " the auction house open until the scan finishes.",
+                    tostring(live.rows), total), "info", SCAN_STATE.running
+            end
             if total then
                 return BBB.FormatLabel("UI_DOCK_SCAN_READING", "Read %s of %s.",
                     tostring(live.rows), total), "info", SCAN_STATE.running
@@ -711,6 +728,16 @@ local function scanVerdict()
         return label("UI_DOCK_SCAN_DROPPED",
             "The auction house dropped the request. Try again in a few minutes."),
             "warn", SCAN_STATE.stopped
+    elseif reason == "replicate-list-gone" then
+        -- The lane's own chat sentence for the same ending.
+        return label("SCANMSG_LIST_GONE", "The auction house stopped answering before the scan"
+            .. " finished, so nothing was priced. Keep the auction house open until a scan"
+            .. " finishes."), "warn", SCAN_STATE.stopped
+    elseif reason == "replicate-cut-short"
+        or (reason == "replicate-unresolved" and ask("RetailOwnScanMarket") == true) then
+        -- A Retail read that is not whole prices nothing.
+        return label("UI_DOCK_SCAN_NOTHING_PRICED", "The scan could not read every listing,"
+            .. " so nothing was priced."), "warn", SCAN_STATE.stopped
     elseif reason == "replicate-unresolved" then
         return label("UI_DOCK_SCAN_PARTIAL", "The game could not read some listings."),
             "warn", SCAN_STATE.partial
@@ -3455,7 +3482,7 @@ end
 
 -- Called once from Core:OnEnable, on every flavor. It joins the AUCTION_HOUSE_SHOW
 -- fan-out at priority 40 everywhere; on Retail the first lane to register seeds the
--- (inert there) `OnAuctionHouseModernCue`, and the suite pins the list's order.
+-- (silent there) `OnAuctionHouseModernCue`, and the suite pins the list's order.
 function BBB:InitAHDock()
     local dock = UI.AHDock()
     if dock == nil then return false end

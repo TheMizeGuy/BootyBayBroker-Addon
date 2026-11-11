@@ -419,10 +419,10 @@ end
 HELP_COMMANDS.gate.tooltip = function() return displayOffered("tooltip") end
 HELP_COMMANDS.gate.bags = function() return displayOffered("bags") end
 HELP_COMMANDS.gate.peers = function() return HELP_COMMANDS.answers("PeerLaneAvailable") end
--- Offered exactly where Core.lua's `slash.arms.autoscan` answers: a client whose scan is
--- the addon's own, a sweep lane for this market and a readable scanner preference.
+-- Offered exactly where Core.lua's `slash.arms.autoscan` answers: a scanner, a sweep
+-- lane for this market and a readable scanner preference.
 HELP_COMMANDS.gate.autoscan = function()
-    if not (BBB.IS_CLASSIC and type(BBB.StartScan) == "function"
+    if not (type(BBB.StartScan) == "function"
         and HELP_COMMANDS.answers("HasSweepLane")) then
         return false
     end
@@ -531,11 +531,18 @@ end
 -- MoP realm on the modern house, asked through `BBB:ReplicateLaneSupported`), `false`
 -- everywhere else (there it is a second surface beside the legacy panel). Only the default
 -- moves: a stored `false` stays false (`boolField`). Asked at CALL time, never latched (the
--- interface number may not be answered while this file loads).
-local function dockOpenDefault()
+-- interface number may not be answered while this file loads). `auction` asks for the
+-- auction house's dock, the one a Retail install without the desktop app opens.
+local function dockOpenDefault(auction)
     if type(BBB.GetGameVersion) == "function" then
         local ok, version = pcall(BBB.GetGameVersion, BBB)
         if ok and version == "forever" then return true end
+        -- Retail's docks start closed, but for the auction house's where no desktop app
+        -- delivers prices: its Scan now press is that install's way to them.
+        if ok and version == "retail" then
+            return auction == true and HELP_COMMANDS.answers("IsStandalone")
+                and HELP_COMMANDS.answers("RetailOwnScanMarket")
+        end
     end
     if type(BBB.ReplicateLaneSupported) == "function" then
         local ok, supported = pcall(BBB.ReplicateLaneSupported, BBB)
@@ -710,7 +717,7 @@ function UI.WindowState()
             or enumField(storedField("dockMount"), DOCK_MOUNTS, "auto"),
         -- No `future and ... or ...` prefix: inert for a `false` default and wrong for a
         -- `true` one, so the fields are read plainly (see `dockOpenDefault`).
-        dockOpen = boolField(storedField("dockOpen"), openDefault),
+        dockOpen = boolField(storedField("dockOpen"), dockOpenDefault(true)),
         mailDockOpen = boolField(storedField("mailDockOpen"), logisticsDefault),
         merchantDockOpen = boolField(storedField("merchantDockOpen"), logisticsDefault),
         bankDockOpen = boolField(storedField("bankDockOpen"), logisticsDefault),

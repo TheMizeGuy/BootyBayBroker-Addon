@@ -784,9 +784,9 @@ end
 
 -- ── The crawl hand-off ──────────────────────────────────────────────────────
 
--- Ask the scanner's crawl to stand aside for a player action (feature-detected: no
--- scanner on Retail), bounded here as well as inside the scanner. Answers whether a
--- pause was requested.
+-- Ask the scanner's crawl to stand aside for a player action (feature-detected: a
+-- client may load no scanner), bounded here as well as inside the scanner. Answers
+-- whether a pause was requested.
 function BBB:AHPauseCrawl()
     if not callable(self.PauseScanForPlayerAction) then return false end
     local seconds = math.max(0, tonumber(BBB.AHC_PAUSE_SCAN_SECONDS) or 8)
@@ -996,8 +996,8 @@ function BBB:OnAHCoordinatorShow()
     refreshGeneration(self)
 end
 
---- The visit ended. Through the fan-out only where no scanner ships; elsewhere it arrives
---- on this file's private frame instead.
+--- The visit ended. Through the fan-out only where no scanner is loaded; elsewhere it
+--- arrives on this file's private frame instead.
 function BBB:OnAHCoordinatorClosed()
     visitOpen = false
     epoch = epoch + 1
@@ -1116,7 +1116,7 @@ function BBB:InitAHCoordinator()
     -- cue.
     pcall(self.AddEventListener, self, "AUCTION_HOUSE_SHOW", "OnAHCoordinatorShow", 25)
 
-    -- The close through the fan-out only where no scanner ships (Retail); elsewhere the
+    -- The close through the fan-out only where no scanner is loaded; elsewhere the
     -- scanner's read answers first, and this file's frame hears the close when the
     -- scanner was never wired.
     if not self.OnAuctionHouseClosed then

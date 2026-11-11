@@ -1,8 +1,8 @@
 ## Interface: 120100, 120105, 16001, 16002, 16100
 ## Title: BootyBayBroker
-## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; Retail prices arrive with the desktop app.
+## Notes: Auction house companion: item prices in your tooltips, shopping lists, posting, mail, a ledger and more. Type /bbb. On WoW Forever, prices come from player scans made with this addon and the desktop app; on Retail, from your own scans, and the desktop app adds prices with no scan.
 ## Author: mize
-## Version: 0.55.1
+## Version: 0.55.2
 ## IconTexture: Interface\AddOns\BootyBayBroker\Media\MinimapIcon
 ## Category: Auction House
 ## AddonCompartmentFunc: BBB_OnAddonCompartmentClick
@@ -101,13 +101,14 @@ AHCancel.lua
 AHBuy.lua
 ShoppingLists.lua
 # The export store and record writer, then the scan-fresh price source, ahead of both
-# scan lanes, which take what they share with them at load.
-ScanStore.lua [AllowLoadGameType camelot]
-ScanPrices.lua [AllowLoadGameType camelot]
-# The legacy crawl stands down on Forever; ScanStore.lua owns the record writer both lanes use.
-Scanner.lua [AllowLoadGameType camelot]
+# scan lanes, which take what they share with them at load. Both products scan: Retail's
+# sweep stays on this computer (ScanStore.lua's local store), never an export.
+ScanStore.lua [AllowLoadGameType standard, camelot]
+ScanPrices.lua [AllowLoadGameType standard, camelot]
+# The legacy crawl stands down on both; ScanStore.lua owns the record writer both lanes use.
+Scanner.lua [AllowLoadGameType standard, camelot]
 # After ScanStore.lua, whose record-writer seam it writes through.
-ReplicateScan.lua [AllowLoadGameType camelot]
+ReplicateScan.lua [AllowLoadGameType standard, camelot]
 # After ScanStore.lua, whose export-stored seam it registers on at load.
 ScreenExport.lua [AllowLoadGameType camelot]
 # Retail only: `standard`, because `mainline` would load it on Forever too.

@@ -195,8 +195,8 @@ L["AH_TAB_STATE_OK"] = "Collection is on for this realm"
 -- lane stands open. It names the sharing, the positive of STATUS_SCAN_UNSUPPORTED, never
 -- the scanning: the panel's automatic-scan check box and /bbb status's "automatic auction
 -- scanning: off" sit under it, so it must not read as the scanner's own switch.
--- AH_TAB_STATE_OK stays for Retail, where nothing is scanned and "collection" is what
--- runs. A state, no full stop.
+-- AH_TAB_STATE_OK stays for Retail, whose scans are never shared, so "collection" is
+-- what runs. A state, no full stop.
 L["AH_TAB_STATE_SCANS_ON"] = "Auction scan sharing: on for this realm"
 -- The two column headings of the Status view: small labels over what the addon is
 -- doing at this auction house (left) and what it holds for the player (right).
@@ -402,6 +402,13 @@ L["SCANMSG_CAPTURE_STOPPED_SHARE_SMALL"] = "Scan stopped early: %s across %s cap
 L["SCANMSG_CAPTURE_PRICED"] = "Your item tooltips and bags now use its prices."
 L["SCANMSG_CAPTURE_PRICED_TOOLTIPS"] = "Your item tooltips now use its prices."
 L["SCANMSG_CAPTURE_PRICED_BAGS"] = "Your bags now use its prices."
+-- Put after that sentence on the complete line of a Retail scan only, and after
+-- UI_DOCK_SCAN_PRICED under the dock's "Scan complete" title there, where one price per
+-- item cannot describe an item whose listings differ: weapons, armor, profession gear,
+-- battle pets and caged pets get no price from the scan. "Battle pets" is the game's own
+-- term for them.
+L["SCANMSG_CAPTURE_VARIANTS_UNPRICED"] = "Gear and battle pets are not priced from a scan:"
+    .. " their price depends on the exact item."
 
 -- The relative-age ladder (BBB:ScanAgeText), rendered by /bbb status, /bbb characters,
 -- /bbb bmah and the auction panel. NEVER and UNKNOWN are different claims and must stay
@@ -510,6 +517,18 @@ L["SCANMSG_NO_ANSWER"] = "Scan finished: the auction house never answered; /bbb 
 -- minutes out because the whole-market allowance needs the time.
 L["SCANMSG_ANSWER_TIMEOUT"] = "The auction house sent no listing within two minutes, so the scan was cancelled. Try again"
     .. " in a few minutes."
+-- A Retail scan whose listings stopped being readable before the last was read, as when
+-- the auction house is closed mid-scan: a Retail scan is kept only whole, so it priced
+-- nothing. Chat prints it and the dock's Scan tab shows it under "Scan stopped". It names
+-- no retry command: the next whole-market scan waits for the allowance.
+L["SCANMSG_LIST_GONE"] = "The auction house stopped answering before the scan finished, so"
+    .. " nothing was priced. Keep the auction house open until a scan finishes."
+-- /bbb scan on Retail where the desktop app has this install's scan switched off (it is
+-- signed out, or holding its one-time screen). A Retail scan is never collected or
+-- shared, so this does not borrow STATUS_SCAN_SHARING_OFF's "not collected". A whole
+-- sentence with its period.
+L["SCANMSG_SCAN_OFF"] = "Scans are off on this install: open the BootyBayBroker desktop app"
+    .. " and follow its prompts, then /reload."
 -- The Forever lane's refusal of a /bbb scan inside the account's whole-market
 -- allowance window (ReplicateScan.lua's allowanceWait): a request there is ignored by
 -- the server rather than refused, so the lane does not send one and says when it can.
@@ -679,6 +698,10 @@ L["GAME_VERSION_MISTS"] = "MoP Classic"
 -- SAVED, not merely last: the same distinction, and the same words, the panel's own
 -- AH_TAB_LAST_SCAN carries.
 L["CMD_STATUS_LAST_SCAN"] = "last saved scan: %s"
+-- The scan row on Retail where the desktop app has this install's scan switched off:
+-- SCANMSG_SCAN_OFF as a row segment, so lower case and no period.
+L["CMD_STATUS_SCAN_OFF"] = "scans are off on this install: open the BootyBayBroker desktop app"
+    .. " and follow its prompts, then /reload"
 -- The load-failure honesty (Core.lua's SAVED_VARIABLES_TOO_LARGE handler). Shown in
 -- place of the stored-scan age when the client discarded the DB on load, so a player
 -- who has scanned is not told "never". It states the cause and the remedy in one line;
@@ -917,9 +940,10 @@ L["SV_BUDGET_LOGIN_FAULT"] = "The saved-data check failed at your last logout: %
 -- The one chat line an install running without the desktop app prints at its first login,
 -- once per account: where opening the auction house scans it (_SCAN_OPENS), where the
 -- scan waits for the "Scan now" press (_SCAN_PRESS, AH_TAB_SCAN / UI_DOCK_SCAN_NOW, the
--- press's own words), and where no scan prices a tooltip (_WINDOW: Retail, a realm with no
--- market, prices or the tooltip line switched off), which promises no price. Names neither
--- the website nor the desktop app.
+-- press's own words; Retail, whose automatic scan is off unless the player turns it on),
+-- and where no scan prices a tooltip (_WINDOW: a realm with no market, prices or the
+-- tooltip line switched off), which promises no price. Names neither the website nor the
+-- desktop app.
 L["LOGIN_NOTE_SCAN_OPENS"] = "Open the auction house once: when its scan finishes, your item"
     .. " tooltips show prices from your own scan. Type /bbb to open the window."
 L["LOGIN_NOTE_SCAN_PRESS"] = "Open the auction house and press Scan now: when the scan"
@@ -950,7 +974,12 @@ L["CMD_STATUS_OWNED_ASKER_CHECKING"] = "your auctions: checking a recent change"
 -- `%s` visible so the player recognises what they typed, in SINGLE quotes: the locale
 -- tests read these values as plain double-quoted literals.
 L["CMD_UNKNOWN"] = "'%s' isn't a BootyBayBroker command."
-L["CMD_CLOSED_RETAIL"] = "Retail's auction house is not scanned: its prices are delivered by the desktop app from hourly regional auction data."
+-- /bbb screen on Retail: the strip carries a scan to the desktop app, and a Retail scan
+-- is kept on the player's computer and sent nowhere, so there is nothing for it to carry.
+L["CMD_CLOSED_SCREEN_RETAIL"] = "Screen export is not used on Retail: Retail scans stay on this computer."
+-- /bbb scan, autoscan and pace on a Retail client in a region no scan runs in (or one
+-- whose region cannot be read). It names no sharing: a Retail scan is never shared.
+L["CMD_CLOSED_SCAN_REGION"] = "This addon does not scan the auction house in this region."
 L["CMD_CLOSED_NO_SCANNER"] = "This game version ships no auction scanner."
 -- Its twin for Locations.lua, answering only a build whose file did not load, so the
 -- token is not denied as a command.
@@ -961,7 +990,7 @@ L["CMD_CLOSED_SCANNER_UNREADABLE"] = "This install's scanner preference is unrea
 -- prevent.
 L["CMD_CLOSED_PACE_TIER"] = "There is no '%s' auction scan pace. The tiers are %s."
 -- /bbb pace where the sweep is one whole-market replicate request that never reads a tier
--- (WoW Forever, MoP Classic's modern house): the tiers pace only the paged crawl.
+-- (WoW Forever, Retail, MoP Classic's modern house): the tiers pace only the paged crawl.
 L["CMD_CLOSED_PACE_ONE_REQUEST"] = "This auction house is read whole in one request, so there is no pace to set."
 L["CMD_CLOSED_TOOLTIP_OFF"] = "No in-game price line is drawn, so there is nothing to show or hide."
 -- The tooltip twin of CMD_CLOSED_SCANNER_UNREADABLE above: the saved preference cannot be
@@ -1005,8 +1034,9 @@ L["CMD_HELP_REFUSED_HINT"] = "Type /bbb help for the commands."
 -- does not run unless the player turns it on. The autoscan row has one sentence per
 -- install, each naming that install's default (the bare command reports the state, `on`
 -- and `off` set it): off where the desktop app delivers prices with no scan, on without
--- the app, and on, naming no app, where an older desktop app still needs the scan. The
--- pace row's "%s" is the tier list read off the scanner.
+-- the app, and on, naming no app, where an older desktop app still needs the scan; on
+-- Retail it is off on every install, so _OFF names no app either. The pace row's "%s" is
+-- the tier list read off the scanner.
 L["CMD_HELP_MEANING_STATUS"] = "this addon's version, realm, and anything stopping collection"
 L["CMD_HELP_MEANING_SYNC"] = "write your collected data to disk now; the UI reloads"
 L["CMD_HELP_MEANING_BMAH"] = "Black Market snapshots this account has stored"
@@ -1014,6 +1044,7 @@ L["CMD_HELP_MEANING_SCAN"] = "start a scan of this auction house now"
 L["CMD_HELP_MEANING_AUTOSCAN"] = "say whether automatic auction scanning is on (off by default with the desktop app), or set it with autoscan on / autoscan off"
 L["CMD_HELP_MEANING_AUTOSCAN_ALONE"] = "say whether automatic auction scanning is on (on by default without the desktop app), or set it with autoscan on / autoscan off"
 L["CMD_HELP_MEANING_AUTOSCAN_ON"] = "say whether automatic auction scanning is on (on by default), or set it with autoscan on / autoscan off"
+L["CMD_HELP_MEANING_AUTOSCAN_OFF"] = "say whether automatic auction scanning is on (off by default), or set it with autoscan on / autoscan off"
 L["CMD_HELP_MEANING_PACE"] = "how quickly the auction scan finishes, against how smoothly the game runs while it does: %s"
 -- The tooltip row also defines the tooltip's two figures, the only place in game that
 -- does: min buyout (TOOLTIP_LABEL) is the cheapest listing when the auction house was
@@ -2260,15 +2291,15 @@ L["UI_DOCK_IN_AH_LEGACY"] = "Buying and selling"
 -- ── The Forever scan section (the dock's own surface) ─────────────────
 --
 -- The dock tab whose content the dock draws itself, on the clients whose scan is the
--- modern house's whole-market replicate (WoW Forever, and MoP Classic on a realm running
--- the modern house): Scan now, the scan's state and the last-scan line.
+-- modern house's whole-market replicate (WoW Forever, Retail, and MoP Classic on a realm
+-- running the modern house): Scan now, the scan's state and the last-scan line.
 --
 -- Sentence case and no trailing period on the three status lines (readings under a
 -- button); the hint and the tooltip carry one. Deliberately not shared with the AH_TAB_*
 -- block: those describe a paged crawl, these one whole-market answer.
 L["UI_DOCK_SCAN_TITLE"] = "WoW Forever auction house scan"
--- The same section on MoP Classic's modern house, which is not Forever and must not be
--- titled as if it were.
+-- The same section on Retail and on MoP Classic's modern house, which are not Forever
+-- and must not be titled as if they were.
 L["UI_DOCK_SCAN_TITLE_CLASSIC"] = "Auction house scan"
 L["UI_DOCK_SCAN_NOW"] = "Scan now"
 L["UI_DOCK_SCAN_TIP"] = "Asks this auction house for every listing at once. Leave the"
@@ -2305,10 +2336,15 @@ L["UI_DOCK_SCAN_ASKED_BOUND"] = "Waiting for the auction house to answer. It can
 L["UI_DOCK_SCAN_PRICED"] = "Your item tooltips and bags now use this scan's prices."
 -- The same with one of the two lines switched off (/bbb tooltip off, /bbb bags off): it
 -- names only the line that draws, as SCANMSG_CAPTURE_PRICED_TOOLTIPS and _BAGS do in
--- chat. With both off the dock says nothing about prices.
+-- chat. With both off the dock says nothing about prices, but for a Retail scan's
+-- SCANMSG_CAPTURE_VARIANTS_UNPRICED.
 L["UI_DOCK_SCAN_PRICED_TOOLTIPS"] = "Your item tooltips now use this scan's prices."
 L["UI_DOCK_SCAN_PRICED_BAGS"] = "Your bags now use this scan's prices."
 L["UI_DOCK_SCAN_READING"] = "Read %s of %s."
+-- The same on Retail, where a scan is kept only once every listing is read and closing
+-- the auction house can end the read: the count, then what to do until it is done.
+L["UI_DOCK_SCAN_READING_KEEP_OPEN"] = "Read %s of %s. Keep the auction house open until the"
+    .. " scan finishes."
 -- The settled verdicts, one per stop reason the replicate lane can end on. A
 -- reason this list does not know falls back to the idle sentence rather than being
 -- narrated by a guess, so a record written by a future version cannot be described
@@ -2323,6 +2359,13 @@ L["UI_DOCK_SCAN_NO_API"] = "This version of WoW does not provide the auction hou
 L["UI_DOCK_SCAN_DROPPED"] = "The auction house dropped the request. Try again in a few"
     .. " minutes."
 L["UI_DOCK_SCAN_PARTIAL"] = "The game could not read some listings."
+-- Under "Scan stopped" on Retail, where a scan that did not read every listing keeps
+-- nothing: a read cut short by a reload or logout, or one with listings the game could
+-- not read. The earlier scan, if any, still prices the realm. Chat prints the same
+-- sentence to a player who asked for the scan, and it names no retry: the next
+-- whole-market scan waits for the allowance.
+L["UI_DOCK_SCAN_NOTHING_PRICED"] = "The scan could not read every listing, so nothing was"
+    .. " priced."
 -- The OTHER partial, and the two are told apart by whose limit stopped the scan: above
 -- the game could not answer for some listings, here it answered for all of them and
 -- the addon's own export ceiling refused the rest (40,000 rows off Forever). No "try
@@ -4488,14 +4531,6 @@ L["CRAFT_STATUS_ELSEWHERE"] = "Profession window"
 L["CRAFT_NO_PRICES_OFF"] = "Prices are switched off in the addon; counts and materials still work."
 L["CRAFT_NO_PRICES_NO_POOL"] = "This realm has no market prices; counts and materials still work."
 L["CRAFT_NO_PRICES_NO_SCAN"] = "No market prices yet; counts and materials still work."
--- A standalone Retail install (no desktop app): Retail is never scanned, so delivery is
--- its one price source and none arrives. The owner-voiced clause of STATUS_STANDALONE_RETAIL.
-L["CRAFT_NO_PRICES_APP_ONLY_WORK"] = "Retail prices arrive only through the desktop app; counts"
-    .. " and materials still work."
--- The same on a Mac (the client's IsMacClient), where the desktop app does not run. No
--- promise of a Mac version.
-L["CRAFT_NO_PRICES_APP_ONLY_WORK_MAC"] = "Retail prices arrive only through the desktop app,"
-    .. " which runs on Windows; counts and materials still work."
 L["CRAFT_FIGURE_EACH_SOURCE"] = "each · %s"
 L["CRAFT_FIGURE_EACH_BARE"] = "each"
 L["CRAFT_NEEDS_NOT_LISTED"] = "Open %s once so the game lists what your queue takes."
@@ -4529,10 +4564,6 @@ L["CRAFT_OVERLAY_MATS_UNREADABLE"] = "The game did not list what this takes."
 L["CRAFT_OVERLAY_NO_PRICES_OFF"] = "Prices are switched off in the addon."
 L["CRAFT_OVERLAY_NO_PRICES_NO_POOL"] = "This realm has no market prices."
 L["CRAFT_OVERLAY_NO_PRICES_NO_SCAN"] = "No market prices yet."
--- The same, short, for the overlay, vendor history and the warehouse.
-L["CRAFT_NO_PRICES_APP_ONLY"] = "Retail prices arrive only through the desktop app."
-L["CRAFT_NO_PRICES_APP_ONLY_MAC"] = "Retail prices arrive only through the desktop app, which"
-    .. " runs on Windows."
 -- Retail's quality tiers: the block's cost takes the cheapest priced tier of each
 -- material, which the form's own "Use Best Quality Reagents" allocation need not
 -- match, so the block says which it priced.
@@ -5177,19 +5208,6 @@ L["UI_DASH_GOLD_LEAVES_MANY"] = "%s and %d more leave the chart"
 -- row naming that character: clicking it opens nothing, because the Ledger section
 -- shows only the character playing's record. %s is that other character's name.
 L["UI_DASH_RECENT_OTHER"] = "Shown in the Ledger when you play %s."
--- The Item value tile on Retail with no desktop app ever set up for this install: Retail
--- prices come only from the app, so none will arrive (the /bbb status line's own words).
--- It names the source only: no list of what the app adds.
-L["UI_DASH_VALUE_RETAIL_STANDALONE"] = "Retail prices arrive only through the desktop app"
--- The same tile on a Mac (the client's IsMacClient), where the desktop app does not run:
--- short, for the tile. No promise of a Mac version.
-L["UI_DASH_VALUE_RETAIL_STANDALONE_MAC"] = "Retail prices arrive only through the Windows desktop app"
--- The value beside "Price data" (UI_DASH_STATUS_PRICES) on Retail: no price is open and
--- the desktop app delivers them (_NOT_YET), or no desktop app is set up for this
--- install, so they only ever come through one (_APP_ONLY_SHORT). A few words: it sits
--- beside its label in a third of the page, and the item value tile says the sentence.
-L["UI_DASH_STATUS_NOT_YET"] = "Not yet"
-L["UI_DASH_STATUS_APP_ONLY_SHORT"] = "Desktop app only"
 -- A heading in the Item value tile's hover, over the items no price reaches (each by
 -- name and count, no figure): what the tile's "%d without a price" counts.
 L["UI_DASH_VALUE_UNPRICED_HEAD"] = "Without a price"
@@ -5199,8 +5217,8 @@ L["UI_DASH_SCOPE_NOTE"] = "All characters on this game version."
 -- The last line of a Characters table row's hover: clicking the row narrows the page to
 -- that character (%s, a name). A full sentence.
 L["UI_DASH_SCOPE_HINT"] = "Click to show only %s."
--- The first step on Retail with the desktop app before any price has reached the game:
--- what brings one, then the same try as UI_DASH_START_HOVER. Four lines at most.
+-- The first step on an install the desktop app delivers, before any price has reached
+-- the game: what brings one, then the same try as UI_DASH_START_HOVER. Four lines at most.
 L["UI_DASH_START_HOVER_LATER"] = "Once the desktop app delivers prices, hover over any item to"
     .. " see its price."
 -- The first step where no price can be shown: the auction house visit that counts the
@@ -5223,19 +5241,17 @@ L["UI_DASH_GOLD_RULES"] = "A vertical line marks where a character joins or leav
 --
 -- STATUS_STANDALONE* is the green verdict /bbb status and the auction panel render in
 -- place of "collection is on for this realm", one per what the client can do: its own
--- sweeps and its guild's (scans guildmates share in game) price it, Retail (prices
--- arrive only through the app), or no scan lane at all. "Uploaded" is what the desktop
--- app does with scans; scans shared with the guild travel in game and are not uploads.
+-- sweeps and its guild's (scans guildmates share in game) price it, Retail (its own
+-- scans price it and go to no one, the guild included, so "nothing is shared"), or no
+-- scan lane at all. "Uploaded" is what the desktop app does with scans; scans shared
+-- with the guild travel in game and are not uploads.
 -- CMD_CHAR_STANDALONE_GOLD and CMD_BMAH_STANDALONE replace the unwritten-settings wait on
 -- /bbb characters and /bbb bmah. The first scopes the /bbb characters list: gold for each
 -- character, and bags and auctions only while the app is in use (the Dashboard keeps
 -- them on this computer either way). Black Market data is RECORDED only when the app is
 -- in use, never "shared with" the app: a standalone install captures none of it.
 L["STATUS_STANDALONE"] = "Running without the desktop app: prices come from your scans and your guild's, and nothing is uploaded"
-L["STATUS_STANDALONE_RETAIL"] = "Running without the desktop app: nothing is shared, and Retail prices arrive only through the desktop app"
--- The Retail verdict on a Mac (the client's IsMacClient), where the desktop app does not
--- run. No promise of a Mac version.
-L["STATUS_STANDALONE_RETAIL_MAC"] = "Running without the desktop app: nothing is shared, and Retail prices arrive only through the desktop app, which runs on Windows"
+L["STATUS_STANDALONE_RETAIL"] = "Running without the desktop app: prices come from your own scans, and nothing is shared"
 L["STATUS_STANDALONE_NO_SCAN"] = "Running without the desktop app: nothing is shared"
 L["CMD_CHAR_STANDALONE_GOLD"] = "This list keeps each character's gold on this computer;"
     .. " bags and auctions join it only while the desktop app is in use."
@@ -5469,8 +5485,8 @@ L["MARKET_STATE_NO_POOL_TITLE"] = "No prices for this realm"
 L["MARKET_STATE_NO_POOL"] = "No price source covers this realm, so there is nothing to browse."
 -- No price is open right now: the title, then why and what opens one, by install. An install
 -- the desktop app writes waits for it (and, where the auction house is scanned, for the
--- player's own scan too); one that runs alone is priced by its own scan; Retail's prices
--- come only through the app. "Go to Scan" is the press to the dock's Scan tab.
+-- player's own scan too); one that runs alone is priced by its own scan, on Retail as
+-- elsewhere. "Go to Scan" is the press to the dock's Scan tab.
 --
 -- The app's two next steps where the addon can tell how its prices will load: on their
 -- own while the desktop app runs and this session can still take a live update (as /bbb
@@ -5488,8 +5504,6 @@ L["MARKET_STATE_CLOSED_APP_NEXT_RELOAD"] = "They load when you /reload after the
 L["MARKET_STATE_CLOSED_SCAN"] = "Prices here come from your own scan of the auction house."
 L["MARKET_STATE_CLOSED_SCAN_NEXT"] = "Scan it at an auctioneer; the Market fills when the scan finishes."
 L["MARKET_STATE_CLOSED_SCAN_NEXT_DOCK"] = "Scan it from the Scan tab; the Market fills when the scan finishes."
-L["MARKET_STATE_RETAIL_STANDALONE"] = "Retail prices arrive only through the desktop app."
-L["MARKET_STATE_RETAIL_STANDALONE_MAC"] = "Retail prices arrive only through the desktop app, which runs on Windows."
 L["MARKET_GO_SCAN"] = "Go to Scan"
 -- A search, a category or the chip that leaves no row, said by what emptied it: a search
 -- nothing matches, anywhere or in one category; with no search, the Listed now chip

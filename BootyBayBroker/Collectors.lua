@@ -247,8 +247,7 @@ function BBB:AddEventListener(event, method, priority)
         -- The modern-auction-house cue is seeded when the list is created, so every
         -- AddEventListener call re-asserts its registration (a registration made once at
         -- file load would not survive AceAddon's :Disable()). Priority 30 runs it after
-        -- AuctionTab's 20. On Retail it stays inert: IsAuctionHouseScannable ships with
-        -- Scanner.lua, which Retail does not load.
+        -- AuctionTab's 20. It says nothing on Retail or where no scanner is loaded.
         if event == "AUCTION_HOUSE_SHOW" then
             list[1] = { method = "OnAuctionHouseModernCue", priority = 30 }
         end
@@ -331,8 +330,12 @@ end
 -- A message only; it attaches to no frame and touches no scanner.
 function BBB:OnAuctionHouseModernCue()
     if self._modernAuctionCueSaid then return end
-    -- No scanner predicate means this client ships no scanner: nothing to say.
+    -- No scanner predicate means this client loaded no scanner: nothing to say.
     if not self.IsAuctionHouseScannable then return end
+    -- Retail's house is modern by design and has no legacy panel to miss; a shut scan
+    -- there is /bbb status's and the Scan tab's to say.
+    local okVersion, version = pcall(self.GetGameVersion, self)
+    if okVersion and version == "retail" then return end
     local ok, scannable = pcall(self.IsAuctionHouseScannable, self)
     if not ok or scannable then return end
     self._modernAuctionCueSaid = true

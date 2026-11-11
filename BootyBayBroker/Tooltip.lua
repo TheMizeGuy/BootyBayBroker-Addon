@@ -542,9 +542,9 @@ local windowSeen = false
 -- desktop app does not deliver with no scan, or a market no delivery reaches), naming
 -- the scan helps; an install the app delivers with no scan is told the delivery brings
 -- them back. The discriminator is `StartScan` (a scanner at all) and a sweep that
--- renews the prices: IsScanUploadSupported (a lane to upload on) where the app does not
--- deliver with no scan (Bridge.lua PricesDeliveredWithoutScan), or LocalSweepOnlyMarket;
--- consent is not a term, since it can flip mid-session.
+-- renews the prices: IsScanUploadSupported (a lane to upload on) or RetailOwnScanMarket
+-- where the app does not deliver with no scan (Bridge.lua PricesDeliveredWithoutScan), or
+-- LocalSweepOnlyMarket; consent is not a term, since it can flip mid-session.
 local function noteWindowClosed()
     if not windowSeen then return end
     if not BBB.Print then return end
@@ -558,8 +558,10 @@ local function noteWindowClosed()
     local okAlone, alone = pcall(BBB.IsStandalone, BBB)
     local connected = okAlone and alone == false
     local okDelivered, delivered = pcall(BBB.PricesDeliveredWithoutScan, BBB)
+    local okRetail, retailOwn = pcall(BBB.RetailOwnScanMarket, BBB)
     local renewable = BBB.StartScan and ((okLocal and sweepsLocally == true)
-        or (not (okDelivered and delivered == true) and BBB:IsScanUploadSupported()))
+        or (not (okDelivered and delivered == true)
+            and (BBB:IsScanUploadSupported() or (okRetail and retailOwn == true))))
     -- Spelled as the player spells it (the display name, as /bbb status does), with no
     -- faction suffix: one faction is live per session. Below the consumed latch, which is
     -- safe only because GetDisplayRealmName is total; anything added here must not raise.

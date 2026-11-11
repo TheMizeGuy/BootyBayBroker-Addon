@@ -3240,13 +3240,6 @@ function BBB:CraftNoFiguresText(cause)
     elseif cause == "no_scan" or cause == "delivered" then
         return label("CRAFT_NO_PRICES_NO_SCAN",
             "No market prices yet; counts and materials still work.")
-    elseif cause == "app_only" then
-        if callable(self.GameRunsOnMac) and self:GameRunsOnMac() then
-            return label("CRAFT_NO_PRICES_APP_ONLY_WORK_MAC", "Retail prices arrive only through"
-                .. " the desktop app, which runs on Windows; counts and materials still work.")
-        end
-        return label("CRAFT_NO_PRICES_APP_ONLY_WORK",
-            "Retail prices arrive only through the desktop app; counts and materials still work.")
     end
     return label("CRAFT_NO_PRICES",
         "No market prices here yet. Scan the auction house to see costs and profit.")

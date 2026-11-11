@@ -2385,7 +2385,7 @@ local function statusBlock()
     -- and a price pool share one region rule on every scanning edition), not the price
     -- surface, and never under the price switch.
     block.delivered = not block.pricesOff and answer("PricesDeliveredWithoutScan") == true
-        and answer("IsScanUploadSupported") == true
+        and (answer("IsScanUploadSupported") == true or answer("RetailOwnScanMarket") == true)
     return block
 end
 

@@ -1,9 +1,9 @@
 -- Scanner.lua — the legacy auction-house scan lane (the paged crawl and the whole-market
 -- download it bids for), the auction-house events every scan lane hangs off, and the
--- `/bbb scan` entry. Loaded by the Classic TOCs and, for WoW Forever, by the Mainline TOC
--- under [AllowLoadGameType camelot]; where the modern auction house runs, the legacy lane
--- stands down and routes to ReplicateScan.lua. Rows reach disk through ScanStore.lua and
--- price the realm through ScanPrices.lua, both loaded first.
+-- `/bbb scan` entry. Loaded by every TOC; where the modern auction house runs (Retail, WoW
+-- Forever, a MoP realm on the modern house), the legacy lane stands down and routes to
+-- ReplicateScan.lua. Rows reach disk through ScanStore.lua and price the realm through
+-- ScanPrices.lua, both loaded first.
 -- Invariant: every lane holding unwritten rows settles from OnAuctionHouseClosed (the
 -- client fires it as a /reload tears the UI down) and again on PLAYER_LOGOUT.
 -- The main chunk is bounded by Lua 5.1's 200-local ceiling, and a breach fails the whole
@@ -11,11 +11,6 @@
 -- local; tests/tools/headroom.lua measures the margin.
 
 local _, BBB = ...
-
--- Defence in depth: never scan Retail. Only on a positive reading (INTERFACE known):
--- Forever can report MAINLINE, and this file also wires and routes the replicate lane,
--- so returning early there would cost Forever its lane.
-if BBB.IS_RETAIL and BBB.INTERFACE then return end
 
 -- What this file takes from ScanStore.lua (the store, its writer and the verdict of the
 -- sweep that ended) and ScanPrices.lua (the scan-fresh source's bookkeeping). The last of
@@ -1364,12 +1359,13 @@ end
 -- nothing and shows the player a modal on every visit.
 
 -- WoW Forever, from the version slug: its WOW_PROJECT_ID may read MAINLINE. pcall'd,
--- since /bbb scan reaches this unwrapped.
-local function foreverClient()
+-- since /bbb scan reaches this unwrapped. `orRetail` also answers Retail, the other
+-- edition that ships only the modern house.
+local function foreverClient(orRetail)
     local f = BBB.GetGameVersion
     if type(f) ~= "function" then return false end
     local ok, version = pcall(f, BBB)
-    return ok and version == "forever"
+    return ok and (version == "forever" or (orRetail == true and version == "retail"))
 end
 
 -- Whether this client's lane is the replicate lane, as ReplicateScan's
@@ -1381,11 +1377,11 @@ local function replicateLane()
     return ok and supported == true
 end
 
--- Whether the legacy auction house is this client's. Forever is refused first: an absent
--- IsUsingLegacyAuctionClient means "legacy only" on an old Classic build but "modern only"
--- on Forever (ReplicateScan.lua owns its lane).
+-- Whether the legacy auction house is this client's. Forever and Retail are refused
+-- first: an absent IsUsingLegacyAuctionClient means "legacy only" on an old Classic build
+-- but "modern only" on both (ReplicateScan.lua owns their lane).
 local function legacyAuctionClient()
-    if foreverClient() then return false end
+    if foreverClient(true) then return false end
     if auctionScriptDeprecated then return false end
     local f = _G.IsUsingLegacyAuctionClient
     if type(f) ~= "function" then return true end
@@ -1456,8 +1452,10 @@ do
         return nil
     end
     readAuctionHouseKind = function()
-        -- By edition first: a deposit-rate global on Forever is another addon's.
+        -- By edition first: a deposit-rate global on Forever is another addon's, and
+        -- Retail's houses are one cross-faction market per realm, so none stands down.
         if foreverClient() then return foreverHouseKind() end
+        if foreverClient(true) then return nil end
         local ok, rate = BBB.ClientCallAll(_G.GetAuctionHouseDepositRate)
         if not ok or type(rate) ~= "number" then return nil end
         if rate == FACTION_HOUSE_DEPOSIT_RATE then return "faction" end
@@ -1705,7 +1703,9 @@ function BBB:InitScanner()
     -- and Gold and Inventory flush on logout too.
     self:AddEventListener("PLAYER_LOGOUT", "OnPlayerLogout")
     -- The client's own signal that this realm does not run the legacy auction script.
-    self:RegisterEvent("AUCTION_HOUSE_SCRIPT_DEPRECATED", "OnAuctionHouseScriptDeprecated")
+    -- Protected like the list event: a client that does not publish it costs only it.
+    pcall(self.RegisterEvent, self, "AUCTION_HOUSE_SCRIPT_DEPRECATED",
+        "OnAuctionHouseScriptDeprecated")
 end
 
 -- The client called a legacy auction call deprecated here: stop the sweep and never

@@ -4,13 +4,11 @@
 
 local _, BBB = ...
 
--- Defence in depth, as Scanner.lua: never on Retail, and only on a positive reading.
-if BBB.IS_RETAIL and BBB.INTERFACE then return end
-
 local shared = BBB._scanShared
 local LOCAL_SCAN_STORE, currentEnvelope, exportRows =
     shared.LOCAL_SCAN_STORE, shared.currentEnvelope, shared.exportRows
 local localStoreOnly = shared.localStoreOnly
+local itemClassReader, ownScanPriceable = shared.itemClassReader, shared.ownScanPriceable
 local scanMaxRows, scanPriceWindowMax = shared.scanMaxRows, shared.scanPriceWindowMax
 local exportStoredListeners = shared.exportStoredListeners
 
@@ -112,15 +110,19 @@ function BBB:ResetScanIdentity()
 end
 
 -- Install a snapshot built from `map`; the map is copied, never stored (a resumed crawl
--- keeps writing the sweep's). Refusing leaves no snapshot, and an empty map is refused,
--- since a snapshot that prices nothing must look like none.
-local function installScanPrices(map, key, envelope)
+-- keeps writing the sweep's), unless `owned` says its producer is done with it (a
+-- Retail-sized map is not copied in one frame). Refusing leaves no snapshot, and an empty
+-- map is refused, since a snapshot that prices nothing must look like none.
+local function installScanPrices(map, key, envelope, owned)
     scanPriceMap, scanPriceKey, scanPriceAt, scanPriceEnvelope = nil, nil, nil, nil
     if type(map) ~= "table" or next(map) == nil then return end
     if type(key) ~= "string" or type(envelope) ~= "table" then return end
-    local owned = {}
-    for itemId, unitBuyout in pairs(map) do owned[itemId] = unitBuyout end
-    scanPriceMap, scanPriceKey, scanPriceAt = owned, key, envelope.scannedAt
+    local held = map
+    if not owned then
+        held = {}
+        for itemId, unitBuyout in pairs(map) do held[itemId] = unitBuyout end
+    end
+    scanPriceMap, scanPriceKey, scanPriceAt = held, key, envelope.scannedAt
     scanPriceEnvelope = envelope
 end
 
@@ -135,7 +137,7 @@ local function adoptScanPrices(holder, stored, writtenKey)
     if writtenKey ~= nil and writtenKey ~= key then return end
     local store = localStoreOnly() and LOCAL_SCAN_STORE or nil
     local envelope = currentEnvelope(key, store)
-    installScanPrices(holder and holder.priceMap, key, envelope)
+    installScanPrices(holder and holder.priceMap, key, envelope, holder and holder.owned)
     notifyScanSnapshotChanged(scanPriceMap and key or nil, scanPriceMap and envelope or nil)
 end
 
@@ -164,6 +166,15 @@ local function rebuildScanPrices(armRetry)
         envelope = held
     end
     if not envelope then return end
+    -- A Retail summary is held to the own scan's truth rule again here (ScanStore.lua
+    -- ownScanPriceable), so a summary on disk can price no item one figure cannot describe.
+    local okVersion, version = pcall(BBB.GetGameVersion, BBB)
+    local judged = envelope.gameVersion == "retail" or (okVersion and version == "retail")
+    local reader = judged and itemClassReader() or nil
+    local function record(prices, id, unit)
+        if judged and not ownScanPriceable(id, reader) then return end
+        recordScanPrice(prices, id, unit)
+    end
     -- Prefer the summary (about 1,300 pairs, not 40,000 rows), bounded like the rows; when
     -- it yields nothing usable the rows are read instead. Packed pairs are anchored like
     -- the row reader. An empty summary is an answer, not corruption: the sweep priced
@@ -179,7 +190,7 @@ local function rebuildScanPrices(armRetry)
                 while pos <= len do
                     local _, _, id, unit, after = chunk:find("^(%d+):(%d+)()", pos)
                     if id and (after > len or chunk:sub(after, after) == ",") then
-                        recordScanPrice(fromSummary, tonumber(id), tonumber(unit))
+                        record(fromSummary, tonumber(id), tonumber(unit))
                         pos = after + 1
                     else
                         local stop = chunk:find(",", pos, true)
@@ -195,7 +206,7 @@ local function rebuildScanPrices(armRetry)
     if type(summary) == "table" then
         if next(summary) == nil then return end
         local fromSummary = {}
-        for id, unit in pairs(summary) do recordScanPrice(fromSummary, id, unit) end
+        for id, unit in pairs(summary) do record(fromSummary, id, unit) end
         installScanPrices(fromSummary, key, envelope)
         if scanPriceMap then return end
     end
@@ -203,7 +214,7 @@ local function rebuildScanPrices(armRetry)
     -- the row cap is re-applied.
     local prices = {}
     for itemId, _, unitBuyout in exportRows(envelope, scanMaxRows()) do
-        recordScanPrice(prices, itemId, unitBuyout)
+        record(prices, itemId, unitBuyout)
     end
     installScanPrices(prices, key, envelope)
 end

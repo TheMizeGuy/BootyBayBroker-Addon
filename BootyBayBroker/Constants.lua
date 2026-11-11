@@ -14,7 +14,7 @@ BBB.version = manifestVersion or "dev"
 
 -- The release these files were packaged as. ci.yml, the packager and test_toc.lua read
 -- this line as text and hold it equal to every TOC's `## Version:`.
-BBB.PACKAGE_VERSION = "0.55.1"
+BBB.PACKAGE_VERSION = "0.55.2"
 
 -- The readers each file hands Introspect.lua at load, by name; Introspect.lua, the last
 -- of the addon's own sources, takes this table off BBB and publishes BBB._introspect.
@@ -375,7 +375,7 @@ BBB.INTERFACE = interfaceNumber()
 -- must be present: an unidentifiable client falls to Classic, where every lane with
 -- no Era pool stays shut. And the interface number may VETO a MAINLINE claim: WoW
 -- Forever runs the modern engine over Classic content and may answer MAINLINE, and
--- keying it `retail` would shut its scan lane, its only price source. An absent
+-- keying it `retail` would take its sweeps off the upload, its only price source. An absent
 -- reading is not a contradiction: only a positive reading overturns the id.
 local function retailClient(iface)
     local projectId = _G.WOW_PROJECT_ID
@@ -1217,7 +1217,7 @@ end
 -- Can a price delivery arrive on this client at all? The one gate on the player-facing
 -- price surfaces (the `/bbb tooltip` toggle, its help row, the `/bbb status` price
 -- segment), so they open and close together. It asks the DOWNLOAD question: Retail is
--- never scanned and always priced. It grants nothing: drawing still needs a delivered
+-- always priced, its own scan never uploaded. It grants nothing: drawing still needs a delivered
 -- chunk with an open `expiresAt` (Bridge.currentBucket) or an open scan-fresh window.
 -- Fail-closed on identity through GetUploadRegionKey, which Bridge.dataKey shares, so a
 -- client that cannot resolve its upload region renders no bucket either. Passing
@@ -1244,15 +1244,37 @@ function BBB:LocalSweepOnlyMarket(region)
     return isCharacterRegion(region:match("^HC%-(%u%u)$") or region)
 end
 
+-- A Retail market whose own sweep prices the player's surfaces and stays on this
+-- computer: the local store only (ScanStore.lua StoreExport), never an export, upload,
+-- screen strip, peer share or collector signal, beside a delivered pool that stays open
+-- (unlike LocalSweepOnlyMarket, whose readers take it to mean nothing is delivered).
+-- Only on a positive Retail reading, since a WoW Forever client whose build is unread
+-- reads `retail` until it answers, and only in the regions Retail is priced in.
+function BBB:RetailOwnScanMarket(region)
+    if not currentInterface() or self:GetGameVersion() ~= "retail" then return false end
+    region = region or self:GetUploadRegionKey()
+    return type(region) == "string" and isCharacterRegion(region)
+end
+
+-- Whether a Retail visit scans on its own when the auction house opens, unless the
+-- player's /bbb autoscan says otherwise (Bridge.lua AutoscanEnabled): off on every
+-- Retail install, with or without the desktop app, so the player's press asks for the
+-- account's one whole-market read. Only exactly true turns it on.
+BBB.RETAIL_AUTOSCAN_DEFAULT = false
+
 -- Whether an auction-house sweep can run on this market at all, for the upload or for
 -- the local store alone. Capability, not consent: the player's switch over the
 -- automatic sweep (/bbb autoscan, /bbb pace, the panel's check box) exists wherever
 -- the sweep does, and what may sweep right now is Bridge.lua's ScanSweepAllowed.
 function BBB:HasSweepLane(region)
     if self:IsScanUploadSupported(region) then return true end
-    if type(self.LocalSweepOnlyMarket) ~= "function" then return false end
-    local ok, sweepsLocally = pcall(self.LocalSweepOnlyMarket, self, region)
-    return ok and sweepsLocally == true
+    if type(self.LocalSweepOnlyMarket) == "function" then
+        local ok, sweepsLocally = pcall(self.LocalSweepOnlyMarket, self, region)
+        if ok and sweepsLocally == true then return true end
+    end
+    if type(self.RetailOwnScanMarket) ~= "function" then return false end
+    local ok, ownScan = pcall(self.RetailOwnScanMarket, self, region)
+    return ok and ownScan == true
 end
 
 -- The word a post row is skipped with when its price falls under the player's minimum
