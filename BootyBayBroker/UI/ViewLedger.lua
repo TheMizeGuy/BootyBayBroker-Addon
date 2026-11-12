@@ -688,7 +688,7 @@ local function stateEscape(id)
         math.floor(d.g * 255 + 0.5), math.floor(d.b * 255 + 0.5))
 end
 
--- The size a number face is drawn at, for coin icons that match its digits.
+-- The size a number face is drawn at.
 local function faceSize(token)
     local t = UI.Theme
     if type(t) == "table" and type(t.font) == "function" then
@@ -1713,7 +1713,9 @@ local function paintSummary()
     local anySeen = seen.sales or seen.purchases or seen.fees or seen.mailed
     local stored = (view.storedRows or 0) > 0
     local counts = classCounts(view.rangeRows or {})
+    -- The table's own coin at either face (UI.CoinSize).
     local size = faceSize(view.tileFace or "numLarge")
+    if type(UI.CoinSize) == "function" then size = UI.CoinSize(size) end
     for i = 1, #SUMMARY_ORDER do
         local key = SUMMARY_ORDER[i]
         local cell = band.cells[key]
@@ -2424,7 +2426,9 @@ local function layoutTile(cell, x, y, w, captionH)
     setWidth(cell.name, inner)
     place(cell.name, "TOPLEFT", tile, pad, pad)
     local yy = pad + captionH + themeSpace("xs", 2)
-    setWidth(cell.value, inner)
+    -- Half the right padding too: the room the scrollbar's band takes from a tile
+    -- whose figure was fitted without it (layoutSummary).
+    setWidth(cell.value, inner + math.floor(pad / 2))
     place(cell.value, "TOPLEFT", tile, pad, yy)
     local figureH = (faceSize(view.tileFace or "numLarge") or 18) + 2
     yy = yy + textHeight(cell.value, figureH) + themeSpace("xs", 2)
@@ -2435,8 +2439,8 @@ local function layoutTile(cell, x, y, w, captionH)
 end
 
 -- The face the tiles' figures wear: the large number face where four fit across, the
--- table's own face where only that keeps them on one row. Switching repaints the
--- figures, whose coin icons are sized to their digits.
+-- table's own face where only that keeps them on one row. The figures' coins are one
+-- size at both, so a switch re-dresses the figures and writes nothing.
 local function setTileFace(face)
     if view.tileFace == face then return false end
     view.tileFace = face
@@ -2448,7 +2452,6 @@ local function setTileFace(face)
             if cell ~= nil then pcall(t.applyFont, cell.value, face) end
         end
     end
-    paintSummary()
     return true
 end
 
@@ -2464,24 +2467,55 @@ local function widestFigure(band)
     return need
 end
 
+-- The widest figure dressed in `face`, measured in it and kept until a figure or a
+-- face's size changes: the coins do not shrink with the digits, so one face's width
+-- never scales to the other's.
+local function figureNeed(band, face)
+    local needs = view.tileNeeds
+    if needs == nil then
+        needs = { texts = {} }
+        view.tileNeeds = needs
+    end
+    local large, small = faceSize("numLarge") or 18, faceSize("num") or 12
+    local same = needs.large == large and needs.small == small
+    for i = 1, #SUMMARY_ORDER do
+        local cell = band.cells[SUMMARY_ORDER[i]]
+        local ok, text = false, nil
+        if cell ~= nil then ok, text = call(cell.value, "GetText") end
+        text = ok and text or false
+        if needs.texts[i] ~= text then
+            needs.texts[i] = text
+            same = false
+        end
+    end
+    if not same then
+        needs.large, needs.small = large, small
+        needs.numLarge, needs.num = nil, nil
+    end
+    if needs[face] == nil then
+        setTileFace(face)
+        needs[face] = widestFigure(band)
+    end
+    return needs[face]
+end
+
 local function layoutSummary(width)
     local band = view.summary
     if band == nil then return end
     local gap = themeSpace("md", 8)
     local w = width or FALLBACK_WIDTH
     -- Four across at the large face; four across at the table face where only that
-    -- fits; two by two where neither does. Never a figure cut or shortened.
-    local quarterInner = math.floor((w - 3 * gap) / 4) - 2 * TILE_PAD
-    local large = faceSize("numLarge") or 18
-    local small = faceSize("num") or 12
-    local face = view.tileFace or "numLarge"
-    local need = widestFigure(band)
-    local needLarge = face == "numLarge" and need or math.ceil(need * large / small)
-    local needSmall = face == "num" and need or math.ceil(need * small / large)
+    -- fits; two by two where neither does. Never a figure cut or shortened. Asked at
+    -- the section's width without the scrollbar's band, so the band coming or going
+    -- never re-flows the tiles (two rows of them would keep a page scrolling that four
+    -- across lets fit); beside the band a figure stands into its tile's padding
+    -- (layoutTile).
+    local full = width ~= nil and (width + bandInHand()) or w
+    local quarterInner = math.floor((full - 3 * gap) / 4) - 2 * TILE_PAD
     local across = 4
-    if needLarge <= quarterInner then
+    if figureNeed(band, "numLarge") <= quarterInner then
         setTileFace("numLarge")
-    elseif needSmall <= quarterInner then
+    elseif figureNeed(band, "num") <= quarterInner then
         setTileFace("num")
     else
         setTileFace("numLarge")
@@ -2952,7 +2986,15 @@ layoutSection = function()
     if view.list ~= nil and slotH ~= nil then
         pcall(view.list.SetListSize, view.list, width, slotH)
     end
-    view.followNetForm()
+    -- The bands were fitted to their figures in the form the list drew before this
+    -- pass: where it took its other form and they were written again, they are fitted
+    -- again, once.
+    if view.followNetForm() and not view.refitting then
+        view.refitting = true
+        local ok, err = pcall(layoutSection)
+        view.refitting = nil
+        if not ok then error(err, 0) end
+    end
     return true
 end
 
@@ -3636,6 +3678,8 @@ local themeListener = {
             view.signPrefixes = nil
             view.hues = (view.hues or 0) + 1
         end
+        -- A face may have moved under the tiles' measured widths.
+        view.tileNeeds = nil
         if view.container == nil or view.list == nil then return end
         -- Out of sight the repaint below is laid out on a later frame, so the next showing
         -- paints again rather than showing it (`view.fresh`).
@@ -3743,6 +3787,8 @@ local function buildSection(container, win)
 
     container.summary = buildSummary(host)
     view.summary = container.summary
+    -- The tiles are built in the large face; the band steps down from there.
+    view.tileFace, view.tileNeeds = nil, nil
     if container.summary ~= nil then
         stack:Add(container.summary, { measure = true, gap = "md" })
     end

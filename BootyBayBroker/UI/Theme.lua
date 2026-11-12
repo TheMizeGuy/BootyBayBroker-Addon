@@ -983,9 +983,26 @@ function Theme.physicalPixels(token)
     return SIZES[entry.step] * uiScale() * clientScale() * physicalRatio()
 end
 
+-- BELOW THE LEGIBLE FLOOR THE TYPE STEP RISES, never the window scale the player set.
+local function legibleStep(entry)
+    local step = entry.step
+    local toPixels = uiScale() * clientScale() * physicalRatio()
+    while SIZES[step] * toPixels < MIN_LEGIBLE_PIXELS and STEP_UP[step] ~= step do
+        step = STEP_UP[step]
+    end
+    return step
+end
+
+-- The size Theme.font(token) answers, with nothing built: for a caller on a path that
+-- may allocate nothing.
+function Theme.fontSize(token)
+    local requested = (type(token) == "string" and FONTS[token]) and token
+        or DEFAULT_FONT_TOKEN
+    return SIZES[legibleStep(FONTS[requested])]
+end
+
 -- A descriptor rather than a font object (CreateFont publishes a named global; per-region
--- SetFont needs none). BELOW THE LEGIBLE FLOOR THE TYPE STEP RISES, never the window scale
--- the player set.
+-- SetFont needs none), at the step the legible floor leaves the token.
 -- `clientFace` true asks for the client's own face whatever the host and the shipped
 -- rungs offer: the rung for a string in a script neither of those files carries (a
 -- Cyrillic character or realm name on a Western client), which the kit's text sink
@@ -994,11 +1011,7 @@ function Theme.font(token, clientFace)
     local requested = (type(token) == "string" and FONTS[token]) and token
         or DEFAULT_FONT_TOKEN
     local entry = FONTS[requested]
-    local step = entry.step
-    local toPixels = uiScale() * clientScale() * physicalRatio()
-    while SIZES[step] * toPixels < MIN_LEGIBLE_PIXELS and STEP_UP[step] ~= step do
-        step = STEP_UP[step]
-    end
+    local step = legibleStep(entry)
     local object, objectName = probeObject(entry.objects)
     local path, face = nil, nil
     if clientFace ~= true then

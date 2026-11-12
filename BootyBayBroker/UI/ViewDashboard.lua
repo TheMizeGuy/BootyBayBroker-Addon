@@ -702,12 +702,13 @@ local function wholeGoldOf(text)
     return text:match("^(.-UI%-GoldIcon.-|t)")
 end
 
--- The face the strip's figures wear ("numLarge", or "num" where only that fits), and
--- the coins' size beside its digits: as tall as they are, so a coin stands on its
--- figure's own line, or a step smaller where only that keeps the strip's tiles in a row
--- (lay.kpiStrip).
+-- The size the strip's coins are named at, whatever face its figures wear ("numLarge",
+-- or "num" where only that fits): the table's own coin (UI.CoinSize), so a headline
+-- figure's coins are the ones in the tables under it and stand inside its line, or a
+-- step smaller where only that keeps the strip's tiles in a row (lay.kpiStrip).
 local function kpiCoinSize(face)
     local size = numberSize(face or view.kpiFace or "numLarge")
+    if type(UI.CoinSize) == "function" then size = UI.CoinSize(size) end
     if view.kpiSmall then size = size * 0.8 end
     return math.floor(size + 0.5)
 end
@@ -3863,21 +3864,21 @@ function lay.scroll(top)
 end
 
 -- THE KPI STRIP KEEPS EVERY FIGURE WHOLE AND THE HEADLINE FACE AS LONG AS IT CAN: four
--- across at the large face where every figure fits, its coins as tall as its digits and
--- spaced as a table's, then compact, then a step smaller the same two ways; then four
--- across at the table's number face the same four ways; only then two across, the large
--- face first. A second row of tiles stands every card under it a tile lower, past the
--- fold at the default window, so it is the strip's last resort. Each form is measured
--- once at the face in force and scaled for the other (digits, coins and spaces scale
--- together). Answers how many stand across; the whole-gold cut (fitFigure) is for a
--- figure none of these holds.
+-- across at the large face where every figure fits, its coins the table's and spaced as
+-- a table's, then compact, then a step smaller the same two ways; then four across at
+-- the table's number face the same four ways; only then two across, the large face
+-- first. A second row of tiles stands every card under it a tile lower, past the fold at
+-- the default window, so it is the strip's last resort. Each form is measured once in
+-- each face it is asked at: the coins keep their size from one face to the other, so
+-- one face's width never scales to the other's. Answers how many stand across; the
+-- whole-gold cut (fitFigure) is for a figure none of these holds.
 lay.KPI_FACES = { "numLarge", "num" }
 -- The strip's forms in the order it tries them: { coins compact, coins a step smaller }.
 lay.KPI_FORMS = { { false, false }, { true, false }, { false, true }, { true, true } }
 lay.KPI_TIGHT_FORMS = { { true, false }, { true, true } }
 
--- Dress the figures in `face` and write them again at its coin size (`small`: a step
--- under the digits), coins `tight` or spaced.
+-- Dress the figures in `face` and write them again at the strip's coin size (`small`: a
+-- step under it), coins `tight` or spaced.
 function lay.setKpiFace(order, face, tight, small)
     tight, small = tight == true, small == true
     local faced = (view.kpiFace or "numLarge") ~= face
@@ -3900,9 +3901,9 @@ function lay.setKpiFace(order, face, tight, small)
     return true
 end
 
--- The widest figure in one form, at the face in force.
-function lay.kpiNeed(order, width, tight, small)
-    lay.setKpiFace(order, view.kpiFace or "numLarge", tight, small)
+-- The widest figure in one form, measured in `face`.
+function lay.kpiNeed(order, width, face, tight, small)
+    lay.setKpiFace(order, face, tight, small)
     local need = 0
     for i = 1, 4 do
         local tile = order[i]
@@ -3915,24 +3916,26 @@ function lay.kpiNeed(order, width, tight, small)
     return need
 end
 
--- What the strip's figures are measured from: the four amounts, the face in force and
--- the page's money form. The same key on the next layout measures nothing again.
-function lay.kpiKey(order, from)
+-- What the strip's figures are measured from: the four amounts, the two faces' sizes
+-- and the page's money form, never the form in force. The same key on the next layout
+-- measures nothing again.
+function lay.kpiKey(order)
     local parts = lay.kpiKeyParts
     for i = 1, 4 do
         local tile = order[i]
-        parts[i] = tile ~= nil and tile.figureFull or "-"
+        local copper = tile ~= nil and tile.figureCopper or nil
+        parts[i] = copper ~= nil and ((tile.figureSigned and "s" or "u") .. copper) or "-"
     end
-    parts[5], parts[6] = from, view.moneyTight and 1 or 0
+    parts[5], parts[6] = numberSize("numLarge"), numberSize("num")
+    parts[7] = view.moneyTight and 1 or 0
     return table.concat(parts, "\031")
 end
 lay.kpiKeyParts = {}
 
 function lay.kpiStrip(order, width, narrow)
-    local from = numberSize(view.kpiFace or "numLarge")
     -- A page that spells compact (lay.moneyForm) spells every figure so already.
     local forms = view.moneyTight and lay.KPI_TIGHT_FORMS or lay.KPI_FORMS
-    local key = lay.kpiKey(order, from)
+    local key = lay.kpiKey(order)
     local need = view.kpiNeeds
     if need == nil or need.key ~= key then
         need = { key = key }
@@ -3942,11 +3945,16 @@ function lay.kpiStrip(order, width, narrow)
     for _, across in ipairs(choices) do
         for _, face in ipairs(lay.KPI_FACES) do
             local inner = math.floor((width - (across - 1) * GAP) / across) - 2 * PAD
+            local needs = need[face]
+            if needs == nil then
+                needs = {}
+                need[face] = needs
+            end
             for index, form in ipairs(forms) do
-                if need[index] == nil then
-                    need[index] = lay.kpiNeed(order, width, form[1], form[2])
+                if needs[index] == nil then
+                    needs[index] = lay.kpiNeed(order, width, face, form[1], form[2])
                 end
-                if math.ceil(need[index] * numberSize(face) / from) <= inner then
+                if math.ceil(needs[index]) <= inner then
                     lay.setKpiFace(order, face, form[1], form[2])
                     return across
                 end
@@ -4660,6 +4668,8 @@ end
 
 local themeListener = {
     OnThemeChanged = function()
+        -- A face may have moved under the strip's measured widths.
+        view.kpiNeeds = nil
         if view.container == nil then return end
         chart.retint()
         BBB:RefreshDashboardView()
@@ -5524,7 +5534,7 @@ BBB._seams.DashboardViewState = function()
         kpiFace = view.kpiFace or "numLarge", kpiAcross = view.kpiAcross,
         -- Whether the strip's coins stand compact, and the whole page's (lay.moneyForm).
         kpiTight = view.kpiTight == true, moneyTight = view.moneyTight == true,
-        -- Whether the strip's coins stand a step under its digits (lay.kpiStrip).
+        -- Whether the strip's coins stand a step under the table's (lay.kpiStrip).
         kpiSmall = view.kpiSmall == true,
         hovering = view.hover ~= nil, retraction = view.retractionArmed == true,
         content = content and {

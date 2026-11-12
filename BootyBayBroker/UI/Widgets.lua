@@ -1163,17 +1163,32 @@ function ctl.moneyString(region, copper)
     return text
 end
 
--- THE COIN STANDS AS TALL AS ITS FIGURE: the face the cell's digits wear, as the client's
--- own coins match their digits, so a coin is centred on its numerals at every size and
--- never hangs small and high beside a large figure. nil (the number face) where the
--- region cannot say.
+-- A FIGURE'S COINS ARE THE TABLE'S COINS: named at the size of the face its digits wear,
+-- and never over the number face's. A client was seen drawing a coin named at the
+-- headline face's size about a third larger than named, well over its digits and into
+-- the line under them. The number face's own size for a `size` that is none.
+function UI.CoinSize(size)
+    -- Read with nothing built: a bound cell asks on every bind.
+    local theme = themeTable()
+    local ok, cap = false, nil
+    if theme and type(theme.fontSize) == "function" then ok, cap = pcall(theme.fontSize, "num") end
+    if not ok or type(cap) ~= "number" then cap = numberFaceSize() end
+    cap = math.floor(cap + 0.5)
+    size = tonumber(size)
+    if size == nil or size ~= size or size <= 0 then return cap end
+    size = math.floor(size + 0.5)
+    return size > cap and cap or size
+end
+
+-- The size a cell's coins are named at (UI.CoinSize of its own face). nil (the number
+-- face) where the region cannot say.
 function ctl.coinSize(region)
     local getFont = type(region) == "table" and region.GetFont or nil
     if type(getFont) ~= "function" then return nil end
     local ok, _, size = pcall(getFont, region)
     size = ok and tonumber(size) or nil
     if size == nil or size ~= size or size <= 0 then return nil end
-    return math.floor(size + 0.5)
+    return UI.CoinSize(size)
 end
 
 function UI.MoneyText(parent, opts)
